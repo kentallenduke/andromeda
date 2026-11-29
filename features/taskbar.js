@@ -799,6 +799,7 @@ class TaskbarAppButton extends St.Button {
         }
         content.add_child(this._indicator);
         this.set_child(content);
+        const resetPressSquish = addPressSquish(this, this._iconPlate);
         this._windows = new Set();
         this.setApp(app);
         watchAppIdentity(this, app, ({name}) => this._syncAppName(name));
@@ -831,6 +832,11 @@ class TaskbarAppButton extends St.Button {
         this._draggable = DND.makeDraggable(this, {timeoutThreshold: 200});
         guardAppDrag(this._draggable);
         this._draggable.connectObject('drag-begin', () => {
+            // Shell reads the source plate's transformed bounds after this signal.
+            this._dragStartScale = this._iconPlate.scale_x;
+            resetPressSquish();
+            this.remove_transition('opacity');
+            this.opacity = 0;
             this._dragging = true;
             this._stopNotificationGlow();
             this.syncNotificationDot(false);
@@ -838,7 +844,15 @@ class TaskbarAppButton extends St.Button {
             bar.feature.syncVisibility();
             bar.feature.hideTooltip();
             bar.feature.closeMenus();
+        }, 'drag-cancelled', () => {
+            // Shell starts its snap-back ease after this signal.
+            this._stopDragSpring?.();
         }, 'drag-end', () => {
+            this._stopDragSpring?.();
+            this._stopDragSpring = null;
+            // clearDrop owns the restore while the slot is collapsed or fading back in.
+            if (!this._dropCollapsed && this.opacity !== 255 && !this.get_transition('opacity'))
+                this.opacity = 255;
             this._dragging = false;
             bar.feature._dragging = false;
             bar.feature.syncVisibility();
@@ -849,6 +863,7 @@ class TaskbarAppButton extends St.Button {
         this.connect('destroy', () => {
             // Children may already be disposed; stopping needs no actor access.
             this._stopBounce();
+            this._stopDragSpring?.();
             longPress.disconnectObject(this);
             bar.feature.hideTooltip(this);
             this.app.disconnectObject(this);
@@ -1144,7 +1159,15 @@ class TaskbarAppButton extends St.Button {
     }
 
     getDragActor() {
-        return new IconPlate(this.app, APP_ICON_SIZE, {themable: true});
+        const sprite = new IconPlate(this.app, APP_ICON_SIZE, {themable: true});
+        sprite.pivot_point = new Graphene.Point({x: 0.5, y: 0.5});
+        if (this._dragging) {
+            // Shell adds the sprite to the stage after this returns.
+            // The sprite isn't on the stage yet, so size it from the icon, not its preferred width.
+            const size = APP_ICON_SIZE * St.ThemeContext.get_for_stage(global.stage).scale_factor;
+            this._stopDragSpring = springPressScale(sprite, this._dragStartScale, size, global.stage);
+        }
+        return sprite;
     }
 
     getDragActorSource() {
@@ -1373,6 +1396,123 @@ class StrutPlaceholder extends St.Widget {
 const PHONE_MOTION_IDS = {open: 'P3', close: 'P3', connect: 'P4', disconnect: 'P4',
     note: 'P5', arrive: 'P6', paired: 'P6'};
 
+function springPressScale(target, from, size, clockActor = target) {
+    if (from === 1 || !St.Settings.get().enable_animations)
+        return null;
+    target.set_scale(from, from);
+    const stiffness = 800;
+    const damping = 0.6;
+    const distance = Math.abs(1 - from) * size;
+    const duration = adjustAnimationTime(motionTime(springDuration(stiffness, damping, distance)));
+    const scaledStiffness = scaleStiffness(stiffness);
+    const owner = {};
+    let timeline = new Clutter.Timeline({actor: clockActor, duration: Math.max(1, Math.round(duration))});
+    const stop = () => {
+        if (!timeline)
+            return;
+        target.disconnectObject(owner);
+        timeline.disconnectObject(owner);
+        timeline.stop();
+        timeline.set_actor(null);
+        timeline = null;
+    };
+    target.connectObject('destroy', stop, owner);
+    timeline.connectObject('new-frame', (_timeline, elapsed) => {
+        const [progress] = spring(scaledStiffness, damping, elapsed / 1000);
+        const scale = from + (1 - from) * progress;
+        target.set_scale(scale, scale);
+    }, 'completed', () => {
+        stop();
+        target.set_scale(1, 1);
+    }, owner);
+    timeline.start();
+    return stop;
+}
+
+function addPressSquish(button, target) {
+    const settings = St.Settings.get();
+    const owner = {};
+    target.pivot_point = new Graphene.Point({x: 0.5, y: 0.5});
+    let pressed = button.has_style_pseudo_class('active');
+    let endScale = 1;
+    let stopSpring = null;
+    let unmapId = 0;
+    let destroyed = false;
+
+    const stopMotion = () => {
+        target.remove_transition('scale-x');
+        target.remove_transition('scale-y');
+        stopSpring?.();
+        stopSpring = null;
+    };
+    const finish = () => {
+        stopMotion();
+        target.set_scale(endScale, endScale);
+    };
+    const cancelUnmap = () => {
+        if (unmapId)
+            GLib.source_remove(unmapId);
+        unmapId = 0;
+    };
+    const reset = () => {
+        if (destroyed)
+            return;
+        cancelUnmap();
+        pressed = button.has_style_pseudo_class('active');
+        endScale = 1;
+        finish();
+    };
+    const destroy = () => {
+        destroyed = true;
+        button.disconnectObject(owner);
+        target.disconnectObject(owner);
+        settings.disconnectObject(owner);
+        cancelUnmap();
+        stopMotion();
+    };
+
+    const syncPress = () => {
+        if (!button.mapped || !target.mapped || unmapId)
+            return;
+        const active = button.has_style_pseudo_class('active');
+        if (pressed === active)
+            return;
+        pressed = active;
+        endScale = active ? 0.92 : 1;
+        if (!settings.enable_animations) {
+            finish();
+            return;
+        }
+
+        stopMotion();
+        if (active) {
+            easeActor(target, {scale_x: endScale, scale_y: endScale, duration: 100}, STANDARD_DECELERATE);
+            return;
+        }
+
+        const box = target.allocation;
+        stopSpring = springPressScale(target, target.scale_x, Math.max(box.get_width(), box.get_height()));
+    };
+    button.connectObject('notify::pseudo-class', syncPress, 'notify::mapped', () => {
+        if (!button.mapped && !unmapId) {
+            unmapId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                unmapId = 0;
+                pressed = false;
+                endScale = 1;
+                finish();
+                syncPress();
+                return GLib.SOURCE_REMOVE;
+            });
+        }
+    }, 'destroy', destroy, owner);
+    target.connectObject('destroy', destroy, owner);
+    settings.connectObject('notify::enable-animations', () => {
+        if (!settings.enable_animations && button.mapped && target.mapped && !unmapId)
+            finish();
+    }, owner);
+    return reset;
+}
+
 const PillIconMotion = GObject.registerClass(
 class PillIconMotion extends St.DrawingArea {
     _init(glyph, orientation) {
@@ -1488,6 +1628,10 @@ class Taskbar extends St.Widget {
         this._dropApp = null;
         this._dropAccepted = false;
         this._dropSlot = null;
+        this._dropGapLength = null;
+        this._closingDropSlots = new Set();
+        this._dropButton = null;
+        this._dropTimeline = null;
         this._orderedApps = [];
         this._pinnedIds = new Set();
         this._hiddenApps = [];
@@ -1550,6 +1694,7 @@ class Taskbar extends St.Widget {
                 child: launcherFace})});
         this.launcher.add_accessible_state(this._orientation);
         this.launcher.child.add_accessible_state(this._orientation);
+        addPressSquish(this.launcher, this.launcher.child);
         this._launcherGlyph.add_accessible_state(this._orientation);
         this.launcher.connect('clicked', () => {
             if (feature.interactive)
@@ -1596,6 +1741,7 @@ class Taskbar extends St.Widget {
             x_align: this._side ? Clutter.ActorAlign.CENTER : Clutter.ActorAlign.END,
             y_align: Clutter.ActorAlign.CENTER,
             child: phonePillStack});
+        addPressSquish(this.phone, phonePillStack);
         this.phone._bar = this;
         this.phone.add_accessible_state(this._orientation);
         this._phoneGlyph.add_accessible_state(this._orientation);
@@ -1827,7 +1973,7 @@ class Taskbar extends St.Widget {
             if ([...this.buttons.values(), ...this._overflowButtons.values(),
                 ...this._removingButtons.values()].some(appDragActive))
                 return GLib.SOURCE_REMOVE;
-            const capacity = this._rowCapacity(this._dividerWidth(this._dropSlot ? 1 : 0));
+            const capacity = this._rowCapacity(this._dividerWidth(this._dropReserve));
             if (capacity !== this._overflowCapacity)
                 this._syncOverflow();
             return GLib.SOURCE_REMOVE;
@@ -2175,8 +2321,8 @@ class Taskbar extends St.Widget {
             return;
         const area = Main.layoutManager.getWorkAreaForMonitor(this.monitorIndex);
         if (!this._side)
-            this.row.translation_x = area.x + area.width / 2 - this.x - this.width / 2;
-        const reserve = this._dropSlot ? 1 : 0;
+            this.row.translation_x = Math.round(area.x + area.width / 2 - this._monitor.x - this._monitor.width / 2);
+        const reserve = this._dropReserve;
         const apps = this._orderedApps.filter(app => app !== this._dropApp);
         const capacity = this._rowCapacity(this._dividerWidth(reserve));
         this._overflowCapacity = capacity;
@@ -2191,6 +2337,10 @@ class Taskbar extends St.Widget {
             for (const button of this._removingButtons.values())
                 this._destroyButton(button);
         for (const [id, button] of this.buttons) {
+            // The dragged app is excluded from the overflow calculation.
+            // Keep its slot's visibility so cancel can tell what it replaces.
+            if (this._dropSlot && button === this._dropButton)
+                continue;
             const wasHidden = button._overflowed;
             button._overflowed = ids.has(id);
             button._slot.visible = !button._overflowed;
@@ -2631,10 +2781,8 @@ class Taskbar extends St.Widget {
         }
         if (!this.mapped || (!animate && this._dropPositionIndex === null))
             this.clearDrop(true);
-        else if (!animate && this._dropSlot) {
-            this._dropSlot.remove_all_transitions();
-            this._dropSlot[this._length] = APP_PITCH * St.ThemeContext.get_for_stage(global.stage).scale_factor;
-        }
+        else if (!animate && this._dropSlot)
+            this._moveDropLength(this._dropSlot, this._dropGapLength ?? this._dropPitch, false);
         for (const button of this._removingButtons.values())
             this._destroyButton(button);
         for (const button of this.buttons.values())
@@ -2665,6 +2813,8 @@ class Taskbar extends St.Widget {
         if ([...this.buttons.values(), ...this._overflowButtons.values(),
             ...this._removingButtons.values()].some(appDragActive))
             return;
+        if (this._dropButton && !apps.includes(this._dropButton.app))
+            this.clearDrop(true);
         const offsets = this._rowOffsets(true);
         const removing = apps.length < this._orderedApps.length;
         this._orderedApps = apps;
@@ -2930,8 +3080,9 @@ class Taskbar extends St.Widget {
         if (!this.feature.interactive || !app || app.is_window_backed() ||
             !visibleApp(app) || !global.settings.is_writable('favorite-apps'))
             return null;
-        const favorites = this.feature._favorites.getFavorites().filter(favorite => favorite !== app);
-        const visible = this._orderedApps.filter(candidate => candidate !== app &&
+        const id = app.get_id();
+        const favorites = this.feature._favorites.getFavorites().filter(favorite => favorite.get_id() !== id);
+        const visible = this._orderedApps.filter(candidate => candidate.get_id() !== id &&
             !this.buttons.get(candidate.get_id())?._overflowed);
         const [, rowWidth] = (this._side ? this.row.get_preferred_height(-1) : this.row.get_preferred_width(-1));
         const rtl = !this._side && this.get_text_direction() === Clutter.TextDirection.RTL;
@@ -2945,7 +3096,7 @@ class Taskbar extends St.Widget {
             if (!slot.visible)
                 continue;
             const [, width] = (this._side ? slot.get_preferred_height(-1) : slot.get_preferred_width(-1));
-            if (slot === this._dropSlot && this._dropPositionIndex !== null &&
+            if (slot === this._dropSlot && width > 0 &&
                 x >= offset && x <= offset + width)
                 return this._dropPositionIndex;
             centers.set(slot, offset + width / 2);
@@ -2962,101 +3113,196 @@ class Taskbar extends St.Widget {
         return position;
     }
 
+    get _dropPitch() {
+        return Math.round(APP_PITCH * St.ThemeContext.get_for_stage(global.stage).scale_factor);
+    }
+
+    get _dropReserve() {
+        // The app is excluded while its slot shares a pitch with the active gap.
+        // On cancel only a visible original can take over the gap's space.
+        const button = this._dropButton;
+        const restoring = button?._slot.visible && !button._overflowed;
+        return this._dropSlot || (!restoring && this._closingDropSlots.size) ? 1 : 0;
+    }
+
+    _dropSlotLength(slot) {
+        return (this._side ? slot.get_preferred_height(-1) : slot.get_preferred_width(-1))[1];
+    }
+
+    _dropSlotsAdjacent(original, gap) {
+        const slots = this.row.get_children();
+        const originalIndex = slots.indexOf(original);
+        const gapIndex = slots.indexOf(gap);
+        return !slots.slice(Math.min(originalIndex, gapIndex) + 1, Math.max(originalIndex, gapIndex))
+            .some(slot => slot.visible && this._dropSlotLength(slot) > 0);
+    }
+
+    _createDropSlot(position) {
+        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const size = Math.round(40 * scale);
+        const ghost = new St.DrawingArea({style_class: 'andromeda-taskbar-drop-ghost', width: size, height: size,
+            x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER});
+        ghost.connectObject('repaint', () => {
+            const cr = ghost.get_context();
+            const color = ghost.get_theme_node().get_foreground_color();
+            cr.setSourceRGBA(color.red / 255, color.green / 255, color.blue / 255, color.alpha / 255);
+            cr.setLineWidth(2 * scale);
+            for (let i = 0; i < 16; i++) {
+                const angle = i * Math.PI / 8;
+                cr.arc(20 * scale, 20 * scale, 19 * scale, angle, angle + Math.PI / 12);
+                cr.stroke();
+            }
+            cr.$dispose();
+        }, this);
+        ghost.connectObject('style-changed', () => ghost.queue_repaint(), this);
+        const slot = new St.Bin({style_class: 'andromeda-taskbar-app-slot',
+            [this._length]: 0, min_width: 0, min_height: 0, clip_to_allocation: true, child: ghost});
+        slot.add_accessible_state(this._orientation);
+        slot._dropPositionIndex = position;
+        return slot;
+    }
+
+    _stopDropMotion() {
+        if (!this._dropTimeline)
+            return;
+        this._dropTimeline.disconnectObject(this);
+        this._dropTimeline.stop();
+        this._dropTimeline.set_actor(null);
+        this._dropTimeline = null;
+    }
+
+    _moveDropLength(target, length, animate) {
+        this._stopDropMotion();
+        const original = this._dropButton?._slot;
+        let start = 0;
+        let end = 0;
+        const slots = this.row.get_children()
+            .filter(slot => slot === target || (slot === original && slot.visible) || this._closingDropSlots.has(slot))
+            .map(slot => {
+                start += this._dropSlotLength(slot);
+                end += slot === target ? length : 0;
+                return {slot, start, end};
+            });
+        const apply = progress => {
+            let offset = 0;
+            // Round shared boundaries so several closing gaps still add up to one pitch.
+            for (const {slot, start, end} of slots) {
+                const next = Math.round(start + (end - start) * progress);
+                slot[this._length] = next - offset;
+                offset = next;
+            }
+        };
+        const finish = () => {
+            this._stopDropMotion();
+            apply(1);
+            for (const slot of this._closingDropSlots)
+                slot.destroy();
+            this._closingDropSlots.clear();
+            if (!this._dropSlot) {
+                const button = this._dropButton;
+                this._dropGapLength = null;
+                this._dropButton = null;
+                this._dropSource = null;
+                if (button) {
+                    button._dropCollapsed = false;
+                    this._animateButton(button, true, length < this._dropPitch && this._canAnimateApps());
+                }
+            }
+        };
+        const duration = animate ? adjustAnimationTime(motionTime(APP_ADD_DURATION)) : 0;
+        if (!duration || slots.every(({start, end}) => start === end)) {
+            finish();
+            return;
+        }
+        const timeline = new Clutter.Timeline({actor: this, duration,
+            progress_mode: Clutter.AnimationMode.CUBIC_BEZIER});
+        this._dropTimeline = timeline;
+        setTimelineBezier(timeline, ...EMPHASIZED_DECELERATE);
+        timeline.connectObject('new-frame', () => apply(timeline.get_progress()), 'completed', () => {
+            finish();
+            if (!this._dropSlot)
+                this._syncOverflow();
+            else
+                this.feature.queueIconGeometry();
+        }, this);
+        timeline.start();
+    }
+
     _showDrop(source, position) {
         if (this._dropSource === source && this._dropPositionIndex === position)
             return;
-        const animate = this._canAnimateApps();
-        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         if (this._dropSource && this._dropSource !== source)
             this.clearDrop(true);
+        const starting = !this._dropSource;
         this._dropSource = source;
         const app = getAppFromSource(source);
-        this._dropApp = app;
+        const id = app.get_id();
+        const original = this._dropButton = this.buttons.get(id) ?? null;
+        this._dropApp = original?.app ?? app;
         this._dropPositionIndex = position;
         this._dropAccepted = false;
-        const original = this.buttons.get(app.get_id());
-        if (original && !original._dropCollapsed) {
+        if (original) {
+            const slot = original._slot;
+            const length = slot.visible ? this._dropSlotLength(slot) : 0;
             original._dropCollapsed = true;
-            original._slot.remove_all_transitions();
+            slot.remove_all_transitions();
+            slot[this._length] = Math.round(length);
             original.remove_all_transitions();
             original._slotAnimating = false;
             original.opacity = 0;
-            // The drag sprite already represents this app. Vacate its old slot
-            // before growing the gap, including when the row is exactly full.
-            original._slot[this._length] = 0;
         }
-        if (!this._dropSlot) {
-            const ghost = new St.DrawingArea({style_class: 'andromeda-taskbar-drop-ghost',
-                width: 40 * scale, height: 40 * scale,
-                x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER});
-            ghost.connectObject('repaint', () => {
-                const cr = ghost.get_context();
-                const color = ghost.get_theme_node().get_foreground_color();
-                cr.setSourceRGBA(color.red / 255, color.green / 255, color.blue / 255, color.alpha / 255);
-                cr.setLineWidth(2 * scale);
-                for (let i = 0; i < 16; i++) {
-                    const angle = i * Math.PI / 8;
-                    cr.arc(20 * scale, 20 * scale, 19 * scale, angle, angle + Math.PI / 12);
-                    cr.stroke();
-                }
-                cr.$dispose();
-            }, this);
-            ghost.connectObject('style-changed', () => ghost.queue_repaint(), this);
-            this._dropSlot = new St.Bin({style_class: 'andromeda-taskbar-app-slot',
-                [this._length]: 0, min_width: 0, min_height: 0, child: ghost});
-            this._dropSlot.add_accessible_state(this._orientation);
-            this.row.add_child(this._dropSlot);
+        if (this._dropSlot)
+            this._closingDropSlots.add(this._dropSlot);
+        const closing = [...this._closingDropSlots].find(slot => slot._dropPositionIndex === position);
+        if (closing) {
+            this._closingDropSlots.delete(closing);
+            this._dropSlot = closing;
+        } else {
+            const favorites = this.feature._favorites.getFavorites().filter(favorite => favorite.get_id() !== id);
+            const next = this.buttons.get(favorites[position]?.get_id())?._slot;
+            this._dropSlot = this._createDropSlot(position);
+            this.row.insert_child_below(this._dropSlot, next ?? this._dividerB);
         }
-        this._dropSlot.remove_all_transitions();
-        const favorites = this.feature._favorites.getFavorites().filter(favorite => favorite !== app);
-        const next = this.buttons.get(favorites[position]?.get_id())?._slot;
-        const running = [...this.buttons.values()].find(button => button !== original &&
-            !this.feature._favorites.isFavorite(button.app.get_id()))?._slot;
-        const sibling = next ?? running ?? this._overflowSlot;
-        if (sibling.get_parent() === this.row)
-            this.row.set_child_below_sibling(this._dropSlot, sibling);
-        else
-            this.row.set_child_above_sibling(this._dropSlot, null);
+        const exchange = starting && original?._slot.visible && this._dropSlotsAdjacent(original._slot, this._dropSlot);
+        if (exchange)
+            this._dropGapLength = this._dropSlotLength(original._slot);
+        this._moveDropLength(this._dropSlot, this._dropGapLength ?? this._dropPitch, !exchange && this._canAnimateApps());
         this._syncOverflow();
-        if (animate)
-            easeActor(this._dropSlot, {[this._length]: APP_PITCH * scale, duration: APP_ADD_DURATION}, EMPHASIZED_DECELERATE);
-        else
-            this._dropSlot[this._length] = APP_PITCH * scale;
     }
 
     clearDrop(immediate = false) {
-        if (!this._dropSlot && !this._dropSource)
+        if (!this._dropSource || (!immediate && (this._dropAccepted || !this._dropSlot)))
             return;
-        if (this._dropAccepted && !immediate)
-            return;
+        const slot = this._dropSlot;
+        const button = this._dropButton;
+        let target = button?._slot.visible && !button._overflowed ? button._slot : null;
+        const exchange = slot && target && !this._closingDropSlots.size &&
+            this._dropSlotsAdjacent(target, slot);
+        const animate = !immediate && !exchange && this._canAnimateApps();
+        // An interrupted app arrival can leave a shorter slot. Swap that
+        // length back in one frame and let the app finish growing.
+        const length = exchange && !immediate
+            ? this._dropSlotLength(slot) + this._dropSlotLength(target) : this._dropPitch;
         this._dropPositionIndex = null;
         this._dropAccepted = false;
-        this._dropSource = null;
         this._dropApp = null;
-        const animate = !immediate && this._canAnimateApps();
-        for (const button of this.buttons.values()) {
-            if (!button._dropCollapsed)
-                continue;
-            button._dropCollapsed = false;
-            this._animateButton(button, true, animate);
-        }
-        const slot = this._dropSlot;
-        if (slot) {
-            slot.remove_all_transitions();
-            // Retain the actor until its closing animation completes, so re-entry
-            // reverses the same gap and teardown can always stop its transition.
-            if (animate) {
-                easeActor(slot, {[this._length]: 0, duration: APP_REMOVE_DURATION,
-                    onComplete: () => {
-                        this._dropSlot = null;
-                        slot.destroy();
-                        this._syncOverflow();
-                    }}, STANDARD_ACCELERATE);
-            } else {
-                this._dropSlot = null;
-                slot.destroy();
+        this._dropSlot = null;
+        if (slot)
+            this._closingDropSlots.add(slot);
+        if (target && animate) {
+            button.set_scale(0.6, 0.6);
+            easeActor(button, {scale_x: 1, scale_y: 1, opacity: 255, duration: APP_ADD_DURATION}, EMPHASIZED_DECELERATE);
+        } else if (animate && button?._overflowed) {
+            // Transfer the gap's space to the slot that overflow will reveal
+            // when the reserve ends. The full-size app stays hidden until then.
+            const next = this.buttons.get(this._hiddenApps[0]?.get_id())?._slot;
+            if (next) {
+                target = new St.Bin({[this._length]: 0});
+                this.row.insert_child_below(target, next);
+                this._closingDropSlots.add(target);
             }
         }
+        this._moveDropLength(target, length, animate);
         if (!this._destroying && this.feature._enabled)
             this._syncOverflow();
     }

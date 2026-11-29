@@ -35,7 +35,7 @@ New keys in `org.gnome.shell.extensions.andromeda` (no `dark-theme-enabled`: sch
 
 The feature writes only `org.gnome.desktop.interface color-scheme` (`prefer-dark` / `default`).
 `extension.js`: feature `dark-theme` → `features/darkTheme.js` `DarkThemeFeature`, modes
-`['user', 'unlock-dialog']` (it must see the lock), and `_featureKey('dark-theme')` returns null.
+`['user', 'unlock-dialog']`, and `_featureKey('dark-theme')` returns null.
 
 ## Schedule
 
@@ -56,22 +56,19 @@ schedule key changes, location / time zone changes and resume (all three are alr
 `watchSky()` reports), and after every change. Monotonic timers stop during suspend, so always
 compute from wall-clock time when re-arming.
 
-## Applying a change (Android's "wait for screen off")
+## Applying a change (Rev 4)
 
-- On `enable()` in the `user` mode (sign in, extension turned on): apply the desired state at once,
+- On `enable()`: apply the desired state at once,
   unless an unexpired override exists (then apply the override).
-- When the user changes `dark-theme-schedule` or the custom times: clear the override and apply at once.
-- When a scheduled change comes due: clear the override. If the new desired state equals the
-  current `color-scheme`, nothing else happens. Otherwise mark it **pending** and apply it at the
-  first of: the screen locked (after the lock screen is fully up, `Main.screenShield` locked), the
-  monitors entering power save (Mutter's monitor manager power-save mode leaves ON; verify the
-  signal name on GNOME 51), or resume from suspend. If the screen is already locked or blanked when
-  it comes due, apply at once.
-- When `color-scheme` changes and the feature didn't write it (stock Dark Style tile, GNOME
+- When the user edits the schedule or a scheduled change comes due, clear the override and apply
+  the desired state at once.
+- On resume and on location or time zone changes, apply the state for the current time and re-arm
+  the timer. Honor an unexpired override.
+- For an external `color-scheme` change (stock Dark Style tile, GNOME
   Settings, our prefs switch, `gsettings`): if a schedule is active and the new value differs from
   the desired one, store `dark-theme-override` (`on`/`off`) with `-until` = the next scheduled
-  change; if it equals the desired one, clear the override. Drop any pending change. Track your own
-  writes by value, not by a flag around `set_string` (the change signal can arrive later).
+  change. Clear the override if the new value matches the desired one. Track the feature's own
+  writes by value so a delayed change signal can still be recognized.
 - An override whose `-until` is in the past at enable is cleared.
 
 **Other writers.** If Night Theme Switcher is enabled (its uuid in `org.gnome.shell
@@ -91,7 +88,7 @@ its `subtitle`:
 | none or passive | | none (`null`) |
 
 Times use `org.gnome.desktop.interface clock-format` (`%-I:%M %p` or `%H:%M`, as `watchSky().format()`).
-With a pending change the subtitle still reflects the current state (Android does the same).
+The subtitle reflects the current state, including a manual override.
 `disable()` sets the subtitle back to `null`. Clicking the tile is stock: it writes `color-scheme`,
 and the override logic above handles it.
 
@@ -115,10 +112,11 @@ If spec 65's settings search index is on master when this lands, add these rows 
 
 ## Probe
 
-Add steps: schedule `custom` with a window that contains now → dark at enable; flip a schedule key
-→ applies at once; a due change while unlocked stays pending, then applies on lock; a manual
-`color-scheme` write stores an override and the subtitle matches; schedule `none` clears the
-subtitle. No probe steps that wait for real sunset.
+Enable with a custom window that contains the current time and check that it turns dark. Change a
+schedule key and check that it applies at once. Simulate a boundary while unlocked with the display
+on and check that the scheme and subtitle update immediately. Check that a manual `color-scheme`
+write stores an override until the next boundary and updates the subtitle. Set `none` and check that
+the subtitle clears.
 
 ## Rev 1: Power Saver (user request 2026-11-15)
 
@@ -157,3 +155,31 @@ profile to power-saver and back (or fake `PowerSaverWatch`), check `color-scheme
 Spec 81: while a time-of-day slideshow wallpaper is set and the schedule isn't None, the wallpaper's dark
 and light images replace Sunset to sunrise / Custom time as the source, and its changes apply at once
 (no waiting for screen off). Overrides, Power Saver and Night Theme Switcher rules are unchanged.
+
+## Rev 3: apply a pending change when the user is idle (2026-11-29, superseded by Rev 4)
+
+Reported: Sunset to sunrise stayed dark hours after sunrise, the tile still reading "Until sunrise".
+Cause: a scheduled change waits for lock, blank or resume, and none of them came: Keep display on
+(`lib/keepDisplayOn.js`) holds an idle inhibitor, so the screen never blanked or locked. A desktop
+in continuous use, or one where a video or music player inhibits idle, has the same problem.
+
+A pending change now also applies after **60 s with no user input**, measured with Mutter's core
+idle monitor (`global.backend.get_core_idle_monitor()`), which counts input only and ignores idle
+inhibitors. One idle watch (`add_idle_watch(60000, ...)`) while the feature is enabled, removed in
+`disable()`; its callback runs the existing pending-apply path. When a change comes due and the
+user has already been idle 60 s or more (`get_idletime()`), it applies at once, like a locked or
+blanked screen. Lock, blank and resume keep applying at once. No timer, no polling. Everything
+else (overrides, Power Saver, passive mode, wallpaper schedules, subtitles) is unchanged.
+
+## Rev 4: scheduled changes apply at once (user decision 2026-11-29)
+
+The user wants the theme to flip while they're working, as ChromeOS does, so the Android
+"wait for screen off" rule is gone. Rev 4 replaces Rev 3 and the original "Applying a change" waiting rules:
+
+- When a scheduled change comes due: clear the override and apply the desired state at once.
+- No pending state: no lock, blank, idle or resume waiting. Remove the idle watches (Rev 3), the
+  display power-save watch (Mutter DisplayConfig `PowerSaveMode` and `power-save-mode-changed`) and the
+  screen shield signals that only served it. Resume and location / time zone changes still re-arm the
+  timer and apply the current desired state at once (a change missed during suspend applies on resume).
+- Unchanged: overrides from a manual toggle last until the next scheduled change; Power Saver (Rev 1),
+  time-of-day wallpapers (Rev 2), passive mode with Night Theme Switcher, tile subtitles and preferences.

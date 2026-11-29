@@ -31,13 +31,23 @@
     },
     "status-icon-gaps": {
       "globs": ["features/statusIcons.js", "lib/statusIconGaps.js", "lib/statusIconInk.js",
-        "lib/statusMirror.js", "tools/status-icon-gaps-test.js"],
+        "lib/statusMirror.js", "icons/andromeda-bluetooth-connected-symbolic.svg", "tools/status-icon-gaps-test.js"],
       "css": ["andromeda-status-indicators"],
       "steps": ["statusIconGaps"],
       "modes": [],
       "needs": [],
       "scaled": true,
       "secs": {"statusIconGaps": 4}
+    },
+    "axb35-power": {
+      "globs": ["features/statusIcons.js", "lib/panelOrder.js", "lib/menuOwner.js", "features/dynamicColor.js",
+        "tools/probe/probe-ext/axb35PowerLook.js"],
+      "css": ["axb35-power-"],
+      "steps": ["axb35PowerLook"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"axb35PowerLook": 12}
     },
     "panel-arrival": {
       "globs": ["features/panelOverflow.js", "features/tote.js", "features/quickSharePanelBase.js",
@@ -76,11 +86,11 @@
     "taskbar": {
       "globs": ["features/taskbar.js", "features/taskbarPreviews.js", "lib/taskbarOverflow.js", "tools/probe/taskbar-window.js"],
       "css": ["andromeda-taskbar", "andromeda-hover-preview", "andromeda-task-preview"],
-      "steps": ["taskbar"],
+      "steps": ["taskbar", "taskbarDragStill", "taskbarDragSlide", "taskbarPressSquish"],
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"taskbar": 74}
+      "secs": {"taskbar": 74, "taskbarDragStill": 8, "taskbarDragSlide": 7, "taskbarPressSquish": 7}
     },
     "taskbar-preview-hover": {
       "globs": ["features/taskbarPreviews.js", "tools/probe/taskbar-window.js", "tools/probe/recentFeatures.js"],

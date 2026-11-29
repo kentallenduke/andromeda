@@ -9432,13 +9432,13 @@ for (const kind of ['bouncy-ball', 'eyes', 'fly']) {
         item.config.extra === 'retained' && menus.at(-1).closes === 0,
     'switching low gravity on saves live and keeps the ball menu open');
     const sizes = rows[2];
-    assert(sizes.rows.map(row => row.label).join() === 'Small,Medium,Large' &&
-        sizes.rows.map(row => row.ornament).join() === '0,2,0' && !sizes.actor.visible,
-    'three sizes check the default Medium and start collapsed');
+    assert(sizes.rows.map(row => row.label).join() === 'Small,Medium,Large,Extra large' &&
+        sizes.rows.map(row => row.ornament).join() === '0,2,0,0' && !sizes.actor.visible,
+    'four sizes check the default Medium and start collapsed');
     rows[1].activate();
-    assert(sizes.actor.visible && rows[1].arrow.rotation_angle_z === 180, 'Size expands the three checked menu choices');
-    await sizes.rows[2].callback();
-    assert(item.config.ballSize === 'large' && writes === 2 && saved.at(-1) === item.config && item.config.lowGravity,
+    assert(sizes.actor.visible && rows[1].arrow.rotation_angle_z === 180, 'Size expands the four menu choices');
+    await sizes.rows[3].callback();
+    assert(item.config.ballSize === 'xlarge' && writes === 2 && saved.at(-1) === item.config && item.config.lowGravity,
         'size changes go through the content saveConfig callback and preserve unrelated config');
     const swatches = rows[5].children[0].children.flatMap(row => row.children);
     assert(swatches.length === 7 && swatches.map(button => button.accessible_name).join() === 'Red,Orange,Yellow,Green,Blue,Purple,Basketball' &&
@@ -9458,15 +9458,15 @@ for (const kind of ['bouncy-ball', 'eyes', 'fly']) {
     const basketballChoices = rows[5].children[0].children.flatMap(row => row.children);
     assert(basketballChoices[6].style_class.includes(' selected'), 'reopened palette checks the Basketball swatch');
     basketballChoices[4].emit('clicked');
-    assert(item.config.ballColor === 'blue' && item.config.ballSize === 'large' && writes === 4 && menus.at(-1).closes === 1,
+    assert(item.config.ballColor === 'blue' && item.config.ballSize === 'xlarge' && writes === 4 && menus.at(-1).closes === 1,
         'a color swatch saves live through saveConfig and closes the menu');
     feature.itemMenu(actor);
     assert(menus.at(-1).sourceActor === actor && menus.at(-1)._boxPointer.anchor === actor &&
-        rows[2].rows.map(row => row.ornament).join() === '0,0,2' && rows[3].state &&
+        rows[2].rows.map(row => row.ornament).join() === '0,0,0,2' && rows[3].state &&
         rows[5].children[0].children.flatMap(row => row.children)[4].style_class.includes(' selected'),
     'home-card menu offers the same choices and reflects saved size, gravity and color');
     rows[3].activate();
-    assert(!rows[3].state && item.config.lowGravity === false && item.config.ballSize === 'large' &&
+    assert(!rows[3].state && item.config.lowGravity === false && item.config.ballSize === 'xlarge' &&
         item.config.ballColor === 'blue' && writes === 5 && menus.at(-1).closes === 0,
     'switching low gravity off preserves size and color and keeps the home-card menu open');
     await rows[0].callback();

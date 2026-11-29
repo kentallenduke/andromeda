@@ -47,6 +47,7 @@ import {soundToggles} from './soundToggles.js';
 import {appMenuProbe} from './appMenu.js';
 import {appOverride} from './appOverride.js';
 import {appWindowShape} from './appWindowShape.js';
+import {axb35PowerLook} from './axb35PowerLook.js';
 import {sessionRestore} from './sessionRestore.js';
 import {shellErrorLines, shellLogLines} from './shellLog.js';
 import {interactionPerf, qsStyleChain, spawnPerfWindows, tapKey, titlebarDragStart} from './interactionPerf.js';
@@ -4922,7 +4923,7 @@ async function desktopAppDrop(ext, check) {
         button(Clutter.ButtonState.RELEASED);
         await until('drag releases grab, feedback and taskbar gap', () => !draggable._grab &&
             !draggable._dragActor && !feature._appDrag && !feature._outline.visible && !feature._folderAccept &&
-            !taskbar._dragging && taskbar._bars.every(value => !value._dropSlot));
+            !taskbar._dragging && taskbar._bars.every(value => !value._dropSlot && !value._closingDropSlots.size));
         for (const [actor, id] of watched) {
             if (!destroyed.has(actor))
                 actor.disconnect(id);
@@ -5858,11 +5859,18 @@ async function statusIconGaps(ext, check) {
         const feature = await featureReady(ext, 'status-icons');
         check('status icons: Quick Settings row and SVG renderer ready', await poll(() => {
             const qs = Main.panel.statusArea.quickSettings;
-            return qs?._indicators?.mapped && !!qs._system && !!feature._rsvg &&
+            return qs?._indicators?.mapped && !!qs._system && !!feature._rsvg && !feature._retryId &&
                 (greeter || !Main.layoutManager._startingUp);
         }, 5000));
         const qs = Main.panel.statusArea.quickSettings;
         const row = qs._indicators;
+        const bluetoothIndicator = qs._bluetooth?._indicator;
+        const connectedFile = Gio.File.new_for_path(`${ext.path}/icons/andromeda-bluetooth-connected-symbolic.svg`);
+        if (bluetoothIndicator) {
+            const icon = bluetoothIndicator.gicon;
+            check('status icons: Bluetooth indicator uses the connected SVG',
+                icon instanceof Gio.FileIcon && icon.get_file().equal(connectedFile));
+        }
         const fixtureIcon = name => new St.Icon({icon_name: name, style_class: 'system-status-icon'});
         const addGroup = (...leaves) => {
             const group = new SystemIndicator();
@@ -5877,7 +5885,8 @@ async function statusIconGaps(ext, check) {
         // themed glyphs and a percentage inside and across external indicator groups.
         const wired = fixtureIcon('network-wired-symbolic');
         const bluetooth = fixtureIcon('bluetooth-active-symbolic');
-        addGroup(wired, bluetooth);
+        const connected = new St.Icon({gicon: new Gio.FileIcon({file: connectedFile}), style_class: 'system-status-icon'});
+        addGroup(wired, bluetooth, connected);
         const battery = fixtureIcon('battery-level-90-symbolic');
         const percentage = new St.Label({text: '90%', style: 'color: inherit;'});
         const power = addGroup(battery, percentage);
@@ -5891,7 +5900,7 @@ async function statusIconGaps(ext, check) {
             return poll(() => !feature._gapLater);
         };
         const settled = await settle();
-        const fixtures = [wired, bluetooth, battery, percentage];
+        const fixtures = [wired, bluetooth, connected, battery, percentage];
         // A themed icon can still be loading its texture, which queues one more relayout.
         const allocatedStart = GLib.get_monotonic_time();
         const allocated = await poll(() => fixtures.every(actor => actor.mapped && actor.has_allocation()), 2000);
@@ -5911,6 +5920,9 @@ async function statusIconGaps(ext, check) {
         const wiredInk = widthFraction(wired), bluetoothInk = widthFraction(bluetooth);
         check('status icons: Bluetooth ink is narrower than wired ink',
             bluetoothInk < wiredInk && bluetoothInk > 0, {bluetoothInk, wiredInk});
+        const connectedInk = widthFraction(connected);
+        check('status icons: connected Bluetooth ink is wider than stock Bluetooth ink',
+            connectedInk > bluetoothInk && connectedInk < 1, {connectedInk, bluetoothInk});
 
         const isLeaf = actor => actor instanceof St.Icon || actor instanceof St.Label ||
             !!actor._andromedaCreateStatusMirror;
@@ -5968,6 +5980,9 @@ async function statusIconGaps(ext, check) {
         settings.set_boolean(key, false);
         check('status icons: feature disabled', await poll(() => !ext.stateObj._features.has('status-icons')));
         await paintFrame();
+        if (bluetoothIndicator)
+            check('status icons: disable restores the stock Bluetooth indicator',
+                bluetoothIndicator.icon_name === 'bluetooth-active-symbolic');
         const allLeaves = actor => isLeaf(actor) ? [actor] : actor.get_children().flatMap(allLeaves);
         const leaves = allLeaves(row);
         check('status icons: disable restores leaf styles and removes the spacing class',
@@ -17693,6 +17708,337 @@ async function taskbarMove(pointer, x, y) {
     await paintFrame();
 }
 
+async function taskbarDrag(ext, check, slide) {
+    const name = slide ? 'taskbarDragSlide' : 'taskbarDragStill';
+    if (GLib.getenv('GSETTINGS_BACKEND') !== 'keyfile')
+        throw new Error(`${name}: requires the isolated settings backend`);
+    const settings = ext.stateObj._settings;
+    const keys = ['taskbar-enabled', 'taskbar-always-show', 'taskbar-position'];
+    const saved = keys.map(key => [key, settings.get_user_value(key)]);
+    const favorites = global.settings.get_user_value('favorite-apps');
+    const scale = Number(GLib.getenv('PROBE_SCALE') || 1);
+    const restoreScale = Math.abs(global.display.get_monitor_scale(Main.layoutManager.primaryIndex) - scale) < 0.01
+        ? null : await probeScale(check, scale);
+    const seat = global.stage.context.get_backend().get_default_seat();
+    const pointer = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+    const keyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+    const now = () => GLib.get_monotonic_time();
+    const press = state => pointer.notify_button(now(), Clutter.BUTTON_PRIMARY, state);
+    const escape = () => {
+        keyboard.notify_keyval(now(), Clutter.KEY_Escape, Clutter.KeyState.PRESSED);
+        keyboard.notify_keyval(now(), Clutter.KEY_Escape, Clutter.KeyState.RELEASED);
+    };
+    const until = async (label, predicate) => {
+        const ready = await poll(predicate, 6000, 20);
+        check(label, ready);
+        if (!ready)
+            throw new Error(label);
+    };
+    const files = [];
+    let feature, source, pressed = false;
+    try {
+        check(`${name}: requested monitor scale applied`,
+            Math.abs(global.display.get_monitor_scale(Main.layoutManager.primaryIndex) - scale) < 0.01);
+        const directory = Gio.File.new_for_path(`${GLib.get_user_data_dir()}/applications`);
+        GLib.mkdir_with_parents(directory.get_path(), 0o755);
+        const prefix = `andromeda-taskbar-drag-${GLib.uuid_string_random()}`;
+        for (let i = 0; i < 3; i++) {
+            const file = directory.get_child(`${prefix}-${i}.desktop`);
+            GLib.file_set_contents(file.get_path(), `[Desktop Entry]\nType=Application\nName=Taskbar drag fixture ${i}\n` +
+                'Exec=true\nIcon=utilities-terminal\n');
+            files.push(file);
+        }
+        const ids = files.map(file => file.get_basename());
+        await until(`${name}: fixture desktop entries installed`, () =>
+            ids.every(id => Shell.AppSystem.get_default().lookup_app(id)));
+        global.settings.set_strv('favorite-apps', ids);
+        Main.overview.hide();
+        ext.stateObj._features.get('app-drawer')?.close(false);
+        Main.panel.statusArea.quickSettings.menu.close({animate: false});
+        settings.set_boolean('taskbar-always-show', true);
+        settings.set_boolean('taskbar-enabled', true);
+        await featureReady(ext, 'taskbar');
+        feature = ext.stateObj._features.get('taskbar');
+        feature.closeMenus();
+        await taskbarInputReady(check, name);
+        await motionPreferenceSettled(ext);
+
+        for (const edge of ['bottom', 'left']) {
+            const label = `${name} ${edge}`;
+            settings.set_string('taskbar-position', edge);
+            let bar, pinned;
+            await until(`${label}: pinned fixture slots settled`, () => {
+                bar = feature._bars.find(item => item.monitorIndex === Main.layoutManager.primaryIndex);
+                pinned = ids.map(id => bar?.buttons.get(id));
+                return bar?._edgeName === edge && bar._alwaysShow && bar._canAnimateApps() &&
+                    bar._overflowLater === 0 && bar.row.has_allocation() && pinned.every(button =>
+                        button?.mapped && !button._overflowed && button._slot.has_allocation() &&
+                        !button._slotAnimating && !button.get_transition(bar._side ? 'translation-y' : 'translation-x'));
+            });
+            const [button, target] = pinned;
+            source = button;
+            const [start, end] = bar._side ? ['y1', 'y2'] : ['x1', 'x2'];
+            const axis = bar._side ? 1 : 0;
+            const buttons = [...bar.buttons.values()].filter(app => app !== source && !app._overflowed);
+            const sample = () => {
+                const row = bar.row.allocation;
+                return {length: row[end] - row[start], positions: buttons.map(app => row[start] + app._slot.allocation[start])};
+            };
+            const record = async action => {
+                const frames = [sample()];
+                const id = global.stage.connect('after-paint', () => frames.push(sample()));
+                try {
+                    await action();
+                    await paintFrame();
+                    return frames;
+                } finally {
+                    global.stage.disconnect(id);
+                }
+            };
+            const center = actor => {
+                const {x, y, width, height} = allocatedBounds(actor);
+                return [Math.round(x + width / 2), Math.round(y + height / 2)];
+            };
+            const startPoint = center(source);
+            await taskbarMove(pointer, ...startPoint);
+            press(Clutter.ButtonState.PRESSED);
+            pressed = true;
+            await wait(240);
+            const startFrames = await record(async () => {
+                const point = [...startPoint];
+                // Cross the drag threshold while staying at the original slot's index.
+                const cross = (bar._side ? 1 : -1) * St.ThemeContext.get_for_stage(global.stage).scale_factor;
+                point[1 - axis] += 12 * cross;
+                await taskbarMove(pointer, ...point);
+                await until(`${label}: drag recognized`, () => source._dragging);
+                // Shell handles drop targets on motion after recognition.
+                point[1 - axis] += 4 * cross;
+                await taskbarMove(pointer, ...point);
+                await until(`${label}: drag started in the original slot`, () =>
+                    source._dragging && bar._dropPositionIndex === 0);
+                if (!slide)
+                    await wait(300);
+            });
+            const baseline = startFrames[0];
+            const still = frame => Math.abs(frame.length - baseline.length) <= 1 &&
+                frame.positions.every((value, i) => Math.abs(value - baseline.positions[i]) <= 1);
+            if (slide) {
+                const point = center(target);
+                const direction = Math.sign(point[axis] - startPoint[axis]);
+                const pitch = Math.round(64 * St.ThemeContext.get_for_stage(global.stage).scale_factor);
+                point[axis] += direction * pitch / 4;
+                const frames = await record(async () => {
+                    await taskbarMove(pointer, ...point);
+                    await until(`${label}: gap settled one slot over`, () =>
+                        bar._dropPositionIndex === 1 && !bar._dropTimeline);
+                });
+                const index = buttons.indexOf(target);
+                const distances = frames.map(frame => direction * (baseline.positions[index] - frame.positions[index]));
+                check(`${label}: passed icon slides one pitch`,
+                    distances.some(distance => distance > 1 && distance < pitch - 1) &&
+                    distances.every((distance, i) => !i || distance >= distances[i - 1] - 1) &&
+                    Math.abs(distances.at(-1) - pitch) <= 1, {distances, pitch});
+                check(`${label}: row length and other icons hold still`, frames.every(frame =>
+                    Math.abs(frame.length - baseline.length) <= 1 && frame.positions.every((value, i) =>
+                        i === index || Math.abs(value - baseline.positions[i]) <= 1)), {baseline, frames});
+            } else {
+                check(`${label}: drag start holds the row still for 300 ms`, startFrames.every(still), startFrames);
+            }
+            const cancelFrames = await record(async () => {
+                escape();
+                await until(`${label}: Escape cancels the drag and clears the gaps`, () =>
+                    !source._dragging && !source._draggable._dragActor && !bar._dropSlot && !bar._closingDropSlots.size);
+                if (!slide)
+                    await wait(300);
+            });
+            press(Clutter.ButtonState.RELEASED);
+            pressed = false;
+            await paintFrame();
+            if (!slide)
+                check(`${label}: Escape holds the row still`, cancelFrames.every(still), cancelFrames);
+        }
+    } finally {
+        if (pressed) {
+            escape();
+            press(Clutter.ButtonState.RELEASED);
+            await poll(() => !source?._dragging, 3000);
+        }
+        feature?._cancelDrags();
+        keyboard.run_dispose();
+        pointer.run_dispose();
+        for (const [key, value] of saved)
+            value ? settings.set_value(key, value) : settings.reset(key);
+        if (favorites)
+            global.settings.set_value('favorite-apps', favorites);
+        else
+            global.settings.reset('favorite-apps');
+        for (const file of files)
+            file.delete(null);
+        await featureReady(ext);
+        await restoreScale?.();
+    }
+}
+
+async function taskbarPressSquish(ext, check) {
+    const name = 'taskbarPressSquish';
+    if (GLib.getenv('GSETTINGS_BACKEND') !== 'keyfile')
+        throw new Error(`${name}: requires the isolated settings backend`);
+    const {_settings: settings, _features: features} = ext.stateObj;
+    const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+    const keys = ['taskbar-enabled', 'taskbar-always-show', 'taskbar-position',
+        'app-drawer-enabled', 'drawer-web-suggestions-asked', 'phone-enabled'];
+    const saved = [...keys.map(key => [settings, key]), [desktop, 'enable-animations'], [global.settings, 'favorite-apps']]
+        .map(([store, key]) => [store, key, store.get_user_value(key)]);
+    const scale = Number(GLib.getenv('PROBE_SCALE') || 1);
+    const monitorScale = () => global.display.get_monitor_scale(Main.layoutManager.primaryIndex);
+    const uiScale = () => St.ThemeContext.get_for_stage(global.stage).scale_factor;
+    const expectedUiScale = scale === 2 ? 2 : 1;
+    const seat = global.stage.context.get_backend().get_default_seat();
+    const pointer = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+    const keyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+    let pressed = false, feature, file, restoreScale;
+    const press = state => {
+        pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, state);
+        pressed = state === Clutter.ButtonState.PRESSED;
+    };
+    const until = async (label, predicate, timeout = 6000) => {
+        const ready = await poll(predicate, timeout);
+        check(label, ready);
+        if (!ready)
+            throw new Error(label);
+    };
+    const hold = async button => {
+        const {x, y, width, height} = allocatedBounds(button);
+        const point = [x + width / 2, y + height / 2];
+        await taskbarMove(pointer, ...point);
+        press(Clutter.ButtonState.PRESSED);
+        await wait(Math.max(200, Math.ceil(adjustAnimationTime(100)) + 30));
+        return point;
+    };
+    const closePanels = () => {
+        features.get('app-drawer')?.close(false);
+        features.get('phone')?.close(false);
+        feature?.closeMenus();
+    };
+
+    try {
+        if (Math.abs(monitorScale() - scale) >= 0.01 || uiScale() !== expectedUiScale) {
+            restoreScale = await probeScale(check, scale, false, scale === 2 ? 2 : null);
+            await paintFrame();
+        }
+        check(`${name}: requested monitor and text scale applied`, Math.abs(monitorScale() - scale) < 0.01 &&
+            uiScale() === expectedUiScale &&
+            desktop.get_double('text-scaling-factor') === Number(GLib.getenv('PROBE_TEXT_SCALE') || 1),
+            {monitor: monitorScale(), ui: uiScale(), text: desktop.get_double('text-scaling-factor')});
+
+        const directory = `${GLib.get_user_data_dir()}/applications`;
+        GLib.mkdir_with_parents(directory, 0o755);
+        const id = `andromeda-taskbar-press-${GLib.uuid_string_random()}.desktop`;
+        file = Gio.File.new_for_path(`${directory}/${id}`);
+        GLib.file_set_contents(file.get_path(), '[Desktop Entry]\nType=Application\nName=Taskbar press fixture\n' +
+            'Exec=true\nIcon=utilities-terminal\n');
+        await until(`${name}: pinned fixture installed`, () => Shell.AppSystem.get_default().lookup_app(id));
+        global.settings.set_strv('favorite-apps', [id]);
+        for (const key of keys.filter(key => key !== 'taskbar-position'))
+            settings.set_boolean(key, true);
+        desktop.set_boolean('enable-animations', true);
+        Main.panel.statusArea.quickSettings.menu.close({animate: false});
+        Main.overview.hide();
+        feature = await featureReady(ext, 'taskbar');
+        await featureReady(ext, 'app-drawer');
+        await featureReady(ext, 'phone');
+        closePanels();
+        await motionPreferenceSettled(ext);
+        await until(`${name}: animations enabled`, () => St.Settings.get().enable_animations);
+
+        for (const edge of ['bottom', 'left']) {
+            const label = `${name} ${edge}`;
+            settings.set_string('taskbar-position', edge);
+            let bar, app;
+            const allocated = actor => actor?.mapped && actor.has_allocation();
+            await until(`${label}: buttons ready`, () => {
+                bar = feature._bars.find(item => item.monitorIndex === Main.layoutManager.primaryIndex);
+                app = bar?.buttons.get(id);
+                return bar?._edgeName === edge && bar._alwaysShow && !bar._hidden &&
+                    [bar.launcher, bar.phone, app].every(button => allocated(button) && button.reactive) &&
+                    [bar.launcher.child, bar.phone.child, app._iconPlate].every(allocated) && !app._slotAnimating;
+            });
+            for (const [description, button, target] of [['launcher', bar.launcher, bar.launcher.child],
+                ['Phone Link', bar.phone, bar.phone.child], ['app icon', app, app._iconPlate]]) {
+                await taskbarInputReady(check, `${label} ${description}`);
+                await hold(button);
+                check(`${label}: ${description} is squished while held`, target.scale_x < 1 && target.scale_y < 1,
+                    [target.scale_x, target.scale_y]);
+                press(Clutter.ButtonState.RELEASED);
+                // Allow the 800/0.6 spring to settle, plus time to dispatch the release and paint.
+                await until(`${label}: ${description} springs back on release`,
+                    () => target.scale_x === 1 && target.scale_y === 1, adjustAnimationTime(300) + 60);
+                closePanels();
+                await paintFrame();
+            }
+
+            await taskbarInputReady(check, label);
+            const plate = app._iconPlate;
+            const draggable = app._draggable;
+            const [x, y] = await hold(app);
+            check(`${label}: plate still squished before drag`, plate.scale_x < 1, plate.scale_x);
+            const width = plate.allocation.get_width();
+            let sourceScale, sourceOpacity;
+            let heldScale, spriteStartScale;
+            const beginId = draggable.connect('drag-begin', () => {
+                sourceScale = plate.scale_x;
+                sourceOpacity = app.opacity;
+                heldScale = app._dragStartScale;
+            });
+            // Shell adds the sprite right after getDragActor(); record the scale it starts at.
+            const addedId = Main.uiGroup.connect('child-added', (_group, child) => {
+                if (heldScale !== undefined && spriteStartScale === undefined)
+                    spriteStartScale = child.scale_x;
+            });
+            try {
+                const offset = 12 * uiScale();
+                await taskbarMove(pointer, edge === 'left' ? x + offset : x, edge === 'bottom' ? y - offset : y);
+                await until(`${label}: held icon starts dragging`, () => app._dragging && draggable._dragActor);
+                check(`${label}: drag starts with an unscaled, transparent source`, sourceScale === 1 &&
+                    sourceOpacity === 0 && app.opacity === 0, {sourceScale, sourceOpacity, opacity: app.opacity});
+                const sprite = draggable._dragActor;
+                check(`${label}: drag sprite starts at the held scale`, heldScale < 1 &&
+                    Math.abs(spriteStartScale - heldScale) < 0.001, {heldScale, spriteStartScale});
+                await until(`${label}: drag sprite springs back to full scale`, () =>
+                    draggable._dragActor === sprite && sprite.scale_x === 1 && sprite.scale_y === 1,
+                adjustAnimationTime(300) + 60);
+                const [spriteWidth] = sprite.get_transformed_size();
+                check(`${label}: settled drag sprite matches the source width`,
+                    Math.abs(spriteWidth - width) <= 0.5, {spriteWidth, width});
+            } finally {
+                draggable.disconnect(beginId);
+                Main.uiGroup.disconnect(addedId);
+            }
+            tapKey(keyboard, Clutter.KEY_Escape);
+            await until(`${label}: drag cancels`, () => !app._dragging && !draggable._dragActor && !draggable._grab);
+            press(Clutter.ButtonState.RELEASED);
+            await paintFrame();
+            check(`${label}: cancelling restores source opacity`, app.opacity === 255, app.opacity);
+        }
+    } finally {
+        if (pressed) {
+            tapKey(keyboard, Clutter.KEY_Escape);
+            press(Clutter.ButtonState.RELEASED);
+            await paintFrame();
+        }
+        feature?._cancelDrags();
+        closePanels();
+        pointer.run_dispose();
+        keyboard.run_dispose();
+        for (const [store, key, value] of saved)
+            value ? store.set_value(key, value) : store.reset(key);
+        if (file?.query_exists(null))
+            file.delete(null);
+        await featureReady(ext);
+        await restoreScale?.();
+    }
+}
+
 async function taskbarHover(feature, button, move, check, name, previews = false) {
     const monitor = Main.layoutManager.monitors[button._bar.monitorIndex];
     // Leave before measuring: closing a menu or changing focus can still move
@@ -19272,7 +19618,8 @@ async function taskbar(ext, check) {
             integrationBar._dropSlot.child instanceof St.DrawingArea);
         feature._dragMonitor.dragMotion({targetActor: global.window_group});
         await until('leaving the bar closes and destroys the placeholder', () =>
-            integrationBar._dropPositionIndex === null && !integrationBar._dropSlot);
+            integrationBar._dropPositionIndex === null && !integrationBar._dropSlot &&
+            !integrationBar._closingDropSlots.size);
         integrationBar.handleDragOver(externalSource, null, dropX());
         await until('placeholder reopens for drop', () => integrationBar._dropSlot?.width === 64 * scale);
         if (mode === 'shots') {
@@ -20134,7 +20481,7 @@ async function taskbar(ext, check) {
                 keyboard.notify_keyval(now(), Clutter.KEY_Escape, Clutter.KeyState.RELEASED);
                 await until('canceled drawer drag releases state, grab and placeholder', () =>
                     !drawerSource._dragging && !feature._dragging && !drawerSource._draggable._grab &&
-                    !integrationBar._dropSlot);
+                    !integrationBar._dropSlot && !integrationBar._closingDropSlots.size);
             });
             check('taskbar: canceling drawer drag keeps favorites',
                 global.settings.get_strv('favorite-apps').join() === dragFavorites.join());
@@ -38943,6 +39290,9 @@ async function run() {
         log('DONE');
         return;
     }
+    if (!mode || only.includes('axb35PowerLook'))
+        await step('axb35PowerLook', () => axb35PowerLook(ext, check,
+            {featureReady, paintFrame, probeDesktop, probeScale, waitForCheck}));
     if (!mode) {
         await step('qsStyleChain', async () => {
             const scale = Number(GLib.getenv('PROBE_SCALE') || 1);
@@ -39249,6 +39599,9 @@ async function run() {
     }
     if (mode === 'taskbar') {
         await step('taskbar', () => taskbar(ext, check));
+        await step('taskbarDragStill', () => taskbarDrag(ext, check, false));
+        await step('taskbarDragSlide', () => taskbarDrag(ext, check, true));
+        await step('taskbarPressSquish', () => taskbarPressSquish(ext, check));
         await step('taskbarDots', () => taskbarDots(ext, check));
         await step('quickSwitch', () => quickSwitch(ext, check));
         log('DONE');
@@ -39544,6 +39897,9 @@ async function run() {
     if (only.includes('overviewExitShift'))
         await step('overviewExitShift', () => overviewExitShift(ext, check));
     await step('taskbar', () => taskbar(ext, check));
+    await step('taskbarDragStill', () => taskbarDrag(ext, check, false));
+    await step('taskbarDragSlide', () => taskbarDrag(ext, check, true));
+    await step('taskbarPressSquish', () => taskbarPressSquish(ext, check));
     await step('taskbarPosition', () => taskbarPosition(ext, check));
     await step('taskbarDots', () => taskbarDots(ext, check));
     await step('taskbarIconMotion', async () => {

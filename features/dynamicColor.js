@@ -2001,6 +2001,37 @@ function extensionRoleRules(c, scheme, light, dark) {
     css += rule('.andromeda-unified-menu .popup-separator-menu-item .popup-separator-menu-item-separator, ' +
         '.andromeda-menus-light .andromeda-unified-menu .popup-separator-menu-item .popup-separator-menu-item-separator',
         {'background-color': ink.divider});
+    for (const prefix of ['', '.andromeda-menus-light ']) {
+        const menu = `${prefix}.andromeda-unified-menu.axb35-power-menu`;
+        const parts = (...selectors) => selectors.map(selector => `${menu} ${selector}`).join(', ');
+        const mode = '.axb35-power-mode';
+        const active = `${mode}.axb35-power-mode-active`;
+        css += rule(parts('.axb35-power-graph', '.axb35-power-graph-caption', '.axb35-power-status', mode),
+            {'background-color': tile});
+        css += rule(parts(mode, '.axb35-power-limit .axb35-power-mode-watts',
+            '.axb35-power-status .axb35-power-mode-title'), {'color': ink.text});
+        css += rule(parts('.axb35-power-header-icon'), {'background-color': iconContainer, 'color': ink.text});
+        css += rule(parts('.axb35-power-mode-icon'), {'background-color': panel, 'color': 'inherit'});
+        css += rule(parts('.axb35-power-graph'),
+            {'color': hex(c.primary), '-axb35-limit-color': rgba(c.onSurfaceVariant, 0.6)});
+        css += rule(parts('.axb35-power-muted', '.axb35-power-reading-unit'), {'color': ink.textVariant});
+        css += rule(parts(active), {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+        css += rule(parts(`${active} .axb35-power-mode-icon`),
+            {'background-color': rgba(c.onPrimary, 0.2), 'color': hex(c.onPrimary)});
+        css += rule(parts(`${active} .axb35-power-muted`), {'color': rgba(c.onPrimary, 0.85)});
+        css += rule(parts(`${active} .popup-menu-ornament`), {'color': hex(c.onPrimary)});
+        for (const [states, alpha] of [[[':hover', ':focus', ':selected', '.selected'], 0.08],
+            [[':active', ':active:hover', ':active:focus'], 0.12]]) {
+            css += rule(parts(...states.map(state => mode + state)),
+                {'background-color': tileLayer(tile, c.onSurface, scheme, alpha), 'color': ink.text});
+            css += rule(parts(...states.map(state => active + state)),
+                {'background-color': layer(c.primary, c.onPrimary, alpha), 'color': hex(c.onPrimary)});
+        }
+        const details = `${prefix}.quick-toggle-menu.chromeos-details`;
+        css += rule(`${details} .axb35-power-muted`, {'color': ink.textVariant});
+        css += rule(`${details} .chromeos-details-entry.chromeos-details-connected .axb35-power-muted`,
+            {'color': rgba(c.onPrimary, 0.85)});
+    }
     css += rule('.quick-settings-system-item .andromeda-qs-toolbar-button.andromeda-qs-power:checked',
         {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
     css += rule('.quick-settings-system-item .andromeda-qs-toolbar-button.andromeda-qs-power:checked:hover, ' +
@@ -3368,7 +3399,7 @@ export class DynamicColorFeature {
         const [gtk4, gtk3] = this._gtkDirs();
         const styles = [
             [gtk4, gtk4Css(light, dark), gtk4WindowCss],
-            [gtk3, gtk3Css(gtk3Dark ? dark : light, gtk3Dark), gtk3WindowCss],
+            [gtk3, gtk3Css(gtk3Dark ? dark : light, gtk3Dark), () => gtk3WindowCss(gtk3Dark)],
         ];
         let gtk4Changed = false;
         try {

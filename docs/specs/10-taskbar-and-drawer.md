@@ -1089,3 +1089,77 @@ Touchpad scrolling stays 1:1 with the fingers, as now.
   `drawer`): open the drawer with enough apps to scroll, send one wheel notch with the virtual pointer, check the
   value is between start and target on an early frame and lands on start + page_size^(2/3) (±1 px), then a second
   notch mid-ease ends at start + 2 steps. Run at `PROBE_SCALE=1` and `1.6666667`.
+
+## Rev — Taskbar drag without row jumps, press squish (user, 2026-11-29)
+User: "When first initiating a drag of the icons in the taskbar, the whole bottom bar icons shift before going back
+into place." "When dragging an icon in place of another, the app icon should smoothly move over to the side." And: the
+app drawer pill, the Phone Link pill and the app icons should react while clicked and held.
+
+### A. Drag start and cancel keep the row still
+Cause: the first `handleDragOver` → `TaskbarBar._showDrop` sets the source button's slot length to 0 at once
+(`original._slot[this._length] = 0`), then adds the drop gap at 0 and eases it to `APP_PITCH` over `APP_ADD_DURATION`.
+The centered row loses one pitch for a frame and grows back, so every icon jumps half a pitch and slides back.
+`clearDrop` does the reverse with unmatched timings (button 250 ms, gap 200 ms on another curve).
+- **Same place → swap in one frame.** When the source's own button collapses for the first time and the gap goes
+  where that button already is (the slot after `original._slot` is the gap's sibling, or the gap goes at the end and
+  `original._slot` is the last app slot), put the gap right there at `original._slot`'s current length, with no ease,
+  and collapse the original in the same call. The row's total length doesn't change, so nothing moves. This is the
+  normal case: `_dropPosition` leaves out the dragged app, so a pointer over its own button gives that button's index.
+- **Elsewhere → close and open together.** If the first gap opens somewhere else (e.g. a running app that isn't the
+  first running one), ease the original's slot to 0 and the gap to one pitch with the same duration and curve
+  (`APP_ADD_DURATION`, `EMPHASIZED_DECELERATE`). Keep the rule that a row that is exactly full never overflows mid-drag:
+  `_syncOverflow` counts the closing original and the opening gap as one pitch, not two.
+- **Cancel / leave the bar.** If the gap still sits next to the collapsed original, restore the original and remove the
+  gap in one frame. Otherwise the original grows and the gap shrinks with one duration and curve.
+
+### B. Moving the gap slides the icons aside
+Today a position change moves the full-size gap with `set_child_below_sibling` at once, so the icons between the old
+and new spot jump a whole pitch. Now:
+- The old gap closes and a new gap opens at the new spot with the same duration and curve (`APP_ADD_DURATION`,
+  `EMPHASIZED_DECELERATE`). The icons between them slide over smoothly, and the ones outside don't move.
+- Fast pointer moves can leave several closing gaps at once. Keep them in a set, start the new gap at
+  `APP_PITCH − Σ closing lengths` (at least 0) so the total starts at one pitch, and destroy each one when its ease
+  completes, in `clearDrop` and in teardown (stop its transition first). A reversal back onto a gap that's still
+  closing reuses that gap (it grows again from its current length) instead of adding another.
+- **Criterion:** while a drag stays over the bar, the row's total length stays within 1 px of
+  (visible app slots + 1 gap − collapsed original) × pitch, and each slot only moves one way during a single gap move
+  (no teleport, no bounce back). An equivalent approach (e.g. FLIP translations from the pre-move positions) is fine
+  if it meets this and doesn't size or restyle from allocation (AGENTS.md).
+- Side bars use the same path through `this._length`.
+
+### C. Press squish
+While a pill or app icon is pressed, it shrinks a little and springs back on release. Click actions don't change.
+The CSS `:active` tint stays.
+- Helper `addPressSquish(button, target)` (in `features/taskbar.js` next to `PillIconMotion`) watches the button's
+  `notify::pseudo-class` and follows `has_style_pseudo_class('active')`. That follows St's own pressed look, including
+  letting go when the pointer slides off while held.
+- `target.pivot_point = (0.5, 0.5)`. Press: scale 1 → **0.92** over **100 ms**, `STANDARD_DECELERATE`, via `easeActor`.
+  Release: back to 1 with `spring(scaleStiffness(800), 0.6, t)` from `lib/spring.js` on a timeline, as `_startBounce`
+  does (duration from `springDuration`, then `motionTime`/`adjustAnimationTime`). A release mid-press starts the spring
+  from the current scale. With `enable_animations` off, set the scale at once.
+- On destroy and on bar teardown, stop the ease/timeline and disconnect. On unmap, reset to scale 1 from an idle (never
+  inside the unmap).
+- Targets: the launcher pill (`this.launcher.child`), the Phone Link `phonePillStack` (so the glow shrinks with the pill),
+  and each `TaskbarAppButton`'s `_iconPlate`, overflow-menu buttons included. The launch bounce moves the plate's
+  children with `translation_*`, so the two compose. The notification dot, glow and icon shadow are inside the plate and
+  scale with it (spec 85 Layering). The running indicator doesn't scale.
+- **Drags:** stock `dnd.js` emits `drag-begin` before it reads `getDragActorSource()`'s transformed position and size,
+  so the app button saves the current scale, resets the plate to 1 for sprite placement and snap-back, and makes the
+  source transparent in the same frame. The sprite starts at the saved scale around its center and uses the release
+  spring to reach 1. It starts at full size with animations off. Cancel, drop, or sprite destruction stops the spring
+  so stock DND can take over. Drag end restores the source's opacity if drop-gap cleanup hasn't handled it.
+- No restyles: scale is a transform, so it adds no St style matching during motion.
+
+### Tests
+- Unit test for `addPressSquish` with a fake button/target: press → target eases to 0.92, release → back to 1,
+  animations off → immediate, destroy → no transition left.
+- Probe steps under `taskbar` in `tools/probe/probe-ext/extension.js`, registered in `coverage.json`:
+  - `taskbarDragStill`: start a drag on a pinned icon with the virtual pointer. For the first 300 ms, every other app
+    slot's `allocation.x1` (`y1` on a side bar) stays within 1 px. Cancel with Escape: the same check holds during
+    teardown.
+  - `taskbarDragSlide`: during a drag, move from one icon to the next one over. Sample the slot passed over each frame:
+    it moves monotonically by one pitch (±1 px), and the row's total length holds the criterion in B.
+  - `taskbarPressSquish`: press and hold on the launcher, the phone pill and an app icon: scale < 1 while held, 1 within
+    the spring time after release. A drag started after a 200 ms hold hides the source immediately, and the sprite
+    reaches the plate's unscaled width within the spring time.
+- Run at `PROBE_SCALE=1`, `1.6666667 MONITOR=2560x1600`, `2`, and with Large Text, on the bottom and a side bar.

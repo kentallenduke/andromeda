@@ -362,6 +362,92 @@ has no Chromium rules.
 Live check (manager): Brave in GTK mode, restored and maximized: the close button's glyph sits 7 px further from the
 right edge than before, all three buttons stay 32 px with the same spacing, the toolbar row isn't taller.
 
+## Rev 5 (2026-11-29): Chromium/Brave window glyphs drawn at 20 px by GTK
+User report (screenshot, desktop AW2725Q at scale 1.5): in Brave's GTK mode one stroke of the close X is heavier than
+the other, and the glyphs are smaller than in libadwaita apps such as Ptyxis (11 px vs 15 px wide). Cause, from
+`ui/gtk/nav_button_provider_gtk.cc` and a nested Brave (Brave Origin 1.100.58, GTK 4, adw-gtk3-dark): Chromium
+renders the whole button (button and image backgrounds, then its 16 px theme icon) into a bitmap at the next integer
+scale and pastes it into the window. At 1.5, when the button sits on an odd logical px (it is placed from the window's
+right edge, so this follows the window width) the bitmap lands on a half physical px in x and y; the resample keeps the
+`\` stroke sharp and smears the `/` stroke thin. Measured mirror asymmetry of the X (0 = even): 0.44 on odd-width
+windows, 0.19 on even ones, 0.01 at 1.667. Painting our own glyph on the button at 16 px gives identical pixels (same
+bitmap); a 20 px glyph is thick enough that both strokes look even at 1.5, and it is the size every other app gets
+(`-gtk-icon-size: 20px` above). The half-pixel placement itself is Chromium's and stays.
+
+So every Chromium window button gets Rev 3's treatment: the image node goes `color: transparent` (Chromium masks its
+theme icon with that color, so the icon disappears) and the button node, which keeps the header's color, draws the
+theme's own glyph through `-gtk-icontheme()` (the current icon theme, recolored like a symbolic icon) at 20 px, plus
+the hover/active circle. The button box stays 16 + 8 + 8 = 32 px (Chromium sizes the button from its 16 px icon), so
+spacing, the 7 px edge inset and the 32 px circle are unchanged.
+
+In the GTK 4 sheet, replace everything from the Rev 2 Chromium comment
+(`/* Chromium/Brave in GTK mode: it paints the button node itself and draws its own 16 px icons. */`) to the end of
+the sheet with exactly:
+```css
+/* Chromium/Brave in GTK mode: it paints the button node, the image node and then its own 16 px theme icon, masked
+   with the image's color, into one bitmap at the next integer scale. At 1.5 that bitmap can land on a half pixel and
+   leave one stroke of the X thin, so the image goes transparent (erasing the icon) and the button, which keeps the
+   header's color, draws the theme glyph at 20 px like the other apps, plus the hover/active circle. */
+.background.chromium windowcontrols > button {
+  min-width: 0; min-height: 0; padding: 0; margin: 0; background: none; box-shadow: none; }
+.background.chromium windowcontrols > button > image {
+  min-width: 0; min-height: 0; padding: 8px; color: transparent; background-image: none; }
+.background.chromium windowcontrols > button {
+  border-radius: 9999px; background-size: 20px 20px; background-position: center; background-repeat: no-repeat; }
+.background.chromium windowcontrols > button.minimize { background-image: -gtk-icontheme("window-minimize-symbolic"); }
+.background.chromium windowcontrols > button.maximize { background-image: -gtk-icontheme("window-maximize-symbolic"); }
+.background.chromium windowcontrols > button.close { background-image: -gtk-icontheme("window-close-symbolic"); }
+.background.chromium windowcontrols > button:hover {
+  background-color: color-mix(in srgb, currentColor 8%, transparent); }
+.background.chromium windowcontrols > button:active {
+  background-color: color-mix(in srgb, currentColor 16%, transparent); }
+/* Chromium keeps its window buttons inside the header node's padding (7 px, like the other apps' headers). */
+.background.chromium headerbar.titlebar { padding-left: 7px; padding-right: 7px; }
+/* Maximized: Googlebook's restore glyph. The general maximized image rule above also matches Chromium's image and
+   outranks the Chromium image rule, so this one takes its size and glyph back off. */
+.background.chromium.maximized windowcontrols > button.maximize > image {
+  color: transparent; background-image: none; min-width: 0; min-height: 0; }
+.background.chromium.maximized windowcontrols > button.maximize {
+  background-image: -gtk-recolor(url("${RESTORE_FILE}")); }
+```
+The second `.background.chromium windowcontrols > button` rule is separate on purpose: it must come after the rule
+with the `background: none` shorthand. The maximized-only `:hover`/`:active` rules of Rev 3 go (the general Chromium
+button rules cover them). Non-Chromium rules and the GTK 3 sheet are unchanged (GTK 3 still has no Chromium rules).
+
+Tests (`tools/app-window-shape-test.js`), replacing the Rev 2/3 Chromium assertions that no longer hold:
+- the Chromium image rule (`.background.chromium windowcontrols > button > image`) comes after the shared image rule
+  and has `min-width: 0`, `min-height: 0`, `padding: 8px`, `color: transparent` and `background-image: none`;
+- a later `.background.chromium windowcontrols > button` rule has `border-radius: 9999px` and
+  `background-size: 20px 20px`, and comes after the rule containing `background: none`;
+- exactly one rule each for `button.minimize`, `button.maximize`, `button.close` under `.background.chromium
+  windowcontrols > `, with `-gtk-icontheme("window-minimize-symbolic")`, `("window-maximize-symbolic")`,
+  `("window-close-symbolic")` respectively;
+- `.background.chromium windowcontrols > button:hover` has the 8% mix and `:active` the 16% mix, and no
+  `.background.chromium.maximized … :hover`/`:active` rules remain;
+- the restore glyph is still referenced only by the general maximized image rule and the Chromium maximized button
+  rule (existing selector-list check), the maximized Chromium image rule still follows the general one, and the sheet
+  contains no `16px 16px`;
+- the GTK 4 sheet still has exactly one `.background.chromium headerbar.titlebar` rule (Rev 4 check).
+
+Review round 1: adw-gtk3's GTK 4 sheet outlines the window-button image in High Contrast
+(`@media (prefers-contrast: more) { windowcontrols > button > image { box-shadow: inset 0 0 0 1px
+color-mix(in srgb, currentColor var(--border-opacity), transparent); } }`, 50% there). The transparent image color
+hides that outline in Chromium, so the button node draws it instead. Add right after the Chromium `:active` rule:
+```css
+/* High Contrast: the theme outlines the image with its color, which is transparent here, so the button does. */
+@media (prefers-contrast: more) {
+  .background.chromium windowcontrols > button {
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 50%, transparent); } }
+```
+Test: the GTK 4 sheet has exactly one `@media (prefers-contrast: more)` block; it contains a
+`.background.chromium windowcontrols > button` rule whose box-shadow is `inset 0 0 0 1px` with a 50% currentColor
+mix, and it comes after the Chromium rule with `box-shadow: none`.
+
+Live check (manager): Brave in GTK mode in a nested shell at 1.5 (3840x2160) and 1.667 (2560x1600), restored on an
+odd and an even window width, and maximized: minimize, maximize/restore and close glyphs 20 px, both strokes of the X
+equally heavy, glyph color = the header's foreground, 8%/16% circle on hover/press, buttons 32 px apart as before, no
+stock 16 px icon showing through. Libadwaita/GTK 4 apps unchanged.
+
 ## Window radius used by the Shell
 `lib/splitDivider.js` (`ADWAITA_WINDOW_RADIUS = 15`, spec 73 Rev 6) and `lib/windowFillets.js` cut their corner
 caps to the app windows' radius. Export `appWindowRadius(settings)` from `lib/appWindowShape.js`: 16 while the
@@ -388,3 +474,119 @@ settings in if they don't. Reading it at construction is enough (apps must be re
   libadwaita window and a GTK 3 window with a header bar in a nested shell at scale 1, 1.667 and 2 and with Large
   Text match board Main (GTK 3: top corners only); square corners when maximized or tiled; a split-view app keeps
   working headers.
+
+## Rev 6 (2026-11-29): Googlebook window shadows and border
+User request (2026-11-29): match the drop shadows on application windows to the Googlebook's.
+
+**Source** (the Googlebook's Android WM Shell, as shipped): `DesktopModeWindowDecoration` gives every freeform (not
+maximized) app window two box shadows plus a 1 dp border through SurfaceFlinger: the styles
+`BoxShadowParamsKey{Focused,Unfocused}` + `BoxShadowParamsAmbient{Focused,Unfocused}` and
+`BorderSettings{Focused,Unfocused}{Light,Dark}`, the border chosen from the app's theme. The path is gated by the
+`com.android.window.flags.enable_freeform_box_shadows_v2` flag, which is **enabled** on the device, so the older
+single `shadow_radius` path (`freeform_decor_shadow_{focused,unfocused}_thickness` 20/5 dp) is unused.
+`DesktopConfigImpl.useWindowShadow()` is true for unfocused windows too (`persist.wm.debug.desktop_use_window_shadows`
+defaults to true). Values from WM Shell `res/values/styles.xml`; the desktop overlay overrides none of them:
+
+| Style | blur | offset y | spread | color |
+|---|---|---|---|---|
+| BoxShadowParamsKeyFocused | 24 dp | 0 | 0 | `#19000000` (black 9.8%) |
+| BoxShadowParamsAmbientFocused | 24 dp | 16 dp | 0 | `#33000000` (black 20%) |
+| BoxShadowParamsKeyUnfocused | 12 dp | 0 | 0 | `#0a000000` (black 3.9%) |
+| BoxShadowParamsAmbientUnfocused | 12 dp | 6 dp | 0 | `#1f000000` (black 12.2%) |
+| BorderSettingsFocusedLight | 1 dp stroke | | | `#4dbdc1c6` (#bdc1c6 at 30.2%) |
+| BorderSettingsUnfocusedLight | 1 dp stroke | | | `#32bdc1c6` (#bdc1c6 at 19.6%) |
+| BorderSettingsFocusedDark | 1 dp stroke | | | `#579aa0a6` (#9aa0a6 at 34.1%) |
+| BorderSettingsUnfocusedDark | 1 dp stroke | | | `#339aa0a6` (#9aa0a6 at 20%) |
+
+All offsets x are 0. As everywhere in this spec, 1 dp = 1 logical px, and Android's blur radius is used as the CSS
+blur radius. The border becomes an outer 1 px ring (`0 0 0 1px`), which is where Adwaita already draws its 5% ring.
+
+**Stock today** (libadwaita 1.10 `gtk.css`, rule order as shipped): `window.csd { box-shadow: 0 0 14px 5px RGB(0 0
+0/15%), 0 0 5px 2px RGB(0 0 0/10%), 0 0 0 1px RGB(0 0 0/5%); outline: 1px solid RGB(255 255 255/7%); outline-offset:
+-1px }`, `window.csd:backdrop { box-shadow: 0 0 14px 5px transparent, 0 0 10px 5px RGB(0 0 0/8%), 0 0 0 1px RGB(0 0
+0/5%); transition: box-shadow 200ms ease-out }`, `prefers-contrast: more` variants with an 80% black ring, and
+tiled / maximized / fullscreen / solid-csd rules that this revision must not override. GTK 3 Adwaita and adw-gtk3
+put the shadow on `decoration` (`decoration:backdrop` for unfocused).
+
+**Cascade:** the user `gtk.css` beats every Adwaita rule regardless of specificity (see the cascade rule at the top),
+so the shadow rules exclude every state that must keep Adwaita's look with `:not()` instead of restating Adwaita's
+tiled, maximized and solid-csd shadows. Unfocused = `:backdrop`. Adwaita's 200 ms backdrop transition is kept (no
+`transition` here).
+
+### GTK 4 (`gtk4WindowCss()`, appended at the end)
+Let `F` be `window.csd:not(.tiled):not(.tiled-top):not(.tiled-left):not(.tiled-right):not(.tiled-bottom):not(.maximized):not(.fullscreen):not(.solid-csd)`
+(build it once from a list in JS; the emitted text must spell it out in full in every rule).
+
+```css
+/* Googlebook window shadows (WM Shell BoxShadowParams Key + Ambient and BorderSettings): a 1 px ring, a centered
+   shadow and a lower one; lighter when unfocused. Tiled, maximized, fullscreen and solid-CSD windows don't match,
+   so they keep the theme's rules. */
+F { outline: none;
+  box-shadow: 0 0 0 1px rgba(189, 193, 198, 0.302), 0 0 24px rgba(0, 0, 0, 0.098), 0 16px 24px rgba(0, 0, 0, 0.2); }
+F:backdrop {
+  box-shadow: 0 0 0 1px rgba(189, 193, 198, 0.196), 0 0 12px rgba(0, 0, 0, 0.039), 0 6px 12px rgba(0, 0, 0, 0.122); }
+@media (prefers-color-scheme: dark) {
+  F { box-shadow: 0 0 0 1px rgba(154, 160, 166, 0.341), 0 0 24px rgba(0, 0, 0, 0.098), 0 16px 24px rgba(0, 0, 0, 0.2); }
+  F:backdrop {
+    box-shadow: 0 0 0 1px rgba(154, 160, 166, 0.2), 0 0 12px rgba(0, 0, 0, 0.039), 0 6px 12px rgba(0, 0, 0, 0.122); } }
+@media (prefers-contrast: more) {
+  F { box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.8), 0 0 24px rgba(0, 0, 0, 0.098), 0 16px 24px rgba(0, 0, 0, 0.2); }
+  F:backdrop {
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.8), 0 0 12px rgba(0, 0, 0, 0.039), 0 6px 12px rgba(0, 0, 0, 0.122); } }
+```
+`outline: none` drops Adwaita's 7% white inner outline (the Googlebook has none; its dark-theme ring replaces it).
+The high-contrast block comes last so it wins over the dark block, as Adwaita's does. Message dialogs
+(`window.csd.dialog.message`) match `F` and get the window shadow, like Googlebook freeform windows.
+Parse-checked 2026-11-29 in a GTK 4 `CssProvider`: 0 errors.
+
+### GTK 3 (`gtk3WindowCss(dark)`, appended at the end)
+GTK 3 has no media queries, so the function takes the same `gtk3Dark` flag the colors file uses
+(`features/dynamicColor.js` `_applyApps()` passes `inputs.gtk3Dark`; every other caller passes it too). Let `G` be
+`window.csd:not(.popup):not(.tiled):not(.tiled-top):not(.tiled-left):not(.tiled-right):not(.tiled-bottom):not(.maximized):not(.fullscreen):not(.solid-csd)`
+and the ring colors the light pair (0.302 / 0.196 of 189, 193, 198) or, with `dark`, the dark pair (0.341 / 0.2 of
+154, 160, 166):
+
+```css
+/* Googlebook window shadows (see the GTK 4 file). */
+G > decoration {
+  box-shadow: 0 0 0 1px <focused ring>, 0 0 24px rgba(0, 0, 0, 0.098), 0 16px 24px rgba(0, 0, 0, 0.2); }
+G:backdrop > decoration {
+  box-shadow: 0 0 0 1px <unfocused ring>, 0 0 12px rgba(0, 0, 0, 0.039), 0 6px 12px rgba(0, 0, 0, 0.122); }
+```
+GTK 3 grows the window's shadow margin to the box-shadow extents itself (`get_shadow_width` takes the max of the
+decoration margin and the shadow extents), so no `margin` is set. `messagedialog.csd` (its own CSS name) and popups
+don't match and keep the theme's shadow. Parse-checked 2026-11-29 in a GTK 3 `CssProvider`: 0 errors.
+
+### Not covered
+Chromium/Brave, Electron, Firefox and Qt windows draw their own shadows (as for the rest of this spec). Andromeda's
+Shell code doesn't paint window shadows; overview previews show the app's own (now Googlebook) shadow.
+
+### Tests (Rev 6)
+- `tools/app-window-shape-test.js`: GTK 4 has exactly the six shadow rules above with these exact `box-shadow`
+  values (light, light backdrop, dark ×2 inside `@media (prefers-color-scheme: dark)`, high contrast ×2 inside
+  `@media (prefers-contrast: more)`, in that order), each selector excludes all eight states, and `outline: none`
+  is set only in the light focused rule; GTK 3 `gtk3WindowCss(false)` and `gtk3WindowCss(true)` each have the two
+  `> decoration` rules with the light or dark ring, every selector excludes `.popup` and the eight states, and the
+  Rev 1 GTK 3 checks (no `var(`, `color-mix`, `--`, bare `decoration {`) still hold for both. Keep every existing
+  assertion passing; scope assertions that list "values only from {16px, 15px, 0}" to the radius rules they meant.
+- Probe step `appWindowShape`: the GTK 3 file equals `gtk3WindowCss(<the feature's gtk3Dark>)` (compute it the way
+  `features/dynamicColor.js` does from `org.gnome.desktop.interface`, read only).
+- Live check (manager): a libadwaita app, a plain GTK 4 app and a GTK 3 app, focused and unfocused, light and
+  dark, at scale 1, 1.667 and 2: the ring and both shadows show, maximized and tiled windows have none of them, and
+  Adwaita's tiled 1 px border is unchanged.
+
+### Rev 6 review round 1 (2026-11-29)
+- **Fixed extents.** The focused (24 px) and backdrop (12 px) shadows have different extents, so GTK would resize
+  the window's shadow margin on every focus change and through the whole 200 ms transition (libadwaita pads its
+  backdrop with a transparent shadow for this reason). Both states now list the same five shadows in the same
+  order, the unused pair transparent, so the extents never change and the transition crossfades:
+  - focused: `0 0 0 1px <focused ring>, 0 0 24px rgba(0, 0, 0, 0.098), 0 16px 24px rgba(0, 0, 0, 0.2), 0 0 12px transparent, 0 6px 12px transparent`
+  - backdrop: `0 0 0 1px <backdrop ring>, 0 0 24px transparent, 0 16px 24px transparent, 0 0 12px rgba(0, 0, 0, 0.039), 0 6px 12px rgba(0, 0, 0, 0.122)`
+  Same in GTK 3 (`> decoration`), dark and high-contrast variants (only the ring differs).
+- **Chromium/Brave in GTK title bar mode get it too** (correcting "Not covered"): Chromium's GTK frame provider
+  paints its frame from a `window.background.csd.chromium` node, which matches these rules. Kept on purpose: the
+  request covers application windows and this spec already styles Brave. Without the GTK title bar, Chromium still
+  draws its own shadow. Live check: a restored Brave window, focused and not, shows the ring and both shadows.
+- **Test:** collect every GTK 4 rule (top level and inside `@media`) that sets `box-shadow` or `outline`; apart from the
+  Chromium button rules from Revs 2 and 5, they must be exactly the six window rules. Likewise in GTK 3, apart from the
+  title-button rules: exactly the two `> decoration` rules.

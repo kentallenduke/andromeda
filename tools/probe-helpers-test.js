@@ -758,43 +758,6 @@ async function main() {
         await assert.rejects(helpers.until('menu and live sheet open', () => false), /menu and live sheet open/);
     }
 
-    // Only the stock lock needs to wait for its queued fade.
-    const darkTheme = fs.readFileSync(path.join(__dirname, 'probe/darkTheme.js'), 'utf8');
-    for (const [rev32, stalled] of [[false, false], [false, true], [true, false]]) {
-        let time = 0, deactivated = 0;
-        const checks = [];
-        const short = {active: false, visible: false, get_transition: () => short.fading};
-        const shield = {locked: true, _dialog: {}, _shortLightbox: short, _longLightbox: {visible: false},
-            deactivate(animate) {
-                assert.equal(animate, false);
-                if (rev32) assert.equal(time, 0, 'Rev 32 unlocks directly');
-                else assert(time >= 600, 'wait for the queued stock fade');
-                deactivated++;
-                this.locked = false;
-                this._dialog = null;
-                short.visible = false;
-            }};
-        const features = new Map(rev32 ? [['lock-screen', {_lockBlank: {}}]] : []);
-        const unlock = new Function('shield', 'Main', 'ext', 'assert',
-            `${between('    const unlock = async', '    const now =', darkTheme)} return unlock;`)(
-            shield, {sessionMode: {currentMode: 'user'}}, {stateObj: {_features: features}}, async (name, predicate) => {
-                checks.push(name);
-                while (!predicate() && time < 1000) {
-                    time += 100;
-                    if (time >= 300) short.visible = short.fading = true;
-                    if (!stalled && time >= 600) { short.active = true; short.fading = false; }
-                }
-                assert(predicate(), name);
-            });
-        if (stalled) await assert.rejects(unlock(), /lock fade completes/);
-        else await unlock();
-        if (rev32) assert.deepEqual(checks, ['unlocked again']);
-        assert.equal(deactivated, 1, 'a failed fade check still releases the shield');
-        assert(!short.visible);
-        await unlock();
-        assert.equal(deactivated, 1, 'finally is safe after a completed unlock');
-    }
-
     // Failed prerequisites must abort before reading drag state, even when the
     // full-run check reporter records a failure without throwing (PROBE_CONTINUE).
     for (const passed of [false, true]) {

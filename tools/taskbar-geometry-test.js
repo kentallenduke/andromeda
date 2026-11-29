@@ -171,10 +171,11 @@ for (const edge of ['bottom', 'left', 'right']) {
     }
     Object.assign(bar, {feature: {interactive: true, _favorites: {getFavorites: () => [app]}},
         _orderedApps: [app], buttons: new Map([['fixture', button]]), get_text_direction: () => 0});
-    const incoming = {is_window_backed: () => false};
+    const incoming = {is_window_backed: () => false, get_id: () => 'incoming'};
     const center = (side ? 32 : 0) + (bar[bar._length] - (side ? 32 + 169 : 172)) / 2 + (side ? 105 : 108) + 32;
     assert.equal(bar._dropPosition(incoming, center - 1), 0);
     assert.equal(bar._dropPosition(incoming, center + 1), 1);
+    assert.equal(bar._dropPosition({...app}, center + 1), 0, 'another Shell.App with the same ID uses its original slot');
     bar._content = {translation_x: 2, translation_y: -2};
     assert.deepEqual(bar._iconBounds(button), {...bounds, x: bounds.x + 2, y: bounds.y - 2});
     const shiftedCenter = center + bar._content[bar._rowTranslation];

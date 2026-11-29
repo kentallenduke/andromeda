@@ -6,8 +6,8 @@
     "50",
     "51"
   ],
-  "version": 1,
-  "version-name": "1.0 Beta",
+  "version": 2,
+  "version-name": "1.0 Beta 2",
   "session-modes": [
     "user",
     "unlock-dialog",

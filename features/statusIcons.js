@@ -7,6 +7,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {acquireOutputIcons} from '../lib/audioIcons.js';
+import {AXB35_POWER_UUID, placeInStatusArea} from '../lib/panelOrder.js';
 import {statusBoxGap, visibleStatusLeaves} from '../lib/statusIconGaps.js';
 import {loadStatusIconRenderer, measureStatusSvg, NO_ICON_INK_INSETS} from '../lib/statusIconInk.js';
 
@@ -21,6 +22,9 @@ export class StatusIconsFeature {
         this._deadActors = new WeakSet();
         this._actorOwner = {};
         this._signal = this._settings.connect('changed::status-icons-hide-volume', () => this._sync());
+        this._companionSession = Main.sessionMode;
+        this._companionSession.connectObject('updated', () => this._watchCompanion(), this);
+        this._watchCompanion();
         let tries = 0;
         if (!this._sync()) {
             this._retryId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 500, () => {
@@ -61,6 +65,8 @@ export class StatusIconsFeature {
         }
         if (qs?._network && !this._network)
             this._patchNetwork(qs._network);
+        if (qs?._bluetooth?._indicator && !this._bluetoothIndicator)
+            this._patchBluetooth(qs._bluetooth._indicator);
         if (qs?._powerProfiles && !this._powerIndicator)
             this._patchPowerProfiles(qs._powerProfiles);
         if (!qs?._volumeOutput || !qs._volumeOutput.get_parent() && !this._hidden)
@@ -304,23 +310,120 @@ export class StatusIconsFeature {
         indicator.visible = true;
     }
 
+    _patchBluetooth(indicator) {
+        this._bluetoothIndicator = indicator;
+        this._watchActors(indicator);
+        this._bluetoothIcon = new Gio.FileIcon({file: Gio.File.new_for_path(
+            `${this._extension.path}/icons/andromeda-bluetooth-connected-symbolic.svg`)});
+        indicator.gicon = this._bluetoothIcon;
+    }
+
+    _unpatchBluetooth() {
+        const indicator = this._bluetoothIndicator;
+        if (this._alive(indicator) && indicator.gicon?.equal(this._bluetoothIcon))
+            indicator.icon_name = 'bluetooth-active-symbolic';
+        this._bluetoothIndicator = null;
+        this._bluetoothIcon = null;
+    }
+
+    _watchCompanion() {
+        if (this._companionSession.currentMode !== 'user') {
+            this._unwatchCompanion();
+            this._syncPowerProfiles();
+            return;
+        }
+        if (this._companionBox)
+            return;
+        this._companionBox = Main.panel._rightBox;
+        const changed = (_box, child) => {
+            if (child === Main.panel.statusArea[AXB35_POWER_UUID]?.container || child === this._companion?.container)
+                this._queueCompanionSync();
+        };
+        this._companionBox.connectObject('child-added', changed, 'child-removed', changed, this);
+        this._queueCompanionSync();
+    }
+
+    _queueCompanionSync() {
+        if (this._companionLater)
+            return;
+        // Leave the panel's child signal before moving its container.
+        this._companionLater = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
+            this._companionLater = 0;
+            this._syncCompanion();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _syncCompanion() {
+        const button = Main.panel.statusArea[AXB35_POWER_UUID];
+        const companion = button?.container.get_parent() === this._companionBox ? button : null;
+        if (companion !== this._companion) {
+            this._clearCompanion();
+            if (companion) {
+                this._companion = companion;
+                const {container} = companion;
+                this._companionNext = container.get_next_sibling();
+                placeInStatusArea(companion, 'axb35-power');
+                companion.add_style_class_name('chromeos-compact-button');
+                const queue = () => this._queueCompanionSync();
+                container.connectObject('notify::opacity', queue, this);
+                companion.connectObject('notify::visible', queue, 'notify::style-class', queue, 'destroy', () => {
+                    delete container._chromeosPanelRole;
+                    this._companion = this._companionNext = null;
+                    queue();
+                }, this);
+            }
+        }
+        this._syncPowerProfiles();
+    }
+
+    _clearCompanion() {
+        const companion = this._companion;
+        const next = this._companionNext;
+        this._companion = this._companionNext = null;
+        if (companion) {
+            const {container} = companion;
+            const box = this._companionBox;
+            companion.disconnectObject(this);
+            container.disconnectObject(this);
+            companion.remove_style_class_name('chromeos-compact-button');
+            delete container._chromeosPanelRole;
+            if (next && container.get_parent() === box && box.get_children().includes(next))
+                box.set_child_below_sibling(container, next);
+        }
+    }
+
+    _unwatchCompanion() {
+        this._companionBox?.disconnectObject(this);
+        if (this._companionLater)
+            global.compositor.get_laters().remove(this._companionLater);
+        this._companionLater = 0;
+        this._clearCompanion();
+        this._companionBox = null;
+    }
+
     // GNOME shows the profile's icon in the top bar whenever it isn't Balanced. The battery
     // already marks power saver with a plus, like Android, so the leaf stays out.
     _patchPowerProfiles(indicator) {
         this._powerIndicator = indicator._indicator;
         this._powerToggle = indicator._powerProfilesToggle;
         this._watchActors(this._powerIndicator, this._powerToggle);
-        // Performance still shows, so switching to it from power saver brings the icon back.
-        const sync = () => {
-            if (!this._alive(this._powerToggle) || !this._alive(this._powerIndicator))
-                return;
-            const visible = this._powerToggle.checked &&
-                this._powerIndicator.icon_name !== 'power-profile-power-saver-symbolic';
-            if (this._powerIndicator.visible !== visible)
-                this._powerIndicator.visible = visible;
-        };
+        const sync = () => this._syncPowerProfiles();
         this._powerIndicator.connectObject('notify::visible', sync, 'notify::icon-name', sync, this);
         sync();
+    }
+
+    _syncPowerProfiles() {
+        if (!this._alive(this._powerToggle) || !this._alive(this._powerIndicator))
+            return;
+        const companion = this._companion;
+        // Panel overflow hides the container by setting its opacity to zero.
+        const companionLinked = companion?.visible && companion.container.opacity > 0 &&
+            companion.has_style_class_name('axb35-power-linked');
+        const visible = this._powerToggle.checked &&
+            this._powerIndicator.icon_name !== 'power-profile-power-saver-symbolic' && !companionLinked;
+        if (this._powerIndicator.visible !== visible)
+            this._powerIndicator.visible = visible;
     }
 
     _unpatchPowerProfiles() {
@@ -370,6 +473,9 @@ export class StatusIconsFeature {
             GLib.source_remove(this._retryId);
         this._retryId = 0;
         this._settings.disconnect(this._signal);
+        this._companionSession?.disconnectObject(this);
+        this._companionSession = null;
+        this._unwatchCompanion();
         this._releaseOutputIcons?.();
         this._releaseOutputIcons = null;
         this._stopGaps();
@@ -378,6 +484,7 @@ export class StatusIconsFeature {
             this._indicators.remove_style_class_name('andromeda-status-indicators');
         this._indicators = null;
         this._unpatchNetwork();
+        this._unpatchBluetooth();
         this._unpatchPowerProfiles();
         for (const actor of this._actors) {
             actor.disconnectObject(this);

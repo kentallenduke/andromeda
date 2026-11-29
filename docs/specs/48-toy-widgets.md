@@ -11,6 +11,18 @@ prefs rows.
 
 **Numbering:** built and committed as "47 …" before the layout picker took 47 on master; renamed to 48 at merge (2026-11-13).
 
+**Rev 5 (2026-11-29, user):** "for the ball toy, there should be a checkmark to show what size it
+is. Also, make an extra large, which is much bigger than large"
+- **Checkmark bug:** the Size rows already call `setOrnament(CHECK / NONE)`, but
+  `.andromeda-desktop-rev2 .popup-menu-ornament { width: 0 }` collapses the ornament, so the check is
+  never seen. Rows whose ornament is CHECK or NONE (stock adds `popup-ornamented-menu-item`) get a 24 px
+  ornament column (the same width as the `andromeda-desktop-rev2-icon` column), with the check in it
+  before the label; unchecked rows keep the empty column, so the labels line up. This also shows the
+  disk widget's Drive check, which had the same bug. Rows with a HIDDEN ornament are unchanged.
+- **Extra large:** a fourth size `xlarge`, label "Extra large", 288 dp (1.6× Large), listed after
+  Large. Medium stays the default; existing ids keep their sizes. The card stays 1×1, so the home
+  circle is still min(ball diameter, card).
+
 **Rev 4 (2026-11-13, user, with a screenshot of an empty away home card):** "The ball needs to be
 bigger: current small should be the medium size, current medium should be large, and current large
 should be extra large. Also, the ball widget is missing the 'reset ball' label in the middle."

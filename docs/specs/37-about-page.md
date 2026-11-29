@@ -180,3 +180,10 @@ a version name, a git tag (Claude adds it after the merge; not part of this comm
 - `tools/setup-test.js`: the Welcome page shows an `andromeda-setup-beta` label reading `Beta`; the Glint page has none.
 - `tools/run-unit-tests.sh && tools/lint.sh`. Probe: `tools/probe/select.sh <base> --run` (setup dialog shots at
   1, 1.667 and 2 if select picks them).
+
+## *Rev 4* 1.0 Beta 2 (user request 2026-11-29)
+
+- **metadata.json:** `"version": 2`, `"version-name": "1.0 Beta 2"`. About › Version, the updater rows and install.sh
+  read `version-name`, so they show "1.0 Beta 2" with no code change. The `Beta` pills (`RELEASE_TAG`) stay as they are.
+- Git tag `v1.0-beta2` on the stable commit that carries this change.
+- **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 2`.

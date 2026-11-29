@@ -1003,6 +1003,109 @@
 .andromeda-menus-light .andromeda-unified-menu .popup-menu-item:active:focus { background-color: rgba(27, 28, 23, 0.12); }
 .andromeda-unified-menu .popup-menu-icon { icon-size: 20px; width: 24px; }
 
+/* AXB35 Power's mode rows are direct siblings. Keep their 4px gap and use 10px between sections.
+   Use points for text so the spec's default sizes also follow Large Text. */
+.andromeda-unified-menu.axb35-power-menu { padding: 14px; spacing: 4px; }
+.andromeda-unified-menu.axb35-power-menu > .popup-menu-item { margin-bottom: 6px; }
+.andromeda-unified-menu.axb35-power-menu > .popup-menu-item:last-child,
+.andromeda-unified-menu.axb35-power-menu > .axb35-power-mode { margin-bottom: 0; }
+.andromeda-unified-menu.axb35-power-menu .popup-inactive-menu-item { min-height: 0; padding: 0; }
+.andromeda-unified-menu.axb35-power-menu .axb35-power-header { spacing: 10px; }
+.andromeda-unified-menu.axb35-power-menu .axb35-power-header-icon {
+    width: auto; icon-size: 20px; padding: 8px; border-radius: 18px;
+    background-color: #3d3d3d;
+}
+.andromeda-menus-light .andromeda-unified-menu.axb35-power-menu .axb35-power-header-icon { background-color: #ebebeb; }
+.andromeda-unified-menu.axb35-power-menu .axb35-power-header .axb35-power-mode-title { font-size: 10.5pt; font-weight: 500; }
+.andromeda-unified-menu.axb35-power-menu .axb35-power-reading { spacing: 8px; padding: 2px 4px 0; }
+.andromeda-unified-menu.axb35-power-menu .axb35-power-reading-number { font-size: 28.5pt; font-weight: bold; letter-spacing: -1px; }
+.andromeda-unified-menu.axb35-power-menu .axb35-power-reading-unit { font-size: 12pt; font-weight: 600; }
+.andromeda-unified-menu.axb35-power-menu .axb35-power-limit .axb35-power-mode-watts { font-size: 9pt; }
+
+.andromeda-unified-menu.axb35-power-menu .axb35-power-graph {
+    border-radius: 16px 16px 0 0;
+    padding: 8px 10px 6px;
+    color: -st-accent-color;
+    -axb35-limit-color: rgba(196, 196, 196, 0.6);
+}
+.andromeda-menus-light .andromeda-unified-menu.axb35-power-menu .axb35-power-graph { -axb35-limit-color: rgba(71, 71, 71, 0.6); }
+.andromeda-unified-menu.axb35-power-menu .axb35-power-graph-caption {
+    border-radius: 0 0 16px 16px; padding: 0 10px 6px;
+}
+.andromeda-unified-menu.axb35-power-menu .axb35-power-graph-caption .axb35-power-muted { font-size: 8.25pt; }
+
+.andromeda-unified-menu.axb35-power-menu .axb35-power-mode {
+    min-height: 0; border-radius: 999px; padding: 7px 10px 7px 6px; spacing: 10px;
+}
+.andromeda-unified-menu.axb35-power-menu .axb35-power-mode-icon {
+    width: auto; icon-size: 18px; padding: 7px; border-radius: 16px;
+    background-color: #303030; color: inherit;
+}
+.andromeda-menus-light .andromeda-unified-menu.axb35-power-menu .axb35-power-mode-icon { background-color: #c6c6c6; }
+.andromeda-unified-menu.axb35-power-menu .axb35-power-mode-title { font-size: 10.125pt; font-weight: 600; }
+.andromeda-unified-menu.axb35-power-menu .axb35-power-muted { font-size: 9pt; }
+.andromeda-unified-menu.axb35-power-menu .axb35-power-mode-watts { font-size: 9.375pt; font-weight: 600; }
+.andromeda-unified-menu.axb35-power-menu .axb35-power-status { border-radius: 16px; padding: 10px 12px; }
+.andromeda-unified-menu.axb35-power-menu .axb35-power-hint { margin-top: 6px; padding: 0 6px; }
+.andromeda-unified-menu.axb35-power-menu .axb35-power-mode-subtitle,
+.andromeda-unified-menu.axb35-power-menu .axb35-power-hint .axb35-power-muted { font-size: 8.625pt; }
+
+.andromeda-unified-menu.axb35-power-menu .axb35-power-muted,
+.andromeda-unified-menu.axb35-power-menu .axb35-power-reading-unit { color: #C4C4C4; }
+.andromeda-menus-light .andromeda-unified-menu.axb35-power-menu .axb35-power-muted,
+.andromeda-menus-light .andromeda-unified-menu.axb35-power-menu .axb35-power-reading-unit { color: #474747; }
+
+.andromeda-unified-menu.axb35-power-menu .axb35-power-graph,
+.andromeda-unified-menu.axb35-power-menu .axb35-power-graph-caption,
+.andromeda-unified-menu.axb35-power-menu .axb35-power-status,
+.andromeda-unified-menu.axb35-power-menu .axb35-power-mode { background-color: #202020; }
+.andromeda-menus-light .andromeda-unified-menu.axb35-power-menu .axb35-power-graph,
+.andromeda-menus-light .andromeda-unified-menu.axb35-power-menu .axb35-power-graph-caption,
+.andromeda-menus-light .andromeda-unified-menu.axb35-power-menu .axb35-power-status,
+.andromeda-menus-light .andromeda-unified-menu.axb35-power-menu .axb35-power-mode { background-color: #e2e2e2; }
+.andromeda-unified-menu.axb35-power-menu .axb35-power-limit .axb35-power-mode-watts,
+.andromeda-unified-menu.axb35-power-menu .axb35-power-status .axb35-power-mode-title,
+.andromeda-unified-menu.axb35-power-menu .axb35-power-mode { color: #E3E3E3; }
+.andromeda-menus-light .andromeda-unified-menu.axb35-power-menu .axb35-power-limit .axb35-power-mode-watts,
+.andromeda-menus-light .andromeda-unified-menu.axb35-power-menu .axb35-power-status .axb35-power-mode-title,
+.andromeda-menus-light .andromeda-unified-menu.axb35-power-menu .axb35-power-mode { color: #1F1F1F; }
+.andromeda-unified-menu.axb35-power-menu .axb35-power-mode:hover,
+.andromeda-unified-menu.axb35-power-menu .axb35-power-mode:focus,
+.andromeda-unified-menu.axb35-power-menu .axb35-power-mode:selected,
+.andromeda-unified-menu.axb35-power-menu .axb35-power-mode.selected { background-color: #373737; }
+.andromeda-unified-menu.axb35-power-menu .axb35-power-mode:active,
+.andromeda-unified-menu.axb35-power-menu .axb35-power-mode:active:hover,
+.andromeda-unified-menu.axb35-power-menu .axb35-power-mode:active:focus { background-color: #3f3f3f; }
+.andromeda-menus-light .andromeda-unified-menu.axb35-power-menu .axb35-power-mode:hover,
+.andromeda-menus-light .andromeda-unified-menu.axb35-power-menu .axb35-power-mode:focus,
+.andromeda-menus-light .andromeda-unified-menu.axb35-power-menu .axb35-power-mode:selected,
+.andromeda-menus-light .andromeda-unified-menu.axb35-power-menu .axb35-power-mode.selected { background-color: #d2d2d2; }
+.andromeda-menus-light .andromeda-unified-menu.axb35-power-menu .axb35-power-mode:active,
+.andromeda-menus-light .andromeda-unified-menu.axb35-power-menu .axb35-power-mode:active:hover,
+.andromeda-menus-light .andromeda-unified-menu.axb35-power-menu .axb35-power-mode:active:focus { background-color: #cbcbcb; }
+
+.andromeda-unified-menu.axb35-power-menu .axb35-power-mode.axb35-power-mode-active {
+    background-color: -st-accent-color; color: -st-accent-fg-color;
+}
+.andromeda-unified-menu.axb35-power-menu .axb35-power-mode.axb35-power-mode-active:hover,
+.andromeda-unified-menu.axb35-power-menu .axb35-power-mode.axb35-power-mode-active:focus,
+.andromeda-unified-menu.axb35-power-menu .axb35-power-mode.axb35-power-mode-active:selected,
+.andromeda-unified-menu.axb35-power-menu .axb35-power-mode.axb35-power-mode-active.selected {
+    background-color: st-mix(-st-accent-color, -st-accent-fg-color, 92%); color: -st-accent-fg-color;
+}
+.andromeda-unified-menu.axb35-power-menu .axb35-power-mode.axb35-power-mode-active:active,
+.andromeda-unified-menu.axb35-power-menu .axb35-power-mode.axb35-power-mode-active:active:hover,
+.andromeda-unified-menu.axb35-power-menu .axb35-power-mode.axb35-power-mode-active:active:focus {
+    background-color: st-mix(-st-accent-color, -st-accent-fg-color, 88%); color: -st-accent-fg-color;
+}
+.andromeda-unified-menu.axb35-power-menu .axb35-power-mode.axb35-power-mode-active .axb35-power-mode-icon {
+    background-color: st-transparentize(-st-accent-fg-color, 0.8); color: -st-accent-fg-color;
+}
+.andromeda-unified-menu.axb35-power-menu .axb35-power-mode.axb35-power-mode-active .axb35-power-muted {
+    color: st-transparentize(-st-accent-fg-color, 0.15);
+}
+.andromeda-unified-menu.axb35-power-menu .axb35-power-mode.axb35-power-mode-active .popup-menu-ornament { color: -st-accent-fg-color; }
+
 .andromeda-unified-menu .popup-separator-menu-item {
     height: 1px;
     min-height: 0;
@@ -1686,6 +1789,11 @@
 #panel #panelRight .panel-button > .system-status-icon,
 #panel #panelRight .panel-button.chromeos-compact-button .system-status-icon {
     margin: 0;
+}
+
+#panel #panelRight .chromeos-compact-button.axb35-power-indicator > StBoxLayout { spacing: 4px; }
+#panel #panelRight .chromeos-compact-button.axb35-power-indicator .axb35-power-watts {
+    font-size: inherit; font-weight: inherit;
 }
 
 /* GNOME's screen sharing and recording pills paint 24px tall inside the 6px vertical
@@ -3788,6 +3896,15 @@
 .andromeda-static-light .chromeos-details-apps-empty { color: #474747; }
 .andromeda-static-light .quick-toggle-menu .header .icon.active { color: -st-accent-fg-color; }
 
+.quick-toggle-menu.chromeos-details .axb35-power-muted {
+    font-size: 8.625pt; font-weight: 400; color: #C4C4C4;
+}
+.quick-toggle-menu.chromeos-details .popup-menu-item.axb35-power-qs-hint { min-height: 0; padding: 8px 24px 8px 20px; }
+.andromeda-menus-light .quick-toggle-menu.chromeos-details .axb35-power-muted { color: #474747; }
+.quick-toggle-menu.chromeos-details .chromeos-details-entry.chromeos-details-connected .axb35-power-muted {
+    color: st-transparentize(-st-accent-fg-color, 0.15);
+}
+
 /* Quick Share page (59 Rev 2026-11-18, mockup C). */
 .andromeda-quick-share-page { spacing: 12px; margin-top: 16px; }
 .andromeda-static-light .andromeda-quick-share-page,
@@ -5571,7 +5688,8 @@
 .andromeda-desktop-rev2 .andromeda-desktop-rev2-no-icon { padding-left: 44px; }
 .andromeda-desktop-rev2-icon { width: 24px; min-width: 24px; icon-size: 20px; }
 .andromeda-desktop-rev2 .popup-menu-ornament { width: 0; min-width: 0; }
-.andromeda-desktop-rev2 .popup-menu-ornament.andromeda-desktop-rev2-icon {
+.andromeda-desktop-rev2 .popup-menu-ornament.andromeda-desktop-rev2-icon,
+.andromeda-desktop-rev2 .popup-ornamented-menu-item > .popup-menu-ornament {
     width: 24px;
     min-width: 24px;
 }

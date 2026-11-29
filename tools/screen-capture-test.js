@@ -1035,7 +1035,7 @@ const demoEditor = {get_window_type: () => 0, get_title: () => 'Screenshot', get
     get_compositor_private: () => demoEditorOpen ? {} : null,
     delete() { demoEditorOpen = false; demoWindows.length = 0; }};
 const demoLaunchedUris = [];
-const captureEnv = {GObject: {registerClass: cls => cls}, St: captureSt, GLib: captureGLib, global: captureGlobal,
+const captureEnv = {GObject: {registerClass: cls => cls}, PreviewLayout: class {}, St: captureSt, GLib: captureGLib, global: captureGlobal,
     watchAppIdentity() {},
     Meta: {SoundPlayer: class { play_from_file() {} }},
     CaptureDragSurface: class { enable() {} disable() {} disarm() {} _queuePointer() {} _holdGesture() {} _finishGesture() {} },
@@ -1372,6 +1372,26 @@ equal([rtlPreview._close.x_align, rtlPreview._close.translation_x, rtlPreview._c
     [captureClutter.ActorAlign.START, -12, -12], 'RTL mirrors the close overlay to the top-left corner');
 rtlPreview.dispose();
 CaptureActor.prototype.get_text_direction = () => 0;
+
+// A tiny or sliver-thin screenshot gives a preview frame smaller than the close
+// badge; BinLayout would clamp the badge to that frame and shrink it.
+const PreviewLayout = new Function('GObject', 'Clutter',
+    shelfSource.slice(shelfSource.indexOf('const PreviewLayout'), shelfSource.indexOf('export const CaptureShelf'))
+        .replace('const PreviewLayout =', 'return'))(
+    {registerClass: cls => cls},
+    {ActorAlign: {START: 1, END: 3}, ActorBox: class { constructor(box) { Object.assign(this, box); } },
+        BinLayout: class { vfunc_allocate(container, box) { this.clamped = box; } }});
+for (const [align, frame, expected] of [
+    [3, {x1: 0, y1: 0, x2: 88, y2: 12}, {x1: 56, y1: 0, x2: 88, y2: 32}],
+    [3, {x1: 0, y1: 0, x2: 10, y2: 88}, {x1: -22, y1: 0, x2: 10, y2: 32}],
+    [1, {x1: 0, y1: 0, x2: 10, y2: 12}, {x1: 0, y1: 0, x2: 32, y2: 32}]]) {
+    const previewLayout = new PreviewLayout(), group = {};
+    let allocated = null;
+    previewLayout.badge = {visible: true, x_align: align, get_parent: () => group,
+        get_preferred_width: () => [32, 32], get_preferred_height: () => [32, 32], allocate: box => { allocated = box; }};
+    previewLayout.vfunc_allocate(group, frame);
+    equal({...allocated}, expected, 'close badge keeps its natural size in the aligned corner of a smaller preview');
+}
 
 // Stash and the shelf must intercept mapping once, route only their own PIDs,
 // and leave stock mapping in place until the last user has gone.

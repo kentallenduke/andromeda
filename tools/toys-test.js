@@ -25,8 +25,8 @@ for (const lowGravity of [false, null, 'true', 1, {}])
     assert(ballGravity({lowGravity}) === 2500, 'only boolean true enables low gravity');
 const moonGravity = ballGravity({lowGravity: true});
 assert(moonGravity === 2500 / 12, 'low gravity is one twelfth of normal gravity');
-assert(BALL_SIZES.map(size => `${size.id}:${size.diameter}`).join() === 'small:88,medium:128,large:176',
-    'all three ball sizes match the spec');
+assert(BALL_SIZES.map(size => `${size.id}:${size.diameter}`).join() === 'small:88,medium:128,large:176,xlarge:288',
+    'all four ball sizes match the spec');
 const palettes = [
     ['red', '#FF6B5E #E53935 #9E1B16 #B71C1C'],
     ['orange', '#FFB074 #FB8C00 #B35900 #C26100'],
@@ -361,6 +361,13 @@ stage.grab = actor => {
 };
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const read = path => new TextDecoder().decode(root.resolve_relative_path(path).load_contents(null)[1]);
+{
+    const css = read('stylesheet.css');
+    const hidden = css.match(/\.andromeda-desktop-rev2 \.popup-menu-ornament\s*\{([^}]+)\}/u)?.[1];
+    const ornamented = css.match(/\.andromeda-desktop-rev2 \.popup-ornamented-menu-item > \.popup-menu-ornament\s*\{([^}]+)\}/u)?.[1];
+    assert(/^\s*width:\s*0;\s*min-width:\s*0;/u.test(hidden), 'hidden stock ornaments have no column');
+    assert(/^\s*width:\s*24px;\s*min-width:\s*24px;/u.test(ornamented), 'checked and unchecked rows share a 24 px ornament column');
+}
 const oldStepBall = new Function(read('lib/widgets/ballPhysics.js').replaceAll('export ', '')
     .replace('40 * scale * dt', '180 * scale * dt') + '; return stepBall;')();
 for (const s of [1, 1.667, 2]) {
@@ -429,7 +436,7 @@ const {BallWidget, EyesWidget, sphere, seam, getRuntime} = new Function('Atk', '
 }
 
 // Basketball reuses its raster texture on repaint and keeps all four seams on the spin layer.
-for (const diameter of [88, 128, 176]) {
+for (const {diameter} of BALL_SIZES) {
     const color = ballColor({ballColor: 'basketball'}), cache = {};
     const surface = new Cairo.ImageSurface(Cairo.Format.ARGB32, diameter, diameter);
     const cr = new Cairo.Context(surface);
@@ -615,7 +622,7 @@ for (const s of [1, 1.667, 2]) {
             area.set_size(ball._diameter, ball._diameter); area.emit('repaint');
         }
     }
-    assert(saved.length === 12 && saved.every(config => config.extra === 'kept') && saved.at(-1).ballColor === 'basketball',
+    assert(saved.length === 13 && saved.every(config => config.extra === 'kept') && saved.at(-1).ballColor === 'basketball',
         'menu settings save through the widget callback and retain unrelated config');
     const texture = actor._pebbles.surface, sphereRepaints = actor._sphere.repaints;
     actor.spin(1.2);

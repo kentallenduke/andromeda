@@ -17,7 +17,10 @@ export async function appWindowShape(ext, check, {featureReady, motionPreference
     const {GTK_FILE, GTK_BLOCK_START, GTK_BLOCK_END, readText} = await import(`file://${ext.path}/lib/appColors.js`);
     const read = path => readText(Gio.File.new_for_path(path));
     const stateFile = Gio.File.new_for_path(`${data}/andromeda/window-shape.json`);
-    const toolkits = [['gtk-4.0', gtk4WindowCss()], ['gtk-3.0', gtk3WindowCss()]];
+    const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+    const dark = iface.get_string('color-scheme') === 'prefer-dark' ||
+        iface.get_string('gtk-theme').toLowerCase().includes('dark');
+    const toolkits = [['gtk-4.0', gtk4WindowCss()], ['gtk-3.0', gtk3WindowCss(dark)]];
     const restoreSvg = restoreGlyphSvg();
     const colorImport = `@import url("${GTK_FILE}");`;
     const windowImport = `@import url("${WINDOW_FILE}");`;

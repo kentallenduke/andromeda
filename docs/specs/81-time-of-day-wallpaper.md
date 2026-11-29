@@ -82,9 +82,8 @@ When a time-of-day wallpaper is set and `dark-theme-schedule` is not `none`, the
 sunset/custom schedule as the source of the desired state: dark ⇔ `slideAt(now).dark`. No new key: choosing
 None still turns all automatic switching off, and choosing a different wallpaper returns to the chosen schedule.
 
-- **Applied at once** at each boundary, not pending until lock/blank: the wallpaper and accent change at that
-  moment, so the UI must too (ChromeOS behaves this way). This is the one exception to spec 66's
-  "wait for screen off"; sunset/custom keep it.
+- **Applied at once** at each boundary so the UI changes with the wallpaper and accent (ChromeOS behaves
+  this way). Spec 66 Rev 4 also applies sunset and custom schedules at once.
 - Overrides as spec 66: a manual toggle holds until the next dark-state change (`nextChange(show, now, 'dark')`).
 - Setting a time-of-day wallpaper (keys change) applies the desired state at once and clears any override,
   like changing the schedule. Power Saver (66 Rev 1) still wins over all of this. Night Theme Switcher passivity unchanged.

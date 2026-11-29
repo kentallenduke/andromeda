@@ -79,13 +79,14 @@ const Main = {panel, layoutManager: {uiGroup}};
 const PopupMenu = {PopupMenuBase: BaseMenu, PopupMenuSection: Section, PopupMenu: Menu,
     PopupSubMenuMenuItem: SubMenuMenuItem};
 const own = 'andromeda@kent', other = 'system-monitor-panel@naimur';
+const companionUuid = 'axb35-power@kentallenduke.github.io';
 const frame = (uuid, base = '/home/person/.local/share', file = 'extension.js') =>
     `build@${base}/gnome-shell/extensions/${uuid}/${file}:42:7`;
 let stack = '';
 let stacks = 0;
 class StackError { constructor() { this.stack = stack; stacks++; } }
-const api = new Function('Main', 'Panel', 'PopupMenu', 'Error', `${plain(read('lib/menuOwner.js'))}
-    return {MenuOwner, isForeignMenu, callerUuid, PANEL_CLASSES};`)(Main, {Panel}, PopupMenu, StackError);
+const api = new Function('Main', 'Panel', 'PopupMenu', 'Error', 'AXB35_POWER_UUID', `${plain(read('lib/menuOwner.js'))}
+    return {MenuOwner, isForeignMenu, callerUuid, PANEL_CLASSES};`)(Main, {Panel}, PopupMenu, StackError, companionUuid);
 const {MenuOwner, isForeignMenu, callerUuid, PANEL_CLASSES} = api;
 for (const [trace, expected] of [
     [frame(own), own], [frame(own, '/usr/share'), own], [frame(other), other],
@@ -114,6 +115,17 @@ assert(BaseMenu.prototype.addMenuItem === originalAdd, 'constructor does no work
 owner.enable();
 const savedAdd = BaseMenu.prototype.addMenuItem, savedPanel = Panel.prototype.addToStatusArea;
 assert(isForeignMenu(new Menu(earlyChild)), 'pre-enabled indicator descendants are foreign');
+const companion = new Actor();
+stack = frame(companionUuid);
+panel.addToStatusArea(companionUuid, companion);
+const companionMenu = new Menu(companion);
+companionMenu.addMenuItem({});
+assert(isForeignMenu(companionMenu), 'the companion must opt its menu into unified styling');
+companionMenu.box.add_style_class_name('axb35-power-menu');
+assert(!isForeignMenu(companionMenu), 'the registered companion menu gets unified styling');
+const unrelated = new Menu(early);
+unrelated.box.add_style_class_name('axb35-power-menu');
+assert(isForeignMenu(unrelated), 'the styling class alone does not change foreign ownership');
 for (const role of stockRoles) {
     assert(!isForeignMenu(new Menu(panel.statusArea[role])), `stock role ${role} stays ours`);
     const child = new Actor();

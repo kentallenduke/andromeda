@@ -46,23 +46,8 @@ export async function darkThemeProbe(ext, check, {poll, wait, shot, mode}) {
     const saver = ext.stateObj.powerSaver;
     const apps = ext.stateObj._powerSaverAnimations;
     const qs = Main.panel.statusArea.quickSettings.menu;
-    const shield = Main.screenShield;
     const tile = () => [...feature._tiles][0];
     const assert = async (name, predicate) => check(`dark-theme: ${name}`, await poll(predicate, 6000, 20));
-    const unlock = async () => {
-        if (!shield.locked)
-            return;
-        try {
-            // Stock can still have a queued fade after lock-screen-shown.
-            if (!ext.stateObj._features.get('lock-screen')?._lockBlank)
-                await assert('lock fade completes before unlock', () => shield._shortLightbox.active &&
-                    !shield._shortLightbox.get_transition('opacity'));
-        } finally {
-            shield.deactivate(false);
-        }
-        await assert('unlocked again', () => !shield.locked && !shield._dialog &&
-            Main.sessionMode.currentMode === 'user' && !shield._shortLightbox.visible && !shield._longLightbox.visible);
-    };
     const now = GLib.get_real_time() / 1000;
     const day = GLib.DateTime.new_from_unix_local(Math.floor(now / 1000));
     const minute = day.get_hour() * 60 + day.get_minute();
@@ -81,6 +66,7 @@ export async function darkThemeProbe(ext, check, {poll, wait, shot, mode}) {
         settings.set_string('dark-theme-override', '');
         settings.set_int64('dark-theme-override-until', 0);
         desktop.set_string('color-scheme', 'default');
+        feature._now = () => now;
         feature.enable();
         await assert('custom window containing now is dark at enable', () =>
             desktop.get_string('color-scheme') === 'prefer-dark' && tile()?.subtitle);
@@ -88,42 +74,28 @@ export async function darkThemeProbe(ext, check, {poll, wait, shot, mode}) {
         await assert('schedule key applies light immediately', () => desktop.get_string('color-scheme') === 'default');
         settings.set_int('dark-theme-custom-end', end);
         await assert('schedule key applies dark immediately', () => desktop.get_string('color-scheme') === 'prefer-dark');
-        await assert('display power mode was loaded', () => !!feature._powerProxy);
-        check('dark-theme: unlocked and display on before due boundary', !shield.locked && !feature._powerOff);
-        const powerMode = feature._powerMode;
-        let readMode = null;
-        feature._powerMode = function (value) {
-            readMode = value;
-            powerMode.call(this, value);
-        };
-        try {
-            feature._readPowerMode();
-            // Headless backends report -1 (unsupported), which the feature treats as on.
-            check('dark-theme: Mutter power signal read path returns ON',
-                await poll(() => readMode === 0 || readMode === -1, 6000, 20), {readMode});
-        } finally {
-            delete feature._powerMode;
-        }
+        const displayConfig = 'org.gnome.Mutter.DisplayConfig';
+        const powerMode = await new Promise((resolve, reject) =>
+            Gio.DBus.session.call(displayConfig, '/org/gnome/Mutter/DisplayConfig',
+                'org.freedesktop.DBus.Properties', 'Get', new GLib.Variant('(ss)', [displayConfig, 'PowerSaveMode']),
+                null, Gio.DBusCallFlags.NONE, 1000, null, (connection, result) => {
+                    try {
+                        resolve(connection.call_finish(result).recursiveUnpack()[0]);
+                    } catch (error) {
+                        reject(error);
+                    }
+                }));
+        // Headless backends may report -1 (display power saving unsupported).
+        check('dark-theme: unlocked with display on at the due boundary',
+            !Main.screenShield.locked && (powerMode === 0 || powerMode === -1), {powerMode});
         // Advance only the scheduler's wall clock to its actual next boundary.
         // Call the same handler as its one-shot timer; no real sunset/minute wait.
         const due = nextChange(now, feature._options());
         feature._now = () => due + 2000;
         feature._scheduledChange();
-        await assert('due change remains pending while unlocked', () => feature._pending === false &&
-            desktop.get_string('color-scheme') === 'prefer-dark');
-        check('dark-theme: pending subtitle follows current dark state', tile()?.subtitle ===
-            scheduleSubtitle('custom', true, start, end, feature._sky.format()));
-        if (mode === 'shots') {
-            qs.open();
-            await wait(600);
-            await shot('dark-theme-pending', qs._boxPointer, 8);
-            qs.close();
-            await wait(600);
-        }
-        shield.lock(true);
-        await assert('fully shown lock applies pending change', () => shield.locked && feature._lockShown &&
-            desktop.get_string('color-scheme') === 'default' && feature._pending === null);
-        await unlock();
+        check('dark-theme: due change applies light at once', desktop.get_string('color-scheme') === 'default');
+        check('dark-theme: subtitle follows the new light state', tile()?.subtitle ===
+            scheduleSubtitle('custom', false, start, end, feature._sky.format()));
         desktop.set_string('color-scheme', 'prefer-dark');
         await assert('manual write stores override through next boundary', () =>
             settings.get_string('dark-theme-override') === 'on' &&
@@ -147,24 +119,20 @@ export async function darkThemeProbe(ext, check, {poll, wait, shot, mode}) {
         await assert('none clears override, timer and subtitle', () => !tile()?.subtitle && !feature._timer &&
             !settings.get_string('dark-theme-override'));
     } finally {
-        try {
-            await unlock();
-        } finally {
-            qs.close();
-            profile(false);
-            feature.disable();
-            apps.disable();
-            delete feature._now;
-            for (const [key, value] of saved) settings.set_value(key, value);
-            desktop.set_value('clock-format', clockFormat);
-            desktop.set_value('color-scheme', scheme);
-            desktop.set_value('enable-animations', animations);
-            prepareRestore();
-            feature.enable();
-            apps.enable();
-            restore();
-            await wait(100);
-        }
+        qs.close();
+        profile(false);
+        feature.disable();
+        apps.disable();
+        delete feature._now;
+        for (const [key, value] of saved) settings.set_value(key, value);
+        desktop.set_value('clock-format', clockFormat);
+        desktop.set_value('color-scheme', scheme);
+        desktop.set_value('enable-animations', animations);
+        prepareRestore();
+        feature.enable();
+        apps.enable();
+        restore();
+        await wait(100);
     }
 }
 
@@ -207,7 +175,7 @@ export async function powerSaverProbe(ext, check, {poll, wait, shot, mode}) {
             settings.get_boolean('power-saver-animations-restore'));
         await assert('stock tile is insensitive with Power Saver subtitle', () =>
             tile()?.subtitle === 'Power Saver' && !tile().reactive && tile().has_style_pseudo_class('insensitive'));
-        check('power-saver: no scheduler timer or pending change', !feature._timer && feature._pending === null);
+        check('power-saver: no scheduler timer', !feature._timer);
         if (mode === 'shots') {
             qs.open();
             await wait(600);
@@ -235,7 +203,7 @@ export async function powerSaverProbe(ext, check, {poll, wait, shot, mode}) {
             desktop.get_string('color-scheme') === 'default' && desktop.get_boolean('enable-animations') &&
             !settings.get_string('dark-theme-power-saver-restore') && !settings.get_boolean('power-saver-animations-restore'));
         desktop.set_boolean('enable-animations', false);
-        feature._refresh({resume: true});
+        feature._refresh();
         profile(false);
         await assert('exit leaves external choices alone', () =>
             desktop.get_string('color-scheme') === 'default' && !desktop.get_boolean('enable-animations'));
@@ -251,7 +219,7 @@ export async function powerSaverProbe(ext, check, {poll, wait, shot, mode}) {
         settings.set_int('dark-theme-custom-end', 0);
         await wait(100);
         check('power-saver: schedule edits stay suspended', desktop.get_string('color-scheme') === 'prefer-dark' &&
-            feature._pending === null && !feature._timer);
+            !feature._timer);
         profile(false);
         await assert('exit applies schedule immediately while unlocked', () =>
             !Main.screenShield.locked && desktop.get_string('color-scheme') === 'default' &&

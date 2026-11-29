@@ -1,0 +1,746 @@
+<title>AXB35 Power for Andromeda</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap">
+<style>
+/* Layout: a how-it-fits strip, then lettered sections (T top bar, M menu, Q Quick Settings, E events/states, P prefs) of mock screens in a wrapping grid, then picks. Tokens follow spec 95's mockup page. */
+:root {
+  --bg: #eef0f3; --fg: #1b1d21; --muted: #5a6070; --line: #d5d9e0; --card: #ffffff; --chip: #e3e7ee; --focus: #0b57d0;
+  --win: #fafafb; --win-head: #ffffff; --row: #ffffff; --row-line: rgb(0 0 6 / 0.08); --row-sub: rgb(0 0 6 / 0.55);
+  --adw-accent: #3584e4; --adw-accent-fg: #ffffff; --btn: rgb(0 0 6 / 0.08); --ok: #26a269; --warn: #9c6e03; --err: #c01c28;
+  --warn-bg: rgb(229 165 10 / 0.14); --code: #f1f2f5;
+  --sh-card: #ecebf4; --sh-tile: #dcdaea; --sh-fg: #1f1f24; --sh-sub: #47464f; --sh-accent: #4f4a8c; --sh-accent-fg: #ffffff; --sh-btn: #d3d1e3;
+  --sh-icon: #ffffff; --osd: rgb(236 235 244 / 0.96);
+  --wall: linear-gradient(135deg, #4c3fd6, #6a5ce8 45%, #8f86f0);
+  --q: #2f8a5b; --b: #4f4a8c; --p: #c2410c;
+  /* Stock GNOME shell mocks stay dark in both page themes: the shell is dark unless Prefer Light is set. */
+  --gn-panel: #000000; --gn-panel-fg: #ffffff; --gn-menu: #2e2e32; --gn-fg: #ffffff; --gn-sub: rgb(255 255 255 / 0.6); --gn-item-hover: rgb(255 255 255 / 0.08); --gn-tile: rgb(255 255 255 / 0.10); --gn-sep: rgb(255 255 255 / 0.12); --gn-accent: #3584e4; --gn-accent-fg: #ffffff; --gn-osd: rgb(46 46 50 / 0.95); --gn-desk: linear-gradient(160deg, #1e2b40, #2c3b55 60%, #3b4a63);
+  --sans: "Inter", "Adwaita Sans", "Cantarell", system-ui, sans-serif;
+  --mono: "JetBrains Mono", "Adwaita Mono", ui-monospace, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #121316; --fg: #e4e6ea; --muted: #9aa0ad; --line: #2c2f36; --card: #1b1d22; --chip: #262a31; --focus: #a8c7fa;
+  --win: #222226; --win-head: #2e2e32; --row: #2e2e32; --row-line: rgb(0 0 0 / 0.36); --row-sub: rgb(255 255 255 / 0.55);
+  --adw-accent: #78aeed; --adw-accent-fg: #0f1d33; --btn: rgb(255 255 255 / 0.10); --ok: #8ff0a4; --warn: #f8e45c; --err: #ff7b63;
+  --warn-bg: rgb(205 147 9 / 0.18); --code: #1a1a1e;
+  --sh-card: #1f1e26; --sh-tile: #2d2b38; --sh-fg: #e5e3ef; --sh-sub: #c7c5d3; --sh-accent: #c5c0ff; --sh-accent-fg: #26205e; --sh-btn: #3a3848;
+  --sh-icon: #ffffff; --osd: rgb(31 30 38 / 0.96);
+  --wall: linear-gradient(135deg, #1b1650, #2b2380 45%, #3d3596);
+  --gn-panel: #000000; --gn-panel-fg: #ffffff; --gn-menu: #2e2e32; --gn-fg: #ffffff; --gn-sub: rgb(255 255 255 / 0.6); --gn-item-hover: rgb(255 255 255 / 0.08); --gn-tile: rgb(255 255 255 / 0.10); --gn-sep: rgb(255 255 255 / 0.12); --gn-accent: #3584e4; --gn-accent-fg: #ffffff; --gn-osd: rgb(46 46 50 / 0.95); --gn-desk: linear-gradient(160deg, #1e2b40, #2c3b55 60%, #3b4a63);
+  --q: #7ad7a3; --b: #c5c0ff; --p: #ffa577; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #121316; --fg: #e4e6ea; --muted: #9aa0ad; --line: #2c2f36; --card: #1b1d22; --chip: #262a31; --focus: #a8c7fa;
+  --win: #222226; --win-head: #2e2e32; --row: #2e2e32; --row-line: rgb(0 0 0 / 0.36); --row-sub: rgb(255 255 255 / 0.55);
+  --adw-accent: #78aeed; --adw-accent-fg: #0f1d33; --btn: rgb(255 255 255 / 0.10); --ok: #8ff0a4; --warn: #f8e45c; --err: #ff7b63;
+  --warn-bg: rgb(205 147 9 / 0.18); --code: #1a1a1e;
+  --sh-card: #1f1e26; --sh-tile: #2d2b38; --sh-fg: #e5e3ef; --sh-sub: #c7c5d3; --sh-accent: #c5c0ff; --sh-accent-fg: #26205e; --sh-btn: #3a3848;
+  --sh-icon: #ffffff; --osd: rgb(31 30 38 / 0.96);
+  --wall: linear-gradient(135deg, #1b1650, #2b2380 45%, #3d3596);
+  --gn-panel: #000000; --gn-panel-fg: #ffffff; --gn-menu: #2e2e32; --gn-fg: #ffffff; --gn-sub: rgb(255 255 255 / 0.6); --gn-item-hover: rgb(255 255 255 / 0.08); --gn-tile: rgb(255 255 255 / 0.10); --gn-sep: rgb(255 255 255 / 0.12); --gn-accent: #3584e4; --gn-accent-fg: #ffffff; --gn-osd: rgb(46 46 50 / 0.95); --gn-desk: linear-gradient(160deg, #1e2b40, #2c3b55 60%, #3b4a63);
+  --q: #7ad7a3; --b: #c5c0ff; --p: #ffa577; color-scheme: dark }
+
+body { background: var(--bg); color: var(--fg); font-family: var(--sans); font-size: 14px; line-height: 1.5; }
+.wrap { max-width: 1240px; margin: 0 auto; padding-block: 28px 64px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+header.top { display: grid; gap: 10px; margin-bottom: 22px; }
+h1 { font-size: 28px; line-height: 1.15; margin: 0; font-weight: 700; letter-spacing: -0.02em; text-wrap: balance; }
+.lede { margin: 0; max-width: 76ch; color: var(--muted); }
+.lede b { color: var(--fg); font-weight: 600; }
+code, .mono { font-family: var(--mono); font-size: 0.92em; }
+.tabnum { font-variant-numeric: tabular-nums; }
+
+.now { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.now span { background: var(--card); border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px; font-size: 12.5px; }
+.now span b { font-weight: 600; }
+.now span.bad { border-color: var(--warn); background: var(--warn-bg); }
+
+.flow { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin: 18px 0 30px; }
+.hop { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 14px 16px; display: grid; gap: 4px; min-width: 0; align-content: start; }
+.hop .k { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); font-weight: 600; }
+.hop .v { font-weight: 600; }
+.hop p { margin: 0; color: var(--muted); font-size: 13px; }
+.hop .ids { font: 500 11px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+
+section.part { margin-top: 40px; }
+section.part > h2 { font-size: 20px; margin: 0 0 4px; letter-spacing: -0.01em; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+section.part > h2 .letter { font: 600 13px var(--mono); background: var(--chip); color: var(--muted); padding: 2px 8px; border-radius: 6px; }
+section.part > p { margin: 0 0 16px; color: var(--muted); max-width: 78ch; }
+.screens { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 370px), 1fr)); gap: 24px; align-items: start; }
+figure { margin: 0; display: grid; gap: 10px; min-width: 0; }
+figcaption { display: grid; gap: 2px; }
+figcaption .id { font: 600 12px var(--mono); color: var(--focus); }
+figcaption .name { font-weight: 600; }
+figcaption .note { color: var(--muted); font-size: 13px; }
+.rec { font: 600 10.5px var(--mono); background: var(--focus); color: var(--bg); border-radius: 5px; padding: 1px 6px; margin-left: 6px; vertical-align: 1px; }
+
+/* ---------- glyphs ---------- */
+svg.g { width: 1em; height: 1em; flex: none; }
+.ic16 { width: 16px; height: 16px; }
+.ic20 { width: 20px; height: 20px; }
+
+/* ---------- Andromeda shell mock ---------- */
+.desk { background: var(--wall); border-radius: 14px; overflow: hidden; border: 1px solid var(--line); position: relative; }
+.tbar { height: 34px; display: flex; align-items: center; justify-content: space-between; padding: 0 12px; color: var(--sh-icon); font-size: 13px; font-weight: 600; }
+.tbar .clock { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.tray { display: flex; align-items: center; gap: 6px; flex: none; }
+.tray svg { width: 15px; height: 15px; }
+.ind { display: flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 999px; cursor: pointer; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ind.open { background: rgb(255 255 255 / 0.22); }
+.ind .w { font-size: 12.5px; font-weight: 600; }
+.ind.chip { background: rgb(255 255 255 / 0.18); }
+.ind.chip.open { background: rgb(255 255 255 / 0.32); }
+.qs-pill { display: flex; gap: 6px; align-items: center; background: rgb(255 255 255 / 0.22); border-radius: 999px; padding: 3px 10px; }
+.stage { padding: 6px 12px 16px; display: grid; justify-items: end; min-height: 40px; }
+.stage.center { justify-items: center; align-content: end; min-height: 190px; }
+.strip { padding-bottom: 6px; }
+.zoom { display: flex; gap: 10px; flex-wrap: wrap; padding: 0 12px 14px; }
+.zoom .z { background: rgb(255 255 255 / 0.14); border-radius: 10px; padding: 6px 10px; color: var(--sh-icon); display: flex; gap: 8px; align-items: center; font-size: 11.5px; }
+.zoom .z svg { width: 20px; height: 20px; }
+
+/* menu card */
+.menu { background: var(--sh-card); color: var(--sh-fg); border-radius: 24px; width: min(100%, 318px); padding: 14px; display: grid; gap: 10px;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.28); }
+.mh { display: flex; align-items: center; gap: 10px; }
+.mh .badge { width: 36px; height: 36px; border-radius: 50%; background: var(--sh-tile); color: var(--sh-fg); display: grid; place-items: center; flex: none; }
+.mh .badge svg { width: 20px; height: 20px; }
+.mh .tt { font-weight: 600; font-size: 14px; }
+.mh .ss { font-size: 12px; color: var(--sh-sub); }
+.mh .tx { flex: 1; min-width: 0; display: grid; }
+.big { display: flex; align-items: baseline; gap: 8px; padding: 2px 4px 0; }
+.big .n { font-size: 38px; font-weight: 700; letter-spacing: -0.03em; line-height: 1; font-variant-numeric: tabular-nums; }
+.big .u { font-size: 16px; font-weight: 600; color: var(--sh-sub); }
+.big .lim { margin-left: auto; font-size: 12px; color: var(--sh-sub); text-align: right; line-height: 1.3; }
+.big .lim b { color: var(--sh-fg); font-weight: 600; }
+.spark { background: var(--sh-tile); border-radius: 16px; padding: 8px 10px 6px; display: grid; gap: 2px; }
+.spark svg { width: 100%; height: 64px; display: block; }
+.spark .cap { display: flex; justify-content: space-between; font-size: 11px; color: var(--sh-sub); font-variant-numeric: tabular-nums; }
+.meter { height: 8px; border-radius: 999px; background: var(--sh-tile); overflow: hidden; margin: 0 4px; }
+.meter i { display: block; height: 100%; width: 15%; border-radius: inherit; background: var(--sh-accent); transition: width .4s; }
+.modes { display: grid; gap: 4px; }
+.mode { display: grid; grid-template-columns: 36px 1fr auto; align-items: center; gap: 10px; padding: 7px 10px 7px 6px; border-radius: 999px; background: var(--sh-tile);
+  border: 0; color: var(--sh-fg); font: inherit; text-align: left; cursor: pointer; }
+.mode .mi { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; background: var(--sh-card); }
+.mode .mi svg { width: 18px; height: 18px; }
+.mode .mt { font-weight: 600; font-size: 13.5px; display: grid; line-height: 1.25; }
+.mode .mt small { font-weight: 400; font-size: 11.5px; color: var(--sh-sub); }
+.mode .mw { font-size: 12.5px; font-weight: 600; color: var(--sh-sub); font-variant-numeric: tabular-nums; }
+.mode[aria-pressed="true"] { background: var(--sh-accent); color: var(--sh-accent-fg); }
+.mode[aria-pressed="true"] .mt small, .mode[aria-pressed="true"] .mw { color: var(--sh-accent-fg); opacity: 0.85; }
+.mode[aria-pressed="true"] .mi { background: rgb(255 255 255 / 0.2); }
+.mode:focus-visible, .seg button:focus-visible, .ind:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; background: var(--sh-tile); border-radius: 999px; padding: 4px; }
+.seg button { border: 0; background: transparent; color: var(--sh-fg); font: 600 12.5px var(--sans); border-radius: 999px; padding: 7px 4px; cursor: pointer;
+  display: grid; justify-items: center; gap: 1px; line-height: 1.2; }
+.seg button small { font-weight: 500; font-size: 11px; color: var(--sh-sub); font-variant-numeric: tabular-nums; }
+.seg button[aria-pressed="true"] { background: var(--sh-accent); color: var(--sh-accent-fg); }
+.seg button[aria-pressed="true"] small { color: var(--sh-accent-fg); opacity: 0.85; }
+.foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--sh-sub); padding: 0 4px; flex-wrap: wrap; }
+.link { display: flex; align-items: center; justify-content: space-between; padding: 9px 12px; border-radius: 999px; font-size: 13px; font-weight: 500; }
+.link:hover { background: var(--sh-tile); }
+.link svg { width: 14px; height: 14px; }
+.hint { font-size: 11.5px; color: var(--sh-sub); padding: 0 6px; display: flex; gap: 6px; align-items: center; }
+.hint svg { width: 14px; height: 14px; flex: none; }
+.sep { height: 1px; background: var(--sh-btn); margin: 0 6px; }
+.pbtn { border: 0; font: 600 13px var(--sans); border-radius: 999px; padding: 9px 16px; background: var(--sh-accent); color: var(--sh-accent-fg); cursor: pointer; }
+.pbtn.ghost { background: var(--sh-tile); color: var(--sh-fg); }
+
+/* QS */
+.qs { background: var(--sh-card); color: var(--sh-fg); border-radius: 28px; width: min(100%, 360px); padding: 12px; display: grid; gap: 8px; box-shadow: 0 6px 24px rgb(0 0 0 / 0.28); }
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.tile { background: var(--sh-tile); border-radius: 999px; min-height: 56px; display: flex; align-items: center; gap: 8px; padding: 0 12px 0 6px; min-width: 0; }
+.tile .ti { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; flex: none; }
+.tile .ti svg { width: 20px; height: 20px; }
+.tile.dual .ti { background: var(--sh-card); }
+.tile.on .ti { background: var(--sh-accent); color: var(--sh-accent-fg); border-radius: 18px; }
+.tile .tx { display: grid; min-width: 0; line-height: 1.25; }
+.tile .tt { font-weight: 700; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tile .ss { font-size: 11.5px; color: var(--sh-sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.tile.hl { box-shadow: 0 0 0 2px var(--sh-accent); }
+.sub-h { display: flex; align-items: center; gap: 10px; padding: 4px 4px 2px; }
+.sub-h .back { width: 36px; height: 36px; border-radius: 50%; background: var(--sh-tile); display: grid; place-items: center; flex: none; }
+.sub-h .back svg { width: 16px; height: 16px; }
+.sub-h .tx { display: grid; line-height: 1.25; flex: 1; min-width: 0; }
+.sub-h .tt { font-size: 16px; font-weight: 600; }
+.sub-h .ss { font-size: 12px; color: var(--sh-sub); font-variant-numeric: tabular-nums; }
+.glabel { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--sh-sub); padding: 4px 8px 0; }
+.sw { width: 40px; height: 22px; border-radius: 999px; background: var(--sh-btn); position: relative; flex: none; }
+.sw::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / 0.3); }
+.sw.on { background: var(--sh-accent); }
+.sw.on::after { left: 21px; background: var(--sh-accent-fg); }
+.swrow { display: flex; align-items: center; gap: 10px; padding: 8px 10px; font-size: 13px; }
+.swrow .tx { flex: 1; display: grid; line-height: 1.3; }
+.swrow small { color: var(--sh-sub); font-size: 11.5px; }
+
+/* OSD */
+.osd { background: var(--osd); color: var(--sh-fg); border-radius: 999px; padding: 10px 18px 10px 12px; display: flex; align-items: center; gap: 12px; box-shadow: 0 6px 24px rgb(0 0 0 / 0.3); }
+.osd .oi { width: 40px; height: 40px; border-radius: 50%; background: var(--sh-accent); color: var(--sh-accent-fg); display: grid; place-items: center; }
+.osd .oi svg { width: 22px; height: 22px; }
+.osd .tx { display: grid; line-height: 1.25; }
+.osd .tt { font-weight: 700; font-size: 14px; }
+.osd .ss { font-size: 12px; color: var(--sh-sub); }
+.lv { display: flex; gap: 3px; margin-left: 4px; }
+.lv i { width: 18px; height: 6px; border-radius: 999px; background: var(--sh-btn); }
+.lv i.f { background: var(--sh-accent); }
+
+/* dialog */
+.dlg { background: var(--sh-card); color: var(--sh-fg); border-radius: 28px; padding: 22px 20px 16px; width: min(100%, 330px); display: grid; gap: 10px; box-shadow: 0 10px 30px rgb(0 0 0 / 0.35); }
+.dlg h3 { margin: 0; font-size: 17px; font-weight: 600; text-wrap: balance; }
+.dlg p { margin: 0; font-size: 12.5px; color: var(--sh-sub); }
+.dlg .acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
+.dlg .di { width: 40px; height: 40px; border-radius: 50%; background: var(--sh-tile); display: grid; place-items: center; }
+.dlg .di svg { width: 22px; height: 22px; }
+.scrim { background: rgb(0 0 0 / 0.35); display: grid; place-items: center; padding: 18px 12px 22px; }
+.warnbox { background: var(--sh-tile); border-radius: 16px; padding: 10px 12px; display: grid; gap: 4px; font-size: 12.5px; }
+.warnbox b { font-weight: 600; }
+.warnbox code { font-size: 11.5px; }
+
+/* Adwaita prefs window */
+.win { background: var(--win); color: var(--fg); border-radius: 14px; overflow: hidden; border: 1px solid var(--line); box-shadow: 0 1px 2px rgb(0 0 0 / 0.08), 0 8px 24px rgb(0 0 0 / 0.08); }
+.hb { height: 46px; background: var(--win-head); display: grid; grid-template-columns: 36px 1fr 36px; align-items: center; padding: 0 6px; border-bottom: 1px solid var(--row-line); }
+.hb .t { text-align: center; font-weight: 700; font-size: 14px; }
+.hb .x { width: 24px; height: 24px; border-radius: 50%; background: var(--btn); display: grid; place-items: center; justify-self: end; }
+.hb .x svg { width: 12px; height: 12px; }
+.pg { padding: 18px 16px 20px; display: grid; gap: 18px; }
+.grp { display: grid; gap: 6px; }
+.grp > .gt { font-weight: 700; font-size: 13px; padding: 0 2px; }
+.grp > .gd { font-size: 12px; color: var(--row-sub); padding: 0 2px; margin-top: -4px; }
+.list { background: var(--row); border-radius: 12px; overflow: hidden; box-shadow: 0 0 0 1px var(--row-line), 0 1px 3px rgb(0 0 0 / 0.06); }
+.r { display: flex; align-items: center; gap: 12px; padding: 10px 12px; min-height: 34px; }
+.r + .r { border-top: 1px solid var(--row-line); }
+.r .tx { flex: 1; min-width: 0; display: grid; }
+.r .tt { font-size: 13.5px; font-weight: 500; }
+.r .ss { font-size: 12px; color: var(--row-sub); }
+.r .ok { color: var(--ok); display: flex; gap: 4px; align-items: center; font-size: 12.5px; white-space: nowrap; }
+.r .ok svg { width: 14px; height: 14px; }
+.win .sw { background: var(--btn); }
+.win .sw::after { background: #fff; }
+.win .sw.on { background: var(--adw-accent); }
+.spin { display: flex; align-items: center; border-radius: 8px; background: var(--btn); font: 500 12.5px var(--sans); font-variant-numeric: tabular-nums; }
+.spin span { padding: 4px 10px; }
+.spin i { font-style: normal; padding: 4px 9px; color: var(--row-sub); border-left: 1px solid var(--row-line); }
+.b { border: 0; font: 600 12.5px var(--sans); padding: 6px 13px; border-radius: 8px; background: var(--btn); color: var(--fg); white-space: nowrap; }
+
+/* ---------- Stock GNOME 51 mock (no Andromeda) ---------- */
+.gdesk { background: var(--gn-desk); border-radius: 14px; overflow: hidden; border: 1px solid var(--line); position: relative; }
+.gbar { height: 30px; background: var(--gn-panel); color: var(--gn-panel-fg); display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; padding: 0 6px; font-size: 13px; font-weight: 700; }
+.gbar .act { justify-self: start; display: flex; gap: 4px; padding: 0 8px; }
+.gbar .act i { width: 7px; height: 7px; border-radius: 999px; background: var(--gn-panel-fg); opacity: .5; }
+.gbar .act i:first-child { width: 24px; opacity: 1; }
+.gbar .clk { white-space: nowrap; }
+.gbar .right { justify-self: end; display: flex; align-items: center; gap: 2px; }
+.gbtn { display: flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.gbtn.open { background: rgb(255 255 255 / 0.2); }
+.gbtn svg { width: 15px; height: 15px; }
+.gbtn .w { font-weight: 700; font-size: 12.5px; }
+.gstage { padding: 6px 8px 16px; display: grid; justify-items: end; }
+.gstage.center { justify-items: center; align-content: end; min-height: 190px; }
+.gmenu { background: var(--gn-menu); color: var(--gn-fg); border-radius: 12px; width: min(100%, 300px); padding: 6px; display: grid; gap: 2px;
+  box-shadow: 0 2px 6px rgb(0 0 0 / 0.25), 0 0 0 1px rgb(0 0 0 / 0.08); font-size: 13.5px; }
+.gitem { display: grid; grid-template-columns: 18px 1fr auto 16px; gap: 10px; align-items: center; padding: 8px 10px; border-radius: 6px; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.gitem:hover { background: var(--gn-item-hover); }
+.gitem:focus-visible { outline: 2px solid var(--gn-accent); outline-offset: -2px; }
+.gitem svg { width: 16px; height: 16px; }
+.gitem .t { display: grid; line-height: 1.25; }
+.gitem .t small { font-size: 11.5px; color: var(--gn-sub); }
+.gitem .wv { font-size: 12.5px; color: var(--gn-sub); font-variant-numeric: tabular-nums; }
+.gitem .ck { visibility: hidden; }
+.gitem[aria-pressed="true"] .ck { visibility: visible; }
+.gitem.plain { grid-template-columns: 1fr auto; cursor: default; }
+.gitem.plain:hover { background: transparent; }
+.gitem.link { grid-template-columns: 1fr; }
+.ghead { display: flex; gap: 10px; align-items: center; padding: 8px 10px 2px; }
+.ghead svg { width: 16px; height: 16px; }
+.ghead .t { font-weight: 700; }
+.ghead .s { font-size: 12px; color: var(--gn-sub); margin-left: auto; }
+.gread { display: flex; align-items: baseline; gap: 6px; padding: 2px 10px; }
+.gread .n { font-size: 34px; font-weight: 800; line-height: 1.05; font-variant-numeric: tabular-nums; }
+.gread .u { font-size: 15px; font-weight: 700; color: var(--gn-sub); }
+.gread .l { margin-left: auto; font-size: 12px; color: var(--gn-sub); text-align: right; line-height: 1.3; }
+.gread .l b { color: var(--gn-fg); }
+.ggraph { margin: 2px 10px 4px; display: grid; gap: 2px; }
+.ggraph svg { width: 100%; height: 56px; display: block; }
+.ggraph .cap { display: flex; justify-content: space-between; font-size: 11px; color: var(--gn-sub); font-variant-numeric: tabular-nums; }
+.gsep { height: 1px; background: var(--gn-sep); margin: 4px 10px; }
+.ghint { font-size: 11.5px; color: var(--gn-sub); padding: 2px 10px 4px; }
+.gqs { background: var(--gn-menu); color: var(--gn-fg); border-radius: 18px; width: min(100%, 340px); padding: 12px; display: grid; gap: 10px; box-shadow: 0 2px 6px rgb(0 0 0 / 0.25), 0 0 0 1px rgb(0 0 0 / 0.08); }
+.gtiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.gtile { background: var(--gn-tile); border-radius: 999px; min-height: 46px; display: grid; grid-template-columns: 1fr auto; align-items: center; overflow: hidden; min-width: 0; }
+.gtile .m { display: flex; gap: 10px; align-items: center; padding: 6px 4px 6px 14px; min-width: 0; }
+.gtile .m svg { width: 16px; height: 16px; flex: none; }
+.gtile .tx { display: grid; line-height: 1.2; min-width: 0; }
+.gtile .tt { font-weight: 700; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gtile .ss { font-size: 11.5px; opacity: .8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gtile .arrow { padding: 0 12px; height: 100%; display: grid; place-items: center; border-left: 1px solid var(--gn-sep); }
+.gtile .arrow svg { width: 12px; height: 12px; }
+.gtile.on { background: var(--gn-accent); color: var(--gn-accent-fg); }
+.gtile.on .arrow { border-left-color: rgb(255 255 255 / 0.25); }
+.gtile.hl { outline: 2px dashed var(--focus); outline-offset: 2px; }
+.gsub { background: var(--gn-tile); border-radius: 14px; padding: 6px; display: grid; gap: 2px; }
+.gsub .hdr { display: flex; gap: 10px; align-items: center; padding: 6px 8px 8px; }
+.gsub .hdr .ic { width: 32px; height: 32px; border-radius: 50%; background: var(--gn-accent); color: var(--gn-accent-fg); display: grid; place-items: center; }
+.gsub .hdr .ic svg { width: 16px; height: 16px; }
+.gsub .hdr b { font-size: 15px; }
+.gosd { background: var(--gn-osd); color: var(--gn-fg); border-radius: 20px; padding: 14px 18px; display: grid; justify-items: center; gap: 8px; min-width: 200px; box-shadow: 0 2px 8px rgb(0 0 0 / 0.3); }
+.gosd svg { width: 32px; height: 32px; }
+.gosd .tt { font-weight: 700; }
+.gosd .bar { width: 160px; height: 6px; border-radius: 999px; background: var(--gn-tile); overflow: hidden; }
+.gosd .bar i { display: block; height: 100%; width: 0%; background: var(--gn-fg); border-radius: inherit; }
+.gscrim { background: rgb(0 0 0 / 0.45); display: grid; place-items: center; padding: 20px 12px; }
+.gdlg { background: var(--gn-menu); color: var(--gn-fg); border-radius: 18px; width: min(100%, 330px); overflow: hidden; box-shadow: 0 4px 16px rgb(0 0 0 / 0.4); }
+.gdlg .body { padding: 22px 20px 18px; display: grid; gap: 8px; text-align: center; }
+.gdlg h3 { margin: 0; font-size: 16px; text-wrap: balance; }
+.gdlg p { margin: 0; font-size: 12.5px; color: var(--gn-sub); }
+.gdlg .acts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 0 14px 14px; }
+.gdlg .acts span { background: var(--gn-tile); border-radius: 10px; padding: 9px; text-align: center; font-weight: 700; font-size: 13px; }
+.gdlg .acts span.def { background: var(--gn-accent); color: var(--gn-accent-fg); }
+
+/* picks */
+.picks { display: grid; gap: 12px; margin-top: 12px; }
+.pick { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 14px 16px; display: grid; grid-template-columns: 28px 1fr; gap: 4px 12px; }
+.pick .n { font: 600 13px var(--mono); color: var(--muted); grid-row: span 2; padding-top: 1px; }
+.pick .q { font-weight: 600; }
+.pick p { margin: 0; color: var(--muted); font-size: 13px; max-width: 86ch; }
+.pick p b { color: var(--fg); font-weight: 600; }
+.pick code { background: var(--code); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: reduce) { .meter i { transition: none; } }
+</style>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <!-- GNOME's own Power Mode icons (Adwaita power-profile-*-symbolic): leaf, scale, speedometer. -->
+    <symbol id="g-quiet" viewBox="0 0 16 16"><g fill="currentColor"><path d="m.84375 15.398438 10.5-10c.199219-.1875.207031-.503907.019531-.707032-.191406-.199218-.507812-.207031-.707031-.015625l-10.5 10c-.199219.191407-.207031.507813-.019531.707031.191406.199219.507812.207032.707031.015626m0 0"/><path d="M5.5 11.039062h4c.277344 0 .5-.226562.5-.5 0-.277343-.222656-.5-.5-.5h-4c-.277344 0-.5.222657-.5.5 0 .273438.222656.5.5.5m0 0"/><path d="M8 8.460938V5.539062c0-.277343-.222656-.5-.5-.5s-.5.222657-.5.5v2.921876c0 .277343.222656.5.5.5s.5-.222657.5-.5m0 0"/><path d="M1 16h7c4.414062 0 8-3.585938 8-8V1c0-.550781-.449219-1-1-1H8C3.585938 0 0 3.585938 0 8v3c0 .550781.449219 1 1 1s1-.449219 1-1V8c0-3.324219 2.675781-6 6-6h7l-1-1v7c0 3.324219-2.675781 6-6 6H1c-.550781 0-1 .449219-1 1s.449219 1 1 1m0 0"/></g></symbol>
+    <symbol id="g-balanced" viewBox="0 0 16 16"><g fill="currentColor"><path d="M3.5 0c-.257812 0-.515625.101562-.707031.292969l-2.5 2.5c-.390625.390625-.390625 1.027343 0 1.414062l2.5 2.5c.386719.390625 1.023437.390625 1.414062 0l2.5-2.5c.386719-.386719.386719-1.023437 0-1.414062l-2.5-2.5C4.011719.101562 3.753906 0 3.5 0m0 1.996094L5.003906 3.5 3.5 5.003906 1.992188 3.5zm0 0"/><path d="M12.5 0C10.566406 0 9 1.566406 9.003906 3.496094c-.003906 1.933594 1.5625 3.5 3.496094 3.5s3.5-1.566406 3.5-3.5C16 1.566406 14.433594 0 12.5 0m0 1.996094c.828125 0 1.5.671875 1.503906 1.5C14 4.328125 13.328125 5 12.5 5S11 4.328125 11 3.496094c0-.828125.671875-1.5 1.5-1.5m0 0"/><path d="M7.933594 8.996094c-.335938.019531-.640625.207031-.808594.496094l-2.320312 4c-.386719.667968.089843 1.503906.863281 1.503906H10.3125c.769531 0 1.246094-.835938.863281-1.503906l-2.320312-4c-.191407-.324219-.546875-.515626-.921875-.496094m0 0"/><path d="M1.996094 6.996094h12c.554687 0 1 .449218 1 1 0 .550781-.445313 1-1 1h-12c-.550782 0-1-.449219-1-1 0-.550782.449218-1 1-1m0 0"/></g></symbol>
+    <symbol id="g-performance" viewBox="0 0 16 16"><g fill="currentColor"><path d="M16 9.972656C16 7.117188 14.484375 4.433594 12 3 9.527344 1.570312 6.472656 1.570312 4 3 1.515625 4.433594 0 7.117188 0 9.972656c0 .550782.449219 1 1 1h1c.550781 0 1-.449218 1-1-.03125-.433594-.335938-.796875-.761719-.898437C2.523438 7.292969 3.425781 5.640625 5 4.734375c1.859375-1.074219 4.140625-1.074219 6 0 1.574219.90625 2.476562 2.558594 2.761719 4.339844-.425781.101562-.730469.464843-.761719.898437 0 .550782.449219 1 1 1h1c.550781 0 1-.449218 1-1m0 0"/><path d="m11 5.667969-4.480469 4.972656c-.007812.007813-.015625.015625-.023437.027344-.125.136719-.226563.292969-.308594.460937-.472656 1-.046875 2.191406.949219 2.667969.996093.472656 2.191406.046875 2.664062-.949219.070313-.148437.121094-.304687.152344-.464844h.003906l.007813-.054687.007812-.042969c.003906-.011718.003906-.023437.003906-.035156zm0 0"/></g></symbol>
+    <symbol id="g-unknown" viewBox="0 0 16 16"><path d="M2.6 12.2A6.2 6.2 0 1 1 13.4 12.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-dasharray="2.2 2"/><path d="M6.4 6.6a1.7 1.7 0 1 1 2.4 1.5c-.5.3-.8.6-.8 1.2v.3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="8" cy="11.6" r="1" fill="currentColor"/></symbol>
+    <symbol id="i-wired" viewBox="0 0 16 16"><path d="M5 2h6v4H5zM8 6v3M3 9h10M3 9v3M13 9v3M8 9v3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><rect x="1.5" y="12" width="3" height="2.5" rx=".5" fill="currentColor"/><rect x="6.5" y="12" width="3" height="2.5" rx=".5" fill="currentColor"/><rect x="11.5" y="12" width="3" height="2.5" rx=".5" fill="currentColor"/></symbol>
+    <symbol id="i-vol" viewBox="0 0 16 16"><path d="M2 6h3l4-3v10l-4-3H2z" fill="currentColor"/><path d="M11 5.5a3.5 3.5 0 0 1 0 5M12.8 3.6a6 6 0 0 1 0 8.8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 16 16"><path d="M8 2a4 4 0 0 0-4 4v3l-1.5 2.5h11L12 9V6a4 4 0 0 0-4-4z" fill="currentColor"/><path d="M6.5 13a1.5 1.5 0 0 0 3 0" fill="currentColor"/></symbol>
+    <symbol id="i-clip" viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="11.5" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="5.5" y="1.5" width="5" height="3" rx="1" fill="currentColor"/></symbol>
+    <symbol id="i-wifi" viewBox="0 0 16 16"><path d="M8 13.5 1 6.2a10 10 0 0 1 14 0z" fill="currentColor"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 16 16"><path d="M8 1.5a6.5 6.5 0 1 0 0 13z" fill="currentColor"/><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.5"/></symbol>
+    <symbol id="i-chev" viewBox="0 0 16 16"><path d="m6 3 5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-back" viewBox="0 0 16 16"><path d="M13 8H3m4-4L3 8l4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-check" viewBox="0 0 16 16"><path d="m3 8.5 3.2 3L13 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-x" viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-btn" viewBox="0 0 16 16"><rect x="1.5" y="4" width="13" height="8" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="11.2" cy="8" r="1.6" fill="currentColor"/><path d="M4 8h3.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 16 16"><rect x="3" y="7" width="10" height="7.5" rx="2" fill="currentColor"/><path d="M5.2 7V5a2.8 2.8 0 0 1 5.6 0v2" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+    <symbol id="i-chip" viewBox="0 0 16 16"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="6" y="6" width="4" height="4" rx=".6" fill="currentColor"/><path d="M6 1.5v2M10 1.5v2M6 12.5v2M10 12.5v2M1.5 6h2M1.5 10h2M12.5 6h2M12.5 10h2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></symbol>
+  </defs>
+</svg>
+
+<div class="wrap">
+<header class="top">
+  <h1>AXB35 Power for Andromeda</h1>
+  <p class="lede">A companion extension, shipped apart from Andromeda, that replaces the current <b>AXB35 P-MODE Indicator</b>. It shows the APU's live wattage in the top bar, lets you pick <b>Quiet 55 W</b>, <b>Balanced 85 W</b> or <b>Performance 120 W</b> from its menu or from <b>Power Mode</b> in Quick Settings, and follows the P-MODE button on the front of the EVO-X2. With Andromeda on, it takes Andromeda's look; without it, it falls back to a plain GNOME menu.</p>
+  <div class="now" aria-label="This desktop right now">
+    <span>EC P-MODE: <b>Performance</b> (120 W)</span>
+    <span>GNOME Power Mode: <b>Balanced</b> (tuned-ppd)</span>
+    <span class="bad">The two disagree today: they're separate settings</span>
+    <span>APU now: <b class="tabnum">12.5 W</b> idle</span>
+  </div>
+</header>
+
+<div class="flow" aria-label="How the pieces fit">
+  <div class="hop"><span class="k">Kernel</span><span class="v">ec_su_axb35 driver</span><p>Holds the EC power budget. It can be written, but only by root, and sends no change events.</p><span class="ids">/sys/class/ec_su_axb35/apu/power_mode · 0644 root</span></div>
+  <div class="hop"><span class="k">Companion extension</span><span class="v">AXB35 Power (public)</span><p>Reads the mode every 3 s (the front button gives no event) and the wattage every 2 s, only while it's on screen. Writes the mode, and syncs it with Power Mode over D-Bus.</p><span class="ids">axb35-power@kentallenduke.github.io (GPL-2.0+, new code)</span></div>
+  <div class="hop"><span class="k">Andromeda</span><span class="v">Supplies the look</span><p>Gives the icon its slot and 6 px gaps (spec 96), the menu card style and the OSD. It reads nothing from the companion and keeps working if the companion is gone.</p><span class="ids">statusIcons.js order · .andromeda-menu classes</span></div>
+  <div class="hop"><span class="k">System</span><span class="v">Power Mode (tuned-ppd)</span><p>Power Saver / Balanced / Performance in Quick Settings. Linked, each choice also sets the EC budget, and the front button changes Power Mode too.</p><span class="ids">org.freedesktop.UPower.PowerProfiles · ActiveProfile</span></div>
+</div>
+
+<!-- ======================= T ======================= -->
+<section class="part" id="topbar">
+  <h2><span class="letter">T</span> Top bar icon</h2>
+  <p>It sits left of the network and volume icons, like the other status icons. The icon is GNOME's own Power Mode icon for the matching profile: the eco leaf for Quiet, the balancing scale for Balanced, the speedometer for Performance. The wattage is the APU package draw that amdgpu reports, so it doesn't include the SSD, fans or USB devices.</p>
+  <div class="screens">
+    <figure>
+      <div class="desk strip">
+        <div class="tbar"><span class="clock">10:12 Sat, Nov 29</span>
+          <span class="tray"><span class="ind" data-bind="ind"><span class="w" data-bind="watts">13 W</span><svg class="g"><use href="#g-performance" data-bind="glyph"/></svg></span><svg><use href="#i-clip"/></svg><svg><use href="#i-bell"/></svg><span class="qs-pill"><svg><use href="#i-wired"/></svg><svg><use href="#i-vol"/></svg></span></span></div>
+        <div class="zoom"><span class="z"><svg><use href="#g-quiet"/></svg>Quiet</span><span class="z"><svg><use href="#g-balanced"/></svg>Balanced</span><span class="z"><svg><use href="#g-performance"/></svg>Performance</span><span class="z"><svg><use href="#g-unknown"/></svg>No driver</span></div>
+      </div>
+      <figcaption><span class="id">T1 <span class="rec">chosen</span></span><span class="name">Wattage, then the mode icon</span><span class="note">Digits are padded with figure spaces, so going from 9 W to 115 W never nudges the icons beside it. Same order as today's extension (reading left, mode right).</span></figcaption>
+    </figure>
+    <figure>
+      <div class="desk strip">
+        <div class="tbar"><span class="clock">10:12 Sat, Nov 29</span>
+          <span class="tray"><span class="ind"><svg class="g"><use href="#g-performance" data-bind="glyph"/></svg></span><svg><use href="#i-clip"/></svg><svg><use href="#i-bell"/></svg><span class="qs-pill"><svg><use href="#i-wired"/></svg><svg><use href="#i-vol"/></svg></span></span></div>
+        <div class="zoom"><span class="z">Wattage only in the menu and Power Mode. Nothing is polled until one of them opens.</span></div>
+      </div>
+      <figcaption><span class="id">T2</span><span class="name">Icon only</span><span class="note">Quietest bar. The wattage switch in preferences (P1) turns T1 into this, so it can be a setting rather than a separate design.</span></figcaption>
+    </figure>
+    <figure>
+      <div class="desk strip">
+        <div class="tbar"><span class="clock">10:12 Sat, Nov 29</span>
+          <span class="tray"><span class="ind chip"><svg class="g"><use href="#g-performance" data-bind="glyph"/></svg><span class="w" data-bind="watts">13 W</span><span class="w" style="opacity:.7">/ <span data-bind="limit">120</span></span></span><svg><use href="#i-clip"/></svg><svg><use href="#i-bell"/></svg><span class="qs-pill"><svg><use href="#i-wired"/></svg><svg><use href="#i-vol"/></svg></span></span></div>
+        <div class="zoom"><span class="z">A chip like the Swoop Share and updater chips: draw over budget.</span></div>
+      </div>
+      <figcaption><span class="id">T3</span><span class="name">Chip with draw / limit</span><span class="note">Says the most, but it's the widest item in the bar and reads as an alert rather than a status icon.</span></figcaption>
+    </figure>
+  </div>
+</section>
+
+<!-- ======================= M ======================= -->
+<section class="part" id="menu">
+  <h2><span class="letter">M</span> Top bar menu</h2>
+  <p>Click the icon. The mode buttons on this page work: pick one and the top bar, the meter and Power Mode below all follow.</p>
+  <div class="screens">
+    <figure>
+      <div class="desk">
+        <div class="tbar"><span class="clock">10:12 Sat, Nov 29</span>
+          <span class="tray"><span class="ind open"><span class="w" data-bind="watts">13 W</span><svg class="g"><use href="#g-performance" data-bind="glyph"/></svg></span><svg><use href="#i-clip"/></svg><svg><use href="#i-bell"/></svg><span class="qs-pill"><svg><use href="#i-wired"/></svg><svg><use href="#i-vol"/></svg></span></span></div>
+        <div class="stage">
+          <div class="menu">
+            <div class="mh"><span class="badge"><svg><use href="#i-chip"/></svg></span><span class="tx"><span class="tt">APU power</span><span class="ss">Ryzen AI Max+ 395 · package draw</span></span></div>
+            <div class="big"><span class="n" data-bind="wattsN">13</span><span class="u">W</span><span class="lim">limit<br><b><span data-bind="limit">120</span> W</b></span></div>
+            <div class="spark">
+              <svg viewBox="0 0 280 64" preserveAspectRatio="none" aria-label="Wattage over the last 2 minutes">
+                <line x1="0" y1="4" x2="280" y2="4" stroke="var(--sh-sub)" stroke-width="1" stroke-dasharray="4 4" opacity=".6"/>
+                <line x1="0" y1="34" x2="280" y2="34" stroke="var(--sh-sub)" stroke-width="1" opacity=".15"/>
+                <path data-bind="sparkArea" d="" fill="var(--sh-accent)" opacity=".18"/>
+                <polyline data-bind="sparkLine" points="" fill="none" stroke="var(--sh-accent)" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+              </svg>
+              <div class="cap"><span>2 min ago</span><span>peak <span data-bind="peak">64</span> W · dashed line = <span data-bind="limit">120</span> W</span><span>now</span></div>
+            </div>
+            <div class="modes" role="group" aria-label="Power limit">
+              <button class="mode" data-mode="quiet" aria-pressed="false"><span class="mi"><svg><use href="#g-quiet"/></svg></span><span class="mt">Quiet<small>Fans stay low</small></span><span class="mw">55 W</span></button>
+              <button class="mode" data-mode="balanced" aria-pressed="false"><span class="mi"><svg><use href="#g-balanced"/></svg></span><span class="mt">Balanced<small>Everyday use</small></span><span class="mw">85 W</span></button>
+              <button class="mode" data-mode="performance" aria-pressed="true"><span class="mi"><svg><use href="#g-performance"/></svg></span><span class="mt">Performance<small>Games, local AI, builds</small></span><span class="mw">120 W</span></button>
+            </div>
+            <div class="hint"><svg><use href="#i-btn"/></svg>The P-MODE button on the front changes this too.</div>
+            <div class="sep"></div>
+            <div class="foot"><span class="tabnum">APU 52 °C · fans 1,015 rpm</span></div>
+            <div class="link">Power Mode settings<svg><use href="#i-chev"/></svg></div>
+          </div>
+        </div>
+      </div>
+      <figcaption><span class="id">M1 <span class="rec">chosen</span></span><span class="name">Full card: reading, 2-minute graph, three modes</span><span class="note">The graph samples every 2 s only while the menu is open (60 points), so it starts empty on each open unless we keep a small ring buffer while T1's reading runs anyway. Temperature and fan line come from the same driver and can go if you want it shorter.</span></figcaption>
+    </figure>
+    <figure>
+      <div class="desk">
+        <div class="tbar"><span class="clock">10:12 Sat, Nov 29</span>
+          <span class="tray"><span class="ind open"><span class="w" data-bind="watts">13 W</span><svg class="g"><use href="#g-performance" data-bind="glyph"/></svg></span><svg><use href="#i-clip"/></svg><svg><use href="#i-bell"/></svg><span class="qs-pill"><svg><use href="#i-wired"/></svg><svg><use href="#i-vol"/></svg></span></span></div>
+        <div class="stage">
+          <div class="menu">
+            <div class="big"><span class="n" data-bind="wattsN">13</span><span class="u">W</span><span class="lim">of <b><span data-bind="limit">120</span> W</b><br>APU now</span></div>
+            <div class="meter"><i data-bind="meter"></i></div>
+            <div class="seg" role="group" aria-label="Power limit">
+              <button data-mode="quiet" aria-pressed="false">Quiet<small>55 W</small></button>
+              <button data-mode="balanced" aria-pressed="false">Balanced<small>85 W</small></button>
+              <button data-mode="performance" aria-pressed="true">Performance<small>120 W</small></button>
+            </div>
+            <div class="link">Power Mode settings<svg><use href="#i-chev"/></svg></div>
+          </div>
+        </div>
+      </div>
+      <figcaption><span class="id">M2</span><span class="name">Compact: number, meter, three-way switch</span><span class="note">Half the height. The meter shows draw against the current limit, which is what you look at when a game or a model run feels slow.</span></figcaption>
+    </figure>
+  </div>
+</section>
+
+<!-- ======================= Q ======================= -->
+<section class="part" id="qs">
+  <h2><span class="letter">Q</span> Quick Settings › Power Mode</h2>
+  <p>Linked (Q1 + Q2): the Power Mode tile changes both the GNOME profile and the EC budget, so there is one "Balanced" on the machine instead of two. Power Saver maps to Quiet. Unlinked (Q3) keeps them apart for people who want, say, the Performance governor at a 55 W budget.</p>
+  <div class="screens">
+    <figure>
+      <div class="desk">
+        <div class="tbar"><span class="clock">10:12 Sat, Nov 29</span>
+          <span class="tray"><span class="ind"><span class="w" data-bind="watts">13 W</span><svg class="g"><use href="#g-performance" data-bind="glyph"/></svg></span><svg><use href="#i-clip"/></svg><svg><use href="#i-bell"/></svg><span class="qs-pill" style="background:rgb(255 255 255 / .32)"><svg><use href="#i-wired"/></svg><svg><use href="#i-vol"/></svg></span></span></div>
+        <div class="stage">
+          <div class="qs">
+            <div class="tiles">
+              <div class="tile dual on"><span class="ti"><svg><use href="#i-wired"/></svg></span><span class="tx"><span class="tt">Wired</span><span class="ss">Connected</span></span></div>
+              <div class="tile dual hl"><span class="ti"><svg><use href="#g-performance" data-bind="glyph"/></svg></span><span class="tx"><span class="tt">Power Mode</span><span class="ss"><span data-bind="label">Performance</span> · <span data-bind="limit">120</span> W</span></span></div>
+              <div class="tile"><span class="ti"><svg><use href="#i-moon"/></svg></span><span class="tx"><span class="tt">Dark theme</span></span></div>
+              <div class="tile"><span class="ti"><svg><use href="#i-bell"/></svg></span><span class="tx"><span class="tt">Do Not Disturb</span></span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <figcaption><span class="id">Q1 <span class="rec">chosen</span></span><span class="name">Tile: the profile and its budget</span><span class="note">The subtitle shows the limit, which changes only when the mode does. A live wattage here would restyle the panel every 2 s for no gain; the top bar already has it. The tile keeps GNOME's icon, which already follows the profile.</span></figcaption>
+    </figure>
+    <figure>
+      <div class="desk">
+        <div class="tbar"><span class="clock">10:12 Sat, Nov 29</span>
+          <span class="tray"><span class="ind"><span class="w" data-bind="watts">13 W</span><svg class="g"><use href="#g-performance" data-bind="glyph"/></svg></span><svg><use href="#i-clip"/></svg><svg><use href="#i-bell"/></svg><span class="qs-pill" style="background:rgb(255 255 255 / .32)"><svg><use href="#i-wired"/></svg><svg><use href="#i-vol"/></svg></span></span></div>
+        <div class="stage">
+          <div class="qs">
+            <div class="sub-h"><span class="back"><svg><use href="#i-back"/></svg></span><span class="tx"><span class="tt">Power Mode</span><span class="ss">APU drawing <span data-bind="watts">13 W</span> now</span></span></div>
+            <div class="modes" role="group" aria-label="Power Mode">
+              <button class="mode" data-mode="performance" aria-pressed="true"><span class="mi"><svg><use href="#g-performance"/></svg></span><span class="mt">Performance<small>Up to 120 W, fans louder</small></span><span class="mw"></span></button>
+              <button class="mode" data-mode="balanced" aria-pressed="false"><span class="mi"><svg><use href="#g-balanced"/></svg></span><span class="mt">Balanced<small>Up to 85 W</small></span><span class="mw"></span></button>
+              <button class="mode" data-mode="quiet" aria-pressed="false"><span class="mi"><svg><use href="#g-quiet"/></svg></span><span class="mt">Power Saver<small>Up to 55 W, quietest</small></span><span class="mw"></span></button>
+            </div>
+            <div class="hint"><svg><use href="#i-btn"/></svg>Follows the P-MODE button on the front of the PC.</div>
+          </div>
+        </div>
+      </div>
+      <figcaption><span class="id">Q2 <span class="rec">chosen</span></span><span class="name">Details page, linked</span><span class="note">Stock order (Performance first) and stock names, with the budget under each. The companion adds the subtitles to GNOME's own menu; Andromeda's details-page style does the rest.</span></figcaption>
+    </figure>
+    <figure>
+      <div class="desk">
+        <div class="tbar"><span class="clock">10:12 Sat, Nov 29</span>
+          <span class="tray"><span class="ind"><span class="w" data-bind="watts">13 W</span><svg class="g"><use href="#g-performance" data-bind="glyph"/></svg></span><svg><use href="#i-clip"/></svg><svg><use href="#i-bell"/></svg><span class="qs-pill" style="background:rgb(255 255 255 / .32)"><svg><use href="#i-wired"/></svg><svg><use href="#i-vol"/></svg></span></span></div>
+        <div class="stage">
+          <div class="qs">
+            <div class="sub-h"><span class="back"><svg><use href="#i-back"/></svg></span><span class="tx"><span class="tt">Power Mode</span><span class="ss">APU drawing <span data-bind="watts">13 W</span> now</span></span></div>
+            <div class="glabel">System profile</div>
+            <div class="seg" role="group" aria-label="System profile (example, not wired)">
+              <button aria-pressed="false">Saver</button>
+              <button aria-pressed="true">Balanced</button>
+              <button aria-pressed="false">Performance</button>
+            </div>
+            <div class="glabel">APU power limit · P-MODE</div>
+            <div class="seg" role="group" aria-label="APU power limit">
+              <button data-mode="quiet" aria-pressed="false">Quiet<small>55 W</small></button>
+              <button data-mode="balanced" aria-pressed="false">Balanced<small>85 W</small></button>
+              <button data-mode="performance" aria-pressed="true">Perform.<small>120 W</small></button>
+            </div>
+            <div class="swrow"><span class="tx">Link the two<small>One choice sets both</small></span><span class="sw"></span></div>
+          </div>
+        </div>
+      </div>
+      <figcaption><span class="id">Q3</span><span class="name">Details page, unlinked</span><span class="note">Two rows of three. More control, and it shows exactly the mismatch this desktop has today (Balanced profile, Performance budget). The link switch here is the same setting as in P1.</span></figcaption>
+    </figure>
+  </div>
+</section>
+
+<!-- ======================= E ======================= -->
+<section class="part" id="events">
+  <h2><span class="letter">E</span> Button presses, first use and errors</h2>
+  <p>What you see when something other than a click changes the mode, the first time you change it from the desktop, and when the driver is missing after a kernel update.</p>
+  <div class="screens">
+    <figure>
+      <div class="desk">
+        <div class="tbar"><span class="clock">10:12 Sat, Nov 29</span>
+          <span class="tray"><span class="ind"><span class="w">13 W</span><svg class="g"><use href="#g-quiet"/></svg></span><svg><use href="#i-clip"/></svg><svg><use href="#i-bell"/></svg><span class="qs-pill"><svg><use href="#i-wired"/></svg><svg><use href="#i-vol"/></svg></span></span></div>
+        <div class="stage center">
+          <div class="osd"><span class="oi"><svg><use href="#g-quiet"/></svg></span><span class="tx"><span class="tt">Quiet</span><span class="ss">Up to 55 W · P-MODE button</span></span><span class="lv"><i class="f"></i><i></i><i></i></span></div>
+        </div>
+      </div>
+      <figcaption><span class="id">E1</span><span class="name">Front button pressed</span><span class="note">Andromeda's OSD for 1.5 s, like volume. Shown only for the physical button (found by the 3 s read), not for changes you make in a menu. Hidden on a fullscreen monitor (spec 24 guard).</span></figcaption>
+    </figure>
+    <figure>
+      <div class="desk">
+        <div class="tbar"><span class="clock">10:12 Sat, Nov 29</span>
+          <span class="tray"><span class="ind"><span class="w">13 W</span><svg class="g"><use href="#g-performance"/></svg></span><svg><use href="#i-clip"/></svg><svg><use href="#i-bell"/></svg><span class="qs-pill"><svg><use href="#i-wired"/></svg><svg><use href="#i-vol"/></svg></span></span></div>
+        <div class="scrim">
+          <div class="dlg">
+            <span class="di"><svg><use href="#i-lock"/></svg></span>
+            <h3>Let your account change the power limit?</h3>
+            <p>The limit lives in the PC's embedded controller, and only an administrator can change it. Allow this once, and Quiet, Balanced and Performance switch without a password from then on.</p>
+            <div class="acts"><button class="pbtn ghost">Not now</button><button class="pbtn">Allow…</button></div>
+          </div>
+        </div>
+      </div>
+      <figcaption><span class="id">E2 <span class="rec">chosen</span></span><span class="name">First change from the desktop</span><span class="note">"Allow…" asks for your password once (pkexec) and installs a udev rule that gives the <code>wheel</code> group write access to <code>power_mode</code>. Until then the mode rows still show the state and this dialog opens instead.</span></figcaption>
+    </figure>
+    <figure>
+      <div class="desk">
+        <div class="tbar"><span class="clock">10:12 Sat, Nov 29</span>
+          <span class="tray"><span class="ind open"><span class="w">13 W</span><svg class="g"><use href="#g-unknown"/></svg></span><svg><use href="#i-clip"/></svg><svg><use href="#i-bell"/></svg><span class="qs-pill"><svg><use href="#i-wired"/></svg><svg><use href="#i-vol"/></svg></span></span></div>
+        <div class="stage">
+          <div class="menu">
+            <div class="big"><span class="n">13</span><span class="u">W</span><span class="lim">APU now<br><b>limit unknown</b></span></div>
+            <div class="warnbox"><b>Power limit unavailable</b><span>The <code>ec_su_axb35</code> driver isn't installed for kernel <code>7.3.4-300.fc45</code>. Reinstall it after kernel updates, or use DKMS.</span></div>
+            <div class="modes faded" style="opacity:.38" aria-disabled="true">
+              <div class="mode"><span class="mi"><svg><use href="#g-quiet"/></svg></span><span class="mt">Quiet</span><span class="mw">55 W</span></div>
+            </div>
+            <div class="link">Driver instructions<svg><use href="#i-chev"/></svg></div>
+          </div>
+        </div>
+      </div>
+      <figcaption><span class="id">E3</span><span class="name">Driver missing</span><span class="note">The wattage still works, since amdgpu reports it without the EC driver. The icon turns into a dashed question mark; the modes are dimmed (one shown here for space). Power Mode keeps working as plain GNOME.</span></figcaption>
+    </figure>
+  </div>
+</section>
+
+<!-- ======================= P ======================= -->
+<section class="part" id="prefs">
+  <h2><span class="letter">P</span> Preferences</h2>
+  <p>The companion's own window, from Extensions. Andromeda's settings don't get a row for it.</p>
+  <div class="screens">
+    <figure>
+      <div class="win">
+        <div class="hb"><span></span><span class="t">AXB35 Power</span><span class="x"><svg><use href="#i-x"/></svg></span></div>
+        <div class="pg">
+          <div class="grp"><span class="gt">Top bar</span>
+            <div class="list">
+              <div class="r"><span class="tx"><span class="tt">Show in the top bar</span><span class="ss">Off: change modes from Power Mode in Quick Settings</span></span><span class="sw on"></span></div>
+              <div class="r"><span class="tx"><span class="tt">Show wattage</span><span class="ss">Reads the APU every 2 s while shown</span></span><span class="sw on"></span></div>
+            </div>
+          </div>
+          <div class="grp"><span class="gt">Power Mode</span>
+            <div class="list">
+              <div class="r"><span class="tx"><span class="tt">Change with Power Mode</span><span class="ss">Power Saver, Balanced and Performance also set Quiet, Balanced and Performance. The front button changes Power Mode.</span></span><span class="sw on"></span></div>
+              <div class="r"><span class="tx"><span class="tt">Show a message for the front button</span></span><span class="sw on"></span></div>
+            </div>
+          </div>
+          <div class="grp"><span class="gt">Limits</span><span class="gd">What each position means on your board. These are the GMKtec EVO-X2 values; other AXB35-02 boards can differ.</span>
+            <div class="list">
+              <div class="r"><span class="tx"><span class="tt">Quiet</span></span><span class="spin"><span>55 W</span><i>−</i><i>+</i></span></div>
+              <div class="r"><span class="tx"><span class="tt">Balanced</span></span><span class="spin"><span>85 W</span><i>−</i><i>+</i></span></div>
+              <div class="r"><span class="tx"><span class="tt">Performance</span></span><span class="spin"><span>120 W</span><i>−</i><i>+</i></span></div>
+            </div>
+          </div>
+          <div class="grp"><span class="gt">Status</span>
+            <div class="list">
+              <div class="r"><span class="tx"><span class="tt">Driver</span><span class="ss mono">ec_su_axb35 · loaded</span></span><span class="ok"><svg><use href="#i-check"/></svg>Working</span></div>
+              <div class="r"><span class="tx"><span class="tt">Change without a password</span><span class="ss">udev rule installed</span></span><span class="ok"><svg><use href="#i-check"/></svg>Allowed</span></div>
+              <div class="r"><span class="tx"><span class="tt">Andromeda</span><span class="ss">Uses Andromeda's top bar and menu style</span></span><span class="ok"><svg><use href="#i-check"/></svg>On</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <figcaption><span class="id">P1 <span class="rec">chosen</span></span><span class="name">AXB35 Power preferences</span><span class="note">Keeps the current extension's limit table but makes it editable, so the Bosgame M5 or Corsair AI Workstation 300 can show their own numbers.</span></figcaption>
+    </figure>
+  </div>
+</section>
+
+<!-- ======================= G ======================= -->
+<section class="part" id="stock">
+  <h2><span class="letter">G</span> Without Andromeda: stock GNOME 51</h2>
+  <p>The same extension on a plain GNOME desktop with Andromeda absent or off. Its own stylesheet only sets sizes; every color comes from GNOME's theme and accent color. Shown in GNOME's default dark shell style; with Prefer Light the same screens turn light on their own. Same content and order as above; only the look changes. Preferences (P1) are a stock Adwaita window either way.</p>
+  <div class="screens">
+    <figure>
+      <div class="gdesk"><div class="gbar"><span class="act"><i></i><i></i><i></i></span><span class="clk">Nov 29  10:12</span><span class="right"><span class="gbtn"><span class="w" data-bind="watts">13 W</span><svg><use href="#g-performance" data-bind="glyph"/></svg></span><span class="gbtn"><svg><use href="#i-wired"/></svg><svg><use href="#i-vol"/></svg></span></span></div><div class="gstage" style="min-height:40px"></div></div>
+      <figcaption><span class="id">G1</span><span class="name">Top bar</span><span class="note">Stock black bar. The wattage and the mode icon sit left of GNOME's system status button, as an ordinary panel button. GNOME's own Power Mode icon is hidden while linked, so the leaf doesn't show twice.</span></figcaption>
+    </figure>
+    <figure>
+      <div class="gdesk"><div class="gbar"><span class="act"><i></i><i></i><i></i></span><span class="clk">Nov 29  10:12</span><span class="right"><span class="gbtn open"><span class="w" data-bind="watts">13 W</span><svg><use href="#g-performance" data-bind="glyph"/></svg></span><span class="gbtn"><svg><use href="#i-wired"/></svg><svg><use href="#i-vol"/></svg></span></span></div>
+        <div class="gstage">
+          <div class="gmenu">
+            <div class="ghead"><svg><use href="#i-chip"/></svg><span class="t">APU power</span><span class="s">Package draw</span></div>
+            <div class="gread"><span class="n" data-bind="wattsN">13</span><span class="u">W</span><span class="l">limit<br><b><span data-bind="limit">120</span> W</b></span></div>
+            <div class="ggraph">
+              <svg viewBox="0 0 280 64" preserveAspectRatio="none" aria-label="Wattage over the last 2 minutes">
+                <line x1="0" y1="4" x2="280" y2="4" stroke="var(--gn-sub)" stroke-width="1" stroke-dasharray="4 4"/>
+                <path data-bind="sparkArea" d="" fill="var(--gn-accent)" opacity=".2"/>
+                <polyline data-bind="sparkLine" points="" fill="none" stroke="var(--gn-accent)" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+              </svg>
+              <div class="cap"><span>2 min ago</span><span>peak <span data-bind="peak">64</span> W</span><span>now</span></div>
+            </div>
+            <div class="gsep"></div>
+            <button class="gitem" data-mode="quiet" aria-pressed="false"><svg><use href="#g-quiet"/></svg><span class="t">Quiet<small>Fans stay low</small></span><span class="wv">55 W</span><svg class="ck"><use href="#i-check"/></svg></button>
+            <button class="gitem" data-mode="balanced" aria-pressed="false"><svg><use href="#g-balanced"/></svg><span class="t">Balanced<small>Everyday use</small></span><span class="wv">85 W</span><svg class="ck"><use href="#i-check"/></svg></button>
+            <button class="gitem" data-mode="performance" aria-pressed="true"><svg><use href="#g-performance"/></svg><span class="t">Performance<small>Games, local AI, builds</small></span><span class="wv">120 W</span><svg class="ck"><use href="#i-check"/></svg></button>
+            <div class="ghint">The P-MODE button on the front changes this too.</div>
+            <div class="gsep"></div>
+            <div class="gitem plain"><span class="wv">APU 58 °C · fans 2,331 rpm</span><span></span></div>
+            <div class="gitem link">Power Mode settings</div>
+          </div>
+        </div>
+      </div>
+      <figcaption><span class="id">G2</span><span class="name">Menu (M1 in stock style)</span><span class="note">Standard GNOME menu rows: icon, name, a check mark on the active mode. The graph line takes your accent color. No pills or tinted cards; those are Andromeda's.</span></figcaption>
+    </figure>
+    <figure>
+      <div class="gdesk"><div class="gbar"><span class="act"><i></i><i></i><i></i></span><span class="clk">Nov 29  10:12</span><span class="right"><span class="gbtn"><span class="w" data-bind="watts">13 W</span><svg><use href="#g-performance" data-bind="glyph"/></svg></span><span class="gbtn"><svg><use href="#i-wired"/></svg><svg><use href="#i-vol"/></svg></span></span></div>
+        <div class="gstage">
+          <div class="gqs">
+            <div class="gtiles">
+              <div class="gtile on"><span class="m"><svg><use href="#i-wired"/></svg><span class="tx"><span class="tt">Wired</span><span class="ss">Connected</span></span></span><span class="arrow"><svg><use href="#i-chev"/></svg></span></div>
+              <div class="gtile on hl"><span class="m"><svg><use href="#g-performance" data-bind="glyph"/></svg><span class="tx"><span class="tt">Power Mode</span><span class="ss"><span data-bind="label">Performance</span> · <span data-bind="limit">120</span> W</span></span></span><span class="arrow"><svg><use href="#i-chev"/></svg></span></div>
+              <div class="gtile"><span class="m"><svg><use href="#i-moon"/></svg><span class="tx"><span class="tt">Dark Style</span></span></span></div>
+              <div class="gtile"><span class="m"><svg><use href="#i-bell"/></svg><span class="tx"><span class="tt">Do Not Disturb</span></span></span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <figcaption><span class="id">G3</span><span class="name">Quick Settings tile (Q1)</span><span class="note">GNOME's own Power Mode tile with " · 120 W" added to its subtitle. As in stock GNOME, the tile is lit whenever the profile isn't Balanced.</span></figcaption>
+    </figure>
+    <figure>
+      <div class="gdesk"><div class="gbar"><span class="act"><i></i><i></i><i></i></span><span class="clk">Nov 29  10:12</span><span class="right"><span class="gbtn"><span class="w" data-bind="watts">13 W</span><svg><use href="#g-performance" data-bind="glyph"/></svg></span><span class="gbtn"><svg><use href="#i-wired"/></svg><svg><use href="#i-vol"/></svg></span></span></div>
+        <div class="gstage">
+          <div class="gqs">
+            <div class="gsub">
+              <div class="hdr"><span class="ic"><svg><use href="#g-balanced"/></svg></span><b>Power Mode</b></div>
+              <button class="gitem" data-mode="performance" aria-pressed="true"><svg><use href="#g-performance"/></svg><span class="t">Performance<small>Up to 120 W, fans louder</small></span><span></span><svg class="ck"><use href="#i-check"/></svg></button>
+              <button class="gitem" data-mode="balanced" aria-pressed="false"><svg><use href="#g-balanced"/></svg><span class="t">Balanced<small>Up to 85 W</small></span><span></span><svg class="ck"><use href="#i-check"/></svg></button>
+              <button class="gitem" data-mode="quiet" aria-pressed="false"><svg><use href="#g-quiet"/></svg><span class="t">Power Saver<small>Up to 55 W, quietest</small></span><span></span><svg class="ck"><use href="#i-check"/></svg></button>
+              <div class="ghint">Follows the P-MODE button on the front of the PC.</div>
+              <div class="gsep"></div>
+              <div class="gitem link">Power Settings</div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <figcaption><span class="id">G4</span><span class="name">Power Mode details (Q2)</span><span class="note">GNOME's own list with a subtitle under each profile and one hint line. Header icon and "Power Settings" are stock.</span></figcaption>
+    </figure>
+    <figure>
+      <div class="gdesk"><div class="gbar"><span class="act"><i></i><i></i><i></i></span><span class="clk">Nov 29  10:12</span><span class="right"><span class="gbtn"><span class="w">13 W</span><svg><use href="#g-quiet"/></svg></span><span class="gbtn"><svg><use href="#i-wired"/></svg><svg><use href="#i-vol"/></svg></span></span></div>
+        <div class="gstage center">
+          <div class="gosd"><svg><use href="#g-quiet"/></svg><span class="tt">Quiet · up to 55 W</span><span class="bar"><i style="width:0%"></i></span></div>
+        </div>
+      </div>
+      <figcaption><span class="id">G5</span><span class="name">Front-button OSD (E1)</span><span class="note">GNOME's standard on-screen display, the one volume and brightness use, on every monitor. The bar is the button position: empty for Quiet, half for Balanced, full for Performance.</span></figcaption>
+    </figure>
+    <figure>
+      <div class="gdesk"><div class="gbar"><span class="act"><i></i><i></i><i></i></span><span class="clk">Nov 29  10:12</span><span class="right"><span class="gbtn"><span class="w">13 W</span><svg><use href="#g-performance"/></svg></span><span class="gbtn"><svg><use href="#i-wired"/></svg><svg><use href="#i-vol"/></svg></span></span></div>
+        <div class="gscrim">
+          <div class="gdlg">
+            <div class="body"><h3>Let your account change the power limit?</h3><p>The limit lives in the PC's embedded controller, and only an administrator can change it. Allow this once, and Quiet, Balanced and Performance switch without a password from then on.</p></div>
+            <div class="acts"><span>Not now</span><span class="def">Allow…</span></div>
+          </div>
+        </div>
+      </div>
+      <figcaption><span class="id">G6</span><span class="name">Permission dialog (E2)</span><span class="note">GNOME's stock modal dialog. "Allow…" then shows GNOME's own password prompt.</span></figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="part" id="picks">
+  <h2>Decided (11-29)</h2>
+  <p>Spec and build follow from these.</p>
+  <div class="picks">
+    <div class="pick"><span class="n">1</span><span class="q">Top bar: T1</span><p>Wattage, then GNOME's Power Mode icon for the mode (eco leaf, balancing scale, speedometer). Preferences can hide the wattage or the whole icon.</p></div>
+    <div class="pick"><span class="n">2</span><span class="q">Menu: M1</span><p>As drawn, with the same three GNOME icons on the mode rows.</p></div>
+    <div class="pick"><span class="n">3</span><span class="q">Power Mode: Q1 + Q2, linked</span><p>Each Power Mode choice also sets the EC budget, and the front button changes Power Mode. GNOME's icons throughout.</p></div>
+    <div class="pick"><span class="n">4</span><span class="q">Write access: one-time udev rule (E2)</span><p>Installed once with your password; no prompt after that.</p></div>
+    <div class="pick"><span class="n">5</span><span class="q">A new public extension</span><p>Written from scratch against the <code>ec_su_axb35</code> driver (cmetz/ec-su_axb35-linux). Laurent Payot's indicator was read for reference only. Works on plain GNOME; Andromeda adds its look.</p></div>
+  </div>
+</section>
+</div>
+
+<script>
+(() => {
+  const MODES = {
+    quiet: {label: 'Power Saver', limit: 55, glyph: '#g-quiet', idle: 11, peak: 54},
+    balanced: {label: 'Balanced', limit: 85, glyph: '#g-balanced', idle: 12, peak: 83},
+    performance: {label: 'Performance', limit: 120, glyph: '#g-performance', idle: 13, peak: 64},
+  };
+  // Example trace: idle desktop with one short burst (a build), scaled to the current limit.
+  const SHAPE = [0,0,0.05,0,0,0.02,0,0,0,0.1,0.3,0.7,0.95,1,0.9,0.85,0.6,0.3,0.15,0.05,0,0,0,0.02,0,0,0,0,0.04,0,0,0];
+  let mode = 'performance';
+  const all = sel => document.querySelectorAll(`[data-bind="${sel}"]`);
+
+  function trace(m) {
+    const {idle, peak} = MODES[m];
+    return SHAPE.map((s, i) => Math.round(idle + s * (peak - idle) + ((i * 7) % 3) * 0.6));
+  }
+  function render() {
+    const m = MODES[mode];
+    const t = trace(mode);
+    const now = t[t.length - 1];
+    all('watts').forEach(e => e.textContent = `${now} W`);
+    all('wattsN').forEach(e => e.textContent = now);
+    all('limit').forEach(e => e.textContent = m.limit);
+    all('label').forEach(e => e.textContent = m.label);
+    all('peak').forEach(e => e.textContent = Math.max(...t));
+    all('glyph').forEach(e => e.setAttribute('href', m.glyph));
+    all('meter').forEach(e => e.style.width = `${Math.round(now / m.limit * 100)}%`);
+    // y: 4 = limit (dashed line), 64 = 0 W
+    const pts = t.map((w, i) => `${(i / (t.length - 1) * 280).toFixed(1)},${(64 - w / m.limit * 60).toFixed(1)}`);
+    all('sparkLine').forEach(e => e.setAttribute('points', pts.join(' ')));
+    all('sparkArea').forEach(e => e.setAttribute('d', `M0,64 L${pts.join(' L')} L280,64 Z`));
+    document.querySelectorAll('[data-mode]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.mode === mode)));
+  }
+  document.addEventListener('click', ev => {
+    const b = ev.target.closest('button[data-mode]');
+    if (!b) return;
+    mode = b.dataset.mode;
+    render();
+  });
+  render();
+})();
+</script>

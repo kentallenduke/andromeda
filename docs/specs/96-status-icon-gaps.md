@@ -83,3 +83,29 @@ override, every signal, the cache and the pending later.
   so a scan that finds nothing fails loudly.
 - No `JS ERROR` / `CRITICAL` in the probe log; disable() leaves no inline margin behind
   (the probe checks the row's leaves after disabling the feature).
+
+## Rev 1 (2026-11-29, user): Bluetooth top bar icon shows the connected dots
+
+GNOME shows the top bar Bluetooth icon only while a device is connected, as plain
+`bluetooth-active-symbolic`. Andromeda shows its connected icon instead: the rune with a dot on
+each side (`icons/andromeda-bluetooth-connected-symbolic.svg`, the same icon the Quick Settings
+Bluetooth tile rests on when connected, spec 01), like Android's connected Bluetooth status icon.
+
+- Part of `status-icons` (`features/statusIcons.js`); no new key. Modes stay user, unlock-dialog, gdm.
+- Applies to Quick Settings' `_bluetooth._indicator` (the indicator St.Icon). Set its `gicon` to a
+  `Gio.FileIcon` for the extension's SVG once the indicator exists (the same `_sync` retry that
+  finds `_indicators`). GNOME sets this icon's name once at construction and only toggles its
+  visibility after that, so no other trigger is needed. If something else (another extension)
+  later replaces the icon, leave theirs alone.
+- Visibility stays GNOME's: shown only while at least one device is connected.
+- Gaps (this spec) measure the new glyph like any other: the dots widen its ink to nearly the
+  full box, so the Bluetooth gaps get smaller box gaps automatically. The secondary display's
+  `StatusMirror` must show the same icon (check that it copies `gicon`; fix it if it only copies
+  `icon_name`).
+- disable(): if the indicator still shows Andromeda's icon, set `icon_name =
+  'bluetooth-active-symbolic'` back. Disconnect anything connected.
+- Checks: in probe step `statusIconGaps`, find the real `_bluetooth._indicator` (when present) and
+  assert its gicon is a FileIcon for `andromeda-bluetooth-connected-symbolic.svg` while the feature
+  is on and `bluetooth-active-symbolic` after the feature is disabled. Also assert the connected
+  SVG measures wider ink than `bluetooth-active-symbolic` (fixture icon), so the gap code sees
+  the dots.

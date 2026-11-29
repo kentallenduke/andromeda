@@ -170,6 +170,7 @@ let reflowId = 0, allocating = false, workArea;
 const monitor = {x: 0, y: 0, width: 2560, height: 1600};
 const reflowMethods = ['vfunc_allocate', '_rowCapacity', '_dividerWidth', '_syncOverflow', 'destroy']
     .map(name => barClass.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))?.[0] ?? '').join('\n');
+const dropReserve = barClass.match(/^    get _dropReserve\([\s\S]*?^    }/m)[0];
 class AllocatedActor {
     vfunc_allocate(box) {
         Object.assign(this, {x: box.x1, y: box.y1, width: box.x2 - box.x1, height: box.y2 - box.y1});
@@ -180,7 +181,7 @@ class AllocatedActor {
 const ReflowBar = new Function('Actor', 'Main', 'St', 'global', 'Meta', 'GLib', 'appDragActive', `
     const ROW_START = 76, APP_PITCH = 64, DIVIDER_A_WIDTH = 32, DIVIDER_B_WIDTH = 32;
     ${source.match(/^function stopNotificationGlow\([\s\S]*?^}/m)[0]}
-    return class extends Actor {${reflowMethods}};`)(AllocatedActor,
+    return class extends Actor {${reflowMethods}${dropReserve}};`)(AllocatedActor,
     {layoutManager: {monitors: [monitor], getWorkAreaForMonitor: () => workArea}},
     {ThemeContext: {get_for_stage: () => ({scale_factor: 1})}},
     {stage: {}, compositor: {get_laters: () => ({
@@ -200,7 +201,7 @@ function makeBar(edge, phoneVisible = true) {
         monitorIndex: 0, _monitor: monitor, _contentInset: edge === 'bottom' ? 0 : 36,
         x: 0, width: edge === 'bottom' ? monitor.width : 56, height: edge === 'bottom' ? 56 : monitor.height,
         _destroying: false, _overflowLater: 0, _orderedApps: shelfApps, _pinnedIds: new Set(['shelf0']),
-        _removingButtons: new Map(), _overflowButtons: new Map(), _hiddenApps: [],
+        _removingButtons: new Map(), _overflowButtons: new Map(), _hiddenApps: [], _closingDropSlots: new Set(),
         launcher: {disconnectObject() {}}, _launcherMotion: {stop() {}}, _phoneMotion: {stop() {}},
         phone: {disconnectObject() {}},
         _phoneGlow: {remove_all_transitions() { this.transition = null; }, hide() { this.visible = false; }},
@@ -269,6 +270,26 @@ const noPhone = makeBar('bottom', false);
 noPhone._syncOverflow();
 assert.equal(noPhone._rowCapacity(32), 38, 'hidden Phone Link reserves no slot');
 assert.equal(shownApps(noPhone), noPhone._rowCapacity(32) - 1, 'hidden Phone Link reserves no slot');
+{
+    const full = makeBar('bottom');
+    const capacity = full._rowCapacity(32);
+    full._orderedApps = shelfApps.slice(0, capacity);
+    full.buttons = new Map([...full.buttons].slice(0, capacity));
+    const original = full.buttons.get('shelf0');
+    full._dropApp = original.app;
+    full._dropButton = original;
+    full._dropSlot = {};
+    for (let i = 0; i < 2; i++)
+        full._closingDropSlots.add({});
+    full._syncOverflow();
+    assert.equal(shownApps(full), capacity, 'the hidden source and all drag gaps share one overflow slot');
+    assert.equal(full._hiddenApps.length, 0);
+    full._closingDropSlots.add(full._dropSlot);
+    full._dropApp = full._dropSlot = null;
+    full._syncOverflow();
+    assert.equal(shownApps(full), capacity, 'growing the original during cancel keeps the full row visible');
+    assert.equal(full._hiddenApps.length, 0);
+}
 const draggingBar = makeBar('bottom');
 workArea = {x: 56, y: 36, width: 2504, height: 1564};
 draggingBar._syncOverflow();

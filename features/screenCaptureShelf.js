@@ -45,6 +45,24 @@ const action = (name, label, callback, style = 'andromeda-capture-action') => {
     return button;
 };
 
+// BinLayout clamps an aligned child to the container's box, so a tiny or
+// sliver-thin screenshot would shrink the close badge along with its preview.
+// Re-allocate the badge at its natural size in the aligned top corner.
+const PreviewLayout = GObject.registerClass(
+class PreviewLayout extends Clutter.BinLayout {
+    vfunc_allocate(container, box) {
+        super.vfunc_allocate(container, box);
+        const badge = this.badge;
+        if (!badge?.visible || badge.get_parent() !== container)
+            return;
+        const [, width] = badge.get_preferred_width(-1);
+        const [, height] = badge.get_preferred_height(width);
+        const x = Math.round(badge.x_align === Clutter.ActorAlign.START ? box.x1 : box.x2 - width);
+        const y = Math.round(box.y1);
+        badge.allocate(new Clutter.ActorBox({x1: x, y1: y, x2: x + width, y2: y + height}));
+    }
+});
+
 export const CaptureShelf = GObject.registerClass(
 class CaptureShelf extends St.BoxLayout {
     _init(feature, file, area, origin, showFlash = false) {
@@ -63,7 +81,7 @@ class CaptureShelf extends St.BoxLayout {
         this._timelines = new Set();
         this._cancellable = new Gio.Cancellable();
         const rtl = this.get_text_direction() === Clutter.TextDirection.RTL;
-        this._previewGroup = inert(new St.Widget({layout_manager: new Clutter.BinLayout(),
+        this._previewGroup = inert(new St.Widget({layout_manager: new PreviewLayout(),
             x_align: rtl ? Clutter.ActorAlign.END : Clutter.ActorAlign.START}));
         this._border = inert(new St.Widget({style_class: 'andromeda-capture-preview-border',
             x_expand: true, y_expand: true}));
@@ -75,6 +93,7 @@ class CaptureShelf extends St.BoxLayout {
         this._close.set({opacity: 0, x_expand: true, y_expand: true,
             x_align: rtl ? Clutter.ActorAlign.START : Clutter.ActorAlign.END, y_align: Clutter.ActorAlign.START});
         this._previewGroup.add_child(this._close);
+        this._previewGroup.layout_manager.badge = this._close;
         this.add_child(this._previewGroup);
         this._actions = inert(new St.BoxLayout({style_class: 'andromeda-capture-actions'}));
         this._shareButton = action('document-send-symbolic', 'Share screenshot', () => this._share());

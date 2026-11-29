@@ -45,7 +45,7 @@ Spec 68 (2026-11-16) adds the Sleepy cat toy widget: it naps on its card, curls 
 
 Spec 65 (2026-11-15) adds an Andromeda Settings tile to the app drawer (a desktop entry that opens preferences) and Andromeda settings rows in drawer search, merged into the Settings section and opening preferences on that row. Rev 1 adds switches right in those results for rows with an on/off key, kept live from `changed::` and insensitive while a required key is off.
 
-Spec 66 (2026-11-15) schedules the dark theme like Android: Sunset to sunrise (default) or Custom time, a manual toggle overrides until the next scheduled change, and scheduled changes wait for the screen to lock or blank. The stock Dark theme tile gets Android's subtitles. Replaces Night Theme Switcher. Rev 1: Power Saver turns dark theme on and app animations off (Shell animations were already off), restoring both after.
+Spec 66 (2026-11-15) schedules the dark theme from sunset to sunrise (default) or at custom times. A manual toggle overrides until the next scheduled change. The stock Dark theme tile gets Android's subtitles. Replaces Night Theme Switcher. Rev 1 turns dark theme on and app animations off in Power Saver and restores both on exit. Rev 4 applies scheduled changes at once, including while the user is working.
 
 Spec 67 (2026-11-15) adds a Keep display on tile (ChromeOS's name) that inhibits idle until turned off or for 30 min / 1 h / 2 h, released while locked. Replaces Caffeine.
 
@@ -82,6 +82,8 @@ Spec 82 (2026-11-22) gives GTK 4 (libadwaita) and GTK 3 apps Googlebook window s
 [Spec 92](92-copy-code.md) (2026-11-28) adds Android's Copy chip to notifications that hold a sign-in code (texts and emails from desktop apps and Phone Link): rule-based detection in `lib/copyCode.js`, the code kept out of clipboard history and cleared after 60 s. Key `notification-copy-code`, row "Copy button for codes". Codes the phone redacts (Android 15+) can't be recovered.
 
 [Spec 96](96-status-icon-gaps.md) (2026-11-29) makes the gaps you see between top bar status icons equal: each glyph's empty side space is measured from its SVG (librsvg, cached), so neighbors sit 6 px apart glyph to glyph instead of box to box (battery to percentage stays 4 px). Main bar, lock and login screens and the secondary-display pill. Part of `status-icons`; no new key.
+
+[Spec 97](97-axb35-power.md) (2026-11-29) gives the separate public AXB35 Power extension (EVO-X2 EC power budget, `../axb35-power`) Andromeda's look when both are on: its top bar icon gets an order slot between clipboard and system tray, the stock Power Mode icon hides while it is linked, and Andromeda's stylesheet and palette style its stable `axb35-power-*` classes. Without Andromeda it keeps stock GNOME styling. Part of `status-icons` and `dynamic-color`; no new key.
 
 Spec 29 (first-run setup) covers `tools/andromeda-test`, a fake setup flow that changes nothing, and since Rev 2 the real setup and its gate in Andromeda.
 

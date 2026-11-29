@@ -109,15 +109,24 @@ const settings = new Settings({'dark-theme-schedule': 'custom', 'dark-theme-cust
 const desktop = new Settings({'color-scheme': 'default'});
 const shell = new Settings({'enabled-extensions': []});
 const background = new Settings({'picture-uri': '', 'picture-uri-dark': ''});
-const shield = new Signals({locked: false, active: false}, ['locked-changed', 'lock-screen-shown']);
 const manager = new Signals({lookup: () => ({state: 1})}, ['extension-state-changed']);
-const monitors = new Signals({}, ['power-save-mode-changed']);
 class DarkModeToggle extends Signals {
-    constructor() { super({title: 'Dark Style', subtitle: null, reactive: true}, ['destroy']); }
+    constructor() {
+        super({title: 'Dark Style', reactive: true}, ['destroy']);
+        this._subtitle = null;
+        this.subtitleWrites = 0;
+    }
+
+    get subtitle() { return this._subtitle; }
+
+    set subtitle(value) {
+        this._subtitle = value;
+        this.subtitleWrites++;
+    }
 }
 const tile = new DarkModeToggle();
 const grid = new Signals({get_children: () => [tile]}, ['child-added', 'destroy']);
-const main = {screenShield: shield, extensionManager: manager, sessionMode: {currentMode: 'user'},
+const main = {extensionManager: manager,
     panel: {statusArea: {quickSettings: {menu: {_grid: grid}}}}};
 let now = utc('2026-11-15T23:00'), skyChanged, skyDestroyed = false;
 let wallpaperLoading;
@@ -130,7 +139,6 @@ const gio = {...e.bindings.Gio, Settings: class {
 const {DarkThemeFeature} = e.load('features/darkTheme.js', 'DarkThemeFeature', {
     Gio: gio, GLib: {...e.bindings.GLib, MAXUINT32: GLib.MAXUINT32, get_real_time: () => now * 1000},
     Main: main, ExtensionState: {ACTIVE: 1},
-    global: {...e.bindings.global, backend: {get_monitor_manager: () => monitors}},
     desiredDark: (time, options) => desiredDark(time, {...options, timezone: utcZone}),
     nextChange: (time, options) => nextChange(time, {...options, timezone: utcZone}), scheduleSubtitle, wallpaperSubtitle,
     slideAt, wallpaperScheduleFile, loadWallpaperSchedule: (file, cancellable) => {
@@ -142,26 +150,21 @@ const {DarkThemeFeature} = e.load('features/darkTheme.js', 'DarkThemeFeature', {
         return {location: () => null, format: () => '%H:%M', destroy: () => { skyDestroyed = true; }};
     },
 });
-// The power D-Bus transport is checked in the probe; don't start even a fake request here.
 const saver = new Saver();
 const feature = new DarkThemeFeature({powerSaver: saver}, settings);
-feature._watchPowerMode = () => { feature._powerCancel = {cancel() {}}; };
 feature.enable();
 desktop.flush();
 assert(desktop.get_string('color-scheme') === 'prefer-dark' && !settings.get_string('dark-theme-override'),
     'enable applies immediately and clears expired override; asynchronous own write is not an override');
 assert(e.timers.size === 1 && tile.subtitle === 'Until 06:00', 'one source and current-state subtitle');
+settings.set_string('dark-theme-schedule', 'sunset'); settings.flush();
+assert(tile.subtitle === 'Until 06:00', 'sunset without a location shows the custom end time while dark');
 now = utc('2026-11-16T06:00:02');
 e.tick([...e.timers.values()][0].delay);
-assert(feature._pending === false && desktop.get_string('color-scheme') === 'prefer-dark' &&
-    tile.subtitle === 'Until 06:00' && e.timers.size === 1, 'due change stays pending while in use and re-arms once');
-shield.locked = true;
-shield.emit('locked-changed');
-assert(desktop.get_string('color-scheme') === 'prefer-dark', 'locked-changed alone does not apply during the lock animation');
-shield.emit('lock-screen-shown');
+assert(desktop.get_string('color-scheme') === 'default' && tile.subtitle === 'On at 22:00' &&
+    e.timers.size === 1, 'due change applies light immediately, shows the fallback start time and re-arms once');
 desktop.flush();
-assert(desktop.get_string('color-scheme') === 'default' && feature._pending === null, 'fully shown lock applies pending light');
-shield.locked = false; shield.emit('locked-changed');
+settings.set_string('dark-theme-schedule', 'custom'); settings.flush();
 desktop.set_string('color-scheme', 'prefer-dark'); desktop.flush();
 assert(settings.get_string('dark-theme-override') === 'on' &&
     settings.get_int64('dark-theme-override-until') === utc('2026-11-16T22:00') / 1000 &&
@@ -170,27 +173,35 @@ feature.disable();
 feature.enable(); desktop.flush();
 assert(desktop.get_string('color-scheme') === 'prefer-dark' && settings.get_string('dark-theme-override') === 'on',
     'unexpired override survives disable and re-enable');
+now = utc('2026-11-16T22:00:02');
+e.tick([...e.timers.values()][0].delay); desktop.flush();
+assert(desktop.get_string('color-scheme') === 'prefer-dark' && !settings.get_string('dark-theme-override') &&
+    !settings.get_int64('dark-theme-override-until'), 'due change expires the override even when the scheme already matches');
+desktop.set_string('color-scheme', 'default'); desktop.flush();
+assert(settings.get_string('dark-theme-override') === 'off', 'manual light overrides the dark window');
 settings.set('dark-theme-custom-start', 300); settings.flush(); desktop.flush();
 assert(!settings.get_string('dark-theme-override'), 'schedule edits clear override');
+now = utc('2026-11-17T06:00:02');
 settings.set('dark-theme-custom-end', 420); settings.flush(); desktop.flush();
 assert(desktop.get_string('color-scheme') === 'prefer-dark', 'schedule edit immediately applies desired state');
-now = utc('2026-11-16T07:00:02'); skyChanged();
-assert(feature._pending === false, 'location/timezone refresh recomputes but waits for screen off');
-skyChanged('resume'); desktop.flush();
-assert(desktop.get_string('color-scheme') === 'default' && feature._pending === null, 'resume applies immediately from wall time');
+now = utc('2026-11-17T07:00:02');
+const schemeWritesBeforeWeather = desktop.writes.length;
+const subtitleWritesBeforeWeather = tile.subtitleWrites;
+skyChanged();
+const [skyLater] = e.idles.keys();
+skyChanged();
+assert(e.idles.size === 1 && e.idles.has(skyLater) && desktop.writes.length === schemeWritesBeforeWeather &&
+    tile.subtitleWrites === subtitleWritesBeforeWeather, 'weather changes defer scheme and subtitle writes to one idle');
+e.flushIdle();
+assert(desktop.get_string('color-scheme') === 'default' && e.timers.size === 1,
+    'deferred location refresh applies the current state and re-arms the timer');
+desktop.flush();
 settings.set('dark-theme-custom-start', 360); settings.set('dark-theme-custom-end', 480); settings.flush(); desktop.flush();
-now = utc('2026-11-16T08:00:02'); skyChanged();
-// Go through the real D-Bus read path: Properties.Get replies (v), and the mode is the
-// int32 inside it (one unpack() level yields a GLib.Variant, which never compares > 0).
-const savedProxy = feature._powerProxy, savedCancel = feature._powerCancel;
-feature._powerCancel = {is_cancelled: () => false}; feature._powerRead ??= 0;
-feature._powerProxy = {call(_method, _parameters, _flags, _timeout, _cancellable, callback) {
-    callback({call_finish: () => new GLib.Variant('(v)', [new GLib.Variant('i', 3)])}, null);
-}};
-feature._readPowerMode(); desktop.flush();
-feature._powerProxy = savedProxy; feature._powerCancel = savedCancel;
-assert(feature._powerOff === true, 'D-Bus PowerSaveMode 3 reads as display off');
-assert(desktop.get_string('color-scheme') === 'default' && feature._pending === null, 'monitor power save applies pending');
+assert(desktop.get_string('color-scheme') === 'prefer-dark', 'schedule is dark before suspend');
+now = utc('2026-11-17T08:00:02'); skyChanged('resume'); e.flushIdle();
+assert(desktop.get_string('color-scheme') === 'default' && e.timers.size === 1,
+    'deferred resume refresh applies a boundary missed during suspend and re-arms the timer');
+desktop.flush();
 shell.set('enabled-extensions', ['nightthemeswitcher@romainvigier.fr']); shell.flush();
 desktop.set_string('color-scheme', 'prefer-dark'); desktop.flush();
 assert(!settings.get_string('dark-theme-override') && tile.subtitle === null && !e.timers.size,
@@ -220,9 +231,9 @@ desktop.flush();
 assert(settings.get_string('dark-theme-power-saver-restore') === 'default' &&
     !settings.get_string('dark-theme-override'), 'delayed own write retains the restore value without an override');
 const writes = desktop.writes.length;
-saver.set(true); skyChanged('resume'); feature._scheduledChange(); feature._powerMode(3);
-assert(desktop.writes.length === writes && !e.timers.size && feature._pending === null,
-    'Power Saver suspends the timer, due changes, resume and screen-off writes');
+saver.set(true); skyChanged('resume'); e.flushIdle(); feature._scheduledChange();
+assert(desktop.writes.length === writes && !e.timers.size,
+    'Power Saver suspends the timer and writes from due changes and resume');
 settings.set_string('dark-theme-schedule', 'custom');
 settings.set('dark-theme-custom-start', 0); settings.set('dark-theme-custom-end', 60);
 settings.set_string('dark-theme-override', 'on');
@@ -236,7 +247,7 @@ assert(desktop.get_string('color-scheme') === 'prefer-dark' && replacement.react
     'leaving Power Saver applies a still-valid override and releases the tile');
 saver.set(true); desktop.flush();
 now += 7200000;
-skyChanged('resume');
+skyChanged('resume'); e.flushIdle();
 assert(settings.get_string('dark-theme-override') === 'on', 'override expiry is suspended while saving power');
 saver.set(false); desktop.flush();
 assert(desktop.get_string('color-scheme') === 'default' && !settings.get_string('dark-theme-override') &&
@@ -249,7 +260,7 @@ assert(!settings.get_string('dark-theme-power-saver-restore') && !settings.get_s
     desktop.get_string('color-scheme') === 'default' && replacement.subtitle === 'Power Saver',
     'external scheme wins during Power Saver, clears restore and creates no override');
 settings.set_string('dark-theme-schedule', 'none'); settings.flush();
-skyChanged(); saver.set(true);
+skyChanged(); e.flushIdle(); saver.set(true);
 assert(desktop.get_string('color-scheme') === 'default' && !settings.get_string('dark-theme-power-saver-restore'),
     'refreshes and repeated profile notifications never fight the external writer');
 feature.disable(); feature.enable(); desktop.flush();
@@ -277,15 +288,13 @@ assert(settings.get_string('dark-theme-power-saver-restore') === 'default',
 feature.disable();
 saver.ready = false;
 saver.active = false;
-main.sessionMode.currentMode = 'unlock-dialog';
 feature.enable();
 assert(desktop.get_string('color-scheme') === 'prefer-dark' &&
     settings.get_string('dark-theme-power-saver-restore') === 'default' && !e.timers.size,
     'startup waits for the asynchronous profile before restoring');
 saver.set(false); desktop.flush();
 assert(desktop.get_string('color-scheme') === 'default' && !settings.get_string('dark-theme-power-saver-restore'),
-    'startup outside Power Saver restores the saved value immediately even while locked');
-main.sessionMode.currentMode = 'user';
+    'startup outside Power Saver restores the saved value immediately');
 
 settings.set_string('dark-theme-schedule', 'custom'); settings.flush(); desktop.flush();
 saver.set(true); desktop.flush();
@@ -299,7 +308,7 @@ shell.set('enabled-extensions', ['nightthemeswitcher@romainvigier.fr']); shell.f
 assert(replacement.reactive && replacement.subtitle === null &&
     !settings.get_string('dark-theme-power-saver-restore'), 'Night Theme Switcher releases Power Saver ownership');
 desktop.set_string('color-scheme', 'default'); desktop.flush();
-skyChanged('resume');
+skyChanged('resume'); e.flushIdle();
 assert(desktop.get_string('color-scheme') === 'default' && !e.timers.size,
     'competing Night Theme Switcher remains passive during Power Saver');
 saver.set(false); desktop.flush();
@@ -331,7 +340,7 @@ assert(saverTile.title === 'Dark Style' && saverTile.subtitle === null && saverT
     'disable restores stock title, reactivity and subtitle during Power Saver');
 assert(skyDestroyed && !e.timers.size && !e.idles.size &&
     !saver.subscribers.size &&
-    [settings, desktop, shell, background, shield, manager, monitors, grid, saverTile].every(object => !object.signals.length),
+    [settings, desktop, shell, background, manager, grid, saverTile].every(object => !object.signals.length),
     'disable releases all sources and clients and restores the subtitle');
 
 now = evening - 1000;
@@ -350,17 +359,25 @@ assert(desktop.writes.length === wroteBeforeEnable && !e.timers.size, 'enable wa
 await wallpaperLoading; desktop.flush();
 assert(desktop.get_string('color-scheme') === 'default' && saverTile.subtitle === 'On at 17:00' && e.timers.size === 1,
     'the wallpaper applies on enable and schedules the next dark boundary');
+const previousLoad = wallpaperLoading;
+skyChanged(); skyChanged(null, {name: 'timezone'}); skyChanged();
+assert(e.idles.size === 1 && wallpaperLoading === previousLoad, 'coalesced sky changes defer the wallpaper reload');
+e.flushIdle();
+assert(wallpaperLoading !== previousLoad, 'the sky idle retains the timezone change and reloads the wallpaper');
+await wallpaperLoading; desktop.flush();
 now = evening + 1500;
 e.tick([...e.timers.values()][0].delay); desktop.flush();
-assert(desktop.get_string('color-scheme') === 'prefer-dark' && feature._pending === null && !shield.locked &&
-    saverTile.subtitle === 'Until 06:00', 'wallpaper boundaries apply immediately while unlocked');
+assert(desktop.get_string('color-scheme') === 'prefer-dark' && saverTile.subtitle === 'Until 06:00',
+    'wallpaper boundaries apply immediately');
 desktop.set_string('color-scheme', 'default'); desktop.flush();
 assert(settings.get_string('dark-theme-override') === 'off' &&
     settings.get_int64('dark-theme-override-until') === morning / 1000 && saverTile.subtitle === 'On at 17:00',
     'manual override expires at the next wallpaper dark-state change');
-skyChanged('resume'); desktop.flush();
+const timezoneLoad = wallpaperLoading;
+skyChanged('resume'); e.flushIdle(); desktop.flush();
 assert(desktop.get_string('color-scheme') === 'default' && settings.get_string('dark-theme-override') === 'off',
     'resume before the boundary preserves the manual override');
+assert(wallpaperLoading === timezoneLoad, 'a later resume does not repeat the timezone reload');
 const writesBeforeSwitch = desktop.writes.length;
 background.set_string('picture-uri', replacementUri); background.flush();
 e.tick(150); desktop.flush();
@@ -383,7 +400,7 @@ assert(!settings.get_string('dark-theme-override') && desktop.get_string('color-
 settings.set_string('dark-theme-schedule', 'none'); settings.flush(); desktop.flush();
 const noneWrites = desktop.writes.length;
 now = evening + 86400000 + 1500;
-skyChanged('resume'); desktop.flush();
+skyChanged('resume'); e.flushIdle(); desktop.flush();
 assert(!saverTile.subtitle && !e.timers.size && desktop.writes.length === noneWrites,
     'none disables wallpaper-driven writes and the subtitle');
 now = morning + 1500;
@@ -406,6 +423,8 @@ assert(!feature._options().wallpaper && settings.get_string('dark-theme-override
     settings.get_int64('dark-theme-override-until') === untilDuringSaver && desktop.writes.length === writesDuringSaver,
     'losing the wallpaper schedule during Power Saver keeps the suspended override');
 background.set_string('picture-uri-dark', replacementUri); background.flush();
+skyChanged();
+assert(e.idles.size === 1, 'sky changes leave a tracked idle pending until it runs');
 feature.disable();
-assert(!e.timers.size, 'disable cancels a queued wallpaper reload');
+assert(!e.timers.size && !e.idles.size, 'disable cancels the queued wallpaper reload and sky refresh');
 print(`dark-theme: ${checks} checks passed`);
