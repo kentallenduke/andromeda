@@ -2,14 +2,15 @@
 
 usage() {
     cat <<'EOF'
-Usage: bash install.sh [--dry-run] [--skip-deps] [--help]
+Usage: bash install.sh [--dry-run] [--skip-deps] [--build-only] [--help]
 
-  --dry-run    Print the install commands without running them.
-  --skip-deps  Use build dependencies you installed yourself.
-  --help       Show this message.
+  --dry-run     Print the commands without running them.
+  --skip-deps   Use build dependencies you installed yourself.
+  --build-only  Build an existing checkout without installing it.
+  --help        Show this message.
 
 ANDROMEDA_REF selects a branch or tag (default: stable).
-Updates discard local edits in ${XDG_DATA_HOME:-$HOME/.local/share}/andromeda-source.
+Updates discard local edits in $HOME/.local/share/andromeda-source.
 
 curl -fsSL https://raw.githubusercontent.com/kentallenduke/andromeda/stable/install.sh | bash -s -- --dry-run
 EOF
@@ -80,12 +81,13 @@ set_button_layout() {
 
 main() {
     set -euo pipefail
-    local dry_run=false skip_deps=false
+    local dry_run=false skip_deps=false build_only=false
     local option
     for option in "$@"; do
         case $option in
             --dry-run) dry_run=true ;;
             --skip-deps) skip_deps=true ;;
+            --build-only) build_only=true ;;
             --help) usage; return 0 ;;
             *) echo "Unknown option $option" >&2; usage >&2; return 2 ;;
         esac
@@ -96,19 +98,28 @@ main() {
         return 1
     fi
 
-    local mount_options
-    if command -v rpm-ostree >/dev/null ||
-        { mount_options=$(findmnt -n -o OPTIONS -T /usr 2>/dev/null) && [[ ,$mount_options, == *,ro,* ]]; }; then
-        echo 'This installer writes to /usr, which is read-only on atomic systems such as Silverblue and Bazzite.' >&2
-        return 1
+    local source=$HOME/.local/share/andromeda-source
+    if [[ $build_only == true ]]; then
+        local script=${BASH_SOURCE[0]:-}
+        if [[ -n $script && -f $script ]]; then
+            local script_dir
+            script_dir=$(dirname -- "$(realpath -- "$script")")
+            if [[ -e $script_dir/.git ]]; then
+                source=$script_dir
+            fi
+        fi
+    else
+        local mount_options
+        if command -v rpm-ostree >/dev/null ||
+            { mount_options=$(findmnt -n -o OPTIONS -T /usr 2>/dev/null) && [[ ,$mount_options, == *,ro,* ]]; }; then
+            echo 'This installer writes to /usr, which is read-only on atomic systems such as Silverblue and Bazzite.' >&2
+            return 1
+        fi
+        if [[ $skip_deps == false ]]; then
+            install_dependencies
+        fi
+        checkout_source "$source" "${ANDROMEDA_REF:-stable}"
     fi
-
-    if [[ $skip_deps == false ]]; then
-        install_dependencies
-    fi
-
-    local source=${XDG_DATA_HOME:-$HOME/.local/share}/andromeda-source
-    checkout_source "$source" "${ANDROMEDA_REF:-stable}"
 
     local setup=(meson setup build --prefix=/usr)
     if [[ -d $source/build ]]; then
@@ -121,6 +132,9 @@ main() {
     echo 'Building Andromeda'
     run "${setup[@]}"
     run meson compile -C build
+    if [[ $build_only == true ]]; then
+        return 0
+    fi
 
     echo 'Installing Andromeda'
     local install_status=0
@@ -129,6 +143,8 @@ main() {
     if (( install_status != 0 )); then
         return "$install_status"
     fi
+    run sudo udevadm control --reload || echo 'Could not reload udev rules; replug the Logi Bolt receiver' >&2
+    run sudo udevadm trigger --subsystem-match=hidraw --action=change || echo 'Could not reload udev rules; replug the Logi Bolt receiver' >&2
 
     if ! run systemctl --user daemon-reload; then
         echo 'Could not reload the user systemd manager.' >&2

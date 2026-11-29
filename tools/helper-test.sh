@@ -279,7 +279,7 @@ with tempfile.TemporaryDirectory(prefix='andromeda-helper-test-') as temporary:
         original = source / relative
         installed = bundle / original.name
         assert installed.read_bytes() == original.read_bytes()
-        assert stat.S_IMODE(installed.stat().st_mode) == (0o755 if original == helper else 0o644)
+        assert stat.S_IMODE(installed.stat().st_mode) == (0o755 if original.name in (helper.name, admin.UPDATE_WORKER) else 0o644)
     for path, mode in ((bundle, 0o755), (bundle.parent, 0o755), (policy.parent, 0o755),
                        (policy, 0o644), (bundle / admin.BUNDLE_MARKER, 0o644)):
         assert stat.S_IMODE(path.stat().st_mode) == mode, path
@@ -2555,6 +2555,11 @@ print(JSON.stringify([GREETER_ROLES, GREETER_OPTIONAL_ROLES, JSON.parse(ARGV[1])
         assert action.attrib['id'] == 'io.github.kentallenduke.Andromeda.admin'
         assert action.findtext('defaults/allow_active') == 'auth_admin'
         assert action.find('annotate').text == annotation
+        update = ET.parse(path).find("./action[@id='io.github.kentallenduke.Andromeda.install-update']")
+        assert update.findtext("annotate[@key='org.freedesktop.policykit.exec.path']") == \
+            str(Path(annotation).parent / 'andromeda/andromeda-admin')
+        assert update.findtext("annotate[@key='org.freedesktop.policykit.exec.argv1']") == 'install-update'
+        assert [entry.text for entry in update.find('defaults')] == ['auth_admin'] * 3
         wifi = ET.parse(path).find("./action[@id='io.github.kentallenduke.Andromeda.wifi-direct']")
         assert wifi.findtext('annotate') == '/usr/libexec/andromeda/andromeda-wifi-direct'
         assert [entry.text for entry in wifi.find('defaults')] == ['no'] * 3

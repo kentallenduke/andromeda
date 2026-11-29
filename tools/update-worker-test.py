@@ -1,0 +1,608 @@
+"""Exercise the updater with local Git repositories and command stubs."""
+
+from datetime import datetime
+import fcntl
+import importlib.machinery
+import importlib.util
+import json
+import os
+from pathlib import Path
+import pwd
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+
+REPO = Path(__file__).resolve().parents[1]
+WORKER = REPO / 'helper/andromeda-update'
+GIT = shutil.which('git')
+loader = importlib.machinery.SourceFileLoader('andromeda_update', str(WORKER))
+spec = importlib.util.spec_from_loader(loader.name, loader)
+update = importlib.util.module_from_spec(spec)
+loader.exec_module(update)
+
+STUB = '''#!/usr/bin/python3 -I
+import fcntl
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+name = Path(sys.argv[0]).name
+args = sys.argv[1:]
+state_file = Path(os.environ['ANDROMEDA_UPDATE_STATE_DIR']) / 'state.json'
+
+def state():
+    return json.loads(state_file.read_text()) if state_file.exists() else {}
+
+def assert_job_locked():
+    with (state_file.parent / 'job.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+    raise AssertionError('The updater job did not lock the build and install sequence')
+
+with open(os.environ['TEST_CALLS'], 'a') as calls:
+    json.dump([name, args, [state().get('phase'), state().get('percent')], os.environ.get('GIT_TERMINAL_PROMPT')], calls)
+    calls.write('\\n')
+
+if name == 'git':
+    assert not {'GIT_ASKPASS', 'SSH_ASKPASS', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT'} & os.environ.keys()
+    assert not any(key.startswith(('GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_')) for key in os.environ)
+    if 'ls-remote' in args and 'TEST_CHECK_GATE' in os.environ:
+        gate = Path(os.environ['TEST_CHECK_GATE'])
+        child = subprocess.Popen(['/usr/bin/sleep', '60']) if os.environ.get('TEST_CHECK_CHILD') else None
+        gate.with_suffix('.started').write_text(f'{os.getpid()} {child.pid if child else 0}')
+        deadline = time.monotonic() + 15
+        while not gate.exists():
+            if time.monotonic() > deadline:
+                sys.exit('Timed out waiting to release ls-remote')
+            time.sleep(0.01)
+    os.execv(os.environ['TEST_GIT'], [os.environ['TEST_GIT'], *args])
+if name == 'gh':
+    assert args == ['auth', 'token', '--hostname', 'github.com']
+    sys.exit(int(os.environ.get('TEST_AUTH_EXIT', '0')))
+if name == 'systemd-run':
+    assert args[:4] == ['--user', '--unit=andromeda-update', '--collect', '--same-dir']
+    settings = dict(arg.removeprefix('--setenv=').split('=', 1) for arg in args if arg.startswith('--setenv='))
+    assert settings['PATH'] == os.environ['PATH']
+    assert settings['ANDROMEDA_UPDATE_STATE_DIR'] == os.environ['ANDROMEDA_UPDATE_STATE_DIR']
+    if 'TEST_REPLACE_TARGET_ON_UNIT_START' in os.environ:
+        state_file.write_text(json.dumps({**state(), 'target': os.environ['TEST_REPLACE_TARGET_ON_UNIT_START']}))
+    if os.environ.get('TEST_RUN_UNIT') == '1':
+        sys.exit(subprocess.run([arg for arg in args[4:] if not arg.startswith('--setenv=')]).returncode)
+elif name == 'systemctl':
+    assert args[0] == '--user'
+    if args[1:] == ['is-active', '--quiet', 'andromeda-update']:
+        sys.exit(0 if os.environ.get('TEST_UNIT_ACTIVE') == '1' else 3)
+    assert args[1:] in (['stop', 'andromeda-update'], ['daemon-reload'],
+                        ['try-restart', 'andromeda-connectd.service'])
+elif name == 'meson':
+    if args[0] == 'setup':
+        assert args[:3] == ['setup', 'build', '--prefix=/usr']
+        assert args[3:] == (['--reconfigure'] if Path('build').exists() else [])
+        Path('build').mkdir(exist_ok=True)
+    else:
+        assert args == ['compile', '-C', 'build']
+        assert_job_locked()
+        for line, percent in (('[1/4] compile', 26), ('[2/4] link', 47), ('[4/4] built', 90)):
+            print(line, flush=True)
+            deadline = time.monotonic() + 5
+            while state()['percent'] != percent:
+                if time.monotonic() > deadline:
+                    sys.exit(f'Expected {percent} percent, saw {state()}')
+                time.sleep(0.01)
+        status = int(os.environ.get('TEST_BUILD_EXIT', '0'))
+        if status == 0:
+            commit = subprocess.check_output([os.environ['TEST_GIT'], 'rev-parse', 'HEAD'], text=True).strip()
+            Path('build/build-info.json').write_text(json.dumps({'commit': commit}))
+        sys.exit(status)
+elif name == 'pkexec':
+    assert args == ['/usr/libexec/andromeda/andromeda-admin', 'install-update']
+    assert_job_locked()
+    print('Install output')
+    status = int(os.environ.get('TEST_INSTALL_EXIT', '0'))
+    if status == 0:
+        build = json.loads(Path('build/build-info.json').read_text())
+        Path(os.environ['ANDROMEDA_UPDATE_BUILD_INFO']).write_text(json.dumps({
+            'commit': os.environ.get('TEST_INSTALLED_COMMIT', build['commit'])}))
+    sys.exit(status)
+else:
+    sys.exit(f'Unexpected command: {name}')
+'''
+
+
+class UpdateWorkerTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='andromeda-updater-')))
+        self.seed = self.root / 'seed'
+        self.source = self.root / 'receiver checkout'
+        self.state_dir = self.root / 'state'
+        self.state_file = self.state_dir / 'state.json'
+        self.log = self.state_dir / 'update.log'
+        self.calls_file = self.root / 'calls.jsonl'
+        self.build_info = self.root / 'build-info.json'
+        self.stable = self.root / 'stable.git'
+        self.dev = self.root / 'dev.git'
+        self.env = {
+            'PATH': os.defpath, 'HOME': str(self.root), 'LANG': 'C.UTF-8',
+            'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_ALLOW_PROTOCOL': 'file',
+            'GIT_AUTHOR_NAME': 'Test', 'GIT_AUTHOR_EMAIL': 'test@example.invalid',
+            'GIT_COMMITTER_NAME': 'Test', 'GIT_COMMITTER_EMAIL': 'test@example.invalid',
+            'ANDROMEDA_UPDATE_TESTING': '1', 'ANDROMEDA_UPDATE_SOURCE_DIR': str(self.source),
+            'ANDROMEDA_UPDATE_STATE_DIR': str(self.state_dir), 'ANDROMEDA_UPDATE_BUILD_INFO': str(self.build_info),
+            'ANDROMEDA_UPDATE_TEST_REMOTES': json.dumps({'stable': self.stable.as_uri(), 'dev': self.dev.as_uri()}),
+            'TEST_CALLS': str(self.calls_file), 'TEST_GIT': GIT,
+        }
+        self.git('init', '-qb', 'stable', self.seed, cwd=self.root)
+        for bare in (self.stable, self.dev):
+            self.git('init', '-q', '--bare', '--initial-branch=stable', bare, cwd=self.root)
+        shutil.copy2(REPO / 'install.sh', self.seed / 'install.sh')
+        vendor = self.seed / 'tools/vendor-connect.sh'
+        vendor.parent.mkdir()
+        vendor.write_text('#!/bin/sh\necho fixture vendor\n')
+        vendor.chmod(0o755)
+        (self.seed / 'tracked').write_text('installed content')
+        self.git('add', '.')
+        self.base = self.commit('Initial release')
+        for bare in (self.stable, self.dev):
+            self.git('push', '-q', bare, 'stable')
+        self.git('clone', '-q', self.stable, self.source, cwd=self.root)
+        self.build_info.write_text(json.dumps({'commit': self.base}))
+
+        self.bin = self.root / 'bin'
+        self.bin.mkdir()
+        stub = self.bin / 'stub'
+        stub.write_text(STUB)
+        stub.chmod(0o755)
+        for name in ('git', 'gh', 'systemctl', 'systemd-run', 'pkexec', 'meson', 'gsettings',
+                     'dnf', 'sudo', 'gnome-extensions'):
+            (self.bin / name).symlink_to(stub.name)
+        for name in ('bash', 'dirname', 'realpath'):
+            (self.bin / name).symlink_to(shutil.which(name))
+        self.env['PATH'] = str(self.bin)
+
+    def git(self, *args, cwd=None):
+        return subprocess.check_output([GIT, *args], cwd=cwd or self.seed, env=self.env, text=True).strip()
+
+    def commit(self, subject, *body):
+        self.git('commit', '-q', '--allow-empty', '-m', subject, *body)
+        return self.git('rev-parse', 'HEAD')
+
+    def publish(self, remote=None, ref='stable'):
+        self.git('push', '-q', remote or self.stable, f'HEAD:refs/heads/{ref}')
+
+    def worker(self, *args, code=0, timeout=15, **env):
+        result = subprocess.run([WORKER, *args], cwd=self.root, env={**self.env, **env},
+                                text=True, capture_output=True, timeout=timeout)
+        self.assertEqual(result.returncode, code, result.stderr)
+        return result
+
+    def state(self):
+        return json.loads(self.state_file.read_text())
+
+    def calls(self):
+        calls = [json.loads(line) for line in self.calls_file.read_text().splitlines()]
+        self.assertFalse({'gsettings', 'sudo', 'dnf', 'gnome-extensions'} & {call[0] for call in calls})
+        return calls
+
+    def set_phase(self, phase, percent):
+        self.state_file.write_text(json.dumps({**self.state(), 'phase': phase, 'percent': percent}))
+
+    def test_idle_and_ref_only_fetch_with_folded_changes(self):
+        self.worker('check')
+        self.assertEqual(self.state()['phase'], 'idle')
+        self.assertEqual(self.state()['installed'], self.base)
+        self.assertIsNone(self.state()['target'])
+        self.assertIsNotNone(datetime.fromisoformat(self.state()['checked']).tzinfo)
+        for index in range(1, 12):
+            self.commit(f'{index} Rev 2: change {index}')
+        for subject in ('spec 99: draft', '63: review fix for earlier change', 'Merge the fixes'):
+            self.commit(subject)
+        target = self.commit('spec 95 Rev 1: improve updater')
+        self.publish()
+        (self.source / 'tracked').write_text('local changes')
+        self.worker('check', '--channel', 'stable', '--branch', 'ignored',
+                    GIT_ASKPASS='/unexpected/git-askpass', SSH_ASKPASS='/unexpected/ssh-askpass',
+                    GIT_CONFIG_PARAMETERS="'credential.helper'=unexpected", GIT_CONFIG_COUNT='1',
+                    GIT_CONFIG_KEY_0='credential.helper', GIT_CONFIG_VALUE_0='unexpected',
+                    GIT_CONFIG_KEY_7='core.askPass', GIT_CONFIG_VALUE_7='/unexpected/askpass')
+        state = self.state()
+        self.assertEqual(state['phase'], 'available')
+        self.assertEqual(state['target'], target)
+        self.assertEqual(state['targetDate'], self.git('show', '-s', '--format=%cI', target))
+        self.assertEqual(state['changes'], ['Improve updater'] + [f'Change {i}' for i in range(11, 4, -1)])
+        self.assertEqual(state['moreChanges'], 4)
+        self.assertTrue(state['ancestor'])
+        self.assertIsNone(state['publisher'])
+        self.assertEqual(self.git('rev-parse', 'HEAD', cwd=self.source), self.base)
+        self.assertEqual((self.source / 'tracked').read_text(), 'local changes')
+        self.assertEqual(self.git('rev-parse', 'refs/andromeda-update/stable', cwd=self.source), target)
+        self.assertFalse((self.source / '.git/FETCH_HEAD').exists())
+        remote = [call for call in self.calls() if 'ls-remote' in call[1] or 'fetch' in call[1]]
+        self.assertEqual(len(remote), 3)
+        for _, argv, _, prompt in remote:
+            self.assertEqual(argv[2:4], ['-c', 'credential.helper='])
+            self.assertEqual(prompt, '0')
+
+    def test_check_command_timeouts(self):
+        self.commit('new release')
+        self.publish()
+        with patch.dict(os.environ, self.env, clear=True):
+            worker = update.Worker()
+            worker.testing = False
+            run_command = worker.check_command
+
+            def run(argv, *, timeout=update.LOCAL_TIMEOUT, **kwargs):
+                if argv[0] == 'gsettings':
+                    self.assertLess(timeout, 20)
+                    return subprocess.CompletedProcess(argv, 0, stdout="'stable'\n")
+                return run_command(argv, timeout=timeout, **kwargs)
+
+            with patch.object(worker, 'check_command', side_effect=run) as run_mock:
+                self.assertEqual(worker.check(None, None), 0)
+        for command, expected in (('ls-remote', [20]), ('fetch', [300])):
+            self.assertEqual([call.kwargs['timeout'] for call in run_mock.call_args_list if command in call.args[0]],
+                             expected)
+        settings = [call for call in run_mock.call_args_list if call.args[0][0] == 'gsettings']
+        self.assertEqual([call.args[0][3] for call in settings], ['get', 'set'])
+
+    def test_source_directory_uses_the_passwd_home_with_an_opt_in_test_override(self):
+        env = {**self.env, 'XDG_DATA_HOME': str(self.root / 'xdg-data'), 'ANDROMEDA_UPDATE_TESTING': '0'}
+        with patch.dict(os.environ, env, clear=True):
+            self.assertEqual(update.Worker().source,
+                             Path(pwd.getpwuid(os.getuid()).pw_dir) / '.local/share/andromeda-source')
+            os.environ['ANDROMEDA_UPDATE_TESTING'] = '1'
+            self.assertEqual(update.Worker().source, self.source)
+
+    def test_slow_check_allows_cancel_and_reconcile(self):
+        self.commit('pending update')
+        self.publish()
+        self.worker('check')
+        self.commit('newer update')
+        self.publish()
+        gate = self.root / 'check.release'
+        env = {**self.env, 'TEST_CHECK_GATE': str(gate)}
+        with subprocess.Popen([WORKER, 'check'], cwd=self.root, env=env, stderr=subprocess.PIPE, text=True) as check:
+            try:
+                deadline = time.monotonic() + 5
+                while not gate.with_suffix('.started').exists():
+                    if check.poll() is not None or time.monotonic() > deadline:
+                        self.fail('Check did not reach ls-remote')
+                    time.sleep(0.01)
+                self.set_phase('downloading', 0)
+                self.worker('cancel', timeout=5)
+                self.assertEqual((self.state()['phase'], self.state()['error']), ('available', 'interrupted'))
+                self.set_phase('installing', 95)
+                self.worker('reconcile', timeout=5)
+                reconciled = self.state()
+                self.assertEqual((reconciled['phase'], reconciled['error']), ('ready-to-install', 'interrupted'))
+                self.assertIsNone(check.poll())
+            finally:
+                gate.touch()
+                _, stderr = check.communicate(timeout=15)
+        self.assertEqual(check.returncode, 1, stderr)
+        self.assertIn('Update state changed during the check', stderr)
+        self.assertEqual(self.state(), reconciled)
+
+    def test_checks_wait_for_each_other_and_read_state_after_acquiring_the_lock(self):
+        self.worker('check')
+        target = self.commit('pending update')
+        self.publish()
+        first_gate = self.root / 'first.release'
+        second_gate = self.root / 'second.release'
+        with subprocess.Popen([WORKER, 'check'], cwd=self.root,
+                              env={**self.env, 'TEST_CHECK_GATE': str(first_gate)},
+                              stderr=subprocess.PIPE, text=True) as first:
+            try:
+                deadline = time.monotonic() + 5
+                while not first_gate.with_suffix('.started').exists():
+                    if first.poll() is not None or time.monotonic() > deadline:
+                        self.fail('First check did not reach ls-remote')
+                    time.sleep(0.01)
+                with (self.state_dir / 'check.lock').open('a') as lock:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with subprocess.Popen([WORKER, 'check'], cwd=self.root,
+                                      env={**self.env, 'TEST_CHECK_GATE': str(second_gate)},
+                                      stderr=subprocess.PIPE, text=True) as second:
+                    try:
+                        with self.assertRaises(subprocess.TimeoutExpired):
+                            second.wait(timeout=0.3)
+                        self.assertFalse(second_gate.with_suffix('.started').exists())
+                        first_gate.touch()
+                        _, stderr = first.communicate(timeout=5)
+                        self.assertEqual(first.returncode, 0, stderr)
+                        self.assertEqual(self.state()['target'], target)
+                    finally:
+                        second_gate.touch()
+                        _, stderr = second.communicate(timeout=5)
+                    self.assertEqual(second.returncode, 0, stderr)
+            finally:
+                first_gate.touch()
+                first.wait(timeout=5)
+        self.assertEqual(self.state()['target'], target)
+
+    def test_terminated_check_kills_git_and_its_child_without_touching_state(self):
+        self.worker('check')
+        before = self.state_file.read_bytes()
+        self.commit('newer update')
+        self.publish()
+        gate = self.root / 'check.release'
+        ready = gate.with_suffix('.started')
+        env = {**self.env, 'TEST_CHECK_GATE': str(gate), 'TEST_CHECK_CHILD': '1'}
+        with subprocess.Popen([WORKER, 'check'], cwd=self.root, env=env, stderr=subprocess.PIPE, text=True) as check:
+            try:
+                deadline = time.monotonic() + 5
+                while not ready.exists() or not ready.stat().st_size:
+                    if check.poll() is not None or time.monotonic() > deadline:
+                        self.fail('Check did not reach the Git fixture')
+                    time.sleep(0.01)
+                child_pids = ready.read_text().split()
+                check.terminate()
+                _, stderr = check.communicate(timeout=5)
+            finally:
+                if check.poll() is None:
+                    check.kill()
+        self.assertEqual(check.returncode, 143, stderr)
+        self.assertEqual(self.state_file.read_bytes(), before)
+        self.assertEqual(len(child_pids), 2)
+        for pid in child_pids:
+            # An adopted grandchild can still have a proc entry until its new parent reaps it.
+            try:
+                status = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0]
+            except FileNotFoundError:
+                continue
+            self.assertEqual(status, 'Z', f'Git process {pid} survived cancellation')
+
+    def test_private_channels_branch_validation_and_auth_errors(self):
+        target = self.commit('private change')
+        self.publish(self.dev, 'stable')
+        self.worker('check', ANDROMEDA_UPDATE_CHANNEL='dev')
+        self.assertEqual(self.state()['target'], target)
+        self.assertEqual(self.state()['channel'], 'dev')
+        for _, argv, _, _ in (call for call in self.calls() if 'fetch' in call[1] or 'ls-remote' in call[1]):
+            self.assertEqual(argv[2:6], ['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential'])
+            self.assertIn(self.dev.as_uri(), argv)
+        self.calls_file.unlink()
+        self.worker('check', '--channel', 'dev', TEST_AUTH_EXIT='1', code=1)
+        self.assertEqual(set(call[0] for call in self.calls()), {'gh'})
+        self.assertEqual(self.state()['phase'], 'available')
+        self.assertEqual(self.state()['target'], target)
+        self.assertEqual(self.state()['error'], 'github-auth')
+        (self.bin / 'gh').unlink()
+        self.worker('check', '--channel', 'dev', code=1)
+        self.assertEqual(self.state()['error'], 'github-auth')
+        (self.bin / 'gh').symlink_to('stub')
+
+        self.git('switch', '-q', '--orphan', 'release/new')
+        target = self.commit('Snapshot release', '-m', 'Publisher notes\n\nA second detail')
+        self.publish(self.dev, 'release/new')
+        self.worker('check', '--channel', 'branch', '--branch', 'release/new')
+        self.assertEqual(self.state()['target'], target)
+        self.assertFalse(self.state()['ancestor'])
+        self.assertEqual(self.state()['changes'], ['Snapshot release', 'Publisher notes', 'A second detail'])
+        self.assertEqual(self.state()['moreChanges'], 0)
+        self.worker('check', '--channel', 'branch', ANDROMEDA_UPDATE_BRANCH='release/new')
+        self.assertEqual(self.state()['target'], target)
+        for branch in ('--help', '@{-1}', 'invalid branch', ''):
+            self.worker('check', '--channel', 'branch', f'--branch={branch}', code=1)
+            self.assertEqual(self.state()['error'], 'check-failed')
+        self.worker('check', '--channel', 'stable', code=1, ANDROMEDA_UPDATE_TEST_REMOTES=json.dumps({
+            'stable': (self.root / 'missing.git').as_uri(), 'dev': self.dev.as_uri()}))
+        self.assertEqual(self.state()['error'], 'network')
+
+    def test_run_builds_the_checked_commit_and_finishes(self):
+        target = self.commit('new release')
+        self.publish()
+        self.worker('check')
+        self.git('update-ref', 'refs/andromeda-update/stable', self.base, cwd=self.source)
+        self.log.write_text('log from a previous run\n')
+        self.worker('run', target)
+        self.assertEqual(self.git('rev-parse', 'HEAD', cwd=self.source), target)
+        state = self.state()
+        self.assertEqual((state['phase'], state['percent'], state['step'], state['installed']),
+                         ('installed', 100, 'done', target))
+        self.assertGreater(state['buildDuration'], 0)
+        self.assertIsNone(state['failedAt'])
+        previous = None
+        for step in ('download', 'build', 'install'):
+            start, end = (datetime.fromisoformat(state['steps'][step][key]) for key in ('start', 'end'))
+            self.assertGreaterEqual(end, start)
+            if previous is not None:
+                self.assertEqual(start, previous)
+            previous = end
+        self.assertEqual(state['logTail'], ['[2/4] link', '[4/4] built', 'Install output'])
+        self.assertNotIn('log from a previous run', self.log.read_text())
+        self.assertIn('fixture vendor', self.log.read_text())
+        self.assertIn(['git', ['reset', '--hard', target], ['downloading', 0], '0'], self.calls())
+        self.assertIn(['meson', ['compile', '-C', 'build'], ['building', 5], None], self.calls())
+        self.assertIn(['pkexec', ['/usr/libexec/andromeda/andromeda-admin', 'install-update'],
+                       ['installing', 95], None], self.calls())
+        self.assertEqual([call[1:3] for call in self.calls() if call[0] == 'systemctl'], [
+            [['--user', 'daemon-reload'], ['installing', 99]],
+            [['--user', 'try-restart', 'andromeda-connectd.service'], ['installing', 99]]])
+
+    def test_failed_build_and_password_deferral_then_install_only(self):
+        target = self.commit('next version')
+        self.publish()
+        self.worker('check')
+        self.worker('run', target, TEST_BUILD_EXIT='10', code=10)
+        self.assertEqual((self.state()['phase'], self.state()['error']), ('failed', 'build-failed'))
+        self.assertIsNone(self.state()['buildDuration'])
+        self.assertFalse(any(call[0] == 'pkexec' for call in self.calls()))
+        failed_at = self.state()['failedAt']
+        self.assertEqual(self.state()['steps']['build']['end'], failed_at)
+        self.worker('run', target, TEST_INSTALL_EXIT='126')
+        self.assertEqual((self.state()['phase'], self.state()['percent'], self.state()['error']),
+                         ('ready-to-install', 95, None))
+        duration = self.state()['buildDuration']
+        steps = self.state()['steps']
+        self.assertIsNotNone(steps['install']['end'])
+        self.worker('check')
+        self.assertEqual(self.state()['phase'], 'ready-to-install')
+        self.calls_file.unlink()
+        self.worker('install', target, TEST_UNIT_ACTIVE='1')
+        self.assertEqual(self.state()['phase'], 'ready-to-install')
+        self.assertEqual([call[0] for call in self.calls()], ['systemctl'])
+        self.worker('install', target, TEST_RUN_UNIT='1', TEST_INSTALL_EXIT='127')
+        self.assertEqual(self.state()['phase'], 'ready-to-install')
+        self.worker('install', target, TEST_RUN_UNIT='1')
+        self.assertEqual((self.state()['phase'], self.state()['installed']), ('installed', target))
+        self.assertEqual(self.state()['buildDuration'], duration)
+        self.assertGreater(self.state()['steps']['install']['start'], steps['install']['start'])
+        for step in ('download', 'build'):
+            self.assertEqual(self.state()['steps'][step], steps[step])
+        calls = self.calls()
+        self.assertEqual([call[1][-3:] for call in calls if call[0] == 'systemd-run'], [['run', target, '--install-only']] * 2)
+        self.assertEqual([call[2] for call in calls if call[0] == 'pkexec'], [['installing', 95]] * 2)
+        self.assertEqual([call[1][2:] for call in calls if call[0] == 'git'], [['rev-parse', '--verify', 'HEAD']] * 2)
+        self.assertFalse(any(call[0] == 'meson' for call in calls))
+
+    def test_deferred_install_refuses_wrong_missing_or_stale_build(self):
+        target = self.commit('reviewed version')
+        self.publish()
+        self.worker('check')
+        self.worker('run', target, TEST_INSTALL_EXIT='126')
+        deferred = self.state()
+        build_info = self.source / 'build/build-info.json'
+        installed_before = self.build_info.read_bytes()
+        for head, recorded in ((target, self.base), (target, None), (self.base, target)):
+            with self.subTest(head=head, recorded=recorded):
+                self.state_file.write_text(json.dumps(deferred))
+                self.git('reset', '--hard', head, cwd=self.source)
+                if recorded:
+                    build_info.write_text(json.dumps({'commit': recorded}))
+                else:
+                    build_info.unlink()
+                self.calls_file.unlink()
+                self.worker('install', target, TEST_RUN_UNIT='1', code=1)
+                state = self.state()
+                self.assertEqual((state['phase'], state['error'], state['installed'], state['percent']),
+                                 ('failed', 'build-mismatch', self.base, 95))
+                self.assertIn('does not match the update target', state['logTail'][-1])
+                self.assertEqual(self.build_info.read_bytes(), installed_before)
+                self.assertFalse(any(call[0] == 'pkexec' for call in self.calls()))
+
+    def test_stale_actions_and_a_target_change_before_the_unit_starts(self):
+        reviewed = self.commit('reviewed version')
+        self.publish()
+        self.worker('check')
+        current = self.commit('new offer')
+        self.publish()
+        self.worker('check')
+        self.log.write_text('previous log\n')
+        self.calls_file.unlink()
+        for phase, args in (('available', ('start', reviewed)), ('available', ('run', reviewed)),
+                            ('ready-to-install', ('install', reviewed)),
+                            ('ready-to-install', ('run', reviewed, '--install-only'))):
+            self.set_phase(phase, 0)
+            before = self.state_file.read_bytes()
+            self.assertIn('Review the current update', self.worker(*args, code=1).stderr)
+            self.assertEqual(self.state_file.read_bytes(), before)
+        self.assertFalse(self.calls_file.exists())
+        self.set_phase('available', 0)
+        before = self.state()
+        self.worker('start', current, TEST_RUN_UNIT='1', TEST_REPLACE_TARGET_ON_UNIT_START=reviewed, code=1)
+        self.assertEqual(self.state(), {**before, 'target': reviewed})
+        self.assertEqual(self.log.read_text(), 'previous log\n')
+        self.assertFalse(any(call[0] in ('git', 'meson', 'pkexec') for call in self.calls()))
+
+    def test_install_verifies_installed_commit_even_after_pkexec_succeeds(self):
+        target = self.commit('next version')
+        self.publish()
+        self.worker('check')
+        self.worker('run', target, TEST_INSTALLED_COMMIT=self.base, code=1)
+        state = self.state()
+        self.assertEqual((state['phase'], state['error'], state['installed'], state['percent']),
+                         ('failed', 'install-mismatch', self.base, 99))
+        self.assertIn('does not match the update target', state['logTail'][-1])
+        self.assertEqual(state['failedAt'], state['steps']['install']['end'])
+        self.assertFalse(any(call[0] == 'systemctl' for call in self.calls()))
+        self.worker('run', target, TEST_BUILD_EXIT='10', code=10)
+        self.assertEqual(self.state()['buildDuration'], state['buildDuration'])
+
+    def test_checks_keep_the_identity_and_error_of_a_failed_attempt(self):
+        target = self.commit('next version')
+        self.publish()
+        self.worker('check')
+        self.worker('run', target, TEST_BUILD_EXIT='10', code=10)
+        failed_at = self.state()['failedAt']
+        self.assertIsNotNone(datetime.fromisoformat(failed_at).tzinfo)
+        self.worker('check', '--channel', 'dev', TEST_AUTH_EXIT='1', code=1)
+        self.assertEqual((self.state()['phase'], self.state()['failedAt'], self.state()['error'], self.state()['checkError']),
+                         ('failed', failed_at, 'build-failed', 'github-auth'))
+        self.worker('check')
+        self.assertEqual((self.state()['phase'], self.state()['failedAt'], self.state()['error'], self.state()['checkError']),
+                         ('failed', failed_at, 'build-failed', None))
+        self.worker('run', target, TEST_BUILD_EXIT='10', code=10)
+        self.assertNotEqual(self.state()['failedAt'], failed_at)
+        self.commit('newer version')
+        self.publish()
+        self.worker('check')
+        self.assertEqual((self.state()['phase'], self.state()['failedAt'], self.state()['steps']), ('available', None, {}))
+
+    def test_start_cancel_and_reconcile(self):
+        target = self.commit('pending update')
+        self.publish()
+        self.worker('check')
+        self.worker('start', target)
+        self.worker('start', target, TEST_UNIT_ACTIVE='1')
+        self.assertEqual([call[1][-2:] for call in self.calls() if call[0] == 'systemd-run'], [['run', target]])
+        self.set_phase('downloading', 0)
+        self.worker('cancel')
+        self.assertEqual((self.state()['phase'], self.state()['error']), ('available', 'interrupted'))
+        self.set_phase('building', 75)
+        self.worker('reconcile', TEST_UNIT_ACTIVE='1')
+        self.assertEqual(self.state()['phase'], 'building')
+        self.worker('reconcile')
+        self.assertEqual((self.state()['phase'], self.state()['percent'], self.state()['error']),
+                         ('available', 0, 'interrupted'))
+        self.set_phase('installing', 95)
+        self.worker('cancel', code=1)
+        self.assertEqual(self.state()['phase'], 'installing')
+        self.worker('reconcile')
+        self.assertEqual((self.state()['phase'], self.state()['percent'], self.state()['error']),
+                         ('ready-to-install', 95, 'interrupted'))
+        self.assertEqual(sum(call[1] == ['--user', 'stop', 'andromeda-update'] for call in self.calls()), 1)
+
+    @unittest.skipIf(os.geteuid() == 0, 'The installer refuses root even in dry-run')
+    def test_build_only_dry_run_from_checkout_and_pipe(self):
+        env = {**self.env, 'XDG_DATA_HOME': str(self.root / 'data')}
+        (self.source / 'build').mkdir()
+        for command, source, suffix, kwargs in (
+            (['bash', self.source / 'install.sh'], self.source, ' --reconfigure', {}),
+            (['bash', '-s', '--'], self.root / '.local/share/andromeda-source', '',
+             {'input': (REPO / 'install.sh').read_text()}),
+        ):
+            result = subprocess.check_output([*command, '--build-only', '--dry-run'], env=env, cwd=self.root,
+                                             text=True, **kwargs)
+            escaped_source = str(source).replace(' ', '\\ ')
+            self.assertEqual(result.splitlines(), [f'cd -- {escaped_source}',
+                                                     'Vendoring Andromeda Connect dependencies',
+                                                     'tools/vendor-connect.sh', 'Building Andromeda',
+                                                     f'meson setup build --prefix=/usr{suffix}', 'meson compile -C build'])
+        self.assertFalse(self.calls_file.exists())
+
+    @unittest.skipIf(os.geteuid() == 0, 'The installer refuses root even in dry-run')
+    def test_one_line_install_uses_fixed_source_even_with_an_existing_custom_xdg_checkout(self):
+        xdg_data = self.root / 'xdg-data'
+        (xdg_data / 'andromeda-source/.git').mkdir(parents=True)
+        source = self.root / '.local/share/andromeda-source'
+        result = subprocess.check_output(['bash', '-s', '--', '--skip-deps', '--dry-run'],
+                                         input=(REPO / 'install.sh').read_text(), text=True, cwd=self.root,
+                                         env={**self.env, 'XDG_DATA_HOME': str(xdg_data)})
+        self.assertIn(f'git clone --branch stable https://github.com/kentallenduke/andromeda.git {source}', result)
+        self.assertIn(f'cd -- {source}\n', result)
+        self.assertNotIn(str(xdg_data), result)
+        self.assertFalse(self.calls_file.exists())
+
+
+if __name__ == '__main__':
+    unittest.main()

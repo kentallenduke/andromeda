@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Configure Andromeda's login screen, boot animation and feature packages."""
+"""Configure Andromeda's login screen, boot animation and feature packages, and install updates."""
 
 import argparse
 import ast
@@ -84,9 +84,10 @@ BROWSER_WRAPPER = Path('/usr/libexec/andromeda/andromeda-stash-host')
 PACKAGED_CRX = Path('/usr/share/andromeda/browser') / CRX_NAME
 EXTERNAL_EXTENSION_DIRS = ('usr/share/chromium/extensions', 'usr/share/google-chrome/extensions')
 BUNDLE_FILES = ('helper/andromeda-admin', 'helper/treehash.py', 'helper/verify.py', 'helper/browser_packages.py',
-                'tools/install-greeter-assets.js', 'lib/greeterTheme.js')
+                'helper/andromeda-update', 'tools/install-greeter-assets.js', 'lib/greeterTheme.js')
 POLICY_NAME = 'io.github.kentallenduke.Andromeda.policy'
 ADMIN_ENTRYPOINT = Path('/usr/libexec/andromeda-admin')
+UPDATE_WORKER = 'andromeda-update'
 WIFI_DIRECT_HELPER = 'andromeda-wifi-direct'
 WIFI_DIRECT_ACCESS = 'andromeda-wifi-direct-access'
 WIFI_DIRECT_RULE = '49-andromeda-wifi-direct.rules'
@@ -649,7 +650,7 @@ def stage_bundle(transaction, paths, test_mode):
         original = checkout / relative
         target = stage / original.name
         shutil.copyfile(original, target)
-        target.chmod(0o755 if target.name == ADMIN_ENTRYPOINT.name else 0o644)
+        target.chmod(0o755 if target.name in (ADMIN_ENTRYPOINT.name, UPDATE_WORKER) else 0o644)
     for name, mode in WIFI_DIRECT_BUNDLE.items():
         shutil.copyfile(HELPER.with_name(name), stage / name)
         (stage / name).chmod(mode)
@@ -2221,12 +2222,63 @@ def setup(args, destination, test_mode, bootstrap):
     return 0
 
 
+def validate_update_build(uid, home, build):
+    source = home / '.local/share/andromeda-source'
+    expected = source / 'build'
+    if build != expected or build.resolve(strict=True) != expected:
+        raise ValueError(f'Expected the real build directory at {expected}')
+
+    with open_directory_path(source) as source_fd, open_directory('build', source_fd) as build_fd, \
+            open_directory('meson-info', build_fd) as info_fd:
+        for path, descriptor in ((source, source_fd), (build, build_fd), (build / 'meson-info', info_fd)):
+            info = os.fstat(descriptor)
+            if info.st_uid != uid or info.st_mode & 0o022:
+                raise PermissionError(f'Unexpected ownership or permissions: {path}')
+        with open_regular_at(info_fd, 'intro-projectinfo.json') as (contents, _):
+            project = json.load(contents)
+        with open_regular_at(info_fd, 'intro-buildoptions.json') as (contents, _):
+            options = json.load(contents)
+    if not isinstance(project, dict) or project.get('descriptive_name') != 'andromeda':
+        raise ValueError('The Meson build must be for project andromeda')
+    prefixes = [option.get('value') for option in options
+                if isinstance(option, dict) and option.get('name') == 'prefix'] if isinstance(options, list) else []
+    if prefixes != ['/usr']:
+        raise ValueError('The Meson build must use prefix /usr')
+
+
+def install_update():
+    handlers = {sig: signal.signal(sig, signal.SIG_IGN) for sig in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        caller = os.environ.get('PKEXEC_UID', '')
+        if os.geteuid() != 0 or not re.fullmatch(r'[0-9]+', caller) or int(caller) == 0:
+            raise PermissionError('Run install-update through pkexec as the installing user')
+        user = pwd.getpwuid(int(caller))
+        home = Path(user.pw_dir)
+        build = home / '.local/share/andromeda-source/build'
+        validate_update_build(user.pw_uid, home, build)
+
+        env = {'PATH': '/usr/bin:/usr/sbin', 'LANG': 'C.UTF-8', 'HOME': '/root'}
+        try:
+            return subprocess.run(['meson', 'install', '-C', build, '--no-rebuild'], env=env, cwd='/').returncode
+        finally:
+            try:
+                chown = subprocess.run(['chown', '-hR', '--', f'{user.pw_uid}:{user.pw_gid}', build], env=env, cwd='/')
+                if chown.returncode:
+                    print(f'Could not restore ownership of {build}', file=sys.stderr)
+            except OSError as error:
+                print(f'Could not restore ownership of {build}: {error}', file=sys.stderr)
+    finally:
+        for sig, handler in handlers.items():
+            signal.signal(sig, handler)
+
+
 def main(argv=None, *, login_result=None, bundle_ready=False, skip_wifi_migration=False):
+    argv = list(sys.argv[1:] if argv is None else argv)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', nargs='?', default='install',
                         choices=('install', 'configure', 'uninstall', 'remove', 'purge', 'status',
                                  'plymouth-enable', 'plymouth-disable', 'setup', 'packages-install',
-                                 'migrate-wifi-direct', 'wifi-direct-install', 'browser'))
+                                 'migrate-wifi-direct', 'wifi-direct-install', 'browser', 'install-update'))
     parser.add_argument('settings', nargs='*', metavar='ARG',
                         help='Package ids for packages-install, or KEY=true|false settings')
     parser.add_argument('--source', type=Path,
@@ -2241,6 +2293,10 @@ def main(argv=None, *, login_result=None, bundle_ready=False, skip_wifi_migratio
     parser.add_argument('--grant', action='store_true', help='Grant Wi-Fi Direct to the requesting account')
     parser.add_argument('--packages', help='Comma-separated package ids to include in setup')
     args = parser.parse_intermixed_args(argv)
+    if args.action == 'install-update':
+        if argv != ['install-update']:
+            parser.error('install-update does not accept arguments')
+        return install_update()
     if args.package_erase and args.action != 'purge':
         parser.error('--package-erase is only valid with purge')
     is_root = os.geteuid() == 0

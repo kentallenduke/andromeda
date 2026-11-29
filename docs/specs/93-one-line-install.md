@@ -23,7 +23,7 @@ Running the same command again updates an existing install.
   list and stops, unless `--skip-deps` is passed. On an atomic system (`/usr` read-only, or
   `rpm-ostree` present) it stops with a message: the Meson install writes to `/usr`, so it can't work
   there (decided while verifying; the first draft warned and continued).
-- **Source:** a git checkout in `${XDG_DATA_HOME:-$HOME/.local/share}/andromeda-source` (not under
+- **Source:** a git checkout in `$HOME/.local/share/andromeda-source` (not under
   `andromeda/`, which Uninstall deletes). First run clones `ANDROMEDA_REF`; later runs fetch and
   `reset --hard` to `origin/$ANDROMEDA_REF`, so local edits there are lost (say so in the usage text).
   Clone with `GIT_TERMINAL_PROMPT=0`. While the repository is private an anonymous clone fails, so if it
@@ -82,3 +82,9 @@ once: after "Enabling Andromeda", if the key has no user value and is writable (
 `get_user_value`; `dconf read` can't tell a system dconf default from a user choice), run `gsettings set org.gnome.desktop.wm.preferences button-layout 'appmenu:minimize,maximize,close'`
 and print one line saying so. A layout the user already set is left alone; if the check fails, skip it with a note. Uninstall
 doesn't revert it: it's an ordinary user preference by then. `--dry-run` prints the command as it does every other one.
+
+## 2026-11-29 — Updater checkout path
+
+The installer uses `$HOME/.local/share/andromeda-source` regardless of `XDG_DATA_HOME`, so the updater
+and its root helper can use the same checkout. Existing checkouts under a custom `XDG_DATA_HOME` stay
+in place and are no longer used by the installer or updater.

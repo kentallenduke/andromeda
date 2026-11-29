@@ -1,0 +1,327 @@
+# 95: Updater
+
+User request (2026-11-29): an Andromeda updater "so that I can easily apply the updates from one PC to
+another". The user picked GitHub as the transport and three surfaces: Settings › About on the PC that gets the
+update, a top-bar chip like Swoop Share's (user: "don't do anything with the quick settings. Similar to swoop
+share, it should be a chip on the top bar with a notification card that says update available"), and a
+"Publish update" group on the PC that sends it.
+
+Mockups: `docs/specs/95-updater-mockups.html` (screen IDs R1–R6, N1–N4, S1–S4 below refer to it).
+
+The user went to sleep before picking between the open options. **Fable pick overnight 11-29, user can
+revise:** every decision marked *(F)* below came from that pass.
+
+## Terms
+
+- **Receiving PC:** a packaged install made by `install.sh` (spec 93). The one-line installer uses
+  `$HOME/.local/share/andromeda-source` regardless of `XDG_DATA_HOME`. The updater and privileged helper
+  resolve the same checkout and its `build/` directory from the user's passwd home.
+- **Sending PC:** Andromeda running from a git checkout (the live extension directory is a symlink into a
+  worktree, or a user-dir copy that has a `.git`) with Developer mode on.
+- **Channels** *(F)*: `stable` = public repo `https://github.com/kentallenduke/andromeda.git`, branch `stable`;
+  `dev` = private repo `https://github.com/kentallenduke/andromeda-dev.git`, branch `stable`;
+  `branch` = the private repo, branch from the `update-branch` key. Both URLs are constants in the worker;
+  GSettings holds only the enum and the branch name, so a dconf write can't point a root install at another
+  repository.
+
+## Not in scope tonight *(F)*
+
+- **Public publishing (S4)** is deferred: it's the one irreversible action and can't be tested unattended
+  without pushing to the real public repo. The sender offers Dev (and the current branch) only; the Public
+  choice is not shown. A later revision adds it with `tools/publish-public.sh`.
+- Automatic installs. The updater checks automatically and installs only when the user clicks *(F)*.
+- Rollback / version history (user didn't pick it).
+- Quick Settings: nothing changes there (user rule above).
+
+## Where the receive side is off *(F)*
+
+The updater's receive side (chip, timer, R screens) runs only when all of these hold; otherwise About shows one
+row instead of the Updates group and the chip never appears:
+
+| Condition | About row |
+|---|---|
+| The extension directory is a real directory under `/usr/share/gnome-shell/extensions` (not a symlink, not in `~/.local`) | "Updates come from your git checkout" (sending PCs) |
+| `build-info.json` is present in the extension directory | "Run the installer once to turn on updates" + copyable one-line command |
+| `<passwd home>/.local/share/andromeda-source/.git` exists | same as above |
+| Not an atomic system (`/run/ostree-booted` absent, `/usr` writable per install.sh's test) | "Updates aren't available on atomic systems" |
+| The `install-update` polkit action and helper subcommand exist (`checkPolkitAction` result `registered`) | "Run the installer once to turn on updates" |
+
+The one-line command is the README's `curl -fsSL …/install.sh | bash`. Session mode: `user` only; no chip,
+timer or check on the lock or login screen. A running update keeps going across a lock.
+
+## Installed version: `build-info.json`
+
+Meson generates `build/build-info.json` at every compile and installs it into the extension directory:
+`{"commit": "<full sha>", "date": "<commit ISO date>", "ref": "<branch or tag>", "origin": "<remote URL>"}`.
+Use the installed file's mtime for the install time. In a dev checkout, the generated file stays in `build/`.
+
+The Shell reads it once in `enable()` and caches the commit ("running commit"). A different commit on disk
+can show "Log out to finish" even without an installed record. Download, Build, Install, failed and
+ready-to-install phases take precedence. After the running and installed commits match, an installed
+record left by the worker shows as up to date.
+
+## The worker: `/usr/libexec/andromeda/andromeda-update` *(F)*
+
+One non-root Python program (`#!/usr/bin/python3 -I`, like `andromeda-admin`), installed by Meson, source
+`helper/andromeda-update`. Subcommands:
+
+- `check [--channel C] [--branch B]` — takes a separate check lock for the whole command and reads current
+  state after acquiring it. The state lock stays free during Git calls, so Cancel can still run. A check
+  exits nonzero if a job is already running or the state changes before the check can save its result.
+  Reads channel/branch from GSettings when not given. Runs
+  `git ls-remote <url> refs/heads/<branch>` with `GIT_TERMINAL_PROMPT=0` and a 20 s timeout; Stable clears
+  credential helpers (`-c credential.helper=`); Dev and Branch pass
+  `-c credential.helper= -c 'credential.helper=!gh auth git-credential'` for that one call. Never runs
+  `gh auth setup-git` or `gh api`. If the sha equals the installed commit: phase `idle`. Otherwise a ref-only
+  `git fetch <url> +refs/heads/<branch>:refs/andromeda-update/<channel>` in andromeda-source (no reset, the
+  working tree is untouched), then builds the change list (below) and writes phase `available`. When a
+  check finds the same target after a failed run or a deferred Install, it keeps that phase and its details.
+  If `gh` is missing or signed out, the phase stays as it was and the check reports `github-auth`. About
+  shows the sign-in row for Dev/Branch. Checks never fall back to Stable.
+- `start <sha>` — verifies the displayed SHA against `state.target` under the state lock, then runs
+  `systemd-run --user --unit=andromeda-update --collect --same-dir --setenv=PATH=$PATH <worker> run <sha>`.
+  The fixed unit name admits one job at a time. For a matching target and active unit, `start` exits 0.
+  If the target has changed, the command exits nonzero, leaves state as it was, and the UI shows the
+  current offer for review.
+- `run <sha>` — the job inside the unit. Build and deferred Install hold the same job lock from start to
+  finish, including direct `run` invocations. The job checks the target and phase under the state lock before
+  writing progress or replacing the log:
+  1. **Download:** `git reset --hard <sha>` in andromeda-source. The job uses the reviewed SHA even if
+     the fetched ref moved.
+  2. **Build:** run the *new* checkout's `install.sh --build-only` (below). The installed worker is always one
+     version older than the tree it builds, so it never hard-codes vendor or Meson steps. Progress: Meson's
+     `[n/m]` lines give the percent inside Build.
+  3. **Install:** At 95%, verify that both `build/build-info.json` and the checkout HEAD match the reviewed
+     SHA. A mismatch or missing commit reports `failed` with `error: "build-mismatch"` before any password
+     prompt or installed-file changes. Then run `pkexec /usr/libexec/andromeda/andromeda-admin install-update`.
+     Exit 126/127 (dismissed, no agent, locked) leaves `ready-to-install` at 95% and requires another Install
+     click. Successful `pkexec` advances progress to 99%.
+  4. **Done:** verifies that the installed `build-info.json` contains the target SHA. If it matches, runs
+     `systemctl --user daemon-reload` and `try-restart andromeda-connectd.service` as the user, then reports
+     `installed` at 100%. A missing or different commit reports `failed` with `error: "install-mismatch"`.
+- `install <sha>` — from `ready-to-install`, verifies the displayed SHA and launches the same unit with
+  `run <sha> --install-only` to rerun Install and Done.
+- `cancel` — `systemctl --user stop andromeda-update` while the phase is Download or Build; refused once
+  Install started (the root child ignores SIGTERM/SIGHUP while installing).
+- `reconcile` — run at Shell `enable()` and by prefs on open: if state says a running phase but the unit isn't
+  active, the phase goes back to `available` (or `ready-to-install` if Build had finished) with
+  `error: "interrupted"`. A logout or Shell crash mid-build is harmless; the incremental build makes the retry
+  fast.
+
+Shell and prefs spawn the worker through `Gio.Subprocess` with explicit argv. `disable()` removes the chip,
+monitor and timer and terminates an in-flight automatic check. On SIGTERM, the check kills its active
+subprocess group and discards any pending result. The user unit keeps running across Settings closure,
+screen lock and feature disable.
+
+### `install.sh --build-only`
+
+New flag: skip dependencies, the root check stays, skip checkout, `cd` to the source directory (the script's
+own directory when run from a checkout, else the default source path), run `tools/vendor-connect.sh`,
+`meson setup build --prefix=/usr [--reconfigure]`, `meson compile -C build`, and stop. Prints one line per step
+as today. `--dry-run` works with it.
+
+## State file *(F)*
+
+`${XDG_STATE_HOME:-~/.local/state}/andromeda/update/state.json`, written only by the worker (tmp file +
+rename), with `update.log` beside it (the full output of the last run, truncated at start). An override
+`ANDROMEDA_UPDATE_STATE_DIR` (env) points both reader and worker elsewhere, for tests and the probe.
+The worker executable override `ANDROMEDA_UPDATE_WORKER` and the source directory override
+`ANDROMEDA_UPDATE_SOURCE_DIR` require `ANDROMEDA_UPDATE_TESTING=1`.
+
+```json
+{"schema": 1, "phase": "idle|available|downloading|building|installing|ready-to-install|installed|failed",
+ "percent": 62, "channel": "dev", "installed": "<sha>", "target": "<sha>", "targetDate": "<ISO>",
+ "changes": ["Smooth wheel scrolling in the app drawer", "…"], "moreChanges": 3, "ancestor": true,
+ "step": "build", "error": null | "github-auth" | "interrupted" | "network" | "<step>-failed" | "build-mismatch" | "install-mismatch",
+ "checkError": null, "failedAt": null, "buildDuration": 250.3,
+ "steps": {"download": {"start": "<ISO>", "end": "<ISO>"}, "build": {"start": "<ISO>", "end": null}},
+ "logTail": ["last", "lines"], "checked": "<ISO>", "publisher": "<hostname or null>"}
+```
+
+Progress writes are throttled to whole-percent changes. `lib/updateState.js` (no St, no Gtk, so Shell and prefs
+share it) reads and validates the file and wraps a `Gio.FileMonitor` on the directory (rename-safe); no polling.
+Each started step records its start time and records an end time when it finishes. Retrying only Install
+keeps Download and Build's timings. `buildDuration` retains the last successful build duration in seconds
+for the ETA. The worker writes `failedAt` when a run fails. Checks preserve that timestamp and the job error
+for the same failed target, with any later check error in `checkError`.
+
+### Change list
+
+`git log --format=%s installed..target` in andromeda-source after the fetch. Folding: drop subjects that
+contain "review fix" or start with "spec" / "Merge"; strip a leading `NN:`, `NN Rev N:` or `spec NN Rev N:`
+prefix; capitalize the first letter; keep the first 8, count the rest in `moreChanges` ("and 3 more").
+If `installed` is not an ancestor of `target` (channel switch, Undo on the sender, a squashed public commit):
+`ancestor: false`, `changes` = the target commit's subject and body lines, and the action reads
+"Switch to <short sha>" instead of "Update".
+
+## Root step: `andromeda-admin install-update` *(F)*
+
+New subcommand plus polkit action `io.github.kentallenduke.Andromeda.install-update` ("Install the Andromeda
+update", `auth_admin` everywhere, no `auth_admin_keep`; `exec.path` = the admin helper, `argv1` =
+`install-update`). Not pkexec of meson, which gives a generic prompt and takes any directory.
+
+Checks, all before anything is written:
+- The user is `PKEXEC_UID` resolved through `pwd`, never `$HOME`/env.
+- The build dir is exactly `<that user's home>/.local/share/andromeda-source/build` (XDG_DATA_HOME isn't
+  trusted here; spec 93's default path). `realpath` equals the literal path (no symlink in any component);
+  the dir, `build/meson-info/` and the source dir are owned by that uid and not group/world-writable.
+- `build/meson-info/intro-projectinfo.json` names project `andromeda`; `intro-buildoptions.json` has
+  prefix `/usr`.
+
+Then `meson install -C <build> --no-rebuild` (never compiles as root) with a scrubbed environment
+(`PATH=/usr/bin:/usr/sbin`, `LANG=C.UTF-8`, `HOME=/root`), SIGTERM/SIGHUP ignored while it runs, then
+`chown -R <uid>:<gid> build`. Exit code = meson's.
+
+**Frozen contract:** version N's helper installs N+1, so the subcommand's CLI (no arguments) and checks
+don't change; anything version-specific goes in N+1's Meson install scripts. The trust model equals
+`sudo meson install` (meson.build already runs tree scripts as root); the password is the gate.
+
+`lib/adminHelper.js` gains `updateInstallAvailable(cancellable)` → `checkPolkitAction(INSTALL_UPDATE_ACTION)`
+`registered` plus the helper marker check used elsewhere.
+
+## GSettings
+
+New keys in the main schema (no prefs toggle beyond R1/R6 rows):
+- `update-channel` enum `stable|dev|branch`, default `stable`.
+- `update-branch` string, default `''`; only used by `branch`; validated with `git check-ref-format --branch`
+  before use (the worker rejects invalid names).
+- `update-auto-check` boolean, default `true`.
+- `update-last-check` int64 (unix seconds), default 0.
+- `update-later` string, default `''`: the target sha the user hid with Later.
+
+## Checking schedule
+
+When the receive side is on and `update-auto-check` is true: one check about 60 s after `enable()` (sign-in),
+then a daily check using a one-shot `GLib.timeout_add_seconds`. The worker writes `update-last-check` after
+saving a check result. The Shell remembers the completion time of each uncancelled automatic attempt,
+including failures, and schedules the daily check 24 hours after the later of these timestamps. A screen
+lock cancels the in-flight automatic check and leaves it due. The check retries on unlock.
+
+## Shell: top-bar chip (N1–N4)
+
+New feature `updater` (`features/updater.js`, modes `['user']`, no toggle key; always on, like the other
+"simpler preferences" features). The chip copies Swoop Share's: `QuickShareChip` (or a shared base split out
+of `features/quickSharePanelBase.js` without behavior change), class `andromeda-share-chip` +
+`andromeda-share-chip-pill`, 14 px icon + label, added just left of the Quick Settings container, spec 88
+arrival (grow + fade) and leave. Clicking toggles a card under the top bar built from
+`lib/notificationCardContent.js` (`NotificationCardContent`, `notificationIconCircle`,
+`styleNotificationCardAction`, `notificationDismissButton`), same look as the Swoop Share receive card (36 px
+radius, actions right-aligned). The card opens **only on click** *(F)*. Escape or a click outside closes it.
+Hidden in fullscreen (spec 24 guard, `trackFullscreen`).
+
+| Phase | Chip | Card title / body | Actions |
+|---|---|---|---|
+| `available` (target ≠ `update-later`) | download icon, "Update" | "Update available" / "7 changes: <first change>, and 6 more." (non-ancestor: "Switch to e34283c") | What's New (opens Settings › About), Later, **Update** |
+| `downloading`/`building` | spinner, "Updating 62%" (tabular digits, width reserved for "Updating 100%") | "Updating Andromeda" / "Downloading" or "Building · about N minutes left" + progress bar | Details (About), Cancel |
+| `installing` | spinner, "Updating 95%" | "Installing" | Details |
+| `ready-to-install` | download icon, "Install" | "Ready to install" / "Enter your password to finish the update." | Later, **Install** |
+| `installed` or build-info ≠ running commit, subject to the phase precedence above | log-out icon, "Log out to finish" | "Update installed" / "Log out and back in to start the new version. Save your work first." | Later (closes the card; the chip stays), **Log Out** |
+| `failed` | error icon, "Update failed" (accent colors, no red bar) | "Update failed" / "The build failed. Your installed version wasn't changed." | dismiss ×, Details, **Try Again** |
+| `idle`, or `available` with target = `update-later` | no chip | | |
+
+Later on `available` writes the target to `update-later` (the chip comes back for a newer commit or the next
+sign-in, when `update-later` is cleared). Log Out uses the stock session end dialog (unsaved-work prompt).
+The failure chip's dismiss button hides that attempt, identified by its target and `failedAt`. Later checks,
+including GitHub authentication errors, keep it dismissed. A new failed attempt can show the chip again.
+"About N minutes" comes from the last successful build's duration (stored in state), else omitted.
+Accessible names: "Andromeda update available", "Andromeda updating, 62 percent", etc.
+
+## Prefs: Settings › About › Updates (R1–R6)
+
+A new group "Updates" between the About header and Details (Details is unchanged, Version easter egg kept).
+Built on `lib/updateState.js` through a small view model (`lib/updateView.js`, no Gtk) so rows are unit-tested.
+
+- **R1 up to date:** status row "Andromeda is up to date" / "<version-name> · <Channel> · checked 5 minutes
+  ago", suffix "Check Now" (spinner while `check` runs). Rows "Update channel" (combo Stable/Dev; Branch… only
+  with Developer mode on *(F)*, opening an entry row validated as above) and "Check for updates
+  automatically" (switch, subtitle "Once a day and when you sign in").
+- **R2 available:** accent icon, "Update available" / "7 changes · Dev · published <relative time>", suffix
+  pill "Update" (or "Switch") and "Check Now"; expander "What's new" with the folded list, "and 3 more", and the
+  `installed → target` short shas + channel in a dim monospace line.
+- **R3 updating:** title + "Building · about 2 minutes left", Cancel (until Install), progress bar, steps
+  Download/Build/Install (asks for your password)/Done with check, spinner or empty circle, the duration
+  beside each completed step and live elapsed time beside the active step, and a
+  "Show details" expander with the last 3 log lines.
+- **R3b** is the stock polkit dialog; nothing to build.
+- **R4 installed:** "Update installed" / "Log out and back in to start the new version. Save your work first."
+  + Log Out (calls `org.gnome.SessionManager.Logout(0)`); rows "Running now" / "After you log out" with
+  version + short sha.
+- **R5 failed:** error icon, "The build failed" (or download/install), "Your installed version wasn't
+  changed.", Try Again; log tail block; "Copy full log" row with the log path and Copy. A verification failure
+  uses "The installed version doesn't match the update."
+- **R6 auth:** with Dev/Branch and a `github-auth` check error, a warning banner row "Dev needs this PC signed in
+  to GitHub. Run gh auth login in a terminal, then Check Now." + Copy Command.
+- `ready-to-install`: like R2 with "Ready to install", an "Install" pill and "Check Now".
+- Prefs calls `reconcile` on open and spawns `check`/`start <sha>`/`install <sha>`/`cancel`. Update, Switch,
+  Try Again and Install pass the SHA shown in the interface. Prefs leaves the unit running when closed.
+
+Copy: American English, plain verbs (Update, Install, Try Again, Log Out, Check Now).
+
+## Prefs: Publish update (S1–S3, Dev only tonight)
+
+Shown in About under the Developer mode row only when Developer mode is on **and** the extension directory
+resolves into a git checkout (`git -C <realpath> rev-parse --show-toplevel` succeeds). Logic in
+`tools/publish-dev.sh` (also usable from a terminal) so prefs only runs a script. Every command resolves
+`git remote get-url --push --all origin` and requires exactly one push URL for
+`github.com/kentallenduke/andromeda-dev` (HTTPS or SSH, optional `.git`). With `PUBLISH_DEV_TESTING=1`,
+`PUBLISH_DEV_TEST_REMOTE` can name a local bare repository by absolute path or `file:` URL.
+
+- `tools/publish-dev.sh status` → JSON: current branch, HEAD SHA, validated push URL, upstream SHA from
+  `git ls-remote <push-url> refs/heads/<branch>`, unpublished commit subjects (upstream SHA to HEAD, after
+  fetching from the same URL), dirty flag.
+- `tools/publish-dev.sh publish` → refuses a dirty tree or a detached HEAD; runs `tools/run-unit-tests.sh` and
+  `tools/lint.sh` (status lines on stdout); then `git push --porcelain <push-url> <reviewed-sha>:refs/heads/<branch>`
+  (plain, never force). Success requires porcelain output confirming that SHA and destination ref. Prints
+  the SHA that the push replaced (or "new branch").
+- `tools/publish-dev.sh undo <old-sha> <new-sha>` → `git push --force-with-lease=<branch>:<new-sha> <push-url>
+  <old-sha>:refs/heads/<branch>` *(F)*, so it can't discard someone else's push. Not offered when the push
+  created the branch.
+
+UI: **S1** rows "This PC" (`<checkout dir name> · <branch> · <short sha>`), "Publish to" (Dev; label shows
+the branch — Dev publishes the branch the live checkout is on *(F)*), expander "Not on GitHub yet · N
+commits" (raw subjects, first 3 + "… N more"), pill "Publish" (insensitive with "Nothing to publish" when 0, or
+"Commit or stash your changes first" when dirty). If origin fails validation, S1 disables Publish and
+shows "This checkout's origin isn't the Dev repository." **S2** steps Unit tests / Lint / Push with counts; a failure
+stops before Push with an error banner + Copy Log. **S3** "Published to Dev" / "<short sha> · just now. Your
+other PCs see it at their next check, or now with Check Now." + an `Adw.Toast` "Published to Dev" with Undo
+(10 s). After Undo: toast "Publish undone".
+
+The receiver's "published <time>" uses the target commit's committer date; `publisher` stays null tonight.
+
+## Testing
+
+- **Python unit tests** (`tools/update-worker-test.py`, `tools/admin-install-update-test.py`, added to
+  `tools/run-unit-tests.sh`): local bare repos as remotes (URL constants overridable only by an env var that the
+  test sets, `ANDROMEDA_UPDATE_TEST_REMOTES`, ignored unless `ANDROMEDA_UPDATE_TESTING=1`), `systemd-run`,
+  `pkexec`, `gh` and `meson` stubbed through PATH; phases, folding, non-ancestor, auth error, cancel,
+  reconcile, 126/127 → ready-to-install; root-helper path validation (symlink component, wrong owner,
+  group-writable, wrong prefix, wrong project) without root (checks are functions taking uid/paths).
+- **JS unit tests** for `lib/updateState.js` and `lib/updateView.js` (every phase → rows/chip text).
+- `tools/publish-dev.sh` test against a temp bare repo (publish, undo with lease, undo refused after a third
+  push, dirty refusal).
+- **Probe** step `updateChip` (`tools/probe/coverage.json`): fixture state files through
+  `ANDROMEDA_UPDATE_STATE_DIR`, with the receive-side gate forced on by a probe-only hook; checks the chip
+  appears left of Quick Settings with the arrival, each phase's label and card text, card opens only on click,
+  Later hides it, no chip in fullscreen, no CRITICALs; screenshots at `PROBE_SCALE=1|1.6666667|2` and with
+  Large Text.
+- `glib-compile-schemas --strict --dry-run schemas/`; `meson setup` dry build to check `build-info.json` and
+  the policy action land in the install tree (`tools/package-test.sh` if it covers it).
+
+## Owed in the morning (needs sudo, a logout or the live install)
+
+1. Run `install.sh` once on the desktop to install the new worker, helper subcommand and polkit action.
+2. A real update on the desktop: chip → Update → password → Log Out → R1 shows the new commit. First check
+   whether pkexec from the `systemd --user` unit reaches the Shell's polkit agent; if not, every update needs
+   the Install click (`ready-to-install`).
+3. Build environment: if cargo/rustc come from `~/.cargo/bin` via a shell profile, the unit's PATH misses them.
+4. A Dev publish + Undo from the laptop.
+5. Whether the packaged login-screen copy needs a refresh after an update (if so, it must join the same root
+   step, under one password).
+
+## Questions for the user
+
+- **Public "What's new":** the public repo is one squashed commit, so there is no range to log. Suggested: each
+  public publish becomes a child of the previous public commit with the folded notes as its message (a
+  fast-forward push the receiver can log). That puts commit subjects on the public repo and ends the
+  one-commit convention.
+- Any of the *(F)* picks above.

@@ -429,3 +429,88 @@ asked to fix that. Do it the way Rev 5 does it for the divider, in the same hook
   Probe `PROBE_MODE=split-divider`: extend the Rev 5 switch steps. During `_prepareWorkspaceSwitch()`, each desk group has the
   outer-corner fillet copies of its pair, directly above their clones and below the divider copy. After
   `_finishWorkspaceSwitch`, the real fillets are visible at 255. Scale 1 and 1.6666667, no JS ERROR or CRITICAL.
+
+## *Rev 9 (2026-11-29)* Split view janks: swap drift, drop latency, overview order (user report)
+User, on the desktop (AW2725Q at fractional 1.5, mouse, Ptyxis + Brave, default settings): "When double clicking on the
+handle, the split bar moves ... (it should stay in the middle). Also, when one window is snapped to the right, dragging
+another window to the left causes a 0.5sec delay before it snaps to the left and the split view bar shows up. Also, when
+entering overview mode ... if terminal is opened before brave, it gets put to the top left in overview even though it was
+snapped to the right." Follow-ups: the swap did happen and the bar ended "a few pixels" off-center; the terminal had been
+dragged to the right edge (Snap Assist opened, dismissed). The user was asleep for the design; fable-solver decided it.
+
+Measured with a headless probe at 1.5 (real Brave + Ptyxis, plus `tools/probe/slow-resize-window.js`): the drop requests
+the tile 18 ms after release, but nothing visible happens until the client's first resized frame (60 ms fast client,
+260 ms at 200 ms per resize, 657 ms at 600 ms); the divider maps at that same moment. The overview shows windows in
+creation order. The swap math is exact at 0.5 (checked over 1600 width/gap cases), so the drift needs a split already
+off 0.5: a click that wobbles 3 px or more while held commits a nudged split, and the next swap mirrors it (twice the offset).
+
+### Part A: swap and near-middle detent
+Let `mid = area.x + Math.floor(area.width / 2)` (the 0.5 center, odd-pixel rule) and `detent = 8 * scale_factor`.
+- **Detent while dragging**: in `SplitDivider._dragTo`, after the clamp, `|center - mid| <= detent` → `center = mid`.
+  The 3 px "moved" threshold stays as it is elsewhere.
+- **Canonical split**: `splitAtCenter(area, center)` in `lib/splitDivider.js` returns exactly 0.5 when `center === mid`, else
+  `(center - area.x) / area.width`. Use it everywhere a split is derived from a center: the drag (`_dragTo`), the swap's
+  clamped center and the commit retry in `features/windowTiling.js` (`_changeSplit`, `_moveSplit`).
+- **Swap re-centers**: in `_changeSplit` swap, replace the `currentSplit === 0.5` test with `|currentCenter - mid| <= detent`
+  → `mirrored = mid`, `split = 0.5`. Exception to Rev 1: within the detent the pair is equalized instead of each window
+  keeping its width. Outside it the exact mirror stays. The swap reads tile state, never frames, so repeated swaps alternate
+  between exactly two centers.
+
+### Part B: a desktop tile moves at once; the divider shows when both tiles are requested
+- **Snapshot motion for plain desktop tiles**: in `_applyTile`, when the zone has no `preview`, `snap`, `paired` or
+  `pendingGeometry`, isn't `'full'`, and has a `source`: compute `geometry` first; finish any native effect
+  (`Main.wm._sizeChangeWindowDone`); take `from = window.get_frame_rect()`; `preview = this._resize.prepare(window, rect,
+  from, zone.monitor)` **before** `unmaximize()` (`_canCapture` consumes `skipNextEffect`); set `state.previewTile` as the
+  snap branch does; then `unmaximize(window, preview, rect)` and `move(window, rect, null, tolerance, preview, hold)`.
+  Covers edge drops, picker halves, quarters and keyboard/menu tiles. Swap (`paired`) and untile keep the stock path.
+  Motion is the existing preview path's (250 ms EASE_OUT_QUAD from the second frame, 100 ms fade once motion is done and the
+  client has acked). Keep `lib/windowResize.js`'s animation machinery; no new animation system.
+- **Divider early**: `_selectDividerPair` also accepts a member whose `getPendingTileRect(window)` equals its `tile.rect`.
+  Call `_queueDividers()` right after `remember()` and `setPendingTile()` in `_applyTile`. The 300 ms fade runs alongside
+  the motion. While either member is pending the divider takes no input: `SplitDivider.setPending(bool)`, checked in
+  `vfunc_pick` like `_swapping`, `queue_relayout()` on change; the sync clears it once both frames match. Fillets stay
+  frame-gated.
+- **1 s timeout** (`windowResize.js` `move`): keep the constant. On expiry with a snapshot, call `_fadePreview` instead of
+  `finish()`, so nothing pops. Don't drop the tile on expiry: if the frame still equals the pre-request frame, set
+  `state.tile.awaiting = thatFrame`. `_syncHalves` and the quarter branch of `_syncWindow` skip the "frame mismatch →
+  `tile = null`" rule while `awaiting` is set. In `_syncWindow`, a frame that matches the tile clears `awaiting` (late ack
+  adopted; the divider appears through the normal sync); any other frame that differs from `awaiting` clears the tile.
+  A late ack must never overwrite `state.floating` with the tile rect.
+- **Refused sizes**: outcome unchanged (the plain path clears the tile at the next sync; Snap Assist keeps
+  `configuredFrame`). Such a client shows the stand-in for up to 1 s.
+
+### Part C: overview order follows the tiles
+- `orderTiledWindows(items)` in `lib/deskLayout.js` (pure): start from GNOME's order (anchor already removed). Of the windows
+  on that monitor and desk that aren't minimized and whose `tiling.getTile()` is a half or quarter, if there are two or more,
+  sort them by frame `y`, then `x` (ties keep GNOME's order) and place them as one contiguous run at the position of the
+  earliest member. Floating and minimized windows keep GNOME's relative order. Apply it to the local `windows` array in the
+  `_createBestLayout` patch (`features/desksWindows.js`); never mutate `_sortedWindows`.
+- `fitWindowRectsInBounds` gains a `keepWithNext` option (per-index flags): in `fit()`, start a new row before a run member
+  when it and the next one don't both fit in the current non-empty row. Note it in the file header as a deviation from the
+  Chromium port.
+- The Snap Assist half overview uses the same helper with no special case. The keyboard focus chain needs no change: stock
+  `getFocusChain()` returns slots in slot order and `_halfFocusChain` filters it.
+
+### Tests
+- `tools/window-tiling-test.js` (A, B): release at mid ± 8 gives split exactly 0.5 and center mid, ± 9 doesn't (even and odd
+  widths); swap at mid ± d (d ≤ 8) gives 0.5 with both rects `tileRect(0.5)`, ± 9 gives the exact mirror; ten swaps alternate
+  between two centers; press, 5 px wobble, release, press on a centered handle swaps and stays at 0.5; a retry landing on mid
+  at an odd width yields 0.5. A plain half drop calls `prepare` with a monitor before `unmaximize`; a pair is selected while
+  `pendingTile` is set; a pending divider picks nothing; timeout then a late match adopts the tile and keeps `floating`;
+  timeout then a different frame clears the tile.
+- `tools/desks-windows-test.js` (C): right-first creation order → left, right; a floating window between the pair → the pair is
+  adjacent at the earlier slot; four quarters → TL, TR, BL, BR; one tiled or a minimized tiled window → unchanged;
+  `keepWithNext` never splits the pair across rows.
+- Probe `splitDivider` (scales 1, 1.6666667 with `MONITOR=2560x1600`, 2): a click on the handle with 5 px of travel, then a
+  double-click → center equals mid; drag to mid + 6 and release → center equals mid. With `slow-resize-window.js` at 0, 200,
+  600 and 1200 ms, dropping on the left edge beside a right half: the first snapshot motion frame and divider opacity > 0
+  within 50 ms of the release at every delay; the snapshot gone within 150 ms of the ack; at 1200 ms the snapshot is gone by
+  about 1.1 s, `getTile` is `'left'` and the divider is present after the commit, floating frame unchanged.
+- Probe `overviewSnap` or `snapAssist`: open the window that will be tiled right first, tile the second left, open the
+  overview → left preview x < right preview x on the same row, and Tab focuses the left one first.
+
+### Open risks (accepted)
+Brave may repaint more than once per drop (Mutter sends native half, restore and our rect); if a real Brave drop shows two or
+three `size-changed`s, avoiding the native tile is a follow-up. Fast clients now show the stretched snapshot for the full
+250 ms, as overview and picker snaps already do. The snapshot sits above `window_group` (over always-on-top windows) for
+about 350 ms. An early divider on a refused tile disappears without a fade.

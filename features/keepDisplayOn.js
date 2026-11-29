@@ -54,16 +54,23 @@ export class KeepDisplayOnFeature {
     }
 
     _addIndicator() {
-        const gicon = new Gio.FileIcon({file: Gio.File.new_for_path(
-            `${this._extension.path}/icons/andromeda-keep-display-on-symbolic.svg`)});
+        this._onGicon = new Gio.FileIcon({file: Gio.File.new_for_path(
+            `${this._extension.path}/icons/andromeda-keep-awake-on-symbolic.svg`)});
+        this._offGicon = new Gio.FileIcon({file: Gio.File.new_for_path(
+            `${this._extension.path}/icons/andromeda-keep-awake-off-symbolic.svg`)});
         const indicator = this._indicator = new SystemIndicator();
         this._icon = indicator._addIndicator();
-        this._icon.gicon = gicon;
+        this._icon.gicon = this._onGicon;
         const tile = this._tile = new KeepDisplayOnToggle({title: 'Keep awake',
-            gicon, toggle_mode: true});
-        tile.menu.setHeader(gicon, 'Keep display on', "Your screen won't dim, lock or sleep while this is on");
+            gicon: this._staticGicon, toggle_mode: true});
+        tile.menu.setHeader(this._onGicon, 'Keep display on', "Your screen won't dim, lock or sleep while this is on");
         // One-line radio rows: Material's 56 dp list item, not the 72 dp two-line details row.
         tile.menu.box.add_style_class_name('andromeda-keep-awake-menu');
+        tile.connect('notify::gicon', () => {
+            // A reversal before motion's idle can leave its saved stock icon stale.
+            if (!tile.gicon?.equal(this._staticGicon))
+                this._sync();
+        });
         tile.connect('clicked', () => {
             if (this._session.active)
                 this._session.stop();
@@ -85,13 +92,22 @@ export class KeepDisplayOnFeature {
         Main.panel.statusArea.quickSettings.addExternalIndicator(indicator);
     }
 
+    get _staticGicon() {
+        return this._session.active ? this._onGicon : this._offGicon;
+    }
+
     _sync() {
         if (!this._enabled || !this._tile)
             return;
-        this._tile.checked = this._session.active;
-        this._tile.subtitle = displaySubtitle(this._session.active, this._session.endTime,
+        const active = this._session.active;
+        const gicon = this._staticGicon;
+        // Let icon motion capture the static icon before the checked change.
+        if (!this._tile.gicon?.equal(gicon))
+            this._tile.gicon = gicon;
+        this._tile.checked = active;
+        this._tile.subtitle = displaySubtitle(active, this._session.endTime,
             this._interface.get_string('clock-format'));
-        this._icon.visible = this._session.active;
+        this._icon.visible = active;
         const duration = displayDuration(this._settings.get_int('keep-display-on-duration'));
         for (const [minutes, row] of this._rows)
             row.setOrnament(minutes === duration ? PopupMenu.Ornament.DOT : PopupMenu.Ornament.NO_DOT);
@@ -105,6 +121,7 @@ export class KeepDisplayOnFeature {
         this._indicator.quickSettingsItems.length = 0;
         this._indicator.destroy();
         this._indicator = this._icon = this._tile = this._rows = null;
+        this._onGicon = this._offGicon = null;
     }
 
     disable() {

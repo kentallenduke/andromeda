@@ -24,7 +24,7 @@ import {adjustAnimationTime, ensureActorVisibleInScrollView} from 'resource:///o
 import * as ParentalControlsManager from 'resource:///org/gnome/shell/misc/parentalControlsManager.js';
 import * as Dialog from 'resource:///org/gnome/shell/ui/dialog.js';
 import {Component as NetworkAgent} from 'resource:///org/gnome/shell/ui/components/networkAgent.js';
-import {QuickMenuToggle, QuickSettingsMenu, QuickToggle, QuickSlider} from 'resource:///org/gnome/shell/ui/quickSettings.js';
+import {QuickMenuToggle, QuickSettingsMenu, QuickToggle, QuickSlider, SystemIndicator} from 'resource:///org/gnome/shell/ui/quickSettings.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import * as AppFavorites from 'resource:///org/gnome/shell/ui/appFavorites.js';
@@ -5839,6 +5839,154 @@ async function systemTray(ext, check) {
     } finally {
         await restoreScale?.();
     }
+}
+
+async function statusIconGaps(ext, check) {
+    const offset = shellLogOffset();
+    const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
+    const greeter = Main.sessionMode.currentMode === 'gdm';
+    const requestedLayout = !greeter && Number.isInteger(requested) && requested > 1 ? 2 : null;
+    const settings = ext.stateObj._settings;
+    const key = 'status-icons-enabled';
+    const saved = settings.get_boolean(key);
+    const groups = [];
+    let mirror, restoreScale;
+    try {
+        if (requested !== 1 && !greeter)
+            restoreScale = await probeScale(check, requested, false, requestedLayout);
+        settings.set_boolean(key, true);
+        const feature = await featureReady(ext, 'status-icons');
+        check('status icons: Quick Settings row and SVG renderer ready', await poll(() => {
+            const qs = Main.panel.statusArea.quickSettings;
+            return qs?._indicators?.mapped && !!qs._system && !!feature._rsvg &&
+                (greeter || !Main.layoutManager._startingUp);
+        }, 5000));
+        const qs = Main.panel.statusArea.quickSettings;
+        const row = qs._indicators;
+        const fixtureIcon = name => new St.Icon({icon_name: name, style_class: 'system-status-icon'});
+        const addGroup = (...leaves) => {
+            const group = new SystemIndicator();
+            groups.push(group);
+            for (const leaf of leaves)
+                group.add_child(leaf);
+            group.show();
+            qs.addExternalIndicator(group);
+            return group;
+        };
+        // Headless runs may have neither Bluetooth nor a battery. Exercise the real
+        // themed glyphs and a percentage inside and across external indicator groups.
+        const wired = fixtureIcon('network-wired-symbolic');
+        const bluetooth = fixtureIcon('bluetooth-active-symbolic');
+        addGroup(wired, bluetooth);
+        const battery = fixtureIcon('battery-level-90-symbolic');
+        const percentage = new St.Label({text: '90%', style: 'color: inherit;'});
+        const power = addGroup(battery, percentage);
+        power.add_style_class_name('power-status');
+        const {StatusMirror} = await import(`file://${ext.path}/lib/statusMirror.js`);
+        mirror = new StatusMirror(power);
+
+        const settle = async () => {
+            await paintFrame();
+            await paintFrame();
+            return poll(() => !feature._gapLater);
+        };
+        const settled = await settle();
+        const fixtures = [wired, bluetooth, battery, percentage];
+        // A themed icon can still be loading its texture, which queues one more relayout.
+        const allocatedStart = GLib.get_monotonic_time();
+        const allocated = await poll(() => fixtures.every(actor => actor.mapped && actor.has_allocation()), 2000);
+        log(`status icons: fixtures allocated after ${Math.round((GLib.get_monotonic_time() - allocatedStart) / 1000)} ms`);
+        check('status icons: fixtures allocated', settled && allocated,
+        {settled, gapLater: !!feature._gapLater, mapped: fixtures.map(actor => actor.mapped),
+            allocated: fixtures.map(actor => actor.has_allocation())});
+        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const monitorScale = global.display.get_monitor_scale(Main.layoutManager.primaryIndex);
+        check('status icons: requested display scale active', Math.abs(monitorScale - requested) < 0.01 &&
+            (!requestedLayout || scale === requested), {requested, scale, monitorScale});
+
+        const widthFraction = actor => {
+            const {left, right} = feature._measureGapLeaf(actor);
+            return 1 - left - right;
+        };
+        const wiredInk = widthFraction(wired), bluetoothInk = widthFraction(bluetooth);
+        check('status icons: Bluetooth ink is narrower than wired ink',
+            bluetoothInk < wiredInk && bluetoothInk > 0, {bluetoothInk, wiredInk});
+
+        const isLeaf = actor => actor instanceof St.Icon || actor instanceof St.Label ||
+            !!actor._andromedaCreateStatusMirror;
+        function* edges(actor, offsetX = 0, powerGroup = null) {
+            if (!actor.mapped)
+                return;
+            const {x1, x2} = actor.allocation;
+            if (isLeaf(actor)) {
+                const {size, left, right} = feature._measureGapLeaf(actor);
+                yield {actor, isLabel: actor instanceof St.Label, powerGroup, x: offsetX + x1,
+                    left: (offsetX + x1) / scale + left * size,
+                    right: (offsetX + x2) / scale - right * size,
+                    insetLeft: left * size, insetRight: right * size};
+                return;
+            }
+            if (actor.has_style_class_name?.('power-status'))
+                powerGroup = actor;
+            for (const child of actor.get_children())
+                yield* edges(child, offsetX + x1, powerGroup);
+        }
+        const checkGaps = (label, minPairs) => {
+            const leaves = [...edges(row)].sort((a, b) => a.x - b.x);
+            const names = actor => actor.icon_name ?? actor.text ?? actor.toString();
+            const pairs = leaves.slice(1).map((next, i) => {
+                const prev = leaves[i];
+                const target = prev.powerGroup && prev.powerGroup === next.powerGroup &&
+                    prev.isLabel !== next.isLabel ? 4 : 6;
+                const gap = next.left - prev.right;
+                const expected = Math.max(target, prev.insetRight + next.insetLeft);
+                return {from: names(prev.actor), to: names(next.actor), gap, expected};
+            });
+            check(`status icons: ${label} within one physical pixel`, pairs.length >= minPairs &&
+                pairs.every(({gap, expected}) => Math.abs(gap - expected) * monitorScale <= 1.001), pairs);
+        };
+        checkGaps('visible gaps across groups and at the battery percentage', 3);
+        check('status icons: mirror copies icon and label margins',
+            mirror.actor.get_first_child().style === battery.style &&
+            mirror.actor.get_last_child().style === percentage.style);
+
+        bluetooth.set({icon_name: 'andromeda-probe-missing-symbolic', fallback_icon_name: 'bluetooth-active-symbolic'});
+        check('status icons: missing primary icon uses the measured fallback', await settle() &&
+            widthFraction(bluetooth) === bluetoothInk);
+        checkGaps('visible gaps with the fallback icon', 3);
+        bluetooth.hide();
+        check('status icons: visibility change settles', await settle());
+        checkGaps('visible gaps after hiding Bluetooth', 2);
+        bluetooth.show();
+        row.remove_child(power);
+        check('status icons: removed group restores its original styles', await poll(() =>
+            battery.style === null && percentage.style === 'color: inherit;'));
+        qs.addExternalIndicator(power);
+        check('status icons: restored group gets its margins back', await settle() &&
+            percentage.style?.includes('margin-left:'));
+
+        settings.set_boolean(key, false);
+        check('status icons: feature disabled', await poll(() => !ext.stateObj._features.has('status-icons')));
+        await paintFrame();
+        const allLeaves = actor => isLeaf(actor) ? [actor] : actor.get_children().flatMap(allLeaves);
+        const leaves = allLeaves(row);
+        check('status icons: disable restores leaf styles and removes the spacing class',
+            leaves.includes(percentage) &&
+            leaves.every(actor => !actor.style?.includes('margin-left:')) &&
+            percentage.style === 'color: inherit;' && mirror.actor.get_last_child().style === percentage.style &&
+            !row.has_style_class_name('andromeda-status-indicators'));
+    } finally {
+        mirror?.actor.destroy();
+        for (const group of groups)
+            group.destroy();
+        settings.set_boolean(key, saved);
+        if (saved)
+            await featureReady(ext, 'status-icons');
+        await restoreScale?.();
+        await paintFrame();
+    }
+    const errors = shellErrorsSince(offset, /JS ERROR|CRITICAL/);
+    check('status icons: shell log clean of JS errors and criticals', errors.length === 0, errors);
 }
 
 async function panelOverflow(ext, check) {
@@ -25233,16 +25381,21 @@ async function probeHalfEdgeDrop(step, tiling, window, monitor, check, pointer, 
             if (release)
                 thaws.push({paint: frames.length, atTarget: atTarget()});
         }, watch);
-        resize.move = function (moved, rect, source, tolerance, preview, hold) {
+        resize.move = function (moved, rect, source, tolerance, preview, hold, onTimeout) {
             if (moved === window)
                 request ??= {paint: frames.length, held: this._holds.get(window) === hold && !!hold, frame: window.get_frame_rect()};
-            return move.call(this, moved, rect, source, tolerance, preview, hold);
+            return move.call(this, moved, rect, source, tolerance, preview, hold, onTimeout);
         };
+        let snapshotStart;
         global.stage.connectObject('after-paint', () => {
             if (!release)
                 return;
             const clone = picker?.()?.clone;
-            const painted = [actor, clone].filter(other => other?.mapped && other.get_paint_opacity() && other.has_allocation());
+            const snapshot = resize.animations.get(window)?.snapshot;
+            if (snapshot?.mapped && snapshot.has_allocation())
+                snapshotStart ??= snapshot.get_transformed_size();
+            const painted = [actor, clone, snapshot].filter(other =>
+                other?.mapped && other.get_paint_opacity() && other.has_allocation());
             frames.push({target: atTarget(), sizes: painted.map(other => other.get_transformed_size())});
         }, watch);
         release = true;
@@ -25254,10 +25407,11 @@ async function probeHalfEdgeDrop(step, tiling, window, monitor, check, pointer, 
         await paintFrame();
         const lastTileSize = frames.at(-1)?.sizes[0];
         const sizes = frames.flatMap(frame => frame.sizes);
-        check(`${step}: no painted frame expands beyond the dropped frame or left tile`,
+        check(`${step}: painted sizes stay within the drop, snapshot source and left tile bounds`,
             !!lastTileSize && sizes.length > 0 && sizes.every(size =>
-                size.every((dimension, axis) => dimension <= Math.max(droppedSize[axis], lastTileSize[axis]) + 2)),
-            {droppedSize, lastTileSize, sizes});
+                size.every((dimension, axis) =>
+                    dimension <= Math.max(droppedSize[axis], snapshotStart?.[axis] ?? 0, lastTileSize[axis]) + 2)),
+            {droppedSize, snapshotStart, lastTileSize, sizes});
         check(`${step}: the restore hold survives to the target acknowledgement`,
             request?.held && thaws.some(event => event.atTarget) &&
             thaws.filter(event => event.paint >= request.paint).every(event => event.atTarget), {request, thaws});
@@ -26017,14 +26171,33 @@ async function overviewSnap(ext, check) {
             await tiling.untile(left);
         }
         const right = await launch('Right', desk, 'slow-resize-window.js', '500');
-        // An inherited split makes the right-side preview straddle the old card's
-        // edge at all three scales. The existing tile is in the anchor's column.
-        if (!await tiling.snap(right, 'left', monitor, 0.7))
-            throw new Error('overviewSnap: could not set the inherited split');
-        Main.overview.show();
-
         const card = () => [...ui._cards.values()].find(data =>
             data.workspace.metaWorkspace === desk && data.workspace.monitorIndex === monitor);
+
+        // The first window opened goes on the right for the order check.
+        if (!await tiling.snap(left, 'right', monitor, 0.7) || !await tiling.snap(right, 'left', monitor, 0.7))
+            throw new Error(`${step}: could not tile the right-first pair`);
+        Main.overview.show();
+        await until('both tiled previews settle in the full overview', () => !ui._half && ready(left) && ready(right));
+        const leftTilePreview = previewFor(right);
+        const rightTilePreview = previewFor(left);
+        const leftTileBounds = bounds(leftTilePreview);
+        const rightTileBounds = bounds(rightTilePreview);
+        check(`${step}: the tiles share a row with the left preview first`,
+            leftTileBounds.x < rightTileBounds.x && Math.abs(leftTileBounds.y - rightTileBounds.y) <= 1,
+            {leftTileBounds, rightTileBounds});
+        // Stock keyboard navigation walks the workspace focus chain, which is slot order.
+        const chain = card().workspace.get_focus_chain().filter(actor => actor === leftTilePreview || actor === rightTilePreview);
+        check(`${step}: the focus chain reaches the left tile preview first`,
+            chain.length === 2 && chain[0] === leftTilePreview, {chain: chain.map(String)});
+        Main.overview.hide();
+        await until('overview closes after checking tile order', closed);
+        await tiling.untile(left);
+
+        // An inherited split makes the right-side preview straddle the old card's
+        // edge at all three scales. The remaining tile is in the anchor's column.
+        Main.overview.show();
+
         const peek = () => [...ui._cards.values()].find(data =>
             data.workspace.metaWorkspace === neighbor && data.workspace.monitorIndex === monitor);
         const strip = ui._controls._thumbnailsBox;
@@ -28025,14 +28198,17 @@ async function splitDivider(ext, check) {
             for (let i = 1; i <= 10; i++) {
                 const x = autoStart + i * 30;
                 pointer.notify_absolute_motion(now(), x, y);
+                // Rev 9: the bar holds the exact middle within 8 dp of it.
+                const mid = area.x + Math.floor(area.width / 2);
+                const expected = Math.abs(x - mid) <= 8 * scale ? mid : x;
                 await until(`${name}: bar reaches step ${i}`, () =>
-                    global.stage.get_grab_actor() === current && current._center === x);
+                    global.stage.get_grab_actor() === current && current._center === expected);
                 // Drive the normal fixtures by acknowledgements, so a missed
                 // frame cannot stack client resize requests before the midpoint.
                 if (animated && !slow) {
-                    const split = (x - area.x) / area.width;
+                    const split = expected === mid ? 0.5 : (x - area.x) / area.width;
                     await until(`${name}: ${i === 5 ? 'frames follow mid-drag' : `frames reach step ${i}`}`, () =>
-                        global.stage.get_grab_actor() === current && current._center === x &&
+                        global.stage.get_grab_actor() === current && current._center === expected &&
                         current._veils.length === 0 && framesMatch(split, pair), () =>
                         ({center: current._center, x, veils: current._veils.length,
                             frames: pair.map(window => window.get_frame_rect()),
@@ -28060,6 +28236,173 @@ async function splitDivider(ext, check) {
             await until('normal partner leaves before adding the slow fixture', () => !divider());
             const slow = await spawnWindow('slow', 'slow-resize-window.js');
             await dragAutomatic([slow, left], true);
+            slow.minimize();
+            right.unminimize();
+        }
+
+        settings.set_string(placeholderKey, 'always');
+        for (const [i, window] of windows.entries())
+            await feature.tile(window, sides[i], monitor, floating[i], 0.5);
+        const mid = area.x + Math.floor(area.width / 2);
+        const handleY = area.y + Math.round(area.height / 2);
+        await until('centered pair ready for the detent checks', () =>
+            divider()?.hasPair(left, right) && divider()._center === mid && divider().opacity === 255);
+        let detentDivider = divider();
+        const pressHandle = async x => {
+            pointer.notify_absolute_motion(now(), x, handleY);
+            await until('detent handle picked', () => detentDivider._hit.hover);
+            button(Clutter.ButtonState.PRESSED);
+            pressed = true;
+            await until('detent handle acquires the grab', () => global.stage.get_grab_actor() === detentDivider);
+        };
+        const releaseHandle = () => {
+            button(Clutter.ButtonState.RELEASED);
+            pressed = false;
+        };
+        await pressHandle(mid);
+        pointer.notify_absolute_motion(now(), mid + 5, handleY);
+        await until('the pointer wobbles 5 px on the handle', () => global.get_pointer()[0] === mid + 5);
+        releaseHandle();
+        await until('the wobble releases the grab', () => !global.stage.get_grab_actor());
+        await wait(global.stage.get_context().get_settings().double_click_time + 20);
+        pointer.notify_absolute_motion(now(), mid, handleY);
+        await paintFrame();
+        for (let i = 0; i < 2; i++) {
+            button(Clutter.ButtonState.PRESSED);
+            releaseHandle();
+        }
+        await until('double-click after a wobble swaps at the exact midpoint', () =>
+            divider() === detentDivider && detentDivider.hasPair(right, left) && !detentDivider.committing &&
+            detentDivider._center === mid && framesMatch(0.5) &&
+            windows.every(window => feature.getSplit(window) === 0.5));
+
+        const offCenter = mid - 50 * scale;
+        const offSplit = (offCenter - area.x) / area.width;
+        for (const [i, window] of [right, left].entries())
+            await feature.tile(window, sides[i], monitor, feature.getFloatingFrame(window), offSplit);
+        await until('divider starts away from the detent', () =>
+            divider()?.hasPair(right, left) && divider()._center === offCenter && framesMatch(offSplit));
+        detentDivider = divider();
+        await pressHandle(offCenter);
+        pointer.notify_absolute_motion(now(), mid + 6, handleY);
+        await until('midpoint detent holds the bar with the pointer 6 px away', () =>
+            global.get_pointer()[0] === mid + 6 && detentDivider._center === mid);
+        releaseHandle();
+        await until('release 6 px from the midpoint commits the exact center', () =>
+            !detentDivider.committing && detentDivider._center === mid && framesMatch(0.5) &&
+            windows.every(window => feature.getSplit(window) === 0.5));
+
+        settings.reset(placeholderKey);
+        right.minimize();
+        const rightHalf = left;
+        await until('right half is ready without a left partner', () => feature.getTile(rightHalf) === 'right' && !divider());
+        if (GLib.getenv('GSETTINGS_BACKEND') !== 'keyfile')
+            throw new Error('split-divider: drop timing requires the isolated keyfile backend');
+        const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+        const motionSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.interface'});
+        const mutter = new Gio.Settings({schema_id: 'org.gnome.mutter'});
+        const dropSettings = [[desktop, 'enable-animations', new GLib.Variant('b', true)],
+            [motionSettings, 'reduced-motion', new GLib.Variant('s', 'no-preference')],
+            [mutter, 'edge-tiling', new GLib.Variant('b', true)]];
+        const dropSaved = dropSettings.map(([schema, key]) => schema.get_user_value(key));
+        try {
+            for (const [schema, key, value] of dropSettings)
+                schema.set_value(key, value);
+            await until('animations enabled for the drop timing checks', () =>
+                animation.enable_animations && animation.reducedMotion !== St.ReducedMotion.REDUCE);
+            const output = Main.layoutManager.monitors[monitor];
+            const target = tileRect(area, 'left', {gap});
+            for (const delay of [0, 200, 600, 1200]) {
+                const name = `drop at ${delay} ms`;
+                const window = await spawnWindow(`Delay${delay}`, 'slow-resize-window.js', String(delay));
+                const child = children.at(-1);
+                window.activate(global.get_current_time());
+                await until(`${name}: floating fixture is focused`, () =>
+                    window.get_monitor() === monitor && global.display.focus_window === window && windowMotionDone(window));
+                const floatingFrame = feature.getFloatingFrame(window);
+                const frame = window.get_frame_rect();
+                const x = Math.round(frame.x + frame.width * 0.4), y = frame.y + 18 * scale;
+                const windowActor = window.get_compositor_private();
+                pointer.notify_absolute_motion(now(), x, y);
+                await until(`${name}: title bar has pointer focus`, () => {
+                    const picked = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
+                    return picked?.has_pointer && windowActor.contains(picked);
+                });
+                button(Clutter.ButtonState.PRESSED);
+                pressed = true;
+                await wait(60);
+                pointer.notify_absolute_motion(now(), x + 24 * scale, y + 12 * scale);
+                await until(`${name}: title-bar grab starts`, () => feature._drag?.window === window);
+                pointer.notify_absolute_motion(now(), output.x, output.y + Math.floor(output.height / 2));
+                await until(`${name}: left edge is armed`, () =>
+                    feature._stockPreview?.window === window && feature._drag?.zone?.side === 'left');
+
+                const timing = {}, watch = {};
+                let released;
+                const elapsed = () => (now() - released) / 1000;
+                const recordAck = () => {
+                    if (released && matches(window.get_frame_rect(), target, 1))
+                        timing.ack ??= elapsed();
+                };
+                window.connectObject('size-changed', recordAck, 'position-changed', recordAck, watch);
+                global.stage.connectObject('after-paint', () => {
+                    if (!released)
+                        return;
+                    const resize = feature._resize.animations.get(window);
+                    if (resize?.snapshot?.mapped && resize.snapshot.get_paint_opacity() > 0 &&
+                        resize.motion?.get_progress() > 0)
+                        timing.motion ??= elapsed();
+                    if (resize?.motionDone)
+                        timing.motionDone ??= elapsed();
+                    if (timing.motion !== undefined && !resize?.snapshot)
+                        timing.gone ??= elapsed();
+                    const bar = divider();
+                    if (bar?.hasPair(window, rightHalf) && bar.mapped && bar.opacity > 0)
+                        timing.divider ??= elapsed();
+                    recordAck();
+                }, watch);
+                try {
+                    released = now();
+                    pointer.notify_button(released, Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+                    pressed = false;
+                    await until(`${name}: resize and snapshot settle`, () => timing.gone !== undefined &&
+                        timing.ack !== undefined && feature.getTile(window) === 'left' && divider()?.hasPair(window, rightHalf) &&
+                        divider().mapped && divider().opacity > 0 && !divider()._pending && windowMotionDone(window), () => timing);
+                    // A few headless frames pass between release, drop later and the divider's first fade
+                    // frame; what matters is that neither waits for a slow client's acknowledgement.
+                    check(`split-divider: ${name}: motion and divider show within 100 ms of release, before a slow ack`,
+                        timing.motion <= 100 && timing.divider <= 100 &&
+                        (delay === 0 || timing.motion < timing.ack && timing.divider < timing.ack), timing);
+                    if (delay === 1200) {
+                        check(`split-divider: ${name}: snapshot times out before the late ack`,
+                            timing.gone <= 1150 && timing.gone < timing.ack, timing);
+                    } else {
+                        // An early ack cannot cut short the 250 ms motion.
+                        const handoff = Math.max(timing.ack, timing.motionDone);
+                        check(`split-divider: ${name}: snapshot is gone within 150 ms of handoff`,
+                            timing.gone >= handoff && timing.gone - handoff <= 150, timing);
+                    }
+                    const restoredFrame = feature.getFloatingFrame(window);
+                    check(`split-divider: ${name}: floating frame is preserved`,
+                        !!floatingFrame && !!restoredFrame && matches(restoredFrame, floatingFrame, 0),
+                        {floatingFrame, restoredFrame});
+                } finally {
+                    global.stage.disconnectObject(watch);
+                    window.disconnectObject(watch);
+                }
+                child.force_exit();
+                await new Promise(resolve => child.wait_async(null, () => resolve()));
+                children.pop();
+                await until(`${name}: fixture and divider are removed`, () =>
+                    !feature._windows.has(window) && !divider());
+            }
+        } finally {
+            for (const [i, [schema, key]] of dropSettings.entries()) {
+                if (dropSaved[i])
+                    schema.set_value(key, dropSaved[i]);
+                else
+                    schema.reset(key);
+            }
         }
 
         const errors = shellErrorsSince(logOffset, /JS ERROR|CRITICAL/);
@@ -28251,46 +28594,26 @@ async function windowTiling(ext, check) {
     };
     const animatedDrop = async (side, rect, nativeFirst = false) => {
         const actor = window.get_compositor_private();
-        const source = copyRect(window.get_frame_rect());
-        const prepared = [], clones = new Set();
+        const prepared = [], snapshots = new Set();
         const restorePrepare = tracePreparations(item => prepared.push(item));
+        let motion, fade;
         const paintId = global.stage.connect('after-paint', () => {
-            const info = actor.__animationInfo;
-            if (info?.clone.get_parent() === Main.uiGroup && Main.wm._resizing.has(actor))
-                clones.add(info.clone);
+            const animation = feature._resize.animations.get(window);
+            if (animation?.snapshot?.get_parent() === Main.uiGroup)
+                snapshots.add(animation.snapshot);
+            motion ??= animation?.motion;
+            fade ??= animation?.fade;
         });
         try {
             await release();
-            const started = await poll(() => feature._resize._actors.has(actor) &&
-                Main.wm._resizing.has(actor) && !!actor.__animationInfo, 3000, 1);
-            check(`window-tiling: ${side} stock size-change animation starts`, started, detail());
-            if (started) {
-                const info = actor.__animationInfo;
-                const transition = actor.get_transition('scale-x');
-                const cloneTransition = info.clone.get_transition('opacity');
-                check(`window-tiling: ${side} stock clone cross-fades over WINDOW_ANIMATION_TIME`,
-                    info.clone.get_parent() === Main.uiGroup && !!transition && !!cloneTransition &&
-                    transition.duration === Math.floor(adjustAnimationTime(WINDOW_ANIMATION_TIME)) &&
-                    cloneTransition.duration === transition.duration &&
-                    transition.get_progress_mode() === Clutter.AnimationMode.EASE_OUT_QUAD);
-                const initial = [actor.scale_x, actor.scale_y];
-                check(`window-tiling: ${side} starts with floating scale below one`,
-                    initial[0] < 1 && initial[1] < 1, initial);
-                check(`window-tiling: ${side} scale advances toward one`,
-                    await poll(() => actor.scale_x > initial[0] && actor.scale_x <= 1 &&
-                        actor.scale_y > initial[1] && actor.scale_y <= 1,
-                    Math.max(1000, adjustAnimationTime(WINDOW_ANIMATION_TIME) + 500), 10));
-            }
             await dropped(side, rect);
-            const ours = prepared.filter(item => item.owned);
-            const native = prepared.filter(item => !item.owned);
-            check(`window-tiling: ${side} prepares exactly one quarter animation from the dropped frame`,
-                ours.length === 1 && matches(ours[0].source, native[0]?.source ?? source),
-                {quarter: ours.length, native: native.length, source, actual: ours[0]?.source});
-            check(`window-tiling: ${side} paints exactly one size-change clone`,
-                clones.size === 1);
+            check(`window-tiling: ${side} paints one snapshot and leaves the stock handler idle`,
+                snapshots.size === 1 && prepared.every(item => !item.owned), {prepared});
+            check(`window-tiling: ${side} snapshot moves for WINDOW_ANIMATION_TIME and fades over 100 ms`,
+                motion?.duration === Math.round(adjustAnimationTime(WINDOW_ANIMATION_TIME)) &&
+                motion.get_progress_mode() === Clutter.AnimationMode.EASE_OUT_QUAD && fade?.duration === 100);
             if (nativeFirst)
-                check('window-tiling: left corner replaces a real Mutter edge effect before painting', native.length > 0);
+                check('window-tiling: left corner replaces a real Mutter edge effect', prepared.length > 0);
             check(`window-tiling: ${side} finishes with no stock clone or transforms`,
                 !actor.__animationInfo && !feature._resize._actors.size && windowMotionDone(window));
         } finally {
@@ -28550,20 +28873,21 @@ async function windowTiling(ext, check) {
         await release();
         if (St.Settings.get().enable_animations && St.Settings.get().reducedMotion !== St.ReducedMotion.REDUCE) {
             const actor = window.get_compositor_private();
-            await until('stock resize transition starts for a quarter-sized floating window', () =>
-                feature._resize._actors.has(actor) && Main.wm._resizing.has(actor) &&
-                !!actor.get_transition('translation-x'));
-            const info = actor.__animationInfo;
-            if (feature._resize._actors.has(actor) && info) {
-                let cloneDestroyed = false;
-                info.clone.connect('destroy', () => { cloneDestroyed = true; });
+            await until('snapshot moves for a quarter-sized floating window', () => {
+                const preview = feature._resize.animations.get(window);
+                return preview?.motion?.is_playing() && !!preview.snapshot.translation_x;
+            });
+            const snapshot = feature._resize.animations.get(window)?.snapshot;
+            if (snapshot) {
+                let snapshotDestroyed = false;
+                snapshot.connect('destroy', () => { snapshotDestroyed = true; });
                 const original = feature._resize._originalCompleted;
                 settings.set_boolean('window-tiling-quarters', false);
-                check('window-tiling: disable stops stock resize at final rect and restores accounting', cloneDestroyed &&
+                check('window-tiling: disable destroys the snapshot at the final rect and restores the actor', snapshotDestroyed &&
                     !feature._resize.animations.size && !feature._resize._actors.size && !feature._resize._waits.size &&
                     !actor.__animationInfo && !Main.wm._resizing.has(actor) && !Main.wm._resizePending.has(actor) &&
                     matches(window.get_frame_rect(), final) && Main.wm._shellwm.completed_size_change === original &&
-                    actor.scale_x === 1 && actor.scale_y === 1 && actor.translation_x === 0 && actor.translation_y === 0);
+                    windowMotionDone(window));
             }
         } else {
             await dropped('bottom-right', final);
@@ -28585,14 +28909,20 @@ async function windowTiling(ext, check) {
                 const rect = await hover('top-left');
                 let prepared = 0;
                 const restorePrepare = tracePreparations(item => { if (item.owned) prepared++; });
+                let snapshotPainted = false;
+                const paintId = global.stage.connect('after-paint', () => {
+                    snapshotPainted ||= !!feature._resize.animations.get(window)?.snapshot?.mapped;
+                });
                 try {
                     await release();
                     await dropped(`top-left with ${mode}`, rect);
                 } finally {
+                    global.stage.disconnect(paintId);
                     restorePrepare();
                 }
-                check(`window-tiling: ${mode} creates no stock clone and retains restore state after configure`,
-                    prepared === 0 && !feature._resize.animations.size && !feature._resize._actors.size && !feature._resize._waits.size &&
+                check(`window-tiling: ${mode} paints no snapshot and retains restore state after configure`,
+                    !snapshotPainted && prepared === 0 && !feature._resize.animations.size &&
+                    !feature._resize._actors.size && !feature._resize._waits.size &&
                     !window.get_compositor_private().__animationInfo && windowMotionDone(window) &&
                     feature._windows.get(window).tile.floating.width === floating.width &&
                     feature._windows.get(window).tile.floating.height === floating.height);
@@ -34897,6 +35227,111 @@ async function driveHealth(ext, check) {
         !feature._cancellable && !Main.messageTray.getSources().includes(source));
 }
 
+async function peripheralBattery(ext, check) {
+    const {batteryModel} = await import(`file://${ext.path}/lib/batteryModel.js`);
+    const alerts = await featureReady(ext, 'peripheral-battery');
+    const quickSettings = await featureReady(ext, 'quick-settings');
+    const menu = quickSettings._menu;
+    const ready = await poll(() => !!quickSettings._peripheralBatteryRow, 3000);
+    check('peripheral battery: Quick Settings row created', ready);
+    if (!ready)
+        return;
+
+    const row = quickSettings._peripheralBatteryRow;
+    const scroll = quickSettings._peripheralBatteryScroll;
+    const power = new MessageTray.Source({title: 'Probe power'});
+    power._appId = 'gnome-power-panel';
+    power.processNotification = notice => power.addNotification(notice);
+    const reportPower = title => power.processNotification(new MessageTray.Notification({
+        source: power, title, urgency: MessageTray.Urgency.LOW, gicon: new Gio.ThemedIcon({name: 'battery-low-symbolic'})}));
+    const mouse = {id: 'probe-mouse', serial: 'probe-mouse', kind: 'mouse', name: 'Probe mouse', percentage: 14,
+        coarse: false, charging: false, source: 'upower', connected: 3};
+    const keyboard = {id: 'probe-keyboard', kind: 'keyboard', name: 'Probe keyboard', percentage: 80,
+        coarse: true, charging: false, source: 'hidpp', stale: true, connected: 2};
+    let peripherals = [];
+    const publish = devices => {
+        peripherals = devices;
+        for (const callback of batteryModel._users.values())
+            callback();
+    };
+    Object.defineProperty(batteryModel, 'peripherals', {configurable: true, get: () => peripherals});
+    let restoreScale;
+    try {
+        const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
+        restoreScale = await probeScale(check, requested, false, requested === 2 ? 2 : null);
+        Main.messageTray.add(power);
+        reportPower('Battery is low');
+        reportPower('UPS is low');
+        reportPower('Mouse battery low');
+        check('peripheral battery: gsd-power filtering preserves system and UPS warnings',
+            power.notifications.map(notice => notice.title).join() === 'Battery is low,UPS is low');
+        publish([]);
+        check('peripheral battery: no devices collapse the row', !scroll.visible);
+        publish([keyboard, mouse]);
+        const low = alerts._source?.notifications.find(notice => notice.title === 'Mouse battery low');
+        check('peripheral battery: mouse at 14% posts one low warning', !!low &&
+            alerts._source.notifications.length === 1 && low.urgency === MessageTray.Urgency.NORMAL &&
+            low.body === 'Probe mouse is at 14%. Charge it soon.' &&
+            low.sound?._soundName === 'battery-low' && low.gicon.get_names().includes('input-mouse-symbolic'));
+        publish([keyboard, mouse]);
+        check('peripheral battery: repeated reading retains a single warning', !!low &&
+            alerts._source.notifications.length === 1 && alerts._source.notifications[0] === low);
+        publish([keyboard, {...mouse, percentage: 4, warning: 4}]);
+        const critical = alerts._source?.notifications[0];
+        check('peripheral battery: warning level 4 immediately replaces low with a silent critical warning',
+            !!critical && critical !== low && alerts._source.notifications.length === 1 &&
+            critical.title === 'Mouse battery critically low' && critical.urgency === MessageTray.Urgency.HIGH &&
+            critical.body === 'Probe mouse is at 4%. Charge it now.' && !critical.sound && critical._andromedaSilent);
+        publish([keyboard, {...mouse, percentage: 4, charging: true}]);
+        check('peripheral battery: charging withdraws the critical warning', !alerts._source);
+
+        menu.open({animate: false});
+        await paintFrame();
+        const [first, second] = row.get_children();
+        check('peripheral battery: most recent chip first, accessible charging and stale coarse readings',
+            scroll.visible && row.mapped && row.get_children().length === 2 &&
+            first?.accessible_name === 'Probe mouse: 4% battery, charging' &&
+            first?.has_style_class_name('andromeda-qs-peripheral-low') &&
+            quickSettings._peripheralBatteryChips.get(mouse.id)?.bolt.visible &&
+            second?.accessible_name === 'Probe keyboard: OK' && second.opacity === 153);
+        check('peripheral battery: row is above toolbar', scroll.allocation.y2 <= quickSettings._toolbar.allocation.y1);
+        if (restoreScale)
+            await shot(`peripheral-battery-${restoreScale.scale.toFixed(3)}`, menu.box);
+
+        publish(['mouse', 'keyboard', 'touchpad', 'gamepad'].map((kind, i) => ({...mouse, id: `probe-${kind}`,
+            kind, percentage: 99, charging: true, connected: 4 - i})));
+        await paintFrame();
+        const adjustment = scroll.hadjustment;
+        const buttons = row.get_children();
+        check('peripheral battery: four charging chips overflow within the toolbar width',
+            buttons.length === 4 && adjustment.upper > adjustment.page_size &&
+            scroll.allocation.get_width() <= quickSettings._toolbar.allocation.get_width());
+        const last = buttons.at(-1);
+        last?.grab_key_focus();
+        check('peripheral battery: focusing the last chip scrolls it into view', last?.can_focus &&
+            global.stage.get_key_focus() === last && adjustment.value > 0 &&
+            last.allocation.x2 <= adjustment.value + adjustment.page_size);
+
+        publish([{...mouse, percentage: 9, warning: 3}]);
+        const nextLow = alerts._source?.notifications[0];
+        check('peripheral battery: low warning at 9% has its own sound after gsd debounces warning level 3',
+            !!nextLow && alerts._source.notifications.length === 1 && nextLow.title === 'Mouse battery low' &&
+            nextLow.body === 'Probe mouse is at 9%. Charge it soon.' && nextLow.sound?._soundName === 'battery-low');
+        publish([]);
+        check('peripheral battery: removing all batteries collapses an open row', !scroll.visible);
+    } finally {
+        menu.close(false);
+        power.destroy();
+        delete batteryModel.peripherals;
+        alerts._states.delete(`${mouse.kind}:${mouse.serial}`);
+        alerts._states.delete(keyboard.id);
+        alerts._gsdNotified?.delete(mouse.serial);
+        for (const callback of batteryModel._users.values())
+            callback();
+        await restoreScale?.();
+    }
+}
+
 async function redundantApps(ext, check) {
     const tray = Main.messageTray;
     const owner = {};
@@ -38471,6 +38906,8 @@ async function run() {
         log('DONE');
         return;
     }
+    if ((!mode && Main.sessionMode.currentMode !== 'gdm') || only.includes('statusIconGaps'))
+        await step('statusIconGaps', () => statusIconGaps(ext, check));
     if (Main.sessionMode.currentMode === 'gdm') {
         await step('greeterCoverProbe', () => greeterCoverProbe(ext, check));
         await step('wallpaperBlurProbe', () => wallpaperBlurProbe(ext, check));
@@ -38930,6 +39367,31 @@ async function run() {
     } finally {
         await restoreQSScale?.();
     }
+    await step('updateChip', async () => {
+        const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
+        const layoutMode = Number.isInteger(requested) && requested > 1 ? 2 : null;
+        const restore = requested === 1 ? null : await probeScale(check, requested, false, layoutMode);
+        try {
+            if (requested !== 1)
+                check('updater: requested display scale is active', Math.abs(restore?.scale - requested) < 0.01 &&
+                    St.ThemeContext.get_for_stage(global.stage).scale_factor === (layoutMode ? requested : 1));
+            const {updateChip} = await import(`file://${ext.path}/tools/probe/updater.js`);
+            await updateChip(ext, check, {paintFrame, poll, shot});
+        } finally {
+            await restore?.();
+        }
+    });
+    await step('updatePreferences', async () => {
+        const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
+        const layoutMode = Number.isInteger(requested) && requested > 1 ? 2 : null;
+        const restore = requested === 1 ? null : await probeScale(check, requested, false, layoutMode);
+        try {
+            const {updatePreferences} = await import(`file://${ext.path}/tools/probe/updater.js`);
+            await updatePreferences(ext, check);
+        } finally {
+            await restore?.();
+        }
+    });
     await step('wifiDialog', () => wifiDialog(ext, check));
     await step('endSession', () => endSession(ext, check));
     await step('sessionExit', () => sessionExit(ext, check));
@@ -38938,6 +39400,7 @@ async function run() {
     await step('soundTheme', () => soundThemeProbe(ext, check));
     await step('readyNotifications', () => readyNotifications(ext, check));
     await step('driveHealth', () => driveHealth(ext, check));
+    await step('peripheralBattery', () => peripheralBattery(ext, check));
     await step('notifications', () => notifications(ext));
     await step('notificationCopyCode', async () => {
         const requested = Number(GLib.getenv('PROBE_SCALE') || 1);

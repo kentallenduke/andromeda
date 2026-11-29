@@ -1,8 +1,9 @@
 // Shell-free checks for the administrator helper selector.
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
-import {AdminHelperError, adminHelperUpdateNotice, changeWifiDirectAccess, makeAdminArgv, wifiDirectAccessArgv, wifiDirectAllowed,
-    wifiDirectGrantPresent, wifiDirectStatus, WIFI_DIRECT_PACKAGE_REQUIRED} from '../lib/adminHelper.js';
+import {AdminHelperError, adminHelperUpdateNotice, changeWifiDirectAccess, INSTALL_UPDATE_ACTION, makeAdminArgv,
+    updateInstallAvailable, wifiDirectAccessArgv, wifiDirectAllowed, wifiDirectGrantPresent, wifiDirectStatus,
+    WIFI_DIRECT_PACKAGE_REQUIRED} from '../lib/adminHelper.js';
 
 const assert = (condition, message) => { if (!condition) throw new Error(message); };
 const {DIRECTORY, REGULAR, SYMBOLIC_LINK} = Gio.FileType;
@@ -18,7 +19,7 @@ const program = {type: REGULAR, mode: 0o755};
 const regular = {type: REGULAR, mode: 0o644};
 const symlink = {type: SYMBOLIC_LINK, mode: 0o777, target: 'andromeda/andromeda-admin'};
 const files = ['helper/andromeda-admin', 'helper/treehash.py', 'helper/verify.py', 'helper/browser_packages.py',
-    'tools/install-greeter-assets.js', 'lib/greeterTheme.js'];
+    'helper/andromeda-update', 'tools/install-greeter-assets.js', 'lib/greeterTheme.js'];
 const wifiFiles = ['helper/andromeda-wifi-direct', 'helper/49-andromeda-wifi-direct.rules',
     'helper/andromeda-wifi-direct-access'];
 const defaults = new Map([['/', directory], ['/usr', directory], ['/usr/libexec', directory],
@@ -73,7 +74,7 @@ function rejected(label, source = checkout, args = action, message = repair, sel
         get_unique_name: () => ':1.12',
         call(_name, _path, _iface, method, parameters, _replyType, _flags, _timeout, _cancellable, callback) {
             const [, action, , flags] = parameters.deep_unpack();
-            assert(method === 'CheckAuthorization' && flags === 0, 'Query Wi-Fi Direct policy without prompting');
+            assert(method === 'CheckAuthorization' && flags === 0, 'Query polkit policy without prompting');
             requestedAction = action;
             callback(this, policyResult);
         },
@@ -98,6 +99,21 @@ function rejected(label, source = checkout, args = action, message = repair, sel
             policyResult = [true, false, {}];
             assert(await checkAction(null) === true, 'A registered grant resolves true');
         }
+        const updateFiles = new Map(defaults);
+        const updateWorker = `${bundle}/andromeda-update`;
+        updateFiles.set(updateWorker, program);
+        const available = () => updateInstallAvailable(null, {query: file => query(file, updateFiles)});
+        policyResult = Gio.DBusError.new_for_dbus_error('org.freedesktop.PolicyKit1.Error.Failed',
+            `Action ${INSTALL_UPDATE_ACTION} is not registered`);
+        assert(!await available() && requestedAction === INSTALL_UPDATE_ACTION, 'Require a registered update action');
+        policyResult = [false, true, {}];
+        assert(await available(), 'The update action can require authentication');
+        updateFiles.delete(`${bundle}/${marker}`);
+        assert(!await available(), 'Require a trusted installation marker');
+        updateFiles.set(`${bundle}/paths.json`, regular);
+        assert(await available(), 'A packaged helper uses its Meson metadata as the marker');
+        updateFiles.set(updateWorker, regular);
+        assert(!await available(), 'Require an executable worker');
     } finally {
         Gio.DBus = dbus;
     }
@@ -458,7 +474,7 @@ try {
     const grantStatus = {id: 'io.github.kentallenduke.Andromeda.wifi-direct-grant-present'};
     assert(polkit.rule(grantStatus, {...subject, user: 'another-user'}) === 'yes',
         'A different account can discover that a grant exists');
-    for (const action of ['admin', 'setup', 'wifi-direct-grant', 'wifi-direct-revoke'])
+    for (const action of ['admin', 'setup', 'install-update', 'wifi-direct-grant', 'wifi-direct-revoke'])
         assert(polkit.rule({id: `io.github.kentallenduke.Andromeda.${action}`}, subject) === undefined,
             'Leave administrator actions to their own policies');
     assert(uidChecks === 3, 'Resolve the UID only for the promptless helper action');

@@ -135,3 +135,31 @@ in an animation.
   close animation ends): a timer expiry during close defers the stop until the menu has closed or the close is
   cancelled. The handoff waits for the texture of the target `Gio.Icon` captured when playback (or the variant
   update) set it, never the icon's mutable current `gicon`.
+
+## Rev 2 — Keep awake becomes a mug on the 16 grid (user pick, 2026-11-29)
+The cup-and-saucer was a 24-grid drawing shown at 16 px, so its strokes came out 1.33 px beside the
+2 px Adwaita icons in the top bar (Wired, Bluetooth, Power) and it looked thin. Of five iterations
+(`docs/specs/90-keep-awake-reference.html`, IDs K1–K5) the user picked **K1 Mug**. It replaces D3; the
+D3 entry in `90-qs-icon-motion-reference.html` is superseded.
+
+**Geometry** (16 grid, viewBox `0 0 16 16`, no scaling or recentering):
+- Mug, 2 px stroke, round joins: `M2 6.5H11V11A3.5 3.5 0 0 1 7.5 14.5H5.5A3.5 3.5 0 0 1 2 11Z`.
+- Handle, 2 px stroke, round caps: `M11 7.5H12A2 2 0 0 1 12 11.5H11`.
+- Two wisps, 1.75 px stroke, round caps: `M4.75 1Q6.15 2.3 4.75 3.6` and `M8.25 1Q9.65 2.3 8.25 3.6`.
+- Coffee: the mug path above filled (its stroke centerline, under the outline so no seam), clipped to the
+  rect x 1–12 from y `lerp(14.6, 6.5, fill)` down to 15.6.
+- No saucer, no cross. Ink spans x 1–15, y 0.125–15.5.
+
+**Icons** (fills only, strokes outlined; Rev 1's raster-match test applies):
+- `andromeda-keep-awake-off-symbolic.svg`: hollow mug + handle (fill 0, no wisps).
+- `andromeda-keep-awake-on-symbolic.svg`: filled mug + handle + both wisps (fill 1).
+- The top-bar indicator and the Keep awake menu header use `andromeda-keep-awake-on-symbolic`;
+  `andromeda-keep-display-on-symbolic.svg` is deleted (it had no other users).
+
+**Motion** (`keep-display-on` definition, times at speed 1, easings as named in the reference;
+`prog` defaults to standard):
+- **On, 760 ms:** fill = `prog(t, 0, 380, in-out)`. Wisp i (0 left, 1 right), d = 90·i:
+  opacity `prog(t, 300+d, 460+d)`, y offset `2.2·(1 − prog(t, 300+d, 660+d, decelerate))`.
+- **Off, 460 ms:** wisp i, d = 50·i: opacity `1 − prog(t, d, d+200)`, y offset
+  `−2·prog(t, d, d+200, accelerate)`; fill = `1 − prog(t, 120, 440, in-out)`.
+- Rest on = fill 1, both wisps opacity 1; rest off = fill 0, no wisps.

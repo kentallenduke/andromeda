@@ -1,6 +1,31 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <schemalist>
+  <enum id="org.gnome.shell.extensions.andromeda.UpdateChannel">
+    <value nick="stable" value="0"/>
+    <value nick="dev" value="1"/>
+    <value nick="branch" value="2"/>
+  </enum>
   <schema id="org.gnome.shell.extensions.andromeda" path="/org/gnome/shell/extensions/andromeda/">
+    <key name="update-channel" enum="org.gnome.shell.extensions.andromeda.UpdateChannel">
+      <default>'stable'</default>
+      <summary>Andromeda update channel</summary>
+    </key>
+    <key name="update-branch" type="s">
+      <default>''</default>
+      <summary>Branch to check on the Branch update channel</summary>
+    </key>
+    <key name="update-auto-check" type="b">
+      <default>true</default>
+      <summary>Check for Andromeda updates automatically</summary>
+    </key>
+    <key name="update-last-check" type="x">
+      <default>0</default>
+      <summary>Unix time of the last update check</summary>
+    </key>
+    <key name="update-later" type="s">
+      <default>''</default>
+      <summary>Update commit hidden for this sign-in</summary>
+    </key>
     <key name="extension-guard-enabled" type="b">
       <default>true</default>
       <summary>Guard against conflicting Shell extensions</summary>
@@ -165,6 +190,10 @@
     <key name="drive-health-notifications-enabled" type="b">
       <default>true</default>
       <summary>Notify about drive health warnings</summary>
+    </key>
+    <key name="peripheral-battery-enabled" type="b">
+      <default>true</default>
+      <summary>Warn when a wireless device is low on battery</summary>
     </key>
     <key name="files-copy-path-enabled" type="b">
       <default>true</default>

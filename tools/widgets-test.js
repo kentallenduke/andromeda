@@ -26,6 +26,7 @@ import {ContactsSource, contactActions, contactLayout, contactTileLayout, contac
 import * as contactsData from '../lib/widgets/contactsData.js';
 import {decodeImage, imagePixels} from '../lib/widgets/imageData.js';
 import {greeterDimensionsFit} from '../lib/greeterTheme.js';
+import {mergePeripherals, peripheralBatteryText, peripheralIcon, upowerPeripheral} from '../lib/peripheralBattery.js';
 import {coverRangeCrop, imageByteLimit, orientationSwapsAxes, sampleDimensions} from '../lib/widgets/imageSizing.js';
 import {writeArtFixture, writeMediaArtFixtures} from './probe/probe-ext/mediaArtFixture.js';
 import {singleLineText} from '../lib/widgets/text.js';
@@ -1936,8 +1937,15 @@ const transport = {Cancellable: Gio.Cancellable, DBusCallFlags: Gio.DBusCallFlag
         };
     },
 }};
-const battery = new Function('Gio', 'GLib', 'logError', `${plain(read('lib/asyncProxy.js'))}
-${plain(read('lib/batteryModel.js'))}\nreturn batteryModel;`)(transport, GLib, error => { throw error; });
+let hidppStarts = 0, hidppStops = 0;
+const hidpp = class {
+    devices = [];
+    start() { hidppStarts++; }
+    stop() { hidppStops++; }
+};
+const battery = new Function('Gio', 'GLib', 'logError', 'HidppBattery', 'mergePeripherals', 'upowerPeripheral',
+    `${plain(read('lib/asyncProxy.js'))}\n${plain(read('lib/batteryModel.js'))}\nreturn batteryModel;`)(
+    transport, GLib, error => { throw error; }, hidpp, mergePeripherals, upowerPeripheral);
 let batteryChanges = 0;
 const releaseBattery = battery.ref(() => batteryChanges++);
 for (const proxy of proxies)
@@ -1945,27 +1953,32 @@ for (const proxy of proxies)
 assert(enumerateCall?.[3] === 'EnumerateDevices', 'devices are enumerated on the connection, not the proxy');
 enumerateCall.at(-1)({call_finish: () => ({deepUnpack: () => [['/mouse', '/laptop', '/ac', '/absent', '/unknown']]})}, null);
 for (const proxy of proxies.slice(3)) {
-    Object.assign(proxy, proxy.path === '/mouse' ? {Type: 5, Percentage: 30}
+    Object.assign(proxy, proxy.path === '/mouse' ? {Type: 5, Percentage: 30, PowerSupply: false}
         : proxy.path === '/ac' ? {Type: 1} : proxy.path === '/absent' ? {IsPresent: false}
             : proxy.path === '/unknown' ? {Percentage: NaN} : {});
     proxy.ready(proxy, null);
 }
-assert(battery.devices.map(p => p.path).join() === '/laptop,/mouse',
+assert(battery.devices.map(p => p.path ?? p.id).join() === '/laptop,/mouse',
     'laptop comes first, display aggregate is not duplicated, absent and percentage-less devices are filtered');
 const beforeHotplug = batteryChanges;
 battery.upower.signals.get('DeviceAdded')(battery.upower, '', ['/keyboard']);
 const keyboard = proxies.at(-1);
-Object.assign(keyboard, {Type: 6, Percentage: 70});
+Object.assign(keyboard, {Type: 6, Percentage: 70, PowerSupply: false});
 keyboard.ready(keyboard, null);
-assert(battery.devices.at(-1) === keyboard && batteryChanges > beforeHotplug, 'hotplug notifies live widgets');
+assert(battery.devices.at(-1).id === keyboard.path && batteryChanges > beforeHotplug, 'hotplug notifies live widgets');
 keyboard.Percentage = 69;
 keyboard.handlers.get('g-properties-changed')();
 assert(battery.devices.at(-1).Percentage === 69, 'peripheral percentage changes are live');
 battery.upower.signals.get('DeviceRemoved')(battery.upower, '', ['/keyboard']);
-assert(keyboard.disposed && !keyboard.handlers.size && !battery.devices.includes(keyboard), 'removal releases its watch');
+assert(keyboard.disposed && !keyboard.handlers.size && !battery.devices.some(device => device.id === keyboard.path),
+    'removal releases its watch');
 const staleAdd = battery.upower.signals.get('DeviceAdded');
 const upower = battery.upower;
+const releaseSecondBattery = battery.ref(() => {});
 releaseBattery();
+assert(hidppStarts === 1 && hidppStops === 0 && battery.upower === upower, 'HID++ and UPower share the model lifetime');
+releaseSecondBattery();
+assert(hidppStops === 1, 'last release stops HID++');
 const count = proxies.length;
 staleAdd(upower, '', ['/late']);
 assert(proxies.length === count && !upower.signals.size && proxies.every(p => p.disposed && !p.handlers.size),
@@ -3619,18 +3632,23 @@ for (const file of root.resolve_relative_path('icons/weather').enumerate_childre
     month._changeMonth(-1);
     assert(month._shown.getMonth() === 9 && source._curRequestBegin <= month._begin, 'month navigation requests the displayed month');
     const model = {devices: [{Type: 2, Percentage: 87, State: 1, Model: 'This device'},
-        {Type: 5, Percentage: 12, State: 1, Model: 'A very long mouse name that needs an ellipsis'},
-        {Type: 6, Percentage: 99, State: 5, Model: 'Keyboard'}, {Type: 26, Percentage: 0, State: 2, Model: 'Headphones'}],
+        {kind: 'mouse', Percentage: 12, State: 1, Model: 'A very long mouse name that needs an ellipsis'},
+        {kind: 'keyboard', Percentage: 99, State: 5, Model: 'Keyboard'}, {kind: 'headphones', Percentage: 0, State: 2, Model: 'Headphones'}],
     users: new Set(), ref(callback) { this.users.add(callback); return () => this.users.delete(callback); }};
-    const Battery = new Function('St', 'GObject', 'Clutter', 'Pango', 'Atk', 'global', 'batteryModel', 'ink', 'rounded', 'text', 'Gio', 'GLib',
+    const Battery = new Function('St', 'GObject', 'Clutter', 'Pango', 'Atk', 'global', 'batteryModel',
+        'peripheralBatteryIcon', 'peripheralBatteryText', 'ink', 'rounded', 'text', 'Gio', 'GLib',
         `${plain(read('lib/widgets/battery.js')).replaceAll('import.meta.url', JSON.stringify(root.resolve_relative_path('lib/widgets/battery.js').get_uri()))}; return BatteryWidget;`)(st, {registerClass: klass => klass}, clutter,
-        Pango, {StateType: {HORIZONTAL: 0}}, {stage: {}}, model, helpers.ink, helpers.rounded, helpers.text, Gio,
+        Pango, {StateType: {HORIZONTAL: 0}}, {stage: {}}, model, kind => peripheralIcon(kind, () => true),
+        peripheralBatteryText, helpers.ink, helpers.rounded, helpers.text, Gio,
         {idle_add(_priority, callback) { idles.set(++nextIdle, callback); return nextIdle; },
             source_remove(id) { idles.delete(id); }});
     const battery = new Battery();
     assert(!model.users.size, 'an unmapped Battery widget does not acquire UPower');
     battery.mapped = true; battery.emit('notify::mapped');
     assert(model.users.size === 1 && battery._devices.length === 4, 'mapped Battery includes real host and peripheral reports');
+    assert(battery._icons.map(actor => actor.icon_name).join() ===
+        'computer-symbolic,input-mouse-symbolic,input-keyboard-symbolic,audio-headphones-symbolic',
+    'Battery widget uses device kind icons');
     {
         const colors = {'-widget-onSurface': 233, '-widget-onPrimaryContainer': 86, '-widget-onTertiaryContainer': 32};
         battery.get_theme_node = () => ({lookup_color: (name, inherit) => {
@@ -6027,6 +6045,7 @@ output.write_all(pixels, null);`, null, false, Gio.FileCreateFlags.NONE, null);
     const {rounded} = load('lib/widgets/clock.js', 'rounded');
     scope.rounded = rounded;
     const {BatteryWidget, batteryRows} = load('lib/widgets/battery.js', 'BatteryWidget, batteryRows', {
+        peripheralBatteryText,
         text: (cr, _actor, value, x, y, size, role) => {
             painted.push({value, role, clip: cr.clipExtents()});
             return {};

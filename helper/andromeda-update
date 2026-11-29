@@ -1,0 +1,481 @@
+#!/usr/bin/python3 -I
+"""Check for and apply Andromeda updates from the receiving PC's checkout."""
+
+import argparse
+import ast
+from collections import deque
+from contextlib import contextmanager, ExitStack
+from datetime import datetime, timezone
+import fcntl
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+
+REMOTES = {
+    'stable': 'https://github.com/kentallenduke/andromeda.git',
+    'dev': 'https://github.com/kentallenduke/andromeda-dev.git',
+}
+CHANNELS = ('stable', 'dev', 'branch')
+BUILD_INFO = Path('/usr/share/gnome-shell/extensions/andromeda@kent/build-info.json')
+SCHEMA = 'org.gnome.shell.extensions.andromeda'
+UNIT = 'andromeda-update'
+RUNNING = ('downloading', 'building', 'installing')
+LOCAL_TIMEOUT = 10
+LS_REMOTE_TIMEOUT = 20
+FETCH_TIMEOUT = 300
+SHA = re.compile(r'(?:[0-9a-f]{40}|[0-9a-f]{64})')
+BUILD_PROGRESS = re.compile(r'^\s*\[(\d+)/(\d+)\]')
+CHANGE_PREFIX = re.compile(r'^(?:\d+(?: Rev \d+)?|spec \d+ Rev \d+):\s*', re.IGNORECASE)
+INITIAL_STATE = {
+    'schema': 1, 'phase': 'idle', 'percent': 0, 'channel': 'stable', 'installed': None,
+    'target': None, 'targetDate': None, 'changes': [], 'moreChanges': 0, 'ancestor': True,
+    'step': None, 'error': None, 'logTail': [], 'checked': None, 'publisher': None,
+    'buildDuration': None, 'steps': {}, 'failedAt': None, 'checkError': None,
+}
+
+
+def timestamp():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def build_commit(path):
+    try:
+        commit = json.loads(path.read_text(encoding='utf-8')).get('commit')
+    except (OSError, ValueError, AttributeError):
+        return None
+    return commit if isinstance(commit, str) and SHA.fullmatch(commit) else None
+
+
+class CheckError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def folded_changes(subjects):
+    changes = []
+    for subject in subjects:
+        subject = CHANGE_PREFIX.sub('', subject.strip())
+        if not subject or 'review fix' in subject.lower() or re.match(r'^(spec|merge)\b', subject, re.IGNORECASE):
+            continue
+        changes.append(subject[0].upper() + subject[1:])
+    return changes[:8], max(0, len(changes) - 8)
+
+
+class Worker:
+    def __init__(self):
+        self.testing = os.environ.get('ANDROMEDA_UPDATE_TESTING') == '1'
+        state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
+        self.source = Path(pwd.getpwuid(os.getuid()).pw_dir) / '.local/share/andromeda-source'
+        self.directory = Path(os.environ.get('ANDROMEDA_UPDATE_STATE_DIR') or state / 'andromeda/update')
+        self.build_info = BUILD_INFO
+        self.remotes = REMOTES
+        if self.testing:
+            self.source = Path(os.environ.get('ANDROMEDA_UPDATE_SOURCE_DIR') or self.source)
+            self.build_info = Path(os.environ.get('ANDROMEDA_UPDATE_BUILD_INFO') or self.build_info)
+            if 'ANDROMEDA_UPDATE_TEST_REMOTES' in os.environ:
+                self.remotes = json.loads(os.environ['ANDROMEDA_UPDATE_TEST_REMOTES'])
+        self.state_path = self.directory / 'state.json'
+        self.git_env = {key: value for key, value in os.environ.items()
+                        if key not in ('GIT_ASKPASS', 'SSH_ASKPASS', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT')
+                        and not key.startswith(('GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_'))}
+        self.git_env['GIT_TERMINAL_PROMPT'] = '0'
+        self.check_terminated = False
+        self.check_spawning = False
+
+    @contextmanager
+    def locked(self, name='state.lock'):
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with (self.directory / name).open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
+
+    def read_state(self):
+        try:
+            state = json.loads(self.state_path.read_text(encoding='utf-8'))
+        except (FileNotFoundError, ValueError):
+            state = {}
+        if not isinstance(state, dict) or state.get('schema', 1) != 1:
+            state = {}
+        return {**INITIAL_STATE, **state}
+
+    def write_state(self, state, **changes):
+        state.update(changes)
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=self.directory, delete=False) as output:
+            temporary = Path(output.name)
+            try:
+                json.dump(state, output)
+                output.write('\n')
+                output.close()
+                os.replace(temporary, self.state_path)
+            finally:
+                temporary.unlink(missing_ok=True)
+
+    def get_setting(self, key, default):
+        # Tests supply CLI options or ANDROMEDA_UPDATE_CHANNEL/BRANCH. They
+        # bypass both the GSettings reads and the update-last-check write.
+        if self.testing:
+            return os.environ.get(f'ANDROMEDA_UPDATE_{key.removeprefix("update-").upper()}', default)
+        result = self.check_command(self.settings_command('get', key), stdout=subprocess.PIPE, check=True)
+        return ast.literal_eval(result.stdout.strip())
+
+    def settings_command(self, verb, key):
+        return ['gsettings', '--schemadir', self.build_info.parent / 'schemas', verb, SCHEMA, key]
+
+    def terminate_check(self, signum, _frame):
+        self.check_terminated = True
+        # Let Popen return its child so we can tear down the entire process group.
+        if not self.check_spawning:
+            raise SystemExit(128 + signum)
+
+    def check_command(self, argv, *, check=False, timeout=LOCAL_TIMEOUT, **kwargs):
+        self.check_spawning = True
+        try:
+            with subprocess.Popen(argv, text=True, errors='replace', start_new_session=True, **kwargs) as process:
+                try:
+                    self.check_spawning = False
+                    if self.check_terminated:
+                        raise SystemExit(128 + signal.SIGTERM)
+                    stdout, stderr = process.communicate(timeout=timeout)
+                except (SystemExit, subprocess.TimeoutExpired):
+                    # Git can launch transport and credential-helper subprocesses.
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    raise
+        finally:
+            self.check_spawning = False
+            if self.check_terminated:
+                raise SystemExit(128 + signal.SIGTERM)
+        result = subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
+        if check:
+            result.check_returncode()
+        return result
+
+    def git(self, *args, options=(), check=True, timeout=LOCAL_TIMEOUT):
+        return self.check_command(['git', '-C', self.source, *options, *args], env=self.git_env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout, check=check)
+
+    def remote_git(self, *args, private, timeout):
+        options = ['-c', 'credential.helper=']
+        if private:
+            options += ['-c', 'credential.helper=!gh auth git-credential']
+        result = self.git(*args, options=options, check=False, timeout=timeout)
+        if result.returncode:
+            reason = result.stderr.strip()
+            if private and re.search(r'authentication failed|invalid username or token|could not read username|'
+                                     r'repository not found|returned error: (401|403|404)', reason, re.IGNORECASE):
+                raise CheckError('github-auth', reason)
+            raise CheckError('network', reason or f'git {args[0]} failed')
+        return result.stdout
+
+    def describe_target(self, installed, target):
+        ancestor = installed is not None and self.git(
+            'merge-base', '--is-ancestor', installed, target, check=False).returncode == 0
+        if ancestor:
+            changes, more = folded_changes(self.git('log', '--format=%s', f'{installed}..{target}').stdout.splitlines())
+        else:
+            message = self.git('show', '-s', '--format=%s%n%b', target).stdout
+            changes, more = [line.strip() for line in message.splitlines() if line.strip()], 0
+        return dict(target=target, targetDate=self.git('show', '-s', '--format=%cI', target).stdout.strip(),
+                    changes=changes, moreChanges=more, ancestor=ancestor)
+
+    def find_target(self, channel, branch, installed):
+        if channel not in CHANNELS:
+            raise CheckError('check-failed', f'Unknown update channel: {channel}')
+        if channel == 'branch':
+            if branch is None:
+                branch = self.get_setting('update-branch', '')
+            verified = self.git('check-ref-format', '--branch', branch, check=False)
+            if verified.returncode or verified.stdout.rstrip('\n') != branch:
+                raise CheckError('check-failed', f'Invalid update branch: {branch!r}')
+        else:
+            branch = 'stable'
+
+        private = channel != 'stable'
+        if private:
+            # Query the local credential without printing it or changing Git's config.
+            try:
+                auth = self.check_command(['gh', 'auth', 'token', '--hostname', 'github.com'],
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except FileNotFoundError as error:
+                raise CheckError('github-auth', 'GitHub CLI is required for this update channel') from error
+            if auth.returncode:
+                raise CheckError('github-auth', 'Sign in with gh auth login to check this update channel')
+
+        url = self.remotes['dev' if private else 'stable']
+        branch_ref = f'refs/heads/{branch}'
+        listing = self.remote_git('ls-remote', url, branch_ref, private=private, timeout=LS_REMOTE_TIMEOUT)
+        sha, separator, ref = listing.strip().partition('\t')
+        if not separator or ref != branch_ref or not SHA.fullmatch(sha):
+            raise CheckError('network', f'Update branch not found: {branch}')
+        if sha == installed:
+            return None
+
+        update_ref = f'refs/andromeda-update/{channel}'
+        self.remote_git('fetch', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head',
+                        url, f'+{branch_ref}:{update_ref}', private=private, timeout=FETCH_TIMEOUT)
+        # If the branch moved during the check, show the commit we fetched.
+        target = self.git('rev-parse', '--verify', f'{update_ref}^{{commit}}').stdout.strip()
+        return self.describe_target(installed, target) if target != installed else None
+
+    def check(self, channel, branch):
+        previous = signal.signal(signal.SIGTERM, self.terminate_check)
+        try:
+            with self.locked('check.lock'):
+                checked = datetime.now(timezone.utc)
+                with self.locked():
+                    state = self.read_state()
+                    if state['phase'] in RUNNING:
+                        raise RuntimeError('An update is already running')
+                self.check_target(state, checked, channel, branch)
+                return 0
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+
+    def check_target(self, state, checked, channel, branch):
+        installed = build_commit(self.build_info)
+        changes = dict(installed=installed, checkError=None)
+        try:
+            if channel is None:
+                channel = self.get_setting('update-channel', 'stable')
+            target = self.find_target(channel, branch, installed)
+        except (CheckError, OSError, ValueError, SyntaxError, subprocess.SubprocessError) as error:
+            code = error.code if isinstance(error, CheckError) else (
+                'network' if isinstance(error, subprocess.TimeoutExpired) else 'check-failed')
+            changes['checkError' if state['phase'] == 'failed' else 'error'] = code
+            self.write_check(state, checked, **changes)
+            raise
+
+        if target is None:
+            changes = {**INITIAL_STATE, **changes, 'channel': channel, 'buildDuration': state['buildDuration']}
+        elif state['phase'] in ('ready-to-install', 'failed') and state['target'] == target['target']:
+            error = state['error'] if state['phase'] == 'failed' else None
+            changes.update(target, channel=channel, error=error)
+        else:
+            changes.update(target, phase='available', percent=0, channel=channel, step=None,
+                           publisher=None, steps={}, failedAt=None, logTail=[], error=None)
+        self.write_check(state, checked, **changes)
+
+    def write_check(self, state, checked_at, **changes):
+        changes['checked'] = checked_at.isoformat(timespec='seconds')
+        with self.locked():
+            # A job may have started or finished while Git was running.
+            if self.read_state() != state:
+                raise RuntimeError('Update state changed during the check')
+            self.write_state(state, **changes)
+        if not self.testing:
+            self.check_command([*self.settings_command('set', 'update-last-check'), str(int(checked_at.timestamp()))])
+
+    def unit_active(self):
+        result = subprocess.run(['systemctl', '--user', 'is-active', '--quiet', UNIT])
+        if result.returncode not in (0, 3, 4):
+            raise RuntimeError(f'Could not check {UNIT}: systemctl exited with status {result.returncode}')
+        return result.returncode == 0
+
+    def require_target(self, state, target):
+        if not SHA.fullmatch(target) or state['target'] != target:
+            raise RuntimeError('The update changed. Review the current update and try again.')
+
+    def require_phase(self, state, install_only):
+        phases = ('ready-to-install',) if install_only else ('available', 'failed')
+        if state['phase'] not in phases:
+            raise RuntimeError('No update is ready for this action')
+
+    def start(self, target, install_only=False):
+        with self.locked():
+            state = self.read_state()
+            self.require_target(state, target)
+            if self.unit_active():
+                return 0
+            self.require_phase(state, install_only)
+        env = ['PATH', 'XDG_STATE_HOME', 'ANDROMEDA_UPDATE_STATE_DIR']
+        if self.testing:
+            env += ['ANDROMEDA_UPDATE_TESTING', 'ANDROMEDA_UPDATE_SOURCE_DIR', 'ANDROMEDA_UPDATE_BUILD_INFO']
+        argv = ['systemd-run', '--user', f'--unit={UNIT}', '--collect', '--same-dir',
+                *(f'--setenv={key}={os.environ[key]}' for key in env if key in os.environ),
+                str(Path(__file__).resolve()), 'run', target]
+        if install_only:
+            argv.append('--install-only')
+        result = subprocess.run(argv)
+        return 0 if result.returncode and self.unit_active() else result.returncode
+
+    def cancel(self):
+        # Hold the state lock until systemd stops the job, so it cannot enter Install mid-cancel.
+        with self.locked():
+            state = self.read_state()
+            if state['phase'] not in ('downloading', 'building'):
+                raise RuntimeError('Cancel is only available during Download and Build')
+            result = subprocess.run(['systemctl', '--user', 'stop', UNIT])
+            if not result.returncode:
+                self.interrupt(state)
+            return result.returncode
+
+    def interrupt(self, state):
+        if state['phase'] == 'installing':
+            steps = state['steps']
+            if 'install' in steps:
+                steps['install']['end'] = timestamp()
+            self.write_state(state, phase='ready-to-install', percent=95, error='interrupted', steps=steps)
+        else:
+            self.write_state(state, phase='available', percent=0, step=None, error='interrupted', steps={})
+
+    def reconcile(self):
+        with self.locked():
+            state = self.read_state()
+            if state['phase'] in RUNNING and not self.unit_active():
+                self.interrupt(state)
+        return 0
+
+    def run(self, target, install_only=False):
+        with self.locked('job.lock'), ExitStack() as files:
+            with self.locked():
+                state = self.read_state()
+                self.require_target(state, target)
+                self.require_phase(state, install_only)
+                log = files.enter_context((self.directory / 'update.log').open(
+                    'w+', encoding='utf-8', errors='replace', buffering=1))
+                phase, percent, step = ('installing', 95, 'install') if install_only else ('downloading', 0, 'download')
+                steps = {**state['steps']} if install_only else {}
+                steps[step] = {'start': timestamp(), 'end': None}
+                self.write_state(state, phase=phase, percent=percent, step=step, error=None, checkError=None,
+                                 failedAt=None, steps=steps, logTail=[])
+            return Job(self, state, log).run(target, install_only)
+
+
+class Job:
+    def __init__(self, worker, state, log):
+        self.worker = worker
+        self.state = state
+        self.log = log
+        self.tail = deque(maxlen=3)
+
+    def update(self, **changes):
+        with self.worker.locked():
+            self.worker.write_state(self.state, logTail=list(self.tail), **changes)
+
+    def log_line(self, line):
+        self.log.write(line)
+        self.tail.append(line.rstrip('\n'))
+
+    def output(self, command, *, env=None, progress=False):
+        try:
+            if not progress:
+                # The privileged installer can keep writing if the user unit stops.
+                offset = self.log.tell()
+                result = subprocess.run(command, cwd=self.worker.source, env=env,
+                                        stdout=self.log, stderr=subprocess.STDOUT)
+                self.log.seek(offset)
+                self.tail.extend(line.rstrip('\n') for line in iter(self.log.readline, ''))
+                return result.returncode
+            with subprocess.Popen(command, cwd=self.worker.source, env=env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True, errors='replace') as process:
+                for line in process.stdout:
+                    self.log_line(line)
+                    match = BUILD_PROGRESS.match(line)
+                    if match:
+                        current, total = map(int, match.groups())
+                        percent = min(90, 5 + 85 * current // total) if total else 5
+                        if percent > self.state['percent']:
+                            self.update(percent=percent)
+                return process.wait()
+        except OSError as error:
+            self.log_line(f'{command[0]}: {error}\n')
+            return 1
+
+    def finish_step(self, at):
+        self.state['steps'][self.state['step']]['end'] = at
+
+    def next_step(self, phase, percent, step, **changes):
+        at = timestamp()
+        self.finish_step(at)
+        self.state['steps'][step] = {'start': at, 'end': None}
+        self.update(phase=phase, percent=percent, step=step, **changes)
+
+    def failed(self, code, error=None, **changes):
+        at = timestamp()
+        self.finish_step(at)
+        self.update(phase='failed', error=error or f'{self.state["step"]}-failed', failedAt=at, **changes)
+        return code
+
+    def run(self, target, install_only):
+        if not install_only:
+            # The update ref can move after Check. Install the commit the user saw.
+            code = self.output(['git', 'reset', '--hard', target], env=self.worker.git_env)
+            if code:
+                return self.failed(code)
+            self.next_step('building', 5, 'build')
+            started = time.monotonic()
+            code = self.output(['./install.sh', '--build-only'], progress=True)
+            if code:
+                return self.failed(code)
+            self.next_step('installing', 95, 'install', buildDuration=time.monotonic() - started)
+
+        # Meson installs files from both the build directory and the checkout.
+        if build_commit(self.worker.source / 'build/build-info.json') != target or not self.source_matches(target):
+            self.log_line('The checkout or build/build-info.json does not match the update target.\n')
+            return self.failed(1, 'build-mismatch')
+        code = self.output(['pkexec', '/usr/libexec/andromeda/andromeda-admin', 'install-update'])
+        if code in (126, 127):
+            self.finish_step(timestamp())
+            self.update(phase='ready-to-install')
+            return 0
+        if code:
+            return self.failed(code)
+        self.update(percent=99)
+        installed = build_commit(self.worker.build_info)
+        if installed != target:
+            self.log_line('Installed build-info.json does not match the update target.\n')
+            return self.failed(1, 'install-mismatch', installed=installed)
+        self.output(['systemctl', '--user', 'daemon-reload'])
+        self.output(['systemctl', '--user', 'try-restart', 'andromeda-connectd.service'])
+        self.finish_step(timestamp())
+        self.update(phase='installed', percent=100, step='done', installed=installed)
+        return 0
+
+    def source_matches(self, target):
+        try:
+            return self.worker.git('rev-parse', '--verify', 'HEAD').stdout.strip() == target
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest='action', required=True)
+    check = commands.add_parser('check')
+    check.add_argument('--channel', choices=CHANNELS)
+    check.add_argument('--branch')
+    commands.add_parser('start').add_argument('target')
+    run = commands.add_parser('run')
+    run.add_argument('target')
+    run.add_argument('--install-only', action='store_true', help=argparse.SUPPRESS)
+    commands.add_parser('install').add_argument('target')
+    commands.add_parser('cancel')
+    commands.add_parser('reconcile')
+    args = parser.parse_args()
+    worker = Worker()
+    if args.action == 'check':
+        return worker.check(args.channel, args.branch)
+    if args.action in ('start', 'install'):
+        return worker.start(args.target, install_only=args.action == 'install')
+    if args.action == 'run':
+        return worker.run(args.target, args.install_only)
+    return worker.cancel() if args.action == 'cancel' else worker.reconcile()
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (CheckError, OSError, RuntimeError, ValueError, SyntaxError, subprocess.SubprocessError) as error:
+        print(f'andromeda-update: {error}', file=sys.stderr)
+        sys.exit(1)

@@ -23,6 +23,17 @@
     <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/andromeda/andromeda-admin</annotate>
     <annotate key="org.freedesktop.policykit.exec.argv1">setup</annotate>
   </action>
+  <action id="io.github.kentallenduke.Andromeda.install-update">
+    <description>Install the Andromeda update</description>
+    <message>Authentication is required to install the Andromeda update</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/andromeda/andromeda-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">install-update</annotate>
+  </action>
   <action id="io.github.kentallenduke.Andromeda.wifi-direct-grant">
     <description>Allow fast Quick Share transfers without shared Wi-Fi</description>
     <message>Allow fast Quick Share transfers without shared Wi-Fi</message>

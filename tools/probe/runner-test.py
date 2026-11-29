@@ -1,7 +1,6 @@
 """Exercise dry-run planning and lane outcomes without starting GNOME Shell."""
 
 from contextlib import redirect_stdout
-from difflib import unified_diff
 import fcntl
 from io import StringIO
 import os
@@ -120,6 +119,8 @@ class ProbeRunnerTest(unittest.TestCase):
     def test_mode_guard_edits_select_the_modes_from_both_sides(self):
         self.changed = [probe_plan.PROBE]
         source = (probe_plan.ROOT / probe_plan.PROBE).read_text()
+        old_file, new_file = self.out / 'before.js', self.out / 'after.js'
+        new_file.write_text(source)
         contents = probe_plan.contents
         screen_capture = "    if (mode === 'screen-capture') {\n"
         cases = [
@@ -135,9 +136,12 @@ class ProbeRunnerTest(unittest.TestCase):
         ]
         for before, expected in cases:
             with self.subTest(expected=expected):
-                self.patches[probe_plan.PROBE] = ''.join(unified_diff(
-                    before.splitlines(keepends=True), source.splitlines(keepends=True), n=0))
-                self.assertTrue(self.patches[probe_plan.PROBE])
+                # difflib can skip repeated lines as the driver grows, shifting hunks into a different mode.
+                old_file.write_text(before)
+                diff = subprocess.run(['git', 'diff', '--no-index', '--no-ext-diff', '--no-textconv',
+                                       '-U0', '--', old_file, new_file], capture_output=True, text=True)
+                self.assertEqual(diff.returncode, 1, diff.stderr)
+                self.patches[probe_plan.PROBE] = diff.stdout
                 with patch.object(probe_plan, 'contents', side_effect=lambda path, rev:
                                   before if path == probe_plan.PROBE and rev == 'base' else contents(path, rev)):
                     status, output = self.cli('select', 'base')

@@ -1,6 +1,6 @@
 // No display, Shell, D-Bus or settings writes: gjs -m tools/desks-windows-test.js
 import Gio from 'gi://Gio';
-import {fitWindowRectsInBounds} from '../lib/deskLayout.js';
+import {fitWindowRectsInBounds, orderTiledWindows} from '../lib/deskLayout.js';
 import {argbFromRgb} from '../lib/material-color-utilities/utils/color_utils.js';
 import {hexFromArgb} from '../lib/material-color-utilities/utils/string_utils.js';
 
@@ -14,6 +14,49 @@ const assert = (condition, message) => {
     if (!condition)
         throw new Error(message);
 };
+{
+    const left = {tile: 'left', x: 0, y: 0};
+    const right = {tile: 'right', x: 800, y: 0};
+    const floating = {tile: null, x: 200, y: 200};
+    const first = {tile: null, x: 300, y: 200};
+    const minimized = {...left, minimized: true};
+    const pair = [right, left];
+    const orderedPair = orderTiledWindows(pair);
+    assert(orderedPair.items[0] === left && orderedPair.items[1] === right && pair[0] === right,
+        'right-first creation order makes left-first slots without mutating the input');
+    const run = orderTiledWindows([first, right, floating, minimized, left]);
+    assert(run.items.every((item, index) => item === [first, left, right, floating, minimized][index]) &&
+        run.keepWithNext.join() === 'false,true,false,false,false',
+    'the pair moves together at the earliest tile and preserves the other windows’ relative order');
+
+    // Review 73 Rev 9 C: tiling accepts frames 1 px off; the order and links follow the tile, not the frame.
+    const highRight = {...right, y: -1};
+    const offset = orderTiledWindows([highRight, left]);
+    assert(offset.items[0] === left && offset.items[1] === highRight && offset.keepWithNext.join() === 'true,false',
+        'a right half 1 px higher still follows the left half on the same row');
+    // Review 73 Rev 9 C: narrowing must keep a complete packing with linked tiles.
+    const mixed = [{width: 800, height: 600}, {width: 1275, height: 1348}, {width: 1275, height: 1348},
+        {width: 1275, height: 674}];
+    for (let width = 500; width <= 2600; width += 7) {
+        const slots = fitWindowRectsInBounds(mixed, {x: 0, y: 0, width, height: Math.round(width * 0.62)},
+            {keepWithNext: [false, true, true, false]});
+        assert(slots.every(Boolean), `every preview keeps a slot with linked tiles at card width ${width}`);
+    }
+    const topLeft = {...left, tile: 'top-left'};
+    const topRight = {...right, tile: 'top-right'};
+    const bottomLeft = {...left, tile: 'bottom-left', y: 400};
+    const bottomRight = {...right, tile: 'bottom-right', y: 400};
+    const tie = {...topLeft};
+    const quarters = orderTiledWindows([bottomRight, tie, bottomLeft, topRight, topLeft]);
+    assert(quarters.items.every((item, index) => item === [tie, topLeft, topRight, bottomLeft, bottomRight][index]) &&
+        quarters.keepWithNext.join() === 'true,true,false,true,false', 'quarters order by row then column, linked only within a row');
+    for (const items of [[floating, left], [right, minimized]]) {
+        const ordered = orderTiledWindows(items);
+        assert(ordered.items === items && !ordered.keepWithNext.some(Boolean),
+            'a lone active tile leaves creation order unchanged');
+    }
+}
+
 for (const scale of [1, 2]) {
     const [slot] = fitWindowRectsInBounds([{width: 720, height: 720}],
         {x: 0, y: 0, width: 75 * scale, height: 100 * scale},
@@ -32,6 +75,17 @@ const balanced = fitWindowRectsInBounds(squares, {x: 0, y: 0, width: 350, height
 assert(JSON.stringify(balanced) === JSON.stringify([48, 122].flatMap(y =>
     [76, 150, 224].map(x => ({x, y, width: 50, height: 50})))),
 'two centered rows balance three previews each at the maximum height');
+
+const narrowCard = {x: 0, y: 0, width: 200, height: 220};
+const unlinked = fitWindowRectsInBounds(squares.slice(0, 3), narrowCard);
+const linked = fitWindowRectsInBounds(squares.slice(0, 3), narrowCard, {keepWithNext: [false, true, false]});
+assert(unlinked[0].y === unlinked[1].y && unlinked[1].y < unlinked[2].y &&
+    linked[0].y < linked[1].y && linked[1].y === linked[2].y && linked[1].x < linked[2].x,
+'the pair starts a new row together when only its first preview fits after a floating window');
+const tallCard = {...narrowCard, height: 320};
+const [firstTile, secondTile] = fitWindowRectsInBounds(squares.slice(0, 2), tallCard, {keepWithNext: [true, false]});
+assert(firstTile?.y === secondTile?.y && firstTile?.x < secondTile?.x && firstTile.width === 64,
+    'the two previews shrink to fit together even when separate rows could hold larger previews');
 
 const smallCard = {x: 0, y: 0, width: 800, height: 600};
 const frame = {width: 800, height: 600};
@@ -304,7 +358,7 @@ function fixture(initialScale, app = null, defer = false, stockHover = {}) {
             ThemeContext: {get_for_stage: () => theme}},
         InjectionManager: class { overrideMethod(target, name, create) { target[name] = create(target[name]); } clear() {} },
         Main: {overview: main, layoutManager: {primaryIndex: 0, monitors: [{y: 0}]}}, global: shell, ControlsState: {WINDOW_PICKER: 1},
-        WorkspaceLayout, WindowPreview, fitWindowRectsInBounds,
+        WorkspaceLayout, WindowPreview, fitWindowRectsInBounds, orderTiledWindows,
         RoundedClip: class {
             constructor(radius) { this.radius = radius; }
             set_uniform_float(_name, _length, [radius]) { this.radius = radius; }
@@ -313,7 +367,7 @@ function fixture(initialScale, app = null, defer = false, stockHover = {}) {
     const {PreviewHeader, DesksWindows, DeskLayoutStrategy} = new Function(...Object.keys(dependencies),
         source.replace(/^import .*;\n/gm, '').replace(/^export /gm, '') +
         '\nreturn {PreviewHeader, DesksWindows, DeskLayoutStrategy};')(...Object.values(dependencies));
-    const feature = new DesksWindows({_overview: overview});
+    const feature = new DesksWindows({_overview: overview, _extension: {_features: new Map()}});
     feature.enable();
     const addLayout = (themeNode = {}) => {
         const workspace = new Actor();
@@ -431,6 +485,24 @@ function fixture(initialScale, app = null, defer = false, stockHover = {}) {
     assert(packing.windows.length === 0 && packing.inputs.length === 0,
         'a session snap omits both preview and input');
     assert(layout._windows.has(preview), 'the omitted preview stays registered for the exit animation');
+}
+
+{
+    const {feature, layout, preview: right, adjustment, addPreview} = fixture(1);
+    const left = addPreview(layout, {boundingBox: {x: 0, y: 0, width: 700, height: 600}});
+    right.metaWindow.get_frame_rect = () => ({...right.boundingBox, x: 700});
+    left.metaWindow.get_frame_rect = () => left.boundingBox;
+    adjustment.value = 1;
+    layout._sortedWindows = [right, left];
+    const box = {x1: 0, y1: 0, get_width: () => 960, get_height: () => 600};
+    assert(layout._createBestLayout().windows[0] === right, 'absent tiling preserves stock overview order');
+    feature._feature._extension._features.set('window-tiling', {getTile: window => window === left.metaWindow ? 'left' : 'right'});
+    layout._layout = layout._createBestLayout();
+    const slots = layout._getWindowSlots(box);
+    assert(layout._sortedWindows[0] === right && slots[0][4] === left && slots[1][4] === right &&
+        slots[0][0] < slots[1][0] && slots[0][1] === slots[1][1] &&
+        layout._layout.inputs[0].width === 700 && layout._layout.keepWithNext[0],
+    'overview slots, frame inputs and row flags share the tile order independently of stock windows');
 }
 
 for (const scale of [1, 2]) {

@@ -15,8 +15,8 @@ import {QuickMenuToggle, QuickSlider, QuickToggle} from 'resource:///org/gnome/s
 
 import {readBatteryState, paintBattery, batteryIconSize} from './battery.js';
 
-import {batteryModel} from '../lib/batteryModel.js';
-import {QSDetails} from './qsDetails.js';
+import {batteryModel, peripheralBatteryIcon} from '../lib/batteryModel.js';
+import {QSDetails, launchSettingsPanel} from './qsDetails.js';
 import {QSEdit} from './qsEdit.js';
 import {QSQuickNote} from './qsQuickNote.js';
 
@@ -25,6 +25,7 @@ import {audioDeviceName} from '../lib/audioDevice.js';
 import {acquireOutputIcons} from '../lib/audioIcons.js';
 import {wrapTileLabel, restoreTileLabel, tileLabelsBox} from '../lib/labelMarquee.js';
 import {MotionTrace} from '../lib/motionTrace.js';
+import {peripheralAlertLevel, peripheralBatteryText} from '../lib/peripheralBattery.js';
 import {resetPopupAnchor} from '../lib/popupAnchor.js';
 import {PullDownMenu} from '../lib/pullDownMenu.js';
 import {activateTile} from '../lib/qsTileWatch.js';
@@ -773,11 +774,21 @@ export class QuickSettingsFeature {
         this._stockToolbar = system.child;
         this._watchActors(system, this._stockToolbar);
         system.remove_child(this._stockToolbar);
+        const container = this._toolbarContainer = stable(new St.BoxLayout({style_class: 'andromeda-qs-toolbar-container',
+            orientation: Clutter.Orientation.VERTICAL, x_expand: true}));
+        system.child = container;
+        const openPower = () => {
+            if (Main.sessionMode.allowSettings) {
+                Main.overview.hide();
+                launchSettingsPanel('power');
+            }
+        };
+        this._buildPeripheralBatteries(container, openPower);
         const row = new St.BoxLayout({style_class: 'andromeda-qs-toolbar',
             x_expand: true, x_align: Clutter.ActorAlign.FILL});
-        system.child = row;
+        container.add_child(row);
         this._toolbar = row;
-        this._watchActors(row);
+        this._watchActors(container, row);
         const stock = this._stockToolbar.get_children();
         const button = (icon, name, action, visible = true) => {
             const b = new St.Button({style_class: 'andromeda-qs-toolbar-button', can_focus: true, visible,
@@ -822,10 +833,7 @@ export class QuickSettingsFeature {
         const percentage = new St.Label({y_align: Clutter.ActorAlign.CENTER});
         batteryBox.add_child(batteryIcon);
         batteryBox.add_child(percentage);
-        const batteryButton = button('battery-symbolic', 'Power settings', () => {
-            if (Main.sessionMode.allowSettings)
-                activateTile(battery, 1);
-        });
+        const batteryButton = button('battery-symbolic', 'Power settings', openPower);
         batteryButton.child = batteryBox;
         batteryButton.add_style_class_name('andromeda-qs-battery');
         this._toolbarBindings = [
@@ -954,12 +962,96 @@ export class QuickSettingsFeature {
             batteryButton.reactive = Main.sessionMode.allowSettings;
             batteryButton.can_focus = Main.sessionMode.allowSettings;
             batteryBox.opacity = Main.sessionMode.allowSettings ? 255 : 97;
+            this._syncPeripheralBatteries();
             screenshot.visible = !Main.sessionMode.isGreeter && !Main.sessionMode.isLocked;
             syncPower();
             this._powerMenu.close();
         };
         Main.sessionMode.connectObject('updated', sync, this);
         sync();
+    }
+
+    _buildPeripheralBatteries(container, openPower) {
+        const row = this._peripheralBatteryRow = stable(new St.BoxLayout({
+            style_class: 'andromeda-qs-peripheral-batteries', orientation: Clutter.Orientation.HORIZONTAL,
+        }));
+        const scroll = this._peripheralBatteryScroll = stable(new St.ScrollView({
+            style_class: 'andromeda-qs-peripheral-scroll', child: row, x_expand: true, visible: false,
+            hscrollbar_policy: St.PolicyType.EXTERNAL, vscrollbar_policy: St.PolicyType.NEVER,
+        }));
+        container.add_child(scroll);
+        this._watchActors(scroll, row);
+        this._peripheralBatteryChips = new Map();
+        this._openPeripheralPower = openPower;
+        const chargingIcon = 'battery-charging-symbolic';
+        this._peripheralChargingIcon = St.IconTheme.new().has_icon(chargingIcon)
+            ? new Gio.ThemedIcon({name: chargingIcon})
+            : new Gio.FileIcon({file: Gio.File.new_for_path(
+                `${this._extension.path}/icons/andromeda-battery-category-symbolic.svg`)});
+        const release = this._releasePeripheralBatteries = batteryModel.ref(() => this._syncPeripheralBatteries());
+        scroll.connect('destroy', release);
+    }
+
+    _syncPeripheralBatteries() {
+        const row = this._peripheralBatteryRow;
+        const scroll = this._peripheralBatteryScroll;
+        if (!this._alive(row) || !this._alive(scroll) || this._gridDestroying)
+            return;
+        const devices = [...batteryModel.peripherals].sort((a, b) => b.connected - a.connected).slice(0, 4);
+        const ids = new Set(devices.map(device => device.id));
+        const chips = this._peripheralBatteryChips;
+        for (const [id, {button}] of chips) {
+            if (!ids.has(id)) {
+                chips.delete(id);
+                button.destroy();
+            }
+        }
+        devices.forEach((device, index) => {
+            const {id, kind, name, coarse, charging, stale} = device;
+            let chip = chips.get(id);
+            if (!chip) {
+                const content = stable(new St.BoxLayout({style_class: 'andromeda-qs-peripheral-content'}));
+                const button = stable(new St.Button({style_class: 'andromeda-qs-peripheral-chip', child: content}));
+                const icon = new St.Icon({y_align: Clutter.ActorAlign.CENTER});
+                const label = new St.Label({y_align: Clutter.ActorAlign.CENTER});
+                label.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+                const bolt = new St.Icon({style_class: 'andromeda-qs-peripheral-bolt',
+                    gicon: this._peripheralChargingIcon, y_align: Clutter.ActorAlign.CENTER});
+                content.add_child(icon);
+                content.add_child(label);
+                content.add_child(bolt);
+                button.connectObject('clicked', this._openPeripheralPower, 'key-focus-in', () => {
+                    const {x1, x2} = button.allocation;
+                    const adjustment = scroll.hadjustment;
+                    const fade = scroll.get_effect('fade')?.fade_margins.left ?? 0;
+                    if (row.get_text_direction() === Clutter.TextDirection.RTL)
+                        adjustment.clamp_page(adjustment.upper - x2 - fade, adjustment.upper - x1 + fade);
+                    else
+                        adjustment.clamp_page(x1 - fade, x2 + fade);
+                }, this);
+                row.add_child(button);
+                chip = {button, icon, label, bolt};
+                chips.set(id, chip);
+            }
+            const {button, icon, label, bolt} = chip;
+            if (row.get_child_at_index(index) !== button)
+                row.set_child_at_index(button, index);
+            if (chip.kind !== kind) {
+                icon.icon_name = peripheralBatteryIcon(kind);
+                chip.kind = kind;
+            }
+            label.text = peripheralBatteryText(device);
+            bolt.visible = charging;
+            button.reactive = Main.sessionMode.allowSettings;
+            button.can_focus = button.reactive;
+            button.opacity = stale ? 153 : 255;
+            button.accessible_name = `${name}: ${label.text}${coarse ? '' : ' battery'}${charging ? ', charging' : ''}`;
+            if (peripheralAlertLevel(device))
+                button.add_style_class_name('andromeda-qs-peripheral-low');
+            else
+                button.remove_style_class_name('andromeda-qs-peripheral-low');
+        });
+        scroll.visible = devices.length > 0;
     }
 
     _alignPowerMenu(pointer, button) {
@@ -1711,6 +1803,8 @@ export class QuickSettingsFeature {
         this._edit = null;
         this._releaseBattery?.();
         this._releaseBattery = null;
+        this._releasePeripheralBatteries?.();
+        this._releasePeripheralBatteries = null;
         this._mediaGeneration = null;
         this._settings.disconnectObject(this);
         this._themeContext?.disconnectObject(this);
@@ -1740,12 +1834,12 @@ export class QuickSettingsFeature {
         if (this._alive(this._screenshot))
             this._screenshot.destroy();
         if (this._alive(this._system) && !this._gridDestroying) {
-            if (this._alive(this._toolbar))
-                this._system.remove_child(this._toolbar);
+            if (this._alive(this._toolbarContainer))
+                this._system.remove_child(this._toolbarContainer);
             if (this._alive(this._stockToolbar))
                 this._system.child = this._stockToolbar;
-            if (this._alive(this._toolbar))
-                this._toolbar.destroy();
+            if (this._alive(this._toolbarContainer))
+                this._toolbarContainer.destroy();
         } else if (this._alive(this._stockToolbar)) {
             // The stock row was detached while our toolbar occupied SystemItem.
             this._stockToolbar.destroy();

@@ -1968,11 +1968,15 @@ function extensionRoleRules(c, scheme, light, dark) {
     css += rule('.andromeda-qs-apps-badge', {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
     css += rule('.andromeda-qs-toolbar-button.andromeda-qs-battery',
         {'background-color': hex(tile), 'color': ink.text});
+    const peripheralChip = '.andromeda-qs-peripheral-chip';
+    css += rule(peripheralChip, {'background-color': hex(tile), 'color': ink.text});
+    css += rule(`${peripheralChip}.andromeda-qs-peripheral-low`, {'color': hex(c.error)});
     for (const [state, alpha] of [['hover', 0.08], ['focus', 0.08], ['active', 0.12]]) {
         css += rule(`.quick-settings-system-item .andromeda-qs-toolbar-button:${state}`,
             {'background-color': rgba(c.onSurface, alpha)});
         css += rule(`.quick-settings-system-item .andromeda-qs-toolbar-button.andromeda-qs-battery:${state}`,
             {'background-color': tileLayer(tile, c.onSurface, scheme, alpha)});
+        css += rule(`${peripheralChip}:${state}`, {'background-color': tileLayer(tile, c.onSurface, scheme, alpha)});
     }
     css += rule('.quick-settings-system-item .andromeda-qs-toolbar-button.andromeda-qs-battery:insensitive',
         {'background-color': hex(tile), 'color': ink.text});

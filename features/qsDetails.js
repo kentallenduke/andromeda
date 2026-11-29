@@ -103,6 +103,14 @@ function watchNetworkDevice(network, sync) {
     };
 }
 
+export function launchSettingsPanel(panel, ...args) {
+    const app = Shell.AppSystem.get_default().lookup_app('org.gnome.Settings.desktop');
+    const params = new GLib.Variant('av', [new GLib.Variant('(sav)',
+        [panel, args.map(arg => new GLib.Variant('s', arg))])]);
+    Main.panel.closeQuickSettings();
+    app?.activate_action('launch-panel', params, 0, -1, null).catch(logError);
+}
+
 export class QSDetails {
     constructor(menu, sliderTypes, isRevealing = () => false, onLayoutSettled = null) {
         this._sliderTypes = sliderTypes;
@@ -2861,13 +2869,8 @@ export class QSDetails {
     }
 
     _openSettings(panel, ...args) {
-        if (this._restricted())
-            return;
-        const app = Shell.AppSystem.get_default().lookup_app('org.gnome.Settings.desktop');
-        const params = new GLib.Variant('av', [new GLib.Variant('(sav)',
-            [panel, args.map(arg => new GLib.Variant('s', arg))])]);
-        Main.panel.closeQuickSettings();
-        app?.activate_action('launch-panel', params, 0, -1, null).catch(logError);
+        if (!this._restricted())
+            launchSettingsPanel(panel, ...args);
     }
 
     _decorateRow(row) {

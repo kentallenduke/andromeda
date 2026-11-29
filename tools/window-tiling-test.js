@@ -243,10 +243,10 @@ const splitGLib = {SOURCE_REMOVE: GLib.SOURCE_REMOVE, PRIORITY_DEFAULT: GLib.PRI
     },
     source_remove(id) { assert(liveTimeouts.delete(id)); },
 };
-const {clampSplitCenter, SplitDivider, animationsEnabled} = new Function(
+const {clampSplitCenter, splitAtCenter, SplitDivider, animationsEnabled} = new Function(
     'Cairo', 'Atk', 'Clutter', 'GObject', 'Shell', 'St', 'GLib',
     'Meta', 'global', 'matches', 'minFrameSize', 'tileRect', 'logError', 'liveAppIcon', 'appWindowRadius',
-    plain(read('lib/splitDivider.js')) + '\nreturn {clampSplitCenter, SplitDivider, animationsEnabled};')(
+    plain(read('lib/splitDivider.js')) + '\nreturn {clampSplitCenter, splitAtCenter, SplitDivider, animationsEnabled};')(
     Cairo, {StateType: {HORIZONTAL: 1}}, Clutter, {registerClass: type => type},
     {WindowTracker: {get_default: () => ({get_window_app: () => null})}}, St, splitGLib, {LaterType: MetaLaterType},
     {stage, compositor}, matches, minFrameSize, tileRect, error => errors.push(error),
@@ -494,16 +494,21 @@ class Preview extends Actor {
 }
 class Resize extends WindowResize {
     enable() { super.enable(); this.moves = []; }
+    prepare(window, target, source, monitor, options) {
+        // Most geometry tests do not drive Clutter's paint clock.
+        if (monitor != null && !options && !this.realRestore && !this.realDesktopPreview)
+            return {mock: true, source: copyRect(source), monitor};
+        return super.prepare(window, target, source, monitor, options);
+    }
     unmaximize(window, preview, target) {
-        if (preview || this.realRestore)
+        if (preview && !preview.mock || this.realRestore)
             return super.unmaximize(window, preview, target);
         window.unmaximize();
         return Promise.resolve();
     }
-    move(window, rect, source, tolerance, preview, hold) {
+    move(window, rect, source, tolerance, preview, hold, onTimeout) {
         this.moves.push({rect: copyRect(rect), source, preview});
-        // Desktop paths use the geometry wait. Picks exercise the real snapshot path.
-        return super.move(window, rect, this.realRestore ? source : null, tolerance, preview, hold);
+        return super.move(window, rect, this.realRestore ? source : null, tolerance, preview, hold, onTimeout);
     }
     disable() { super.disable(); this.disabled = true; }
 }
@@ -626,13 +631,13 @@ const Meta = {WindowType: {NORMAL: 0}, MaximizeFlags: {HORIZONTAL: 1, VERTICAL: 
 const {WindowTilingFeature, cornerAt} = new Function(
     'Clutter', 'GLib', 'Meta', 'Mtk', 'Shell', 'St', 'Main', 'TilePreview',
     'MonitorGroup', 'LayoutPicker', 'pickerGeometry', 'pickerState', 'copyRect', 'matches', 'minFrameSize', 'tileRect', 'WindowResize',
-    'WindowTileState', 'SplitDivider', 'clampSplitCenter', 'filletCorners', 'WindowFillets',
+    'WindowTileState', 'SplitDivider', 'clampSplitCenter', 'splitAtCenter', 'filletCorners', 'WindowFillets',
     'appWindowRadius', 'taskbarFilletRects', 'global', 'logError',
     ['lib/hiddenWindows.js', 'lib/topBars.js', 'features/windowTiling.js'].map(path => plain(read(path))).join('\n') +
     '\nreturn {WindowTilingFeature, cornerAt};')(
     Clutter, {SOURCE_REMOVE: false}, Meta, Mtk, {ActionMode: {NORMAL: 1, OVERVIEW: 2}}, St, Main, Preview,
     MonitorGroup, LayoutPicker, pickerGeometry, pickerState, copyRect, matches, minFrameSize, tileRect, Resize, WindowTileState,
-    SplitDivider, clampSplitCenter, filletCorners, WindowFillets,
+    SplitDivider, clampSplitCenter, splitAtCenter, filletCorners, WindowFillets,
     appWindowRadius, taskbarFilletRects, globals, error => errors.push(error));
 class Window extends Signals {
     constructor() {
@@ -782,6 +787,140 @@ function paintedSnapshotRect(snapshot) {
 function paintSnapshotFrame() {
     stage.emit('after-paint', stageView);
     stage.emit('after-update', stageView);
+}
+
+async function testDesktopTilePreview() {
+    const f = fixture(true, true);
+    const {feature, window: left} = f;
+    const right = new Window();
+    const group = globals.window_group;
+    group.add_child(right.actor);
+    group.add_child(left.actor);
+    windows.unshift(right);
+    display.emit('window-created', right);
+    await feature.tile(right, 'right');
+    flush();
+
+    const resize = feature._resize;
+    resize.realDesktopPreview = true;
+    const floating = left.get_frame_rect();
+    begin(f);
+    pointer = [monitor.x, 600];
+    shellwm.emit('show-tile-preview', left, tileRect(area, 'left'), 0);
+    flush();
+    assert.equal(feature._drag?.zone?.side, 'left');
+    left.flags = Meta.MaximizeFlags.VERTICAL;
+    left.frame = tileRect(area, 'left');
+    const nativeFrame = left.get_frame_rect();
+    const actor = left.actor;
+    actor.freeze();
+    actor.__animationInfo = {oldRect: floating, clone: new Actor(), frozen: true};
+    wm._resizePending.add(actor);
+    const move = left.move_resize_frame.bind(left);
+    let configure;
+    left.move_resize_frame = (...args) => { configure = args; };
+    const unmaximize = left.unmaximize.bind(left);
+    left.unmaximize = () => {
+        const preview = resize.animations.get(left);
+        assert(preview?.snapshot && !actor.__animationInfo, 'finish the native effect and capture before unmaximize');
+        assert.deepEqual(preview.snapshot.content, nativeFrame, 'capture the current frame');
+        assert.deepEqual(paintedSnapshotRect(preview.snapshot), nativeFrame);
+        left.nativeRestore = floating;
+        unmaximize();
+        shellwm.emit('size-changed', actor);
+    };
+    const prepare = resize.prepare.bind(resize);
+    resize.prepare = (window, target, source, monitor) => {
+        assert.equal(monitor, 0, 'a plain half drop prepares a snapshot on the destination monitor');
+        assert.deepEqual(source, nativeFrame);
+        return prepare(window, target, source, monitor);
+    };
+
+    display.emit('grab-op-end', left, Meta.GrabOp.MOVING);
+    flush();
+    await settle();
+    assert(configure, 'the tile request follows the native restore');
+    const preview = resize.animations.get(left);
+    const target = tileRect(area, 'left', {gap: 10});
+    assert.deepEqual(feature.getPendingTileRect(left), target);
+    flush();
+    const divider = feature._dividers.get(0);
+    assert(divider?.hasPair(left, right) && divider.visible, 'both requests are enough to show the divider');
+    let picks = 0, relayouts = 0;
+    divider.pick_box = divider._hit.pick = () => { picks++; };
+    divider.queue_relayout = () => { relayouts++; };
+    divider.vfunc_pick({});
+    assert.equal(picks, 0, 'a pending divider picks neither the bar nor the handle');
+    divider.setPending(true);
+    assert.equal(relayouts, 0, 'unchanged pickability keeps the current layout');
+    paintSnapshotFrame();
+    preview.motion.advance(50);
+    assert(!matches(paintedSnapshotRect(preview.snapshot), nativeFrame, 0) && !preview.acked,
+        'the snapshot moves before a slow client configures');
+    move(...configure);
+    flush();
+    divider.vfunc_pick({});
+    assert.equal(picks, 2, 'the bar and handle resume picking as soon as the frames match');
+    assert(relayouts > 0, 'the pickability change queues a stationary-pointer repick');
+    preview.motion.advance(preview.motion.duration);
+    preview.fade.advance(preview.fade.duration);
+    await settle();
+    assert.deepEqual(feature.getFloatingFrame(left), floating);
+    right.emit('unmanaged');
+    stop(f);
+}
+
+async function testLateDesktopTile(side, lateMatch) {
+    const f = fixture(true, true);
+    const {feature, window} = f;
+    const floating = window.get_frame_rect();
+    const right = new Window();
+    const group = globals.window_group;
+    group.add_child(right.actor);
+    group.add_child(window.actor);
+    windows.unshift(right);
+    display.emit('window-created', right);
+    await feature.tile(right, 'right');
+    const resize = feature._resize;
+    resize.realDesktopPreview = true;
+    const move = window.move_resize_frame.bind(window);
+    let configure;
+    window.move_resize_frame = (...args) => { configure = args; };
+    const done = feature.tile(window, side);
+    const animation = resize.animations.get(window);
+    const state = feature._windows.get(window);
+    const snapshot = animation.snapshot;
+    paintSnapshotFrame();
+    animation.motion.advance(animation.motion.duration);
+    flush();
+    expireResizeTimeout(animation.waitId);
+    assert.deepEqual(state.tile.awaiting, floating, 'a timeout on the pre-request frame remembers it');
+    assert(snapshot.opacity === 255 && !snapshot.destroyed && animation.fade.is_playing(),
+        'the timed-out snapshot fades instead of disappearing');
+    animation.fade.advance(animation.fade.duration);
+    await done;
+    flush();
+    assert(!feature.getPendingTileRect(window) && !feature._dividers.size && snapshot.destroyed);
+    assert.deepEqual(state.tile.awaiting, floating, 'sync retains a tile awaiting a late configure');
+    window.emit('position-changed');
+    assert.deepEqual(state.tile.awaiting, floating, 'redundant geometry signals retain the tile');
+
+    if (lateMatch) {
+        move(...configure);
+        flush();
+        assert.equal(feature.getTile(window), side, 'a late matching frame adopts the tile');
+        assert.equal(state.tile.awaiting, undefined);
+        assert.deepEqual(feature.getFloatingFrame(window), floating, 'the late configure preserves the floating frame');
+        if (side === 'left')
+            assert(feature._dividers.get(0)?.hasPair(window, right), 'the late match restores the divider');
+    } else {
+        move(true, floating.x + 10, floating.y, floating.width, floating.height);
+        flush();
+        assert.equal(state.tile, null, 'a different frame abandons the timed-out tile');
+        assert(!feature._dividers.size);
+    }
+    right.emit('unmanaged');
+    stop(f);
 }
 
 async function testPickResize(outcome) {
@@ -936,7 +1075,12 @@ async function testPickResize(outcome) {
         }
         switch (outcome) {
         case 'timeout':
-        case 'refused': expireResizeTimeout(pick.waitId); break;
+        case 'refused':
+            pick.motion.advance(pick.motion.duration);
+            expireResizeTimeout(pick.waitId);
+            assert(!snapshot.destroyed && pick.fade?.is_playing(), 'the timeout starts a fade');
+            pick.fade.advance(pick.fade.duration);
+            break;
         case 'unmanaged': window.emit('unmanaged'); break;
         case 'killed': shellwm.emit('kill-window-effects', actor); break;
         case 'destroyed':
@@ -1142,19 +1286,31 @@ for (const [phase, outcomes] of [
             moving(...configure);
             flush();
             if (outcome === 'animated ack') {
-                assert.equal(actor.stockStarts, 1);
-                wm._sizeChangeWindowDone(shellwm, actor);
+                const animation = resize.animations.get(window);
+                assert(animation.acked && !actor.stockStarts, 'the tile acknowledgement hands off the snapshot');
+                paintSnapshotFrame();
+                animation.motion.advance(animation.motion.duration);
+                animation.fade.advance(animation.fade.duration);
             }
             break;
         case 'refused': {
             const animation = resize.animations.get(window);
             window.move_resize_frame = moving;
+            animation.motion.advance(animation.motion.duration);
             expireResizeTimeout(animation.waitId);
+            animation.fade.advance(animation.fade.duration);
             assert.equal(await done, false);
             break;
         }
-        case 'animated timeout': expireResizeTimeout(resize.animations.get(window).waitId); break;
-        case 'plain timeout': expireResizeTimeout(resize._waits.get(window).id); break;
+        case 'animated timeout': {
+            const animation = resize.animations.get(window);
+            paintSnapshotFrame();
+            animation.motion.advance(animation.motion.duration);
+            expireResizeTimeout(animation.waitId);
+            animation.fade.advance(animation.fade.duration);
+            break;
+        }
+        case 'plain timeout': expireResizeTimeout(resize.animations.get(window).waitId); break;
         case 'kill': shellwm.emit('kill-window-effects', actor); break;
         case 'unmanaged': window.emit('unmanaged'); break;
         case 'destroy': actor.destroy(); break;
@@ -1693,8 +1849,8 @@ async function testSplitSwap() {
             for (const split of [0.5, 0.3, 0.7, 33 / 128]) {
                 const divider = await formPair(split);
                 const center = divider._center;
-                // At 1600 px, 33/128 rounds 412.5 up and the rounded edge mirrors to 1187.
-                const mirrored = width === 1600 && split === 33 / 128 ? 1187 / width : 1 - split;
+                const mirroredCenter = split === 0.5 ? center : area.x + width - (center - area.x);
+                const mirrored = split === 0.5 ? 0.5 : (mirroredCenter - area.x) / width;
                 const before = [copyRect(left.frame), copyRect(right.frame)];
                 const moves = feature._resize.moves.length;
                 // The bar and its inner-edge overlap can swap even away from the handle.
@@ -1722,7 +1878,7 @@ async function testSplitSwap() {
                 assert.equal(feature.getSplit(right), mirrored);
                 assert.deepEqual(right.frame, tileRect(area, 'left', {split: mirrored, gap}));
                 assert.deepEqual(left.frame, tileRect(area, 'right', {split: mirrored, gap}));
-                assert.equal(divider._center, split === 0.5 ? center : area.x + width - (center - area.x));
+                assert.equal(divider._center, mirroredCenter);
                 assert(Math.abs(left.frame.width - before[0].width) <= 1 &&
                     Math.abs(right.frame.width - before[1].width) <= 1, 'each window keeps its width within one pixel');
                 assert.equal(left.frame.x - right.frame.x - right.frame.width, gap);
@@ -1730,6 +1886,47 @@ async function testSplitSwap() {
                 assert.deepEqual(feature.getFloatingFrame(right), floatRight);
                 assert(group.children.slice(-3).every((actor, i) => actor === [left.actor, right.actor, divider][i]),
                     'swapping preserves the window stack');
+            }
+            const mid = area.x + Math.floor(width / 2);
+            const detent = 8 * scale;
+            for (const offset of [-detent - 1, -detent, detent, detent + 1]) {
+                const target = mid + offset;
+                const inDetent = Math.abs(offset) <= detent;
+                const divider = await formPair(0.4);
+                send(divider, 'BUTTON_PRESS', 800, divider._center, handleY);
+                send(divider, 'BUTTON_RELEASE', 810, target, handleY);
+                await settle();
+                const landed = inDetent ? mid : target;
+                assert.equal(divider._center, landed, 'release applies the center detent');
+                assert.equal(feature.getSplit(left), inDetent ? 0.5 : (target - area.x) / width);
+
+                const offCenter = await formPair((target - area.x) / width);
+                click(offCenter, 1200, target, barY);
+                click(offCenter, 1300, target, barY);
+                await finishSwap(offCenter);
+                const mirrored = inDetent ? mid : area.x + width - (target - area.x);
+                const split = inDetent ? 0.5 : (mirrored - area.x) / width;
+                assert.equal(offCenter._center, mirrored, 'swap equalizes inside the detent and mirrors outside it');
+                assert.equal(feature.getSplit(left), split);
+                assert.equal(feature.getSplit(right), split);
+                assert.deepEqual(left.frame, tileRect(area, 'right', {split, gap}));
+                assert.deepEqual(right.frame, tileRect(area, 'left', {split, gap}));
+            }
+            // Review: a stationary double-click on the handle of a bar just off the middle still swaps.
+            const near = await formPair((mid + 5 * scale - area.x) / width);
+            click(near, 3000, near._center, handleY);
+            click(near, 3100, near._center, handleY);
+            await finishSwap(near);
+            assert.equal(feature.getTile(left), 'right', 'a stationary double-click near the middle swaps');
+            assert.equal(near._center, mid, 'the swap near the middle equalizes the pair');
+            assert.equal(feature.getSplit(left), 0.5);
+            const first = mid + 40, second = area.x + width - (first - area.x);
+            const divider = await formPair((first - area.x) / width);
+            for (let i = 0; i < 10; i++) {
+                click(divider, 2000 + i * 500, divider._center, barY);
+                click(divider, 2100 + i * 500, divider._center, barY);
+                await finishSwap(divider);
+                assert.equal(divider._center, i % 2 === 0 ? second : first, 'repeated swaps preserve the rounded centers');
             }
         }
     }
@@ -1745,20 +1942,24 @@ async function testSplitSwap() {
     assert.equal(feature._resize.moves.length, moves, 'presses outside either threshold do not swap');
     send(divider, 'BUTTON_PRESS', 1300, center, handleY);
     assert.equal(stage.grabActor, divider, 'the first handle press still grabs for a drag');
-    send(divider, 'BUTTON_RELEASE', 1310, center + 1, handleY);
-    assert.equal(feature._resize.moves.length, moves, 'sub-threshold drag commits nothing');
+    send(divider, 'MOTION', 1305, center + 5, handleY);
+    flush();
+    send(divider, 'BUTTON_RELEASE', 1310, center + 5, handleY);
+    assert.equal(feature._resize.moves.length, moves, 'a 5 px wobble at the detent commits nothing');
     click(divider, 1400, center, handleY);
     assert(divider.committing, 'the second handle press swaps after a no-op drag');
     assert(divider._veils.every(veil => !veil.visible), 'the swap clears the first click’s fading veils');
     await finishSwap(divider);
+    assert.equal(divider._center, center);
+    assert.equal(feature.getSplit(left), 0.5);
 
     moves = feature._resize.moves.length;
     send(divider, 'BUTTON_PRESS', 1500, center, handleY);
-    send(divider, 'BUTTON_RELEASE', 1510, center + 4, handleY);
-    click(divider, 1520, center + 4, handleY);
+    send(divider, 'BUTTON_RELEASE', 1510, center + 20, handleY);
+    click(divider, 1520, center + 20, handleY);
     await settle();
     assert.equal(feature._resize.moves.length - moves, 2, 'only the drag resizes the windows');
-    click(divider, 1530, center + 4, handleY);
+    click(divider, 1530, center + 20, handleY);
     assert(!divider.committing, 'a real drag cannot be the first click of a swap');
     assert.equal(feature.getTile(left), 'right');
 
@@ -1808,6 +2009,19 @@ async function testSplitSwap() {
         }
         left.move_resize_frame = move;
     }
+    assert.equal(area.width % 2, 1, 'exercise the odd-pixel retry');
+    divider = await formPair(0.4);
+    const centered = tileRect(area, 'left', {gap: 10});
+    const move = left.move_resize_frame;
+    left.move_resize_frame = function (user, x, y, width, height) {
+        left.move_resize_frame = move;
+        move.call(this, user, x, y, centered.width, height);
+    };
+    const retry = feature._commitSplit(0, divider, {left, right}, 0.6);
+    feature._resize.finish(left);
+    assert.equal(await retry, 0.5, 'a retry at the odd midpoint stores the canonical split');
+    assert.deepEqual(left.frame, centered);
+    assert.deepEqual(right.frame, tileRect(area, 'right', {gap: 10}));
     right.emit('unmanaged');
     stop(f);
     area.width = originalWidth;
@@ -2575,7 +2789,7 @@ async function run() {
             assert.equal(f.window.frame.height, floating.height);
         } else {
             assert.equal(state.tile.side, side);
-            assert.deepEqual(f.feature._resize.moves[0].source, floating, 'existing resize path keeps the drop frame');
+            assert.deepEqual(f.feature._resize.moves[0].preview.source, floating, 'snapshot starts at the drop frame');
             begin(f, [f.window.frame.x + 50, f.window.frame.y + 10]);
             pointer = [pointer[0] + 20, pointer[1] + 20];
             cursor.emit('position-invalidated'); flush();
@@ -2600,7 +2814,7 @@ async function run() {
             const source = copyRect(f.window.frame);
             assert.equal(await f.feature.tileQuarter(f.window, corner), true);
             assert.deepEqual(f.window.frame, tileRect(layout.getWorkAreaForMonitor(monitorIndex), corner));
-            assert.deepEqual(f.feature._resize.moves.at(-1).source, source, 'the menu uses the same animation helper');
+            assert.deepEqual(f.feature._resize.moves.at(-1).preview.source, source, 'the menu uses the same snapshot path');
             assert.equal(f.feature.getQuarter(f.window), corner);
             assert.deepEqual(f.feature._windows.get(f.window).floating, floating, 'retiling keeps the original floating size');
         }
@@ -3051,6 +3265,11 @@ async function run() {
     area.y -= 24;
     area.height += 24;
     await testSplitSwap();
+    await testDesktopTilePreview();
+    for (const side of ['left', 'top-left']) {
+        await testLateDesktopTile(side, true);
+        await testLateDesktopTile(side, false);
+    }
     await testSplitLiveResize();
     await testSplitAutomaticPlaceholder();
     await testSplitDeskSwitch();

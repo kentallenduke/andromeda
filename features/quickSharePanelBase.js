@@ -70,6 +70,32 @@ export function releaseChipWidth(chip) {
     chip.container.clip_to_allocation = false;
 }
 
+export function prepareChipArrival(chip) {
+    const {container} = chip;
+    chip._unclippedWidth = Math.round(chip.get_preferred_width(-1)[1]);
+    chip.setSensitive(false);
+    container.clip_to_allocation = true;
+    container.width = 0;
+    chip.offscreen_redirect = Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY;
+    chip.opacity = 0;
+}
+
+export function animateChipLeave(chip, width, finish) {
+    const {container} = chip;
+    container.remove_all_transitions();
+    chip.remove_all_transitions();
+    chip.setSensitive(false);
+    container.clip_to_allocation = true;
+    container.width = width;
+    chip._unclippedWidth ??= Math.round(chip.get_preferred_width(-1)[1]);
+    chip.offscreen_redirect = Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY;
+    chip.ease({opacity: 0, duration: 100, mode: Clutter.AnimationMode.LINEAR});
+    easeChipWidth(container, 0, finished => {
+        if (finished)
+            finish();
+    });
+}
+
 function releasePressedButtons(actor) {
     if (actor instanceof St.Button && actor.pressed)
         actor.fake_release();
@@ -252,15 +278,9 @@ export class QuickSharePanelBase {
 
     _queueChipArrival() {
         const chip = this._chip;
-        const {container} = chip;
         // Both panels set their first label before the chip's first allocation.
         // Paint the collapsed bin once before asking Clutter to ease its width.
-        chip._unclippedWidth = Math.round(chip.get_preferred_width(-1)[1]);
-        chip.setSensitive(false);
-        container.clip_to_allocation = true;
-        container.width = 0;
-        chip.offscreen_redirect = Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY;
-        chip.opacity = 0;
+        prepareChipArrival(chip);
         // Run after the popup's warm-paint handler, even when the receive
         // chip was queued before the panel opened.
         this._chipArrivalPaint = global.stage.connect_after('after-paint', () => {
@@ -340,18 +360,7 @@ export class QuickSharePanelBase {
             delete statusArea[role];
         chip.connectObject('destroy', forget, this);
         container.connectObject('destroy', forget, this);
-        container.remove_all_transitions();
-        chip.remove_all_transitions();
-        chip.setSensitive(false);
-        container.clip_to_allocation = true;
-        container.width = width;
-        chip._unclippedWidth ??= Math.round(chip.get_preferred_width(-1)[1]);
-        chip.offscreen_redirect = Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY;
-        chip.ease({opacity: 0, duration: 100, mode: Clutter.AnimationMode.LINEAR});
-        easeChipWidth(container, 0, finished => {
-            if (finished)
-                finish();
-        });
+        animateChipLeave(chip, width, finish);
     }
 
     showUnfocused() {

@@ -974,8 +974,11 @@ async function settle() {
     };
     const authorize = (action, request, options) => checkPolkitAction(action, request, {...options, bus: authority});
     const Pages = new Function('Adw', 'Gtk', 'Gio', 'Config', 'GalaxyView', 'checkPolkitAction', 'DEVELOPER_MODE_ACTION',
-        'ALLOWED_EXTENSIONS', `${source('prefsPages.js')}\nreturn PreferencesPages;`)(Adw, Gtk, Gio,
-        {PACKAGE_VERSION: '51'}, Widget, authorize, DEVELOPER_MODE_ACTION, ALLOWED_EXTENSIONS);
+        'ALLOWED_EXTENSIONS', 'DEVELOPER_MODE_KEY', 'UpdatesPreferences', 'PublishPreferences',
+        `${source('prefsPages.js')}\nreturn PreferencesPages;`)(Adw, Gtk, Gio,
+        {PACKAGE_VERSION: '51'}, Widget, authorize, DEVELOPER_MODE_ACTION, ALLOWED_EXTENSIONS, DEVELOPER_MODE,
+        class { group = new Widget({title: 'Updates'}); },
+        class { group = new Widget({title: 'Publish update', visible: false}); });
     const pages = new Pages({metadata: {version: 1}});
     pages._settings = settings;
     pages._switch = (_settings, _key, title) => new Widget({title});
@@ -984,9 +987,10 @@ async function settle() {
     pages._createStartupGroup = () => new Widget({title: 'Startup'});
     const about = pages._createAboutPage();
     const lock = pages._createLockPage(settings);
-    equal(about.children.map(({title}) => title), ['', 'Details', 'Developer'], 'Developer is the last About group');
+    equal(about.children.map(({title}) => title), ['', 'Updates', 'Details', 'Developer', 'Publish update'],
+        'About puts Updates above Details and Publish update below Developer');
     equal(lock.children.at(-1).children[0].title, 'Uninstall Andromeda', 'Uninstall is the last Lock & Login group');
-    const [row] = about.children.at(-1).children;
+    const [row] = about.children.at(-2).children;
     row.active = true;
     assert(!settings.get_boolean(DEVELOPER_MODE) && !authority.checks.length, 'Switch opens a warning before authentication');
     equal([dialogs[0].default_response, dialogs[0].close_response, dialogs[0].appearance],

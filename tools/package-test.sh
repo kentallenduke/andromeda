@@ -277,6 +277,8 @@ entrypoint = staged(paths['helper'])
 assert entrypoint.resolve() == helper / 'andromeda-admin', entrypoint
 expected_files = {entrypoint: 0o755, policy: 0o644, helper / 'paths.json': 0o644,
                   extension / 'gdm-helper-path': 0o644, extension / 'paths.json': 0o644,
+                  extension / 'build-info.json': 0o644,
+                  staged('/usr/libexec/andromeda/andromeda-update'): 0o755,
                   helper / 'treehash.py': 0o644, helper / 'verify.py': 0o644,
                   helper / 'browser_packages.py': 0o644,
                   helper / 'install-greeter-assets.js': 0o644,
@@ -297,6 +299,13 @@ for directory in stage.rglob('*'):
 assert json.loads((helper / 'paths.json').read_text()) == paths
 assert json.loads((extension / 'paths.json').read_text()) == paths
 assert (extension / 'gdm-helper-path').read_text().strip() == paths['helper']
+build_info = json.loads((extension / 'build-info.json').read_text())
+assert set(build_info) == {'commit', 'date', 'ref', 'origin'}
+if (source / '.git').exists():
+    assert [build_info['commit'], build_info['date']] == command(
+        'git', '-C', source, 'log', '-1', '--format=%H%n%cI').splitlines()
+else:
+    assert all(value is None for value in build_info.values()), build_info
 actions = ET.parse(policy).getroot()
 action = actions.find("action[@id='io.github.kentallenduke.Andromeda.admin']")
 assert action.find('annotate').text == paths['helper']
@@ -307,6 +316,10 @@ assert setup.findtext("annotate[@key='org.freedesktop.policykit.exec.path']") ==
 assert setup.findtext("annotate[@key='org.freedesktop.policykit.exec.argv1']") == 'setup'
 assert setup.findtext('defaults/allow_active') == 'auth_admin'
 assert all(text in setup.findtext('message') for text in ('login screen', 'boot animation', 'required apps', 'Swoop Share Wi-Fi Direct access'))
+update = actions.find("action[@id='io.github.kentallenduke.Andromeda.install-update']")
+assert update.findtext("annotate[@key='org.freedesktop.policykit.exec.path']") == str(libexecdir / 'andromeda/andromeda-admin')
+assert update.findtext("annotate[@key='org.freedesktop.policykit.exec.argv1']") == 'install-update'
+assert [entry.text for entry in update.find('defaults')] == ['auth_admin'] * 3
 wifi = actions.find("action[@id='io.github.kentallenduke.Andromeda.wifi-direct']")
 assert wifi.findtext('annotate') == '/usr/libexec/andromeda/andromeda-wifi-direct'
 if helper != wifi_dir:

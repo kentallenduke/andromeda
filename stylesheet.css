@@ -53,12 +53,12 @@
     color: #ff7800;
 }
 
-/* Use box spacing for even icon gaps, preserving the stock outer margins. */
+/* The status-icons feature sets each glyph gap through the leaf's inline margin. */
 #panel .panel-button .andromeda-status-indicators,
-#panel .panel-button .andromeda-status-indicators .panel-status-indicators-box,
+#panel .panel-button .andromeda-status-indicators StBoxLayout,
 .andromeda-secondary-bar .andromeda-status-indicators,
-.andromeda-secondary-bar .andromeda-status-indicators .panel-status-indicators-box {
-    spacing: 6px;
+.andromeda-secondary-bar .andromeda-status-indicators StBoxLayout {
+    spacing: 0;
 }
 
 #panel .panel-button .andromeda-status-indicators,
@@ -66,7 +66,6 @@
     padding-left: 0;
 }
 
-#panel .panel-button .andromeda-status-indicators .power-status.panel-status-indicators-box,
 .andromeda-secondary-bar .power-status.panel-status-indicators-box {
     spacing: 0;
 }
@@ -74,11 +73,6 @@
 #panel .panel-button .andromeda-status-indicators .system-status-icon,
 .andromeda-secondary-bar .andromeda-status-indicators .system-status-icon {
     margin: 0;
-}
-
-#panel .panel-button .andromeda-status-indicators .power-status > .system-status-icon,
-.andromeda-secondary-bar .andromeda-status-indicators .power-status > .system-status-icon {
-    margin-right: 4px;
 }
 
 /* Clipboard and Stash share a fixed toolbar above their content. */
@@ -2864,7 +2858,22 @@
 
 /* Spec 01: compact toolbar and anchored power dropdown. */
 .andromeda-runtime .quick-settings-system-item { padding: 0; }
-.quick-settings-system-item > StBoxLayout.andromeda-qs-toolbar { spacing: 4px; min-height: 36px; }
+.quick-settings-system-item .andromeda-qs-toolbar { spacing: 4px; min-height: 36px; }
+.andromeda-qs-toolbar-container,
+.andromeda-qs-peripheral-batteries { spacing: 8px; }
+.andromeda-qs-peripheral-scroll { max-width: 344px; -st-hfade-offset: 12px; }
+.andromeda-qs-peripheral-chip {
+    min-height: 28px; padding: 0 10px; border-radius: 14px;
+    font-size: 13px; font-weight: 500;
+    background-color: #35382b; color: #e3e3e3;
+}
+.andromeda-static-dark .andromeda-qs-peripheral-chip { background-color: #202020; }
+.andromeda-static-light .andromeda-qs-peripheral-chip { background-color: #e2e2e2; color: #1f1f1f; }
+.andromeda-qs-peripheral-chip.andromeda-qs-peripheral-low { color: #ffb4ab; }
+.andromeda-static-light .andromeda-qs-peripheral-chip.andromeda-qs-peripheral-low { color: #ba1a1a; }
+.andromeda-qs-peripheral-content { spacing: 4px; }
+.andromeda-qs-peripheral-content StIcon { icon-size: 16px; color: inherit; }
+.andromeda-qs-peripheral-content StIcon.andromeda-qs-peripheral-bolt { icon-size: 12px; }
 .andromeda-qs-toolbar-button {
     min-width: 36px; height: 36px; padding: 0; border-radius: 18px;
     background-color: transparent;

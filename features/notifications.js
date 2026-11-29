@@ -20,6 +20,7 @@ import {NotificationBanner} from './notificationBanner.js';
 import {makeSwipeDismissable} from './swipeDismiss.js';
 import {TraySwipeMotion} from './traySwipeMotion.js';
 import {holdStable, stable} from '../lib/a11y.js';
+import {peripheralPowerBatteryNotification} from '../lib/alertSounds.js';
 import {bindCardScrollbar} from '../lib/cardScrollbar.js';
 import {placeInStatusArea} from '../lib/panelOrder.js';
 import {PullDownMenu} from '../lib/pullDownMenu.js';
@@ -40,6 +41,56 @@ import {watchAppIdentity} from '../lib/appIdentity.js';
 function sourceApp(source) {
     const app = source?.app ?? source?._app;
     return app instanceof Shell.App ? app : null;
+}
+
+export function watchPeripheralPowerNotifications() {
+    const tray = Main.messageTray;
+    const owner = {};
+    const sources = new Map();
+    const watch = (_tray, source) => {
+        const original = source.processNotification;
+        if (typeof original !== 'function' || sources.has(source))
+            return;
+        const descriptor = Object.getOwnPropertyDescriptor(source, 'processNotification');
+        // The FDO daemon has filled in the icon and title here, but has yet to
+        // insert a card or request a banner. This also works with the stock tray.
+        const processNotification = (notification, appName, ...args) => {
+            if (!sources.has(source) || !peripheralPowerBatteryNotification(notification, appName))
+                return original.call(source, notification, appName, ...args);
+            notification.destroy();
+            if (sources.has(source) && !source.notifications.length)
+                source.destroy();
+        };
+        Object.defineProperty(source, 'processNotification', {
+            configurable: descriptor?.configurable ?? true,
+            enumerable: descriptor?.enumerable ?? false,
+            writable: true,
+            value: processNotification,
+        });
+        sources.set(source, descriptor);
+    };
+    const restore = source => {
+        const descriptor = sources.get(source);
+        if (!sources.delete(source))
+            return;
+        if (descriptor)
+            Object.defineProperty(source, 'processNotification', descriptor);
+        else
+            delete source.processNotification;
+    };
+    tray.connectObject('source-added', watch, 'source-removed', (_tray, source) => restore(source), owner);
+    for (const source of tray.getSources()) {
+        watch(tray, source);
+        for (const notification of [...source.notifications]) {
+            if (peripheralPowerBatteryNotification(notification, source.title ?? ''))
+                notification.destroy();
+        }
+    }
+    return () => {
+        tray.disconnectObject(owner);
+        for (const source of sources.keys())
+            restore(source);
+    };
 }
 
 // Three fingers open/close the tray; four control Quick Settings. Spec 25:

@@ -22,15 +22,15 @@ export default class AndromedaPreferences extends ExtensionPreferences {
         let focusRow = null;
         let mappedSignal = 0;
         let focusTick = 0;
-        let cancelPermissionWait = null;
+        let cancelRowWait = null;
         let searchMappedSignal = 0;
         let searchIdle = 0;
         let aboutSubpage = null;
         let navigationView = null;
         let poppedSignal = 0;
         const cancelFocus = () => {
-            cancelPermissionWait?.();
-            cancelPermissionWait = null;
+            cancelRowWait?.();
+            cancelRowWait = null;
             if (mappedSignal)
                 focusRow.disconnect(mappedSignal);
             if (focusTick)
@@ -81,9 +81,10 @@ export default class AndromedaPreferences extends ExtensionPreferences {
                 navigationView = aboutSubpage.get_parent();
                 poppedSignal = navigationView.connect('popped', (_view, page) => {
                     if (page === aboutSubpage) {
+                        cancelFocus();
+                        pages.closeAboutSubpage();
                         aboutSubpage = null;
                         window.search_enabled = true;
-                        cancelFocus();
                     }
                 });
             }
@@ -161,23 +162,39 @@ export default class AndromedaPreferences extends ExtensionPreferences {
             const entry = SETTINGS_INDEX.find(candidate => candidate.id === rowId && candidate.page === pageName);
             if (!entry)
                 return;
-            const findRow = (title, widget, expanders = []) => {
-                if (widget instanceof Adw.PreferencesRow && widget.title === title)
+            const findRow = (title, widget, expanders = [], byName = false) => {
+                if (byName && widget.visible === false)
+                    return null;
+                if (widget instanceof Adw.PreferencesRow && (byName ? widget.name : widget.title) === title)
                     return {row: widget, expanders};
                 const parents = widget instanceof Adw.ExpanderRow ? [...expanders, widget] : expanders;
                 for (let child = widget.get_first_child(); child; child = child.get_next_sibling()) {
-                    const target = findRow(title, child, parents);
+                    const target = findRow(title, child, parents, byName);
                     if (target)
                         return target;
                 }
                 return null;
             };
+            if (entry.aboutSection) {
+                let active = true;
+                cancelRowWait = () => active = false;
+                Promise.resolve(pages.whenAboutReady(entry.aboutSection)).then(() => {
+                    if (!active)
+                        return;
+                    cancelRowWait = null;
+                    const target = entry.aboutSection === 'updates'
+                        ? findRow(entry.title, page) ?? findRow('update-status', page, [], true)
+                        : findRow('publish-update', page, [], true) ?? findRow('Developer mode', page);
+                    focusTarget(target);
+                });
+                return;
+            }
             const target = findRow(entry.title, page);
             if (!target)
                 return;
             if (entry.focusFallback) {
-                cancelPermissionWait = pages.wifiDirectAccess.whenReady(() => {
-                    cancelPermissionWait = null;
+                cancelRowWait = pages.wifiDirectAccess.whenReady(() => {
+                    cancelRowWait = null;
                     const fallback = SETTINGS_INDEX.find(candidate => candidate.id === entry.focusFallback);
                     focusTarget(target.row.visible ? target : findRow(fallback.title, page));
                 });

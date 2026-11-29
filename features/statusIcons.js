@@ -1,8 +1,14 @@
+import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import Meta from 'gi://Meta';
+import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {acquireOutputIcons} from '../lib/audioIcons.js';
+import {statusBoxGap, visibleStatusLeaves} from '../lib/statusIconGaps.js';
+import {loadStatusIconRenderer, measureStatusSvg, NO_ICON_INK_INSETS} from '../lib/statusIconInk.js';
 
 export class StatusIconsFeature {
     constructor(extension, settings) {
@@ -51,6 +57,7 @@ export class StatusIconsFeature {
             this._indicators = qs._indicators;
             this._watchActors(this._indicators);
             this._indicators.add_style_class_name('andromeda-status-indicators');
+            this._startGaps();
         }
         if (qs?._network && !this._network)
             this._patchNetwork(qs._network);
@@ -73,6 +80,191 @@ export class StatusIconsFeature {
             this._restore();
         }
         return true;
+    }
+
+    _startGaps() {
+        this._gapActors = new Map();
+        this._gapOwner = {};
+        const cache = this._gapInk = new Map();
+        this._gapTheme = St.IconTheme.new();
+        this._gapTheme.add_resource_path('/org/gnome/shell/icons');
+        this._gapContext = St.ThemeContext.get_for_stage(global.stage);
+        this._gapContext.connectObject('notify::scale-factor', () => this._queueGaps(), this._gapOwner);
+        // Follow the Shell's theme invalidation. Icon lookup and rendering use our own path.
+        St.TextureCache.get_default().connectObject('icon-theme-changed', () => {
+            this._gapInk.clear();
+            this._gapTheme.rescan_if_needed();
+            this._queueGaps();
+        }, this._gapOwner);
+        loadStatusIconRenderer().then(Rsvg => {
+            if (this._gapInk === cache) {
+                this._rsvg = Rsvg;
+                this._queueGaps();
+            }
+        });
+        this._queueGaps();
+    }
+
+    _queueGaps() {
+        if (!this._gapActors || this._gapLater)
+            return;
+        this._gapLater = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
+            this._gapLater = 0;
+            this._syncGaps();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _gapTree(actor, seen) {
+        seen.add(actor);
+        const icon = actor instanceof St.Icon;
+        const isLabel = actor instanceof St.Label;
+        if (!this._gapActors.has(actor)) {
+            const actors = this._gapActors;
+            const queue = () => this._queueGaps();
+            const signals = ['notify::visible', queue, 'notify::mapped', queue, 'destroy', () => {
+                actors.delete(actor);
+                queue();
+            }];
+            if (actor instanceof St.Widget)
+                signals.push('style-changed', queue, 'notify::style', queue);
+            if (icon) {
+                signals.push('notify::gicon', queue, 'notify::fallback-gicon', queue, 'notify::icon-size', queue,
+                    'resource-scale-changed', queue);
+            } else if (!isLabel) {
+                signals.push('child-added', queue, 'child-removed', queue, 'notify::text-direction', queue);
+            }
+            actor.connectObject(...signals, this._gapOwner);
+            this._gapActors.set(actor, {});
+        }
+
+        const node = {actor, visible: actor.visible, isLabel};
+        if (!icon && !isLabel) {
+            const children = actor.get_children();
+            if (children.length || actor instanceof St.BoxLayout || !(actor instanceof St.Widget)) {
+                node.isPowerGroup = actor.has_style_class_name?.('power-status');
+                if (actor.get_text_direction() === Clutter.TextDirection.RTL)
+                    children.reverse();
+                node.children = children.map(child => this._gapTree(child, seen));
+            }
+        }
+        return node;
+    }
+
+    _measureGapLeaf(actor) {
+        if (!(actor instanceof St.Icon) || !this._rsvg || !actor.get_stage())
+            return {size: 0, ...NO_ICON_INK_INSETS};
+        const node = actor.get_theme_node();
+        const scale = this._gapContext.scale_factor;
+        // St rounds the theme size in stage pixels before converting to logical pixels.
+        const themedSize = Math.round(node.get_length('icon-size'));
+        const size = actor.icon_size > 0 ? actor.icon_size : Math.trunc(themedSize / scale) || 48;
+        const renderScale = Math.ceil(scale * actor.get_resource_scale());
+        const style = node.get_icon_style();
+        let flags = Clutter.get_default_text_direction() === Clutter.TextDirection.RTL
+            ? St.IconLookupFlags.DIR_RTL : St.IconLookupFlags.DIR_LTR;
+        if (style === St.IconStyle.SYMBOLIC)
+            flags |= St.IconLookupFlags.FORCE_SYMBOLIC;
+        else if (style === St.IconStyle.REGULAR)
+            flags |= St.IconLookupFlags.FORCE_REGULAR;
+
+        let file = null;
+        for (const gicon of [actor.gicon, actor.fallback_gicon]) {
+            if (gicon instanceof St.ImageContent || gicon instanceof Gio.EmblemedIcon)
+                break;
+            const info = gicon && this._gapTheme.lookup_by_gicon_for_scale(gicon, size, renderScale, flags);
+            if (!info)
+                continue;
+            const name = info.get_filename();
+            if (gicon instanceof Gio.FileIcon)
+                file = gicon.get_file();
+            else if (name?.startsWith('/org/gnome/shell/icons/') || name?.startsWith('/org/gtk/libgtk/icons/'))
+                file = Gio.File.new_for_uri(`resource://${name}`);
+            else if (name)
+                file = Gio.File.new_for_path(name);
+            break;
+        }
+        return {size, ...measureStatusSvg(this._rsvg, file, size, this._gapInk)};
+    }
+
+    _syncGaps() {
+        const seen = new Set();
+        const gaps = new Map();
+        if (this._alive(this._indicators)) {
+            let previous = null;
+            for (const leaf of visibleStatusLeaves(this._gapTree(this._indicators, seen))) {
+                const current = {...leaf, ...this._measureGapLeaf(leaf.actor)};
+                gaps.set(leaf.actor, statusBoxGap(previous, current));
+                previous = current;
+            }
+        }
+
+        for (const [actor, state] of this._gapActors) {
+            if (gaps.has(actor)) {
+                const current = actor.get_style();
+                if (current !== state.applied)
+                    state.original = this._originalGapStyle(current, state);
+                const original = state.original ?? '';
+                // Ignore CSS comments when checking for a final semicolon.
+                const base = original.replace(/\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/gu,
+                    token => token[0] === '/' ? '' : token).trimEnd();
+                const separator = base && !base.endsWith(';') ? ';' : '';
+                state.declaration = `margin-left: ${gaps.get(actor)}px !important;`;
+                state.applied = original ? `${original}${separator} ${state.declaration}` : state.declaration;
+                if (current !== state.applied)
+                    actor.set_style(state.applied);
+            } else {
+                this._restoreGapStyle(actor, state);
+            }
+            if (!seen.has(actor) && this._gapActors.delete(actor))
+                actor.disconnectObject(this._gapOwner);
+        }
+    }
+
+    _originalGapStyle(current, {applied, original, declaration}) {
+        if (current === applied)
+            return original;
+        if (!declaration || !current || current === original)
+            return current;
+        // Prefer the known insertion point if another extension appended to our style.
+        const index = current.startsWith(applied) ? applied.length - declaration.length : current.lastIndexOf(declaration);
+        if (index < 0)
+            return current;
+        const start = current[index - 1] === ' ' ? index - 1 : index;
+        return current.slice(0, start) + current.slice(index + declaration.length);
+    }
+
+    _restoreGapStyle(actor, state) {
+        if (state.applied === undefined)
+            return;
+        const current = actor.get_style();
+        const original = this._originalGapStyle(current, state);
+        state.applied = undefined;
+        state.declaration = undefined;
+        if (current !== original)
+            actor.set_style(original);
+    }
+
+    _stopGaps() {
+        const actors = this._gapActors;
+        if (!actors)
+            return;
+        this._gapActors = null;
+        if (this._gapLater)
+            global.compositor.get_laters().remove(this._gapLater);
+        this._gapLater = 0;
+        this._gapContext.disconnectObject(this._gapOwner);
+        St.TextureCache.get_default().disconnectObject(this._gapOwner);
+        for (const [actor, state] of actors) {
+            this._restoreGapStyle(actor, state);
+            if (actors.delete(actor))
+                actor.disconnectObject(this._gapOwner);
+        }
+        this._gapContext = null;
+        this._gapOwner = null;
+        this._gapTheme = null;
+        this._gapInk = null;
+        this._rsvg = null;
     }
 
     // GNOME hides the network icon while nothing is connected; show a "no network" icon instead.
@@ -180,6 +372,7 @@ export class StatusIconsFeature {
         this._settings.disconnect(this._signal);
         this._releaseOutputIcons?.();
         this._releaseOutputIcons = null;
+        this._stopGaps();
         this._restore();
         if (this._alive(this._indicators))
             this._indicators.remove_style_class_name('andromeda-status-indicators');

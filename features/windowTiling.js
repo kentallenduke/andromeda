@@ -10,7 +10,7 @@ import {TilePreview} from 'resource:///org/gnome/shell/ui/windowManager.js';
 import {MonitorGroup} from 'resource:///org/gnome/shell/ui/workspaceAnimation.js';
 
 import {LayoutPicker, pickerGeometry, pickerState} from '../lib/layoutPicker.js';
-import {clampSplitCenter, SplitDivider} from '../lib/splitDivider.js';
+import {clampSplitCenter, splitAtCenter, SplitDivider} from '../lib/splitDivider.js';
 import {appWindowRadius} from '../lib/appWindowShape.js';
 import {taskbarFilletRects} from '../lib/taskbarGeometry.js';
 import {filletCorners, WindowFillets} from '../lib/windowFillets.js';
@@ -338,8 +338,15 @@ export class WindowTilingFeature {
         else if (window.get_maximize_flags() !== 0 && state.floating &&
             (state.tile || this._drag?.window === window && this._drag.restored))
             state.stockRestore = copyRect(state.floating);
+        const awaiting = state.tile?.awaiting;
+        if (awaiting) {
+            if (matches(rect, state.tile.rect, 1))
+                delete state.tile.awaiting;
+            else if (!matches(rect, awaiting, 0))
+                state.tile = null;
+        }
         if (state.tile && (this._large(window) || window.get_monitor() !== state.tile.monitor ||
-            !HALVES.includes(state.tile.side) && this._drag?.window !== window &&
+            !state.tile.awaiting && !HALVES.includes(state.tile.side) && this._drag?.window !== window &&
                 !matches(rect, state.tile.rect))) {
             state.tile = null;
         }
@@ -587,7 +594,8 @@ export class WindowTilingFeature {
                 .map(({windowActor, clone}) => [windowActor.meta_window, clone]));
             const stack = hasMonitor ? [...clones.keys()].filter(window => this._showing(window, workspace)) : [];
             const fillets = this._syncFilletCopies(group, monitor, stack, clones);
-            const selection = this._selectDividerPair(stack, monitor.index, workspace);
+            // A desk-switch copy follows the clones, so both frames must already match their tiles.
+            const selection = this._selectDividerPair(stack, monitor.index, workspace, null, false);
             if (!selection) {
                 copy?.destroy();
                 continue;
@@ -701,7 +709,7 @@ export class WindowTilingFeature {
             if (!matches(rect, tile.rect, 0)) {
                 this._removeDivider(tile.monitor);
                 this._moveHalf(window, rect, tile.split).catch(logError);
-            } else if (!state.changing && !matchesTile(window.get_frame_rect(), tile, 1)) {
+            } else if (!state.changing && !tile.awaiting && !matchesTile(window.get_frame_rect(), tile, 1)) {
                 const divider = this._dividers.get(tile.monitor);
                 if (divider?.liveResizing && divider.includes(window))
                     continue;
@@ -730,14 +738,20 @@ export class WindowTilingFeature {
         }
     }
 
-    _selectDividerPair(stack, monitor, workspace, divider = null) {
+    _selectDividerPair(stack, monitor, workspace, divider = null, allowPending = true) {
         const pair = {};
+        const pending = {};
         let above = null;
         for (const window of stack) {
             const tile = this._half(window, monitor, workspace);
-            if (tile && (matchesTile(window.get_frame_rect(), tile, 1) ||
-                (divider?.committing || divider?.liveResizing) && divider.includes(window))) {
+            if (!tile)
+                continue;
+            const matched = matchesTile(window.get_frame_rect(), tile, 1);
+            const target = this.getPendingTileRect(window);
+            const waiting = allowPending && !matched && !!target && matches(target, tile.rect, 0);
+            if (matched || waiting || (divider?.committing || divider?.liveResizing) && divider.includes(window)) {
                 pair[tile.side] = window;
+                pending[tile.side] = waiting;
                 above = window;
             }
         }
@@ -752,7 +766,7 @@ export class WindowTilingFeature {
             const rect = window.get_frame_rect();
             return overlaps(rect, left.rect) && overlaps(rect, right.rect);
         });
-        return blocked ? null : {pair, above, split: left.split};
+        return blocked ? null : {pair, above, split: left.split, pending: pending.left || pending.right};
     }
 
     _watchFilletActor(state, actor) {
@@ -923,7 +937,7 @@ export class WindowTilingFeature {
                 this._removeDivider(index);
                 return;
             }
-            const {pair, above, split} = selection;
+            const {pair, above, split, pending} = selection;
             // The higher window's corner layer is part of its stack position.
             const sibling = this._fillets.get(above) ?? above.get_compositor_private();
             if (sibling?.get_parent() !== global.window_group) {
@@ -931,6 +945,7 @@ export class WindowTilingFeature {
                 return;
             }
             if (divider?.hasPair(pair.left, pair.right)) {
+                divider.setPending(pending);
                 divider.restack(sibling);
                 if (!divider.committing)
                     divider.place(pair.left.get_work_area_for_monitor(index), split);
@@ -946,6 +961,7 @@ export class WindowTilingFeature {
                 dragChanged: () => this._queueDividers(),
             });
             this._dividers.set(index, actor);
+            actor.setPending(pending);
             actor.place(pair.left.get_work_area_for_monitor(index), split);
             global.window_group.insert_child_above(actor, sibling);
             const copied = this._copiedDesks.get(index)?.get(workspace)?.pair;
@@ -1024,15 +1040,14 @@ export class WindowTilingFeature {
                 if (state.changing || !matchesTile(member.source, state.tile, 1))
                     return null;
             }
-            split = 1 - currentSplit;
-            const center = centerAtSplit(split);
-            // Mirror the rounded edge, except at 0.5 where the right half keeps the odd pixel.
-            const mirrored = currentSplit === 0.5 ? center : area.x + area.width - (currentCenter - area.x);
+            const mid = centerAtSplit(0.5);
+            // Equalize near the middle and mirror the rounded edge everywhere else.
+            const mirrored = Math.abs(currentCenter - mid) <= 8 * this._scale()
+                ? mid : area.x + area.width - (currentCenter - area.x);
             const clamped = clampSplitCenter(area, mirrored, gap, ...minimumWidths());
             if (clamped === null)
                 return null;
-            if (clamped !== center)
-                split = (clamped - area.x) / area.width;
+            split = splitAtCenter(area, clamped);
         } else if (!live && Math.abs(centerAtSplit(split) - currentCenter) < 3 * this._scale()) {
             return currentSplit;
         }
@@ -1081,7 +1096,7 @@ export class WindowTilingFeature {
                 const retry = clampSplitCenter(area, center, gap, ...minimumWidths());
                 if (retry === null)
                     break;
-                split = (retry - area.x) / area.width;
+                split = splitAtCenter(area, retry);
             }
         } finally {
             if (!accepted && valid()) {
@@ -1637,26 +1652,37 @@ export class WindowTilingFeature {
             // pre-tile frame, then finish it before the quarter claims the actor.
             if (!zone.paired && !zone.pendingGeometry && !zone.preview) {
                 const actor = window.get_compositor_private();
-                source = copyRect(actor?.__animationInfo?.oldRect ?? source);
+                source = actor?.__animationInfo?.oldRect ?? source;
+                if (source)
+                    source = copyRect(source);
             }
             const wasMaximized = window.get_maximize_flags() !== 0;
             const originalFrame = zone.snap && (!wasMaximized || zone.preview) ? copyRect(window.get_frame_rect()) : null;
-            const previewGeometry = zone.preview ? requested : null;
+            const geometry = zone.side === 'full' ? null
+                : requested ?? this._tileGeometry(window, zone.side, zone.monitor, zone.split);
+            const desktopPreview = !zone.preview && !zone.snap && !zone.paired && !zone.pendingGeometry && !!source;
+            const previewGeometry = zone.preview ? requested : desktopPreview ? geometry : null;
             if (previewGeometry) {
-                preview = this._resize.prepare(window, previewGeometry.rect, zone.preview.source, zone.monitor,
-                    {aboveOverview: zone.preview.aboveOverview, unminimizing: wasMinimized});
+                if (desktopPreview) {
+                    const actor = window.get_compositor_private();
+                    if (actor?.__animationInfo)
+                        Main.wm._sizeChangeWindowDone(Main.wm._shellwm, actor);
+                    const from = window.get_frame_rect();
+                    preview = this._resize.prepare(window, previewGeometry.rect, from, zone.monitor);
+                } else {
+                    preview = this._resize.prepare(window, previewGeometry.rect, zone.preview.source, zone.monitor,
+                        {aboveOverview: zone.preview.aboveOverview, unminimizing: wasMinimized});
+                }
                 if (preview) {
-                    zone.preview.onPrepared?.(() => {
+                    zone.preview?.onPrepared?.(() => {
                         if (this._resize.animations.get(window) === preview)
                             this._resize.finish(window);
                     });
-                    // The live actor is revealed before snap() records the accepted tile.
+                    // Fillets must follow the live frame once the snapshot reveals it.
                     previewTile = state.previewTile = {rect: previewGeometry.rect, side: zone.side};
                     this._queueDividers();
                 }
             }
-            const geometry = zone.side === 'full' ? null
-                : requested ?? this._tileGeometry(window, zone.side, zone.monitor, zone.split);
             if (wasMaximized)
                 hold = await this._resize.unmaximize(window, preview, geometry?.rect);
             if (hold === false || hold?.cancelled || !valid() || window.get_maximize_flags() !== 0)
@@ -1689,11 +1715,18 @@ export class WindowTilingFeature {
                 state.monitor = zone.monitor;
                 this._saveWindow(window, state);
             };
-            const beforeMove = zone.pendingGeometry ? copyRect(window.get_frame_rect()) : null;
-            if (!zone.snap)
+            if (!zone.snap) {
                 remember();
-            await this._resize.move(window, rect, zone.preview ? null : source,
-                zone.paired || zone.snap ? 1 : undefined, preview, hold);
+                this._queueDividers();
+            }
+            const beforeMove = !zone.snap && !zone.paired ? copyRect(window.get_frame_rect()) : null;
+            const onTimeout = beforeMove ? () => {
+                const frame = window.get_frame_rect();
+                if (valid() && matches(frame, beforeMove, 0) && !matches(frame, rect, 1))
+                    state.tile.awaiting = beforeMove;
+            } : null;
+            await this._resize.move(window, rect, zone.preview || desktopPreview ? null : source,
+                zone.paired || zone.snap ? 1 : undefined, preview, hold, onTimeout);
             if (!valid())
                 return false;
             if (zone.snap) {
@@ -1704,11 +1737,11 @@ export class WindowTilingFeature {
                     return false;
                 }
                 remember();
-            } else if (beforeMove && window.get_monitor() === zone.monitor) {
+            } else if (zone.pendingGeometry && window.get_monitor() === zone.monitor) {
                 // Clients with size increments can settle at a different frame.
                 // Keep the requested rect for work-area changes and divider layout.
                 const frame = window.get_frame_rect();
-                if (!matches(frame, rect, 1) && !matches(frame, beforeMove, 0))
+                if (!state.tile.awaiting && !matches(frame, rect, 1) && !matches(frame, beforeMove, 0))
                     state.tile.configuredFrame = copyRect(frame);
             }
             return true;

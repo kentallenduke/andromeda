@@ -18,7 +18,7 @@ import {WindowPreview} from 'resource:///org/gnome/shell/ui/windowPreview.js';
 
 import {RoundedClip} from '../lib/roundedClip.js';
 import {DeskIcon} from '../lib/deskIcon.js';
-import {fitWindowRectsInBounds} from '../lib/deskLayout.js';
+import {fitWindowRectsInBounds, orderTiledWindows} from '../lib/deskLayout.js';
 
 const PREFIX = 'andromeda-desks';
 const HEADER_HEIGHT = 26;
@@ -127,9 +127,9 @@ class DeskLayoutStrategy {
         // Cache the final packing in work-area coordinates, then project it into
         // whatever intermediate box stock WorkspaceLayout is allocating. This
         // makes slot membership/target geometry independent of overview progress.
-        const {half, packBounds} = layout;
+        const {half, packBounds, keepWithNext} = layout;
         layout.packed ??= fitWindowRectsInBounds(layout.inputs, packBounds,
-            {scale: scale / unit(), headerHeight: header, padding: half ? 0 : undefined});
+            {scale: scale / unit(), headerHeight: header, padding: half ? 0 : undefined, keepWithNext});
         const packed = layout.packed;
         const projection = area.width / workarea.width;
         const slots = [];
@@ -243,18 +243,21 @@ export class DesksWindows {
                 return layout;
             }
             this._layoutStrategy = new DeskLayoutStrategy(feature, this);
-            // Keep precisely the order GNOME passes, including minimized windows.
-            const windows = this._sortedWindows.filter(preview => preview.metaWindow !== anchor);
             const workspace = this._container.get_parent();
+            const tiling = feature._feature._extension._features?.get('window-tiling');
             // Read frame/header/clone bounds once per layout. Allocation or focus
             // changes during the transition must never change packing inputs.
-            const inputs = windows.map(preview => {
-                const frame = preview.metaWindow.get_frame_rect();
+            const items = this._sortedWindows.filter(preview => preview.metaWindow !== anchor).map(preview => {
+                const window = preview.metaWindow;
+                const {x, y, width, height} = window.get_frame_rect();
+                const minimized = window.minimized;
                 const bounds = preview.boundingBox;
-                return {width: frame.width, height: frame.height,
+                return {preview, x, y, width, height, minimized, tile: minimized ? null : tiling?.getTile(window),
                     bounds: {x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height}};
             });
-            return {windows, inputs, packBounds: overview.packBounds(workspace), half: overview._isHalfWorkspace(workspace)};
+            const {items: inputs, keepWithNext} = orderTiledWindows(items);
+            const windows = inputs.map(({preview}) => preview);
+            return {windows, inputs, keepWithNext, packBounds: overview.packBounds(workspace), half: overview._isHalfWorkspace(workspace)};
         });
         // WorkspaceLayout._getWindowSlots truncates the live box and adjusts it
         // for measured chrome. Packing already includes the constant strip/ring;

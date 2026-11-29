@@ -12,6 +12,7 @@ import {deleteFile, identity, identitySync, io, RELOAD_ICON_THEME, isChromiumWin
 import {WINDOW_FILE, RESTORE_FILE, gtk3WindowCss, gtk4WindowCss, restoreGlyphSvg} from '../lib/appWindowShape.js';
 import {fold, QuickInsertSources, rank, recentFiles} from '../lib/quickInsertSources.js';
 import {BOUNCER_DIM, curtainDim} from '../lib/lockCurtainDim.js';
+import {mergePeripherals, upowerPeripheral} from '../lib/peripheralBattery.js';
 import {quickShareAvailable, setQuickShareEntry, shareWithQuickShare} from '../lib/quickShareEntry.js';
 import {DownloadStore, downloadStatus, isDownloadPlaceholder, PARTIAL_DOWNLOAD_SOURCE,
     PartialDownloadTracker, partialDownloadSuffix} from '../lib/toteDownloads.js';
@@ -2529,7 +2530,7 @@ try {
 }
 print('Stash menus: PASS (file/image groups, local regular files, feature availability, close before share)');
 
-// Fake only the D-Bus transport. The real model owns the shared proxies and
+// Fake the D-Bus and HID++ transports. The real model owns the shared proxies and
 // fans out changes, including initialization after subscribers come and go.
 const batteryProxies = [];
 const modelErrors = [];
@@ -2555,8 +2556,9 @@ const proxyGio = {Cancellable: Gio.Cancellable, DBusCallFlags: Gio.DBusCallFlags
 }};
 const modelSource = ['lib/asyncProxy.js', 'lib/batteryModel.js']
     .map(path => read(path).replace(/^import[^;]+;\n/gmu, '').replaceAll('export ', '')).join('\n');
-const model = new Function('Gio', 'GLib', 'logError', `${modelSource}\nreturn batteryModel;`)(
-    proxyGio, GLib, error => modelErrors.push(error));
+const model = new Function('Gio', 'GLib', 'logError', 'HidppBattery', 'mergePeripherals', 'upowerPeripheral',
+    `${modelSource}\nreturn batteryModel;`)(
+    proxyGio, GLib, error => modelErrors.push(error), class { start() {} stop() {} }, mergePeripherals, upowerPeripheral);
 const readState = new Function('GLib', batterySource.replace(/^import[^;]+;\n/gmu, '')
     .replaceAll('export ', '') + '\nreturn readBatteryState;')(GLib);
 const readings = [];

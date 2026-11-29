@@ -454,7 +454,8 @@ function fixture(nightLight = false, editor = false, isOpen = false) {
         feature._syncEdit = () => feature._pairNightLight();
     const system = new Actor(), stock = new Actor(), toolbar = new Actor(), screenshot = new QuickToggle();
     feature._setupToolbar = () => {
-        Object.assign(feature, {_system: system, _stockToolbar: stock, _toolbar: toolbar, _screenshot: screenshot});
+        Object.assign(feature, {_system: system, _stockToolbar: stock, _toolbarContainer: toolbar,
+            _toolbar: toolbar, _screenshot: screenshot});
         system.add_child(toolbar);
         grid.add_child(system);
         grid.add_child(screenshot);

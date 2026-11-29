@@ -2189,7 +2189,7 @@ export class AppDrawerFeature {
         const row = this._resultRow(entry.title, this._resultIcon(new St.Icon({icon_size: 40,
             gicon: Gio.icon_new_for_string(`${this._extension.path}/icons/andromeda-app-settings.svg`)})),
         `Andromeda · ${entry.pageTitle}`, () => this._openSetting(entry));
-        if (!entry.key || !entry.choices && !['switch', 'expander'].includes(entry.kind))
+        if (entry.aboutSection || !entry.key || !entry.choices && !['switch', 'expander'].includes(entry.kind))
             return row;
         const settings = this._settingsForSchema(entry.schema);
         const shell = entry.id === 'dark-theme-schedule' ? this._settingsForSchema('org.gnome.shell') : null;

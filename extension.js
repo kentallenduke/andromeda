@@ -98,6 +98,7 @@ const FEATURES = [
     ['notifications', ['notifications.js', 'NotificationsFeature'], ['user']],
     ['notification-copy-code', ['copyCode.js', 'CopyCodeFeature'], ['user']],
     ['drive-health-notifications', ['driveHealth.js', 'DriveHealthFeature'], ['user']],
+    ['peripheral-battery', ['peripheralBattery.js', 'PeripheralBatteryFeature'], ['user', 'unlock-dialog']],
     ['low-space-action', ['lowSpaceAction.js', 'LowSpaceActionFeature'], ['user']],
     ['eject-help', ['ejectHelp.js', 'EjectHelpFeature'], ['user']],
     ['alert-sounds', ['alertSounds.js', 'AlertSoundsFeature'], ['user', 'unlock-dialog']],
@@ -106,6 +107,7 @@ const FEATURES = [
     ['dark-theme', ['darkTheme.js', 'DarkThemeFeature'], ['user', 'unlock-dialog']],
     ['keep-display-on', ['keepDisplayOn.js', 'KeepDisplayOnFeature'], ['user', 'unlock-dialog']],
     ['quick-share', ['quickShare.js', 'QuickShareFeature'], ['user']],
+    ['updater', ['updater.js', 'UpdaterFeature'], ['user']],
     ['phone', ['phone.js', 'PhoneFeature'], ['user', 'unlock-dialog']],
     ['calendar', ['calendar.js', 'CalendarFeature'], ['user']],
     ['desktop-menu', ['desktopMenu.js', 'DesktopMenuFeature'], ['user']],
@@ -495,7 +497,7 @@ export default class Andromeda extends Extension {
 
     _featureKey(name) {
         return ['login-screen', 'desktop', 'window-menu', 'focus', 'alert-sounds', 'sound-theme', 'dark-theme',
-            'keep-display-on', 'session-restore', 'eject-help', 'app-uninstall', 'redundant-apps'].includes(name) ? null
+            'keep-display-on', 'session-restore', 'eject-help', 'app-uninstall', 'redundant-apps', 'updater'].includes(name) ? null
             : name === 'screen-capture' ? 'screen-capture-redesign'
             : name === 'window-tiling' ? 'window-tiling-quarters'
             : name === 'wallpaper-parallax' ? 'wallpaper-parallax'

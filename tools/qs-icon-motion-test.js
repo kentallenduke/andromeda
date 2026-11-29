@@ -3,6 +3,7 @@ import Cairo from 'cairo';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
+import {DISPLAY_DURATIONS, displayDuration, displaySubtitle} from '../lib/keepDisplayOn.js';
 import {ICON_MOTIONS, paintIconFrame} from '../lib/qsIconMotion.js';
 import {TILE_IDS} from '../lib/qsTiles.js';
 import {appendSvgPath} from '../lib/svgPath.js';
@@ -89,7 +90,7 @@ const durations = {
     'nm-bluetooth': [400, 860, 860], 'quick-share': [420, 760], vpn: [480, 480],
     mobile: [600, 540], airplane: [300, 880], 'power-mode': [640, 880, 640],
     dnd: [640, 300], focus: [380, 640], 'dark-mode': [560, 560], 'night-light': [460, 720],
-    'keep-display-on': [420, 780], rotation: [420, 540], camera: [380, 600],
+    'keep-display-on': [460, 760], rotation: [420, 540], camera: [380, 600],
     microphone: [380, 640], location: [380, 660], 'high-contrast': [480, 1060], zoom: [400, 540],
     'large-text': [420, 580], 'screen-reader': [380, 640], 'screen-keyboard': [420, 680],
     'sticky-keys': [400, 760],
@@ -365,12 +366,20 @@ class QuickToggle extends Actor {
 }
 
 class QuickMenuToggle extends QuickToggle {
-    constructor() {
+    constructor({gicon = null} = {}) {
         super();
         this._box = new Actor();
         this._glyph = new QuickToggle();
         this.add_child(this._box);
         this._box.add_child(this._glyph);
+        if (gicon)
+            this.gicon = gicon;
+        this.menu = {
+            box: {add_style_class_name() {}},
+            setHeader(gicon) { this.headerIcon = gicon; },
+            addMenuItem() {},
+            destroy() {},
+        };
     }
 
     get gicon() { return this._menuGicon ?? null; }
@@ -550,7 +559,50 @@ print('PASS: approved timeline durations, Cairo playback and immediate handoff')
     rotation.icon_name = 'rotation-locked-symbolic';
     rotation._icon.load(255);
 
-    const own = new Map(['focus', 'keep-display-on', 'quick-share'].map(id => [id, add(new QuickMenuToggle())]));
+    const SystemIndicator = class extends Actor {
+        quickSettingsItems = [];
+        _addIndicator() {
+            const icon = new Icon();
+            this.add_child(icon);
+            return icon;
+        }
+    };
+    const PopupMenu = {
+        PopupMenuItem: class extends Signals { setOrnament() {} },
+        Ornament: {DOT: 1, NO_DOT: 0},
+    };
+    const KeepDisplayOnFeature = new Function('Gio', 'GObject', 'Main', 'PopupMenu', 'Atk', 'QuickMenuToggle',
+        'SystemIndicator', 'DISPLAY_DURATIONS', 'displayDuration', 'displaySubtitle',
+        `${plain('features/keepDisplayOn.js')}\nreturn KeepDisplayOnFeature;`
+    )(Gio, {registerClass: klass => klass}, Main, PopupMenu, {Role: {RADIO_MENU_ITEM: 1}}, QuickMenuToggle,
+        SystemIndicator, DISPLAY_DURATIONS, displayDuration, displaySubtitle);
+    const extension = {path: '/icons-for-test', _features: new Map()};
+    const keepAwake = new KeepDisplayOnFeature(extension);
+    Object.assign(keepAwake, {_enabled: true, _session: {active: false, endTime: 0},
+        _settings: {get_int: () => 0}, _interface: {get_string: () => '24h'}});
+    panel.addExternalIndicator = indicator => indicator.quickSettingsItems.forEach(add);
+    keepAwake._addIndicator();
+    const keepAwakeTile = keepAwake._tile;
+    const isMug = (gicon, state) => gicon instanceof Gio.FileIcon &&
+        gicon.get_file().get_basename() === `andromeda-keep-awake-${state}-symbolic.svg`;
+    const assertMug = (active, message) => {
+        const state = active ? 'on' : 'off';
+        assert(keepAwakeTile.checked === active && isMug(keepAwakeTile.gicon, state) &&
+            isMug(keepAwakeTile._glyph._icon.gicon, state) && isMug(keepAwakeTile.menu.headerIcon, 'on') &&
+            isMug(keepAwake._icon.gicon, 'on') && keepAwake._icon.visible === active, message);
+    };
+    const setKeepAwake = active => {
+        keepAwake._session.active = active;
+        keepAwake._sync();
+    };
+    assertMug(false, 'Keep awake starts with the hollow mug and uses the filled mug for its header and indicator');
+    setKeepAwake(true);
+    assertMug(true, 'Keep awake uses the filled mug when active without motion');
+    setKeepAwake(false);
+    assertMug(false, 'Keep awake returns to the hollow mug when inactive without motion');
+
+    const own = new Map(['focus', 'quick-share'].map(id => [id, add(new QuickMenuToggle())]));
+    own.set('keep-display-on', keepAwakeTile);
     const extras = new Map(['camera', 'microphone', 'location', 'high-contrast', 'zoom', 'large-text',
         'screen-reader', 'screen-keyboard', 'sticky-keys'].map(id => [id, add(new QuickToggle())]));
     const nightLight = stock.get('night-light');
@@ -562,10 +614,12 @@ print('PASS: approved timeline durations, Cairo playback and immediate handoff')
     const shade = {closing: false};
     const quickSettings = {_edit: {_owned: extras, _restoreEditFocus() {}}, _nightLight: {toggle: nightLight, icon: sideIcon},
         _shadeReveal: shade, _details: {}, _queueTileLabels() {}};
-    const features = new Map([...own].map(([id, _tile]) => [id, {_tile}]));
+    const features = extension._features;
+    for (const [id, _tile] of own)
+        features.set(id, id === 'keep-display-on' ? keepAwake : {_tile});
     features.set('quick-settings', quickSettings);
     const external = add(new (stock.get('wired').constructor)());
-    const feature = new QSIconMotionFeature({path: '/icons-for-test', _features: features});
+    const feature = new QSIconMotionFeature(extension);
     quickSettings._extension = feature._extension;
     features.set('qs-icon-motion', feature);
     feature.enable();
@@ -586,6 +640,8 @@ print('PASS: approved timeline durations, Cairo playback and immediate handoff')
         if (id === 'bluetooth') {
             bluetooth._client.active = true;
             bluetooth._client.emit('notify::active');
+        } else if (id === 'keep-display-on') {
+            setKeepAwake(true);
         } else {
             tile.checked = true;
         }
@@ -808,12 +864,34 @@ print('PASS: approved timeline durations, Cairo playback and immediate handoff')
     disabled.connectObject('destroy', child => {
         disabledRestored = child.opacity === 255 && child.signals.length === 1;
     }, {});
+    const keepAwakeRecord = feature._records.get(keepAwakeTile);
+    const [keepAwakeView] = keepAwakeRecord.views.values();
+    const checkStockOrder = keepAwakeTile.connect('notify::checked', () => {
+        assert(isMug(keepAwakeRecord.stock.gicon, 'off'), 'motion captures the hollow mug before checked changes');
+    });
+    setKeepAwake(false);
+    keepAwakeTile.disconnect(checkStockOrder);
+    sync();
+    const keepAwakeTimeline = keepAwakeView.timeline;
+    assert(keepAwakeTimeline?.running && keepAwakeView.frame.to === 'off', 'Keep awake plays its off transition');
+    keepAwakeTimeline.emit('new-frame', 100);
+    const staticOff = keepAwakeRecord.stock.gicon;
+    keepAwakeTile.gicon = keepAwakeRecord.owned;
+    let iconWrites = 0;
+    const countIconWrites = keepAwakeTile.connect('notify::gicon', () => iconWrites++);
+    keepAwake._sync();
+    sync();
+    keepAwakeTile.disconnect(countIconWrites);
+    assert(!iconWrites && keepAwakeView.timeline === keepAwakeTimeline && keepAwakeView.frame.t === 100,
+        'Keep awake leaves an equal icon and its running animation alone during a same-state sync');
     feature.disable();
     assert(feature._records.size === 0 && button.child === sideIcon && !powerView.timeline,
         'disable releases tile overlays and restores the Night Light side icon');
     assert(!wifiView.frame && !handoffTimers.size && disabledRestored,
         'disable cancels the hold and releases the old texture before restoring the stock bindings');
     for (const [id, tile] of [...stock, ...own, ...extras]) {
+        if (id === 'keep-display-on')
+            continue;
         const expected = {wifi: weakName, mobile: mobileSignal, 'power-mode': profiles[0], rotation: 'rotation-locked-symbolic'}[id] ??
             (stock.has(id) ? 'image-missing-symbolic' : null);
         const icon = tile._glyph?._icon ?? tile._icon;
@@ -822,6 +900,15 @@ print('PASS: approved timeline durations, Cairo playback and immediate handoff')
     }
     assert(mobile.gicon === null, 'disable restores the original icon-name binding for a named pass-through');
     assert(sideIcon.gicon.equal(nightLight.gicon), 'Night Light paired icon follows stock on disable');
+    assertMug(false, 'disabling motion restores the hollow mug to the unchecked Keep awake tile');
+    assert(keepAwakeTile.gicon === staticOff, 'disable gives the tile back its static Gio.FileIcon');
+
+    feature.enable();
+    sync();
+    setKeepAwake(true);
+    setKeepAwake(false);
+    feature.disable();
+    assertMug(false, 'disable restores the hollow mug even if both state changes precede the motion idle');
 }
 print('PASS: variant swaps, pass-through and stock re-application');
 print('PASS: late handoff and cancellation on timeout, reversal, hide, close and disable');

@@ -81,6 +81,8 @@ Spec 82 (2026-11-22) gives GTK 4 (libadwaita) and GTK 3 apps Googlebook window s
 
 [Spec 92](92-copy-code.md) (2026-11-28) adds Android's Copy chip to notifications that hold a sign-in code (texts and emails from desktop apps and Phone Link): rule-based detection in `lib/copyCode.js`, the code kept out of clipboard history and cleared after 60 s. Key `notification-copy-code`, row "Copy button for codes". Codes the phone redacts (Android 15+) can't be recovered.
 
+[Spec 96](96-status-icon-gaps.md) (2026-11-29) makes the gaps you see between top bar status icons equal: each glyph's empty side space is measured from its SVG (librsvg, cached), so neighbors sit 6 px apart glyph to glyph instead of box to box (battery to percentage stays 4 px). Main bar, lock and login screens and the secondary-display pill. Part of `status-icons`; no new key.
+
 Spec 29 (first-run setup) covers `tools/andromeda-test`, a fake setup flow that changes nothing, and since Rev 2 the real setup and its gate in Andromeda.
 
 **Mockups:** https://claude.ai/artifact/8J96nafY5NJpp9pD7WoDZE (one board per spec; the board
@@ -211,6 +213,8 @@ These features stay, with no row in preferences, and all but Light overview are 
 - Performance (spec 23 Rev 5): `gc-pacing-enabled`.
 
 Schema: `desks-enabled` and `app-drawer-enabled` change to default `true`; every other key above already is, except `dynamic-color-light-overview`, which changes to default `false` (the user's choice: the overview stays dark). The drawer still needs the taskbar: `taskbar-enabled` keeps its row, and `_wantsFeature` keeps that dependency. A value already saved as false stays false, because no row can change it now.
+
+The updater (spec 95) runs in user sessions on eligible packaged installs and has no feature toggle.
 
 `prefsPages.js`:
 - Top Bar page. "Bar" keeps Clock on the left and Hide volume icon. "Menus" keeps Sound when signing out, Clipboard history, Quick Insert and Tote. The "Notifications" group goes entirely. "Battery" keeps "Charging animation" as a plain switch, since its expander's parent row is gone, and ChromeOS charging sound.

@@ -1,0 +1,522 @@
+<title>Andromeda Updater</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: a flow strip, then three labeled sections (R receive, N shell, S send) of mock screens in a wrapping grid. */
+:root {
+  --bg: #eef0f3; --fg: #1b1d21; --muted: #5a6070; --line: #d5d9e0; --card: #ffffff; --chip: #e3e7ee; --focus: #0b57d0;
+  /* Adwaita prefs window */
+  --win: #fafafb; --win-head: #ffffff; --row: #ffffff; --row-line: rgb(0 0 6 / 0.08); --row-sub: rgb(0 0 6 / 0.55);
+  --adw-accent: #3584e4; --adw-accent-fg: #ffffff; --btn: rgb(0 0 6 / 0.08); --ok: #26a269; --warn: #9c6e03; --err: #c01c28;
+  --warn-bg: rgb(229 165 10 / 0.14); --err-bg: rgb(224 27 36 / 0.10); --code: #f1f2f5; --dim-overlay: rgb(0 0 6 / 0.32);
+  /* Andromeda shell (stylesheet.css light menus) */
+  --sh-panel: #c6c6c6; --sh-card: #e2e2e2; --sh-fg: #1f1f1f; --sh-sub: #444746; --sh-accent: #0b57d0; --sh-accent-fg: #ffffff; --sh-btn: #d2d2d2;
+  --wall: linear-gradient(135deg, #a9b9d6, #c9b6cf 55%, #e3c7b5);
+  --sans: "Inter", "Adwaita Sans", "Cantarell", system-ui, sans-serif;
+  --mono: "JetBrains Mono", "Adwaita Mono", ui-monospace, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #121316; --fg: #e4e6ea; --muted: #9aa0ad; --line: #2c2f36; --card: #1b1d22; --chip: #262a31; --focus: #a8c7fa;
+  --win: #222226; --win-head: #2e2e32; --row: #2e2e32; --row-line: rgb(0 0 0 / 0.36); --row-sub: rgb(255 255 255 / 0.55);
+  --adw-accent: #78aeed; --adw-accent-fg: #0f1d33; --btn: rgb(255 255 255 / 0.10); --ok: #8ff0a4; --warn: #f8e45c; --err: #ff7b63;
+  --warn-bg: rgb(205 147 9 / 0.18); --err-bg: rgb(192 28 40 / 0.22); --code: #1a1a1e; --dim-overlay: rgb(0 0 0 / 0.5);
+  --sh-panel: #303030; --sh-card: #202020; --sh-fg: #e3e3e3; --sh-sub: #c4c7c5; --sh-accent: #a8c7fa; --sh-accent-fg: #062e6f; --sh-btn: #373737;
+  --wall: linear-gradient(135deg, #1d2a44, #3b2d4a 55%, #4a3328); color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #121316; --fg: #e4e6ea; --muted: #9aa0ad; --line: #2c2f36; --card: #1b1d22; --chip: #262a31; --focus: #a8c7fa;
+  --win: #222226; --win-head: #2e2e32; --row: #2e2e32; --row-line: rgb(0 0 0 / 0.36); --row-sub: rgb(255 255 255 / 0.55);
+  --adw-accent: #78aeed; --adw-accent-fg: #0f1d33; --btn: rgb(255 255 255 / 0.10); --ok: #8ff0a4; --warn: #f8e45c; --err: #ff7b63;
+  --warn-bg: rgb(205 147 9 / 0.18); --err-bg: rgb(192 28 40 / 0.22); --code: #1a1a1e; --dim-overlay: rgb(0 0 0 / 0.5);
+  --sh-panel: #303030; --sh-card: #202020; --sh-fg: #e3e3e3; --sh-sub: #c4c7c5; --sh-accent: #a8c7fa; --sh-accent-fg: #062e6f; --sh-btn: #373737;
+  --wall: linear-gradient(135deg, #1d2a44, #3b2d4a 55%, #4a3328); color-scheme: dark }
+
+body { background: var(--bg); color: var(--fg); font-family: var(--sans); font-size: 14px; line-height: 1.5; }
+.wrap { max-width: 1240px; margin: 0 auto; padding-block: 28px 64px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+header.top { display: grid; gap: 10px; margin-bottom: 26px; }
+h1 { font-size: 28px; line-height: 1.15; margin: 0; font-weight: 700; letter-spacing: -0.02em; text-wrap: balance; }
+.lede { margin: 0; max-width: 72ch; color: var(--muted); }
+.lede b { color: var(--fg); font-weight: 600; }
+code, .mono { font-family: var(--mono); font-size: 0.92em; }
+
+/* Flow strip */
+.flow { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin: 6px 0 34px; }
+.hop { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 14px 16px; display: grid; gap: 4px; min-width: 0; }
+.hop .k { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); font-weight: 600; }
+.hop .v { font-weight: 600; }
+.hop p { margin: 0; color: var(--muted); font-size: 13px; }
+.hop .ids { font: 500 11px var(--mono); color: var(--muted); }
+
+section.part { margin-top: 38px; }
+section.part > h2 { font-size: 20px; margin: 0 0 4px; letter-spacing: -0.01em; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+section.part > h2 .letter { font: 600 13px var(--mono); background: var(--chip); color: var(--muted); padding: 2px 8px; border-radius: 6px; }
+section.part > p { margin: 0 0 16px; color: var(--muted); max-width: 76ch; }
+.screens { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr)); gap: 22px; align-items: start; }
+figure { margin: 0; display: grid; gap: 10px; min-width: 0; }
+figcaption { display: grid; gap: 2px; }
+figcaption .id { font: 600 12px var(--mono); color: var(--focus); }
+figcaption .name { font-weight: 600; }
+figcaption .note { color: var(--muted); font-size: 13px; }
+.variant { font: 500 10.5px var(--mono); background: var(--chip); color: var(--muted); border-radius: 5px; padding: 1px 6px; margin-left: 6px; vertical-align: 1px; }
+
+/* ---------- Adwaita prefs window mock ---------- */
+.win { background: var(--win); color: var(--fg); border-radius: 14px; overflow: hidden; border: 1px solid var(--line);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.08), 0 8px 24px rgb(0 0 0 / 0.08); position: relative; }
+.hb { height: 46px; background: var(--win-head); display: grid; grid-template-columns: 36px 1fr 36px; align-items: center; padding: 0 6px;
+  border-bottom: 1px solid var(--row-line); }
+.hb .t { text-align: center; font-weight: 700; font-size: 14px; }
+.hb .x { width: 24px; height: 24px; border-radius: 50%; background: var(--btn); display: grid; place-items: center; justify-self: end; }
+.hb .back { width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; }
+.hb svg { width: 14px; height: 14px; }
+.pg { padding: 18px 16px 20px; display: grid; gap: 18px; }
+.about-head { display: grid; justify-items: center; gap: 4px; text-align: center; }
+.galaxy { width: 48px; height: 48px; border-radius: 50%; background: radial-gradient(circle at 50% 50%, #fff 0 6%, #c9b8ff 14%, #5b4ac9 38%, #1b1640 70%, transparent 72%); }
+.about-head .n { font-weight: 800; font-size: 19px; display: flex; gap: 6px; align-items: center; }
+.pill-tag { font-size: 10px; font-weight: 700; background: var(--adw-accent); color: var(--adw-accent-fg); border-radius: 999px; padding: 1px 7px; }
+.grp { display: grid; gap: 6px; }
+.grp > .gt { font-weight: 700; font-size: 13px; padding: 0 2px; }
+.grp > .gd { font-size: 12px; color: var(--row-sub); padding: 0 2px; margin-top: -4px; }
+.list { background: var(--row); border-radius: 12px; overflow: hidden; box-shadow: 0 0 0 1px var(--row-line), 0 1px 3px rgb(0 0 0 / 0.06); }
+.r { display: flex; align-items: center; gap: 12px; padding: 10px 12px; min-height: 34px; }
+.r + .r, .r + .sub, .sub + .r { border-top: 1px solid var(--row-line); }
+.r .tx { flex: 1; min-width: 0; display: grid; }
+.r .tt { font-size: 13.5px; font-weight: 500; }
+.r .ss { font-size: 12px; color: var(--row-sub); }
+.r .ss.mono { font-size: 11px; }
+.r .ic { width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; flex: none; }
+.r .ic svg { width: 16px; height: 16px; }
+.ic.accent { background: var(--adw-accent); color: var(--adw-accent-fg); }
+.ic.ok { color: var(--ok); }
+.ic.err { color: var(--err); }
+.b { border: 0; font: 600 12.5px var(--sans); padding: 6px 13px; border-radius: 8px; background: var(--btn); color: var(--fg); white-space: nowrap; cursor: pointer; }
+.b.sug { background: var(--adw-accent); color: var(--adw-accent-fg); }
+.b.pill { border-radius: 999px; padding: 7px 18px; }
+.b.dest { background: var(--err); color: #fff; }
+.b:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.combo { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--row-sub); }
+.combo svg { width: 12px; height: 12px; }
+.sw { width: 40px; height: 22px; border-radius: 999px; background: var(--btn); position: relative; flex: none; }
+.sw::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / 0.3); }
+.sw.on { background: var(--adw-accent); }
+.sw.on::after { left: 21px; }
+.chev svg { width: 14px; height: 14px; color: var(--row-sub); }
+.sub { padding: 6px 12px 10px 54px; display: grid; gap: 4px; font-size: 12.5px; }
+.sub ul { margin: 0; padding-left: 16px; display: grid; gap: 3px; }
+.sub .from { font-size: 11.5px; color: var(--row-sub); }
+.steps { list-style: none; margin: 0; padding: 4px 12px 12px; display: grid; gap: 8px; }
+.steps li { display: grid; grid-template-columns: 20px 1fr auto; gap: 10px; align-items: center; font-size: 13px; }
+.steps li .d { font: 500 11px var(--mono); color: var(--row-sub); }
+.steps li.todo { color: var(--row-sub); }
+.steps svg { width: 16px; height: 16px; }
+.st-ok { color: var(--ok); } .st-err { color: var(--err); } .st-todo { color: var(--row-sub); }
+.spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--btn); border-top-color: var(--adw-accent); animation: spin 0.9s linear infinite; margin: 1px; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+.bar { height: 6px; border-radius: 999px; background: var(--btn); overflow: hidden; margin: 2px 12px 8px; }
+.bar > i { display: block; height: 100%; width: 62%; background: var(--adw-accent); border-radius: inherit; }
+.log { margin: 0 12px 12px; background: var(--code); border-radius: 8px; padding: 8px 10px; font: 400 10.5px/1.5 var(--mono); color: var(--row-sub);
+  overflow-x: auto; white-space: pre; }
+.log .e { color: var(--err); }
+.banner { display: flex; gap: 10px; align-items: center; padding: 10px 12px; border-radius: 12px; font-size: 12.5px; flex-wrap: wrap; }
+.banner.warn { background: var(--warn-bg); }
+.banner.err { background: var(--err-bg); }
+.banner .tx { flex: 1; min-width: 180px; }
+.banner code { background: var(--code); padding: 1px 5px; border-radius: 4px; }
+.toast { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); background: #303034; color: #fff; border-radius: 999px;
+  padding: 8px 8px 8px 16px; display: flex; gap: 10px; align-items: center; font-size: 12.5px; white-space: nowrap; box-shadow: 0 4px 14px rgb(0 0 0 / 0.25); }
+.toast .b { background: rgb(255 255 255 / 0.14); color: #fff; }
+.popover { position: absolute; right: 14px; top: 0; background: var(--row); border-radius: 12px; padding: 6px; display: grid; gap: 2px; width: 236px;
+  box-shadow: 0 0 0 1px var(--row-line), 0 8px 26px rgb(0 0 0 / 0.22); z-index: 2; }
+.popover .o { padding: 7px 10px; border-radius: 8px; display: grid; grid-template-columns: 1fr 16px; gap: 1px 8px; font-size: 13px; }
+.popover .o small { grid-column: 1; color: var(--row-sub); font-size: 11.5px; }
+.popover .o.sel { background: var(--btn); }
+.popover .o svg { grid-column: 2; grid-row: 1 / span 2; align-self: center; width: 14px; height: 14px; color: var(--adw-accent); }
+.rel { position: relative; }
+.scrim { position: absolute; inset: 46px 0 0; background: var(--dim-overlay); display: grid; place-items: center; padding: 16px; }
+.alert { background: var(--row); border-radius: 18px; padding: 22px 20px 16px; width: min(100%, 300px); display: grid; gap: 8px; text-align: center;
+  box-shadow: 0 10px 30px rgb(0 0 0 / 0.3); }
+.alert h3 { margin: 0; font-size: 16px; }
+.alert p { margin: 0; font-size: 12.5px; color: var(--row-sub); }
+.alert .acts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+.alert .b { padding: 9px; border-radius: 10px; }
+.alert .pw { text-align: left; background: var(--btn); border-radius: 8px; padding: 8px 10px; font-size: 13px; color: var(--row-sub); letter-spacing: 0.2em; }
+.faded { opacity: 0.38; }
+
+/* ---------- Andromeda shell mock ---------- */
+.desk { background: var(--wall); border-radius: 14px; overflow: hidden; border: 1px solid var(--line); position: relative; min-height: 250px; }
+.tbar { height: 26px; display: flex; align-items: center; justify-content: space-between; padding: 0 12px; font-size: 11.5px; font-weight: 600; color: var(--sh-fg); }
+.tbar .tray { display: flex; gap: 6px; align-items: center; }
+.tbar .tray .chip { background: var(--sh-card); border-radius: 999px; padding: 2px 9px; display: flex; gap: 6px; align-items: center; position: relative; }
+.tbar svg { width: 11px; height: 11px; }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--sh-accent); box-shadow: 0 0 0 2px var(--sh-card); }
+.dot.abs { position: absolute; top: -1px; right: -1px; }
+.uchip { background: var(--sh-accent); color: var(--sh-accent-fg); border-radius: 999px; height: 19px; padding: 0 9px 0 7px; display: flex; gap: 5px; align-items: center;
+  font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.uchip svg { width: 11px; height: 11px; }
+.uchip .ring { width: 9px; height: 9px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--sh-accent-fg) 30%, transparent); border-top-color: var(--sh-accent-fg); animation: spin 0.9s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .uchip .ring { animation: none; } }
+.dcard { margin: 8px 12px 14px auto; width: min(calc(100% - 24px), 340px); box-sizing: border-box; background: var(--sh-panel); color: var(--sh-fg); border-radius: 30px; padding: 14px 16px;
+  display: grid; gap: 12px; box-shadow: 0 6px 20px rgb(0 0 0 / 0.22); position: relative; }
+.dcard .hd { display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 12px; align-items: start; }
+.dcard .app { width: 36px; height: 36px; border-radius: 50%; background: radial-gradient(circle, #fff 0 7%, #c9b8ff 16%, #5b4ac9 42%, #1b1640 74%); }
+.dcard .tx { display: grid; min-width: 0; padding-right: 18px; }
+.dcard .meta { font-size: 11px; color: var(--sh-sub); }
+.dcard .tt { font-weight: 700; font-size: 13.5px; }
+.dcard .bd { font-size: 12.5px; color: var(--sh-sub); }
+.dcard .acts { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+.dcard .acts span { background: var(--sh-card); border-radius: 999px; padding: 7px 16px; font-size: 12.5px; font-weight: 600; }
+.dcard .acts span.pri { background: var(--sh-accent); color: var(--sh-accent-fg); }
+.dcard .pbar { height: 4px; border-radius: 999px; background: var(--sh-card); overflow: hidden; margin-left: 48px; }
+.dcard .pbar > i { display: block; height: 100%; width: 62%; background: var(--sh-accent); border-radius: inherit; }
+.dcard .dismiss { position: absolute; top: 10px; right: 12px; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; color: var(--sh-sub); }
+.dcard .dismiss svg { width: 12px; height: 12px; }
+
+/* Decisions table */
+.decide { margin-top: 40px; background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 18px 20px; display: grid; gap: 10px; }
+.decide h2 { margin: 0; font-size: 18px; }
+.decide ol { margin: 0; padding-left: 20px; display: grid; gap: 8px; max-width: 86ch; }
+.decide li b { font-weight: 600; }
+.decide .rec { color: var(--muted); }
+</style>
+
+<div class="wrap">
+  <header class="top">
+    <h1>Andromeda Updater</h1>
+    <p class="lede">Mockups for spec 95. One PC <b>publishes</b> a version to GitHub, the other PCs <b>see it in Settings › About</b> (and as a chip on the top bar), install it with one password prompt, and <b>log out to finish</b>. Each screen has an ID so you can pick by name. Mocks follow this page's light or dark theme.</p>
+  </header>
+
+  <div class="flow" aria-label="How an update travels">
+    <div class="hop"><span class="k">Sending PC · laptop</span><span class="v">Publish update</span><p>Runs tests and lint, then pushes <code>stable</code> to the channel you pick.</p><span class="ids">S1 → S2 → S3 (S4 for Public)</span></div>
+    <div class="hop"><span class="k">GitHub</span><span class="v">Dev or Public channel</span><p>Dev = private <code>andromeda-dev</code> stable. Public = <code>andromeda</code> stable, one squashed commit.</p><span class="ids">R6 picks the channel</span></div>
+    <div class="hop"><span class="k">Receiving PC · desktop</span><span class="v">Check, update, log out</span><p>Daily check and on sign-in. Update reruns <code>install.sh</code> through pkexec.</p><span class="ids">Chip N1 → N2 → N3, or Settings R2 → R3 → R4</span></div>
+  </div>
+
+  <!-- ================= R ================= -->
+  <section class="part" id="receive">
+    <h2><span class="letter">R</span> Receiving PC · Settings › About</h2>
+    <p>A new <b>Updates</b> group sits between the About header and Details. Details keeps its rows; the Version row there stays as it is (and keeps its easter egg).</p>
+    <div class="screens">
+
+      <figure>
+        <div class="win">
+          <div class="hb"><span class="back"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 3 5 8l5 5"/></svg></span><span class="t">About</span><span class="x"><svg viewBox="0 0 16 16" stroke="currentColor" stroke-width="2"><path d="m4 4 8 8M12 4l-8 8"/></svg></span></div>
+          <div class="pg">
+            <div class="about-head"><div class="galaxy"></div><div class="n">Andromeda <span class="pill-tag">Beta</span></div></div>
+            <div class="grp"><div class="gt">Updates</div>
+              <div class="list">
+                <div class="r"><span class="ic ok"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="m3 8.5 3 3 7-7"/></svg></span>
+                  <span class="tx"><span class="tt">Andromeda is up to date</span><span class="ss">1.0 Beta · Stable · checked 5 minutes ago</span></span>
+                  <button class="b" type="button">Check Now</button></div>
+                <div class="r"><span class="tx"><span class="tt">Update channel</span></span><span class="combo">Stable <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="m4 6 4 4 4-4"/></svg></span></div>
+                <div class="r"><span class="tx"><span class="tt">Check for updates automatically</span><span class="ss">Once a day and when you sign in</span></span><span class="sw on"></span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <figcaption><span class="id">R1</span><span class="name">Up to date</span><span class="note">Check Now turns into a spinner for the second it takes (<code>git ls-remote</code>). No polling while the window is open.</span></figcaption>
+      </figure>
+
+      <figure>
+        <div class="win">
+          <div class="hb"><span class="back"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 3 5 8l5 5"/></svg></span><span class="t">About</span><span class="x"><svg viewBox="0 0 16 16" stroke="currentColor" stroke-width="2"><path d="m4 4 8 8M12 4l-8 8"/></svg></span></div>
+          <div class="pg">
+            <div class="grp"><div class="gt">Updates</div>
+              <div class="list">
+                <div class="r"><span class="ic accent"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 2v9M4 7l4 4 4-4M3 14h10"/></svg></span>
+                  <span class="tx"><span class="tt">Update available</span><span class="ss">7 changes · Dev · published from your laptop 2 hours ago</span></span>
+                  <button class="b sug pill" type="button">Update</button></div>
+                <div class="r"><span class="tx"><span class="tt">What's new</span></span><span class="chev"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="m4 10 4-4 4 4"/></svg></span></div>
+                <div class="sub">
+                  <ul>
+                    <li>Smooth wheel scrolling in the app drawer</li>
+                    <li>Installer: Phone Link and Swoop Share work on new installs</li>
+                    <li>Installer: minimize and maximize buttons are back</li>
+                    <li>Corner clicks work with OLED pixel shift</li>
+                    <li>Stronger taskbar buzz for new notifications</li>
+                    <li>Phone Link pill glows when a phone notification arrives</li>
+                    <li>App drawer grid sits closer to the search field</li>
+                  </ul>
+                  <span class="from mono">896b1aa → e34283c · Dev channel</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <figcaption><span class="id">R2</span><span class="name">Update available</span><span class="note">The list is the commit subjects between the installed and the new commit, with spec numbers and "review fix" commits folded away. The sender line names the PC that published it (S3 records it).</span></figcaption>
+      </figure>
+
+      <figure>
+        <div class="win">
+          <div class="hb"><span class="back"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 3 5 8l5 5"/></svg></span><span class="t">About</span><span class="x"><svg viewBox="0 0 16 16" stroke="currentColor" stroke-width="2"><path d="m4 4 8 8M12 4l-8 8"/></svg></span></div>
+          <div class="pg">
+            <div class="grp"><div class="gt">Updates</div>
+              <div class="list">
+                <div class="r"><span class="tx"><span class="tt">Updating Andromeda</span><span class="ss">Building · about 2 minutes left</span></span><button class="b" type="button">Cancel</button></div>
+                <div class="bar" role="progressbar" aria-valuenow="62" aria-valuemin="0" aria-valuemax="100"><i></i></div>
+                <ul class="steps">
+                  <li><svg class="st-ok" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="m3 8.5 3 3 7-7"/></svg><span>Download</span><span class="d">4 s</span></li>
+                  <li><span class="spin" aria-hidden="true"></span><span>Build</span><span class="d">1:12</span></li>
+                  <li class="todo"><svg class="st-todo" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="5.5"/></svg><span>Install (asks for your password)</span><span class="d"></span></li>
+                  <li class="todo"><svg class="st-todo" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="5.5"/></svg><span>Done</span><span class="d"></span></li>
+                </ul>
+                <div class="r"><span class="tx"><span class="tt">Show details</span></span><span class="chev"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="m4 10 4-4 4 4"/></svg></span></div>
+                <div class="log">[212/418] Compiling Rust object connect/connectd
+[213/418] Compiling C object helper/libandromeda-helper.so
+[214/418] Generating schemas/gschemas.compiled</div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <figcaption><span class="id">R3</span><span class="name">Updating</span><span class="note">Download and Build run as you, in <code>~/.local/share/andromeda-source</code>. Cancel works until Install starts. Closing Settings doesn't stop it; the top bar chip keeps showing progress (N2).</span></figcaption>
+      </figure>
+
+      <figure>
+        <div class="win rel">
+          <div class="hb"><span class="back"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 3 5 8l5 5"/></svg></span><span class="t">About</span><span class="x"><svg viewBox="0 0 16 16" stroke="currentColor" stroke-width="2"><path d="m4 4 8 8M12 4l-8 8"/></svg></span></div>
+          <div class="pg faded">
+            <div class="grp"><div class="gt">Updates</div>
+              <div class="list">
+                <div class="r"><span class="tx"><span class="tt">Updating Andromeda</span><span class="ss">Installing</span></span></div>
+                <div class="bar"><i style="width: 88%"></i></div>
+                <div style="height: 90px"></div>
+              </div>
+            </div>
+          </div>
+          <div class="scrim">
+            <div class="alert">
+              <h3>Authentication Required</h3>
+              <p>Authentication is needed to install the Andromeda update for all users.</p>
+              <div class="pw">••••••••</div>
+              <div class="acts"><button class="b" type="button">Cancel</button><button class="b sug" type="button">Authenticate</button></div>
+            </div>
+          </div>
+        </div>
+        <figcaption><span class="id">R3b</span><span class="name">Password prompt</span><span class="note">The stock GNOME polkit dialog, once, for <code>meson install</code> to <code>/usr</code>. Cancel here goes back to R2 with nothing changed.</span></figcaption>
+      </figure>
+
+      <figure>
+        <div class="win">
+          <div class="hb"><span class="back"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 3 5 8l5 5"/></svg></span><span class="t">About</span><span class="x"><svg viewBox="0 0 16 16" stroke="currentColor" stroke-width="2"><path d="m4 4 8 8M12 4l-8 8"/></svg></span></div>
+          <div class="pg">
+            <div class="grp"><div class="gt">Updates</div>
+              <div class="list">
+                <div class="r"><span class="ic ok"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="m3 8.5 3 3 7-7"/></svg></span>
+                  <span class="tx"><span class="tt">Update installed</span><span class="ss">Log out and back in to start the new version. Save your work first.</span></span>
+                  <button class="b sug pill" type="button">Log Out</button></div>
+                <div class="r"><span class="tx"><span class="tt">Running now</span><span class="ss mono">1.0 Beta · 896b1aa</span></span></div>
+                <div class="r"><span class="tx"><span class="tt">After you log out</span><span class="ss mono">1.0 Beta · e34283c</span></span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <figcaption><span class="id">R4</span><span class="name">Log out to finish</span><span class="note">Wayland can't reload an extension in place. The row stays until the next sign-in, which then shows R1 with the new commit.</span></figcaption>
+      </figure>
+
+      <figure>
+        <div class="win">
+          <div class="hb"><span class="back"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 3 5 8l5 5"/></svg></span><span class="t">About</span><span class="x"><svg viewBox="0 0 16 16" stroke="currentColor" stroke-width="2"><path d="m4 4 8 8M12 4l-8 8"/></svg></span></div>
+          <div class="pg">
+            <div class="grp"><div class="gt">Updates</div>
+              <div class="list">
+                <div class="r"><span class="ic err"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="8" r="6"/><path d="M8 5v3.5M8 11h0"/></svg></span>
+                  <span class="tx"><span class="tt">The build failed</span><span class="ss">Your installed version wasn't changed.</span></span>
+                  <button class="b sug" type="button">Try Again</button></div>
+                <div class="log">meson compile -C build
+[96/418] Compiling Rust object connect/connectd
+<span class="e">error: could not find `Cargo.toml` in vendor/zbus</span>
+<span class="e">ninja: build stopped: subcommand failed.</span></div>
+                <div class="r"><span class="tx"><span class="tt">Copy full log</span><span class="ss mono">~/.cache/andromeda/update-2026-11-29.log</span></span><button class="b" type="button">Copy</button></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <figcaption><span class="id">R5</span><span class="name">Failed</span><span class="note">Names the step that failed and shows the last lines. Try Again reruns from Download. A failure in Install is the same row with "The install failed".</span></figcaption>
+      </figure>
+
+      <figure>
+        <div class="win">
+          <div class="hb"><span class="back"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 3 5 8l5 5"/></svg></span><span class="t">About</span><span class="x"><svg viewBox="0 0 16 16" stroke="currentColor" stroke-width="2"><path d="m4 4 8 8M12 4l-8 8"/></svg></span></div>
+          <div class="pg">
+            <div class="grp"><div class="gt">Updates</div>
+              <div class="list rel" style="overflow: visible">
+                <div class="r"><span class="tx"><span class="tt">Andromeda is up to date</span><span class="ss">1.0 Beta · Dev · checked just now</span></span><button class="b" type="button">Check Now</button></div>
+                <div class="r rel"><span class="tx"><span class="tt">Update channel</span></span><span class="combo">Dev <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="m4 6 4 4 4-4"/></svg></span>
+                  <div class="popover" style="top: 40px">
+                    <div class="o"><span>Stable</span><small>Public releases. Anyone can install these.</small></div>
+                    <div class="o sel"><span>Dev</span><small>Your private repository. Needs GitHub sign-in.</small><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m3 8.5 3 3 7-7"/></svg></div>
+                    <div class="o"><span>Branch…</span><small>Any branch or tag of the Dev repository</small></div>
+                  </div>
+                </div>
+                <div class="r"><span class="tx"><span class="tt">Check for updates automatically</span><span class="ss">Once a day and when you sign in</span></span><span class="sw on"></span></div>
+              </div>
+            </div>
+            <div style="height: 104px"></div>
+            <div class="banner warn"><span class="tx">Dev needs this PC signed in to GitHub. Run <code>gh auth login</code> in a terminal, then Check Now.</span><button class="b" type="button">Copy Command</button></div>
+          </div>
+        </div>
+        <figcaption><span class="id">R6</span><span class="name">Channel</span><span class="note">Stable is the default for anyone. Dev is how your own PCs follow each other between public releases. The banner shows only when <code>gh auth status</code> fails.</span></figcaption>
+      </figure>
+
+    </div>
+  </section>
+
+  <!-- ================= N ================= -->
+  <section class="part" id="shell">
+    <h2><span class="letter">N</span> Receiving PC · top bar chip</h2>
+    <p>Works like Swoop Share: an accent chip arrives just left of the status area, and clicking it opens a card under the top bar. Quick Settings isn't touched, and there's no banner notification. The chip changes as the update moves along and leaves once you've logged out.</p>
+    <div class="screens">
+
+      <figure>
+        <div class="desk">
+          <div class="tbar"><span>Sat 29 Nov · 10:42</span><span class="tray"><span class="uchip"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 2v8M4.5 6.5 8 10l3.5-3.5M3 13.5h10"/></svg>Update</span><span class="chip"><svg viewBox="0 0 16 16" fill="currentColor"><path d="M8 3a8 8 0 0 1 7 3l-7 7-7-7a8 8 0 0 1 7-3z"/></svg>100%</span></span></div>
+          <div class="dcard">
+            <div class="hd"><span class="app"></span><span class="tx"><span class="meta">Andromeda · now</span><span class="tt">Update available</span><span class="bd">7 changes, including smooth wheel scrolling in the app drawer.</span></span></div>
+            <div class="acts"><span>What's New</span><span>Later</span><span class="pri">Update</span></div>
+          </div>
+        </div>
+        <figcaption><span class="id">N1</span><span class="name">Update available</span><span class="note">The chip grows in with the top bar arrival motion (spec 88) after the daily or sign-in check. Update starts at once (N2). What's New opens Settings at R2. Later removes the chip until the next version.</span></figcaption>
+      </figure>
+
+      <figure>
+        <div class="desk">
+          <div class="tbar"><span>Sat 29 Nov · 10:43</span><span class="tray"><span class="uchip"><span class="ring" aria-hidden="true"></span>Updating 62%</span><span class="chip"><svg viewBox="0 0 16 16" fill="currentColor"><path d="M8 3a8 8 0 0 1 7 3l-7 7-7-7a8 8 0 0 1 7-3z"/></svg>100%</span></span></div>
+          <div class="dcard">
+            <div class="hd"><span class="app"></span><span class="tx"><span class="meta">Andromeda · now</span><span class="tt">Updating Andromeda</span><span class="bd">Building · about 2 minutes left</span></span></div>
+            <div class="pbar" role="progressbar" aria-valuenow="62" aria-valuemin="0" aria-valuemax="100"><i></i></div>
+            <div class="acts"><span>Details</span><span>Cancel</span></div>
+          </div>
+        </div>
+        <figcaption><span class="id">N2</span><span class="name">Updating</span><span class="note">The percentage uses tabular digits and a width reserved for "Updating 100%", as Swoop Share's chip does, so it doesn't jitter. The password prompt (R3b) opens at Install. Cancel goes away once Install starts.</span></figcaption>
+      </figure>
+
+      <figure>
+        <div class="desk">
+          <div class="tbar"><span>Sat 29 Nov · 10:46</span><span class="tray"><span class="uchip"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 3H3v10h3M10 5l3 3-3 3M13 8H6"/></svg>Log out to finish</span><span class="chip"><svg viewBox="0 0 16 16" fill="currentColor"><path d="M8 3a8 8 0 0 1 7 3l-7 7-7-7a8 8 0 0 1 7-3z"/></svg>100%</span></span></div>
+          <div class="dcard">
+            <div class="hd"><span class="app"></span><span class="tx"><span class="meta">Andromeda · 3 min ago</span><span class="tt">Update installed</span><span class="bd">Log out and back in to start the new version. Save your work first.</span></span></div>
+            <div class="acts"><span>Later</span><span class="pri">Log Out</span></div>
+          </div>
+        </div>
+        <figcaption><span class="id">N3</span><span class="name">Log out to finish</span><span class="note">Log Out uses the normal sign-out, with its unsaved-work prompt. Later closes the card but the chip stays until you log out, so the old version isn't left running unnoticed.</span></figcaption>
+      </figure>
+
+      <figure>
+        <div class="desk">
+          <div class="tbar"><span>Sat 29 Nov · 10:44</span><span class="tray"><span class="uchip err"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="8" r="6"/><path d="M8 5v3.5M8 11h0"/></svg>Update failed</span><span class="chip"><svg viewBox="0 0 16 16" fill="currentColor"><path d="M8 3a8 8 0 0 1 7 3l-7 7-7-7a8 8 0 0 1 7-3z"/></svg>100%</span></span></div>
+          <div class="dcard">
+            <span class="dismiss" aria-hidden="true"><svg viewBox="0 0 16 16" stroke="currentColor" stroke-width="2"><path d="m4.5 4.5 7 7M11.5 4.5l-7 7"/></svg></span>
+            <div class="hd"><span class="app"></span><span class="tx"><span class="meta">Andromeda · now</span><span class="tt">Update failed</span><span class="bd">The build failed. Your installed version wasn't changed.</span></span></div>
+            <div class="acts"><span>Details</span><span class="pri">Try Again</span></div>
+          </div>
+        </div>
+        <figcaption><span class="id">N4</span><span class="name">Failed</span><span class="note">Details opens Settings at R5 with the log. The dismiss button removes the chip until the next check. The chip keeps the accent color with an error icon, so the bar doesn't turn red.</span></figcaption>
+      </figure>
+
+    </div>
+  </section>
+
+  <section class="part" id="send">
+    <h2><span class="letter">S</span> Sending PC · Settings › About › Developer</h2>
+    <p>Shown only when Developer mode is on and Andromeda runs from a git checkout (the laptop's worktree). Publishing is the go-ahead to push; nothing is pushed without this button.</p>
+    <div class="screens">
+
+      <figure>
+        <div class="win">
+          <div class="hb"><span class="back"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 3 5 8l5 5"/></svg></span><span class="t">About</span><span class="x"><svg viewBox="0 0 16 16" stroke="currentColor" stroke-width="2"><path d="m4 4 8 8M12 4l-8 8"/></svg></span></div>
+          <div class="pg">
+            <div class="grp"><div class="list">
+              <div class="r"><span class="tx"><span class="tt">Developer mode</span><span class="ss">Allow extensions that Andromeda blocks</span></span><span class="sw on"></span></div>
+            </div></div>
+            <div class="grp"><div class="gt">Publish update</div><div class="gd">Send this PC's version to your other PCs</div>
+              <div class="list">
+                <div class="r"><span class="tx"><span class="tt">This PC</span><span class="ss mono">andromeda-stable · stable · e34283c</span></span></div>
+                <div class="r"><span class="tx"><span class="tt">Publish to</span></span><span class="combo">Dev <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="m4 6 4 4 4-4"/></svg></span></div>
+                <div class="r"><span class="tx"><span class="tt">Not on GitHub yet</span><span class="ss">7 commits</span></span><span class="chev"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="m4 10 4-4 4 4"/></svg></span></div>
+                <div class="sub"><ul>
+                  <li>10: smooth wheel scrolling in the app drawer</li>
+                  <li>93 Rev 1: installer unit without namespaces</li>
+                  <li>76 Rev 1: corner clicks under OLED pixel shift</li>
+                  <li>… 4 more</li>
+                </ul></div>
+                <div class="r"><span class="tx"></span><button class="b sug pill" type="button">Publish</button></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <figcaption><span class="id">S1</span><span class="name">Ready to publish</span><span class="note">Publishes the branch this PC runs (the live extension's checkout). Raw commit subjects here, since the sender is you.</span></figcaption>
+      </figure>
+
+      <figure>
+        <div class="win">
+          <div class="hb"><span class="back"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 3 5 8l5 5"/></svg></span><span class="t">About</span><span class="x"><svg viewBox="0 0 16 16" stroke="currentColor" stroke-width="2"><path d="m4 4 8 8M12 4l-8 8"/></svg></span></div>
+          <div class="pg">
+            <div class="grp"><div class="gt">Publish update</div>
+              <div class="list">
+                <div class="r"><span class="tx"><span class="tt">Checking before publishing</span><span class="ss">To Public · e34283c</span></span><button class="b" type="button">Cancel</button></div>
+                <ul class="steps">
+                  <li><svg class="st-ok" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="m3 8.5 3 3 7-7"/></svg><span>Unit tests</span><span class="d">149/149</span></li>
+                  <li><svg class="st-ok" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="m3 8.5 3 3 7-7"/></svg><span>Lint</span><span class="d">0 issues</span></li>
+                  <li><svg class="st-err" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="8" r="6"/><path d="M8 5v3.5M8 11h0"/></svg><span>Public check</span><span class="d">1 problem</span></li>
+                  <li class="todo"><svg class="st-todo" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="5.5"/></svg><span>Push</span><span class="d"></span></li>
+                </ul>
+                <div class="log"><span class="e">check-public: docs/specs/95-updater.md mentions a private email</span></div>
+              </div>
+            </div>
+            <div class="banner err"><span class="tx">Not published. Fix the problem above, then publish again.</span><button class="b" type="button">Copy Log</button></div>
+          </div>
+        </div>
+        <figcaption><span class="id">S2</span><span class="name">Checks (one failing)</span><span class="note">Unit tests + lint for both channels; <code>tools/check-public.sh</code> only for Public. Any failure stops before the push.</span></figcaption>
+      </figure>
+
+      <figure>
+        <div class="win rel">
+          <div class="hb"><span class="back"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 3 5 8l5 5"/></svg></span><span class="t">About</span><span class="x"><svg viewBox="0 0 16 16" stroke="currentColor" stroke-width="2"><path d="m4 4 8 8M12 4l-8 8"/></svg></span></div>
+          <div class="pg" style="padding-bottom: 64px">
+            <div class="grp"><div class="gt">Publish update</div>
+              <div class="list">
+                <div class="r"><span class="ic ok"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="m3 8.5 3 3 7-7"/></svg></span>
+                  <span class="tx"><span class="tt">Published to Dev</span><span class="ss">e34283c · just now. Your other PCs see it at their next check, or now with Check Now.</span></span></div>
+                <div class="r"><span class="tx"><span class="tt">Publish to</span></span><span class="combo">Dev <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="m4 6 4 4 4-4"/></svg></span></div>
+                <div class="r"><span class="tx"><span class="tt">Not on GitHub yet</span><span class="ss">Nothing, this PC is published</span></span></div>
+              </div>
+            </div>
+          </div>
+          <div class="toast">Published to Dev <button class="b" type="button">Undo</button></div>
+        </div>
+        <figcaption><span class="id">S3</span><span class="name">Published</span><span class="note">Undo (Dev only, for 10 s) force-pushes the previous commit back. Public has no undo.</span></figcaption>
+      </figure>
+
+      <figure>
+        <div class="win rel">
+          <div class="hb"><span class="back"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 3 5 8l5 5"/></svg></span><span class="t">About</span><span class="x"><svg viewBox="0 0 16 16" stroke="currentColor" stroke-width="2"><path d="m4 4 8 8M12 4l-8 8"/></svg></span></div>
+          <div class="pg faded">
+            <div class="grp"><div class="gt">Publish update</div><div class="list"><div class="r"><span class="tx"><span class="tt">This PC</span><span class="ss">stable · e34283c</span></span></div><div style="height: 150px"></div></div></div>
+          </div>
+          <div class="scrim">
+            <div class="alert">
+              <h3>Publish to the public repository?</h3>
+              <p>Anyone can install this version. It's pushed as one commit, "Andromeda 1.0 Beta 2", with no private history.</p>
+              <div class="acts"><button class="b" type="button">Cancel</button><button class="b dest" type="button">Publish</button></div>
+            </div>
+          </div>
+        </div>
+        <figcaption><span class="id">S4</span><span class="name">Public confirmation</span><span class="note">Asked every time for Public, after the checks pass. The version name comes from <code>version-name</code> in metadata.json.</span></figcaption>
+      </figure>
+
+    </div>
+  </section>
+
+  <div class="decide">
+    <h2>Picks (Fable, overnight 11-29, you can revise)</h2>
+    <ol>
+      <li><b>Card opening:</b> only when you click the chip. Later hides the chip until a newer version or the next sign-in.</li>
+      <li><b>Channels:</b> Stable and Dev. Branch… shows only with Developer mode on.</li>
+      <li><b>Installing:</b> checks run automatically, but installs only start when you click.</li>
+      <li><b>Sender:</b> Dev publishes the branch the checkout is on, with a plain (non-force) push.</li>
+      <li><b>Undo on Dev:</b> kept. It can't overwrite someone else's push.</li>
+      <li><b>Public publish (S4):</b> left out for now. It's the one step that can't be taken back, and it can't be tested without pushing to the real public repo.</li>
+    </ol>
+  </div>
+</div>

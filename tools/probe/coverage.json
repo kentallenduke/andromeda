@@ -29,6 +29,16 @@
       "scaled": false,
       "secs": {"panelOverflow": 2}
     },
+    "status-icon-gaps": {
+      "globs": ["features/statusIcons.js", "lib/statusIconGaps.js", "lib/statusIconInk.js",
+        "lib/statusMirror.js", "tools/status-icon-gaps-test.js"],
+      "css": ["andromeda-status-indicators"],
+      "steps": ["statusIconGaps"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"statusIconGaps": 4}
+    },
     "panel-arrival": {
       "globs": ["features/panelOverflow.js", "features/tote.js", "features/quickSharePanelBase.js",
         "features/quickShareNearbyChip.js", "lib/panelArrival.js", "lib/motionTimeline.js",
@@ -338,7 +348,7 @@
       "secs": {"qsQuickNote": 8, "qsContrast": 2, "panelMenuClicks": 8, "qsSliderDrags": 8}
     },
     "display-awake": {
-      "globs": ["features/keepDisplayOn.js"],
+      "globs": ["features/keepDisplayOn.js", "icons/andromeda-keep-awake-on-symbolic.svg"],
       "css": ["andromeda-keep-display-on"],
       "steps": ["keepDisplayOn"],
       "modes": ["keep-display-on"],
@@ -493,6 +503,27 @@
       "scaled": true,
       "secs": {"quickShare": 90}
     },
+    "updater": {
+      "globs": ["features/updater.js", "features/quickSharePanelBase.js", "lib/updateState.js", "lib/updateView.js",
+        "helper/andromeda-update", "tools/probe/updater.js"],
+      "css": ["andromeda-share-chip", "andromeda-share-receive-card", "andromeda-share-receive-panel"],
+      "steps": ["updateChip"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"updateChip": 18}
+    },
+    "updater-preferences": {
+      "globs": ["prefs.js", "prefsPages.js", "features/updater.js", "lib/updateView.js", "lib/updatePreferences.js",
+        "lib/updateSession.js", "lib/publishPreferences.js", "lib/publishDev.js", "tools/publish-dev.sh",
+        "tools/probe/update-prefs.js", "tools/probe/updater.js"],
+      "css": [],
+      "steps": ["updatePreferences"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"updatePreferences": 8}
+    },
     "media": {
       "globs": ["features/media.js", "lib/roundedClip.js", "lib/widgets/imageDecode.js", "lib/widgets/imageData.js",
         "lib/widgets/imageSizing.js", "tools/probe/probe-ext/wallpaperDecodeGap.js", "tools/probe/probe-ext/mediaArtFixture.js"],
@@ -547,6 +578,17 @@
       "needs": [],
       "scaled": false,
       "secs": {"driveHealth": 1}
+    },
+    "peripheral-battery": {
+      "globs": ["features/peripheralBattery.js", "features/quickSettings.js", "lib/batteryModel.js",
+        "lib/hidppBattery.js", "lib/peripheralBattery.js", "lib/widgets/battery.js", "lib/alertSounds.js",
+        "data/70-andromeda-logitech-bolt.rules"],
+      "css": ["andromeda-qs-peripheral"],
+      "steps": ["peripheralBattery"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"peripheralBattery": 5}
     },
     "redundant-apps": {
       "globs": ["features/redundantApps.js", "lib/redundantApps.js", "lib/phoneConflict.js"],
@@ -685,7 +727,7 @@
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"splitDivider": 17, "overviewSnap": 11, "snapAssist": 14}
+      "secs": {"splitDivider": 25, "overviewSnap": 11, "snapAssist": 14}
     },
     "window-menu": {
       "globs": ["features/windowMenu.js", "lib/windowMenuAnchor.js"],

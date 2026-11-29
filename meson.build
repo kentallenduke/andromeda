@@ -43,6 +43,10 @@ foreach entry : manifest
     endif
   endif
 endforeach
+custom_target('build-info', output: 'build-info.json',
+  command: [python, '-I', files('packaging/build-info.py'), meson.project_source_root(), '@OUTPUT@'],
+  build_always_stale: true, build_by_default: true,
+  install: true, install_dir: extension_dir, install_mode: 'rw-r--r--')
 meson.add_install_script(python, '-I', files('packaging/compile-schemas.py'),
   glib_compile_schemas, extension_dir, datadir / 'sounds/andromeda-os')
 
@@ -65,6 +69,14 @@ configure_file(input: 'helper/io.github.kentallenduke.Andromeda.policy',
   command: [python, '-I', files('packaging/policy.py'), '@INPUT@', '@OUTPUT@',
     libexecdir / 'andromeda-admin'],
   install_dir: datadir / 'polkit-1/actions', install_mode: 'rw-r--r--')
+
+udev = dependency('udev', required: false)
+udev_rulesdir = '/usr/lib/udev/rules.d'
+if udev.found()
+  udev_rulesdir = udev.get_variable(pkgconfig: 'udevdir', default_value: '/usr/lib/udev') / 'rules.d'
+endif
+install_data('data/70-andromeda-logitech-bolt.rules',
+  install_dir: udev_rulesdir, install_mode: 'rw-r--r--')
 
 # Browser native messaging and external extension discovery use fixed Linux paths.
 stash_host_name = 'io.github.kentallenduke.andromeda_stash.json'
@@ -101,6 +113,8 @@ if fs.is_file('browser/andromeda-stash.xpi')
 endif
 
 install_data('helper/andromeda-admin', install_dir: helper_dir,
+  install_mode: 'rwxr-xr-x')
+install_data('helper/andromeda-update', install_dir: '/usr/libexec/andromeda',
   install_mode: 'rwxr-xr-x')
 install_data('helper/andromeda-wifi-direct', 'helper/andromeda-wifi-direct-access',
   install_dir: wifi_direct_dir, install_mode: 'rwxr-xr-x')

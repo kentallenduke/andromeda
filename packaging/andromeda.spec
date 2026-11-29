@@ -25,6 +25,7 @@ BuildRequires:  librsvg2
 BuildRequires:  python3-numpy
 BuildRequires:  python3-pillow
 BuildRequires:  firewalld-filesystem
+BuildRequires:  systemd-rpm-macros
 Requires:       gnome-shell >= 51
 Requires:       gdm
 Requires:       gjs
@@ -92,6 +93,7 @@ rm -f -- "%{_datadir}/sounds/andromeda-os/.andromeda-managed"
 rm -f -- "%{_libexecdir}/andromeda/.andromeda-helper-installed"
 "%{_libexecdir}/andromeda/andromeda-admin" migrate-wifi-direct
 /usr/bin/nmcli general reload conf || :
+/usr/bin/udevadm trigger --subsystem-match=hidraw --action=change || :
 %firewalld_reload
 
 %preun
@@ -124,6 +126,7 @@ fi
 %dir /usr/libexec/andromeda
 %endif
 /usr/libexec/andromeda/andromeda-stash-host
+/usr/libexec/andromeda/andromeda-update
 /etc/chromium/native-messaging-hosts/io.github.kentallenduke.andromeda_stash.json
 /etc/opt/chrome/native-messaging-hosts/io.github.kentallenduke.andromeda_stash.json
 %{_libdir}/mozilla/native-messaging-hosts/io.github.kentallenduke.andromeda_stash.json
@@ -139,6 +142,7 @@ fi
 %{_prefix}/lib/firewalld/zones/andromeda-quickshare.xml
 %config %{_sysconfdir}/NetworkManager/conf.d/50-andromeda-quickshare.conf
 %{_datadir}/polkit-1/actions/io.github.kentallenduke.Andromeda.policy
+%{_udevrulesdir}/70-andromeda-logitech-bolt.rules
 %ghost %attr(0644,root,root) %{_sysconfdir}/polkit-1/rules.d/49-andromeda-wifi-direct.rules
 # The helper creates the greeter child with the installing user's ownership.
 %dir %attr(0755,root,root) %{_sharedstatedir}/andromeda

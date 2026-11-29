@@ -8,6 +8,7 @@ import {ASSISTANTS} from '../lib/assistants.js';
 import {formatMinute, scheduleSubtitle, wallpaperScheduleFile} from '../lib/darkThemeSchedule.js';
 import {CONNECT_BUS_NAME, CONNECT_OBJECT_PATH, CONNECT_INTERFACE} from '../lib/phoneDevices.js';
 import {quickShareWifiOnlyNotice} from '../lib/quickShare.js';
+import {updateAboutRows} from '../lib/updateView.js';
 
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const read = name => new TextDecoder().decode(root.resolve_relative_path(name).load_contents(null)[1]);
@@ -41,6 +42,7 @@ class Node {
     }
     add(child) { child.parent = this; this.children.push(child); }
     add_row(child) { this.add(child); }
+    remove(child) { this.children = this.children.filter(candidate => candidate !== child); child.parent = null; }
     append(child) { this.add(child); }
     add_suffix(child) { this.add(child); }
     add_controller() {}
@@ -173,13 +175,35 @@ try {
     let nautilusPython = true;
     let finishPermissionCheck;
     let finishEdidRead;
+    let receiveReason = null;
+    let finishUpdates;
+    class UpdatesPreferences {
+        constructor() {
+            this.group = new Node({title: receiveReason ? '' : 'Updates'});
+            const descriptors = updateAboutRows({phase: 'idle', channel: 'stable'}, null, null, {reason: receiveReason});
+            for (const descriptor of descriptors) {
+                const Type = {choice: ComboRow, switch: SwitchRow}[descriptor.kind] ?? Row;
+                this.group.add(new Type({title: descriptor.title, subtitle: descriptor.subtitle,
+                    name: ['update-status', 'updates-unavailable'].includes(descriptor.id) ? 'update-status' : ''}));
+            }
+            this.ready = new Promise(resolve => { finishUpdates = resolve; });
+        }
+        destroy() { this.destroyed = true; }
+    }
+    class PublishPreferences {
+        constructor() {
+            this.group = new Node({title: 'Publish update', visible: false,
+                description: "Send this PC's version to your other PCs"});
+        }
+        destroy() { this.destroyed = true; }
+    }
     const Pages = new Function('Adw', 'Gdk', 'Gio', 'GLib', 'GObject', 'Gtk', 'Config',
         'runChecks', 'parsePretend', 'snapAnimationScale', 'visionStatusFile', 'visionSubtitle', 'PhoneDevices', 'GalaxyView',
         'formatMinute', 'scheduleSubtitle', 'wallpaperScheduleFile', 'PowerSaverWatch', 'hasNautilusPython', 'stashInstalled',
         'adminArgv', 'AdminHelperError', 'adminHelperUpdateNotice', 'CONNECT_BUS_NAME', 'CONNECT_OBJECT_PATH',
         'CONNECT_INTERFACE', 'quickShareWifiOnlyNotice', 'WIFI_DIRECT_TITLE', 'watchWifiDirectAccess',
         'wifiDirectAccessAvailable', 'wifiDirectAllowed', 'wifiDirectGrantPresent', 'wifiDirectCleanupPending', 'readDisplayEdids',
-        'wifiDirectStatus',
+        'wifiDirectStatus', 'UpdatesPreferences', 'PublishPreferences', 'DEVELOPER_MODE_KEY',
         stripImports(read('prefsPages.js')).replace('export class ', 'class ') + '\nreturn PreferencesPages;')(
         Adw, {Display: {get_default: () => ({})}}, gio, glib, {BindingFlags: {SYNC_CREATE: 0}}, gtk,
         {PACKAGE_VERSION: '51'}, () => checks, () => ({}), value => value, () => visionFile, () => '', PhoneDevices, Node,
@@ -188,7 +212,7 @@ try {
         async () => null, CONNECT_BUS_NAME, CONNECT_OBJECT_PATH, CONNECT_INTERFACE, quickShareWifiOnlyNotice,
         'Fast transfers without shared Wi-Fi', () => () => {}, () => true, async () => false,
         () => new Promise(resolve => { finishPermissionCheck = resolve; }), () => false,
-        cancellable => new Promise(resolve => { finishEdidRead = {resolve, cancellable}; }), async () => null);
+        cancellable => new Promise(resolve => { finishEdidRead = {resolve, cancellable}; }), async () => null, UpdatesPreferences, PublishPreferences, 'extension-guard-developer-mode');
     // Prevent administrator helper/subprocess work, while building the actual static rows.
     // GDM's unconfigured path does no IO; boot's helper fails before spawning anything.
     const build = () => {
@@ -201,7 +225,7 @@ try {
         const walk = (widget, page) => {
             // The hidden, untitled login helper warning is a status line, not a setting.
             const statusLine = widget.visible === false && !widget.title;
-            if (widget instanceof Row && widget.title !== 'Author' && widget.title !== 'Uninstall Andromeda' && !statusLine)
+            if (widget instanceof Row && widget.name !== 'update-status' && widget.title !== 'Author' && widget.title !== 'Uninstall Andromeda' && !statusLine)
                 rows.push({page, row: widget});
             for (const child of widget.children) walk(child, page);
         };
@@ -220,6 +244,11 @@ try {
     const [aboutTitle, betaTag] = titleRow.children;
     assert(aboutTitle.label === 'Andromeda' && betaTag.label === 'Beta' && betaTag.css_classes.includes('andromeda-tag'),
         'the About header shows a Beta tag next to Andromeda');
+    assert(aboutPage.children.map(group => group.title).join('|') === '|Updates|Details|Developer|Publish update' &&
+        !aboutPage.children.at(-1).visible, 'updates follow the header and publishing is hidden below Developer mode');
+    const updates = aboutPage.children[1];
+    assert(updates.children.map(row => row.title).join('|') ===
+        'Andromeda is up to date|Update channel|Check for updates automatically', 'the idle update rows precede Details');
     const rows = collect([...widgets, aboutPage]);
     assert(rows.find(({row}) => row.title === 'Version').row.subtitle === '1.0 Beta',
         'the About Version row shows the beta version name from metadata');
@@ -276,6 +305,11 @@ try {
         ['gnome-shell-version', '51'], ['extension-id', metadata.uuid],
     ]);
     for (const entry of SETTINGS_INDEX) {
+        if (['updates', 'publish-update'].includes(entry.id)) {
+            assert(aboutPage.children.some(group => group.title === entry.title &&
+                (group.description ?? '') === entry.subtitle), `About section matches the index: ${entry.id}`);
+            continue;
+        }
         const matches = rows.filter(({page, row}) => page.name === entry.page && row.title === entry.title);
         assert(matches.length === 1, `index entry matches exactly one real row: ${entry.id} (${matches.length})`);
         const {page, row} = matches[0];
@@ -394,7 +428,9 @@ try {
             get wifiDirectAccess() { return pages.wifiDirectAccess; }
             createPreferencesPages() { return widgets; }
             createAboutSubpage() { return pages.createAboutSubpage(); }
-            destroy() {}
+            whenAboutReady(section) { return pages.whenAboutReady(section); }
+            closeAboutSubpage() { pages.closeAboutSubpage(); }
+            destroy() { this.closeAboutSubpage(); }
         }, ASSISTANTS, Adw, gtk, Gio, prefsGLib, Graphene, SETTINGS_INDEX);
     const preferences = new Preferences();
     preferences.getSettings = () => settings;
@@ -605,8 +641,33 @@ try {
     version.tick();
     assert(aboutWindow.pushes === 1 && aboutWindow.subpage === firstAbout && version.focused,
         'the menu and deep links reuse the shown About page, and a deep link can focus Version again');
+    settings.set_string('prefs-initial-page', 'about/update-channel');
+    const firstUpdates = pages._aboutUpdates;
+    const updateChannelRow = collect([firstAbout]).find(({row}) => row.title === 'Update channel').row;
+    updateChannelRow.map();
+    assert(!updateChannelRow.ticks.size, 'update row links wait for the receive gate');
+    finishUpdates();
+    await Promise.resolve();
+    allocate(updateChannelRow);
+    assert(updateChannelRow.focused, 'update channel deep links focus the mounted row after the gate');
     aboutWindow.pop_subpage();
-    aboutAction.activate(null);
+    assert(firstUpdates.destroyed, 'leaving About cleans up the receive controller');
+    receiveReason = 'installer';
+    settings.set_string('prefs-initial-page', 'about/update-auto-check');
+    const unavailable = aboutWindow.subpage.child.content.children[1].children[0];
+    unavailable.map();
+    finishUpdates();
+    await Promise.resolve();
+    allocate(unavailable);
+    assert(unavailable.title === 'Run the installer once to turn on updates' && unavailable.focused,
+        'an unavailable update route focuses the installer row');
+    const developerRow = collect([aboutWindow.subpage]).find(({row}) => row.title === 'Developer mode').row;
+    developerRow.map();
+    settings.set_string('prefs-initial-page', 'about/publish-update');
+    await Promise.resolve();
+    allocate(developerRow);
+    assert(developerRow.focused, 'a hidden publish group routes its search result to Developer mode');
+    receiveReason = null;
     assert(aboutWindow.pushes === 2 && aboutWindow.subpage !== firstAbout, 'reopening About builds a fresh subpage');
     settings.set_string('prefs-initial-page', 'lock-login/android-lock-screen');
     assert(!aboutWindow.subpage && aboutWindow.selectedPage === 'lock-login' && aboutWindow.search_enabled,

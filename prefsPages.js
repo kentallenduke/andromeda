@@ -25,6 +25,8 @@ import {ALLOWED_EXTENSIONS, DEVELOPER_MODE_ACTION} from './lib/extensionGuard.js
 import {PowerSaverWatch} from './lib/powerSaver.js';
 import {browserHostStatus} from './lib/browserHost.js';
 import {hasNautilusPython, installStash, stashInstalled, uninstallStash} from './lib/toteScripts.js';
+import {DEVELOPER_MODE_KEY, UpdatesPreferences} from './lib/updatePreferences.js';
+import {PublishPreferences} from './lib/publishPreferences.js';
 
 const AUTHOR = 'Kent Duke';
 const RELEASE_TAG = 'Beta';
@@ -169,6 +171,8 @@ export class PreferencesPages {
                 'GNOME’s notice when an app in the background finishes opening or wants attention'),
             this._switch(settings, 'drive-health-notifications-enabled', 'Drive health',
                 'Get alerts when a drive reports a health warning'),
+            this._switch(settings, 'peripheral-battery-enabled', 'Low battery alerts for devices',
+                'Mouse, keyboard, headphones and other wireless devices'),
         ]));
         page.add(this._group('Sounds', [
             this._switch(settings, 'notification-sounds-enabled', 'Notification sounds',
@@ -722,6 +726,7 @@ export class PreferencesPages {
     }
 
     destroy() {
+        this.closeAboutSubpage();
         this._darkThemeCleanup?.();
         this._gdmCleanup?.();
         this._gdmCleanup = null;
@@ -852,6 +857,17 @@ export class PreferencesPages {
         return new Adw.NavigationPage({title: 'About', child: toolbar});
     }
 
+    closeAboutSubpage() {
+        this._aboutUpdates?.destroy();
+        this._aboutUpdates = null;
+        this._aboutPublish?.destroy();
+        this._aboutPublish = null;
+    }
+
+    whenAboutReady(section) {
+        return section === 'updates' ? this._aboutUpdates?.ready : this._aboutPublish?.ready;
+    }
+
     _createAboutPage() {
         const page = new Adw.PreferencesPage({name: 'about', title: 'About',
             icon_name: 'help-about-symbolic'});
@@ -874,6 +890,8 @@ export class PreferencesPages {
             wrap: true, justify: Gtk.Justification.CENTER, max_width_chars: 50,
         }));
         page.add(this._group('', [header]));
+        this._aboutUpdates = new UpdatesPreferences(this.path, this._settings, this.metadata);
+        page.add(this._aboutUpdates.group);
         const version = new Adw.ActionRow({title: 'Version', activatable: true,
             subtitle: this.metadata['version-name'] ?? String(this.metadata.version)});
         let count = 0;
@@ -927,6 +945,7 @@ export class PreferencesPages {
         }
         page.add(this._group('Details', rows));
         page.add(this._createDeveloperGroup(this._settings));
+        page.add(this._aboutPublish.group);
         return page;
     }
 
@@ -957,7 +976,7 @@ export class PreferencesPages {
     }
 
     _createDeveloperGroup(settings) {
-        const key = 'extension-guard-developer-mode';
+        const key = DEVELOPER_MODE_KEY;
         const row = new Adw.SwitchRow({title: 'Developer mode', subtitle: 'Allow extensions that Andromeda blocks'});
         // The row can request a change, but only a successful check can write true.
         settings.bind(key, row, 'active', Gio.SettingsBindFlags.GET);
@@ -1012,6 +1031,7 @@ export class PreferencesPages {
             });
             dialog.present(window);
         });
+        this._aboutPublish = new PublishPreferences(this.path, settings);
         return this._group('Developer', [row]);
     }
 
