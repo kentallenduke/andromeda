@@ -1030,3 +1030,38 @@ bundled theme.
   the next `configure` installs a fresh copy because the target is missing.
 - Skipped: a hard-linked marker counts as the helper's own. Only root can create one in a root-owned system
   directory, so it isn't a boundary.
+
+## Rev 10: the login screen gets the Andromeda cursor on a first install (2026-11-29)
+
+Found on the desktop's packaged install: the session uses the Andromeda cursor, but
+`/etc/dconf/db/gdm.d/90-andromeda` has no `[org/gnome/desktop/interface]` section, so the login screen keeps Adwaita.
+Cause: `_run()` starts the helper (`setup --login`) first, and the helper copies the installing user's
+`cursor-theme`, which is still the stock value. The `themes` step selects `Andromeda` only afterwards
+(`_writeChoices` → `_selectCursorTheme`). The laptop never showed it because its cursor was set by hand before any
+`configure`.
+
+- On a first run (not a rerun, not a Try again) whose helper steps include `login`, select the cursor theme
+  (`_selectCursorTheme`, unchanged rules: only when `/usr/share/icons/Andromeda/cursor.theme` exists, save
+  `cursor-theme-original` once) **before** the helper starts, then `Gio.Settings.sync()` so dconf has written the
+  value before the helper reads the user's database. A failure there is the same report item as today ("The cursor
+  theme wasn't selected"), and setup goes on.
+- The later call in `_writeChoices` stays; it does nothing when the value is already `Andromeda`.
+- If the operation ends before `_writeChoices` runs (`_fail`, the dialog is closed or `cancel()` runs mid-run) and
+  this operation changed the cursor, put the original back and clear `cursor-theme-original`, but only while the
+  value is still `Andromeda`. A dismissed password prompt or a helper that can't start doesn't end the operation (it
+  adds the Try again item and setup still turns on), so the cursor stays, as it did before this revision.
+- The helper is unchanged. A computer that already finished setup gets the cursor at its next `configure`
+  (`sudo ./gdm-install.sh configure`), which reads the current session value.
+
+### Testing
+`tools/setup-test.js`: with the cursor theme installed, the cursor is `Andromeda` and synced at the moment the helper
+is launched (the fake launcher records it); without `login` in the steps, or on a rerun, it isn't selected early; a
+cancel or `_fail` before `_writeChoices` restores the original and clears
+`cursor-theme-original`; a value the user changed meanwhile isn't touched.
+
+### Rev 10 review notes (2026-11-29, Claude's verdicts)
+- Fixed: cancelling after the early selection wrote the old effective value back as an explicit setting, so an
+  unset `cursor-theme` stopped following the default. Rollback now resets the key when it was unset.
+- Skipped: a distribution whose schema default is already `Andromeda` leaves the key unset, and the helper reads only
+  the user's database, so GDM would keep Adwaita. No distribution ships that default; Andromeda OS would set the
+  greeter cursor in its own image.

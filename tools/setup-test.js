@@ -790,6 +790,7 @@ export async function setupTests() {
         gate._enabled = true;
         gate.saveState = stage => events.push(stage);
         gate._writeChoices = (_choices, rerun) => events.push(rerun ? 'save-rerun' : 'finished');
+        gate._selectCursorTheme = () => false;
         gate._refreshFiles = () => 'Files note';
         gate._reboot = () => events.push('reboot');
         gate._delay = (_operation, ms) => ms === 20000 ? new Promise(() => {}) : Promise.resolve();
@@ -1625,6 +1626,7 @@ export async function setupTests() {
                 <key name="cursor-theme-original" type="s"><default>''</default></key>
                 <key name="desktop-icons-enabled" type="b"><default>false</default></key>
                 <key name="files-computer-enabled" type="b"><default>true</default></key>
+                <key name="status-icons-hide-volume" type="b"><default>false</default></key>
                 ${Object.keys(defaults).map(key => `<key name="${key}" type="b"><default>${defaults[key]}</default></key>`).join('')}
             </schema></schemalist>`);
         Gio.Subprocess.new(['glib-compile-schemas', '--strict', directory], Gio.SubprocessFlags.NONE).wait_check(null);
@@ -1632,15 +1634,27 @@ export async function setupTests() {
             .lookup('org.gnome.Andromeda.SetupTest', false);
         const backend = Gio.memory_settings_backend_new();
         const stored = new Gio.Settings({settings_schema: schema, backend});
+        const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface', backend});
+        const cursor = () => desktop.get_string('cursor-theme');
+        const cursorEvents = [];
         let blockedKey = 'setup-stage';
+        let helperArgv;
+        function MemorySettings(params) {
+            const settings = new Gio.Settings({...params, backend});
+            settings.is_writable = key => key !== blockedKey;
+            return settings;
+        }
+        MemorySettings.sync = () => cursorEvents.push(`sync ${cursor()}`);
         const memoryGio = new Proxy(Gio, {get(target, key) {
-            if (key !== 'Settings')
-                return target[key];
-            return function (params) {
-                const settings = new Gio.Settings({...params, backend});
-                settings.is_writable = key => key !== blockedKey;
-                return settings;
-            };
+            if (key === 'Settings')
+                return MemorySettings;
+            if (key === 'Subprocess') {
+                return {new: (_argv, flags) => {
+                    cursorEvents.push(`launch ${cursor()}`);
+                    return Gio.Subprocess.new(helperArgv, flags);
+                }};
+            }
+            return target[key];
         }});
         const filesCalls = [];
         let cursorInstalled = false;
@@ -1648,7 +1662,6 @@ export async function setupTests() {
             return key === 'file_test' ? file => file === '/usr/share/icons/Andromeda/cursor.theme' && cursorInstalled
                 : target[key];
         }});
-        const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface', backend});
         desktop.set_string('cursor-theme', 'SetupTestCursor');
         const failInstall = () => { filesCalls.push('stash'); throw new Error('Simulated Files integration failure'); };
         const syncDesktop = (_path, enabled) => { filesCalls.push(enabled ? 'home-on' : 'home-off'); return true; };
@@ -1663,9 +1676,8 @@ export async function setupTests() {
             assert(settings === stored, 'sound setup receives the extension settings');
             throw new Error('Simulated sound theme installation failure');
         };
-        const MemoryGate = new Function('Gio', 'GLib', 'setupSoundTheme', 'syncDesktop', 'syncFilesComputer', 'installStash',
-            'choiceSettings', 'normalizeChoices', gateSource)(memoryGio, filesGLib, failSound, syncDesktop, syncFilesComputer,
-            failInstall, choiceSettings, normalizeChoices);
+        const MemoryGate = gateClass({Gio: memoryGio, GLib: filesGLib, setupSoundTheme: failSound,
+            syncDesktop, syncFilesComputer, installStash: failInstall});
         const writer = new MemoryGate({path: '/extension'}, stored, {});
         const choices = normalizeChoices({phone: false, webSuggestions: true, toteScripts: false, quickShareVisibility: 'everyone'});
         const items = [];
@@ -1691,8 +1703,7 @@ export async function setupTests() {
         assert(desktop.get_string('cursor-theme') === 'SetupTestCursor' && !stored.get_user_value('cursor-theme-original'),
             'setup preserves the current cursor when Andromeda is absent');
         cursorInstalled = true;
-        writer._selectCursorTheme();
-        writer._selectCursorTheme();
+        assert(writer._selectCursorTheme() === true && !writer._selectCursorTheme(), 'cursor selection reports actual changes');
         assert(desktop.get_string('cursor-theme') === 'Andromeda' &&
             stored.get_string('cursor-theme-original') === 'SetupTestCursor',
         'setup saves the original cursor once even when run again');
@@ -1709,6 +1720,91 @@ export async function setupTests() {
             'rerun records the Web suggestions opt-out and suppresses the drawer prompt');
         assert(JSON.parse(stored.get_string('setup-choices')).quickShareVisibilityPending === 'everyone',
             'saving a rerun keeps the first-run write pending until the daemon acknowledges a visibility write');
+
+        writer._enabled = true;
+        writer._turnOn = async () => {};
+        writer._delay = () => Promise.resolve();
+        writer._refreshFiles = () => null;
+        const cursorDialog = (step = 'login', rerun = false) => {
+            blockedKey = null;
+            cursorEvents.length = 0;
+            desktop.set_string('cursor-theme', 'SetupTestCursor');
+            stored.reset('cursor-theme-original');
+            stored.reset('setup-stage');
+            helperArgv = fake([`STEP ${step}`, `OK ${step}`]);
+            return Object.assign(makeDialog(rerun), {
+                _loginScreen: () => step === 'login', _bootAnimation: () => step === 'plymouth',
+                _pendingPackages: () => [], _effectiveChoices: () => ({...choices, quickShare: false}),
+            });
+        };
+        const cursorTitle = "The cursor theme wasn't selected";
+        const originalCursor = () => stored.get_user_value('cursor-theme-original')?.deep_unpack();
+        const first = cursorDialog();
+        await run(writer, first);
+        assert(first._page === 'done' && cursorEvents.join() === 'sync Andromeda,launch Andromeda' &&
+            cursor() === 'Andromeda' && originalCursor() === 'SetupTestCursor' &&
+            !first._result.items.some(item => item.title === cursorTitle),
+        'first-run login launches after selecting and syncing the cursor and keeps it on Done without a warning');
+
+        for (const [step, rerun, retry] of [['plymouth', false, false], ['login', true, false], ['login', false, true]]) {
+            const dialog = cursorDialog(step, rerun);
+            const start = retry ? () => writer.restart(dialog, [{steps: ['login'], packages: []}]) : undefined;
+            await run(writer, dialog, start);
+            assert(dialog._page === 'done' && cursorEvents.join() === 'launch SetupTestCursor' &&
+                cursor() === (rerun || retry ? 'SetupTestCursor' : 'Andromeda'),
+            'setup without login selects the cursor only with choices, while reruns and Try again leave it alone');
+        }
+
+        for (const argv of [[`${directory}/missing-helper`], fake([], 126), fake([], 127)]) {
+            const dialog = cursorDialog();
+            helperArgv = argv;
+            await run(writer, dialog);
+            assert(dialog._page === 'done' && stored.get_string('setup-stage') === 'finished' &&
+                cursorEvents.join() === 'sync Andromeda,launch Andromeda' &&
+                cursor() === 'Andromeda' && originalCursor() === 'SetupTestCursor',
+            'a helper launch failure or dismissed authentication still turns on and keeps the cursor');
+        }
+
+        for (const changedByUser of [false, true]) {
+            const dialog = cursorDialog();
+            helperArgv = ['/bin/cat'];
+            const applying = run(writer, dialog);
+            assert(cursorEvents.join() === 'sync Andromeda,launch Andromeda', 'helper is pending after early selection');
+            if (changedByUser)
+                desktop.set_string('cursor-theme', 'AnotherCursor');
+            writer.cancel();
+            await applying;
+            assert(cursor() === (changedByUser ? 'AnotherCursor' : 'SetupTestCursor') &&
+                originalCursor() === (changedByUser ? 'SetupTestCursor' : undefined) &&
+                stored.get_string('setup-stage') === 'ready',
+            'cancel restores the cursor and clears its saved value only when the cursor is still Andromeda');
+        }
+
+        {
+            const dialog = cursorDialog();
+            desktop.reset('cursor-theme');
+            helperArgv = ['/bin/cat'];
+            const applying = run(writer, dialog);
+            writer.cancel();
+            await applying;
+            assert(desktop.get_user_value('cursor-theme') === null && originalCursor() === undefined,
+                'cancel puts an unset cursor back to following the default');
+        }
+
+        const locked = cursorDialog();
+        blockedKey = 'cursor-theme';
+        await run(writer, locked);
+        const warnings = locked._result.items.filter(item => item.title === cursorTitle);
+        assert(locked._page === 'done' && cursorEvents.join() === 'sync SetupTestCursor,launch SetupTestCursor' &&
+            warnings.length === 1 && warnings[0].detail === 'Could not select the Andromeda cursor theme',
+        'cursor selection failure allows setup to continue and reports the same failure once');
+
+        const dry = cursorDialog();
+        Object.defineProperty(writer, 'dryRun', {value: true});
+        await run(writer, dry);
+        assert(dry._page === 'done' && cursorEvents.every(event => !event.startsWith('launch')) &&
+            cursor() === 'Andromeda' && originalCursor() === 'SetupTestCursor',
+        'the dry run still saves the cursor while simulating the helper');
     } finally {
         for (const name of ['test.gschema.xml', 'gschemas.compiled'])
             Gio.File.new_for_path(`${directory}/${name}`).delete(null);

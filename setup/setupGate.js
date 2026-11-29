@@ -234,6 +234,8 @@ export class SetupGate {
             resolve();
         }
         operation.waits.clear();
+        if (operation.cursorChanged && !operation.choicesWritten)
+            this._restoreCursorTheme(operation.cursorChanged);
     }
 
     restart(dialog, retry = null) {
@@ -340,6 +342,11 @@ export class SetupGate {
             if (!dialog._rerun)
                 this.saveState('ready', operation.choices);
         }
+        if (!retry && !dialog._rerun && operation.requested.includes('login')) {
+            operation.cursorChanged = this._trySelectCursorTheme(result.items);
+            // The login helper reads the cursor from the user's dconf database.
+            Gio.Settings.sync();
+        }
         if (operation.requested.length)
             await this._runHelper(operation);
         if (!this._active(operation))
@@ -360,6 +367,7 @@ export class SetupGate {
                 }
             }
             this._writeChoices(operation.choices, dialog._rerun, result.items);
+            operation.choicesWritten = true;
             if (!dialog._rerun) {
                 await this._completeStep(operation, 'themes');
                 if (!this._active(operation))
@@ -644,7 +652,7 @@ export class SetupGate {
             };
             if (!rerun) {
                 attempt("The sound theme wasn't installed", () => setupSoundTheme(this.path, this.settings));
-                attempt("The cursor theme wasn't selected", () => this._selectCursorTheme());
+                this._trySelectCursorTheme(items);
             }
             attempt("Add to home screen wasn't installed in Files",
                 () => syncDesktop(this.path, settings.get_boolean('desktop-icons-enabled')));
@@ -659,16 +667,49 @@ export class SetupGate {
         }
     }
 
+    _trySelectCursorTheme(items) {
+        try {
+            return this._selectCursorTheme();
+        } catch (error) {
+            const title = "The cursor theme wasn't selected";
+            const detail = error.message;
+            if (!items.some(item => item.title === title && item.detail === detail)) {
+                console.warn(`Andromeda setup: ${title}: ${detail}`);
+                items.push({title, detail});
+            }
+            return false;
+        }
+    }
+
     _selectCursorTheme() {
         if (!GLib.file_test('/usr/share/icons/Andromeda/cursor.theme', GLib.FileTest.IS_REGULAR))
-            return;
+            return false;
         const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
         const current = desktop.get_string('cursor-theme');
         if (current === 'Andromeda')
-            return;
+            return false;
+        const unset = !desktop.get_user_value('cursor-theme');
         if (!desktop.is_writable('cursor-theme') || !this.settings.set_string('cursor-theme-original', current) ||
             !desktop.set_string('cursor-theme', 'Andromeda'))
             throw new Error('Could not select the Andromeda cursor theme');
+        return unset ? 'unset' : true;
+    }
+
+    _restoreCursorTheme(changed) {
+        try {
+            const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+            const original = this.settings.get_user_value('cursor-theme-original');
+            if (!original || desktop.get_string('cursor-theme') !== 'Andromeda')
+                return;
+            // A cursor that only followed the default goes back to following it.
+            if (changed === 'unset')
+                desktop.reset('cursor-theme');
+            else if (!desktop.set_string('cursor-theme', original.deep_unpack()))
+                throw new Error('Could not restore the original cursor theme');
+            this.settings.reset('cursor-theme-original');
+        } catch (error) {
+            console.warn(`Andromeda setup: ${error.message}`);
+        }
     }
 
     _fail(operation, message) {
