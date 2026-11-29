@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Calendar probe
+Exec=/usr/bin/true
+Icon=x-office-calendar-symbolic

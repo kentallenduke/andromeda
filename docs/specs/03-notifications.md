@@ -1,0 +1,330 @@
+# 03 Notification tray, cards, banners and bell
+
+Boards: "notification shade", "Notification cards", "Calendar popup + bell" (bell states).
+Files: `features/notifications.js`, `features/notificationSwipe.js`, `features/osdPosition.js`
+(banners), `stylesheet.css`, `features/dynamicColor.js`, `icons/bell*.svg`.
+
+## Tray panel
+Panel per README (376, radius 36, padding 16, popup shadow). All cards use the tile color; remove
+the darker `:second-in-stack`/`:lower-in-stack` stacking.
+
+## Card layout (every notification)
+- Min height 72. App icon in a **40px circle** at 16,16 (accent fill, themed icon in onPrimary).
+- Text starts at x 72, keeps 60 clear on the right. Top line: **title** (14 600) · app · time
+  (12, onSurfaceVariant). Body 14 (one line collapsed, ellipsized).
+- Expand pill 26×18, radius 9, at top-right 16,16; shows the count for groups; chevron 14.
+- Image notifications: 48×48 thumbnail, radius 8, at right 42 / top 12.
+- Expanded: full body; actions in a 48 row as pills (40 tall, radius 20, padding 0 16,
+  panel-colored fill, 14 600), row starts 16 from the card's left edge.
+- Progress (only if an app sends a progress hint): filled 6px bar radius 16, 12px dot at the
+  value, 4px gaps, remaining 2px line.
+- Reply field (only for apps offering a reply action via the portal): pill 44 tall,
+  lighter fill, send button 32 circle accent.
+- Groups expanded: one card, header row 56 (icon, app name, count pill), children separated
+  by 2px lines, children text at x 72.
+
+## Expand / collapse motion
+Stock GNOME's timing (`MessageTray.ANIMATION_TIME` 200 ms, EASE_OUT_QUAD), in the tray, on
+banners and on the lock screen (spec 07). With animations off or reduced motion, jump.
+- **Single card:** the body grows from one ellipsized line to its full wrapped height (stock
+  `LabelExpanderLayout` `expansion` 0→1, so pass `animate` through instead of forcing
+  `false`); the action row scales in from `scale_y` 0 like stock. Turn wrapping on *before*
+  the ease starts so the target height is the wrapped one; on collapse keep it wrapped until
+  the ease finishes, then ellipsize again. Never toggle wrap/ellipsize from allocation.
+- **Group:** the card's height eases between its collapsed height (newest only) and the
+  expanded one (header row + children). Expanding shows the header and children first and
+  clips to the card (`clip_to_allocation`) while the height grows; collapsing keeps them
+  until the height has shrunk, then hides them. Children fade 0→255 over the same 200 ms
+  (reverse on collapse).
+- **Chevron:** rotates 180° about its center over the same 200 ms instead of swapping the icon.
+- Toggling again mid-ease retargets from the current height (no jump). Cards below just
+  follow the list layout. A swipe or a removal mid-ease finishes the ease at its end values.
+- `disable()` stops every ease and restores fixed heights (-1), clip, opacity, rotation.
+
+## Grouped stack
+Cards in one column: first card top corners 28, last bottom corners 28, inner corners 4,
+gap 2. Single card: 28 all round.
+
+Groups (one per app source) behave like Android's: collapsed, a group is one card showing
+its newest notification with the count in the expand pill; tapping the pill expands it in
+place (header row + children, see Card layout). No GNOME stacked cards behind it.
+
+## Swipe to dismiss
+Notifications use an Android 16-style magnetic swipe. The neighboring cards move with the swipe
+until the swiped card detaches.
+Works for mouse/touch drag and two-finger touchpad scroll, in the tray; banners keep the
+plain swipe (no neighbors). A collapsed group swipes as one card; an expanded group's
+children swipe one by one.
+- **Neighbors:** the 5 cards around the swiped one (2 above, it, 2 below) move with it,
+  translation = drag × [0.04, 0.12, 0.5, 0.12, 0.04]. The swiped card itself moves at 0.5×
+  the finger while attached. Cards that can't be dismissed are pulled at 0.65× that.
+- **Detach:** once |drag| reaches **72dp** the swiped card detaches: the neighbors spring
+  back to 0 (stiffness 550, damping 0.6) and the card springs to the finger (stiffness 800,
+  damping 0.95, start velocity = finger velocity), then tracks the finger 1:1.
+- **Re-attach:** while detached, if |drag| falls below **56dp** it re-attaches: every card
+  springs (stiffness 850, damping 0.95) to its magnetic position (drag × multiplier).
+- **Corners while pulling:** roundness r = clamp(|0.5 × drag| / 72dp, 0, 0.8). The 7
+  cards around the swiped one (3 above, 3 below) get r × [0.5, 0.7, 0.9, 1.0, 0.9, 0.7,
+  0.5]; the outermost above rounds only its bottom corners, the outermost below only its
+  top. A corner's radius is 4 + roundness × (28 − 4); the stack's own outer corners stay
+  28. **Detached:** the swiped card is fully round (28 all round), the card above rounds its
+  bottom corners fully, the card below its top corners; others back to 4.
+- **Fade:** only the card's content fades (alpha = 1 − min(1, |x| / (0.6 × width))); the
+  card background stays opaque.
+- **Release:** while attached, dismiss only if |velocity| ≥ 500dp/s (a flick); while
+  detached, always dismiss unless it is a ≥ 500dp/s flick back against the detach
+  direction (that snaps back). The fly-out goes in the detach direction. Fly-out: to ±width, duration
+  min(400, distance / velocity) ms (200 with no velocity). Otherwise snap back: card and
+  neighbors spring to 0 (stiffness 550, damping 0.6, keeping the release velocity ×
+  multiplier for neighbors), corners ease back.
+- After a dismissal the cards below slide up to close the gap and the new first/last cards
+  take the stack's 28 corners.
+- Springs: GNOME 51 drops JS progress functions, so drive them from a `Clutter.Timeline`
+  `new-frame` with the closed-form damped spring (mass 1), retargetable mid-flight with
+  velocity kept. With animations off or reduced motion, jump to the end values.
+- No haptics (MSDL tokens) on a laptop.
+
+## Footer
+12 below the list, one row, gap 8: **Do Not Disturb** icon button (toggle; the user chose
+it over Android's History, which GNOME can't back) · **Clear all** (flex) ·
+**Notification settings** icon button. All 40 tall (48 touch), radius 20, padding 0 20,
+surfaceContainerHigh, text 13 600.
+
+## Banners (pop-ups)
+Top right (already), width 400 (was 376, see "Wider cards"), same card (radius 28 all round), shadow
+`0 8px 24px rgba(0,0,0,.3), 0 2px 6px rgba(0,0,0,.2)` (Android elevation 16).
+Popup and banner shadows are drawn by `lib/softShadow.js` because St truncates `box-shadow` at the blur radius.
+The card's top inset keeps the shadow inside the tray's clip.
+
+## Bell (top bar)
+- No notifications: plain bell.
+- Unread: bell with a notch cut out at the top-right and a dot in it, dot color **#E6D490**
+  (draw our own SVGs; do not copy Google's). Replace the current red ChromeOS dot.
+- Tray open: the chip fills with secondary, bell and dot both onSecondary.
+- Do Not Disturb: bell with a slash (existing icon).
+
+## *Rev (2026-11-05)* Bottom padding and the counter pill (user report)
+Source: framework-res `layout/notification_expand_button.xml`, `layout/notification_action_list.xml`, `values/dimens.xml`.
+- **Action row**: `notification_action_list_height` 48 with the 40-tall pills centered (4 above and below), plus
+  `notification_action_list_margin_bottom` **6**, so a pill's bottom sits **10** above the card's bottom or the next row's divider.
+  Today `.notification-buttons-bin` has `height: 40px` with `padding: 4px 16px`, which overflows and leaves about 5. Make the row 48 tall and
+  add the 6, at scale 1 and 1.667, in single cards, expanded group rows and banners. Pills stay 40 tall, radius 20, row 16 from the card's left.
+- **Pill**: replace the fixed `width: 26px; padding: 0` with source values: min width **26**, min height **18**, full radius, horizontal padding **5**, vertical **1**;
+  chevron **16**. While a count shows, the end padding is **3** (`notification_expand_button_reduced_end_padding`; the chevron has its own whitespace), start stays 5, mirrored in RTL.
+  Count 12 px. The pill widens with its content: "7", "12" and "99+" are never clipped and it stays right-aligned 16 from the card's edge, top 16 per the existing layout. Both pill classes
+  (`.andromeda-notification-expand`, `.message-collapse-button`) follow this. Text still keeps clear of the pill.
+- Probe: at both scales, measured action pill bottom to card bottom/next divider 10 ± 1; pill width grows with a two-digit count, is ≥ 26, and its right edge is unchanged; count and chevron stay inside the pill's padding. Shots `notif-group.png`, `notif-tray.png`, plus a new expanded group with actions, `notif-group-actions.png`.
+
+## *Rev* Thumbnail gap (user request 2026-11-06)
+At least 8 px between a notification's thumbnail and its expand or count pill, however wide the count gets. The text's end clearance keeps its 8 px gap to the thumbnail. Motion inside the tray is removed, see spec 25 "Replacement".
+
+## *Rev* Wider cards (user request 2026-11-11)
+"Let's also make the notification card slightly wider." Banners and the notification tray go from
+376 to **400** outside (tray content 368 + 2 × 16 padding). Quick Settings, clipboard and Stash keep
+376, so the tray gets its own width rule instead of sharing theirs. Lock screen notification cards
+are unchanged. Top-right placement and margins are unchanged; the swipe fade/fly-out already use the
+card's actual width.
+
+## *Rev* Drawer scrollbar at the edge (user request 2026-11-16)
+
+The tray's stock `CalendarMessageList._scrollView` opts into `.andromeda-card-scroll`,
+like the clipboard card: **6 px** track in `onSurface` at **30/255 (~12%)** alpha in
+both light and dark schemes, an **8 × 52 px** accent pill thumb, widening to **10 px**
+with an **8 px** track on hover or drag. No blurred shadow. The idle thumb's right
+edge sits **8 px** inside the tray card (7 px when wide). The scrollbar's **4 px**
+vertical padding, plus the tray's **16 px** top/bottom padding and footer, keep it
+off the **36 px** card corners. Stock `AUTOMATIC` only shows it when the list overflows.
+
+Keep the tray **400 px** outside: menu content becomes **384 px** with **16 px** left
+padding and **0** right padding, so only the scroll view reaches the right edge.
+Reserve **16 px** on the right inside the message view, placeholder and footer.
+Notification cards, group headers, phone section headers (including the phone's
+Clear button), the placeholder and Clear all controls retain their **368 px**
+content width and **16 px** inset from both card edges. CSS handles scale 1, 1.667,
+2 and Large Text. Disable removes the class and hover/drag binding before returning
+the list to the date menu. Lock screen notifications and banners are unchanged.
+
+## *Rev (2026-11-20)* Banners behave like Googlebook heads-up notifications (user request)
+"Look into how Googlebook handles notifications: hover, the timeout until it goes away, how it's
+positioned. I want ours to do the exact same." Banners open expanded, line up with the
+notification tray, and pause their timeout while hovered.
+Stock GNOME today: 4000 ms, starting after the show animation. Hovering re-arms the timer.
+On leave the banner hides after 200/600 ms. Moving the pointer onto the banner expands and
+focuses it. The show/hide animation is 200 ms EASE_OUT_BACK with a 0.9 scale.
+Replace all of that with the following.
+
+### Timer
+- **5000 ms**, counted from the moment the banner starts to show
+  (its post time), not from the end of the animation.
+- **Hover pauses, leave resumes**.
+  When the pointer enters the banner (St `track_hover`/`notify::hover` on the banner bin), the timer
+  stops. When it leaves, the post time moves forward by the time spent hovering, so the timer
+  continues with what was left; the time is not reset.
+  After a resume the banner stays at least **500 ms** (remaining = max(remaining, 500)).
+  There's no extra 200/600 ms leave delay and no 20 px "still near" extension.
+- A banner that pops up under a resting pointer counts as hovered; it stays paused until the pointer leaves.
+- While the banner's reply field has focus, the timer is paused. When focus leaves, it resumes like a hover leave.
+- An update to the notification on screen restarts it at the full 5000 ms
+  and also sets the 500 ms minimum.
+- CRITICAL urgency keeps stock behavior and never times out (Android: full-screen-intent / critical call). LOW
+  urgency still gets no banner. Behavior while idle stays stock: the timer waits for user activity.
+- **Queue (avalanche):** one banner at a time, as now. While another banner is waiting, the showing one's 5000 ms
+  becomes **1000 ms** from its post time if the waiting one has the same priority. It becomes **500 ms** if the waiting
+  one is higher priority (CRITICAL; Android also counts an active reply as higher). If the waiting one is CRITICAL
+  and the showing one isn't, the current banner hides immediately. The 500 ms minimum still applies, and a hover
+  still pauses it. Stock's limit of 3 queued banners stays.
+
+### Shown expanded
+- Every banner shows **expanded from the first frame**: the full wrapped body and the action row. It
+  doesn't animate open after the slide. The expand pill still collapses it, using the existing 200 ms motion.
+- Remove the stock "pointer moved onto the banner → expand + focus" path. Hover only pauses.
+  Clicking the card still activates the notification, as before.
+
+### Hover dismiss button (banners and tray cards)
+- On hover over a dismissable card (a banner, a tray card, or an expanded group's child row; a collapsed group counts as
+  one card), a round dismiss button appears. It is **18 dp** with **2 dp** padding around a **14 dp**
+  glyph box. Its background is a full pill.
+  It is hidden on hover leave, right away, with no animation. It also shows while the card has keyboard focus.
+- Place it in the card's **top-right corner, over the card**: 18×18, right and top edges flush with the card's *box*
+  (not its rounded outline). **Never clip it**, so the whole circle shows and overhangs the 28 px corner like a
+  badge. *(Fix 2026-11-20: the first build masked it to the corner radius, which cut the circle off; user report.)* Keep it
+  clear of the expand pill: the pill sits 16 from the edges, so they don't overlap at Large Text either.
+- Use **surfaceBright** for the pill and **onSurface** for the X glyph. The state layer is onSurface
+  at **11%** on hover and keyboard focus and **15%** pressed. The reference X spans 3.33 to 12.67 in
+  a 16-unit viewport fitted to the 14 dp glyph box, about **8 px** across. Use icon-size 16 with 1 px
+  padding (still 18×18 overall), since `window-close-symbolic` draws its X across about half of its box.
+- Clicking it dismisses the card, the same as a completed swipe. Use the existing fly-out (200 ms with no velocity),
+  then the existing close-the-gap behavior. Accessible name "Dismiss notification" (American spelling).
+  Non-dismissable (resident) notifications get no button.
+- No blurred `box-shadow`. Build the X from an existing symbolic icon (`window-close-symbolic`), not a Google asset.
+
+### Position
+- Googlebook aligns the banner to the **end** (right) on desktop, in the same column as the
+  shade that opens from the bell. Its top sits **8 dp** below the status bar.
+- Ours: the banner's right edge and width match the tray card's (keep the 400 px from "Wider cards"; Googlebook's is 376). The banner's
+  visible top edge is **8 px** below the top bar's bottom. The soft shadow may extend above that, but stays inside the tray clip. Today the top
+  inset is the shadow extent and the right margin is 6 px; replace both with values that make the banner line up with the open tray's card
+  at scale 1, 1.667 and 2.
+  Primary monitor, as now.
+- After it times out, the notification stays in the tray and the bell keeps its unread dot (no change).
+
+### Show / hide motion
+- **Show** (**400 ms**, translationY `FAST_OUT_SLOW_IN` = cubic-bezier(0.4, 0, 0.2, 1)):
+  the banner starts **32 px above its rest position**. It slides down to rest over 400 ms and
+  fades 0→255 over the same 400 ms. There's no scale and no overshoot (drop stock EASE_OUT_BACK and the 0.9 scale).
+- **Hide** (**400 ms**, translationY `FAST_OUT_SLOW_IN_REVERSE` = cubic-bezier(0.8, 0, 0.6, 1)): it slides
+  32 px up and fades 255→0 over 400 ms. The next queued banner starts only after the hide has finished, like stock.
+- Swipe dismissal keeps its own fly-out. With animations off or reduced motion, show and hide instantly, without changing the timer.
+- Curves: ease the bin, then call `get_transition(prop)?.set_cubic_bezier_progress(...)` on each transition, as
+  `features/desksAnimation.js:133` does. GNOME 51 has no JS progress functions.
+
+### Implementation notes
+- The stock MessageTray methods involved are `_showNotification`, `_hideNotification`, `_updateNotificationTimeout`, `_notificationTimeout`,
+  `_onNotificationHoverChanged`, `_expandBanner` and `_updateState`. Every override falls back to the original when the feature is off.
+  Stock binds some of these at construction, so check them after disable(). Remove the existing hover re-arm override in
+  `_notificationTimeout`; the pause/resume replaces it. Keep the disposed-tray guard.
+- The timer is a single GLib source. It's removed when paused and on disable(), and `disable()` puts the banner bin's translation,
+  opacity and scale back to stock values.
+- Probe: a banner (1) is still shown at 4.5 s and gone by 5.6 s with no hover. (2) With a virtual pointer entering at 2 s,
+  waiting 10 s and leaving, it's still shown at 12.9 s and gone by about 15.6 s. (3) Shows expanded with its action row.
+  (4) Its right edge matches the open tray card ±1 px and its top is 8 ± 1 px below the bar, at PROBE_SCALE 1, 1.6666667 and 2.
+  (5) Hovering a tray card shows an 18 × 18 dismiss button at its top-right; clicking it removes that card.
+  (6) Posting 3 in a row shows the first for about 1 s. Shots `notif-banner.png`, `notif-banner-hover.png`, `notif-tray-hover.png`.
+
+## *Rev (2026-11-21)* Phone Link cards close their gap like Android (user report)
+User screencast: dismissing a card in a Phone Link section (X or swipe) flies it out, then an
+empty gap stays for about 4 frames, then the cards below jump up while only the tray's bottom
+edge eases. Computer rows already follow "After a dismissal the cards below slide up to close
+the gap" (`NotificationRemovalMotion`); phone section cards (`features/phone/notificationSections.js`)
+are destroyed in `sync()` with no motion.
+- When a phone card leaves for any single-card reason (X button, swipe, the phone dismissing it
+  while the tray is open), its slot closes the way a computer row's does: as soon as the fly-out
+  ends (no pause), the empty slot eases its height to 0 with the same transition and duration as
+  the tray's height ease (`popupHeightDuration`), so the cards below, the section's bottom and the
+  tray's bottom edge move up together. The new first/last cards take the stack's 28 corners.
+- The section's last card leaving closes the whole section (header and its 12 px top margin)
+  the same way.
+- A collapsed section (one card with plates): the next card takes the front with no jump; the
+  plates and the section height ease with the tray.
+- A second dismissal during the motion retargets from where things are; Clear (section) and Clear
+  all keep their current staggered fly-outs. With animations off or the tray closed, it's instant.
+- Probe: dismissing the middle card of a 3-card phone section moves the card below it
+  continuously (its y strictly decreases across sampled frames, never a single step greater than
+  half the slot height) and the tray height eases; no `JS ERROR`/`CRITICAL`.
+
+## *Rev (2026-11-22)* Faster close-the-gap after a dismissal (user request)
+After a swipe (or X) dismissal in the tray, the cards below falling into the empty slot felt too slow at 400 ms.
+- The close-the-gap motion (`NotificationRemovalMotion`: the empty slot's height, the rows below, phone section slots and
+  the tray's bottom edge, all on its one timeline) runs **250 ms** instead of the tray's 400 ms height ease, scaled by the
+  same motion scale and slow-down factor. Other tray height eases (expand, new rows) keep 400 ms.
+- A row that arrives or resizes while the close-up runs joins its one timeline (retargeted from where things are) and
+  finishes with it; all tray geometry keeps one frame clock, so no second 400 ms clock starts.
+- The fly-out, its easing and the "no pause after the fly-out" rule are unchanged. Animations off or reduced motion: instant.
+
+## *Rev (2026-11-25)* Swipe lag and Googlebook swipe timing (user report)
+User: "There's a lot of lag when swiping notifications from the notification tray. Also, when swiping the card away, the
+animation that plays when the other notification cards fall into place is too slow." Then: "Look at the Googlebook's
+notification card swipe as a reference to fix the animation and timing."
+
+**Measured** (probe, 2560x1600 at 1.667, 7-card expanded group and a Phone Link section, 40-step drag): while the swiped
+card is attached, every pointer move spent **15-57 ms** in `NotificationCorners.setSwipe`, so frames took 30-70 ms. Each
+call rewrites the inline `border-radius` of up to 7 cards, and St restyles each card's whole subtree uncached. After
+detach the radii stop changing and the cost drops to ~0. The gap close ran ~340 ms (250 × motion scale 1.2) on a nearly
+linear curve, ~3 px per frame.
+
+**Googlebook reference** (SystemUI, `statusbar/notification/stack/` unless noted):
+- Gap close: rows below and the stack height follow a **spring, stiffness 380, damping ratio 0.68**
+  (`PhysicsPropertyAnimator.java:68`, used because rows are built with `NotificationViewState(true)`); it starts after
+  the fly-out ends (the swiped row is already offscreen), with no delay and no alpha change on the rows.
+- Fly-out (`SwipeHelper`, `NotificationSwipeHelper`, `wm/shell/animation/FlingAnimationUtils.java:95-118`, maxLength 0.4 s):
+  timed, not a spring; a magnetically detached row flies at **max(2000 dp/s, |v|)**, velocity capped at 4000 dp/s;
+  duration and curve from `FlingAnimationUtils.applyDismissing`; a button dismiss (no velocity) is 200 ms
+  FAST_OUT_LINEAR_IN (0.4, 0, 1, 1).
+- Roundness (`MagneticNotificationRowManagerImpl.java:259-273`, `RoundableState.java:27`): the drag mapping this spec already
+  uses; per-move updates are immediate; the detach/re-attach preset and the reset animate over **200 ms FAST_OUT_SLOW_IN
+  (0.4, 0, 0.2, 1)**. Drawn by the background view's radius and outline on the GPU, never by relayout.
+
+**Changes**
+- **No restyle during a swipe.** The pull/detach/release corner rounding is painted by a GPU corner mask on each affected
+  card (a shader effect cutting the corners to the computed radii, which are never below the card's CSS radii), enabled
+  only while that card is part of a swipe and removed when the swipe settles. Per-frame changes update the effect's
+  uniforms only: no `style`, class, pseudo-class or size change on any card or its children from pan recognition to settle (a press before the pan is recognized keeps its normal click styling). Stack
+  corners after a dismissal (new first/last card takes 28) still come from CSS, once, as today. The mask follows the card's
+  allocation in physical px (correct at 1, 1.667 and 2, with Large Text) and never crops anything the card paints today.
+- **Gap close = Googlebook spring.** `NotificationRemovalMotion` drives the empty slot's height, the rows below, phone
+  section slots and the tray's bottom edge with one spring (stiffness 380, damping ratio 0.68, start velocity 0) instead
+  of the 250 ms curve, starting on the first frame after the fly-out (unchanged). St can't lay out a negative slot, so
+  every value clamps at its target and the motion ends the frame it reaches or crosses it (~160 ms; arrival speed is ~2 px
+  per frame, so the clamp doesn't show). Rows that arrive or resize mid-motion still join its one clock (retargeted from
+  where things are). Other tray height eases (expand, new rows) keep 400 ms. Supersedes the 250 ms of Rev 2026-11-22.
+- **Fly-out = Googlebook fling.** Detached release: speed max(2000 dp/s, |v|), capped 4000 dp/s; flick dismiss while
+  attached: |v| capped 4000 dp/s; duration and curve per `FlingAnimationUtils.applyDismissing` (at most 400 ms × the
+  `sqrt(distance / width)` limit it applies). Button dismiss: 200 ms (0.4, 0, 1, 1). Supersedes "Fly-out: … min(400,
+  distance / velocity) ms (200 with no velocity)" under Swipe to dismiss.
+- **Corner transitions animate 200 ms (0.4, 0, 0.2, 1):** entering detached, re-attaching, and back to resting on release
+  (snap-back or dismissal); while attached, roundness still tracks the drag per move.
+- **Time base:** the tray swipe (springs, fly-out, corner transitions) and the gap close run on Googlebook time, without
+  Andromeda's 1.2 motion scale; GNOME's slow-down factor still applies. Animations off or reduced motion: instant, as now.
+- Unchanged: thresholds (72/56 dp), multipliers, the 550/0.6 and 800/0.95 springs, the content fade, banners' plain swipe.
+- **Probe** (`notificationSwipeMotion`): a 7-card expanded group dragged in ≥ 30 steps; no card or card child changes
+  `style`/class while attached or detached (count `notify::style` / `notify::style-class` from press to settle); the
+  following slot moves on the first frame after the fly-out, never passes its final y, and reaches it within 220 ms of
+  `swipe.closed` at slow-down 1. Log per-move frame times. Check at PROBE_SCALE 1, 1.6666667 and 2.
+
+## *Rev (2026-11-26)* Banner shadow stays soft while it fades (user report)
+- **Symptom:** mid swipe, a heads-up banner's shadow turns into a hard gray rectangle ~3 px outside the card, with square
+  corners filled gray. Any banner fade (swipe, flick, show/hide) can show it.
+- **Cause:** banners use `AUTOMATIC_FOR_OPACITY` so the card fades as one image. Clutter's internal flatten effect runs
+  before every user effect, so its framebuffer is sized from the banner's own paint volume, without the soft shadow
+  (`lib/softShadow.js`), and crops it. The panels' fix (`ShadowedBoxLayout`, 5b0c0ed9) needs our own actor class; a
+  banner is a stock `NotificationMessage`.
+- **Fix:** banners keep their stock offscreen redirect. `addSoftShadow(actor, {..., flatten: true})` adds three effects in
+  this order: a bounds effect whose paint volume includes the shadow, a flatten (`Clutter.OffscreenEffect`), then the
+  shadow. The flatten is enabled only while the actor's or its parent's opacity is below 255 (watched from
+  `notify::opacity`, re-hooked on `parent-set`), so a resting banner paints exactly as today. Inside the flatten the
+  shadow paints at full strength under the opaque card, then the whole image fades: the look of today's fade, without the
+  crop. `removeSoftShadow` removes all three; nothing else changes (shadow layers, radius, motion, tray cards).
+- **Checks:** unit test (effect order, paint volume of the bounds effect, flatten toggling with actor and parent opacity,
+  parent change, removal). Probe `notificationBanners`: with the banner shown, set its opacity to 150 and translation_x
+  to 40 px; the flatten is enabled, the stock redirect is back, and a shot `notif-banner-fade` shows a soft shadow; opacity
+  255 turns the flatten off again. PROBE_SCALE 1, 1.6666667 and 2.

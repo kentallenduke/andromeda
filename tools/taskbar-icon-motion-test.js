@@ -1,0 +1,147 @@
+import Cairo from 'cairo';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+
+import {draw, MOTIONS} from '../lib/taskbarIconMotion.js';
+import {pngPixels} from './probe/probe-ext/lottiePixels.js';
+
+const color = {red: 190, green: 190, blue: 190, alpha: 255};
+const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
+const directory = GLib.dir_make_tmp('andromeda-taskbar-icons-XXXXXX');
+const path = `${directory}/glyph.png`;
+
+function assert(condition, message) {
+    if (!condition)
+        throw new Error(message);
+}
+
+function checkPairingTriggers() {
+    const source = new TextDecoder().decode(root.resolve_relative_path('features/taskbar.js').load_contents(null)[1]);
+    const method = source.match(/^    syncPhone\(\) \{[\s\S]*?^    }/m)[0];
+    const {syncPhone} = new Function('Main', `return {${method}};`)({sessionMode: {currentMode: 'user'}});
+    const cases = [
+        ['phone', 'connected', 'phone', undefined],
+        ['mobile-off', 'disconnected', 'mobile-off', undefined],
+        ['add-to-home-screen', 'discover', 'add-to-home-screen', 'arrive'],
+        ['add-to-home-screen', 'pairing', 'add-to-home-screen', undefined],
+        ['mobile-off', 'disconnected', 'add-to-home-screen', 'arrive'],
+        ['phone', 'connected', 'add-to-home-screen', 'arrive', 'discover'],
+        ['mobile-off', 'disconnected', 'phone', 'connect'],
+        ['phone', 'connected', 'mobile-off', 'disconnect'],
+        ['add-to-home-screen', 'discover', 'phone', 'paired'],
+        ['add-to-home-screen', 'discover', 'mobile-off', undefined],
+    ];
+    for (const [previousGlyph, previousState, glyph, key, state = 'pairing'] of cases) {
+        const played = [];
+        const phone = {_enabled: true, panelOpen: false, view: {name: 'Phone Link', glyph, state}};
+        const bar = {
+            feature: {_extension: {_features: new Map([['phone', phone]])}},
+            phone: {checked: false, mapped: true}, phoneSlot: {visible: true},
+            _phoneIcon: previousGlyph, _phoneViewState: previousState,
+            _phoneMotion: {stop() {}},
+            _setPhoneGlyph(value) { this._phoneIcon = value; },
+            playPhoneMotion(motion, value) { played.push(motion); this._setPhoneGlyph(value); },
+        };
+        syncPhone.call(bar);
+        assert(played.length === (key ? 1 : 0) && played[0] === key && bar._phoneIcon === glyph,
+            `${previousState} → ${state}, ${previousGlyph} → ${glyph}: expected ${key ?? 'no motion'}, got ${played}`);
+    }
+}
+
+function rasterize(size, render) {
+    // Leave room for hops and pings outside the nominal glyph box.
+    const surface = new Cairo.ImageSurface(Cairo.Format.ARGB32, size + 16, size + 16);
+    const cr = new Cairo.Context(surface);
+    try {
+        cr.translate(8, 8);
+        render(cr);
+        surface.writeToPNG(path);
+    } finally {
+        cr.$dispose();
+    }
+    return pngPixels(GLib.file_get_contents(path)[1]);
+}
+
+function rasterDifference(a, b) {
+    let difference = 0;
+    let ink = 0;
+    for (let y = 0; y < a.height; y++) {
+        for (let x = 0; x < a.width; x++) {
+            const [r, g, blue, alpha] = a.pixel(x, y);
+            const [expectedR, expectedG, expectedBlue, expectedAlpha] = b.pixel(x, y);
+            // Compare premultiplied pixels so RGB rounding at nearly clear edges
+            // carries the same weight it does when composited on the pill.
+            difference += Math.abs(alpha - expectedAlpha);
+            difference += (Math.abs(r * alpha - expectedR * expectedAlpha) +
+                Math.abs(g * alpha - expectedG * expectedAlpha) +
+                Math.abs(blue * alpha - expectedBlue * expectedAlpha)) / 255;
+            ink += 4 * Math.max(alpha, expectedAlpha);
+        }
+    }
+    return difference / ink;
+}
+
+const rest = glyph => ({id: glyph === 'apps-grid' ? 'L1' : 'P3', glyph});
+const transitions = [
+    ['L1', 'open', 520, 'apps-grid', 'apps-grid'],
+    ['L1', 'close', 320, 'apps-grid', 'apps-grid'],
+    ['P3', 'open', 480, 'phone', 'phone'],
+    ['P3', 'close', 320, 'phone', 'phone'],
+    ['P4', 'connect', 780, 'mobile-off', 'phone'],
+    ['P4', 'disconnect', 320, 'phone', 'mobile-off'],
+    ['P6', 'arrive', 520, 'phone', 'add-to-home-screen'],
+    ['P6', 'paired', 800, 'add-to-home-screen', 'phone'],
+    ['P5', 'note', 750, 'phone', 'phone'],
+];
+
+try {
+    checkPairingTriggers();
+    let Rsvg;
+    try {
+        ({default: Rsvg} = await import('gi://Rsvg'));
+    } catch (error) {
+        print(`Taskbar icon motion: SKIP shipped SVG comparison (${error.message})`);
+    }
+
+    for (const glyphPx of [24, 40, 48]) {
+        const frame = options => rasterize(glyphPx, cr => draw(cr, {...options, color, glyphPx}));
+        const glyphs = ['apps-grid', 'phone', 'mobile-off', 'add-to-home-screen'];
+        const resting = Object.fromEntries(glyphs.map(glyph => [glyph, frame(rest(glyph))]));
+
+        const checkTransition = (id, key, duration, from, to, options = {}) => {
+            const label = `${id} ${key} ${from} → ${to} at ${glyphPx}px`;
+            assert(MOTIONS[id][key].duration === duration, `${label}: duration`);
+            const at = t => frame({id, key, t, ...options});
+            assert(rasterDifference(at(0), resting[from]) === 0, `${label}: starts at ${from}`);
+            assert(rasterDifference(at(duration), resting[to]) === 0, `${label}: ends at ${to}`);
+            const moving = at(duration / 2);
+            assert(moving.count > 0 && rasterDifference(moving, resting[from]) > 0,
+                `${label}: middle frame paints motion`);
+        };
+
+        for (const [id, key, duration, from, to] of transitions)
+            checkTransition(id, key, duration, from, to);
+        for (const glyph of ['mobile-off', 'add-to-home-screen']) {
+            checkTransition('P3', 'open', 480, glyph, glyph, {glyph});
+            checkTransition('P3', 'close', 320, glyph, glyph, {glyph});
+        }
+        checkTransition('P6', 'arrive', 520, 'mobile-off', 'add-to-home-screen', {from: 'mobile-off'});
+        checkTransition('P6', 'arrive', 520, 'add-to-home-screen', 'add-to-home-screen',
+            {from: 'add-to-home-screen'});
+
+        if (!Rsvg)
+            continue;
+        for (const glyph of glyphs) {
+            const file = root.resolve_relative_path(`icons/${glyph}-symbolic.svg`);
+            const handle = Rsvg.Handle.new_from_file(file.get_path());
+            const viewport = new Rsvg.Rectangle({x: 0, y: 0, width: glyphPx, height: glyphPx});
+            const expected = rasterize(glyphPx, cr => handle.render_document(cr, viewport));
+            const difference = rasterDifference(resting[glyph], expected);
+            assert(difference <= 0.005, `${glyph} at ${glyphPx}px differs from its SVG by ${difference}`);
+        }
+    }
+    print('Taskbar icon motion: pairing triggers, transition endpoints and rest glyphs pass');
+} finally {
+    GLib.unlink(path);
+    GLib.rmdir(directory);
+}

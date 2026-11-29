@@ -1,0 +1,1032 @@
+# 29 First-run setup
+
+User request 2026-11-07: "Let's start drawing mockups for the initial setup when users run it for the first time. Let's create a new GNOME extension, called andromeda-test, that creates a fake setup flow that does nothing (for testing). When the user installs the extension for the first time, nothing should be changed or applied. A notification should pop up saying the user must run the start up process. On one of the mockups, there should be a recommended button, which uses all of the defaults, or custom, which allows some customizations. One of the pages should be to enable lock/login screen customizations, which will ask the user to authenticate. The very end of the card should say to reboot to apply changes. When the user clicks the reboot button, then the extension actually enables the changes and applies the plymouth and login/lock customizations."
+
+**Board:** "First-run setup" (`project/FirstRunFlow.dc.html`). The board uses the olive mockup theme. The test extension doesn't: see Colors.
+
+This spec covers the test extension only. Andromeda itself doesn't gain the setup or a "nothing applies until setup" gate yet. Spec 09's "First-time setup: to do" stays the list of what the real one must do.
+
+## The test extension
+
+It does nothing to the computer. It lives in `tools/andromeda-test/`, which the GDM copy and packages already exclude:
+- `metadata.json`: uuid `andromeda-test@kent`, name `Andromeda Test`, description `A fake Andromeda first-run setup that changes nothing`, shell-version `["50","51"]`, session-modes `["user"]`, version 1, no settings-schema.
+- `extension.js`, `setupDialog.js`, `stylesheet.css`.
+
+**Hard limits**, because it runs on the user's real session:
+- No GSettings writes, to any schema. No `Gio.Settings` at all.
+- Never runs `andromeda-admin`, `gdm-install.sh`, `plymouth-set-default-theme`, `systemctl`, `shutdown` or any logind or SessionManager reboot call.
+- The only subprocess is `pkexec /usr/bin/true`, for the real password prompt.
+- The only file it writes is its own state file. Every "apply" is text on the last card.
+
+It doesn't import from `andromeda@kent` or depend on it being enabled.
+
+## State
+
+`GLib.get_user_state_dir()/andromeda-test/state.json`: `{"stage": "new"|"ready"|"finished", "choices": {...}}`. A missing or unreadable file means `new`. `ready` means the user reached the last card and pressed Later; `choices` then holds the switches. Write with `Gio.File.replace_contents` after creating the directory; a failed write logs and carries on.
+
+## Entry points
+
+**Notification.** On `enable()`, unless the stage is `finished`, show one notification, deferring until `Main.layoutManager` has finished startup. A module-level flag keeps it to once per shell run, as a user-mode extension is disabled and enabled again around the lock screen. Source title `Andromeda`, icon `computer-symbolic`, urgency HIGH.
+- Stage `new`: title `Finish setting up Andromeda`, body `Andromeda is installed but not turned on. Run setup to start using it.`, actions `Not now` and `Start setup`.
+- Stage `ready`: title `Restart to finish setting up Andromeda`, body `Your choices are saved. Andromeda turns on when you restart from setup.`, actions `Not now` and `Continue setup`.
+
+Activating the notification or its second action opens the dialog. `Not now` only dismisses it.
+
+**Top bar button** (user request 2026-11-07: "The notification went away. There should be a way to restore it."). The notification can be dismissed and times out, so a labeled pill stays in the top bar until setup is finished, at the left of the right-hand box. It has no dismiss. Left click opens the dialog directly, on the same page the notification would. It doesn't bring the notification back; it replaces the need for it.
+
+Label by stage: `new` `Set up Andromeda`, `ready` `Finish setup`. A `computer-symbolic` icon at 16 before the label, spacing 6, padding 0 10, height 24, radius 12, `-st-accent-color` with `-st-accent-fg-color`.
+
+The real setup removes the button when setup finishes. The test keeps it, reading `Run setup again` in stage `finished`, so it can be rerun. Test only: right click opens a menu with `Reset test`, which deletes the state file, closes the dialog and shows the `new` notification again, so a first install can be replayed without logging out.
+
+## The dialog
+
+A `ModalDialog.ModalDialog` with `styleClass: 'andromeda-test-dialog'`, `destroyOnClose: true`. Hide its `buttonLayout`; the card draws its own buttons, as a `St.Button` row in `contentLayout`. Only one exists at a time. Escape closes it, except during Applying. `setInitialKeyFocus` goes to the primary button on every page.
+
+Fixed card size on every page so it doesn't jump: **560x520**, radius 28, padding 40, content spacing 16. Sizes in CSS px, so they scale with the shell.
+
+Pages, using the board's text exactly. Counter text at the top of the numbered pages, 12 px, weight 600:
+
+| Page | Counter | Back goes to |
+|---|---|---|
+| Welcome | none | no Back; `Not now` closes |
+| Checking your computer | none | Welcome |
+| Choose | none | Checking your computer |
+| Look (Custom) | 4 of 7 | Choose |
+| Tools (Custom) | 5 of 7 | Look |
+| Lock and login | 4 of 5, or 6 of 7 | Choose, or Tools |
+| Restart | 5 of 5, or 7 of 7 | Lock and login |
+| Applying | none | no buttons |
+| Test finished | none | no Back |
+
+**Scrolling** (user request 2026-11-07: "the setup is missing a scrollbar"). Any page's body scrolls when it doesn't fit. The scrollbar takes its own space beside the rows, not over them, so nothing sits under it, and it has its own rules so it shows with or without Andromeda's theme: 6 wide, an 8 gap from the rows, radius 3, the thumb in the accent color and a faint track.
+
+**Checking your computer** (user request 2026-11-07: "There needs to be a compatibility checker on one of the flows. This extension works with GNOME 51, but untested with older versions. Also should check if the necessary packages are installed"). After Welcome, on both paths. These checks are real, and read-only: `GLib.file_test` and `GLib.find_program_in_path`, nothing spawned, no package manager asked, so it holds on any distribution. They run each time the page opens and on Check again. Four rows, each a 28 px status circle, title and subtitle, no switch:
+
+| Row | Passes when | Otherwise |
+|---|---|---|
+| GNOME version | Major 51: `GNOME 51`, `Supported` | Major 50: caution, `GNOME 50`, `Not tested. Andromeda is built for GNOME 51, so some things may not work.` Anything else: **error**, `GNOME <n>`, `Needs GNOME 50 or 51` |
+| Linux distribution, from `/etc/os-release` | `ID=fedora` and `VERSION_ID=45`: `<NAME> <VERSION_ID>`, `Tested` | `ID=ubuntu`: caution, `Ubuntu isn't fully supported`. Anything else: caution, `This distribution hasn't been tested`. Title from `NAME` and `VERSION_ID`. A missing or unreadable file counts as anything else, titled `Unknown distribution` |
+| Required packages | Typelibs `Gtk-4.0` and `Adw-1`; programs `python3`, `pkexec`, `dconf`: `GTK 4, Libadwaita, Python 3, Polkit and dconf are installed` | **Error**: `Missing: <names>` |
+| Magic Pointer | Native Chromium browser: `Uses <browser name>`. Otherwise, typelib `WebKit-6.0`, and not Ubuntu: `Works best with a Chromium browser` | Without either usable engine: caution, `Needs a Chromium browser or webkitgtk6.0` |
+| Boot animation | `ID=fedora`, and the program, directory and `two-step.so` as the helper's `plymouth_status` checks: `Plymouth is installed` | Not Fedora: caution, `Only available on Fedora`. Fedora without Plymouth: caution, `Needs plymouth` |
+
+Missing labels, Fedora's package names: `gtk4`, `libadwaita`, `python3`, `polkit`, `dconf`. Typelibs are looked for in `/usr/lib64/girepository-1.0`, `/usr/lib/girepository-1.0` and `/usr/lib/x86_64-linux-gnu/girepository-1.0`. For the distribution and boot animation rows only the plain `ID` counts, so a Fedora or Ubuntu derivative is "anything else". Magic Pointer also checks `ID_LIKE`, as Ubuntu derivatives inherit the AppArmor rule.
+
+Status circles differ in shape as well as color: `object-select-symbolic` on green, `dialog-warning-symbolic` on amber, `window-close-symbolic` on red.
+
+Hard requirements (user request 2026-11-07) are GNOME 50 or 51, and the required packages. Buttons and note:
+- All pass: Back, Next.
+- Any caution: small note `You can continue, but anything with a caution may not work.`, Back, Check again, Next.
+- An error: the red note, Back, Check again, Next insensitive. Setup can't get past this page. The note is `Setup can't continue unless GNOME 50 or 51 is running.`, `Setup can't continue until the missing packages are installed.`, or both failing `Setup can't continue unless GNOME 50 or 51 is running and the missing packages are installed.`
+
+**The check is the gate, not `metadata.json`** (user decision 2026-11-07: "some users will force the extension to load by modifying the extension's json, so this check will gate it"). `shell-version` stays `["50", "51"]`. GNOME refuses other versions by itself, but users can get past that by editing `metadata.json` or setting `disable-extension-version-validation`, and this check is what stops them. So it can't be skippable: a `ready` resume, which normally opens on Restart, opens on this page instead if a hard requirement now fails.
+
+**Magic Pointer off the table on Ubuntu** (user request 2026-11-07: "For Ubuntu, because of the bwrap issue, block magic pointer from being enabled (with a warning) and also block plymouth edits"). Ubuntu's AppArmor rule on unprivileged user namespaces can stop `bwrap`, which WebKitGTK's sandbox uses. On Tools, whenever the check row isn't passing, the Magic Pointer switch shows off and insensitive with the row's subtitle, and the dry-run list reads `Set magic-pointer-enabled to false`. Plymouth is already covered by the next paragraph. The real setup can't stop there: the extension itself must keep Magic Pointer off, and preferences must not offer it, on these systems.
+
+**Atomic systems** (user request 2026-11-07). Fedora Silverblue, Bazzite and the like keep `/usr` read-only, so the helper can't write the login copy, the Plymouth theme or the Ocean theme. Detected by `/run/ostree-booted`, which should be confirmed on a real install, not by name: Silverblue reports `ID=fedora`. On these:
+- The distribution row is a caution whatever the name, with `Atomic systems aren't fully supported. Login, boot and sound changes are off`, ahead of the Tested, Ubuntu and untested texts.
+- Login screen look, Boot animation and Ocean sound theme are off and insensitive, with `Not available on atomic systems`, and left out of the password decision, Restart, Applying and the dry-run list. Lock screen look stays available.
+
+Layering these as an RPM is the way to real support later, and is its own project.
+
+**Boot animation off the table** (user request 2026-11-07: "For all distros except Fedora, disable bootanimation changes"). When the Boot animation row isn't passing, on Lock and login its switch shows off and insensitive, with the same subtitle as the check row, and it's left out of the password decision, the Restart summary, the Applying steps and the dry-run list on every path. Recommended's subtitle drops `boot animation`.
+
+Test only: the top bar's right-click menu has switches, none saved: `Pretend old GNOME and a missing package` (GNOME 49, missing `dconf`), `Pretend Ubuntu` (`Ubuntu 26.10`), `Pretend another distribution` (`Arch Linux`), and `Pretend atomic` (`Fedora Linux 45`, atomic). The last three turn each other off.
+
+**Choose:** two big selectable cards, full width, radius 20, padding 20, then Back and Next (user request 2026-11-07). Recommended starts selected. Pressing a card only selects it: the selected one is the primary color and the other the row color, and it has the radio button role with the checked state. Next goes on: Recommended resets every switch to its default, so going back and choosing it again loses Custom's edits; Custom keeps them. Recommended keeps a badge in either state: a white pill, as wide as its content, with a `starred-symbolic` icon at 12, spacing 4, and `Best for most people`.
+
+**Ocean sound theme** (user request 2026-11-07: "There should be a toggle in Look where you can install the Ocean sound theme. The sound theme itself shouldn't be a requirement. With Recommended setting, ocean sound theme should be installed"). A switch at the end of Look, default on, so Recommended installs it too. Title `Ocean sound theme`, subtitle `Sounds for signing in and out. Installed when you restart`. It isn't on the check page, and nothing blocks without it. If `/usr/share/sounds/ocean/stereo/desktop-logout.oga` already exists, the row is hidden and it's treated as nothing to do. Installing goes through the helper, so a pending install counts as a system change:
+- `needs password` means the look switch, the boot animation switch or a pending Ocean install is on. Restart's small text, its lock icon and the prompt all follow that.
+- Lock and login, both off but Ocean pending: `You'll still be asked for your password at Restart now, to install the Ocean sound theme. You can turn these on later in preferences.`
+- Restart gets a row `Ocean sound theme`. Its rows are compact, 40 tall, so four fit.
+- Applying gets a step `Installing the Ocean sound theme`, 2 s, before the boot animation's.
+- The dry-run list gets `Install ocean-sound-theme`.
+
+**Color strength** (user request 2026-11-07: "add the options to change the strength of the tint, like vivid, regular, muted, and custom. When custom is set, you can adjust individual color strengths for shell and apps"). Three dropdowns on Look, after Wallpaper colors, built like the app drawer icon's. Color strength offers Vivid, Regular, Muted, Custom. Shell color strength and App color strength offer Vivid, Regular, Muted, and show only while it's Custom. All three hide while Wallpaper colors is off. Labels map to the keys preferences already use: Vivid `vivid`, Regular `standard`, Muted `neutral`, Custom `custom`. Preferences still says Standard and Neutral.
+
+**No Desktop page** (user request 2026-11-07): Custom doesn't offer the taskbar, always-show, app drawer, desks or quarter tiling. They stay at their defaults, all on, on both paths.
+
+**Switches and defaults.** Rows are 56 min-height, spacing 2 between them, the group's outer corners radius 20, each a `St.Button` holding title, optional 12 px subtitle and a `PopupMenu.Switch`. Clicking anywhere on a row toggles it. The key each row would set goes in the dry-run list:
+
+| Page | Row | Key | Default |
+|---|---|---|---|
+| Look | Wallpaper colors | `dynamic-color-enabled` | on |
+| Look | Color strength | `dynamic-color-style` | Regular |
+| Look | Shell color strength | `dynamic-color-shell-style` | Regular, only with Custom |
+| Look | App color strength | `dynamic-color-apps-style` | Regular, only with Custom |
+| Look | Circles behind app icons | `app-icon-circles` | on |
+| Look | Bold text | `bold-text-enabled` | off |
+| Look | App drawer button icon | `launcher-icon` | Grid |
+| Look | Ocean sound theme | not a setting, see above | on |
+| Tools | Magic Pointer | `magic-pointer-enabled` | on |
+| Tools | Quick Insert | `quick-insert-enabled` | on |
+| Tools | Clipboard history | `clipboard-enabled` | on |
+| Tools | Tote | `tote-enabled` | on |
+| Tools | Web suggestions in search | `drawer-web-suggestions` | off, always opt-in |
+
+App drawer button icon is a dropdown (user request 2026-11-07): the row shows the current value and a `pan-down-symbolic` chevron, and clicking it opens a `PopupMenu` under the value, its right edge at the chevron, with the same nine choices as preferences, in the same order, the current one checked: Grid, Fedora, Ubuntu, openSUSE, Arch Linux, Bazzite, Universal Blue, SteamOS, Framework.
+
+**Lock and login.** Three switch rows, all default on (split 2026-11-07, because only the login half touches system files):
+- `Lock screen look`, `Your colors and clock when the screen is locked`, key `lock-screen-enabled`. Runs in the user's own session, so it needs no password and works everywhere.
+- `Login screen look`, `Your colors and clock, for everyone on this computer`, the helper's `install`.
+- `Boot animation`, `A progress bar and fade to black while the computer starts`.
+
+No password is asked for here (user decision 2026-11-07). Buttons Back and Next. The note:
+- Login screen or boot animation on: `These change system files, so you'll be asked for your password when you press Restart now. Nothing changes before then.`
+- Neither, but Ocean pending: `You'll still be asked for your password at Restart now, to install the Ocean sound theme. You can turn the others on later in preferences.`
+- Nothing pending: `You won't need a password. You can turn the others on later in preferences.`
+
+**Restart.** Body `Nothing has changed yet. Restarting turns on Andromeda and applies:`, then a row for `Andromeda desktop, with the default settings` (`with your settings` on the Custom path), one for each lock and login switch that's on. Small text: `You'll be asked for your password, then applying takes about a minute. Your open apps will close, so save your work first.`, or with both switches off `Your open apps will close, so save your work first.` Buttons Back, `Later` and `Restart now`, the last with a `changes-prevent-symbolic` lock icon while a password will be needed.
+- Later: saves stage `ready` with the choices, and closes. Continue setup reopens on this card.
+- Restart now, both switches off: straight to Applying.
+- Restart now, at least one on: the password prompt. The button is insensitive and reads `Waiting…` while `pkexec /usr/bin/true` runs, with `Gio.Subprocess` and `wait_check_async` under a `Gio.Cancellable`, which `destroy()` cancels; ignore any result after that. Success goes to Applying.
+- Failure, canceled or wrong password: stay here, with the red note `You didn't enter your password, so nothing changed and your computer hasn't restarted. Try again, or go back and turn these off.` in place of the body, and `Restart now` reading `Try again`. Going Back clears the note. Later or Back while waiting cancels the wait.
+
+The prompt is the shell's real polkit dialog, so its text differs from the board, which shows what the real helper's policy would say.
+
+**Applying.** Title and body from the board, then the squiggle meter, then a row with the current step on the left and `n of N` on the right, 13 px, secondary text. No buttons, and Escape does nothing.
+
+Steps, only those that apply: `Turning on Andromeda`, always; `Setting up the lock and login screens`, if that switch is on; `Setting up the boot animation`, if that switch is on. The test fakes them on a timer, with weights 1.5 s, 2.5 s and 4 s, moving linearly, as the boot animation's initramfs rebuild is the real wait. Save stage `finished` when the last one ends, then Test finished. The timer is a `Clutter.Timeline` or GLib source, stopped in `destroy()`.
+
+**Progress bar** (user request 2026-11-07: "use the Android 17 progress bar"). Use a wavy Material 3 linear progress indicator. This replaces the earlier taper and sine. A `St.DrawingArea` subclass, full width, 16 tall, `progress` from 0 to 1. The drawing is a pure function in `squiggle.js`, so it renders to a PNG without a shell. Every size is multiplied by the theme context's `scale_factor`. [Material `LinearDrawingDelegate.java`](https://github.com/material-components/material-components-android/blob/master/lib/java/com/google/android/material/progressindicator/LinearDrawingDelegate.java)
+- **Sizes**: stroke 4, amplitude 3, wavelength 40, gap 4, stop dot 4.
+- **Wave shape**: not a sine. Each half wave is a cubic Bezier between trough and crest with control points 48% of the way along horizontally, flat at both ends. It starts in a trough at the left edge, 3 below the center.
+- **Whole waves**: the wavelength used is `width / floor(width / 40)`, so a whole number fits the full width.
+- **Ends**: stroke round caps, kept inside the bar: from `x = 2` to `head = max(2, width * progress - 2)`. No taper, so the head sits wherever the wave is.
+- **Amplitude**: 0 below 10% and above 90%, full between. On crossing either, it animates over 500 ms, on with standard easing `cubic-bezier(0.2, 0, 0, 1)`, off with emphasized accelerate `cubic-bezier(0.3, 0, 0.8, 0.15)`. It doesn't follow progress. Start at 0.
+- **Motion**: The wave scrolls toward the end at half a wavelength per second, `WAVE_SPEED = 0.5`, while the amplitude is nonzero. The user chose motion on 2026-11-07 so the bar looks active during the initramfs rebuild.
+- **Track**: from `width * progress + 4 + 2` to `width - 2`, straight, stroke 4, round caps, the accent at 28% alpha, standing in for Android's secondaryContainer as there's no palette at first run. Skipped once its start passes its end.
+- **Stop dot**: radius 2, centered at `width - 2`, on top of the track's end, in the accent. Always drawn, at 100% too.
+
+Applying's progress comes from one `Clutter.Timeline` with `actor` set to the meter, so the head moves in step with the frames. At the end the meter holds for 400 ms before Test finished; that source is removed in `destroy()`. Only repaint from these, never relayout.
+
+**Test finished.** The dry-run list in monospace, built from the choices:
+- `Set <key> to <value>` for each row in the switch table that differs from Andromeda's default, or `Use all of Andromeda's defaults` if none does.
+- `Turn on Andromeda`
+- `andromeda-admin install`, if the look switch is on.
+- `andromeda-admin plymouth-enable`, if the boot animation switch is on.
+- `systemctl reboot`
+
+The board's short version of this list is a sketch; follow the list here. Buttons `Run again` (back to Welcome with defaults) and `Close`. The list may need its own `St.ScrollView`, as the card doesn't grow.
+
+The Couldn't finish card on the board is for the real setup; the test can't fail, so it doesn't draw it.
+
+## Colors
+
+At first run nothing is applied, so there's no wallpaper palette yet. The card follows the GNOME color scheme and accent, not the olive of the board: `.andromeda-test-dark` is added at open when `St.Settings.get().color_scheme` is `PREFER_DARK`.
+
+| | Light | Dark |
+|---|---|---|
+| Card | `#f7f7f8` | `#1e1e22` |
+| Row, quiet button | `#e9e9ec` | `#2c2c31` |
+| Text | `#1b1b1f` | `#e5e5ea` |
+| Secondary text | `#55555c` | `#b0b0b8` |
+| Green note | `#d7e8c0` on `#1f3d0a` | `#27401a` on `#d7e8c0` |
+| Red note | `#ffdad6` on `#6e0b0b` | `#5c1a16` on `#ffdad6` |
+
+Primary button and the Recommended button: `-st-accent-color` with `-st-accent-fg-color`. Rules are scoped under `.andromeda-test-dialog` and each one sets its own colors, so they hold whether or not Andromeda's theme is loaded. Keep to the St gotchas in AGENTS.md: one `font-family` at most, no blurred `box-shadow` on anything resized, `orientation` not `vertical`.
+
+## enable() and disable()
+
+`disable()` closes and destroys the dialog, cancels `pkexec`'s wait, removes GLib sources, destroys the panel button and removes the notification source if it's still there. `enable()` only shows the notification and adds the panel button.
+
+## Trying it
+
+Nested, no logout: `tools/nested.sh --setup-test`. Links `tools/andromeda-test` into the throwaway home and adds its uuid to `enabled-extensions` next to Andromeda's. On the real session: link it into `~/.local/share/gnome-shell/extensions/andromeda-test@kent`, log out and in, then `gnome-extensions enable andromeda-test@kent`.
+
+Unverified in a shell (no probes while prototyping). To check:
+1. A first enable shows the notification and changes nothing else. `dconf dump /org/gnome/shell/extensions/andromeda/` and the Plymouth theme are the same afterwards.
+2. Recommended: Welcome, Choose, Lock and login with the notice and no prompt, Restart now, the real prompt, Applying with the moving squiggle, Test finished. The computer doesn't restart.
+3. Canceling the prompt shows the red note on the Restart card, and Try again prompts again. With both switches off there's no prompt.
+4. Custom: all pages, and the dry-run list reflects changed switches.
+5. Later, then log out and in: the `ready` notification, and Continue setup keeps the choices.
+6. The top bar button is there after dismissing the notification, and opens setup. Its label follows the stage. Right click, Reset test replays the first notification.
+7. Dark and light, with the accent color on the primary buttons.
+
+## What the real setup has to do
+
+Decided by the user 2026-11-07:
+- **The hard requirements gate Andromeda itself, on every enable**, not only during setup. If GNOME is upgraded to an unsupported version after setup, or someone forces the extension to load, no feature starts and a notification says why. This check has to run before any feature module is imported, from a module with only stable imports, because a feature that fails to import on an unsupported shell would fail the whole load and the user would never see the message.
+- **The gate.** Andromeda stays inactive until setup finishes. It applies everything on enable today, so this needs a real gate in `extension.js`, and `Restart now` is what opens it. Not built yet.
+- **One password prompt, at Restart now**, never on the Lock and login page, which only warns about it. So all the admin work runs from that one prompt, and the policy's `auth_admin_keep` timeout no longer matters.
+- **The wait is fine.** `plymouth-enable` rebuilds the initramfs, about a minute, so Applying runs before the reboot with the squiggle showing where it's at, and stops on failure (the Couldn't finish card).
+
+Still open for the real one: the helper has to report its steps so the meter can follow them, and the initramfs step has no progress of its own, so inside it the meter creeps towards that step's end rather than measuring it.
+
+Not strictly needed: the login copy applies at logout, per the README. The restart is what the user asked for, and it's the one step that shows the boot animation too.
+
+## Ubuntu (assessed 2026-11-07 from the code, not run on Ubuntu)
+
+Not supported as it stands. Ubuntu runs the shell in session mode `ubuntu`, with `parentMode: user`. Shell loads the extension, as `_extensionSupportsSessionMode` also accepts the parent, but `_wantsFeature` in `extension.js` only compares `currentMode`, so no feature starts. 26 more `currentMode` comparisons across `features/` and `lib/` have the same problem where they test for `user`.
+
+To do before claiming support, in order:
+1. Treat `ubuntu` as `user` everywhere: one helper reading `currentMode` or `parentMode`.
+2. Detect Ubuntu's own `ubuntu-dock` and `ding` system extensions, on in that mode, and turn them off in setup, as the dock conflicts with the taskbar.
+3. Helper: Plymouth uses `update-alternatives` and `update-initramfs` on Ubuntu, and `two-step.so` isn't on the helper's Fedora paths. GDM paths need checking on a real install.
+4. Packaging: a `.deb` or the extensions site, not only the RPM; package names differ (`gir1.2-webkit-6.0`, and so on).
+5. Magic Pointer: Ubuntu's AppArmor restriction on unprivileged user namespaces can break `bwrap`, which WebKitGTK's sandbox uses.
+6. Yaru's shell theme replaces the stock one, so every St selector needs a look.
+
+26.10 ships GNOME 51. 26.04 LTS ships GNOME 50, which is the check page's "Not tested" state.
+
+## CachyOS (assessed 2026-11-07 from the code and web sources, not run there)
+
+Arch-based and rolling, with GNOME an installer option; its GNOME ISO was dropped in 2024. It gets the "hasn't been tested" caution and no boot animation, as any other distribution. Should work: session mode is plain `user`, the helper's paths and the typelib check include `/usr/lib`, and nothing suggests the AppArmor problem Ubuntu has, though that's unconfirmed. Known problems:
+- **Login screen, fixed in the helper (user decision 2026-11-07).** The Arch wiki says the `gdm` dconf profile isn't shipped there and must be created by hand, so the greeter would never have read our settings. The helper now creates it if it's missing. See spec 09. Unconfirmed on a real Arch install.
+- **Rolling GNOME** will reach 52 ahead of `shell-version`, so the extension stops loading until it's listed.
+- Packages: `webkitgtk-6.0` and the others have Arch names, and only an RPM is built. The uninstall hint says `dnf`.
+
+## Rev 2: the gate and the real setup (2026-11-07)
+
+User request 2026-11-07: "start on the spec 29 gate". `tools/andromeda-test` is the approved reference for every page, text, size, color and the squiggle; the real setup reuses its code and differs only where this section says. Decisions below marked (Claude) were made overnight while the user slept; they can be changed.
+
+### Files
+
+- `lib/compatibility.js`: the check page's rows, ported from `tools/andromeda-test/compatibility.js`. Imports **only** `gi://GLib` and `gi://Gio` (spec 79's `gdmRunning()` system-bus check). `runChecks({shellVersion, pretend})` takes the shell version as a string, so the shell passes `Config.PACKAGE_VERSION` and preferences pass theirs (`resource:///org/gnome/Shell/Extensions/js/misc/config.js`). It also exports `oceanSoundInstalled()` and `hardRequirementsMet(result)`. `pretend` comes from the environment variable `ANDROMEDA_PRETEND`, read only by the callers: a comma list of `requirements`, `ubuntu`, `other`, `atomic` (same meanings as the test's menu switches) and `no-gdm` (spec 79). Probes and `tools/nested.sh` use it; nothing else sets it.
+- `setup/squiggle.js`, `setup/setupDialog.js`: moved from the test, renamed classes `andromeda-setup-*` (style classes too), with the changes below. The test extension keeps its own copies, untouched, so it stays a standalone reference.
+- `setup/setupGate.js`: the notification, the top bar pill and opening the dialog (the test's `extension.js` logic), plus Restart now's real work.
+- Stylesheet rules from `tools/andromeda-test/stylesheet.css` go into `stylesheet.css`, renamed to `.andromeda-setup-*`, still scoped and setting their own colors, since Andromeda's theme isn't running at first run.
+
+### State (Claude)
+
+Two schema keys, no preferences rows (they are state, like `magic-pointer-setup-done`):
+- `setup-stage` (s, default `'new'`, choices `new`, `ready`, `finished`).
+- `setup-choices` (s, default `''`): the choices as JSON, written on Later and on Restart now; `normalizeChoices` reads it.
+
+**Existing installs** count as set up: on enable, if `setup-stage` has no user value (`get_user_value` is null) and any of `magic-pointer-setup-done`, `desks-saved-count`, `desks-saved-dynamic`, `tote-last-seen`, `drawer-web-suggestions-asked`, `charging-sound-theme-original`, `bold-text-original` has one, write `setup-stage='finished'` and carry on as today. Only running features write those, never preferences, so a user who opened preferences before setup still gets setup. This keeps the user's own session, which has all of them, unchanged.
+
+### extension.js
+
+1. **Stable imports only, at the top**: `gi://GLib`, `gi://Gio`, `gi://St`, the shell's `extension.js`, `main.js`, `extensionUtils.js`, `config.js`, and `./lib/compatibility.js`. `greeterCover.js`, `desksSettings.js`, the runtime modules and everything else become dynamic imports, made only after the check passes. The top-level `await loadRuntime()` becomes conditional on the check (and keeps skipping GDM); in user mode it also waits for nothing else, so DesktopStartup still patches in enable()'s synchronous stack. A failed dynamic import is caught and logged, and counts like a failed hard requirement for the notification, with body `Andromeda couldn't start. See the system log for details.`
+2. **Compatibility gate, every enable, every mode.** If `hardRequirementsMet` is false, no feature, runtime module or greeter cover starts. In `user` mode only, one notification per shell run (module-level flag, as the test): source `Andromeda`, icon `computer-symbolic`, urgency HIGH, title `Andromeda is turned off`, body `Andromeda needs GNOME 50 or 51.`, `Andromeda needs these packages: <names>.`, or both sentences. No actions besides the default dismiss. disable() removes the source.
+3. **Setup gate**, `user` and `unlock-dialog` modes only, never `gdm` (the greeter has no setup of its own: its copy only exists after a user's setup installed it). If `setup-stage` isn't `finished` after the migration above: no feature, runtime or cover starts; in `user` mode `SetupGate` starts (imported dynamically), in `unlock-dialog` nothing does, so the lock screen is stock. `changed::setup-stage` doesn't start features live: Andromeda turns on at the restart, as the card says.
+4. **Magic Pointer blocked** where the check's Magic Pointer row isn't passing (Ubuntu or derivatives, or no WebKit-6.0): `_wantsFeature('magic-pointer')` is false whatever the key says. Compute the check once per enable.
+
+### Setup gate and dialog differences from the test
+
+- Notification, pill and dialog follow the test exactly, except: no right-click menu at all (no Reset test, no Pretend switches); the pill is removed when the stage becomes `finished`; there's no `Run setup again`.
+- Pretend values come from `ANDROMEDA_PRETEND`.
+- Choices start from `setup-choices` when it parses, else defaults. Later writes `setup-choices` and `setup-stage='ready'`.
+- Rows whose key exists in the schema use the schema's default as the "default" (they match the test's table today; if they ever differ, the schema wins).
+- Ubuntu/no WebKit: Magic Pointer switch off and insensitive, as in the test. Atomic: login look, boot animation and Ocean off and insensitive, as in the test. Not Fedora: boot animation off and insensitive.
+- **Test finished is replaced** by the real end: there is no dry-run list page.
+
+### Restart now (real)
+
+Steps, in order, only those that apply. Turning on Andromeda is last, so a failure leaves Andromeda off with nothing half applied:
+
+| Step text | Work | Weight |
+|---|---|---|
+| `Setting up the lock and login screens` (if Login screen look is on) | helper `install` | 2.5 s |
+| `Installing the Ocean sound theme` (if pending) | helper `ocean-install` | 2 s |
+| `Setting up the boot animation` (if on) | helper `plymouth-enable` | 4 s (the initramfs, about a minute) |
+| `Turning on Andromeda` | write every choice to its key (`lock-screen-enabled` included; Ocean isn't a key), then `setup-stage='finished'` | 1.5 s |
+
+**One password prompt** covers all helper steps: one `pkexec <extension dir>/gdm-install.sh setup [--login] [--ocean] [--plymouth] hide-volume=<b> clock-left=<b>` (`hide-volume` and `clock-left` from the user's current keys, as preferences pass them for `install`). With no helper step there's no prompt. Run it with `Gio.Subprocess` (stdout piped), read stdout line by line with `Gio.DataInputStream.read_line_async`, all under the dialog's `Gio.Cancellable`, which `destroy()` cancels.
+
+**Helper `setup` action** (new, in `helper/andromeda-admin`, `gdm-install.sh` passes it through): runs `install`, then `ocean-install`, then `plymouth-enable`, each only if its flag is given, printing and flushing `STEP <login|ocean|plymouth>` before and `OK <name>` after each. On failure it prints `FAIL <name> <one-line message>` and exits non-zero. Rollback: if `plymouth-enable` fails (it already restores the previous theme) and this run installed the login copy that wasn't configured before, the login part is uninstalled again, so "Nothing else was changed" holds. **Ocean is not fatal** (Claude): its failure prints `WARN ocean <message>` and the run goes on; the theme isn't a requirement. `ocean-install` (also its own action) installs the `ocean-sound-theme` package with the first of `dnf install -y`, `pacman -S --noconfirm --needed`, `apt-get install -y` found, and does nothing if `/usr/share/sounds/ocean/stereo/desktop-logout.oga` exists. `setup` takes the same `--dest/--no-dconf/--no-greeter` test mode as the others, and in test mode `ocean-install` only records what it would run. Extend `tools/helper-test.sh` with: all three flags; plymouth failing after a fresh login install (login removed); plymouth failing with login already configured before (login kept); ocean failing (run succeeds, WARN line).
+
+**Meter**: the same `Clutter.Timeline` squiggle, but progress follows the helper: each step owns a span of the bar in proportion to its weight. While a step runs, progress eases towards 90% of its span with a time constant of the weight (`span * 0.9 * (1 - exp(-t / weight))`), so the long initramfs creeps rather than stalling; on `OK` it moves to the span's end over 300 ms. `n of N` and the step text follow `STEP` lines. Only repaint, never relayout.
+
+**Failure**: the board's **Couldn't finish** card. Title `Couldn't finish setup`, body `<What> couldn't be set up. Nothing else was changed, and your computer hasn't restarted.`, where What is `The login screen`, `The boot animation` or `Andromeda` (key writes failing), followed by the helper's message in 12 px secondary text. Buttons `Later` (save `ready`, close) and `Try again` (back to Restart). A canceled or failed password prompt (pkexec exit 126 or 127 before any `STEP` line) keeps the test's behavior: the red note on Restart.
+
+**Restart**: after `Turning on Andromeda`, the meter holds 400 ms, then the computer restarts (Claude): `org.freedesktop.login1.Manager.Reboot(false)` on the system bus, async. If logind refuses (for example another user is signed in), fall back to `org.gnome.SessionManager.Reboot()` on the session bus, which shows GNOME's restart dialog. If both fail, close the dialog and show a notification `Restart to finish setting up Andromeda`, body `Andromeda turns on when you restart.`.
+
+**Dry run**: when `ANDROMEDA_SETUP_DRY_RUN=1` is in the shell's environment (the probe and `tools/nested.sh --setup` set it), Restart now never runs pkexec, the helper or a reboot: each helper step is faked on a timer of its weight (`ANDROMEDA_SETUP_DRY_RUN_FAIL=login|ocean|plymouth` makes that one fail, for the Couldn't finish card), `Turning on Andromeda` writes the keys for real (they're the sandbox's keyfile), and the reboot is replaced by logging `Andromeda setup: dry run, would reboot` and closing the dialog. `console.log` each would-be command, so a probe can check them.
+
+### Preferences
+
+- While `setup-stage` isn't `finished`, the first page starts with an `Adw.Banner`-style group: `Andromeda turns on after setup. Use Set up Andromeda in the top bar.` Settings stay editable; setup's own choices overwrite those it covers at Restart now.
+- Magic Pointer page: when the check's Magic Pointer row isn't passing, `Use Magic Pointer` is insensitive and off-looking with the row's subtitle (don't write the key).
+- Boot animation row: insensitive with `Only available on Fedora` off Fedora, `Not available on atomic systems` on atomic. Login screen rows: insensitive with `Not available on atomic systems` on atomic.
+
+### Testing
+
+- `tools/probe/runprobe.sh` writes `setup-stage='finished'` to its keyfile, so every existing mode runs as today.
+- `PROBE_MODE=setup` (new): keyfile without `setup-stage`, `ANDROMEDA_SETUP_DRY_RUN=1`. Checks: no feature starts and nothing is patched (taskbar, QS, dynamic color absent); notification and pill present; Recommended and Custom paths through every page; Later writes `ready` and the choices; Restart now runs the fake steps with `n of N`, writes the keys and `finished`, logs the would-be reboot; `ANDROMEDA_SETUP_DRY_RUN_FAIL=plymouth` shows Couldn't finish and leaves `ready`; `ANDROMEDA_PRETEND=requirements` shows the turned-off notification and starts nothing; `ANDROMEDA_PRETEND=ubuntu` with `setup-stage='finished'` starts everything except Magic Pointer; the migration (a state key set, no stage) starts features; disable() leaves no actor, source or notification. Shots of each page in light and dark under `PROBE_MODE=shots` too.
+- `SESSION_MODE=gdm` with no `setup-stage`: the greeter still starts its features.
+- `tools/nested.sh --setup`: keyfile `setup-stage='new'`, `ANDROMEDA_SETUP_DRY_RUN=1`, for the user to click through.
+
+## Rev 3: setup installs what Andromeda uses (2026-11-13)
+
+User request 2026-11-13: "Ocean sound theme should be installed by default", then, approving every proposal from the setup review: "Ideally our extension should install the packages during the installation process". Decisions marked (Claude) can be changed. Don't edit `lib/chargingSound.js` or `features/chargingSound.js` (another branch is changing them); only import from them.
+
+### Packages step (replaces the Ocean step)
+
+Setup installs the packages Andromeda's features use, in the same single password prompt as the login screen and boot animation.
+
+| Id | Installed when | dnf | pacman | apt-get | Already there if |
+|---|---|---|---|---|---|
+| `ocean` | always (no switch) | `ocean-sound-theme` | `ocean-sound-theme` | `ocean-sound-theme` | `/usr/share/sounds/ocean/stereo/desktop-logout.oga` |
+| `tesseract` | always (screen capture's text recognition) | `tesseract tesseract-langpack-eng` | `tesseract tesseract-data-eng` | `tesseract-ocr tesseract-ocr-eng` | `tesseract` in PATH |
+| `sshfs` | Phone Link chosen and available | `fuse-sshfs` | `sshfs` | `sshfs` | `sshfs` in PATH |
+| `chromium` | Glint chosen and available, no Chromium-family browser found (`findInstalledChromium()`), not Ubuntu or a derivative (its `chromium` is a Snap shim), and the new `Install Chromium for Glint` switch on | `chromium` | `chromium` | `chromium` | `findInstalledChromium()` |
+
+- **Availability** (`lib/compatibility.js`, GLib only): `packagesAvailable` is true when not atomic and one of `dnf`, `pacman`, `apt-get` is in PATH; `packagesReason` is `Not available on atomic systems` or `No supported package manager`. The pending list is computed in the dialog (`_pendingPackages()`, ids in the table's order) from the choices and these checks; it's empty when packages aren't available.
+- **Password**: a non-empty pending list counts as a system change, exactly as the Ocean install did (`_needsPassword()`, Restart's lock icon and small text).
+- **Helper** (`helper/andromeda-admin`): `--ocean` and the `ocean-install` action are replaced by `--packages=<ids>` on `setup` and a `packages-install <ids>` action, ids comma-separated. The helper maps ids to the table's package names itself and **rejects any id not in its allowlist** (argparse error); no package name ever comes from the caller. It skips ids already present by the table's last column, then runs one transaction with the first of `dnf install -y`, `pacman -S --noconfirm --needed`, `apt-get install -y` (apt-get runs `apt-get update` first, its failure ignored). If the transaction fails, it retries each remaining id alone, so one missing package (for example `ocean-sound-theme` not in a distro's repos) doesn't stop the others. Protocol: `STEP packages` before; `OK packages` if everything is present afterwards, else `WARN packages <ids that failed>: <one-line message>`. **Never fatal**, as Ocean was. Order in `setup`: login, packages, plymouth. Test mode records the commands it would run in `<dest>-packages-command.json` (a list of argv lists), as `ocean-install` did.
+- **Gate** (`setup/setupGate.js`): the step is `{name: 'packages', weight: 6000}` with text `Installing the Ocean sound theme` when the list is just `ocean`, else `Installing apps and sounds`. The stdout regex takes `packages` in place of `ocean`. Dry run logs `would run andromeda-admin packages-install <ids>`; `ANDROMEDA_SETUP_DRY_RUN_FAIL=packages` emits the WARN path (the run goes on), not the failed card.
+- **Restart summary**: one row per pending id after the login and boot rows: `Ocean sound theme`, `Text recognition for screenshots`, `Phone file browsing (sshfs)`, `Chromium browser for Glint`.
+- **System page note**: with lock and login both off but packages pending: `You'll still be asked for your password at Restart now, to install apps and sounds Andromeda uses. You can turn the others on later in preferences.`
+
+### Ocean: selected, and a bundled copy
+
+- **Selected for the user** (gap found 2026-11-13: only the greeter's dconf picked Ocean; the user session kept `freedesktop`, so only the logout sound was Ocean). In `Turning on Andromeda`, if an Ocean theme is present (system or the user copy below), work out the user's base theme: `theme-name` itself, or, when it is `andromeda` or a legacy wrapper (`inheritsTheme` from `lib/chargingSound.js`), the `charging-sound-theme-original` key. If `theme-name` has no user value, or the base is `''` or `freedesktop`, write `org.gnome.desktop.sound theme-name='ocean'`. A user who picked another theme keeps it. The charging-sound feature, when on, re-wraps `ocean` by itself on `changed::theme-name`, so nothing else is needed.
+- **Bundled copy** for atomic systems, distros without the package, or a failed install: ship the upstream KDE Ocean theme in the extension as `sounds/ocean/` (`index.theme`, `stereo/*.oga`, and each `.license` file; about 2.4 MB). Copy it from `/usr/share/sounds/ocean` on this machine, which is the upstream REUSE tree, not an RPM. Add the licenses (CC0-1.0, BSD-2-Clause, CC-BY-SA-4.0) to `NOTICE.md` and the spec file's `License:`; make sure `meson.build`/`packaging/extension-files.py` install the directory. In `Turning on Andromeda`, when the system copy is still missing, copy the bundled theme to `~/.local/share/sounds/ocean` (skip if that directory exists) with a marker file `.andromeda-managed`, then select it as above. No password.
+- `lib/compatibility.js`: `oceanSoundPath()` returns the first existing `sounds/ocean/stereo/desktop-logout.oga` under `GLib.get_user_data_dir()` then `GLib.get_system_data_dirs()`, or null. `lib/sessionExit.js` plays that instead of its hard-coded `/usr/share` path (computed lazily, as the duration is). The packages step's "already there" check stays system-only, because the greeter needs the system copy.
+- **Uninstall** (`lib/` uninstall code, spec 28): remove `~/.local/share/sounds/ocean` only if it has the marker; if `theme-name` is then `ocean` and no system Ocean exists, reset `theme-name`.
+
+### Look
+
+Rows in order: `Wallpaper colors`; `Color strength` (Vivid / Regular / Muted, no Custom); `Themed icons`, `App icons take the wallpaper colors` (`themed-icons`, hidden while Wallpaper colors is off); `Circles behind app icons`; `Taskbar position` (`taskbar-position`: Bottom / Left / Right, an options row like Color strength); `Apps on the desktop`, `Apps, files and folders on the home screen` (`desktop-icons-enabled`); `Widgets`, `Clock, weather and more on the home screen` (`desktop-widgets-enabled`). Removed: `Shell color strength`, `App color strength`, the `custom` style, `Bold text` and the Ocean switch (`oceanSound` leaves the choices; `normalizeChoices` drops a saved `custom` style or `oceanSound` and uses defaults). Defaults come from the schema, as before.
+
+### Tools
+
+- `Phone Link`: when a conflict is found (below) the subtitle is `<GSConnect|KDE Connect> is running. Turn it off to use Phone Link`; the switch stays usable.
+- `Install Chromium for Glint`, `Glint works best in Chromium. Downloads the browser at Restart` (choice `installChromium`, not a schema key, default on): directly after Glint, visible only while Glint is on and the `chromium` id would apply.
+- `Pin to Stash in Files`, `Adds Pin to Stash and Unpin from Stash to the Files context menu` (choice `toteScripts`, not a schema key, default on): directly after Stash, visible only while Stash is on, `nautilus` is in PATH and nautilus-python is installed (spec 60 2E Rev 1: no Scripts fallback). `Turning on Andromeda` installs them with `lib/toteScripts.js` (same calls as the preferences row); failure there logs a warning and doesn't fail setup. Add to home screen is installed separately when desktop icons are on and nautilus-python is installed.
+
+### Check page
+
+- `Required packages`: hidden when the extension is a packaged install (`paths.json`, written by meson, exists in the extension directory) and nothing is missing.
+- `Phone Link`: a conflict makes it `warn` with the Tools subtitle above. Detect it with `phoneConflict(owners, enabledExtensions)`; move that function and its constants out of `lib/phoneService.js` into a GLib-only module both can import, if importing `phoneService.js` from setup would pull in more. Owners come from one async `ListNames` on the session bus when the dialog opens; the check page re-renders when it answers, and `Check again` repeats it. No sync D-Bus calls.
+- `Glint`: with no Chromium browser and the `chromium` id possible, subtitle `Setup can install Chromium for it` (state `ok`).
+
+### Packaging
+
+`packaging/andromeda.spec`: `webkitgtk6.0` moves from `Requires` to `Recommends`; add `Recommends: ocean-sound-theme fuse-sshfs`; keep `python3-openvino` (Glint vision) and `tesseract tesseract-langpack-eng` (screen capture) as Recommends.
+
+### Testing
+
+- `tools/helper-test.sh`: allowlist rejection; per-manager package names; already-present ids skipped; whole-transaction failure falling back to per-id with a WARN naming only the failed ids; `setup --login --packages=... --plymouth` protocol order; a packages failure never rolls back login or blocks plymouth.
+- `tools/setup-test.js`: pending list for each combination (atomic, no manager, Ubuntu with no browser, Glint off, Phone off, everything present); step text for `ocean` alone vs more; Ocean selection rule (no user value, `freedesktop`, wrapped with original `freedesktop`, wrapped with original `oxygen` kept, other theme kept); bundled copy only when the system copy is missing, with marker; `normalizeChoices` dropping `custom` and `oceanSound`; Restart rows.
+- Probe `PROBE_MODE=setup` steps updated for the new rows and the packages dry-run line (Claude runs it; probes are batched).
+
+
+**2026-11-14 (spec 31 Rev 29):** the `nautilus-python` package and its `Computer view in Files` summary row are removed with the Computer view.
+
+## Rev 4: Quick Share on, Phone Link opt-in, phone files (2026-11-18)
+Spec 60 Phase 5A is the source: a `Quick Share` row first on Tools (default on), Phone Link after it
+with the KDE Connect subtitle and **setup default off** (schema default unchanged), and `Show my
+phone's files in Files` (`phone-files-enabled`) after it, visible only while Phone Link is on.
+`sshfs` is pending only when Phone Link and the files row are both on.
+
+
+## Rev 5: setup installs the Andromeda OS sound theme instead of Ocean (2026-11-19)
+User, 2026-11-19: "because we have a new sound theme, reflect the sound theme changes during the initial
+extension install". The Andromeda OS theme (26 sounds + 29
+`.disabled` markers, `Inherits=freedesktop`, every sound synthesized by us) has been this desktop's
+`theme-name` since 2026-11-18, but it was installed by hand (`install_theme.py`); the extension still
+bundled, installed and selected KDE Ocean (Rev 3). This Rev replaces Ocean with Andromeda OS
+everywhere setup, the login screen and uninstall touch it. Decisions are Claude's (user asleep, asked
+for my recommendation); the user can change them.
+
+### The bundled theme
+- The extension bundles the built theme in `sounds/andromeda-os/`:
+  `index.theme`, `stereo/*.oga`, `stereo/*.disabled` (libcanberra treats `<name>.disabled` as "play
+  nothing", which keeps the freedesktop fallback silent for the 29 sounds the user removed). About
+  0.6 MB. Licensing: our own work under the repo's GPL-3.0-or-later; add one REUSE sidecar
+  `sounds/andromeda-os/index.theme.license` (`SPDX-FileCopyrightText: 2026 Andromeda contributors`,
+  `SPDX-License-Identifier: GPL-3.0-or-later`) covering the directory, and a NOTICE.md row.
+- **Ocean leaves the extension**: delete `sounds/ocean/`, its NOTICE.md row and license texts, and the
+  Ocean licenses in `packaging/andromeda.spec` `License:`. `meson.build` / `packaging/extension-files.py`
+  install `sounds/andromeda-os/` (with the `.disabled` files; check the extension-files allowlist accepts
+  that suffix) in the extension directory, and the RPM/meson install also places a copy at
+  `$datadir/sounds/andromeda-os` so the greeter and every user find it system-wide. The spec file drops
+  `ocean-sound-theme` from `Recommends`.
+
+### Setup (`setup/oceanTheme.js` → `setup/soundTheme.js`)
+- `installBundledSoundTheme(path)`: as `installBundledOcean`, for `andromeda-os`: skip when a system copy
+  exists (`/usr/share` or `/usr/local/share` `sounds/andromeda-os/index.theme`) or the user copy
+  exists; else stage-copy `sounds/andromeda-os` (`index.theme`, the `.license`, `stereo/*.oga`,
+  `stereo/*.disabled`, nothing else) to `~/.local/share/sounds/andromeda-os` with the
+  `.andromeda-managed` marker, atomically (stage + move, cleanup on failure), as Rev 3.
+- `selectSoundTheme(settings, sound)`: the base theme is worked out as Rev 3 (`theme-name`, or
+  `charging-sound-theme-original` when it is the `andromeda` wrapper / a legacy wrapper). Write
+  `theme-name='andromeda-os'` when `theme-name` has no user value or the base is `''`, `freedesktop`
+  **or `ocean`** (Ocean was Andromeda's own default until this Rev, so an Andromeda-picked Ocean
+  upgrades; this can't tell it from a user who chose Ocean themselves, accepted). Any other theme is the
+  user's choice and stays.
+- `Turning on Andromeda` calls `setupSoundTheme(path, settings)` where it called `setupOcean`; failure
+  stays a warning (`Andromeda setup: sound theme: ...`), never fatal.
+- **Packages step**: the `ocean` id is removed (helper allowlist, `_pendingPackages()`, step text,
+  Restart rows, helper-test, setup-test). The step text is always `Installing apps and sounds` → since no
+  sound package remains, rename it `Installing apps`; the Restart summary row for sounds goes away. The
+  dialog's `Ocean sounds` "included" line becomes `Andromeda sounds`. `oceanSoundInstalled` is removed
+  from setup.
+
+### Login screen (`helper/andromeda-admin`)
+- The greeter dconf block writes `theme-name='andromeda-os'` instead of `'ocean'`.
+- `setup --login` (and `gdm-install.sh configure`, which uses the same helper path) also installs the
+  theme system-wide when `/usr/share/sounds/andromeda-os/index.theme` is missing: copy the extension's
+  `sounds/andromeda-os` to `/usr/local/share/sounds/andromeda-os` (root-owned 0755/0644, no symlinks
+  followed, the same allowlist of names as the user copy, `.andromeda-managed` marker, `restorecon` when
+  available), because the greeter can't read the user's home. If the greeter's data dirs on this
+  distro don't include `/usr/local/share` (check `XDG_DATA_DIRS` defaults in gdm's session env; GLib's
+  default is `/usr/local/share:/usr/share`), fall back to `/usr/share` on non-atomic systems only.
+  Protocol: inside the existing `login` step, a failure is a `WARN`, not fatal (the greeter then plays
+  its fallback).
+- Uninstall's login-screen removal (spec 28) deletes the system copy only when it has the marker,
+  and the dconf block goes with the rest of Andromeda's greeter keys.
+
+### Running code that named Ocean
+- `lib/compatibility.js`: `soundThemePath(name, roots)` generalizes `oceanSoundPath`;
+  `andromedaSoundPath()` = first `sounds/andromeda-os/stereo/desktop-logout.oga` under the user then
+  system data dirs. Keep `oceanSoundPath` only where legacy cleanup needs it.
+- `lib/sessionExitSound.js`: the sign-out sound falls back to Andromeda OS's `desktop-logout`
+  (installed copy, else the extension's bundled file) instead of Ocean's.
+- `lib/soundThemeWrapper.js`: the parent mapping `freedesktop` → `ocean` becomes `freedesktop` →
+  `andromeda-os` when an Andromeda OS copy exists (else unchanged).
+- `lib/shellSounds.js`: the comment/alias logic that protected Ocean's alias applies to whatever base
+  theme is selected; check it still works with `andromeda-os` (its own `.disabled` markers must win
+  over the freedesktop fallback).
+- `lib/uninstall.js`: new step `Bundled sound theme` removes `~/.local/share/sounds/andromeda-os` only
+  with the marker, then resets `theme-name` if it is `andromeda-os` and no system copy exists. Keep
+  `removeBundledOcean` for installs from before this Rev.
+
+### Testing
+- Unit: setup-test (selection rule incl. `ocean` → `andromeda-os`, other theme kept, bundled copy only
+  when no system/user copy, `.disabled` copied, marker), uninstall-test, sound-theme-wrapper-test,
+  session-exit-sound-test, screenshot-sound-test, sound-theme-test, helper-test.sh (greeter dconf
+  value, system copy with marker, WARN on failure, no `ocean` id), package-test.sh (files installed,
+  `.disabled` kept).
+- Probe `PROBE_MODE=setup` dry run; `tools/probe/probe-ext/soundToggles.js` expectations that name
+  Ocean.
+
+### Rev 5 review notes
+
+- Setup installs a marked per-user copy unless a package copy without `.andromeda-managed` is in
+  `GLib.get_system_data_dirs()`. It preserves existing user copies and selects the theme only after
+  finding a usable copy on the session search path. Uninstall removes marked user copies and resets
+  the selection when no searchable copy remains.
+- The helper reuses an existing `/usr/share` theme, including a package copy, or installs a marked
+  copy there on a writable `/usr` without probing the greeter. On read-only `/usr` it uses
+  `/usr/local/share` only if the greeter search path can be confirmed and emits a `WARN` otherwise.
+- If Plymouth fails after an already configured login screen completes its login step, the helper
+  restores its previous sound-theme dconf value and removes any system theme copy created by that
+  run. The existing login setup stays configured.
+- The atomic preview says that login screen, boot animation and package changes are off and that
+  sounds still install per user, matching the Recommended choice.
+- Delta review (2026-11-19, Claude's verdicts): selection now needs a usable user copy or an unmarked
+  (package) system copy, else setup keeps the current theme and warns (fixed). Not changed: a GDM
+  search path without `/usr/share` (GNOME Shell can't run without it), an admin editing greeter dconf
+  during setup's Plymouth step (needs a helper-wide lock; rare), and read-only `/usr/share` before the
+  fallback (greeter assets already need it; login-screen setup is unavailable on atomic systems).
+
+## Rev 6: setup installs Quick Share Wi-Fi Direct (2026-11-20)
+User, after running `sudo tools/install-wifi-direct.sh` by hand for spec 60 3C Rev 7: "We need to somehow add this
+to the andromeda installer so that users don't have to know to run this command." Decision (user): a setup
+checkbox, **on** by default, granted in the admin prompt setup already asks for. Spec 60 3C Rev 5–7 own the
+Wi-Fi Direct design; this Rev only changes how its pieces get installed.
+
+**What Wi-Fi Direct needs on a machine** (today only `tools/install-wifi-direct.sh` installs all of it):
+1. root: `andromeda-wifi-direct`, `andromeda-wifi-direct-access`, `49-andromeda-wifi-direct.rules` in
+   `/usr/libexec/andromeda` — already part of `andromeda-admin`'s bundle (`stage_bundle`);
+2. root: the polkit policy (already in the bundle);
+3. root: `/etc/NetworkManager/conf.d/50-andromeda-quickshare.conf` + `nmcli general reload conf` — **missing** from
+   the bundle (meson installs the file for packaged installs);
+4. root: the grant (`andromeda-wifi-direct-access grant` for the user) and the grant migration
+   (`migrate-wifi-direct`);
+5. user: `andromeda-wifi-direct-add.service` / `-del.service` in the user's systemd search path + daemon-reload —
+   **missing** outside meson and the dev script.
+
+**Changes**
+1. **`andromeda-admin wifi-direct-install`** (new action, root, one transaction like the others): stage/refresh the
+   bundle (as `install` does) so the Wi-Fi Direct helpers are current, install the NetworkManager drop-in (same
+   bytes as `data/NetworkManager/50-andromeda-quickshare.conf`, mode 0644, root-owned; skip if a packaged copy with
+   the same content exists), reload NetworkManager's configuration, run `migrate-wifi-direct`, and with
+   `--grant` grant the invoking user (`PKEXEC_UID`, never an argument). Idempotent; on failure roll back what it
+   wrote, like the other actions. `status --json` reports `wifiDirect: {helperVersion, dropIn, granted}`.
+2. **Setup:** the Tools page's Quick Share row gets a child checkbox **Fast transfers without shared Wi-Fi**
+   (subtitle "Lets this computer join the phone's own Wi-Fi for a moment. You can turn it off in Settings."),
+   visible while Quick Share is on, **on** by default; hidden with a reason when the hardware/backend can't do it
+   (no Wi-Fi device with AP/P2P support, NetworkManager backend not wpa_supplicant — reuse connectd's/the helper's
+   checks via `status`). When checked, setup adds `--wifi-direct` to its single `andromeda-admin setup` call, which
+   runs `wifi-direct-install --grant` inside the same transaction; step text "Setting up fast Quick Share", weight
+   about 800. Failure of this step fails setup like the others (Check page shows it).
+3. **User units without root:** connectd installs (or refreshes, by content) the two unit files into
+   `$XDG_DATA_HOME/systemd/user/` at startup when the extension isn't a packaged install with units in the system
+   path, and calls systemd's `Reload` over D-Bus once if it changed anything. Units are generated from
+   `data/systemd/user/*.service` shipped with the extension (paths resolved to the installed helper). Nothing is
+   written when the system copy (meson prefix) exists. Removed when the extension is uninstalled? Not possible from
+   an extension; connectd removes them only when the Wi-Fi Direct grant is revoked and Quick Share is off.
+4. **Preferences:**
+   - **Allow…** (today `pkexec andromeda-wifi-direct-access grant`) runs `andromeda-admin wifi-direct-install
+     --grant` when any piece is missing (fresh install that skipped setup, setup run before Rev 6), so it always works
+     from a single prompt; otherwise keeps today's direct grant.
+   - **Update…**: when the installed helper's `version` is lower than the version shipped with the extension, the
+     Wi-Fi Direct row shows "Update needed to finish faster" with **Update…** → `wifi-direct-install` (no grant
+     change). Until then Direct keeps working in the legacy order (spec 60 3C Rev 7 A6). Never prompts on its own.
+5. **`tools/install-wifi-direct.sh`** becomes a thin developer wrapper: `sudo andromeda-admin wifi-direct-install
+   --grant --source <checkout>` (plus the user units through connectd's logic or the same files), so there is one
+   install path to maintain. `meson install` stays as is for packaged installs.
+6. **Uninstall/revoke:** revoke (Preferences) keeps today's behavior; `andromeda-admin uninstall` (if present)
+   removes the drop-in and reloads NetworkManager too.
+
+**Tests:** package-test (staged `wifi-direct-install`, drop-in content/mode, idempotence, rollback on a failing
+reload, grant only for `PKEXEC_UID`), admin-helper-test for the new action and `status --json`, setup gate tests for
+the checkbox (default on, hidden reasons, `--wifi-direct` in argv only when checked and Quick Share on), prefs tests
+for Allow…/Update… routing, connectd unit-file install test (writes once, reloads once, nothing when a system copy
+exists). Real check (user): fresh `setup` run on a test account or `andromeda-admin wifi-direct-install --grant`
+via Preferences on this machine, then a Pixel transfer.
+
+### Rev 6 review decisions (Claude, 2026-11-20)
+
+- A1. Setup keeps the system pieces and shows a Check-page warning if it cannot grant permission, and migrates the known older grant for the same user.
+- A5. Allow and revoke use the root-owned access helper when installed pieces are current, and checkout elevation is reserved for first install or update.
+- B2. Setup hides the checkbox when the bundle is missing and atomic or read-only /usr requires Andromeda's system package.
+- B3. Setup and Preferences check the installed package helper's command support and ask for a package update when it lacks Wi-Fi Direct installation.
+
+## Rev 7: no checkout code as root for fast Quick Share (2026-11-21, Mythos audit N1)
+`mythos-audit/findings-1121-quickshare.md` N1 (high, H2 from 11-19 reopened): on a checkout install
+(the extension folder is user-owned), `makeAdminArgv` sends `wifi-direct-install` and
+`setup --wifi-direct` to `pkexec <extension>/gdm-install.sh` instead of the root-owned
+`/usr/libexec/andromeda-admin`. Any process running as the user can edit that script or
+`helper/andromeda-admin`, or raise the version `helper/andromeda-wifi-direct version` prints so that
+Preferences offers **Update…**. Root then runs the edited file, and the same run installs the checkout's
+`andromeda-wifi-direct` as the helper that the promptless grant runs.
+- **Every** administrator call from the extension (Preferences Allow…/Update…, setup with or without
+  `--wifi-direct`) uses the installed root-owned helper (`installedAdminArgv`). The
+  `refreshCheckout` path that runs `<extension>/gdm-install.sh` under pkexec is removed.
+- When no root-owned helper is installed yet, or the checkout ships a newer Wi-Fi Direct helper version
+  than the installed one, the extension never raises a prompt for it. Preferences shows the row text "Update needed to
+  finish faster" with the secondary line "Run `sudo tools/install-wifi-direct.sh` in the Andromeda folder"
+  (a selectable label, no button). Setup leaves the Wi-Fi Direct step out and shows the same line on its Check page.
+  - Packaged installs (meson, root-owned extension) are unchanged: the root-owned helper is current by definition.
+- The installed helper's version is read from the installed helper only (`/usr/libexec/andromeda/andromeda-wifi-direct
+  version`), never from the checkout copy, except to detect "checkout is newer" for the text above.
+- `helper/andromeda-admin` `check_bundle_bootstrap`: remove the `wifi_direct` exemption, so pkexec can never
+  bootstrap over an existing bundle. The first install of a missing bundle keeps today's rules.
+- `tools/install-wifi-direct.sh` (run by the user with sudo, an explicit trust act) keeps working and is the only
+  way a checkout's helper reaches root.
+- Tests: admin-helper/prefs/setup gate tests are updated. They check:
+  - argv is the installed entry point for every action on a checkout install;
+  - nothing ever runs `gdm-install.sh` under pkexec from the extension;
+  - the "Run sudo …" text when the checkout is newer or no helper is installed;
+  - `check_bundle_bootstrap` refuses `wifi_direct` bootstrap over an existing bundle;
+  - package-wifi-direct-test still passes.
+- Real check: none needed beyond the user's normal logout. This machine already has the root-owned helper (11-20),
+  so Allow… and the transfers keep working.
+- **Review round 1 (Codex review of 5c4a8708, 2026-11-21):**
+  - **Read-only `/usr`** (atomic systems): when the bundle needs installing and `bundleInstallable` is false, show the
+    system-package message (Rev 6 B2), not the sudo line. This holds with or without an installed helper to query.
+  - **Fresh checkout without a helper:**
+    - Setup doesn't list packages it can't install in the Restart summary.
+    - It doesn't show the password notice.
+    - The Chromium install option is hidden.
+    - The Check page shows "Run sudo ./gdm-install.sh in the extension folder to install the administrator helper"
+      before Restart.
+    - The existing warning stays, for a helper that disappears after the check.
+  - **Manual installer with an older packaged access helper:** `andromeda-admin` resolves and validates `SUDO_UID`
+    itself on the explicit sudo path, instead of passing it to the access helper's `requesting_uid()`, which takes no
+    argument in older packages. `PKEXEC_UID` lookup for the graphical path is unchanged.
+- **Scope narrowed (Rev 7 review round 2; fable-solver decision, Claude, 2026-11-21).** The "every administrator call
+  needs an installed helper" rule bought no security: with no helper, `sudo ./gdm-install.sh` runs the same
+  user-writable checkout as root as the pkexec bootstrap does, and H2 / spec 09 Rev 2 accepted that first install as a
+  trust act. It also broke fresh-checkout setup (review round 2, findings 1, 4 and 5). The rule is now: **once any
+  root-owned Andromeda piece exists under `/usr/libexec`, no prompt the extension raises runs checkout code. When
+  nothing exists, the spec 09 Rev 2 fix C first-install bootstrap is unchanged.**
+  1. **One argv builder** (`lib/adminHelper.js`):
+     - a resolved helper → the installed entry point with `--source`;
+     - nothing installed (no bundle dir, no entry point, no marker, no packaged hint) → `pkexec <ext>/gdm-install.sh`,
+       for every action, as before Rev 7;
+     - anything else → the existing "damaged" `AdminHelperError`.
+  2. **The legacy Wi-Fi-only bundle** (the three Wi-Fi Direct files, no admin entry point) counts as installed and
+     never leads to a checkout argv:
+     - Allow uses the access helper when the pieces are current, otherwise shows the `sudo tools/install-wifi-direct.sh` line;
+     - the builder is called without the legacy flag; `wifiDirectStatus` may keep it to tell the states apart.
+  3. **Helper exists:**
+     - status comes from the installed helper only;
+     - the checkout version is read only to choose the text;
+     - checkout newer, or Wi-Fi Direct pieces missing → "Update needed to finish faster" plus the sudo line, no button;
+     - setup leaves the step out;
+     - no Update button, no `updateWifiDirect`.
+  4. **Nothing installed:**
+     - `wifiDirectStatus` reads the checkout helper's `status --json` as the user, unprivileged;
+     - an installable bundle means no reason, so setup offers the step;
+     - read-only `/usr` → "Needs Andromeda's system package";
+     - Preferences Allow bootstraps through the checkout.
+  5. **Kept from the Rev 7 commits:**
+     - the `check_bundle_bootstrap` exemption removal;
+     - `tools/install-wifi-direct.sh` without the `PKEXEC_UID` spoof;
+     - `wifi_direct_sudo_uid` in `andromeda-admin`;
+     - the `WIFI_DIRECT_REPAIR` text;
+     - the read-only `/usr` message;
+     - the `SUDO_UID` fix.
+  6. **Removed:**
+     - `ADMIN_HELPER_REQUIRED`, `adminMissing` / `_adminMissing` and every gate on them;
+     - the "Administrator helper" Check row;
+     - `adminStatusArgv`;
+     - the dry-run argv special case in `setupGate.js`.
+
+     These files return to master (d88d8719) except for the Wi-Fi Direct edits: `setup/setupDialog.js` (drop only
+     `_wifiDirectRefresh`), `setup/setupGate.js`, `lib/uninstall.js`, `tools/uninstall-test.js`,
+     `tools/gdm-prefs-test.js`, `tools/settings-index-test.js`, `tools/setup-test.js`, and the three non-Wi-Fi call
+     sites in `prefsPages.js`.
+     `helper/andromeda-wifi-direct-access` goes back to master byte for byte (the unused `requesting_uid(caller=None)`
+     parameter goes, so that root-owned file's hash doesn't change); adjust `tools/helper-test.sh`.
+  7. **Still needed, small:**
+     - Preferences offers a new grant only after a successful status check; otherwise it shows the reason and keeps
+       Revoke (review round 2, finding 2).
+     - The unprivileged status and version probes get a ~5 s deadline and `force_exit` on cancel. pkexec runs never
+       get this (review round 2, finding 3).
+  8. **Tests:**
+     - helper present → the installed entry point for every action, including the legacy Wi-Fi-only state (throws or
+       shows the manual line, never names `gdm-install.sh`);
+     - nothing installed → `pkexec <ext>/gdm-install.sh` for `setup --login --wifi-direct` and for
+       `wifi-direct-install --grant`;
+     - `tools/helper-test.sh`: with `PKEXEC_UID` set and an empty destination, `setup --wifi-direct` and
+       `wifi-direct-install --grant` succeed and create the bundle;
+     - run admin-helper, setup, phone-prefs, gdm-prefs, uninstall, settings-index, `helper-test.sh` and
+       `package-test.sh -Dconnect=disabled`.
+- **Review round 3 (Codex review of 59165d9c, Claude 2026-11-21).** None of the five findings reopens N1: every path
+  runs the installed root-owned helper or the first-install bootstrap.
+  - Fix now:
+    - (1) Fresh checkout on writable `/usr`: keep the helper's hardware/backend reason (no NetworkManager, no capable
+      Wi-Fi device) and leave the step out when one is present, as at base.
+    - (2) An installed bundle with `dropIn: false` counts as incomplete: show the manual sudo line and offer no
+      graphical Allow. Revoke stays.
+    - (3) A checkout `version` probe that exists but times out or prints garbage is an error: show the reason and
+      offer no new grant. Revoke stays.
+  - Deferred (morning list):
+    - (4) A process group for the unprivileged probes, so a hung Plymouth child dies with the probe.
+    - (5) Repair text for a checkout-installed helper from before Rev 6 that returns no `wifiDirect` field.
+
+## Rev 8: one page per choice, and Andromeda turns on without a restart (2026-11-21)
+
+User request 2026-11-21: "I'd like the setup to be more simplified, instead of offering a customized setup, we should
+default to recommended, but then have slides like the Googlebook OOBE where we dedicate a whole page for a feature
+(i.e. magic pointer, nearby share, etc, specifically things that should be opt in opt out. None of the core andromeda
+features should be given a choice, they should be installed by default, including sound." The user then agreed to
+nine UX additions (accessibility on Welcome, a Glint try-it, internet and power checks, a failure report, phone
+pairing with a QR code, Quick Share visibility, a Light/Dark/Auto page, progress dots, and turning on without a
+forced restart). Their concern about the last one: "I originally thought rebooting is good because some require
+admin and andromeda changes a ton of things under the hood." Answer, checked in the code: polkit rules and packages
+work at once, GDM reads its copy the next time the greeter starts, Plymouth at the next boot, so a restart only shows
+those two; it isn't needed for them to be right. The Restart now button stays on Done for that.
+
+**Board:** whiteboard "Andromeda Setup" (https://claude.ai/artifact/Dp1jYmyx7mFyrQCagrHAba): three walkthrough
+embeds, a live still of every page and a restart study. Its strings are the strings below.
+
+**Superseded:** the Choose page and its Recommended/Custom cards, the Look, Tools, System and Restart pages, the
+`custom` choice, the page counters, Rev 4's Phone Link setup default of off, and the reboot at the end of Applying.
+Everything else in Revs 2-7 stands: the gate, the hard requirements and the check rows, the Ubuntu/atomic/non-Fedora
+rules, the one pkexec call and its STEP protocol (with the change in "The helper" below), the sound theme, the
+squiggle meter and Rev 7's no-checkout-code-as-root.
+
+### Decisions (user 2026-11-21)
+- Opt pages, each with No thanks / Turn on: Glint, Quick Share, Phone Link, Web suggestions. Defaults: all on except
+  Web suggestions. Wi-Fi Direct and LocalSend ride along with Quick Share and have no page.
+- Core, never asked: the desktop (taskbar, drawer, desks, menus, Quick Settings), lock screen look, login screen look,
+  boot animation, sounds, the Andromeda cursor theme (spec 80), clipboard history, Stash, Drop-in, the Files
+  integration, and the packages those need. Where one can't install here (Ubuntu, atomic, not Fedora, no Plymouth),
+  it's skipped and Ready says so.
+- Done: Done is the primary button, Restart now secondary. Battery: a warning only, never a block. Look: previews
+  live, and the pick stays if setup is quit. Quick Share visibility default: Hidden.
+- A failed phone pairing plays `quick-share-failed`, the same sound as a failed Quick Share transfer.
+- Look/Tools keys the old pages set (wallpaper colors, color strength, themed icons, icon circles, taskbar position,
+  desktop icons, widgets, launcher icon, Drop-in, clipboard, Stash) keep their schema defaults and stay in
+  preferences. Setup no longer writes them, except `bold-text-enabled` from the accessibility sheet.
+
+### Pages, in order
+| # | Page | Shown when | Dot |
+|---|---|---|---|
+| 1 | Welcome | always | yes |
+| 2 | Check | a hard requirement fails, or any row isn't green (Revs 1-7 rows, plus power below) | no |
+| 3 | Glint | Glint isn't locked by its check row (Rev 1 Ubuntu rule, no engine) | yes |
+| 4 | Quick Share | always (the connect daemon is required by spec 80; if `phoneLinkStatus` reports the daemon missing, skip) | yes |
+| 5 | Phone Link | the connect daemon is available (`phoneLinkStatus`) | yes |
+| 6 | Web suggestions | always | yes |
+| 7 | Look | always | yes |
+| 8 | Ready | always | no |
+| 9 | Applying | after Turn on Andromeda | no |
+| 10 | Connect your phone | Phone Link is on and the daemon answers after turn-on | no |
+| 11 | Done | always last | no |
+
+A skipped page counts as its default for an available feature and off for a locked one. Back skips hidden pages too.
+A `ready` resume opens on Ready (or Check if a hard requirement now fails), as today.
+
+### The card
+Today's card is a fixed 480x440 content box (`stylesheet.css` ~4371). Rev 8:
+- Content box 720 wide, `min-height` 480, growing with its labels' preferred sizes (never a constant, so Large Text
+  grows it), up to the primary monitor's work area minus 48 on each side. Beyond that the page body scrolls in an
+  `St.ScrollView` (Rev 1's scrollbar rules) and the button bar stays put. Below 816 logical px of work-area width,
+  the illustration column hides. Check at scales 1, 1.667 and 2, with Large Text (AGENTS.md).
+- Layout of a feature page: a text column (44 px icon circle, title 30/38 weight 450, body 15, note 12.5 in the
+  secondary color) and, 32 to its right, a 290x290 illustration with radius 24. Button bar at the bottom: Back as a
+  text button on the left, a spacer, then the secondary and primary buttons (pill, 40 tall). Initial key focus is the
+  button that matches the page's default (Turn on, except No thanks on Web suggestions).
+- **Progress dots** at the top right of Welcome and the choice pages: 6 px dots, 6 apart, the current one a 16x6 pill
+  in the accent. The count is fixed when the dialog opens (Welcome plus the choice pages that will show). The dot row
+  has the accessible name `Step <n> of <m>` and a persistent Atk state (AGENTS.md).
+- The card follows `color-scheme` live (today it's chosen once, `setupDialog.js` ~269): add or remove
+  `andromeda-setup-dark` on `St.Settings` `notify::color-scheme`. Defer the restyle to an idle (AGENTS.md).
+
+### Welcome and Accessibility
+Welcome: title `Welcome to Andromeda`, body `A Googlebook-style desktop for GNOME. Setup takes a couple of minutes,
+and you can keep working when it's done.` Buttons: `Accessibility` (left, with
+`preferences-desktop-accessibility-symbolic`), `Not now`, `Get started`. Illustration: the galaxy (three dashed
+orbits turning, a soft center glow).
+
+Accessibility opens a sheet that slides up over the bottom of the card (300 ms, emphasized decelerate), title
+`Accessibility` and a `Done` button, with three switch rows. Each applies at once and stays if setup is quit:
+- `Large Text`, `Bigger text everywhere, starting now`: `org.gnome.desktop.interface text-scaling-factor` 1.25 on;
+  reset the key off. If the value was already not 1.0 when setup opened, the switch starts on and off resets it.
+- `Bold text`, `Heavier text, easier to read`: writes `bold-text-enabled` now. The card goes bold with a style class
+  at once; the rest of the shell follows at turn-on, when the runtime's bold-text feature starts.
+- `Reduce motion`, `Fewer animations`: `org.gnome.desktop.interface enable-animations` false. The card then has no
+  page slides, the sheet appears without sliding, and every illustration shows its still frame.
+Escape closes the sheet first, then the dialog.
+
+Rev 8a (2026-11-22, spec 37 Rev 3): Welcome also shows a `Beta` pill right of its icon circle.
+
+### Check
+Rev 1-7 rows, shown only as the table says. New row:
+- **Power**, from UPower's display device: on battery, caution `Running on battery, <n>%`, `Plug in your computer.
+  Setup takes about a minute.` Plugged in or no battery: no row. Never blocks.
+Buttons: Back, Check again, and Next (`Continue anyway` while there's a caution). A red row keeps Next insensitive.
+
+### Glint
+Title `Glint`. Body `Wiggle the pointer over anything on screen to ask an assistant about it, or act on text, links
+and images.` Note `What you point at is sent to the assistant you pick, under your account there.`, plus ` Setup
+installs Chromium if you need it.` when Chromium will be installed (Rev 3 rule). Key `magic-pointer-enabled`;
+`installChromium` follows Glint (no separate choice).
+
+Illustration, a 5 s loop: a browser window with text lines and a picture; the pointer comes in, wiggles over one word
+(five reversals), a ring in the accent at 18% fill grows around it with a small sparkle, the word highlights, three
+chips (`Explain`, `Translate`, `Ask`) slide up under the window, the pointer taps `Explain`, everything fades and it
+starts again.
+
+**Try it.** A hint under the art, `Wiggle your pointer here to try it`. Motion events on the illustration only (it's
+reactive; no polling, AGENTS.md): five x-direction reversals within 700 ms switch it to the "you" state for 3.5 s
+(the drawn pointer hides, the ring follows the real pointer, the highlight and chips show). The hint is also a
+button (`Show me` for keyboard and screen-reader users) that plays the "you" state centered. No network, and nothing
+from `magicPointer.js` (the runtime isn't loaded).
+
+### Quick Share
+Title `Quick Share`. Body `Send files to and from nearby Android phones, computers and iPhones (with LocalSend). Uses
+Bluetooth and Wi-Fi.` Under it, caption `WHO CAN SEE THIS COMPUTER` and two radio rows: `Hidden`, `Asks you when
+someone nearby shares` (default), and `Everyone nearby`. Key `quick-share-enabled`; the visibility is saved in
+`setup-choices` as `quickShareVisibility` (`hidden` or `everyone`) and applied after turn-on with
+`lib/quickShareService.js` `setVisibility` (the daemon's `quick_share_visibility`; no GSettings key). Wi-Fi Direct
+is installed with Quick Share whenever its probe says it can be (Rev 6), and is otherwise skipped silently; a failed
+install shows on Done.
+
+Illustration, a 4.2 s loop: a laptop on the left and a phone on the right, side by side and not overlapping. Two soft
+rings pulse from the phone, a photo card leaves the phone and arcs over to land in the middle of the laptop screen,
+then a received card with a green check slides in on the laptop screen. Nothing leaves the laptop's screen.
+
+### Phone Link
+Title `Phone Link`. Body `See your Android phone's battery, notifications and files from the top bar.` Note `Scan the
+code to get the KDE Connect app while setup finishes. You'll pair at the end.`; when KDE Connect or GSConnect runs
+(Rev 4 `phoneConflict`), the note is the existing conflict text instead. Keys `phone-enabled` and, with it,
+`phone-files-enabled` (on; `sshfs` joins the packages as in Rev 3).
+
+Illustration: a QR code on a white plate above a small laptop with a dashed link. The QR encodes
+`https://kdeconnect.kde.org/download.html` (checked 2026-11-21: decodes with zxing, the page answers 200). It's a
+fixed matrix, version 3 (29x29), error correction M, generated with segno 1.6.6; keep it as a constant with that
+note, rows top to bottom, 841 bits big-endian in hex (padded to 844 bits):
+`feb22bfc1632906ea70ebb74fb95dbaf032ec1394107faaaafe00cd2009ff3d4bc4ab88da7f26889f3b5eb956698b0f079d1feedbd46ac3062353b9a39474e4985b4e3e673dabd27cdfacdff00679c63fbd56b105baf11bab49fd5d77f206e9c556f04de0edfea19900`
+Draw it with Cairo rectangles on a 4-module quiet zone, each module a whole number of physical pixels so it stays
+sharp at 1.667. Test: the matrix's three finder patterns, both timing patterns and its format bits (ECC M) check out.
+
+### Web suggestions
+Title `Web suggestions in search`. Body `Get suggestions from your search engine as you type in the app drawer.` Note
+`What you type is sent to your search engine. Apps and files are always searched on this computer.` Key
+`drawer-web-suggestions`, default off. Illustration: a search field typing `weather`, then three suggestions fade in.
+
+### Look
+Title `Choose a look`, body `Auto switches to dark at sunset and back at sunrise.` Three selectable tiles (radio
+role), each a small desktop preview and a label: `Light`, `Dark`, `Auto` (default). Picking one previews live:
+Light writes `dark-theme-schedule` `none` and `color-scheme` `prefer-light`; Dark `none` and `prefer-dark`; Auto
+`sunset` and puts `color-scheme` back to its value when setup opened (the runtime's dark-theme feature takes over at
+turn-on). The card restyles with it (see The card).
+
+### Ready
+Title `Ready to turn on`, body `Change anything later in Andromeda's settings.` Two columns:
+- `ALWAYS INSTALLED`, check rows: `Andromeda desktop`, `Lock and login screens`, `Boot animation`, `Sounds and
+  cursors`. An item that can't install here is left out, and a line under the columns says `Not available on this
+  computer: <items>` with the check page's reason.
+- `YOUR CHOICES · TAP TO CHANGE`: Glint, Quick Share (`On · Hidden` / `On · Everyone`), Phone Link (when shown), Web
+  suggestions and Look, each with its value. Tapping a row opens that page; going on from there returns through the
+  pages to Ready.
+Note: `You'll enter your password once, to set up the login screen, boot animation and the apps Andromeda needs.
+Nothing restarts.` When Wi-Fi Direct is a pending step, the note reads `You'll enter your password once to set up
+Andromeda and grant Swoop Share Wi-Fi Direct access. Nothing restarts.` Plus, when they apply:
+`Connect to the internet to install <packages>.` (packages pending and
+`Gio.NetworkMonitor` reports no full connectivity) and the battery caution text. Neither blocks. Buttons: Back,
+`Later` (saves `ready`, as today), and `Turn on Andromeda` with the lock icon while a password will be asked.
+
+### Applying, and turning on in place
+Title `Setting up Andromeda`, body `This takes about a minute. Andromeda turns on by itself when it's done.` The meter
+and `n of N` as before. Steps, only those that apply: `Installing <apps>` (packages), `Setting up the login screen`,
+`Setting up Quick Share` (Wi-Fi Direct), `Setting up the boot animation`, `Installing sounds and cursors`, and last
+`Turning on Andromeda`.
+
+**Turning on** replaces the reboot (Fable review, checked in the code):
+- After the helper and `_writeChoices`, from an idle (never inside a dialog map or unmap), start the runtime through
+  the path `extension.js` already takes when the stage is `finished` and `runtime` is null (~189-214: `loadRuntime()`
+  then `_enableFeatures()`), then `await extension.featureReady()` with a 20 s timeout. The meter's last step follows
+  it. Startup-only code is already inert mid-session (`extension.js` ~293 `StartupChrome`, `desktopStartup.js` ~16,
+  `greeterCover.js` ~159).
+- The gate and the dialog must outlive the start: don't go through `disable()`/`enable()` (`SetupGate.destroy()` kills
+  the dialog, `setupGate.js` ~567). At turn-on, drop the gate's session-mode `updated` handler (`extension.js` ~180);
+  destroy the gate when Done closes.
+- A start failure must not reach `_runtimeFailure` while the card is up (it calls `disable()`, `extension.js` ~243):
+  catch it, and Done reads `Andromeda couldn't turn on`, `Restart to finish setting up.`, with `Restart now` primary.
+  The stage is already `finished`, so the next login takes the normal path.
+- Cursor theme: when `/usr/share/icons/Andromeda/cursor.theme` exists, save the current
+  `org.gnome.desktop.interface cursor-theme` into a new key `cursor-theme-original` (s, default '', no row, like
+  `charging-sound-theme-original`) and set `Andromeda`. Uninstall puts the original back when the value is still
+  `Andromeda`.
+- Files: run `nautilus -q` only when Files has no open window (`Shell.AppSystem` app `org.gnome.Nautilus`, zero
+  windows); otherwise Done adds the note `Close and reopen Files to see Andromeda's additions.`
+- If the first frames after turn-on show trouble under the open modal (CRITICALs, a stuck grab), the fallback is to
+  hide the card but keep the lightbox during the start, then show it again for the next page. Probe this first.
+
+**What's fatal.** Only locked settings (Rev 2 check, before any work) and a runtime start failure. Everything else is
+a report item on Done and Andromeda still turns on: a failed helper step, a WARN, and a dismissed or wrong password
+(then every admin step is reported as not done, with one Try again).
+
+### The helper
+`andromeda-admin setup` runs its steps independently: a Plymouth failure no longer rolls back the login install
+(`helper/andromeda-admin` ~1415), and a FAIL in one step doesn't stop the next. Each step still prints `STEP`, then
+`OK`, `WARN` or `FAIL <step> <detail>`; the helper exits 0 once every requested step has reported, and non-zero only
+for a usage or protocol error. The gate maps FAIL lines to report items instead of failing setup. Steps' argument
+shapes don't change. `tools/admin-helper-test.js` and `tools/helper-test.sh` cover the new rules.
+
+### Connect your phone
+After turn-on, when Phone Link is on and the daemon answers. Title `Connect your phone`, body `Open KDE Connect on your
+phone and tap <this computer's name>. Your phone and computer need to be on the same Wi-Fi.` A list of reachable,
+unpaired devices from `lib/phoneDevices.js`; tapping one calls `pair(id, onFailure)` and the row reads `Tap Pair on
+your phone`, then `Connected` with a green check when it's paired. No answer in 30 s, a refusal or an error: the row
+reads `Couldn't pair` with `Try again`, and setup plays `quick-share-failed` through the same player and gates as
+`features/quickShare.js` `_playSound` (~430). With no device after 20 s, a hint: `Make sure KDE Connect is open on
+your phone and it's on the same Wi-Fi.` (no sound). Buttons `Skip` and `Next` (sensitive once paired). It never
+blocks Done.
+
+8d review fixes:
+- A request from the phone (`pairing.state === 'incoming'`, the flow the body describes) shows on its row as
+  `Wants to pair · Key 1a2b 3c4d` (the last 8 hex digits split 4+4, as `features/phone/panel.js`) with inline
+  `Reject` and `Accept` buttons instead of sending a new request; `Accept` calls `acceptPair(id, key)` and the row
+  then reads `Tap Pair on your phone` until paired, `Reject` calls `cancelPair(id)` and returns the row to idle with no
+  sound. A request the phone withdraws before Accept also returns to idle with no sound; one that fails after Accept is
+  `Couldn't pair` with the sound.
+- The 30 s timeout calls `cancelPair(id)` before showing `Couldn't pair`, so the phone's prompt goes away.
+- A row whose device is no longer reachable is removed, failed or not; the hint depends on there being no reachable
+  unpaired device, and `Try again` shows only on a reachable device.
+- On a rerun the page shows when Phone Link stays on, the daemon answers and no phone is paired (not only when Phone
+  Link was just turned on).
+- Closing the dialog (Escape, Skip, Next, Done) clears the page's signals and timers when closing starts, not at
+  destroy, so nothing updates or sounds during the fade.
+
+Known limits (accepted 11-21, after three review rounds): the daemon expires every pending pair request after 30 s
+(`connect/daemon/src/pairing.rs` deadline; the controller tick sends `pair:false` and republishes), which is the
+backstop for each of these.
+- `RejectPair` is unqualified, so a timeout or Skip in the same D-Bus round trip as the phone replacing its request
+  declines the newer one; the user taps again.
+- A Skip before the first `PairState` publish of a tapped request doesn't cancel it; the phone's prompt lasts until
+  expiry.
+- A failed `RejectPair` keeps an outgoing request masked by `cancelledKey` until expiry (shared with Phone Link).
+Follow-ups: F1 (JS) `cancelPair` clears its `cancelledKey` and refreshes on failure; F2 (daemon, with the next connectd
+rebuild) `RejectPair(expected_key)` mirroring `AcceptPair`, and `RequestPair` returns the key so `PhoneDevices` can
+finish a cancel asked for before the reply.
+
+#### Rev 8e (2026-11-23): pairing follow-ups F1 and F2
+User 11-23: "setup followup is unknown, work on this." The three known limits above are removed with the Rev 8e daemon.
+The old daemon's limits apply until `tools/install-connect.sh` installs the Rev 8e daemon.
+- **Daemon (F2).** `RequestPair` returns `(s)`, the verification key of the request it just sent (the same value
+  `VerificationKey` publishes next). New method `RejectPairKey(s expected_key)` (same caller check as `RejectPair`):
+  it rejects only while the pending request's key equals `expected_key`; otherwise it fails with
+  `request changed` and leaves the newer request alone. `RejectPair()` stays, unchanged, for older callers.
+- **JS (`lib/phoneDevices.js`, shared by setup and the Phone Link panel).** `pair()` keeps the key `RequestPair`
+  returns. `cancelPair()` uses `RejectPairKey(key)` with the known key (the request's key from `pair()`, or the cached
+  `VerificationKey` for an incoming or older request); a cancel asked for before `RequestPair` replies is remembered
+  and sent with the returned key as soon as the reply arrives. Against an older daemon (`UnknownMethod`, or `RequestPair`
+  returning `()`), it falls back to today's `RejectPair()` (F1 still applies).
+- **F1.** When the reject call fails, `cancelPair()` clears its `cancelledKey` and republishes the device, so the
+  outgoing progress row comes back instead of staying masked until expiry. `request changed` counts as a failure
+  for this (the newer request stays visible). `onFailure` still runs.
+- The 30 s daemon expiry stays as the backstop. Setup's Connect-your-phone page and the Phone Link panel keep
+  their current texts and sounds; no UI change.
+- Tests: daemon unit tests (key returned, matching key rejects, stale key refused and leaves the request,
+  no pending request); `tools/phone-devices-test.js` (cancel before reply, stale key, failure clears the mask,
+  old-daemon fallback); `tools/connect-callers-test.py` covers `RejectPairKey` like `RejectPair`.
+
+##### Review fixes
+
+- An empty key makes cancellation succeed without a D-Bus call when idle and use legacy `RejectPair()` while a request is pending.
+- A deferred cancel is dropped successfully if its request ended or a newer `pair()` call replaced it before the reply.
+- Reject in setup and the Phone Link panel sends the key displayed when the action was rendered.
+- Outgoing KDE Connect timestamps advance per device with `max(now, last + 1)`, including across reconnects, using the existing wire field. If `last + 1` is more than 60 s ahead, the timestamp resets to `now`.
+- Setup and the Phone Link panel keep Reject and Accept insensitive until the key arrives, and the daemon publishes state and key changes in one `PropertiesChanged` signal.
+- A deferred cancel survives a late idle update from the previous request. A `PairState` update can mark the new request ended only after it has been announced as `outgoing`.
+- Phone Link Cancel uses the device ID and key from the rendered action. With an empty key, it cancels only if that device has no incoming request. It clears only that device's pending progress.
+
+Known limit: a request the phone sends with the same timestamp as the outgoing request it just declined has the same key, so a cancel still in flight for the outgoing one declines it; the phone user taps again (30 s expiry is the backstop).
+Known limit: if request A's first `outgoing` and its `idle` updates both reach the Shell only after the user retried (B) and cancelled B before B's reply, B can be taken for ended and its queued cancel dropped; the phone prompt then lasts until the 30 s expiry.
+Known limit: if the phone drops and reconnects before the panel refreshes during an outgoing request, the panel keeps 'Waiting for your phone' until Cancel.
+
+### Done
+Title `Andromeda is on`. Body `Everything is set up and running.` plus ` Restart when you're ready to see the new login
+screen and boot animation.` when either was installed this run. Report rows, one per item that didn't finish, e.g.
+`Chromium wasn't installed` / `No internet connection` with `Try again` (re-runs the one pkexec call with only the
+failed helper steps, back through Applying without the turn-on step). Features that failed to start (from the
+`featureReady()` rejection) get one row without Try again: `Some parts didn't start: <names>`, `Restart to try again`.
+Buttons `Restart now` (secondary; logind reboot as Rev 2) and `Done` (primary, initial focus), which closes the card
+onto the running desktop. For later retries the existing preference rows (login screen, boot animation, Wi-Fi Direct
+access) already exist; no new rows.
+
+### Run setup again
+A row in the Uninstall group of preferences (`prefsPages.js` ~1001): `Run setup again`, `Choose Glint, Quick Share,
+Phone Link, web suggestions and the look again`, button `Run setup…`. It sets a new key `setup-rerun-requested` (b,
+default false, no row; an action, not a toggle). The running extension (user mode) watches it, resets it to false and
+opens the dialog in rerun mode: choices start from the current settings, Applying runs only the admin steps not done
+yet (helper `status`), there's no turn-on step, and Done reads `Your changes are saved.`
+
+### State
+`setup-choices` becomes `{glint, quickShare, quickShareVisibility, phone, webSuggestions, look}` plus the derived
+`wifiDirect`, `installChromium`, `phoneFiles` and `toteScripts`. `normalizeChoices` reads old saves: a `custom` flag
+and the old Look/Tools keys are ignored, and anything missing takes the defaults above.
+
+### Illustrations
+Each one is a pure Cairo drawing function of `(cr, width, height, t)` in a new `setup/illustrations.js`, like
+`squiggle.js`, so they render to PNG without a shell. A `St.DrawingArea` per page repaints from a `Clutter.Timeline`
+(actor set to the drawing area) only while its page is showing, and stops otherwise. Never relayout from it. Sizes are
+logical and multiplied by the theme context's `scale_factor`; positions are rounded to whole pixels. Reduce motion
+(or `enable-animations` false) shows each one's still frame: the Glint chips and highlight showing, the Quick Share
+photo landed, the search suggestions shown.
+
+### Phases, one commit each
+- **8a** Flow and state: pages, the card, dots, Welcome and the accessibility sheet, Check's power row, the four
+  choice pages with plain illustration placeholders, Look, Ready, `setup-choices`, Run setup again. Still reboots at
+  the end, as today.
+- **8b** Turning on in place, the helper's independent steps, Done with the report and Try again, the cursor theme and
+  `cursor-theme-original`, the Files rule.
+- **8c** Illustrations, the Glint try-it, the QR code, Quick Share visibility applied after turn-on.
+- **8d** Connect your phone, with the failure sound.
+
+### Testing
+- `tools/setup-test.js`: page order and skipping (no connect daemon, Glint locked, all green vs a caution), defaults
+  per page, `normalizeChoices` with old saves, Ready's rows and its "not available" line, the internet and battery
+  notes, the fatal/report split, Try again's step list, rerun mode, the QR matrix checks, the illustrations' still
+  frames rendering to a PNG.
+- `tools/admin-helper-test.js` and `tools/helper-test.sh`: independent steps and the exit rule.
+- Probe `PROBE_MODE=setup` (dry run) at scales 1, 1.667 and 2 with Large Text: no CRITICAL while the runtime starts
+  under the card, `featureReady()` resolves, the card's geometry doesn't change across turn-on, the dialog stays
+  modal, Done closes onto the taskbar; with `ANDROMEDA_SETUP_DRY_RUN_FAIL=login` Done shows the report row.
+  Update every probe assertion that names Recommended, Custom, Look, Tools, System or Restart.
+
+## Security lows (2026-11-23)
+
+N5. First-run setup makes one `pkexec` call for all pending administrator steps. When
+`setup --wifi-direct` is selected, the same call installs the permanent grant for the requesting
+account. The installed setup policy names the login screen, boot animation, required apps and
+Swoop Share Wi-Fi Direct access. On a fresh checkout without the installed policy, Ready names
+the grant before the standard `pkexec` prompt. Login-screen installation and refresh leave grant
+creation to setup, the dedicated Wi-Fi Direct action in Preferences and the explicit sudo installer.
+Preferences can install the helper first if it is missing, then use the dedicated grant action.
+This supersedes the graphical `wifi-direct-install --grant` described in Revs 6 and 7.
+Before launching the grant, Preferences waits for Polkit to enumerate the dedicated action
+with the installed access helper's path and the `grant` argument. Checks are at least 250 ms
+apart and the wait is cancellable. If Polkit cannot confirm the action within five seconds,
+Preferences shows an error and does not launch the grant.
+
+If polkit is unreachable while the Wi-Fi Direct grant waits for its action (up to 5 s), the change fails with 'Try again' rather than retrying; no grant is created.
+
+## Rev 9: the login screen's sound theme copy follows the extension (2026-11-28)
+
+User, 2026-11-28: "The new sound theme didn't get applied over to the login screen despite running the gdm
+configure command." Rev 5 made the helper install the system copy once: `install_greeter_sound_theme` returns as
+soon as any `sounds/andromeda-os/index.theme` exists, so a copy the helper made itself is never updated and the
+greeter keeps the sounds from the first install.
+
+- A copy is **the helper's own** when its directory isn't a symlink and holds a regular `.andromeda-managed`
+  file (a symlinked marker doesn't count). `install`, `configure` and `setup --login` replace the helper's own copy with the
+  bundled theme on every run: the same descriptor-relative copy, name allowlist, modes, ownership and marker as
+  Rev 5, staged next to the target and swapped in by the `Transaction`, then `restorecon`. A replaced copy holds
+  only what the bundle holds (a sound dropped from the bundle goes away). A failed copy leaves the old one in
+  place and stays the `WARN login sound theme: ...` of Rev 5.
+- A copy **without** the marker belongs to a package (or the user) and is never touched, as before.
+- Where: an unmarked `/usr/share` copy still ends the step. Otherwise the target is `/usr/share`, or
+  `/usr/local/share` on a read-only `/usr` after the greeter search path check, exactly as Rev 5; a marked copy at
+  the target is replaced, an unmarked one with an `index.theme` is left alone, and anything else there is still
+  `Cannot install over an existing sound theme directory`.
+- Uninstall is unchanged (it removes marked copies only).
+- This computer's `/usr/share/sounds/andromeda-os` was put there by hand on 2026-11-18 (`install_theme.py
+  --system`, no marker), so the helper rightly leaves it alone; the user removes it once and `configure` then
+  installs a marked copy that follows the extension.
+
+### Testing
+`tools/helper-test.sh`: a marked copy with old contents and an extra file is replaced by `configure` and by
+`setup --login` (bytes equal the bundle, marker present, the extra file gone, no staging directory left); an
+unmarked copy is byte-for-byte untouched; a copy that fails midway leaves the old marked copy; the read-only
+`/usr` case replaces a marked `/usr/local/share` copy. The Plymouth-failure loop's `marked` case now expects the
+bundled theme.
+
+### Rev 9 review notes (2026-11-28, Claude's verdicts)
+- Skipped: a Ctrl+C between the two renames inside `Transaction.apply()` leaves the old theme under its backup name
+  and no theme at the target. The window is the same one every helper replacement has (the extension copy too), and
+  the next `configure` installs a fresh copy because the target is missing.
+- Skipped: a hard-linked marker counts as the helper's own. Only root can create one in a root-owned system
+  directory, so it isn't a boundary.

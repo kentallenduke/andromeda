@@ -1,0 +1,177 @@
+// Run without a display or session bus: gjs -m tools/lifecycle-test.js
+import Gio from 'gi://Gio';
+import Graphene from 'gi://Graphene';
+
+import {setupTests} from './setup-test.js';
+import {calendarTests} from './calendar-test.js';
+
+const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
+const assert = (condition, message) => {
+    if (!condition)
+        throw new Error(message);
+};
+function loadClass(path, names, values) {
+    const [, bytes] = root.resolve_relative_path(path).load_contents(null);
+    const source = new TextDecoder().decode(bytes).replace(/^import .*;\n/gm, '')
+        .replace('export class ', 'return class ');
+    return new Function(...names, source)(...values);
+}
+
+let resolve;
+let source = new Promise(done => (resolve = done));
+let open = true;
+let deskOpen = true;
+let powerOpen = true;
+let resets = 0;
+const errors = [];
+let exitSignal;
+const exit = {play: () => source,
+    ending: false,
+    restore(shuttingDown) { this.shuttingDown = shuttingDown; },
+    connectObject(_signal, callback) { exitSignal = callback; },
+    disconnectObject() { exitSignal = null; }};
+const originalPlay = exit.play;
+let stabilized = null;
+const group = {destroy() {
+    assert(!open && extension._shuttingDown && disabled,
+        'input and feature callbacks must stop before stock destroys actors');
+    assert(stabilized === group, 'every widget gets an accessible state before stock destroys them');
+    return 42;
+}};
+const originalDestroy = group.destroy;
+const stage = {width: 1920, height: 1080, children: [], add_child(actor) {
+    actor.parent = this;
+    this.children.push(actor);
+}};
+class Widget {
+    constructor(props) { Object.assign(this, props); }
+    add_constraint(constraint) { this.constraint = constraint; }
+    destroy() {
+        this.destroyed = true;
+        this.parent.children = this.parent.children.filter(actor => actor !== this);
+    }
+}
+const main = {layoutManager: {uiGroup: group}, panel: {statusArea: {}},
+    overview: {_modal: true, _grab: {}, _syncGrab() { this._modal = true; }},
+    popModal(grab) { assert(!!grab, 'only pop an owned grab'); },
+    wm: {_windowMenuManager: {showWindowMenuForWindow() {}}}, sessionMode: {hasWmMenus: true}};
+let disabled = false;
+const extension = {_features: new Map([['quick-insert', {close(animate) {
+    assert(!animate, 'handoff must release input synchronously');
+    open = false;
+}}], ['desks', {_overview: {_cards: new Map([[0, {menu: {close() { deskOpen = false; }}}]])}}],
+['quick-settings', {_powerMenu: {close() { powerOpen = false; }}}]]), disable() {
+    assert(stage.children.length === 1 && exit.shuttingDown,
+        'the opaque stage cover and shutdown restore must precede feature disable');
+    disabled = true;
+    cleanup.disable();
+}};
+const SessionCleanup = loadClass('lib/sessionCleanup.js',
+    ['Main', 'sessionExit', 'stable', 'stableTree', 'resetSwipeDismissals', 'logError', 'St', 'Clutter', 'global'],
+    [main, exit, actor => { actor.stable = true; return actor; }, actor => (stabilized = actor),
+        () => resets++, error => errors.push(error), {Widget},
+        {BindConstraint: class { constructor(props) { Object.assign(this, props); } }, BindCoordinate: {SIZE: 0}}, {stage}]);
+const cleanup = new SessionCleanup(extension);
+// Desk menus are created only after their chip is clicked.
+extension._features.get('desks')._overview._cards.set(1, {});
+cleanup.enable();
+assert(!cleanup.coverShutdown() && !stage.children.length, 'a shutdown without an exit has no cover');
+const wrapper = exit.play;
+const promise = exit.play();
+assert(!open && resets === 1, 'sound-only exit must release input at the start');
+assert(!deskOpen && !powerOpen, 'desk and nested power menus must release their grabs too');
+assert(promise === exit.play(), 'repeated exit must retain promise identity');
+open = true; // Simulate a shortcut opening a popup during the logout sound.
+const handoff = promise.then(proceed => {
+    assert(proceed && !open, 'the action must see input released after the sound');
+});
+resolve(true);
+await handoff;
+assert(!main.overview._modal, 'handoff must drop the overview stage grab');
+const handedOffCover = cleanup.coverShutdown();
+assert(handedOffCover && cleanup.coverShutdown() === handedOffCover && stage.children.length === 1,
+    'a completed handoff covers shutdown even after the active exit ends, exactly once');
+handedOffCover.destroy();
+cleanup._shutdownCover = null;
+exitSignal(exit, false);
+assert(!cleanup.coverShutdown(), 'cancellation forgets the previous handoff');
+assert(main.overview._modal, 'canceled exit must restore overview input');
+assert(!errors.length, 'normal cleanup should not log errors');
+
+// One broken popup must not prevent unrelated grabs from being released.
+main.panel.statusArea.bad = {menu: {close() { throw new Error('broken popup'); }}};
+main.panel.statusArea.good = {menu: {close() { open = false; }}};
+source = new Promise(done => (resolve = done));
+open = true;
+const pending = exit.play();
+assert(!open && errors.length === 1, 'cleanup must continue after a popup failure');
+open = true;
+exit.ending = true;
+assert(group.destroy() === 42, 'shutdown must still call stock destroy');
+const cover = stage.children[0];
+assert(cover.name === 'andromeda-exit-cover' && cover.opacity === 255 && !cover.reactive && cover.stable &&
+    cover.width === stage.width && cover.height === stage.height && !cover.destroyed,
+    'the accessible black stage cover survives shutdown disable');
+assert(exit.play === originalPlay && group.destroy === originalDestroy,
+    'disable must restore both original methods');
+const before = resets;
+resolve(false);
+assert(!await pending && resets === before, 'canceled/disabled exit must not touch actors later');
+assert(wrapper() === source && resets === before, 'retained override must fall back after disable');
+
+const order = [];
+class BoxPointer {
+    open() { this._reposition(); }
+    _reposition() { order.push('extents'); }
+    queue_relayout() { order.push('relayout'); }
+    connectObject(_signal, callback) { this.destroyed = callback; }
+    disconnectObject() { this.destroyed = null; }
+}
+const originalOpen = BoxPointer.prototype.open;
+const popupLaters = new Map();
+let popupLaterId = 0;
+main.layoutManager = {primaryIndex: 0, findIndexForActor: () => -1,
+    getWorkAreaForMonitor: () => ({x: 0, y: 0, width: 2560, height: 1600})};
+const WindowMenuAnchor = loadClass('lib/windowMenuAnchor.js', ['Main', 'Meta', 'BoxPointer', 'Graphene', 'global'],
+    [main, {WindowMenuType: {WM: 1}, LaterType: {BEFORE_REDRAW: 0}}, BoxPointer, Graphene,
+        {compositor: {get_laters: () => ({
+            add(_type, callback) { const id = ++popupLaterId; popupLaters.set(id, callback); return id; },
+            remove(id) { popupLaters.delete(id); },
+        })}}]);
+const anchor = new WindowMenuAnchor();
+anchor.enable();
+const pointer = new BoxPointer();
+pointer._sourceActor = {mapped: true, has_allocation: () => false, get_allocation_box() { order.push('allocate'); },
+    get_transformed_extents() { return null; }};
+pointer.open();
+assert(order.join(',') === 'allocate,extents,relayout',
+    'source allocation must precede transformed extents, then queue the visible popup for relayout');
+order.length = 0;
+pointer._sourceActor.has_allocation = () => true;
+pointer.open();
+assert(order.join(',') === 'extents', 'an allocated source opens without forcing or requeuing layout');
+const pendingPointer = new BoxPointer();
+pendingPointer._sourceActor = {get_transformed_extents: () => ({get_x: () => NaN, get_y: () => NaN,
+    get_width: () => NaN, get_height: () => NaN})};
+pendingPointer.allocation = {x1: NaN, y1: NaN};
+const box = {width: 300, height: 200, set_origin(x, y) { this.x = x; this.y = y; }};
+pendingPointer._reposition(box);
+pendingPointer._reposition(box);
+assert(box.x === 0 && box.y === 0 && box.width === 300 && box.height === 200 &&
+    Number.isFinite(pendingPointer._sourceExtents.get_x()) && popupLaters.size === 1,
+    'a first-open unallocated source must keep the popup and its children finite, with one deferred retry');
+pendingPointer.allocation = {x1: 120, y1: 64};
+pendingPointer._reposition(box);
+assert(box.x === 120 && box.y === 64, 'a temporarily unallocated source must retain the last popup origin');
+pendingPointer.destroyed();
+assert(!popupLaters.size, 'destroying a pending popup must cancel its allocation retry');
+const openPopup = pointer.open;
+anchor.disable();
+assert(BoxPointer.prototype.open === originalOpen, 'disable must restore BoxPointer');
+order.length = 0;
+openPopup.call(pointer);
+assert(order.join(',') === 'extents', 'retained BoxPointer override must fall back after disable');
+print('Lifecycle: handoff, shutdown, cancellation, error isolation and popup allocation order PASS');
+
+calendarTests(loadClass, assert);
+await setupTests();

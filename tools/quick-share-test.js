@@ -1,0 +1,3621 @@
+// No real bus, display, dconf or activation: gjs -m tools/quick-share-test.js
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
+
+import {
+    quickShareTile, quickSharePage, quickShareDeviceIcon, quickShareNotification, nearbySharingChip,
+    canOpenQuickShareLink, canOpenQuickShareFile, SHARE_VISIBILITIES,
+    quickShareSelection, quickShareSummary, quickShareDialogState, updateQuickShareDevices, quickShareHasThumbnail, quickShareFileGlyph,
+    quickShareTimeLeft, quickSharePercent, quickShareReceiveSummary, quickShareReceiveProgress, quickShareReceiveLink,
+    QUICK_SHARE_HINT, QUICK_SHARE_COMPUTER_HINT,
+} from '../lib/quickShare.js';
+import {notificationSound, notificationSoundsAllowed} from '../lib/alertSounds.js';
+import {DISABLED, findThemeSound, readThemeIndex, themeSound} from '../lib/soundTheme.js';
+import {cancelQuickShareRequest, MAX_QUICK_SHARE_FILES, prepareQuickShareSelection, quickShareAvailable,
+    QuickShareSelectionError, setQuickShareEntry, shareQuickShareUris, shareWithQuickShare} from '../lib/quickShareEntry.js';
+import {publishToteDownloads, registerToteDownloadPublisher, setToteDownloadSink} from '../lib/toteDownloads.js';
+
+let checks = 0;
+const assert = (value, message) => { if (!value) throw new Error(message); checks++; };
+const json = value => JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
+    ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
+const same = (actual, expected, message) => assert(json(actual) === json(expected), message);
+same(nearbySharingChip(), {label: 'Device nearby', confirm: 'Visible for 10 min',
+    accessibleName: 'Swoop Share: a nearby device is sharing. Activate to become visible for 10 minutes',
+    confirmName: 'Swoop Share: visible for 10 minutes'}, 'nearby chip copy');
+const flush = async () => { for (let i = 0; i < 80; i++) await Promise.resolve(); };
+const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
+const read = path => new TextDecoder().decode(root.resolve_relative_path(path).load_contents(null)[1]);
+const strip = source => source.replace(/^import[^;]+;\n/gmu, '').replace(/export (const|class|function) /g, '$1 ');
+class Signals {
+    constructor() { this.signals = new Map(); this.serial = 0; }
+    connect(name, callback) {
+        assert(!['map', 'unmap', 'notify::style-pseudo-class'].includes(name), 'valid Shell 51 signal');
+        const id = ++this.serial;
+        this.signals.set(id, {name, callback});
+        return id;
+    }
+    connect_after(name, callback) {
+        const id = this.connect(name, callback);
+        this.signals.get(id).after = true;
+        return id;
+    }
+    disconnect(id) { assert(this.signals.delete(id), 'disconnect an owned signal'); }
+    connectObject(...args) {
+        const owner = args.pop();
+        for (let i = 0; i < args.length; i += 2) {
+            const id = this.connect(args[i], args[i + 1]);
+            this.signals.get(id).owner = owner;
+        }
+    }
+    disconnectObject(owner) { for (const [id, item] of this.signals) if (item.owner === owner) this.disconnect(id); }
+    emit(name, ...args) {
+        const handlers = [...this.signals].filter(([, item]) => item.name === name);
+        for (const after of [false, true]) {
+            for (const [id, item] of handlers) {
+                if (!!item.after === after && this.signals.has(id))
+                    item.callback(this, ...args);
+            }
+        }
+    }
+}
+class Settings extends Signals {
+    constructor() {
+        super(); this.values = {'quick-share-enabled': true, 'quick-share-bluetooth-scan': true, 'show-banners': true};
+    }
+    get_boolean(key) { return this.values[key]; }
+    set_boolean(key, value) { this.values[key] = value; this.emit(`changed::${key}`); }
+    set_string(key, value) { this.values[key] = value; }
+}
+
+for (const [visibility, subtitle, checked] of [['hidden', 'Off', false], ['everyone', 'Everyone', true],
+    ['everyone-temporary', 'Everyone · 10 min', true], ['invalid', 'Off', false]]) {
+    same(quickShareTile({visibility}), {title: 'Swoop Share', subtitle, checked}, `tile: ${visibility}`);
+    assert(quickShareTile({visibility, error: true}).subtitle === 'Unavailable', `error: ${visibility}`);
+    assert(quickShareTile({visibility, error: true}).checked === checked, 'error never invents visibility');
+}
+assert(quickShareTile().subtitle === 'Off', 'no owner is off');
+same(quickSharePage({visibility: 'everyone-temporary', deviceName: '<Laptop>'}).segments.map(item => [item.id, item.label, item.checked]),
+    [['everyone', 'Everyone', false], ['everyone-temporary', '10 min', true], ['hidden', 'Hidden', false]],
+    'detail segments follow the daemon');
+same(Object.values(quickSharePage({visibility: 'everyone', deviceName: '<Laptop>'})).slice(0, 3),
+    ['<Laptop>', 'Visible to everyone nearby', 'Anyone nearby can send you files'], 'device card text stays plain text');
+for (const visibility of ['invalid', 'toString', undefined])
+    assert(quickSharePage({visibility}).segments.find(item => item.checked).id === 'hidden', `unknown visibility shows hidden: ${visibility}`);
+same(['laptop', 'convertible', 'desktop', 'tablet', 'server', 'vm', '', undefined].map(quickShareDeviceIcon),
+    ['andromeda-laptop-symbolic', 'andromeda-laptop-symbolic', 'andromeda-desktop-symbolic', 'andromeda-tablet-symbolic',
+        null, null, null, null], 'laptops, desktops and tablets get their own icon; every other chassis keeps the Quick Share icon');
+assert(quickSharePage().name === 'This computer' && quickSharePage({error: true}).status === 'Swoop Share is unavailable',
+    'page names an unnamed computer and reports errors');
+const bluetoothNotices = [
+    ['no-le', "This computer's Bluetooth doesn't support Bluetooth Low Energy. Swoop Share works over Wi-Fi only."],
+    ['no-extended', "This computer's Bluetooth is too old for Swoop Share. Swoop Share works over Wi-Fi only."],
+    ['none', 'This computer has no Bluetooth. Swoop Share works over Wi-Fi only.'],
+    ['off', 'Bluetooth is off. Swoop Share works over Wi-Fi only.'],
+    ['ok', ''], ['', ''], [undefined, ''], ['toString', ''],
+];
+const selection = {paths: ['/tmp/<one>.txt', '/tmp/two.txt'], size: 1200};
+same(quickShareSelection(JSON.stringify(selection)), selection, 'chooser accepts absolute local paths');
+for (const value of [null, [], {}, {paths: [], size: 0}, {paths: ['relative'], size: 0},
+    {paths: ['file:///tmp/file'], size: 0}, {paths: [2], size: 0}, {paths: ['/tmp/a\0b'], size: 0},
+    {paths: Array(1001).fill('/tmp/file'), size: 0}, {paths: ['/tmp/file'], size: -1},
+    {paths: ['/tmp/file'], size: '10'}, {paths: ['/tmp/file'], size: 0.5},
+    {paths: ['/tmp/file'], size: Number.MAX_SAFE_INTEGER + 1}])
+    assert(quickShareSelection(JSON.stringify(value)) === null, 'reject invalid chooser output');
+assert(!quickShareSelection('broken JSON'), 'bad JSON never opens a dialog');
+assert(quickShareSelection(JSON.stringify({paths: Array(1000).fill('/tmp/file'), size: 0})), '1000 file limit is inclusive');
+same(quickShareSummary(selection), {text: '2 files', suffix: ' · 1.2 KB'}, 'summary includes count and a separate size');
+same(quickShareSummary({paths: ['/tmp/<long file>.txt'], size: 0}),
+    {text: '<long file>.txt', suffix: ' · 0 B'}, 'single file summary supplies a literal basename');
+const folderSelection = {paths: ['/tmp/Photos'], size: 1200, files: ['/tmp/Photos/a.jpg', '/tmp/Photos/2026/b.jpg']};
+same(quickShareSelection(JSON.stringify(folderSelection)), folderSelection, 'chooser keeps folder roots and expanded files');
+assert(!quickShareSelection(JSON.stringify({...folderSelection, files: ['relative']})), 'reject malformed folder chooser output');
+same(quickShareSummary(folderSelection), {text: 'Sending 2 files', suffix: ' · 1.2 KB'}, 'folder summary counts expanded files');
+assert(!quickShareTimeLeft(2.999, 50, 100) && quickShareTimeLeft(3, 50, 100) === 'About 3 seconds left' &&
+    !quickShareTimeLeft(30, 0, 100) && !quickShareTimeLeft(30, 100, 100), 'estimate starts after three seconds of measurable progress');
+for (const [state, message] of [
+    ['discovering', 'Looking for nearby devices…'], ['connecting', 'Connecting to <Phone>…'],
+    ['waiting', 'Confirm the code appears on <Phone>'], ['transferring', 'Sending… 45%'],
+    ['done', 'Sent to <Phone>'], ['declined', '<Phone> declined'], ['timed-out', "<Phone> didn't answer"],
+    ['no-space', "<Phone> doesn't have enough space"], ['canceled', "Couldn't send. Try again."],
+    ['failed', "Couldn't send. Try again."],
+]) {
+    const view = quickShareDialogState(state, '<Phone>', {pin: '1234', done: 450, total: 1000});
+    assert(view.message === message, `send state text: ${state}`);
+    assert(view.terminal === !['discovering', 'connecting', 'waiting', 'transferring'].includes(state), `terminal: ${state}`);
+    assert(view.button === (view.terminal ? 'Done' : 'End Swoop Share'), `send button: ${state}`);
+    assert(view.pin === (state === 'waiting' ? '1234' : '') && view.success === (state === 'done'), `send code and result: ${state}`);
+}
+assert(quickShareDialogState('waiting', 'Phone').detail === 'Waiting for Phone to accept…', 'acceptance hint');
+assert(quickShareDialogState('failed', 'Phone', {error: 'text-too-long'}).message === 'This text is too long to send',
+    'oversize text has a specific failure message');
+assert(!quickShareDialogState('discovering', '', {discovering: false}).spinner &&
+    quickShareDialogState('discovering', '', {discovering: false}).message === 'No nearby devices found', 'discovery expiry stops searching');
+assert(quickShareDialogState('transferring', 'Phone', {done: 99, total: 0}).progress === 1 &&
+    quickShareDialogState('transferring', 'Phone', {done: -1, total: 1}).progress === 0, 'progress clamps');
+for (const medium of ['wifi-lan', 'wifi-hotspot', 'wifi-direct'])
+    assert(quickShareReceiveLink(1, 10, 100, medium) === 'Wi-Fi', `${medium} has the Wi-Fi label even before an estimate`);
+assert(quickShareReceiveLink(4, 50, 100, '') === 'About 4 seconds left', 'no separator or guessed label for missing Medium');
+same(quickShareReceiveSummary({kind: 'url', totalSize: 12}, ''), {
+    text: 'Link', suffix: ' · 12 B', glyph: 'insert-link-symbolic', count: 0,
+}, 'link receives use the same category and glyph as the card');
+const nearbyPath = id => `/org/gnome/Andromeda/Connect/nearby/${id}`;
+let devices = [];
+for (const [type, name] of [['unknown', 'A'], ['laptop', 'Z'], ['phone', '<literal>'],
+    ['desktop', 'B'], ['__proto__', 'A'], ['tablet', 'Y']])
+    devices = updateQuickShareDevices(devices, nearbyPath(type), {id: type, name, type});
+same(devices.map(device => [device.id, device.typeLabel, device.icon]), [
+    ['phone', 'Phone', 'phone-symbolic'], ['tablet', 'Tablet', 'tablet-symbolic'],
+    ['desktop', 'Computer', 'computer-symbolic'], ['laptop', 'Computer', 'computer-symbolic'],
+    ['unknown', 'Device', 'computer-symbolic'], ['__proto__', 'Device', 'computer-symbolic'],
+], 'devices sort by type and then name, preserving equal names');
+let mixedProtocols = [];
+for (const [id, name, type, protocol] of [
+    ['tablet', 'Tablet', 'tablet', 'quick-share'], ['local-z', 'Z Phone', 'phone', 'localsend'],
+    ['unknown', 'B Phone', 'phone', 'other'], ['local-a', 'A Phone', 'phone', 'localsend'],
+    ['legacy', 'C Phone', 'phone'],
+])
+    mixedProtocols = updateQuickShareDevices(mixedProtocols, nearbyPath(id), {id, name, type, protocol});
+same(mixedProtocols.map(({id, protocol}) => [id, protocol]), [
+    ['unknown', 'quick-share'], ['legacy', 'quick-share'], ['local-a', 'localsend'], ['local-z', 'localsend'],
+    ['tablet', 'quick-share'],
+], 'devices sort by kind, then put LocalSend after Quick Share, then sort by name');
+assert(devices[0].name === '<literal>' && devices[0].icon === 'phone-symbolic', 'plain device name and type icon');
+devices = updateQuickShareDevices(devices, nearbyPath('phone'), {id: 'phone', name: 'Updated', type: 'tablet'});
+assert(devices.length === 6 && devices[0].name === 'Updated' && devices[0].typeLabel === 'Tablet', 'device replacement sorts again');
+devices = updateQuickShareDevices(devices, nearbyPath('tablet'));
+assert(devices.length === 5 && !devices.some(device => device.id === 'tablet'), 'remove device');
+for (let i = 0; i < 40; i++)
+    devices = updateQuickShareDevices(devices, nearbyPath(i), {id: String(i), name: 'Device', type: 'phone'});
+assert(devices.length === 32, 'device list cap');
+same(updateQuickShareDevices(devices, '/org/gnome/Andromeda/Connect/devices/phone', {id: 'bad', name: 'Bad'}), devices,
+    'Phone Link objects cannot enter the nearby list');
+same(updateQuickShareDevices(devices, nearbyPath('bad'), {id: null, name: 'Bad'}), devices, 'invalid nearby identity is ignored');
+const offer = {deviceName: '<Phone>', pin: '1234', kind: 'files', files: [{name: '<file>.txt', size: 1200}], totalSize: 1200};
+const photoOffer = {...offer, files: [{name: 'trip.jpg', size: 4200000}], totalSize: 4200000};
+same(quickShareNotification(photoOffer, 'offer', 'image/jpeg'), {
+    title: '<Phone> wants to share', body: 'trip.jpg · 4.2 MB', actions: [['decline', 'Decline'], ['accept', 'Accept', true]],
+    content: {chip: {label: 'Code', value: '1234', hint: 'Matches your phone?'}, progress: null,
+        tile: {gicon: 'image-x-generic-symbolic', thumbnail: false, count: 1}, badge: null,
+        bodyParts: {text: 'trip.jpg', suffix: ' · 4.2 MB'}},
+}, 'single-file panel consent text, content, and actions');
+const longPhotoName = 'PXL_20261118_024148978 · exported.jpg';
+const longAsk = quickShareNotification({...photoOffer, files: [{name: longPhotoName}], totalSize: 1700000},
+    'offer', 'image/jpeg');
+same(longAsk.content.bodyParts, {text: longPhotoName, suffix: ' · 1.7 MB'}, 'size stays separate even when the name contains a divider');
+assert(longAsk.body === `${longPhotoName} · 1.7 MB`, 'card content retains the full file name and size');
+const multiOffer = {...offer, files: [offer.files[0], offer.files[0]]};
+const multi = quickShareNotification(multiOffer, 'offer');
+assert(multi.title === '<Phone> wants to share' && multi.body === '2 files · 1.2 KB' &&
+    multi.content.bodyParts.suffix === ' · 1.2 KB' && !multi.content.chip.hint && multi.content.tile.count === 2, 'multiple-file consent');
+for (const [kind, contentType, received, failed, icon] of [
+    ['files', 'image/jpeg', 'Photo', 'the photo', 'image-x-generic-symbolic'],
+    ['files', 'video/mp4', 'Video', 'the video', 'video-x-generic-symbolic'],
+    ['files', 'audio/mpeg', 'File', 'the file', 'audio-x-generic-symbolic'],
+    ['files', 'application/pdf', 'File', 'the file', 'application-pdf-symbolic'],
+    ['files', 'text/plain', 'File', 'the file', 'x-office-document-symbolic'],
+    ['files', '', 'File', 'the file', 'text-x-generic-symbolic'],
+    ['url', '', 'Link', 'the link', 'insert-link-symbolic'],
+    ['text', '', 'Text', 'the text', 'insert-text-symbolic'],
+]) {
+    const transfer = {...offer, kind, paths: ['/tmp/example']};
+    const ask = quickShareNotification(transfer, 'offer', contentType);
+    const name = {files: '<file>.txt', url: 'Link', text: 'Text'}[kind];
+    assert(ask.title === '<Phone> wants to share' && ask.content.tile.gicon === icon &&
+        ask.body === `${name} · 1.2 KB`, `consent: ${kind}/${contentType}`);
+    const progress = quickShareNotification({...transfer, done: 450, total: 1000}, 'transferring', contentType);
+    assert(progress.title === 'Receiving from <Phone>' && progress.body === ask.body &&
+        progress.content.progress === 0.45 && progress.content.chip === null && progress.content.bodyParts.suffix === ' · 1.2 KB',
+    `progress: ${kind}/${contentType}`);
+    same(progress.actions, [['cancel', 'Cancel']], 'receiving Cancel is tonal');
+    const done = quickShareNotification(transfer, 'done', contentType);
+    assert(done.title === `${received} received` && done.body === `From <Phone>${kind === 'files' ? ' · in Downloads' : ''}` &&
+        done.content.tile.gicon === icon && !done.content.tile.thumbnail && !done.content.bodyParts, `completion: ${kind}/${contentType}`);
+    const failure = quickShareNotification(transfer, 'failed', contentType);
+    assert(failure.title === `Couldn't receive ${failed}` && failure.content.badge === 'error' &&
+        !failure.actions.length && !failure.urgent, `failure: ${kind}/${contentType}`);
+}
+const trusted = quickShareNotification({...offer, trusted: true, deviceName: 'Paired name'}, 'offer');
+assert(trusted.title === 'Receiving from Paired name' && trusted.actions[0][0] === 'cancel' &&
+    trusted.content.progress === 0, 'trusted goes straight to receiving');
+assert(quickShareNotification({...multiOffer, done: 600}, 'transferring').body === '2 files · 1.2 KB',
+    'multi-file progress keeps the offered count and size');
+same(quickShareNotification({...multiOffer, paths: ['/tmp/a', '/tmp/b']}, 'done').actions,
+    [['show', 'Show in Files', true]], 'multi-file Show in Files is primary');
+assert(quickShareNotification(multiOffer, 'done').title === '2 files received' &&
+    quickShareNotification(multiOffer, 'failed').title === "Couldn't receive the files", 'plural titles');
+for (const [state, info, context, body] of [
+    ['failed', {error: '<private error>'}, {}, 'The connection to <Phone> was lost.'],
+    ['failed', {error: 'unsupported'}, {}, "<Phone> sent something that can't be received on a computer."],
+    ['timed-out', {}, {}, 'No answer within a minute.'],
+    ['timed-out', {}, {accepted: true}, 'The transfer from <Phone> stalled.'],
+    ['no-space', {}, {}, 'Not enough space in Downloads.'],
+    ['canceled', {}, {}, '<Phone> canceled.'],
+]) {
+    const failure = quickShareNotification({...offer, ...info}, state, '', context);
+    assert(failure.body === body && !failure.content.tile && !failure.actions.length, `failure cause: ${state}/${body}`);
+}
+assert(!quickShareNotification(offer, 'declined') &&
+    !quickShareNotification(offer, 'canceled', '', {userCanceled: true}), 'local cancel and decline are silent');
+same(quickShareNotification({...offer, kind: 'text'}, 'done').actions, [['copy', 'Copy', true]], 'text has a primary Copy');
+
+const linkCases = [
+    ['http://example.test/path', true], ['HTTPS://example.test/a?b=1&c=2', true],
+    ['hTtPs://example.test/', true], ['javascript:alert(1)', false], ['JaVaScRiPt:alert(1)', false],
+    ['file:///tmp/private.txt', false], ['custom-app:run', false], ['mailto:hello@example.test', false],
+    ['not a URL', false], ['https://[invalid', false], ['https://example.test/%zz', false],
+    ['', false], [undefined, false], [null, false],
+];
+for (const [text, allowed] of linkCases) {
+    assert(canOpenQuickShareLink(text) === allowed, `link scheme and parsing: ${text}`);
+    same(quickShareNotification({...offer, kind: 'url', text}, 'done').actions,
+        allowed ? [['copy', 'Copy'], ['link', 'Open link', true]] : [['copy', 'Copy', true]], `link actions: ${text}`);
+}
+for (const [contentType, allowed] of [
+    ['image/png', true], ['image/svg+xml', true], ['video/mp4', true], ['audio/mpeg', true],
+    ['application/pdf', true], ['text/plain', true], ['application/x-desktop', false],
+    ['application/x-shellscript', false], ['text/x-shellscript', false], ['application/x-executable', false],
+    ['application/vnd.appimage', false], ['application/x-rpm', false], ['application/vnd.debian.binary-package', false],
+    ['text/html', false], ['application/octet-stream', false], ['unknown', false], ['', false],
+]) {
+    assert(canOpenQuickShareFile(contentType) === allowed, `file content type: ${contentType}`);
+    same(quickShareNotification({...offer, paths: ['/tmp/received']}, 'done', contentType).actions,
+        [['show', 'Show in Files'], ...(allowed ? [['open', 'Open', true]] : [])], `file actions: ${contentType}`);
+    for (const paths of [undefined, [], ['/tmp/one', '/tmp/two']])
+        same(quickShareNotification({...offer, paths}, 'done', contentType).actions,
+            paths?.length > 1 ? [['show', 'Show in Files', true]] : [['show', 'Show in Files']],
+            `Open requires exactly one received file: ${contentType}`);
+}
+same(quickShareNotification({...offer, paths: ['/tmp/received']}, 'done').actions, [['show', 'Show in Files']],
+    'missing content type cannot offer Open');
+assert(!read('lib/quickShare.js').includes('gi://Gio'), 'notification mapping stays free of Gio');
+
+const BUS = 'org.gnome.Andromeda.Connect';
+const ROOT = 'org.gnome.Andromeda.Connect1';
+const SHARE = `${ROOT}.QuickShare`;
+const MANAGER = 'org.freedesktop.DBus.ObjectManager';
+const NEARBY = `${ROOT}.Nearby`;
+let fixtureId = 0;
+function serviceFixture() {
+    const settings = new Settings(), proxies = [], calls = [], watches = new Map(), tokens = [];
+    const transferMedia = new Map();
+    let serial = 0, activations = 0, installations = 0, owner = null, fail = null, activationReply = null;
+    let deferActivation = false, deferEnable = false, enableReply = null, deferProxies = false;
+    let deferDisable = false, disableReply = null;
+    let deferDiscovery = false, discoveryReply = null, deferSend = false, sendReply = null;
+    let deferStart = false, startReply = null, cancelFailures = 0;
+    let deferObjects = false, objectsReply = null;
+    let objects = {};
+    const proxyReplies = [];
+    class Proxy extends Signals {
+        constructor(iface, target) {
+            super(); this.iface = iface; this.target = target;
+            this.properties = iface === ROOT ? {Features: new GLib.Variant('as', ['phone']),
+                DeviceName: new GLib.Variant('s', 'Computer'), Errors: new GLib.Variant('a{ss}', {})}
+                : {Visibility: new GLib.Variant('s', 'hidden'), BluetoothScan: new GLib.Variant('b', false),
+                    DownloadDir: new GLib.Variant('s', '/tmp/received files'), Discovering: new GLib.Variant('b', false)};
+        }
+        get_cached_property(key) { return this.properties[key] ?? null; }
+        set(key, value) { this.properties[key] = value; this.emit('g-properties-changed'); }
+        call(method, parameters, flags, _timeout, token, callback) {
+            assert(flags === Gio.DBusCallFlags.NO_AUTO_START, 'every adapter call forbids implicit activation');
+            calls.push({proxy: this, method, parameters, token});
+            const reply = error => {
+                if (method === 'CancelTransfer' && cancelFailures > 0) {
+                    cancelFailures--;
+                    error = new Error('temporary cancel failure');
+                }
+                if (error || fail) {
+                    callback(this, {error: error ?? new Error('private bus failure')});
+                    return;
+                }
+                const args = parameters?.deep_unpack();
+                if (method === 'EnableFeature' || method === 'DisableFeature') {
+                    const features = this.properties.Features.deep_unpack().filter(feature => feature !== args[0]);
+                    if (method === 'EnableFeature') features.push(args[0]);
+                    this.set('Features', new GLib.Variant('as', features));
+                } else if (method === 'org.freedesktop.DBus.Properties.Set') {
+                    assert(args[0] === SHARE, 'share properties use the QuickShare interface');
+                    this.set(args[1], args[2]);
+                } else if (method === 'GetManagedObjects') {
+                    callback(this, {variant: new GLib.Variant('(a{oa{sa{sv}}})', [objects])});
+                    return;
+                } else if (method === 'StartDiscovery' || method === 'StopDiscovery') {
+                    if (method === 'StartDiscovery')
+                        this.set('DiscoveryFailed', new GLib.Variant('b', false));
+                    this.set('Discovering', new GLib.Variant('b', method === 'StartDiscovery'));
+                } else if (method === 'PrepareFiles') {
+                    callback(this, {variant: new GLib.Variant('(s)', ['outgoing-id'])});
+                    return;
+                }
+                callback(this, {});
+            };
+            if (method === 'EnableFeature' && deferEnable) enableReply = reply;
+            else if (method === 'DisableFeature' && deferDisable) disableReply = reply;
+            else if (method === 'StartDiscovery' && deferDiscovery) discoveryReply = reply;
+            else if (method === 'PrepareFiles' && deferSend) sendReply = reply;
+            else if (method === 'StartTransfer' && deferStart) startReply = reply;
+            else if (method === 'GetManagedObjects' && deferObjects) objectsReply = reply;
+            else reply();
+        }
+        call_finish(result) { if (result.error) throw result.error; return result.variant ?? null; }
+    }
+    const bus = {
+        call(destination, path, iface, method, args, _replyType, flags, _timeout, _token, callback) {
+            if (destination === BUS) {
+                assert(iface === ROOT && method === 'DisableFeature' && flags === Gio.DBusCallFlags.NO_AUTO_START,
+                    'off addresses current owner without activation');
+                const target = proxies.filter(proxy => proxy.iface === ROOT && proxy.target === owner).at(-1);
+                if (target) target.call(method, args, flags, _timeout, _token, callback);
+                else callback(bus, {});
+                return;
+            }
+            assert(destination === 'org.freedesktop.DBus' && flags === Gio.DBusCallFlags.NO_AUTO_START,
+                'explicit activation goes only through the bus');
+            if (method === 'StartServiceByName') {
+                same(args.deep_unpack(), [BUS, 0], 'activate the Connect name');
+                activations++;
+                const reply = () => {
+                    if (fail) { callback(bus, {error: new Error('activation failed')}); return; }
+                    owner = ':1.quick-share';
+                    for (const watcher of watches.values()) watcher.appeared(bus, BUS, owner);
+                    callback(bus, {});
+                };
+                if (deferActivation) activationReply = reply;
+                else reply();
+            } else {
+                assert(method === 'GetNameOwner', 'only get owner after explicit activation');
+                callback(bus, {variant: new GLib.Variant('(s)', [owner])});
+            }
+        },
+        call_finish(result) { if (result.error) throw result.error; return result.variant ?? null; },
+    };
+    const fakeGio = {DBus: {session: bus}, DBusProxyFlags: Gio.DBusProxyFlags, DBusCallFlags: Gio.DBusCallFlags,
+        BusNameWatcherFlags: Gio.BusNameWatcherFlags, Cancellable: Gio.Cancellable, File: Gio.File,
+        bus_watch_name_on_connection(connection, name, flags, appeared, vanished) {
+            assert(connection === bus && name === BUS && flags === Gio.BusNameWatcherFlags.NONE,
+                'watcher must never auto-start');
+            watches.set(++serial, {appeared, vanished});
+            return serial;
+        },
+        bus_unwatch_name(id) { assert(watches.delete(id), 'release name watcher'); },
+        DBusProxy: {
+            new(connection, flags, _info, target, path, iface, token, callback) {
+                assert(connection === bus && flags === Gio.DBusProxyFlags.DO_NOT_AUTO_START &&
+                    (iface === `${ROOT}.Transfer` ? /^\/org\/gnome\/Andromeda\/Connect\/transfer\/\w+$/.test(path)
+                        : path === '/org/gnome/Andromeda/Connect'), 'proxies use the correct path without activating the daemon');
+                tokens.push(token);
+                const object = new Proxy(iface, target);
+                object.path = path;
+                const medium = transferMedia.get(path.split('/').at(-1));
+                if (iface === `${ROOT}.Transfer` && medium)
+                    object.properties.Medium = new GLib.Variant('s', medium);
+                proxies.push(object);
+                if (deferProxies) proxyReplies.push(() => callback(null, object));
+                else callback(null, object);
+            },
+            new_finish(result) { return result; },
+        },
+    };
+    const Service = new Function('Gio', 'GLib', 'GObject', 'installPhoneService', 'updateQuickShareDevices',
+        `${strip(read('lib/quickShareService.js'))}\nreturn QuickShareService;`)(fakeGio, GLib,
+        {Object: GObject.Object, TYPE_STRING: GObject.TYPE_STRING, TYPE_JSOBJECT: GObject.TYPE_JSOBJECT,
+            registerClass: (metadata, klass) => GObject.registerClass({...metadata, GTypeName: `QuickShareTest${++fixtureId}`}, klass)},
+        () => installations++, updateQuickShareDevices);
+    const service = new Service('/extension');
+    service.enable(settings);
+    return {service, settings, proxies, calls, watches, tokens, transferMedia,
+        get activations() { return activations; }, get installations() { return installations; },
+        get root() { return proxies.filter(proxy => proxy.iface === ROOT).at(-1); },
+        get share() { return proxies.filter(proxy => proxy.iface === SHARE).at(-1); },
+        get manager() { return proxies.filter(proxy => proxy.iface === MANAGER).at(-1); },
+        set fail(value) { fail = value; }, set deferActivation(value) { deferActivation = value; },
+        set deferEnable(value) { deferEnable = value; }, set deferProxies(value) { deferProxies = value; },
+        set deferDisable(value) { deferDisable = value; },
+        set deferDiscovery(value) { deferDiscovery = value; }, set deferSend(value) { deferSend = value; },
+        set deferStart(value) { deferStart = value; }, set cancelFailures(value) { cancelFailures = value; },
+        set deferObjects(value) { deferObjects = value; }, set objects(value) { objects = value; },
+        replyDiscovery() { discoveryReply(); }, replySend(error) { sendReply(error); }, replyObjects() { objectsReply(); },
+        replyStart(error) { startReply(error); },
+        replyActivation() { activationReply(); }, replyEnable() { enableReply(); },
+        replyDisable() { disableReply(); },
+        createService: () => new Service('/extension'),
+        replyProxies() { for (const reply of proxyReplies.splice(0)) reply(); },
+        appear(value = ':1.existing') { owner = value; for (const watcher of watches.values()) watcher.appeared(bus, BUS, owner); },
+        vanish() { owner = null; for (const watcher of watches.values()) watcher.vanished(); },
+    };
+}
+{
+    const f = serviceFixture();
+    await flush();
+    assert(!f.activations && !f.installations && !f.proxies.length && !f.calls.length, 'no work or activation at rest');
+    assert(f.service.state.hiddenNearby === 0, 'hidden nearby defaults to zero before attachment');
+    assert(f.service.state.bluetoothSupport === '', 'Bluetooth support is unknown before attachment');
+    f.settings.set_boolean('quick-share-bluetooth-scan', false);
+    assert(!f.activations, 'Bluetooth settings do not wake the daemon');
+    f.appear();
+    await flush();
+    assert(!f.activations && f.proxies.length === 3, 'an existing service is observed without activation');
+    assert(f.service.state.hiddenNearby === 0, 'a daemon without HiddenNearby defaults to zero');
+    assert(f.service.state.bluetoothSupport === '', 'an older daemon can omit BluetoothSupport');
+    assert(f.share.get_cached_property('BluetoothScan').deep_unpack() === false, 'Bluetooth mirrors on owner arrival');
+    assert(!f.calls.some(call => call.method === 'EnableFeature'), 'owner arrival does not enable the feature');
+    f.settings.set_boolean('quick-share-bluetooth-scan', true);
+    await flush();
+    assert(f.share.get_cached_property('BluetoothScan').deep_unpack(), 'Bluetooth mirrors settings changes');
+    await f.service.toggle();
+    assert(f.service.state.visibility === 'everyone' && !f.activations, 'tile enables and writes everyone on existing daemon');
+    same(f.root.get_cached_property('Features').deep_unpack(), ['phone', 'quick-share'], 'first use preserves Phone Link');
+    await f.service.toggle();
+    assert(f.service.state.visibility === 'hidden', 'second click writes hidden');
+    await f.service.setVisibility('everyone-temporary');
+    assert(f.service.state.visibility === 'everyone-temporary', 'temporary visibility is a daemon property');
+    f.root.set('Errors', new GLib.Variant('a{ss}', {'quick-share': 'private error'}));
+    assert(f.service.state.error, 'daemon errors mark unavailable');
+    f.root.set('Errors', new GLib.Variant('a{ss}', {phone: 'unrelated'}));
+    assert(!f.service.state.error, 'Phone Link errors do not affect Quick Share');
+    f.root.set('Errors', new GLib.Variant('a{ss}', {'quick-share': 'mdns-unavailable'}));
+    assert(!f.service.state.discoveryFailed, 'a publish error does not become a browse error');
+    f.share.set('DiscoveryFailed', new GLib.Variant('b', true));
+    assert(f.service.state.connected && f.service.state.discoveryFailed, 'the adapter exposes the daemon browse failure');
+    assert(await f.service.startDiscovery() && !f.service.state.discoveryFailed,
+        'StartDiscovery clears the preceding browse failure');
+    await f.service.stopDiscovery();
+    assert(await f.service.receivedFiles() === 'file:///tmp/received%20files', 'DownloadDir becomes a file URI');
+    await f.service.answer('offer', true);
+    await f.service.answer('other', false);
+    same(f.calls.filter(call => call.method === 'AnswerTransfer').map(call => call.parameters.deep_unpack()),
+        [['offer', true], ['other', false]], 'accept and decline map to actual AnswerTransfer API');
+    let incoming, changed, nearby = 0;
+    const signalIds = [f.service.connect('incoming', (_service, id, info) => { incoming = {id, info}; }),
+        f.service.connect('transfer', (_service, id, state, info) => { changed = {id, state, info}; }),
+        f.service.connect('nearby', () => nearby++)];
+    f.share.emit('g-signal', ':1.other', 'IncomingTransfer', new GLib.Variant('(sa{sv})', ['other', {}]));
+    assert(!incoming, 'only the Connect owner supplies directed offers');
+    f.share.emit('g-signal', f.share.target, 'IncomingTransfer', new GLib.Variant('(sa{sv})', ['receive', {
+        'device-name': new GLib.Variant('s', '<Paired phone>'), pin: new GLib.Variant('s', '4321'),
+        'total-size': new GLib.Variant('t', 1200), trusted: new GLib.Variant('b', false),
+        'device-id': new GLib.Variant('s', 'paired-id'), linked: new GLib.Variant('b', true),
+        kind: new GLib.Variant('s', 'files'), files: new GLib.Variant('a(st)', [['<file>', 1200]]),
+    }]));
+    same(incoming, {id: 'receive', info: {deviceName: '<Paired phone>', deviceId: 'paired-id', linked: true,
+        totalSize: 1200, pin: '4321', kind: 'files', trusted: false, files: [{name: '<file>', size: 1200}]}},
+    'normalize linked offer identity and trust on the D-Bus boundary');
+    f.share.emit('g-signal', f.share.target, 'TransferChanged', new GLib.Variant('(ssa{sv})', ['receive', 'done', {
+        paths: new GLib.Variant('as', ['/tmp/<file>']), text: new GLib.Variant('s', '<text>'),
+    }]));
+    same(changed, {id: 'receive', state: 'done', info: {paths: ['/tmp/<file>'], text: '<text>'}}, 'completion fields');
+    f.share.emit('g-signal', f.share.target, 'TransferChanged', new GLib.Variant('(ssa{sv})', ['receive', 'failed', {
+        error: new GLib.Variant('s', 'unsupported'),
+    }]));
+    assert(changed.state === 'failed' && changed.info.error === 'unsupported', 'failure reason survives the D-Bus adapter');
+    f.share.emit('g-signal', f.share.target, 'IncomingTransfer', new GLib.Variant('(sa{sv})', ['local-receive', {
+        protocol: new GLib.Variant('s', 'localsend'),
+    }]));
+    same(incoming, {id: 'local-receive', info: {protocol: 'localsend'}}, 'the adapter preserves the incoming offer protocol');
+    f.share.emit('g-signal', f.share.target, 'NearbySharing', new GLib.Variant('()', []));
+    assert(nearby === 1, 'NearbySharing has no payload');
+    for (const id of signalIds) f.service.disconnect(id);
+    const oldProxies = [...f.proxies];
+    const supportChanges = [];
+    const supportSignal = f.service.connect('changed', () => supportChanges.push(f.service.state.bluetoothSupport));
+    const supports = ['', 'ok', 'no-extended', 'no-le', 'off', 'none'];
+    for (const support of supports)
+        f.share.set('BluetoothSupport', new GLib.Variant('s', support));
+    same(supportChanges, supports, 'Bluetooth support updates are published through changed');
+    f.service.disconnect(supportSignal);
+    const counts = [];
+    const countSignal = f.service.connect('changed', () => counts.push(f.service.state.hiddenNearby));
+    for (const count of [1, 0, 2])
+        f.share.set('HiddenNearby', new GLib.Variant('u', count));
+    f.vanish();
+    same(counts, [1, 0, 2, 0], 'hidden nearby changes are published through changed and cleared on owner loss');
+    assert(f.service.state.bluetoothSupport === '', 'Bluetooth support resets when the daemon exits');
+    f.service.disconnect(countSignal);
+    assert(f.service.state.error && !f.service.state.connected && oldProxies.every(proxy => !proxy.signals.size),
+        'owner loss drops every old signal');
+    f.appear(':1.replacement');
+    await flush();
+    assert(!f.service.state.error && f.share.get_cached_property('BluetoothScan').deep_unpack(), 'reconnect mirrors Bluetooth again');
+    await f.service.disable(true);
+    same(f.root.get_cached_property('Features').deep_unpack(), ['phone'], 'off removes only Quick Share');
+    assert(!f.watches.size && !f.settings.signals.size && f.tokens.every(token => token.is_cancelled()) &&
+        f.proxies.every(proxy => !proxy.signals.size), 'disable releases watcher, settings, proxies and cancellables');
+    await f.service.disable(true);
+}
+{
+    const f = serviceFixture();
+    f.fail = true;
+    assert(!await f.service.toggle() && f.service.state.error, 'activation failure is unavailable');
+    f.fail = false;
+    assert(await f.service.toggle() && f.activations === 2 && f.service.state.visibility === 'everyone', 'click retries activation');
+    f.fail = true;
+    assert(!await f.service.setVisibility('hidden') && f.service.state.visibility === 'everyone' && f.service.state.error,
+        'failed property write retains real visibility');
+    f.fail = false;
+    assert(await f.service.setVisibility('hidden') && !f.service.state.error, 'property failure can retry');
+    await f.service.disable();
+    assert(!f.calls.some(call => call.method === 'DisableFeature'), 'lock/teardown preserves configured feature');
+}
+for (const queued of [true, false]) {
+    const f = serviceFixture();
+    f.deferEnable = true;
+    const cancellable = new Gio.Cancellable();
+    const blocker = queued ? f.service.start() : null;
+    const write = f.service.setVisibility('everyone', cancellable);
+    await flush();
+    assert(f.calls.some(call => call.method === 'EnableFeature'), 'the test blocks Quick Share startup');
+    cancellable.cancel();
+    f.replyEnable();
+    await blocker;
+    assert(!await write && !f.calls.some(call => call.parameters?.deep_unpack()?.[1] === 'Visibility'),
+        `canceling visibility ${queued ? 'in the queue' : 'during startup'} skips the property write`);
+    const retry = new Gio.Cancellable();
+    assert(await f.service.setVisibility('hidden', retry) && f.calls.at(-1).token === retry,
+        'the visibility property uses the caller’s cancellable and can still be written after cancellation');
+    await f.service.disable();
+}
+{
+    const f = serviceFixture();
+    f.deferActivation = true;
+    const work = f.service.toggle();
+    await flush();
+    const done = f.service.disable(true);
+    f.replyActivation();
+    await work; await done;
+    assert(!f.calls.some(call => call.method === 'EnableFeature') && !f.watches.size && !f.settings.signals.size,
+        'off during activation never enables or attaches a late proxy');
+}
+{
+    const f = serviceFixture();
+    f.deferEnable = true;
+    const work = f.service.toggle();
+    await flush();
+    const done = f.service.disable(true);
+    f.replyEnable();
+    await work; await done;
+    same(f.calls.filter(call => ['EnableFeature', 'DisableFeature'].includes(call.method)).map(call => call.method),
+        ['EnableFeature', 'DisableFeature'], 'off waits for a pending enable before removing it');
+    assert(!f.calls.some(call => call.parameters?.deep_unpack()?.[1] === 'Visibility'), 'late enable never writes visibility');
+}
+{
+    const f = serviceFixture();
+    f.deferProxies = true;
+    f.appear();
+    f.root.properties.Features = new GLib.Variant('as', ['phone', 'quick-share']);
+    await f.service.disable(true);
+    f.replyProxies();
+    await flush();
+    assert(f.proxies.every(proxy => !proxy.signals.size) && !f.settings.signals.size &&
+        !f.root.get_cached_property('Features').deep_unpack().includes('quick-share'),
+        'off during proxy construction removes the feature without connecting late signals');
+}
+{
+    const f = serviceFixture();
+    f.appear(); await flush();
+    await f.service.toggle();
+    f.deferDisable = true;
+    const done = f.service.disable(true);
+    await flush();
+    const replacement = f.createService();
+    replacement.enable(f.settings);
+    f.appear(); await flush();
+    const work = replacement.toggle();
+    await flush();
+    assert(f.calls.filter(call => call.method === 'EnableFeature').length === 1,
+        'rapid re-enable waits for previous removal');
+    f.replyDisable(); await done; await work; await flush();
+    same(f.calls.filter(call => ['EnableFeature', 'DisableFeature'].includes(call.method)).map(call => call.method),
+        ['EnableFeature', 'DisableFeature', 'EnableFeature'], 'off/on feature mutations stay ordered across instances');
+    await replacement.disable();
+}
+
+const nearbyProperties = (id, name = '<Phone>', type = 'phone') => ({[NEARBY]: {
+    Id: new GLib.Variant('s', id), Name: new GLib.Variant('s', name), Type: new GLib.Variant('s', type)}});
+{
+    const f = serviceFixture();
+    f.objects = {[nearbyPath('one')]: nearbyProperties('one'),
+        '/org/gnome/Andromeda/Connect/device/phone': {[`${ROOT}.Device`]: {}}};
+    f.deferObjects = true;
+    f.appear(); await flush();
+    f.manager.emit('g-signal', ':1.peer', 'InterfacesRemoved', new GLib.Variant('(oas)', [nearbyPath('one'), [NEARBY]]));
+    const tablet = nearbyProperties('two', 'Tablet', 'tablet');
+    tablet[NEARBY].EndpointKey = new GLib.Variant('s', 'tablet-endpoint');
+    tablet[NEARBY].Protocol = new GLib.Variant('s', 'localsend');
+    f.manager.emit('g-signal', ':1.peer', 'InterfacesAdded', new GLib.Variant('(oa{sa{sv}})',
+        [nearbyPath('two'), tablet]));
+    f.replyObjects(); await flush();
+    same(f.service.devices.map(device => [device.id, device.typeLabel, device.endpointKey, device.protocol]),
+        [['two', 'Tablet', 'tablet-endpoint', 'localsend']], 'ObjectManager replays changes and retains the Nearby protocol');
+    f.manager.emit('g-signal', ':1.peer', 'InterfacesRemoved', new GLib.Variant('(oas)',
+        [nearbyPath('two'), [`${ROOT}.Device`]]));
+    assert(f.service.devices.length === 1, 'only removing Nearby removes a device');
+    for (let i = 0; i < 40; i++)
+        f.manager.emit('g-signal', ':1.peer', 'InterfacesAdded', new GLib.Variant('(oa{sa{sv}})',
+            [nearbyPath(i), nearbyProperties(String(i))]));
+    assert(f.service.devices.length === 32, 'adapter enforces the nearby cap');
+    f.vanish();
+    assert(!f.service.devices.length && !f.manager.signals.size, 'owner loss clears nearby objects and subscriptions');
+    await f.service.disable();
+}
+{
+    const f = serviceFixture();
+    assert(await f.service.startDiscovery(), 'dialog discovery activates and enables Quick Share');
+    assert(f.activations === 1 && f.installations === 1 && f.service.state.discovering, 'Discovering reflects daemon property');
+    await f.service.startDiscovery();
+    assert(f.calls.filter(call => call.method === 'StartDiscovery').length === 1, 'one start per dialog');
+    const id = await f.service.sendFiles('nearby-id', selection.paths);
+    assert(id === 'outgoing-id', 'SendFiles returns the transfer id');
+    same(f.calls.find(call => call.method === 'PrepareFiles').parameters.deep_unpack(),
+        ['nearby-id', selection.paths], 'PrepareFiles exact wire shape');
+    same(f.calls.find(call => call.method === 'StartTransfer').parameters.deep_unpack(), [id],
+        'Shell confirms the prepared transfer id before sending');
+    await f.service.cancelTransfer(id);
+    same(f.calls.find(call => call.method === 'CancelTransfer').parameters.deep_unpack(), [id], 'CancelTransfer exact wire shape');
+    await f.service.stopDiscovery();
+    await f.service.stopDiscovery();
+    await f.service.disable();
+    same(f.calls.filter(call => ['StartDiscovery', 'StopDiscovery'].includes(call.method)).map(call => call.method),
+        ['StartDiscovery', 'StopDiscovery'], 'normal close and destroy/disable pair discovery once');
+}
+for (const disable of [false, true]) {
+    const f = serviceFixture();
+    f.deferDiscovery = true;
+    const started = f.service.startDiscovery();
+    await flush();
+    const closed = disable ? f.service.disable(true) : f.service.stopDiscovery();
+    assert(!f.calls.some(call => call.method === 'StopDiscovery'), 'stop waits for in-flight StartDiscovery');
+    f.replyDiscovery(); await started; await closed;
+    same(f.calls.filter(call => ['StartDiscovery', 'StopDiscovery'].includes(call.method)).map(call => call.method),
+        ['StartDiscovery', 'StopDiscovery'], `close/disable during discovery start: ${disable}`);
+    if (!disable) await f.service.disable();
+}
+{
+    const f = serviceFixture();
+    f.deferActivation = true;
+    const started = f.service.startDiscovery();
+    await flush();
+    const closed = f.service.stopDiscovery();
+    f.replyActivation(); await started; await closed;
+    assert(!f.calls.some(call => ['StartDiscovery', 'StopDiscovery'].includes(call.method)),
+        'close before activation completes never starts discovery');
+    await f.service.disable();
+}
+for (const pending of [false, true]) {
+    const f = serviceFixture();
+    await f.service.startDiscovery();
+    f.deferSend = pending;
+    const sent = f.service.sendFiles('nearby-id', selection.paths);
+    await flush();
+    const done = f.service.disable(true);
+    if (pending) f.replySend();
+    await sent; await done;
+    const methods = f.calls.map(call => call.method);
+    assert(methods.includes('StartTransfer') === !pending, 'disable lets only confirmed sends start');
+    assert(methods.filter(method => method === 'StopDiscovery').length === 1 &&
+        methods.filter(method => method === 'CancelTransfer').length === 1 &&
+        methods.indexOf('CancelTransfer') < methods.indexOf('DisableFeature'), `disable cancels an active/pending send before feature off: ${pending}`);
+    assert(f.tokens.every(token => token.is_cancelled()), 'cleanup finishes before canceling tokens');
+}
+for (const terminal of [false, true]) {
+    const f = serviceFixture();
+    f.appear();
+    await flush();
+    let reply;
+    const phones = {prepareFiles(id, paths, token) {
+        same([id, paths], ['paired-id', selection.paths], 'linked send passes the paired id and paths to Phone Link');
+        assert(!token.is_cancelled(), 'linked send uses the transfer tracker lifetime');
+        return new Promise(resolve => { reply = resolve; });
+    }};
+    const sent = f.service.sendLinkedFiles(phones, 'paired-id', selection.paths);
+    await flush();
+    f.share.emit('g-signal', f.share.target, 'TransferChanged', new GLib.Variant('(ssa{sv})', ['linked-id', 'connecting', {
+        linked: new GLib.Variant('b', true), 'device-name': new GLib.Variant('s', 'Paired phone'),
+    }]));
+    if (terminal)
+        f.share.emit('g-signal', f.share.target, 'TransferChanged', new GLib.Variant('(ssa{sv})', ['linked-id', 'done', {}]));
+    const disabled = terminal ? null : f.service.disable();
+    assert(!f.calls.some(call => call.method === 'CancelTransfer'), 'a pending Device.SendFiles must return its id before cancellation');
+    reply('linked-id');
+    assert(await sent === (terminal ? 'linked-id' : null), 'the tracker returns the Phone Link transfer id while enabled');
+    if (terminal)
+        same(f.service.transferState('linked-id'), {state: 'done', info: {linked: true, deviceName: 'Paired phone'}},
+            'early linked signals use the shared state cache');
+    await (disabled ?? f.service.disable());
+    assert(!f.calls.some(call => ['PrepareFiles', 'EnableFeature'].includes(call.method)), 'linked send needs neither nearby send nor Quick Share activation');
+    same(f.calls.filter(call => call.method === 'CancelTransfer').map(call => call.parameters.deep_unpack()),
+        terminal ? [] : [['linked-id']], 'disable cancels only an unfinished linked transfer through Quick Share');
+}
+{
+    const f = serviceFixture();
+    await f.service.startDiscovery();
+    f.deferSend = true;
+    const sent = f.service.sendFiles('nearby-id', folderSelection.paths);
+    await flush();
+    const closed = f.service.stopDiscovery();
+    f.replySend();
+    assert(!await sent, 'a prepared folder never starts after the panel closes');
+    await closed;
+    assert(!f.calls.some(call => call.method === 'StartTransfer'), 'no confirmation after panel close');
+    same(f.calls.find(call => call.method === 'CancelTransfer').parameters.deep_unpack(), ['outgoing-id'],
+        'closing discards the prepared transfer');
+    await f.service.disable();
+}
+for (const [cancelFailures, startError] of [[0, null], [1, null], [2, null], [1, new Error('confirmation timed out')]]) {
+    const f = serviceFixture();
+    await f.service.startDiscovery();
+    let outgoing = 0;
+    const signal = f.service.connect('outgoing', () => outgoing++);
+    f.deferStart = true;
+    f.cancelFailures = cancelFailures;
+    const sent = f.service.sendFiles('nearby-id', selection.paths);
+    await flush();
+    const closed = f.service.stopDiscovery();
+    const methods = () => f.calls.map(call => call.method)
+        .filter(method => ['StartTransfer', 'CancelTransfer', 'StopDiscovery'].includes(method));
+    same(methods(), ['StartTransfer', 'CancelTransfer'], 'close attempts cancellation during confirmation');
+    f.replyStart(startError);
+    assert(await sent === null && outgoing === 0, 'a closed panel receives no pending transfer ID');
+    await closed;
+    const expected = ['StartTransfer', 'CancelTransfer'];
+    if (cancelFailures)
+        expected.push('CancelTransfer');
+    expected.push('StopDiscovery');
+    same(methods(), expected, 'settling confirmation retries only a failed early cancellation');
+    f.service.disconnect(signal);
+    await f.service.disable();
+    if (cancelFailures === 2)
+        expected.push('CancelTransfer');
+    same(methods(), expected, 'teardown retries a cancellation that still failed after confirmation');
+}
+for (const close of [false, true]) {
+    const f = serviceFixture();
+    await f.service.startDiscovery();
+    f.deferSend = true;
+    const sent = f.service.sendFiles('nearby-id', selection.paths);
+    await flush();
+    const closed = close ? f.service.stopDiscovery() : null;
+    f.replySend(new Error('preparation timed out'));
+    assert(await sent === null, 'failed preparation returns no transfer ID');
+    await closed;
+    assert(f.service.state.connected && !f.service.state.error &&
+        !f.calls.some(call => ['StartTransfer', 'CancelTransfer'].includes(call.method)),
+    `failed preparation keeps the daemon available and starts no transfer (panel closed: ${close})`);
+    await f.service.disable();
+}
+{
+    const f = serviceFixture();
+    await f.service.startDiscovery();
+    const sent = f.service.sendFiles('nearby-id', selection.paths);
+    const closed = f.service.stopDiscovery();
+    await sent; await closed;
+    assert(!f.calls.some(call => call.method === 'PrepareFiles'), 'closing before a queued send starts never opens or sends files');
+    await f.service.disable();
+}
+{
+    const f = serviceFixture();
+    await f.service.startDiscovery();
+    f.deferSend = true;
+    const sent = f.service.sendFiles('nearby-id', selection.paths);
+    await flush();
+    for (const [state, info] of [['waiting', {pin: new GLib.Variant('s', '9876')}],
+        ['transferring', {done: new GLib.Variant('t', 3), total: new GLib.Variant('t', 10)}], ['done', {}]])
+        f.share.emit('g-signal', f.share.target, 'TransferChanged', new GLib.Variant('(ssa{sv})', ['outgoing-id', state, info]));
+    f.replySend(); await sent;
+    same(f.service.transferState('outgoing-id'), {state: 'done', info: {pin: '9876', done: 3, total: 10}},
+        'signals preceding the method reply retain latest state and code');
+    await f.service.disable();
+    assert(!f.calls.some(call => call.method === 'CancelTransfer'), 'a completed send is never canceled on disable');
+}
+
+{
+    const f = serviceFixture();
+    f.appear();
+    await flush();
+    const media = [];
+    f.service.connect('transfer-medium', (_service, id, medium) => media.push([id, medium]));
+    const incoming = id => f.share.emit('g-signal', f.share.target, 'IncomingTransfer', new GLib.Variant('(sa{sv})', [id, {}]));
+    const transfer = (id, state) => f.share.emit('g-signal', f.share.target, 'TransferChanged',
+        new GLib.Variant('(ssa{sv})', [id, state, {}]));
+    f.transferMedia.set('one', 'bluetooth');
+    incoming('one');
+    await flush();
+    const bluetooth = f.proxies.at(-1);
+    assert(bluetooth.iface === `${ROOT}.Transfer` && bluetooth.path.endsWith('/transfer/one'), 'open this incoming transfer object');
+    incoming('one');
+    bluetooth.set('Unrelated', new GLib.Variant('s', 'test'));
+    transfer('one', 'transferring');
+    bluetooth.set('Medium', new GLib.Variant('s', 'wifi-hotspot'));
+    bluetooth.set('Medium', new GLib.Variant('s', 'wifi-direct'));
+    same(media, [['one', 'bluetooth'], ['one', 'wifi-hotspot'], ['one', 'wifi-direct']],
+        'read the initial medium and follow property changes without duplicating them');
+    transfer('one', 'done');
+    assert(!bluetooth.signals.size && f.tokens.at(-1).is_cancelled(), 'terminal state detaches the medium proxy');
+    f.deferProxies = true;
+    f.transferMedia.set('late', 'wifi-lan');
+    incoming('late');
+    transfer('late', 'failed');
+    const late = f.proxies.at(-1);
+    assert(f.tokens.at(-1).is_cancelled(), 'terminal state cancels a pending medium lookup');
+    f.replyProxies();
+    await flush();
+    assert(!late.signals.size && media.length === 3, 'a late reply cannot attach or announce a medium');
+    f.deferProxies = false;
+    f.transferMedia.set('ongoing', 'wifi-lan');
+    incoming('ongoing');
+    await flush();
+    const ongoing = f.proxies.at(-1);
+    await f.service.disable();
+    assert(!ongoing.signals.size && f.tokens.at(-1).is_cancelled() &&
+        !f.calls.some(call => call.method === 'CancelTransfer'), 'disable releases the receive proxy without issuing CancelTransfer');
+}
+
+let keyFocus = null;
+const stageView = {};
+class Actor extends Signals {
+    constructor({child, ...props} = {}) {
+        super(); this.children = []; this.classes = new Set(); this.visible = true; this.opacity = 255;
+        this.transitions = new Map(); Object.assign(this, props);
+        if (child) this.child = child;
+    }
+    add_accessible_state(state) { (this.accessibleStates ??= new Set()).add(state); }
+    remove_accessible_state(state) { this.accessibleStates?.delete(state); }
+    add_effect(effect) { this.effect = effect; }
+    set_style(style) { this.style = style; }
+    set_position(x, y) { this.x = x; this.y = y; }
+    set_pivot_point(x, y) { this.pivot = [x, y]; }
+    set_scale(x, y) { this.scale_x = x; this.scale_y = y; }
+    get_opacity_override() { return this.opacityOverride ?? -1; }
+    set_opacity_override(value) { this.opacityOverride = value; }
+    peek_stage_views() { return [stageView]; }
+    get_transformed_position() { return [this.x, this.y]; }
+    get_resource_scale() { return 1.667; }
+    has_allocation() { return Boolean(this.allocation); }
+    get_theme_node() {
+        const send = this.has_style_class_name('andromeda-share-send-panel');
+        return {
+            get_length: key => ({'-andromeda-share-panel-width': send ? 344 : 376,
+                '-andromeda-share-panel-gap': 8})[key] * theme.scale_factor,
+            lookup_length: key => send && key === '-andromeda-share-panel-min-width' ? [true, 288 * theme.scale_factor] : [false, 0],
+            get_horizontal_padding: () => (send ? 40 : 32) * theme.scale_factor,
+            get_vertical_padding: () => (send ? 40 : 32) * theme.scale_factor,
+        };
+    }
+    get_preferred_height() { return [24, this.naturalHeight ?? 24]; }
+    get_preferred_width() {
+        if (this.width >= 0)
+            return [this.width, this.width];
+        if (this.naturalWidth !== undefined)
+            return [this.naturalWidth, this.naturalWidth];
+        return this.child?.get_preferred_width() ?? [140, 140];
+    }
+    get mapped() { return this.visible && !this.dead && (!this.parent || this.parent.mapped); }
+    ease({duration, mode, onComplete, onStopped, ...properties}) {
+        if (!duration) {
+            Object.assign(this, properties);
+            onStopped?.(true);
+            onComplete?.();
+            return;
+        }
+        for (const [name, target] of Object.entries(properties)) {
+            this.remove_transition(name);
+            if (this[name] === target)
+                continue;
+            const id = fakeGLib.timeout_add(GLib.PRIORITY_DEFAULT, duration, () => {
+                this.transitions.delete(name);
+                Object.assign(this, properties);
+                onStopped?.(true);
+                onComplete?.();
+                return GLib.SOURCE_REMOVE;
+            });
+            this.transitions.set(name, {target, duration, mode, id, onStopped});
+            return;
+        }
+        onStopped?.(true);
+        onComplete?.();
+    }
+    get_transition(name) { return this.transitions.get(name) ?? null; }
+    remove_transition(name) {
+        const transition = this.get_transition(name);
+        this.transitions.delete(name);
+        if (transition) {
+            fakeGLib.source_remove(transition.id);
+            transition.onStopped?.(false);
+        }
+    }
+    remove_all_transitions() {
+        for (const name of this.transitions.keys())
+            this.remove_transition(name);
+    }
+    queue_relayout() { assert(!this.dead, 'relayout is queued on a live actor'); }
+    show() { this.visible = true; }
+    hide() { if (this.visible) { this.visible = false; this.emit('hide'); } }
+    set child(child) { this.children.forEach(item => this.remove_child(item)); if (child) this.add_child(child); }
+    get child() { return this.children[0]; }
+    set_child(child) { this.child = child; }
+    get_first_child() { return this.children[0]; }
+    get_parent() { return this.parent; }
+    get_last_child() { return this.children.at(-1); }
+    get_child_at_index(index) { return this.children[index] ?? null; }
+    set_child_at_index(child, index) {
+        this.children.splice(this.children.indexOf(child), 1);
+        this.children.splice(index < 0 ? this.children.length : index, 0, child);
+    }
+    get_n_children() { return this.children.length; }
+    get_children() { return [...this.children]; }
+    contains(actor) { return actor === this || this.children.some(child => child.contains(actor)); }
+    grab_key_focus() { shellGlobal.stage.set_key_focus(this); }
+    insert_child_at_index(child, index) { this.add_child(child); this.set_child_at_index(child, index); }
+    destroy_all_children() { for (const child of [...this.children]) child.destroy(); }
+    add_child(child) { child.parent?.remove_child(child); this.children.push(child); child.parent = this; }
+    add_style_class_name(name) { this.classes.add(name); }
+    has_style_class_name(name) { return this.classes.has(name) || this.style_class?.split(' ').includes(name); }
+    remove_style_class_name(name) { this.classes.delete(name); }
+    remove_child(child) { this.children = this.children.filter(item => item !== child); child.parent = null; }
+    destroy() {
+        assert(!this.dead, 'actors and notifications are destroyed once');
+        assert(!this.transitions.size, 'destroy releases transitions first');
+        this.parent?.remove_child(this);
+        this.emit('destroy');
+        shellGlobal.stage.disconnectObject(this);
+        for (const child of this.children) child.destroy();
+        this.children = [];
+        this.signals.clear();
+        this.dead = true;
+    }
+}
+class Button extends Actor {
+    pressed = false;
+
+    press() { this.pressed = true; }
+    fake_release() { this.pressed = false; }
+    release() {
+        if (this.pressed) {
+            this.pressed = false;
+            this.emit('clicked');
+        }
+    }
+}
+class Label extends Actor {
+    constructor(props) { super(props); this.clutter_text = {set: properties => Object.assign(this.clutter_text, properties)}; }
+    vfunc_get_preferred_width() { return [12, 140]; }
+}
+class Row extends Actor {
+    constructor(title) { super(); this.label = new Label({text: title}); this.add_child(this.label); }
+    setOrnament(value) { this.ornament = value; }
+}
+class Menu extends Actor {
+    constructor() { super(); this.box = new Actor(); this.add_child(this.box); this.actor = this; this.visible = false; }
+    setHeader(...args) { this.header = args; }
+    addMenuItem(row) { this.add_child(row); }
+    open() { this.closed = false; this.visible = true; }
+    close() { this.closed = true; this.visible = false; }
+}
+class Toggle extends Actor { constructor(props) { super(props); this.menu = new Menu(); } }
+class Indicator extends Actor { constructor() { super(); this.quickSettingsItems = []; } }
+class WifiToggle extends Toggle {
+    _shouldShowDevice(device) { return this._nmDevices.has(device) && device.managed; }
+    _syncDeviceItem(device) {
+        if (this._shouldShowDevice(device))
+            this._items.add(device);
+        else
+            this._items.delete(device);
+    }
+    _itemActiveChanged() { this.activeCount = this._items.size; }
+}
+const notificationEvents = [];
+class Source extends Actor {
+    constructor(props) { super(props); this.policy = {showBanners: true}; this.notifications = []; }
+    addNotification(notification) {
+        this.notifications.push(notification);
+        notificationEvents.push(['post', notification]);
+        notification.postedAcknowledged = notification.acknowledged;
+        notification.postedUrgency = notification.urgency;
+        notification.postedActions = notification.actions.map(action => action.title);
+    }
+    destroy() { for (const notification of [...this.notifications]) notification.destroy(); super.destroy(); }
+}
+class Notification extends Actor {
+    constructor(props) { super(props); this.actions = []; this.bodies = []; }
+    set body(value) { this._body = value; this.bodies?.push(value); }
+    get body() { return this._body; }
+    clearActions() { this.actions = []; }
+    addAction(title, callback) { const action = {title, callback}; this.actions.push(action); return action; }
+    notify(name) { this.emit(`notify::${name}`); }
+    destroy() {
+        notificationEvents.push(['withdraw', this]);
+        this.source.notifications = this.source.notifications.filter(item => item !== this);
+        super.destroy();
+    }
+}
+class FeatureService extends Signals {
+    constructor() {
+        super(); this.state = {visibility: 'hidden', deviceName: '<Computer>', hiddenNearby: 0, connected: true};
+        this.attached = true;
+        this.calls = [];
+        this.devices = []; this.states = new Map();
+    }
+    emit(name, ...args) {
+        if (name === 'transfer') this.states.set(args[0], {state: args[1], info: {...this.states.get(args[0])?.info, ...args[2]}});
+        super.emit(name, ...args);
+    }
+    enable(settings) { this.settings = settings; }
+    start() { this.calls.push(['start']); return Promise.resolve(true); }
+    toggle() { this.calls.push(['toggle']); }
+    setVisibility(value) {
+        this.calls.push(['visibility', value]);
+        return this.visibilityWork ?? Promise.resolve(true);
+    }
+    receivedFiles() { this.calls.push(['received']); return Promise.resolve('file:///tmp/received'); }
+    answer(id, accept) { this.calls.push(['answer', id, accept]); return Promise.resolve(!this.failAnswer); }
+    startDiscovery() {
+        this.calls.push(['startDiscovery']);
+        if (!this.discoveryWork && !this.failDiscovery)
+            this.state.discovering = true;
+        return this.discoveryWork ?? Promise.resolve(!this.failDiscovery);
+    }
+    stopDiscovery() { this.calls.push(['stopDiscovery']); return Promise.resolve(); }
+    sendFiles(id, paths) { this.calls.push(['sendFiles', id, paths]); return this.sendWork ?? Promise.resolve('outgoing-id'); }
+    sendLinkedFiles(phones, id, paths) { return phones.sendFiles(id, paths); }
+    transferState(id) { return this.states.get(id); }
+    cancelTransfer(id) { this.calls.push(['cancelTransfer', id]); return Promise.resolve(true); }
+    disable(remove) { this.calls.push(['disable', remove]); }
+}
+class FeaturePhones extends Signals {
+    constructor() { super(); this.list = []; this.calls = []; }
+    async enable() { this.enabled = true; }
+    disable() { this.enabled = false; this.update([]); }
+    update(devices) { this.list = devices; this.emit('changed'); }
+    setQuickShareTrusted(id, trusted) {
+        this.calls.push(['trust', id, trusted]);
+        return this.trustWork ?? Promise.resolve(true);
+    }
+    sendFiles(id, paths) { this.calls.push(['send', id, paths]); return this.sendWork ?? Promise.resolve('linked-id'); }
+}
+let now = 0, sourceId = 0;
+const timers = new Map(), sources = [], launched = [], shown = [], copied = [];
+const fakeGLib = {PRIORITY_DEFAULT: GLib.PRIORITY_DEFAULT, PRIORITY_DEFAULT_IDLE: GLib.PRIORITY_DEFAULT_IDLE, SOURCE_REMOVE: GLib.SOURCE_REMOVE,
+    SOURCE_CONTINUE: GLib.SOURCE_CONTINUE, Variant: GLib.Variant, VariantType: GLib.VariantType,
+    path_get_basename: GLib.path_get_basename, get_user_cache_dir: GLib.get_user_cache_dir,
+    build_filenamev: GLib.build_filenamev, compute_checksum_for_string: GLib.compute_checksum_for_string,
+    ChecksumType: GLib.ChecksumType,
+    get_monotonic_time: () => now * 1000,
+    timeout_add(_priority, ms, callback) { timers.set(++sourceId, {at: now + ms, ms, callback}); return sourceId; },
+    idle_add(priority, callback) { return this.timeout_add(priority, 0, callback); },
+    source_remove(id) { assert(timers.delete(id), 'cancel only a live progress source'); },
+};
+function advance(ms, fire = true) {
+    now += ms;
+    if (!fire) return;
+    for (const [id, timer] of [...timers]) {
+        if (timer.at <= now) {
+            if (!timers.delete(id)) continue;
+            if (timer.callback() === GLib.SOURCE_CONTINUE)
+                timers.set(id, {...timer, at: now + timer.ms});
+        }
+    }
+}
+const display = new Signals(), activated = [], children = [];
+const soundCalls = [];
+display.get_sound_player = () => ({play_from_theme: (...args) => soundCalls.push(args)});
+const layoutManager = new Signals();
+const area = {x: 100, y: 46, width: 1200, height: 700};
+const secondaryArea = {x: area.x + area.width, y: 246, width: 800, height: 500};
+Object.assign(layoutManager, {primaryIndex: 0, primaryMonitor: {index: 0, inFullscreen: false, ...area}, uiGroup: new Actor(), panelBox: new Actor({x: 100, y: 10, height: 36}),
+    getWorkAreaForMonitor(index) {
+        return this.monitors[index].connector === 'DP-1' ? secondaryArea : area;
+    },
+    addTopChrome(actor) { this.uiGroup.add_child(actor); }});
+layoutManager.primaryMonitor.connector = 'eDP-1';
+const secondaryMonitor = {index: 1, inFullscreen: false, connector: 'DP-1', ...secondaryArea};
+layoutManager.monitors = [layoutManager.primaryMonitor, secondaryMonitor];
+const rightBox = new Actor();
+const station = {get_iface: () => 'aqsd0', managed: true};
+const wifi = {get_iface: () => 'wlan0', managed: true};
+const similarWifi = {get_iface: () => 'aqsd01', managed: true};
+const unmanagedWifi = {get_iface: () => 'wlan1', managed: false};
+const wifiToggle = new WifiToggle({_nmDevices: new Set([wifi, similarWifi, unmanagedWifi, station]), _items: new Set()});
+const stockWifiFilter = wifiToggle._shouldShowDevice;
+for (const device of wifiToggle._nmDevices)
+    wifiToggle._syncDeviceItem(device);
+const networkIndicator = {_wirelessToggle: wifiToggle};
+const quickSettings = {menu: new Menu(), container: new Actor(), _network: networkIndicator,
+    _indicators: new Actor(), addExternalIndicator() {}};
+rightBox.add_child(quickSettings.container);
+let grabActor = null;
+const main = {layoutManager, overview: new Signals(), modalCount: 0,
+    sessionMode: Object.assign(new Signals(), {isLocked: false, currentMode: 'user'}),
+    pushModal(actor) {
+        main.modalCount++;
+        const prevFocus = keyFocus;
+        setGrab(actor);
+        actor.grab_key_focus();
+        return {actor, prevFocus};
+    },
+    popModal(grab) {
+        assert(grab.actor === grabActor && main.modalCount === 1, 'pop the receive panel grab');
+        main.modalCount--;
+        setGrab(null);
+        shellGlobal.stage.set_key_focus(grab.prevFocus);
+    },
+    messageTray: {add: source => sources.push(source)},
+    panel: {_rightBox: rightBox, statusArea: {quickSettings}, mapped: true, translation_y: 0, opacity: 255,
+        addToStatusArea(role, chip, index, side) {
+            assert(side === 'right' && !this.statusArea[role], 'chip has one right status area entry');
+            rightBox.children.splice(index, 0, chip.container);
+            chip.container.parent = rightBox;
+            this.statusArea[role] = chip;
+            const destroyId = chip.connect('destroy', () => {
+                delete this.statusArea[role];
+                chip.disconnect(destroyId);
+            });
+        }},
+};
+class ChipContainer extends Actor {
+    destroy() {
+        // PanelMenu.Button destroys its bin even when the bin is already destroying the button.
+        if (this.destroying)
+            return;
+        this.destroying = true;
+        super.destroy();
+        this.destroying = false;
+    }
+}
+class Chip extends Actor {
+    constructor() {
+        super();
+        this.setSensitive(true);
+        this.container = new ChipContainer({child: this, width: -1});
+        this.container.allocation = {get_width: () => this.container.get_preferred_width()[1]};
+        this.connect('destroy', () => {
+            this.container.child = null;
+            this.container.destroy();
+        });
+    }
+    setSensitive(sensitive) {
+        this.reactive = this.can_focus = this.track_hover = sensitive;
+    }
+}
+class Spinner extends Actor {
+    play() { this.playing = true; }
+    stop() { this.playing = false; }
+}
+const eventFilters = new Map();
+let filterId = 0, pickedActor = null;
+const clutter = {
+    Orientation: {VERTICAL: 1, HORIZONTAL: 0}, ActorAlign: {START: 0, CENTER: 1, END: 2, FILL: 3},
+    PickMode: {REACTIVE: 1}, EventType: {BUTTON_PRESS: 1, TOUCH_BEGIN: 2, KEY_PRESS: 3, KEY_RELEASE: 4}, BUTTON_PRIMARY: 1,
+    EVENT_PROPAGATE: 0, EVENT_STOP: 1, KEY_Escape: 65307, KEY_Return: 65293, KEY_KP_Enter: 65421, KEY_space: 32,
+    KEY_Left: 65361, KEY_Right: 65363, KEY_Up: 65362, KEY_Down: 65364, KEY_Tab: 65289, KEY_ISO_Left_Tab: 65056,
+    BinLayout: class {},
+    AnimationMode: {CUBIC_BEZIER: 1, LINEAR: 2, EASE_OUT_QUAD: 3},
+    OffscreenRedirect: {AUTOMATIC_FOR_OPACITY: 1},
+    get_current_event: () => null,
+    Event: {
+        add_filter(stage, callback) {
+            assert(stage === null, 'filter observes presses over app windows');
+            eventFilters.set(++filterId, callback);
+            return filterId;
+        },
+        remove_filter(id) { assert(eventFilters.delete(id), 'remove a live event filter'); },
+    },
+};
+const press = (target, result = clutter.EVENT_PROPAGATE) => {
+    pickedActor = target;
+    const values = [...eventFilters.values()].map(callback => callback({
+        type: () => clutter.EventType.BUTTON_PRESS, get_coords: () => [1, 2], get_button: () => clutter.BUTTON_PRIMARY,
+    }));
+    assert(values.every(value => value === result), 'press returns the expected filter response');
+};
+const key = symbol => ({type: () => clutter.EventType.KEY_PRESS, get_key_symbol: () => symbol});
+const monitorManager = {
+    get_logical_monitors: () => layoutManager.monitors.map(monitor => ({
+        get_number: () => monitor.index,
+        get_monitors: () => [{get_connector: () => monitor.connector}],
+    })),
+};
+const shellGlobal = {display, backend: {get_monitor_manager: () => monitorManager},
+    create_app_launch_context: () => null, stage: Object.assign(new Signals(), {
+    get_key_focus: () => keyFocus,
+    set_key_focus(actor) {
+        if (keyFocus !== actor) {
+            keyFocus = actor;
+            this.emit('notify::key-focus');
+        }
+    },
+    get_actor_at_pos: () => pickedActor, get_grab_actor: () => grabActor,
+    paint(view = stageView) { this.emit('after-paint', view); },
+    queue_redraw() {},
+})};
+function setGrab(actor) {
+    grabActor = actor;
+    shellGlobal.stage.emit('notify::is-grabbed');
+}
+const theme = Object.assign(new Signals(), {scale_factor: 1});
+const stable = actor => actor;
+const textures = [];
+const tileSt = {Widget: Actor, Bin: Actor, Icon: Actor, Label,
+    TextureCache: {get_default: () => ({load_file_async(...args) { textures.push(args); return new Actor(); }})}};
+const {createQuickShareFileTile, quickShareTileIcon} = new Function('Clutter', 'Gio', 'GObject', 'St', 'stable', 'RoundedBoxClip',
+    `${strip(read('lib/quickShareFileTile.js'))}\nreturn {createQuickShareFileTile, quickShareTileIcon};`)(
+    clutter, Gio, {registerClass: klass => klass}, tileSt, stable,
+    class { constructor(radius) { this.radius = radius; } });
+const accessibleStates = {EXPANDABLE: 1, EXPANDED: 2};
+const panelRoles = {PROGRESS_BAR: 1, PANEL: 2, PUSH_BUTTON: 3, GROUPING: 4, REDUNDANT_OBJECT: 5};
+const animationSettings = Object.assign(new Signals(), {enable_animations: false, reducedMotion: 0});
+const reducedMotion = {REDUCE: 1};
+const standardCurve = [0.2, 0, 0, 1];
+
+{
+    let activeBindings = 0;
+    class ChipActor extends Actor {
+        constructor(props) {
+            super(props);
+            return new Proxy(this, {set(actor, property, value) {
+                if (actor.dead)
+                    throw new Error(`IconChip wrote ${String(property)} on a destroyed actor`);
+                return Reflect.set(actor, property, value);
+            }});
+        }
+        insert_child_above(child) { this.add_child(child); }
+        set_size(width, height) { this.width = width; this.height = height; }
+        get_transformed_extents() {
+            assert(!this.dead, 'IconChip reads extents from a live actor');
+            return {get_x: () => 10 + (this.parent?.offsetX ?? 0), get_y: () => 10,
+                get_width: () => 36, get_height: () => 36};
+        }
+        queue_repaint() { assert(!this.dead, 'IconChip queues repaint on a live drawing area'); }
+        disconnectObject(owner) {
+            assert(!this.dead, 'IconChip disconnects from a live actor');
+            super.disconnectObject(owner);
+        }
+        bind_property(source, target, property) {
+            const sync = () => { target[property] = this[source]; };
+            const id = this.connect(`notify::${source}`, sync);
+            sync();
+            activeBindings++;
+            return {unbind: () => {
+                assert(!this.dead && !target.dead, 'IconChip unbinds before an endpoint is destroyed');
+                this.disconnect(id);
+                activeBindings--;
+            }};
+        }
+    }
+    class Timeline extends Signals {
+        start() { this.running = true; }
+        stop() { this.running = false; }
+    }
+
+    const loadIconChip = new Function('Clutter', 'GLib', 'GObject', 'Meta', 'St', 'adjustAnimationTime', 'Main',
+        'APPEAR_ANIMATION_DURATION', 'DISAPPEAR_ANIMATION_DURATION', 'CHIP_HEIGHT', 'CHIP_CORNER_RADIUS',
+        'CHIP_MIN_ANIMATION_WIDTH', 'MOVE_IN', 'MOVE_OUT', 'animationProgress', 'frames', 'cubicBezier',
+        'motionTime', 'STANDARD_DECELERATE', 'STANDARD_ACCELERATE', 'global', 'isDisposed',
+        `${strip(read('features/iconChip.js'))}\nreturn IconChip;`);
+    for (const [first, runPending] of [['uiGroup', false], ['uiGroup', true], ['panel', true], ['owner', false]]) {
+        const uiGroup = new ChipActor();
+        const panelBox = new ChipActor();
+        const rightBox = new ChipActor();
+        const panel = new ChipActor({_rightBox: rightBox, translation_y: 0});
+        panel.add_child(rightBox);
+        const button = new ChipActor();
+        const container = button.container = new ChipActor({child: button});
+        const source = new ChipActor({gicon: 'bell'});
+        rightBox.add_child(container);
+        button.add_child(source);
+        const layout = Object.assign(new Signals(), {uiGroup, panelBox});
+        const chipTheme = Object.assign(new Signals(), {scaleFactor: 1});
+        const laters = new Map();
+        let nextLater = 0;
+        const fakeLaters = {
+            add(_type, callback) { laters.set(++nextLater, callback); return nextLater; },
+            remove(id) { assert(laters.delete(id), 'IconChip cancels a live later'); },
+        };
+        const runLaters = () => {
+            for (const [id, callback] of laters) {
+                laters.delete(id);
+                callback();
+            }
+        };
+        const linear = value => value;
+        const progress = (elapsed, delay, duration, easing = linear) =>
+            easing(Math.max(0, Math.min(1, (elapsed - delay) / duration)));
+        const IconChip = loadIconChip(
+            {...clutter, Timeline}, fakeGLib, GObject, {LaterType: {BEFORE_REDRAW: 0}},
+            {Widget: ChipActor, DrawingArea: ChipActor, Icon: ChipActor, ThemeContext: {get_for_stage: () => chipTheme},
+                Settings: {get: () => ({enable_animations: true, reducedMotion: 0})}, ReducedMotion: reducedMotion},
+            linear, {layoutManager: layout, panel}, 500, 500, 24, 28, 10, linear, linear, progress,
+            n => Math.round(n * 1000 / 60), () => linear, linear, standardCurve, standardCurve,
+            {...shellGlobal, compositor: {get_laters: () => fakeLaters}}, actor => !actor || actor.dead);
+        const chip = new IconChip(button, source);
+        const icon = chip.icon;
+        const actor = uiGroup.get_first_child();
+        let shown = false;
+        chip.play(() => { shown = true; });
+        chip.swing([0, 15], [300]);
+        const {_timeline: animation, _swingTimeline: swing} = chip;
+        animation.emit('new-frame', 150);
+        container.offsetX = 12.5;
+        container.emit('notify::allocation');
+        assert(actor.x === 10 && laters.size === 1, 'a container-only allocation queues the IconChip move');
+        runLaters();
+        assert(actor.x === 23, 'IconChip follows the container to the rounded stage position');
+        button.emit('notify::allocation');
+        assert(source.opacity === 0 && icon.gicon === 'bell' && laters.size === 1 && swing.running,
+            'IconChip is animating with a bound icon and a queued follow');
+
+        if (first === 'uiGroup')
+            uiGroup.destroy();
+        else if (first === 'panel')
+            panel.destroy();
+        if (runPending) {
+            runLaters();
+            animation.emit('new-frame', 200);
+            swing.emit('new-frame', 200);
+        }
+        chip.destroy();
+        assert(actor.dead && icon.dead && (source.dead || source.opacity === 255),
+            `${first}: IconChip destroys its overlay and restores a surviving source`);
+        assert(!activeBindings && !source.signals.size && !button.signals.size && !container.signals.size && !rightBox.signals.size &&
+            !layout.signals.size && !chipTheme.signals.size && !laters.size && !timers.size && !shown &&
+            !animation.signals.size && !swing.signals.size && !animation.running && !swing.running,
+            `${first}: IconChip releases its binding and callbacks`);
+    }
+}
+
+const pango = {WrapMode: {WORD_CHAR: 1}, EllipsizeMode: {NONE: 0, END: 1, MIDDLE: 2}};
+const panelSt = {...tileSt, Button, BoxLayout: Actor, ScrollView: Actor,
+    DrawingArea: class extends Actor {
+        constructor(...args) { super(); this._init(...args); }
+        _init(properties) { Object.assign(this, properties); }
+        set_accessible(accessible) { this.accessible = accessible; }
+        queue_repaint() {}
+    },
+    GenericAccessible: {new_for_actor: () => Object.assign(new Signals(), {notify(property) { this.emit(`notify::${property}`); }})},
+    DirectionType: {LEFT: 1, RIGHT: 2, UP: 3, DOWN: 4, TAB_FORWARD: 5, TAB_BACKWARD: 6},
+    PolicyType: {NEVER: 0, AUTOMATIC: 1}, ThemeContext: {get_for_stage: () => theme},
+    Settings: {get: () => animationSettings}, ReducedMotion: reducedMotion};
+const atk = {Role: panelRoles, StateType: accessibleStates};
+const panelClutter = {...clutter, LayoutManager: class {}, Timeline: class extends Signals {
+    start() {}
+    stop() {}
+    set_actor() {}
+}};
+const {NotificationCardContent, NotificationIconLayout, notificationIconCircle, NotificationCardProgress,
+    styleNotificationCardAction, notificationDismissButton, watchNotificationDismissButton} = new Function(
+    'Atk', 'Clutter', 'GObject', 'Pango', 'St', 'holdStable', 'stable', 'createQuickShareFileTile',
+    'quickShareTileIcon', 'global',
+    `${strip(read('lib/notificationCardContent.js'))}
+return {NotificationCardContent, NotificationIconLayout, notificationIconCircle, NotificationCardProgress,
+    styleNotificationCardAction, notificationDismissButton, watchNotificationDismissButton};`)(
+    atk, panelClutter, {registerClass: klass => klass}, pango, panelSt, () => () => {}, stable, createQuickShareFileTile,
+    quickShareTileIcon, shellGlobal);
+const {openAnchoredPopup, closeAnchoredPopup, isAnchoredPopupOpenHeld} = new Function(
+    'Clutter', 'St', 'POPUP_ANIMATION_TIME', 'global',
+    `${strip(read('lib/popupMotion.js'))}\nreturn {openAnchoredPopup, closeAnchoredPopup, isAnchoredPopupOpenHeld};`)(
+    panelClutter, panelSt, 150, shellGlobal);
+const {QuickSharePanelBase, QuickShareChip, canAnimateChip, easeChipWidth, leavingChips, releaseChipWidth,
+    box, label, scroll, finishQuickShareChipLeaves, finishQuickSharePanelLeaves} = new Function(
+    'Atk', 'Clutter', 'GLib', 'GObject', 'Pango', 'Shell', 'St', 'Main', 'PanelMenu',
+    'isDisposed', 'stable', 'stableTree', 'setTimelineBezier', 'STANDARD', 'createQuickShareFileTile', 'addSoftShadow', 'global',
+    'openAnchoredPopup', 'closeAnchoredPopup', 'isAnchoredPopupOpenHeld', 'ShadowedBoxLayout', 'topBarActor', 'topBarRect',
+    `${strip(read('features/quickSharePanelBase.js'))}
+return {QuickSharePanelBase, QuickShareChip, canAnimateChip, easeChipWidth, leavingChips, releaseChipWidth,
+    box, label, scroll, finishQuickShareChipLeaves, finishQuickSharePanelLeaves};`)(
+    atk, panelClutter, fakeGLib, {registerClass: klass => klass}, pango,
+    {ActionMode: {POPUP: 1}, util_set_hidden_from_pick: (actor, hidden) => { actor.hiddenFromPick = hidden; }},
+    panelSt, main, {Button: Chip},
+    actor => !actor || actor.dead, stable, stable, (transition, ...curve) => { transition.curve = curve; },
+    standardCurve, createQuickShareFileTile, () => {}, shellGlobal, openAnchoredPopup, closeAnchoredPopup,
+    isAnchoredPopupOpenHeld, panelSt.BoxLayout, () => layoutManager.panelBox,
+    index => ({y: layoutManager.getWorkAreaForMonitor(index).y - 36, height: 36}));
+const QuickShareNearbyChip = new Function('Atk', 'Clutter', 'GLib', 'Pango', 'St', 'Main', 'global', 'stableTree',
+    'nearbySharingChip', 'QuickShareChip', 'canAnimateChip', 'easeChipWidth', 'leavingChips', 'releaseChipWidth',
+    `${strip(read('features/quickShareNearbyChip.js'))}\nreturn QuickShareNearbyChip;`)(
+    atk, clutter, fakeGLib, pango, panelSt, main, shellGlobal, stable,
+    nearbySharingChip, QuickShareChip, canAnimateChip, easeChipWidth, leavingChips, releaseChipWidth);
+const SharePanel = new Function('Atk', 'Clutter', 'GLib', 'Pango', 'St', 'Animation', 'stable',
+    'quickShareDialogState', 'quickShareSummary', 'quickShareTimeLeft', 'QUICK_SHARE_HINT', 'QUICK_SHARE_COMPUTER_HINT',
+    'QuickSharePanelBase', 'box', 'label', 'scroll', 'NotificationCardProgress', 'global',
+    `${strip(read('features/quickSharePanel.js'))}
+return QuickSharePanel;`)(
+    atk, clutter, fakeGLib, pango, panelSt,
+    {Spinner}, stable, quickShareDialogState, quickShareSummary, quickShareTimeLeft, QUICK_SHARE_HINT,
+    QUICK_SHARE_COMPUTER_HINT, QuickSharePanelBase, box, label, scroll, NotificationCardProgress, shellGlobal);
+const ReceivePanel = new Function('Clutter', 'GLib', 'St', 'quickShareNotification', 'quickSharePercent',
+    'quickShareReceiveProgress', 'quickShareReceiveLink', 'stable', 'NotificationCardContent',
+    'NotificationIconLayout', 'notificationIconCircle', 'styleNotificationCardAction', 'notificationDismissButton',
+    'watchNotificationDismissButton', 'QuickSharePanelBase', 'box', 'label', 'global',
+    `${strip(read('features/quickShareReceivePanel.js'))}
+return QuickShareReceivePanel;`)(
+    panelClutter, fakeGLib, panelSt, quickShareNotification, quickSharePercent, quickShareReceiveProgress,
+    quickShareReceiveLink, stable, NotificationCardContent, NotificationIconLayout, notificationIconCircle,
+    styleNotificationCardAction, notificationDismissButton, watchNotificationDismissButton,
+    QuickSharePanelBase, box, label, shellGlobal);
+main.activateWindow = window => activated.push(window);
+const notificationSettings = new Settings();
+const soundSettings = new Settings();
+let soundTheme = 'andromeda-os';
+const soundDirs = [root.get_path()];
+const soundPath = name => findThemeSound(soundDirs, soundTheme, name,
+    path => Gio.File.new_for_path(path).query_exists(null), theme => readThemeIndex(soundDirs, theme));
+const resolveSound = new Function('themeSoundPath', `return (${themeSound});`)(soundPath);
+const thumbnailFiles = new Map(), thumbnailRequests = [], thumbnailSignals = new Map();
+let thumbnailSignalId = 0;
+const chassisRequests = [];
+const featureGio = {File: {new_for_path(path) {
+    const file = Gio.File.new_for_path(path);
+    if (!/\.(?:png|mp4|jpg)$/.test(path) || path.includes('/thumbnails/'))
+        return file;
+    return {get_uri: () => file.get_uri(), query_info_async(attributes, _flags, _priority, token, callback) {
+        assert(attributes === 'thumbnail::path,thumbnail::is-valid', 'only thumbnail metadata is queried');
+        const metadata = thumbnailFiles.get(path);
+        if (metadata)
+            metadata.query = () => callback(this, metadata);
+        else
+            callback(this, {failure: true});
+    }, query_info_finish(result) {
+        return {get_attribute_boolean: () => result.valid, get_attribute_byte_string: () => result.path};
+    }};
+}}, FileIcon: Gio.FileIcon, ThemedIcon: Gio.ThemedIcon, Cancellable: Gio.Cancellable,
+    FileQueryInfoFlags: Gio.FileQueryInfoFlags, DBusSignalFlags: Gio.DBusSignalFlags,
+    content_type_get_mime_type: Gio.content_type_get_mime_type,
+    content_type_get_symbolic_icon: Gio.content_type_get_symbolic_icon,
+    Settings: class {
+        constructor({schema_id}) { return schema_id === 'org.gnome.desktop.sound' ? soundSettings : notificationSettings; }
+    },
+    SubprocessFlags: Gio.SubprocessFlags,
+    Subprocess: {new(argv, flags) {
+        same(argv.slice(0, 2), ['gjs', '-m'], 'chooser is a separate GJS process');
+        assert(argv[2].endsWith('/quick-share-chooser.js') && flags === (Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE),
+            'helper path and asynchronous output pipes');
+        const child = {get_identifier: () => '420', get_successful: () => true,
+            communicate_utf8_async(_input, token, callback) { this.token = token; this.callback = callback; },
+            communicate_utf8_finish(result) { return [true, result, '']; },
+            reply(value) { this.callback(this, value); }, force_exit() { this.killed = true; }};
+        children.push(child); return child;
+    }},
+    content_type_guess(name, data) {
+        assert(!name.includes('/') && data === null, 'guess only the received file name without sniffing');
+        return Gio.content_type_guess(name, data);
+    },
+    DBusCallFlags: Gio.DBusCallFlags, AppInfo: {launch_default_for_uri: uri => launched.push(uri)},
+    DBusExportedObject: {wrapJSObject(xml, methods) {
+        const {name, methods: [share, openSettings]} = Gio.DBusNodeInfo.new_for_xml(xml).interfaces[0];
+        assert(name === 'org.gnome.Shell.Extensions.Andromeda.QuickShare' && share.name === 'Share' &&
+            share.in_args[0].signature === 'as' && share.out_args[0].signature === 'b', 'Files Share D-Bus contract');
+        assert(openSettings.name === 'OpenSettings' && !openSettings.in_args.length &&
+            !openSettings.out_args.length, 'OpenSettings carries no choice or settings values');
+        return {methods, export(bus, path) {
+            assert(bus === featureGio.DBus.session && path === '/org/gnome/Shell/Extensions/Andromeda/QuickShare',
+                'export Share on the Shell session bus');
+            this.exported = true;
+        }, unexport() {
+            assert(this.exported, 'unexport a live Quick Share object');
+            this.exported = false;
+        }};
+    }},
+    DBus: {system: {
+        call(name, path, iface, method, parameters, type, _flags, _timeout, token, callback) {
+            assert(name === 'org.freedesktop.hostname1' && path === '/org/freedesktop/hostname1' &&
+                iface === 'org.freedesktop.DBus.Properties' && method === 'Get' && type.dup_string() === '(v)' &&
+                parameters.deep_unpack().join() === 'org.freedesktop.hostname1,Chassis', 'read Chassis from hostnamed');
+            chassisRequests.push({token, reply: chassis => callback(this, chassis === null ? null
+                : new GLib.Variant('(v)', [new GLib.Variant('s', chassis)]))});
+        }, call_finish(result) { if (!result) throw new Error('no hostnamed'); return result; },
+    }, session: {
+        signal_subscribe(sender, iface, signal, path, _arg, _flags, callback) {
+            assert(sender === 'org.freedesktop.thumbnails.Thumbnailer1' && iface === sender &&
+                signal === 'Ready' && path === '/org/freedesktop/thumbnails/Thumbnailer1', 'subscribe to Thumbnailer1 Ready');
+            thumbnailSignals.set(++thumbnailSignalId, callback);
+            return thumbnailSignalId;
+        },
+        signal_unsubscribe(id) { assert(thumbnailSignals.delete(id), 'unsubscribe a live thumbnail listener'); },
+        call(_name, _path, iface, method, parameters, _type, _flags, timeout, token, callback) {
+            if (iface === 'org.freedesktop.thumbnails.Thumbnailer1') {
+                assert(method === 'Queue' && timeout === 5000 && thumbnailSignals.size, 'one capped queue call subscribes first');
+                const args = parameters.deep_unpack();
+                if (thumbnailFiles.has(Gio.File.new_for_uri(args[0][0]).get_path()))
+                    thumbnailRequests.push({args, token, reply: handle => callback(this, new GLib.Variant('(u)', [handle]))});
+                else
+                    callback(this, null);
+                return;
+            }
+            assert(iface === 'org.freedesktop.FileManager1' && method === 'ShowItems', 'Show in Files selects received items');
+            shown.push(parameters.deep_unpack()); callback(this, {});
+        }, call_finish(result) { if (!result) throw new Error('no thumbnailer'); return result; },
+    }},
+};
+class Box extends Actor { constructor(props) { super(props); this.layout_manager = {}; } }
+class PageButton extends Actor {
+    constructor(props) {
+        if ('accessible_description' in props)
+            throw new Error('No property accessible_description on StButton');
+        super(props);
+        this._accessible = {
+            set_description(description) { this.description = description; },
+            get_description() { return this.description; },
+        };
+    }
+
+    get_accessible() { return this._accessible; }
+}
+const QuickSharePage = new Function('Atk', 'Clutter', 'Pango', 'St', 'Switch', 'stableTree', 'SHARE_VISIBILITIES',
+    `${strip(read('features/quickSharePage.js'))}\nreturn QuickSharePage;`)(
+    {StateType: {HORIZONTAL: 1, CHECKED: 2}, Role: {RADIO_BUTTON: 2, SWITCH: 3, REDUNDANT_OBJECT: 4}},
+    {Orientation: {VERTICAL: 1}, ActorAlign: {CENTER: 1}, RequestMode: {HEIGHT_FOR_WIDTH: 1}},
+    {EllipsizeMode: {END: 3, NONE: 0}, WrapMode: {WORD_CHAR: 1}},
+    {BoxLayout: Box, Label, Bin: Actor, Icon: Actor, Button: PageButton},
+    class extends Actor { constructor(state) { super({state}); } }, stable, SHARE_VISIBILITIES);
+let filesInstalled = false;
+const playQuickShareSound = new Function('Gio', 'Main', 'global', 'notificationSoundsAllowed', 'DISABLED',
+    'themeSound', 'themeSoundPath', `${strip(read('lib/quickShareSounds.js'))}\nreturn playQuickShareSound;`)(
+    featureGio, main, shellGlobal, notificationSoundsAllowed, DISABLED, resolveSound, soundPath);
+const Feature = new Function('Atk', 'Clutter', 'Gio', 'GLib', 'GObject', 'St', 'Main', 'MessageTray', 'PopupMenu',
+    'QuickMenuToggle', 'SystemIndicator', 'quickShareTile', 'quickSharePage', 'quickShareDeviceIcon', 'quickShareNotification',
+    'QuickShareNearbyChip', 'canAnimateChip', 'canOpenQuickShareLink', 'canOpenQuickShareFile', 'QuickShareService', 'global',
+    'quickShareSelection', 'quickShareHasThumbnail', 'quickShareFileGlyph', 'QuickSharePanel', 'quickShareTileIcon',
+    'cancelQuickShareRequest', 'setQuickShareEntry', 'QuickSharePage', 'shareQuickShareUris', 'syncQuickShareFiles',
+    'PhoneDevices', 'QuickShareReceivePanel', 'finishQuickShareChipLeaves', 'finishQuickSharePanelLeaves',
+    'playQuickShareSound', 'publishToteDownloads', 'registerToteDownloadPublisher', 'quickShareReceiveProgress',
+    `${strip(read('features/quickShare.js'))}\nreturn QuickShareFeature;`)(
+    {Role: {RADIO_MENU_ITEM: 1}}, clutter,
+    featureGio, fakeGLib, {registerClass: klass => klass},
+    {BoxLayout: Actor, Label, Clipboard: {get_default: () => ({set_text: (_type, value) => copied.push(value)})},
+        ClipboardType: {CLIPBOARD: 1}}, main, {Source, Notification, Urgency: {CRITICAL: 3, HIGH: 2, NORMAL: 1},
+        State: {SHOWING: 1, SHOWN: 2, HIDING: 3, HIDDEN: 0}},
+    {PopupMenuItem: Row, Ornament: {DOT: 1, NO_DOT: 0}}, Toggle, Indicator,
+    quickShareTile, quickSharePage, quickShareDeviceIcon, quickShareNotification, QuickShareNearbyChip, canAnimateChip,
+    canOpenQuickShareLink, canOpenQuickShareFile, FeatureService,
+    shellGlobal, quickShareSelection, quickShareHasThumbnail, quickShareFileGlyph, SharePanel, quickShareTileIcon,
+    cancelQuickShareRequest, setQuickShareEntry, QuickSharePage, shareQuickShareUris,
+    (_path, enabled) => { filesInstalled = enabled; return true; }, FeaturePhones, ReceivePanel,
+    finishQuickShareChipLeaves, finishQuickSharePanelLeaves, playQuickShareSound, publishToteDownloads,
+    registerToteDownloadPublisher, quickShareReceiveProgress);
+const settings = new Settings();
+let preferences = 0;
+const feature = new Feature({path: root.get_path(), getSettings: () => settings, openPreferences: () => preferences++});
+assert(!sources.length && !timers.size, 'feature constructor only stores state');
+assert(!quickShareAvailable() && !await shareWithQuickShare(['/tmp/file']), 'entry is unavailable before enable');
+feature.enable();
+const enabledWifiFilter = wifiToggle._shouldShowDevice.bind(wifiToggle);
+assert(Object.hasOwn(wifiToggle, '_shouldShowDevice') && WifiToggle.prototype._shouldShowDevice === stockWifiFilter,
+    'Quick Share overrides only the stock Wi-Fi toggle instance');
+assert(!wifiToggle._items.has(station) && wifiToggle.activeCount === 2,
+    'enable removes the present station from Wi-Fi items and refreshes the count');
+wifiToggle._syncDeviceItem(station);
+assert(!wifiToggle._items.has(station), 'stock device updates keep the station hidden');
+assert(wifiToggle._shouldShowDevice(wifi) && wifiToggle._shouldShowDevice(similarWifi) &&
+    !wifiToggle._shouldShowDevice(unmanagedWifi), 'all other interfaces keep the stock visibility rules');
+assert(quickShareAvailable(), 'enable registers the share entry even with visibility off');
+assert(filesInstalled && feature._dbus.exported, 'enable installs Files integration and exports Share');
+const service = feature._service, tile = feature._tile, page = feature._page, indicator = feature._indicator;
+const phones = feature._phones;
+const pairedPhone = {id: 'pixel', path: '/org/gnome/Andromeda/Connect/device/pixel', name: '<Pixel>',
+    type: 'phone', paired: true, connected: true, quickShareTrusted: false};
+assert(tile.title === 'Swoop Share' && tile.subtitle === 'Off' && !service.calls.length, 'tile at rest never activates');
+same(tile.menu.header.slice(1), ['Swoop Share', 'Share files with nearby devices'], 'detail header');
+assert(tile.menu.box.children.includes(page.actor) && page.nameLabel.text === '<Computer>' &&
+    page.statusLabel.text === 'Hidden from nearby devices' && page.sendButton.accessible_name === 'Send files' &&
+    page.receivedButton.accessible_name === 'Received files', 'detail page holds the device card and both actions');
+const {helperLabel, noticeLabel} = page;
+const help = helperLabel.parent;
+assert(!noticeLabel.visible && help.children.indexOf(noticeLabel) === help.children.indexOf(helperLabel) + 1 &&
+    page.actor.get_first_child().contains(help), 'the hidden notice follows the helper inside the device card');
+assert(noticeLabel.style_class === helperLabel.style_class && noticeLabel.x_align === helperLabel.x_align &&
+    noticeLabel.clutter_text.line_wrap && noticeLabel.clutter_text.ellipsize === 0,
+    'the notice uses centered, wrapping helper text without ellipsizing');
+const localSendHelp = help.get_last_child();
+assert(localSendHelp.text === 'iPhone and other devices can share with this computer using the LocalSend app on the same Wi-Fi.' &&
+    localSendHelp.style_class === helperLabel.style_class && localSendHelp.clutter_text.line_wrap &&
+    localSendHelp.clutter_text.ellipsize === 0, 'LocalSend help wraps below the visibility rows');
+for (const [bluetoothSupport, expected] of bluetoothNotices) {
+    service.state.bluetoothSupport = bluetoothSupport;
+    service.emit('changed');
+    assert(noticeLabel.text === expected && noticeLabel.visible === Boolean(expected) && tile.subtitle === 'Off' &&
+        helperLabel.text === 'You can still send files to nearby devices', `only the detail notice changes: ${bluetoothSupport}`);
+}
+assert([...page.segments.values()].every(segment => segment.accessible_role === 2 && segment.can_focus) &&
+    page.segments.get('everyone-temporary').accessible_name === 'Everyone for 10 minutes', 'segments are focusable radio buttons');
+const quickShareIcon = page._avatarIcon.gicon;
+assert(chassisRequests.length === 1 && quickShareIcon.get_file().get_basename() === 'andromeda-quick-share-symbolic.svg',
+    'enable asks hostnamed once and starts with the Quick Share icon');
+chassisRequests.shift().reply('laptop');
+assert(page._avatarIcon.gicon.get_file().get_basename() === 'andromeda-laptop-symbolic.svg', 'a laptop shows the laptop icon');
+tile.emit('clicked');
+same(service.calls.pop(), ['toggle'], 'tile toggles through adapter');
+for (const segment of page.segments.values()) segment.emit('clicked');
+same(service.calls.splice(0), [['visibility', 'everyone'], ['visibility', 'everyone-temporary'], ['visibility', 'hidden']],
+    'every segment writes the selected Visibility');
+assert(!main.panel.statusArea.quickSettings.menu.closed, 'choosing a visibility keeps Quick Settings open');
+service.state.visibility = 'everyone-temporary'; service.emit('changed');
+assert(tile.checked && tile.subtitle === 'Everyone · 10 min' && page.segments.get('everyone-temporary').checked &&
+    !page.segments.get('everyone').checked && page.statusLabel.text === 'Visible to everyone for 10 minutes',
+'live daemon state drives tile and page');
+page.renameButton.emit('clicked'); await flush();
+assert(preferences === 1 && settings.values['prefs-initial-page'] === 'phone/computer-name' && main.panel.statusArea.quickSettings.menu.closed,
+    'rename starts the daemon on demand and opens the shared name setting');
+main.panel.statusArea.quickSettings.menu.closed = false;
+page.receivedButton.emit('clicked'); await flush();
+assert(launched.pop() === 'file:///tmp/received' && main.panel.statusArea.quickSettings.menu.closed,
+    'Received closes Quick Settings and opens the daemon download URI');
+{
+    const group = page._trustedDevices;
+    assert(!group.visible && !phones.enabled, 'trust group starts hidden with Phone Link off');
+    settings.set_boolean('phone-enabled', true);
+    assert(group.visible && phones.enabled && group.get_first_child().text === 'Trusted devices' &&
+        page.actor.children.indexOf(group) === 1 && page._linkPhoneButton.visible, 'Phone Link shows the group after visibility');
+    main.panel.statusArea.quickSettings.menu.closed = false;
+    page._linkPhoneButton.emit('clicked');
+    assert(preferences === 2 && settings.values['prefs-initial-page'] === 'phone' &&
+        main.panel.statusArea.quickSettings.menu.closed, 'the empty row closes Quick Settings and opens Phone Link preferences');
+    const offline = {...pairedPhone, id: 'offline', name: 'Offline phone', connected: false, quickShareTrusted: true};
+    phones.update([pairedPhone, offline, {...pairedPhone, id: 'unpaired', paired: false}]);
+    same([...page._trustedRows.keys()], ['pixel', 'offline'], 'one trust switch per paired device, including offline phones');
+    assert(!page._linkPhoneButton.visible, 'paired phones replace the link action');
+    const pixel = page._trustedRows.get('pixel');
+    assert(pixel.button.accessible_role === 3 && pixel.button.can_focus && pixel.button.accessible_name === '<Pixel>' &&
+        pixel.button.get_accessible().get_description() === 'Files arrive without asking' && !pixel.toggle.state &&
+        page._trustedRows.get('offline').toggle.state, 'switch rows show the paired name, subtitle, and current trust');
+    pixel.button.emit('clicked');
+    same(phones.calls.splice(0), [['trust', 'pixel', true]], 'clicking an untrusted switch writes true');
+    phones.update([offline, {...pairedPhone, name: 'Renamed Pixel', quickShareTrusted: true}]);
+    assert(page._trustedRows.get('pixel') === pixel && pixel.title.text === 'Renamed Pixel' && pixel.toggle.state &&
+        group.children.at(-1) === pixel.button && phones.calls.length === 0, 'daemon updates reorder and synchronize rows without writing');
+    pixel.button.emit('clicked');
+    same(phones.calls.splice(0), [['trust', 'pixel', false]], 'clicking a trusted switch writes false');
+    phones.update([]);
+    assert(pixel.button.dead && !page._trustedRows.size && page._linkPhoneButton.visible, 'unpairing restores the link row');
+    settings.set_boolean('phone-enabled', false);
+    assert(!group.visible && !phones.enabled, 'turning Phone Link off hides the trust group and stops watching devices');
+    settings.set_boolean('phone-enabled', true);
+    phones.update([pairedPhone]);
+}
+const emitOffer = (id, extra = {}) => service.emit('incoming', id, {...offer, ...extra});
+const emitTransfer = (id, state, info = {}) => service.emit('transfer', id, state, info);
+const action = (notification, title) => {
+    const entry = notification.actions.find(item => item.title === title);
+    assert(entry, `action exists: ${title}`);
+    entry.callback();
+};
+const receiveRole = 'andromeda-quick-share-receive';
+const panelAction = (id, action) => feature._receivePanel._blocks.get(id).buttons.get(action).emit('clicked');
+const postCount = () => notificationEvents.filter(([event]) => event === 'post').length;
+const initialPosts = postCount();
+const appFocus = new Actor();
+keyFocus = appFocus;
+for (const [id, block, clear] of [
+    ['dnd', () => notificationSettings.set_boolean('show-banners', false),
+        () => notificationSettings.set_boolean('show-banners', true)],
+    ['fullscreen', () => { layoutManager.primaryMonitor.inFullscreen = true; },
+        () => { layoutManager.primaryMonitor.inFullscreen = false; display.emit('in-fullscreen-changed'); }],
+    ['grab', () => setGrab(new Actor()), () => setGrab(null)],
+    ['overview', () => { main.overview.visible = true; main.overview.emit('showing'); },
+        () => { main.overview.visible = false; main.overview.emit('hidden'); }],
+]) {
+    block();
+    emitOffer(id);
+    const panel = feature._receivePanel;
+    assert(panel && !panel.actor.visible && main.panel.statusArea[receiveRole] === panel._chip &&
+        panel._chipLabel.text === 'Swoop Share' && keyFocus === appFocus && postCount() === initialPosts,
+    `${id} leaves the ask in the chip without a notification`);
+    if (id === 'fullscreen') {
+        panel.show();
+        assert(!panel.actor.visible && panel._chip.container.get_parent() === rightBox,
+            'fullscreen keeps the chip in the top bar and blocks manual opening');
+    }
+    clear();
+    advance(0);
+    assert(panel._chip.container.get_parent() === rightBox, 'the chip uses its normal status area slot on the desktop');
+    assert(panel.actor.visible && panel._unfocused && keyFocus === appFocus && !main.modalCount && !eventFilters.size &&
+        panel._chip.accessibleStates.has(accessibleStates.EXPANDED), `${id} clearing opens an unfocused ask`);
+    if (id === 'fullscreen') {
+        layoutManager.primaryMonitor.inFullscreen = true;
+        display.emit('in-fullscreen-changed');
+        assert(!panel.actor.visible && panel._chip.container.get_parent() === rightBox && keyFocus === appFocus,
+            'entering fullscreen hides an already open unfocused ask');
+        clear();
+        advance(0);
+        assert(panel.actor.visible && panel._unfocused && keyFocus === appFocus,
+            'leaving fullscreen resumes the pending ask without focus');
+    }
+    panelAction(id, 'decline');
+    same(service.calls.at(-1), ['answer', id, false], 'Decline uses the existing answer path');
+    emitTransfer(id, 'canceled');
+    assert(!feature._receivePanel && postCount() === initialPosts, 'local decline leaves no result');
+}
+const lock = isLocked => {
+    main.sessionMode.isLocked = isLocked;
+    main.sessionMode.currentMode = isLocked ? 'unlock-dialog' : 'user';
+    main.sessionMode.emit('updated');
+    advance(0);
+};
+lock(true);
+emitOffer('locked');
+assert(!feature._receivePanel && postCount() === initialPosts, 'the lock screen has no receive UI');
+lock(false);
+assert(feature._receivePanel?._unfocused && keyFocus === appFocus, 'unlock replays a pending ask without taking focus');
+panelAction('locked', 'decline'); emitTransfer('locked', 'declined');
+emitOffer('finish-locked', {trusted: true});
+lock(true);
+emitTransfer('finish-locked', 'done', {paths: ['/tmp/locked.txt']});
+assert(!feature._receivePanel && postCount() === initialPosts, 'finishing while locked defers the list entry');
+lock(false);
+const lockedResult = feature._transfers.get('finish-locked').notification;
+assert(lockedResult.postedAcknowledged && lockedResult.postedUrgency === 1 && postCount() === initialPosts + 1 &&
+    !feature._receivePanel && !main.panel.statusArea[receiveRole] && !feature._receiveTimeout,
+    'unlock posts an acknowledged list entry only for a result that finished while locked');
+lockedResult.destroy();
+for (const alreadyReceiving of [false, true]) {
+    if (alreadyReceiving)
+        emitOffer('receiving-locked', {trusted: true});
+    lock(true);
+    if (!alreadyReceiving)
+        emitOffer('receiving-locked', {trusted: true});
+    emitTransfer('receiving-locked', 'transferring', {done: 450, total: 1000});
+    assert(!feature._receivePanel, 'receiving while locked has no chip');
+    lock(false);
+    const panel = feature._receivePanel;
+    assert(panel?._chipLabel.text === 'Receiving 45%' && !panel.actor.visible && keyFocus === appFocus &&
+        panel._blocks.get('receiving-locked').content.progressBar._progress === 0.45,
+        'unlock restores an in-flight transfer with a closed panel');
+    emitTransfer('receiving-locked', 'declined');
+}
+const postsAfterUnlock = postCount();
+{
+    const linked = {linked: true, deviceId: pairedPhone.id, deviceName: pairedPhone.name};
+    emitOffer('unlinked', {...linked, linked: false});
+    const unlinked = feature._receivePanel._blocks.get('unlinked');
+    same([...unlinked.buttons.keys()], ['decline', 'accept'], 'a matching paired name alone adds no Always accept action');
+    panelAction('unlinked', 'decline'); emitTransfer('unlinked', 'declined');
+
+    emitOffer('linked', linked);
+    const {buttons} = feature._receivePanel._blocks.get('linked');
+    same([...buttons.keys()], ['decline', 'always-accept', 'accept'], 'Always accept is in the linked ask action row');
+    assert(buttons.get('always-accept').accessible_name === 'Always accept files from <Pixel>' &&
+        !buttons.get('always-accept').classes.has('andromeda-notification-primary') &&
+        buttons.get('accept').classes.has('andromeda-notification-primary'), 'Always accept names the phone and Accept stays primary');
+    let resolveTrust;
+    phones.trustWork = new Promise(resolve => { resolveTrust = resolve; });
+    const calls = service.calls.length;
+    panelAction('linked', 'always-accept');
+    panelAction('linked', 'always-accept');
+    same(phones.calls.splice(0), [['trust', 'pixel', true]], 'Always accept sets trust on the paired device once');
+    assert(service.calls.length === calls && feature._transfers.get('linked').state === 'offer',
+        'answer waits for the trust write to finish');
+    resolveTrust(true);
+    await flush();
+    same(service.calls.slice(calls), [['answer', 'linked', true]], 'Always accept then accepts the same offer');
+    feature._receivePanel.show();
+    panelAction('linked', 'cancel'); emitTransfer('linked', 'canceled');
+
+    emitOffer('lost-link', linked);
+    phones.trustWork = Promise.resolve(false);
+    const beforeFailure = service.calls.length;
+    panelAction('lost-link', 'always-accept');
+    await flush();
+    assert(service.calls.length === beforeFailure && feature._transfers.get('lost-link').state === 'offer',
+        'failed trust leaves the offer available for an ordinary answer');
+    panelAction('lost-link', 'decline'); emitTransfer('lost-link', 'declined');
+    phones.trustWork = null;
+}
+emitOffer('dismissed');
+const dismissedAsk = feature._receivePanel;
+dismissedAsk._chip.emit('key-press-event', key(clutter.KEY_Return));
+const pendingAccept = dismissedAsk._blocks.get('dismissed').buttons.get('accept');
+const callsBeforeEscape = service.calls.length;
+animationSettings.enable_animations = true;
+pendingAccept.press();
+dismissedAsk.actor.emit('captured-event', key(clutter.KEY_Escape));
+assert(!dismissedAsk.isOpen && pendingAccept.mapped, 'Escape closes the panel while Accept is still mapped');
+const pressCanceled = !pendingAccept.pressed;
+pendingAccept.release();
+assert(service.calls.length === callsBeforeEscape, 'releasing Accept after Escape does not answer the offer');
+assert(pressCanceled, 'Escape cancels the Accept press before release');
+pendingAccept.emit('clicked');
+assert(service.calls.length === callsBeforeEscape, 'a stale click after Escape does not answer the offer');
+advance(150);
+animationSettings.enable_animations = false;
+notificationSettings.set_boolean('show-banners', false);
+notificationSettings.set_boolean('show-banners', true);
+advance(0);
+assert(!dismissedAsk.actor.visible && main.panel.statusArea[receiveRole] === dismissedAsk._chip,
+    'a dismissed ask stays answerable from the chip after a blocker clears');
+dismissedAsk._chip.emit('key-press-event', key(clutter.KEY_Return));
+panelAction('dismissed', 'decline'); emitTransfer('dismissed', 'declined');
+emitOffer('one');
+const receiving = feature._receivePanel;
+const firstBlock = receiving._blocks.get('one');
+assert(receiving._unfocused && receiving._chip.accessible_name === 'Swoop Share, <Phone> wants to share' &&
+    firstBlock.title.text === '<Phone> wants to share' && firstBlock.content.chipValue.text === '1234' &&
+    keyFocus === appFocus && !grabActor && !eventFilters.size && postCount() === postsAfterUnlock,
+    'untrusted offer opens the card without focus, grab, filter, or notification');
+assert(!firstBlock.buttons.get('decline').classes.has('andromeda-notification-primary') &&
+    firstBlock.buttons.get('accept').classes.has('andromeda-notification-primary'), 'Decline is tonal and Accept is filled');
+receiving.actor.emit('captured-event', {type: () => clutter.EventType.BUTTON_PRESS});
+assert(!receiving._unfocused && grabActor === receiving.actor && keyFocus === receiving.actor,
+    'pressing inside promotes the existing panel without focusing its actions');
+const pointerAccept = firstBlock.buttons.get('accept');
+receiving.actor.emit('captured-event', key(clutter.KEY_Return));
+receiving.actor.emit('captured-event', {type: () => clutter.EventType.BUTTON_PRESS});
+pointerAccept.grab_key_focus();
+panelAction('one', 'accept');
+same(service.calls.at(-1), ['answer', 'one', true], 'Accept invokes the existing answer');
+emitTransfer('one', 'transferring', {done: 450, total: 1000});
+assert(firstBlock.title.text === 'Receiving from <Phone>' && firstBlock.content.progressBar._progress === 0.45 &&
+    firstBlock.content.progressLabel.text === '45%' && !firstBlock.content.chipRow &&
+    pointerAccept.dead && keyFocus === receiving.actor && postCount() === postsAfterUnlock,
+    'progress replaces the pointer-focused Accept and returns focus to the panel');
+{
+    const scroll = receiving._bodyScroll;
+    const cancel = firstBlock.buttons.get('cancel');
+    scroll.vadjustment = {lower: 0, upper: 240, page_size: 100, value: 0};
+    scroll.allocation = {y1: 0};
+    cancel.allocation = {y1: 0, y2: 40};
+    firstBlock.row.allocation = {y1: 140};
+    for (let parent = firstBlock.row.get_parent(); parent !== scroll; parent = parent.get_parent())
+        parent.allocation = {y1: 0};
+    cancel.grab_key_focus();
+    cancel.emit('key-focus-in');
+    advance(0);
+    assert(scroll.vadjustment.value === 0, 'focus waits for the replacement button to be painted');
+    shellGlobal.stage.paint();
+    advance(0);
+    assert(scroll.vadjustment.value === 80, 'focus scrolls using the stored allocations after paint');
+}
+for (const [state, extra, body] of [
+    ['done', {paths: ['/tmp/a.txt']}, 'From <Phone> · in Downloads'],
+    ['failed', {}, 'The connection to <Phone> was lost.'],
+    ['failed', {error: 'unsupported'}, "<Phone> sent something that can't be received on a computer."],
+    ['timed-out', {}, 'The transfer from <Phone> stalled.'],
+    ['no-space', {}, 'Not enough space in Downloads.'],
+    ['canceled', {}, '<Phone> canceled.'],
+]) {
+    const id = `accepted-${state}-${body}`;
+    emitOffer(id);
+    panelAction(id, 'accept');
+    const count = postCount();
+    emitTransfer(id, state, extra);
+    const result = feature._transfers.get(id).notification;
+    assert(result.postedAcknowledged && result.postedUrgency === 1 && !result.resident &&
+        result.body === body && postCount() === count + 1,
+    `${state} posts one acknowledged result at normal urgency`);
+    assert(state === 'done' || result.andromedaContent.badge === 'error' && !result.actions.length,
+        'failure has an error badge and no actions');
+}
+emitOffer('stall'); panelAction('stall', 'accept'); emitTransfer('stall', 'timed-out');
+assert(feature._transfers.get('stall').notification.body === 'The transfer from <Phone> stalled.',
+    'a timeout after Accept reports a stall');
+emitOffer('cancel-local', {trusted: true});
+const beforeCancel = postCount();
+panelAction('cancel-local', 'cancel'); panelAction('cancel-local', 'cancel');
+same(service.calls.at(-1), ['cancelTransfer', 'cancel-local'], 'Cancel invokes the existing daemon method');
+emitTransfer('cancel-local', 'canceled');
+assert(!feature._transfers.has('cancel-local') && postCount() === beforeCancel, 'local cancellation stays silent');
+
+const keyboardCancel = firstBlock.buttons.get('cancel');
+keyboardCancel.grab_key_focus();
+receiving.actor.emit('captured-event', key(clutter.KEY_Return));
+emitTransfer('one', 'done', {paths: ['/tmp/a file.txt']});
+assert(keyboardCancel.dead && keyFocus === receiving._focusOnShow() && keyFocus !== receiving.actor,
+    'replacing an action after keyboard input focuses the first available control');
+const received = feature._transfers.get('one').notification;
+assert(receiving.actor.visible && receiving._blocks.size === 8 && receiving._chipLabel.text === 'Received' &&
+    firstBlock.title.text === received.title && received.postedAcknowledged && received.postedUrgency === 1 &&
+    notificationSound(received, {notificationSounds: true, eventSounds: true, showBanners: true,
+        alreadySeen: false, now: 2000, lastSound: 0}) === null && !feature._receiveTimeout,
+    'results stack in the open panel and are posted without a banner or sound');
+action(received, 'Open');
+assert(launched.pop() === 'file:///tmp/a%20file.txt' && !feature._receivePanel && !feature._receiveTimeout &&
+    received.source.notifications.includes(received), 'Open launches a file URI and removes the result chip immediately');
+action(received, 'Show in Files'); same(shown.pop(), [['file:///tmp/a%20file.txt'], ''], 'ShowItems selects received file');
+emitTransfer('one', 'failed');
+assert(feature._transfers.get('one').notification === received && !received.dead,
+    'duplicate terminal updates cannot replace completion');
+emitOffer('many', {files: [{name: 'a'}, {name: 'b'}]}); emitTransfer('many', 'done', {paths: ['/tmp/a', '/tmp/b']});
+const many = feature._transfers.get('many').notification;
+same(many.actions.map(item => item.title), ['Show in Files'], 'many files have no Open action');
+action(many, 'Show in Files'); same(shown.pop()[0], ['file:///tmp/a', 'file:///tmp/b'], 'show all received files');
+feature._action(feature._transfers.get('many'), 'open');
+assert(!launched.length, 'direct Open cannot launch multiple files');
+const fileCases = [
+    ['photo.png', true], ['movie.mp4', true], ['song.mp3', true], ['document.pdf', true], ['notes.txt', true],
+    ['launcher.desktop', false], ['script.sh', false], ['script.py', false], ['program.exe', false],
+    ['program.AppImage', false], ['package.rpm', false], ['package.deb', false], ['unknown.andromeda-unknown', false],
+];
+for (const [name, allowed] of fileCases) {
+    const id = `file-${name}`, path = `/tmp/${name}`;
+    emitOffer(id, {files: [{name: 'misleading.txt'}]}); emitTransfer(id, 'done', {paths: [path]});
+    const record = feature._transfers.get(id);
+    same(record.notification.actions.map(item => item.title), ['Show in Files', ...(allowed ? ['Open'] : [])],
+        `received name determines Open eligibility: ${name}`);
+    if (allowed) {
+        action(record.notification, 'Open');
+        assert(launched.pop() === Gio.File.new_for_path(path).get_uri(), `safe file launches: ${name}`);
+    } else {
+        feature._action(record, 'open');
+        assert(!launched.length, `direct Open rejects unsafe file: ${name}`);
+    }
+    action(record.notification, 'Show in Files');
+    same(shown.pop(), [[Gio.File.new_for_path(path).get_uri()], ''], `received file remains selectable: ${name}`);
+}
+const oneRecord = feature._transfers.get('one');
+for (const [name, allowed] of fileCases) {
+    if (allowed) continue;
+    oneRecord.info.paths = [`/tmp/${name}`];
+    action(received, 'Open');
+    assert(!launched.length, `stale Open rechecks the received file name: ${name}`);
+}
+oneRecord.info.paths = ['/tmp/a.txt', '/tmp/b.txt'];
+action(received, 'Open'); assert(!launched.length, 'stale Open rechecks the file count');
+oneRecord.info.paths = ['/tmp/a file.txt'];
+emitOffer('text', {kind: 'text'}); emitTransfer('text', 'done', {text: '<b>private text</b>'});
+const text = feature._transfers.get('text').notification;
+same(text.actions.map(item => item.title), ['Copy'], 'received text only offers Copy');
+action(text, 'Copy'); assert(copied.pop() === '<b>private text</b>', 'Copy preserves literal text');
+emitOffer('url', {kind: 'url'}); emitTransfer('url', 'done', {text: 'https://example.test/a?b=1&c=2'});
+const url = feature._transfers.get('url').notification;
+action(url, 'Open link'); assert(launched.pop() === 'https://example.test/a?b=1&c=2', 'Open link launches the full URL');
+action(url, 'Copy'); assert(copied.pop() === 'https://example.test/a?b=1&c=2', 'URL Copy');
+for (const [text, allowed] of linkCases) {
+    const id = `url-${text}`;
+    emitOffer(id, {kind: 'url'}); emitTransfer(id, 'done', {text});
+    const record = feature._transfers.get(id);
+    same(record.notification.actions.map(item => item.title), ['Copy', ...(allowed ? ['Open link'] : [])],
+        `received URL actions: ${text}`);
+    if (allowed) {
+        action(record.notification, 'Open link');
+        assert(launched.pop() === text, `safe URL launches without rewriting: ${text}`);
+    } else {
+        feature._action(record, 'link');
+        assert(!launched.length, `direct Open link rejects unsafe URL: ${text}`);
+    }
+    action(record.notification, 'Copy'); assert(copied.pop() === (text ?? ''), `URL Copy remains available: ${text}`);
+}
+const urlRecord = feature._transfers.get('url');
+for (const [text, allowed] of linkCases) {
+    if (allowed) continue;
+    urlRecord.info.text = text;
+    action(url, 'Open link');
+    assert(!launched.length, `stale Open link rechecks URL parsing and scheme: ${text}`);
+}
+urlRecord.info.text = 'https://example.test/a?b=1&c=2';
+emitOffer('trusted', {trusted: true, deviceName: 'Paired phone'});
+const auto = feature._receivePanel;
+assert(!auto.actor.visible && auto._chipLabel.text === 'Receiving 0%' &&
+    !feature._transfers.get('trusted').notification, 'trusted receive starts without opening the panel or posting');
+emitTransfer('trusted', 'transferring', {done: 100, total: 1000});
+assert(auto._chipLabel.text === 'Receiving 10%', 'trusted progress updates the chip');
+emitTransfer('trusted', 'done', {paths: ['/tmp/trusted.txt']});
+assert(feature._transfers.get('trusted').notification.actions.length === 2, 'trusted completion has normal file actions');
+advance(9999);
+assert(feature._receivePanel === auto, 'the hidden result stays for just under 10 s');
+advance(1);
+assert(!feature._receivePanel && auto.actor.dead, 'the hidden result leaves after 10 s');
+{
+    const ids = ['dismiss-failure', 'dismiss-success'];
+    const history = ids.map(id => {
+        emitOffer(id, {trusted: true});
+        emitTransfer(id, id === 'dismiss-failure' ? 'failed' : 'done', {paths: ['/tmp/dismiss.txt']});
+        return feature._transfers.get(id).notification;
+    });
+    const panel = feature._receivePanel;
+    assert(!!feature._receiveTimeout, 'results in a closed panel arm the timer');
+    panel.show(false, false);
+    const [failure, success] = ids.map(id => panel._blocks.get(id).dismiss);
+    assert(!feature._receiveTimeout && [failure, success].every(button => !button.visible && button.can_focus &&
+        button.accessible_name === 'Dismiss' && button.child.icon_name === 'window-close-symbolic'),
+    'both result cards have an accessible dismiss control that starts hidden');
+    panel._blocks.get(ids[1]).buttons.get('show').grab_key_focus();
+    assert(success.visible && !failure.visible, 'focus in the result shows only its dismiss button');
+    success.grab_key_focus();
+    panel.actor.emit('captured-event', key(clutter.KEY_Return));
+    success.emit('clicked');
+    assert(!panel._blocks.has(ids[1]) && feature._receivePanel === panel && keyFocus === failure,
+        'dismissing one result keeps the other and moves focus to it');
+    failure.emit('clicked');
+    assert(!feature._receivePanel && !feature._receiveTimeout && !main.panel.statusArea[receiveRole] &&
+        history.every(item => item.acknowledged && item.source.notifications.includes(item)),
+    'dismissing the last result immediately releases the chip and leaves both quiet history entries');
+}
+emitTransfer('outgoing', 'connecting'); emitTransfer('outgoing', 'transferring'); emitTransfer('outgoing', 'done');
+emitTransfer('outgoing', 'failed');
+assert(!feature._transfers.has('outgoing'), 'outgoing signals do not create receive notifications');
+const beforeUnknown = sources.reduce((count, source) => count + source.notifications.length, 0);
+for (const state of ['transferring', 'done', 'no-space', 'failed', 'timed-out', 'canceled', 'declined']) {
+    for (let i = 0; i < 20; i++) emitTransfer(`preflight-${state}-${i}`, state, {error: '<secret>'});
+}
+assert(sources.reduce((count, source) => count + source.notifications.length, 0) === beforeUnknown &&
+    ![...feature._transfers.keys()].some(id => id.startsWith('preflight-')),
+    'pre-offer failures and unknown progress/completions never create notifications or tracking records');
+emitOffer('post-offer-error');
+const beforeOfferError = postCount();
+emitTransfer('post-offer-error', 'failed');
+assert(!feature._transfers.has('post-offer-error') && postCount() === beforeOfferError,
+    'a failed unanswered offer leaves no result');
+emitOffer('answer-error');
+service.failAnswer = true;
+panelAction('answer-error', 'accept'); await flush();
+const answerFailure = feature._transfers.get('answer-error').notification;
+assert(answerFailure.postedAcknowledged && answerFailure.title === "Couldn't receive the file" && !answerFailure.actions.length,
+    'failed consent method replaces the prompt with a fresh error');
+service.failAnswer = false;
+const nearbyRole = 'andromeda-quick-share-nearby';
+const nearbyActor = () => main.panel.statusArea[nearbyRole];
+const beforeNearby = postCount();
+service.state.visibility = 'hidden';
+service.emit('nearby');
+assert(!nearbyActor(), 'an existing receive chip blocks a nearby sighting');
+feature._endReceive(false);
+service.state.visibility = 'everyone';
+service.emit('nearby');
+assert(!nearbyActor(), 'visible devices ignore NearbySharing');
+service.state.visibility = 'hidden';
+notificationSettings.set_boolean('show-banners', false);
+service.emit('nearby');
+assert(!nearbyActor(), 'Do Not Disturb blocks a nearby sighting');
+notificationSettings.set_boolean('show-banners', true);
+layoutManager.panelBox.hide();
+service.emit('nearby');
+assert(!nearbyActor(), 'a hidden top bar blocks a nearby sighting');
+layoutManager.panelBox.show();
+secondaryMonitor.inFullscreen = true;
+service.emit('nearby');
+assert(!nearbyActor(), 'a fullscreen secondary monitor blocks a nearby sighting');
+secondaryMonitor.inFullscreen = false;
+service.emit('nearby');
+const nearbyShownAt = now;
+const nearby = nearbyActor();
+assert(nearby?.reactive && feature._nearbyChip._label.text === 'Device nearby' && postCount() === beforeNearby &&
+    rightBox.children.indexOf(nearby.container) === rightBox.children.indexOf(quickSettings.container) - 1,
+    'blocked sightings leave the window free for a nearby chip with no notification');
+const beforeVisibility = service.calls.length;
+let replyVisibility;
+service.visibilityWork = new Promise(resolve => { replyVisibility = resolve; });
+nearby.emit('key-press-event', key(clutter.KEY_Return));
+nearby.emit('key-press-event', key(clutter.KEY_Return));
+same(service.calls.slice(beforeVisibility), [['visibility', 'everyone-temporary']], 'nearby confirmation calls visibility once');
+advance(8000);
+assert(nearbyActor() === nearby && !nearby.reactive && feature._nearbyChip._label.text === 'Device nearby' &&
+    nearby.accessible_name === nearbySharingChip().accessibleName,
+    'nearby stays insensitive with its original copy while visibility is pending');
+replyVisibility(false);
+await flush();
+assert(nearby.reactive && nearby.can_focus && feature._nearbyChip._label.text === 'Device nearby' &&
+    nearby.accessible_name === nearbySharingChip().accessibleName && timers.get(feature._nearbyChip._timeout)?.ms === 8000,
+    'a failed visibility request restores nearby input and restarts its eight-second lifetime');
+advance(7999);
+assert(nearbyActor() === nearby, 'the restored chip stays through its new lifetime');
+delete service.visibilityWork;
+nearby.reactive = nearby.can_focus = false;
+nearby.emit('key-press-event', key(clutter.KEY_Return));
+same(service.calls.slice(beforeVisibility + 1), [['visibility', 'everyone-temporary']],
+    'a forwarded overflow key retries visibility with the chip nonreactive');
+service.state.visibility = 'everyone-temporary';
+service.emit('changed');
+assert(nearbyActor() === nearby && feature._nearbyChip._label.text === 'Device nearby',
+    'the property change can precede the successful visibility reply');
+await flush();
+assert(nearbyActor() === nearby && !nearby.reactive && feature._nearbyChip._label.text === 'Visible for 10 min' &&
+    nearby.accessible_name === nearbySharingChip().confirmName,
+    'the chip stays insensitive and confirms its own visibility change');
+advance(1999);
+assert(nearbyActor() === nearby, 'confirmation stays for two seconds');
+advance(1);
+assert(nearby.dead && !nearbyActor(), 'confirmation expires after two seconds');
+service.state.visibility = 'hidden';
+advance(nearbyShownAt + 599999 - now);
+service.emit('nearby');
+assert(!nearbyActor(), 'nearby limit lasts ten minutes');
+advance(1);
+service.emit('nearby');
+const heldNearby = nearbyActor();
+assert(heldNearby, 'a sighting is allowed again after ten minutes');
+heldNearby.hover = true;
+heldNearby.grab_key_focus();
+advance(8000);
+heldNearby.hover = false;
+heldNearby.emit('notify::hover');
+advance(1500);
+assert(nearbyActor() === heldNearby, 'nearby chip waits for focus to leave after hover ends');
+shellGlobal.stage.set_key_focus(null);
+advance(1499);
+assert(nearbyActor() === heldNearby, 'nearby chip stays through its grace period');
+advance(1);
+assert(heldNearby.dead && !nearbyActor(), 'nearby chip expires after hover and focus end');
+
+animationSettings.enable_animations = true;
+advance(600000);
+service.emit('nearby');
+const animatedNearby = nearbyActor();
+const nearbyBin = animatedNearby.container;
+assert(nearbyBin.width === 0 && !nearbyBin.get_transition('width') && !animatedNearby.reactive,
+    'the collapsed nearby chip waits for its first paint');
+const beforeArrival = service.calls.length;
+animatedNearby.emit('key-press-event', key(clutter.KEY_Return));
+assert(service.calls.length === beforeArrival, 'a forwarded key cannot confirm before nearby arrival');
+shellGlobal.stage.paint();
+same(nearbyBin.get_transition('width').curve, standardCurve, 'nearby grows on the shared width curve');
+advance(250);
+assert(!animatedNearby.reactive && animatedNearby.get_transition('opacity')?.duration === 100,
+    'nearby fades in after growing and stays insensitive');
+advance(100);
+assert(animatedNearby.reactive && timers.get(feature._nearbyChip._timeout)?.ms === 8000,
+    'nearby starts its eight-second lifetime after the fade');
+service.state.visibility = 'everyone';
+service.emit('changed');
+assert(nearbyBin.get_transition('width')?.target === 0 && animatedNearby.get_transition('opacity')?.target === 0,
+    'visibility changed elsewhere starts the animated leave');
+finishQuickShareChipLeaves();
+assert(animatedNearby.dead && !nearbyActor() && !leavingChips.size, 'the shared finish destroys a departing nearby chip');
+service.state.visibility = 'hidden';
+service.emit('changed');
+advance(600000);
+service.emit('nearby');
+const fullscreenNearby = nearbyActor();
+const pendingNearby = feature._nearbyChip;
+shellGlobal.stage.paint();
+advance(250);
+advance(100);
+service.visibilityWork = new Promise(resolve => { replyVisibility = resolve; });
+fullscreenNearby.emit('key-press-event', key(clutter.KEY_Return));
+secondaryMonitor.inFullscreen = true;
+display.emit('in-fullscreen-changed');
+assert(fullscreenNearby.dead && !nearbyActor() && !leavingChips.size,
+    'entering fullscreen on the secondary monitor immediately destroys the nearby chip');
+replyVisibility(true);
+await flush();
+assert(!nearbyActor() && !pendingNearby._timeout, 'a visibility reply after destruction leaves the chip gone');
+delete service.visibilityWork;
+secondaryMonitor.inFullscreen = false;
+display.emit('in-fullscreen-changed');
+animationSettings.enable_animations = false;
+
+const emitThumbnail = (handle, ...uris) => {
+    for (const callback of [...thumbnailSignals.values()])
+        callback(null, null, null, null, 'Ready', new GLib.Variant('(uas)', [handle, uris]));
+};
+function receiveThumbnail(id, path, metadata) {
+    thumbnailFiles.set(path, metadata);
+    emitOffer(id, {files: [{name: GLib.path_get_basename(path)}]});
+    emitTransfer(id, 'done', {paths: [path]});
+    const notification = feature._transfers.get(id).notification;
+    assert(!notification.andromedaContent.tile.thumbnail, 'initial result shows a glyph');
+    return notification;
+}
+const cached = {valid: true, path: '/tmp/thumbnails/cached.png'};
+const cachedCard = receiveThumbnail('cached-image', '/tmp/cached-image.jpg', cached);
+cached.query();
+assert(cachedCard.andromedaContent.tile.thumbnail &&
+    cachedCard.andromedaContent.tile.gicon.get_file().get_path() === cached.path &&
+    !thumbnailRequests.length && feature._receivePanel._blocks.get('cached-image').content.tileInfo.thumbnail,
+    'valid cached PNG updates the quiet history and receive panel without a D-Bus request');
+const missing = {valid: false};
+const queued = receiveThumbnail('queued-image', '/tmp/queued-image.png', missing);
+missing.query();
+const request = thumbnailRequests.at(-1);
+const uri = 'file:///tmp/queued-image.png';
+same(request.args, [[uri], ['image/png'], 'large', 'default', 0], 'request one large PNG');
+emitThumbnail(611, 'file:///tmp/other.png');
+emitThumbnail(612, uri);
+request.reply(612);
+assert(queued.andromedaContent.tile.thumbnail &&
+    /thumbnails\/large\/[a-f0-9]{32}\.png$/.test(queued.andromedaContent.tile.gicon.get_file().get_path()) &&
+    !thumbnailSignals.size, 'early Ready uses the matching cache entry');
+const absent = {valid: false};
+const absentCard = receiveThumbnail('absent-video', '/tmp/absent-video.mp4', absent);
+absent.query();
+const absentRequest = thumbnailRequests.at(-1);
+absentRequest.reply(613);
+advance(4999);
+assert(thumbnailSignals.size === 1 && !absentCard.andromedaContent.tile.thumbnail, 'thumbnail wait stays capped');
+advance(1);
+emitThumbnail(613, 'file:///tmp/absent-video.mp4');
+assert(absentRequest.token.is_cancelled() && !thumbnailSignals.size && !absentCard.andromedaContent.tile.thumbnail,
+    'deadline keeps glyph and removes the listener');
+const dismissed = {valid: false};
+const dismissedCard = receiveThumbnail('dismissed-image', '/tmp/dismissed-image.png', dismissed);
+dismissed.query();
+const dismissedRequest = thumbnailRequests.at(-1);
+dismissedCard.destroy();
+assert(!dismissedRequest.token.is_cancelled(), 'the receive panel can still use the thumbnail after history is dismissed');
+feature._endReceive();
+dismissedRequest.reply(614);
+assert(dismissedRequest.token.is_cancelled() && !thumbnailSignals.size && !timers.size &&
+    !dismissedCard.andromedaContent.tile.thumbnail, 'dismissal cancels all thumbnail work');
+const disabling = {valid: false};
+receiveThumbnail('disabling-image', '/tmp/disabling-image.png', disabling);
+disabling.query();
+const pendingReceive = feature._receivePanel;
+assert(feature._receiveTimeout && thumbnailSignals.size === 1, 'disable fixture has a result timeout and pending thumbnail');
+const token = feature._cancellable;
+settings.set_boolean('quick-share-enabled', false);
+feature.disable();
+assert(!Object.hasOwn(wifiToggle, '_shouldShowDevice') && wifiToggle._shouldShowDevice === stockWifiFilter &&
+    wifiToggle._items.has(station) && wifiToggle.activeCount === 3 && enabledWifiFilter(station),
+    'disable restores the stock Wi-Fi filter and count, including for a retained callback');
+assert(!quickShareAvailable() && !await shareWithQuickShare(selection.paths), 'disable withdraws the entry');
+same(service.calls.at(-1), ['disable', true], 'off removes daemon feature');
+feature.disable();
+assert(!service.signals.size && !notificationSettings.signals.size && token.is_cancelled() && !timers.size && !thumbnailSignals.size && sources.every(source => source.dead) &&
+    !settings.signals.size && !phones.signals.size && !phones.enabled &&
+    indicator.dead && tile.dead && tile.menu.dead && page.actor.dead && !feature._transfers.size,
+    'disable releases all signals, notification sources, actors, requests and GLib sources');
+assert(pendingReceive.actor.dead && pendingReceive._chip.dead && !main.panel.statusArea[receiveRole] && !theme.signals.size &&
+    !service.calls.some(([method, id]) => method === 'cancelTransfer' && id === 'pending'), 'teardown removes the receive UI without requesting Cancel');
+const callCount = service.calls.length;
+service.emit('incoming', 'late', offer); action(url, 'Copy');
+assert(service.calls.length === callCount && !copied.length, 'late events and stale actions cannot outlive disable');
+settings.set_boolean('quick-share-enabled', true);
+feature.enable();
+assert(!wifiToggle._shouldShowDevice(station) && enabledWifiFilter(station),
+    're-enable installs a new filter and leaves the old callback using stock behavior');
+assert(quickShareAvailable(), 're-enable restores the share entry');
+assert(feature._tile && feature._tile !== tile && !feature._service.calls.length, 're-enable restores an idle tile');
+const secondService = feature._service;
+secondService.emit('nearby');
+assert(!nearbyActor(), 'nearby rate limit survives lock or feature re-enable');
+
+// Exercise the actual panel against actor doubles, including focus and cleanup.
+const device = updateQuickShareDevices([], nearbyPath('test'), {id: 'test', name: '<Test phone>', type: 'phone'})[0];
+const localSendDevice = updateQuickShareDevices([], nearbyPath('local'), {
+    id: 'local', name: '<iPhone>', type: 'phone', protocol: 'localsend',
+})[0];
+{
+    const adapter = new FeatureService();
+    const panel = new SharePanel(adapter, folderSelection, feature._gicon,
+        {gicon: quickShareTileIcon('text-x-generic-symbolic'), count: 2}, () => {});
+    panel.start();
+    await flush();
+    assert(panel._hint.visible && panel._hint.text === QUICK_SHARE_HINT && !panel._computerHint.visible,
+        'the network and visibility hint shows immediately');
+    advance(19999);
+    assert(!panel._computerHint.visible, 'the second hint waits for twenty seconds');
+    advance(1);
+    assert(panel._computerHint.visible && panel._computerHint.text === QUICK_SHARE_COMPUTER_HINT,
+        'the second hint names computer clients');
+    adapter.state.hiddenNearby = 1;
+    adapter.emit('changed');
+    assert(!panel._computerHint.visible && panel._hiddenPhoneCard.visible, 'hidden phones take precedence over the second hint');
+    adapter.state.hiddenNearby = 0;
+    adapter.emit('changed');
+    adapter.devices = [device];
+    adapter.emit('devices-changed');
+    advance(20000);
+    assert(!panel._computerHint.visible, 'a device row cancels the second hint');
+    panel._deviceRows.get(device.path).emit('clicked');
+    await flush();
+    same(adapter.calls.find(call => call[0] === 'sendFiles'), ['sendFiles', device.id, folderSelection.paths],
+        'nearby folder sends supply the original folder paths');
+    assert(!panel._hint.visible && !panel._computerHint.visible, 'picking hides the discovery hints');
+    adapter.emit('transfer', 'outgoing-id', 'transferring', {done: 50, total: 100});
+    advance(2999);
+    assert(!panel._timeLeft.visible, 'send panel waits for a useful estimate');
+    advance(1);
+    assert(panel._timeLeft.visible && panel._timeLeft.text === 'About 3 seconds left', 'estimate appears even between progress signals');
+    adapter.emit('transfer', 'outgoing-id', 'done', {});
+    assert(!panel._timeLeft.visible, 'terminal result clears the estimate');
+    panel.destroy();
+}
+for (const terminal of ['done', 'declined', 'timed-out', 'no-space', 'failed', 'canceled']) {
+    const adapter = new FeatureService();
+    adapter.devices = [device];
+    adapter.state.hiddenNearby = 1;
+    const panel = new SharePanel(adapter, selection,
+        feature._gicon, {gicon: quickShareTileIcon('text-x-generic-symbolic'), count: selection.paths.length}, () => {});
+    assert(!adapter.calls.length && !panel.actor.visible, 'constructing the panel does not start discovery');
+    panel.start(true);
+    await flush();
+    assert(adapter.calls.filter(call => call[0] === 'startDiscovery').length === 1 &&
+        panel._deviceRows.size === 1 && keyFocus === panel._closeButton, 'open starts discovery and supplies keyboard focus');
+    assert(panel._hiddenPhoneCard.visible && panel._endButton.visible && panel._endButton.label === 'End Swoop Share' &&
+        !panel._doneButton.visible, 'open shows a cached hidden phone count and End Quick Share while looking');
+    const row = panel._deviceRows.get(device.path);
+    assert(row.accessible_name === '<Test phone>, Phone' && row._titleLabel.text === '<Test phone>', 'accessible device name is literal');
+    row.grab_key_focus();
+    adapter.devices = []; adapter.emit('devices-changed');
+    assert(row.dead && keyFocus === panel._closeButton && !panel._deviceRows.size, 'removing a focused device preserves focus');
+    adapter.devices = [device]; adapter.emit('devices-changed');
+    const pick = panel._deviceRows.get(device.path);
+    pick.emit('clicked'); pick.emit('clicked');
+    assert(!panel._hiddenPhoneCard.visible, 'picking a device immediately hides the hidden phone card');
+    await flush();
+    assert(adapter.calls.filter(call => call[0] === 'sendFiles').length === 1 && panel._transferId === 'outgoing-id', 'one click starts one send with returned id');
+    same(adapter.calls.find(call => call[0] === 'sendFiles'), ['sendFiles', 'test', selection.paths], 'panel submits chosen device id and files');
+    assert(!panel._scroll.visible && keyFocus === panel._closeButton && panel._spinner.playing && panel._endButton.visible,
+        'pick hides list, retains Close focus, and keeps End Quick Share');
+    adapter.emit('transfer', 'other-id', 'failed', {});
+    assert(panel._sendState === 'connecting', 'unrelated transfer cannot change the panel');
+    adapter.emit('transfer', 'outgoing-id', 'waiting', {pin: '4321'});
+    assert(panel._pinLabel.text === '4321' && panel._pinLabel.visible && panel._endButton.visible &&
+        panel._message.text === 'Confirm the code appears on <Test phone>', 'PIN and consent state');
+    adapter.emit('transfer', 'outgoing-id', 'transferring', {done: 42, total: 100});
+    assert(panel._progress.visible && panel._progress._progress === 0.42 && panel._message.text === 'Sending… 42%' &&
+        !panel._pinLabel.visible && !panel._spinner.playing && panel._endButton.visible, 'progress replaces code and spinner');
+    adapter.emit('transfer', 'outgoing-id', terminal, {});
+    const finalText = quickShareDialogState(terminal, device.name).message;
+    assert(panel._message.text === finalText && panel._doneButton.visible && panel._doneButton.label === 'Done' &&
+        !panel._endButton.visible && !panel._progress.visible && panel._resultIcon.visible &&
+        panel.actor.height === -1 && !panel._spinner.playing, `terminal layout: ${terminal}`);
+    adapter.state.hiddenNearby = 2; adapter.emit('changed');
+    assert(!panel._hiddenPhoneCard.visible, `hidden phone updates leave the card hidden in terminal state ${terminal}`);
+    adapter.emit('transfer', 'outgoing-id', 'failed', {});
+    assert(panel._message.text === finalText, 'terminal result survives late signals');
+    panel._doneButton.emit('clicked');
+    assert(panel.actor.dead && !adapter.signals.size && adapter.calls.filter(call => call[0] === 'stopDiscovery').length === 1 &&
+        !adapter.calls.some(call => call[0] === 'cancelTransfer'), 'Done stops discovery without canceling a finished transfer');
+}
+for (const [error, message] of [
+    ['pin-required', 'Turn off the PIN in LocalSend on <iPhone>'],
+    ['busy', '<iPhone> is busy with another transfer'],
+]) {
+    const adapter = new FeatureService();
+    adapter.devices = [device, localSendDevice];
+    const panel = new SharePanel(adapter, selection, feature._gicon,
+        {gicon: quickShareTileIcon('text-x-generic-symbolic'), count: selection.paths.length}, () => {});
+    panel.start();
+    await flush();
+    const row = panel._deviceRows.get(localSendDevice.path);
+    assert(row._titleLabel.text === '<iPhone>' && row._typeLabel.text === 'LocalSend' &&
+        row._typeLabel.style_class === panel._deviceRows.get(device.path)._typeLabel.style_class &&
+        row.accessible_name === '<iPhone>, LocalSend', 'the LocalSend row uses the same subtitle style as Quick Share');
+    row.emit('clicked');
+    await flush();
+    adapter.emit('transfer', 'outgoing-id', 'waiting', {});
+    assert(panel._message.text === 'Waiting for <iPhone> to accept…' && !panel._pinLabel.visible, 'LocalSend waits without a code');
+    adapter.emit('transfer', 'outgoing-id', 'failed', {error});
+    assert(panel._message.text === message && panel._doneButton.visible, `LocalSend failure text: ${error}`);
+    panel.destroy();
+}
+for (const pending of [false, true]) {
+    const adapter = new FeatureService();
+    let reply;
+    if (pending) adapter.sendWork = new Promise(resolve => { reply = resolve; });
+    const panel = new SharePanel(adapter, selection,
+        feature._gicon, {gicon: quickShareTileIcon('text-x-generic-symbolic'), count: selection.paths.length}, () => {});
+    panel.start(); panel._send(device); await flush();
+    if (!pending)
+        adapter.emit('transfer', 'outgoing-id', 'transferring', {done: 25, total: 100});
+    panel._endButton.emit('clicked');
+    if (pending) reply('late-id');
+    await flush();
+    same(adapter.calls.filter(call => call[0] === 'cancelTransfer'), [['cancelTransfer', pending ? 'late-id' : 'outgoing-id']],
+        `End Quick Share cancels an active or not-yet-replied send exactly once: ${pending}`);
+    assert(adapter.calls.filter(call => call[0] === 'stopDiscovery').length === 1 && !adapter.signals.size,
+        'End Quick Share tears down discovery and signals');
+}
+{
+    const adapter = new FeatureService();
+    let reply;
+    adapter.sendWork = new Promise(resolve => { reply = resolve; });
+    const panel = new SharePanel(adapter, selection,
+        feature._gicon, {gicon: quickShareTileIcon('text-x-generic-symbolic'), count: selection.paths.length}, () => {});
+    panel.start(); panel._send(device);
+    adapter.emit('transfer', 'outgoing-id', 'waiting', {pin: '9876'});
+    reply('outgoing-id'); await flush();
+    assert(panel._sendState === 'waiting' && panel._pinLabel.text === '9876', 'panel recovers its own signal sent before the method reply');
+    panel.destroy();
+    assert(!adapter.signals.size && adapter.calls.some(call => call[0] === 'cancelTransfer'), 'external destroy also cancels and releases subscriptions');
+}
+for (const failBeforeReply of [false, true]) {
+    const adapter = new FeatureService();
+    let reply;
+    adapter.discoveryWork = new Promise(resolve => { reply = resolve; });
+    Object.assign(adapter.state, {error: true, discoveryFailed: true});
+    const panel = new SharePanel(adapter, selection,
+        feature._gicon, {gicon: quickShareTileIcon('text-x-generic-symbolic'), count: selection.paths.length}, () => {});
+    panel.start();
+    adapter.emit('changed');
+    assert(panel._spinner.playing && !panel._doneButton.visible, 'a stale Avahi failure cannot fail a pending discovery retry');
+    Object.assign(adapter.state, {discoveryFailed: false, discovering: true});
+    adapter.emit('changed');
+    if (failBeforeReply) {
+        adapter.state.discoveryFailed = true;
+        adapter.emit('changed');
+    }
+    reply(true);
+    await flush();
+    if (!failBeforeReply) {
+        assert(panel._spinner.playing && !panel._doneButton.visible, 'a healthy retry keeps looking despite a root error');
+        adapter.state.discoveryFailed = true;
+        adapter.emit('changed');
+    }
+    assert(panel._sendState === 'failed' && panel._doneButton.visible, 'a failure from the current browse ends the search');
+    panel.destroy();
+}
+{
+    const adapter = new FeatureService();
+    adapter.failDiscovery = true;
+    adapter.state.hiddenNearby = 1;
+    const panel = new SharePanel(adapter, selection,
+        feature._gicon, {gicon: quickShareTileIcon('text-x-generic-symbolic'), count: selection.paths.length}, () => {});
+    panel.start();
+    assert(panel._hiddenPhoneCard.visible, 'a cached count can show the card before discovery replies');
+    await flush();
+    assert(panel._message.text === "Couldn't send. Try again." && panel._doneButton.visible && panel._doneButton.label === 'Done', 'discovery failure uses plain terminal state');
+    assert(!panel._hiddenPhoneCard.visible, 'discovery failure hides a visible card without a device pick');
+    panel.destroy();
+}
+{
+    const adapter = new FeatureService();
+    const panel = new SharePanel(adapter, selection,
+        feature._gicon, {gicon: quickShareTileIcon('text-x-generic-symbolic'), count: selection.paths.length}, () => {});
+    panel.start();
+    await flush();
+    const card = panel._hiddenPhoneCard;
+    adapter.state.discovering = true; adapter.emit('changed');
+    assert(!card.visible, 'zero hidden phones leaves the card hidden while looking');
+    adapter.state.hiddenNearby = 1; adapter.emit('changed');
+    assert(card.visible && !panel._scroll.visible, 'one hidden phone shows the card without an empty device list');
+    const [circle, labels] = card.get_children();
+    const [title, body] = labels.get_children();
+    assert(title.text === 'A phone nearby is hidden' &&
+        body.text === 'It only accepts files from its contacts. On the phone, open Quick Share and choose Everyone.' &&
+        circle.child.icon_name === 'phone-symbolic', 'hidden phone card shows the specified copy and phone icon');
+    assert(!card.can_focus && !card.reactive && card.accessible_role === panelRoles.GROUPING &&
+        card.accessible_name === `${title.text}. ${body.text}`, 'hidden phone card exposes the text as a named group');
+    assert([title, body].every(actor => actor.clutter_text.line_wrap && actor.clutter_text.ellipsize === 0),
+        'hidden phone text wraps without ellipsizing');
+    for (const wrapped of [body, panel._hint, panel._computerHint, panel._pinLabel])
+        same(wrapped.vfunc_get_preferred_width(-1), [12, 12], 'wrapping text uses its minimum as its natural width');
+    adapter.devices = [device]; adapter.emit('devices-changed');
+    const content = panel._content.get_children();
+    assert(card.visible && panel._scroll.visible && content[content.indexOf(panel._scroll) + 1] === card,
+        'the card is directly below the device list when a device appears');
+    adapter.state.hiddenNearby = 0; adapter.emit('changed');
+    assert(!card.visible && panel._scroll.visible, 'a live reset to zero hides the card and keeps the device list');
+    adapter.state.hiddenNearby = 2; adapter.emit('changed');
+    assert(card.visible, 'a positive count shows the card again while looking');
+    adapter.state.discovering = false; adapter.emit('changed');
+    assert(!panel._spinner.playing && panel._message.text === 'No nearby devices found' && !panel._doneButton.visible,
+        'daemon discovery expiry stops the spinner without restarting discovery');
+    assert(!card.visible, 'discovery expiry hides the card even if a count is still cached');
+    panel.destroy();
+}
+for (const pending of [false, true]) {
+    const adapter = new FeatureService();
+    let reply;
+    if (pending) adapter.sendWork = new Promise(resolve => { reply = resolve; });
+    const panel = new SharePanel(adapter, selection,
+        feature._gicon, {gicon: quickShareTileIcon('text-x-generic-symbolic'), count: selection.paths.length}, () => {});
+    panel.start(); panel._send(device); await flush();
+    Object.assign(adapter.state, {error: true, discoveryFailed: true});
+    adapter.emit('changed');
+    assert(panel._sendState === 'connecting' && !adapter.calls.some(call => call[0] === 'cancelTransfer'),
+        'a discovery failure after a device pick leaves the send active');
+    adapter.state.connected = false;
+    adapter.emit('changed');
+    if (pending) reply('outgoing-id');
+    await flush();
+    assert(panel._doneButton.visible && panel._doneButton.label === 'Done' && adapter.calls.filter(call => call[0] === 'cancelTransfer').length === 1,
+        `service failure cancels an active/pending send before showing Done: ${pending}`);
+    panel.destroy();
+    assert(adapter.calls.filter(call => call[0] === 'cancelTransfer').length === 1, 'closing a local failure does not cancel twice');
+}
+
+// Exercise panel visibility through the feature, including the shared notification source.
+const chipRole = 'andromeda-quick-share-send';
+const openSend = async (files = selection) => {
+    secondService.states.clear();
+    assert(feature._showSendPanel(files), 'one share is queued');
+    advance(50);
+    await flush();
+    return feature._sendPanel;
+};
+const pickDevice = async (panel, target = device) => {
+    panel._deviceRows.get(target.path).emit('clicked');
+    await flush();
+};
+const posts = () => notificationEvents.filter(([kind]) => kind === 'post').map(([, notification]) => notification);
+const previousFocus = new Actor();
+secondService.devices = [device];
+{
+    const linkedPhones = feature._phones;
+    const sameName = {...device, path: nearbyPath('same-name'), name: pairedPhone.name};
+    const caseDiffers = {...device, path: nearbyPath('different-case'), name: pairedPhone.name.toLowerCase()};
+    const localSameName = {...localSendDevice, name: pairedPhone.name};
+    secondService.devices = [device, sameName, caseDiffers, localSameName];
+    linkedPhones.update([pairedPhone]);
+    const panel = await openSend(folderSelection);
+    const rows = () => panel._deviceList.get_children().map(row => row._device.path);
+    const nearbyRows = [device.path, sameName.path, caseDiffers.path, localSameName.path];
+    const linkedRows = [pairedPhone.path, device.path, caseDiffers.path, localSameName.path];
+    same(rows(), linkedRows, 'the linked row only replaces the exact-name Quick Share row');
+    const linkedRow = panel._deviceRows.get(pairedPhone.path);
+    assert(linkedRow._titleLabel.text === pairedPhone.name && linkedRow._typeLabel.text === 'Phone · Linked' &&
+        linkedRow._typeIcon.icon_name === 'phone-symbolic' && linkedRow.style_class.endsWith('-first') &&
+        secondService.calls.at(-1)[0] === 'startDiscovery', 'the linked row shows paired identity and keeps discovery running');
+    linkedPhones.update([{...pairedPhone, connected: false, reachable: true}]);
+    same(rows(), nearbyRows, 'reachability alone restores the nearby row');
+    linkedPhones.update([{...pairedPhone, paired: false}]);
+    same(rows(), nearbyRows, 'an unpaired connection never shows the linked row');
+    linkedPhones.update([pairedPhone]);
+    same(rows(), linkedRows, 'reconnecting inserts the linked row ahead of existing rows');
+    settings.set_boolean('phone-enabled', false);
+    same(rows(), nearbyRows, 'turning Phone Link off restores the full nearby list');
+    settings.set_boolean('phone-enabled', true);
+    linkedPhones.update([pairedPhone]);
+    let reply;
+    linkedPhones.sendWork = new Promise(resolve => { reply = resolve; });
+    panel._deviceRows.get(pairedPhone.path).emit('clicked');
+    assert(panel._message.text === 'Sending to <Pixel>…' && !panel._pinLabel.visible, 'linked pick starts with the send status and no PIN');
+    same(linkedPhones.calls, [['send', 'pixel', folderSelection.paths]], 'linked pick sends the original folder selection');
+    assert(secondService.calls.at(-1)[0] === 'startDiscovery', 'linked pick never invokes nearby SendFiles');
+    secondService.emit('transfer', 'linked-id', 'connecting', {linked: true, deviceName: pairedPhone.name});
+    secondService.state.error = true; secondService.emit('changed');
+    assert(panel._sendState === 'connecting', 'discovery error leaves the linked transfer running');
+    secondService.state.error = false;
+    secondService.emit('transfer', 'linked-id', 'transferring', {linked: true, done: 45, total: 100});
+    reply('linked-id'); await flush();
+    assert(panel._transferId === 'linked-id' && panel._message.text === 'Sending… 45%' &&
+        panel._progress.visible && !panel._pinLabel.visible, 'linked send uses shared progress even when signals beat the method reply');
+    const before = posts().length;
+    panel.hide();
+    secondService.emit('transfer', 'linked-id', 'done', {linked: true});
+    assert(panel.actor.dead && posts().length === before + 1 && posts().at(-1).title === 'Sent to <Pixel>',
+        'hidden linked send uses the existing terminal notification');
+    assert(linkedPhones.signals.size === 1, 'closing the panel disconnects its Phone Link watcher');
+    linkedPhones.update([]);
+    secondService.devices = [device];
+}
+for (const hide of [
+    () => press(null),
+    panel => assert(panel._keyPress(key(clutter.KEY_Escape)) === clutter.EVENT_STOP, 'Escape is consumed'),
+    panel => panel._chip.emit('key-press-event', key(clutter.KEY_space)),
+    panel => panel._closeButton.emit('clicked'),
+]) {
+    previousFocus.grab_key_focus();
+    const panel = await openSend();
+    assert(panel.actor.parent === layoutManager.uiGroup &&
+        main.panel.statusArea[chipRole] === panel._chip && rightBox.children[0] === panel._chip.container &&
+        rightBox.children[1] === quickSettings.container, 'panel is ordinary chrome and chip precedes Quick Settings');
+    assert(panel._chip.accessible_name === 'Swoop Share, looking for devices' && panel._closeButton.accessible_name === 'Close',
+        'chip announces discovery and the X is named Close');
+    press(panel._closeButton);
+    press(panel._chip);
+    assert(panel.actor.visible && eventFilters.size === 1, 'presses inside the panel or chip leave the outside filter armed');
+    const calls = secondService.calls.length;
+    const count = posts().length;
+    const row = panel._deviceRows.get(device.path);
+    hide(panel);
+    assert(secondService.calls.length === calls && feature._sendPanel === panel && main.panel.statusArea[chipRole] === panel._chip &&
+        !panel.actor.visible && !eventFilters.size && !panel._spinner.playing && keyFocus === previousFocus,
+    'hiding while looking keeps discovery and the chip, stops the spinner, and restores focus');
+    panel._chip.emit('key-press-event', key(clutter.KEY_Return));
+    assert(panel.actor.visible && panel._deviceRows.get(device.path) === row && !row.dead && panel._spinner.playing &&
+        keyFocus === panel._closeButton && secondService.calls.length === calls,
+    'reopening keeps the device rows, resumes the spinner, and focuses the first control');
+    panel._endButton.emit('clicked');
+    same(secondService.calls.slice(calls), [['stopDiscovery']], 'End Quick Share while looking stops discovery once');
+    assert(!feature._sendPanel && !main.panel.statusArea[chipRole] && !eventFilters.size &&
+        panel.actor.dead && panel._chip.dead && posts().length === count, 'End Quick Share removes the panel and chip silently');
+}
+{
+    const panel = await openSend();
+    panel.hide();
+    const calls = secondService.calls.length;
+    secondService.state.discovering = false;
+    secondService.emit('changed');
+    assert(feature._sendPanel === panel && main.panel.statusArea[chipRole] === panel._chip &&
+        !panel.actor.visible && secondService.calls.length === calls, 'discovery expiry while hidden keeps the share and chip');
+    panel.show();
+    assert(panel._message.text === 'No nearby devices found' && !panel._spinner.playing && panel._endButton.visible,
+        'reopening after expiry shows the current state with End Quick Share');
+    panel._endButton.emit('clicked');
+}
+{
+    const panel = await openSend();
+    secondService.devices = [device, ...devices.slice(0, 2)];
+    secondService.emit('devices-changed');
+    const shapes = () => [...panel._deviceRows.values()].map(row => row.style_class.split('-').at(-1));
+    same(shapes(), ['first', 'middle', 'last'], 'device list uses joined row corners');
+    const lastRow = [...panel._deviceRows.values()].at(-1);
+    panel._deviceList.allocation = {y1: 0};
+    panel._scroll.vadjustment = {lower: 0, upper: 196, page_size: 120, value: 0};
+    lastRow.allocation = {y1: 132, y2: 196};
+    lastRow.emit('key-focus-in');
+    assert(panel._scroll.vadjustment.value === 76, 'keyboard focus scrolls the row into the viewport');
+    secondService.devices = [device];
+    secondService.emit('devices-changed');
+    same(shapes(), ['only'], 'removing devices restores the single-row corners');
+    panel._content.naturalHeight = 1000;
+    panel._scroll.naturalHeight = 900;
+    for (const scale of [1, 2]) {
+        theme.scale_factor = scale;
+        for (const [natural, width] of [[140, 288], [260, 300], [400, 344]]) {
+            panel._content.naturalWidth = natural * scale;
+            panel._position();
+            assert(panel.actor.width === width * scale && panel.actor.x === area.x + area.width - (width + 8) * scale &&
+                panel.actor.y === 46 + 8 * scale && panel.actor.height === area.height - 16 * scale,
+            `panel follows content within its width range and is right-aligned at scale ${scale}: ${natural}`);
+        }
+        assert(panel._scroll.style === `max-height: ${(area.height - 56 * scale - 100) / scale}px;`,
+            'device list gets the space left by the other rows');
+        const savedWidth = area.width;
+        area.width = 280 * scale;
+        panel._position();
+        assert(panel.actor.width === 264 * scale, `the work area can cap the panel below its normal minimum at scale ${scale}`);
+        area.width = savedWidth;
+    }
+    theme.scale_factor = 1;
+    const calls = secondService.calls.length;
+    await pickDevice(panel);
+    const chip = panel._chip;
+    assert(chip.accessible_name === 'Swoop Share, sending', 'chip announces the send after selection');
+    panel._keyPress(key(clutter.KEY_Escape));
+    assert(!panel.actor.visible && !eventFilters.size && feature._sendPanel === panel &&
+        main.panel.statusArea[chipRole] === chip && !panel._spinner.playing && keyFocus === previousFocus,
+    'Escape after a pick hides the panel, releases focus, and keeps the transfer and chip');
+    same(secondService.calls.slice(calls), [['sendFiles', device.id, selection.paths]], 'hiding leaves the adapter alone');
+    secondService.emit('transfer', 'outgoing-id', 'transferring', {done: 61, total: 100});
+    assert(chip.accessible_name === 'Swoop Share, sending, 61 percent' && panel._chipLabel.text === 'Sending 61%' &&
+        panel._chipWidthLabel.text === 'Sending 100%' && panel._chipWidthLabel.opacity === 0 && panel._chipWidthLabel.visible,
+    'the hidden send panel updates the chip and the twin reserves room for all percentages');
+    chip.grab_key_focus();
+    chip.emit('key-press-event', key(clutter.KEY_Return));
+    assert(panel.actor.visible && panel._progress._progress === 0.61 && keyFocus === panel._closeButton && eventFilters.size === 1,
+        'Enter on the chip opens the latest progress and brings focus inside');
+    panel._keyPress(key(clutter.KEY_Escape));
+    assert(!panel.actor.visible && keyFocus === chip, 'Escape returns keyboard focus to the chip that reopened the panel');
+    chip.emit('key-press-event', key(clutter.KEY_Return));
+    chip.emit('button-press-event', {get_button: () => clutter.BUTTON_PRIMARY});
+    assert(!panel.actor.visible && !eventFilters.size, 'chip click hides an active send');
+    assert(!await shareWithQuickShare(['/tmp/another-file']) && feature._sendPanel === panel && panel.actor.visible,
+        'a second entry opens the busy panel without replacing the selection');
+    const count = posts().length;
+    secondService.emit('transfer', 'outgoing-id', 'done', {});
+    assert(posts().length === count && panel._doneButton.visible && keyFocus === panel._doneButton &&
+        main.panel.statusArea[chipRole] === chip, 'a shown terminal result keeps the chip and shows Done without a notification');
+    assert(panel._chipLabel.text === 'Swoop Share' && !panel._chipWidthLabel.visible, 'terminal send restores the ordinary chip');
+    const callsAtResult = secondService.calls.length;
+    panel.hide();
+    same(secondService.calls.slice(callsAtResult), [['stopDiscovery']], 'terminal hide ends without canceling');
+    assert(!feature._sendPanel && !main.panel.statusArea[chipRole] && !eventFilters.size &&
+        keyFocus === previousFocus && posts().length === count, 'terminal hide removes the chip and restores focus silently');
+}
+for (const [state, title, error] of [
+    ['done', 'Sent to <Test phone>'], ['declined', '<Test phone> declined'],
+    ['timed-out', "<Test phone> didn't answer"], ['failed', "Couldn't send. Try again."],
+    ['no-space', "Couldn't send. Try again."],
+    ['failed', 'Turn off the PIN in LocalSend on <iPhone>', 'pin-required'],
+    ['failed', '<iPhone> is busy with another transfer', 'busy'],
+    ['failed', 'This text is too long to send', 'text-too-long'],
+]) {
+    const target = error ? localSendDevice : device;
+    secondService.devices = [target];
+    const panel = await openSend();
+    let reply;
+    secondService.sendWork = new Promise(resolve => { reply = resolve; });
+    await pickDevice(panel, target);
+    press(new Actor()); // A picked actor outside the panel still receives the press.
+    assert(!panel.actor.visible && main.panel.statusArea[chipRole] === panel._chip,
+        'an outside press while SendFiles is pending keeps the share alive');
+    const count = posts().length;
+    const calls = secondService.calls.length;
+    const info = error ? {error} : {};
+    secondService.emit('transfer', 'outgoing-id', state, info);
+    reply('outgoing-id');
+    await flush();
+    secondService.emit('transfer', 'outgoing-id', state, info);
+    secondService.sendWork = null;
+    const notification = posts().at(-1);
+    assert(posts().length === count + 1 && notification.title === title && notification.body === '' &&
+        notification.source === feature._notificationSource && notification.source.title === 'Swoop Share' &&
+        notification.urgency === 1 && !notification.actions.length && !notification.andromedaContent,
+    `a hidden ${error ?? state} result posts exactly one plain notification from Quick Share`);
+    same(secondService.calls.slice(calls), [['stopDiscovery']], 'hidden completion only stops discovery');
+    assert(!feature._sendPanel && !main.panel.statusArea[chipRole] && panel.actor.dead, 'hidden completion removes the chip');
+}
+secondService.devices = [device];
+const receiveOffer = (id, info = {}) => secondService.emit('incoming', id, {...offer, ...info});
+const receiveTransfer = (id, state, info = {}) => secondService.emit('transfer', id, state, info);
+{
+    const send = await openSend();
+    await pickDevice(send);
+    receiveOffer('incoming-one', {trusted: true, deviceName: 'Pixel', totalSize: 1000,
+        files: [{name: 'A very long photo name that should be cut in the middle.jpg', size: 1000}]});
+    const panel = feature._receivePanel;
+    const chip = panel._chip;
+    assert(!feature._transfers.get('incoming-one').notification && !panel.actor.visible &&
+        panel._chipLabel.text === 'Receiving 0%', 'trusted receive starts with the chip alone');
+    same(rightBox.children.map(child => child === panel._chip.container ? 'receive'
+        : child === send._chip.container ? 'send' : 'settings'),
+    ['receive', 'send', 'settings'], 'the receive chip sits before the existing send chip');
+    secondService.emit('transfer-medium', 'incoming-one', 'bluetooth');
+    receiveTransfer('incoming-one', 'transferring', {done: 501, total: 1000});
+    const first = panel._blocks.get('incoming-one');
+    const firstCancel = first.buttons.get('cancel');
+    assert(panel._chipLabel.text === 'Receiving 50%' && first.title.text === 'Receiving from Pixel' &&
+        first.content.progressBar._progress === 0.501 && first.content.progressBar.accessible_name === 'Receive progress from Pixel' &&
+        firstCancel.accessible_name === 'Cancel receiving from Pixel' && first.content.progressLabel.text === '50% · Bluetooth' &&
+        chip.accessible_name === 'Swoop Share, receiving, 50 percent' && panel._chipWidthLabel.text === 'Receiving 100%' &&
+        panel._chipWidthLabel.visible && panel._chipWidthLabel.opacity === 0, 'one active receive has labeled chip, bar, link and Cancel');
+    const summary = first.content.bodyParts;
+    assert(summary.get_first_child().clutter_text.ellipsize === 2 && summary.get_last_child().text === ' · 1 KB',
+        'the file name uses middle ellipsis and has a separately sized suffix');
+    chip.grab_key_focus();
+    chip.emit('key-press-event', key(clutter.KEY_Return));
+    assert(!send.actor.visible && panel.actor.visible && keyFocus === firstCancel && eventFilters.size === 1,
+        'opening receive with the keyboard hides send and focuses Cancel');
+    const calls = secondService.calls.length;
+    panel._keyPress(key(clutter.KEY_Escape));
+    assert(!panel.actor.visible && keyFocus === chip && !eventFilters.size, 'Escape hides receive and restores chip focus');
+    chip.emit('key-press-event', key(clutter.KEY_space));
+    press(null);
+    assert(!panel.actor.visible && feature._receivePanel === panel && secondService.calls.length === calls &&
+        !feature._transfers.get('incoming-one').notification, 'outside press hides and leaves the transfer alone');
+    advance(4000);
+    secondService.emit('transfer-medium', 'incoming-one', 'wifi-direct');
+    assert(first.content.progressLabel.text === '50% · About 4 seconds left · Wi-Fi', 'a medium change updates the ETA link line without waiting for more bytes');
+    receiveOffer('incoming-two', {deviceName: 'Tablet', protocol: 'localsend', pin: '', totalSize: 3000,
+        files: [{name: 'one.pdf', size: 1000}, {name: 'two.pdf', size: 2000}]});
+    const second = panel._blocks.get('incoming-two');
+    assert(panel._blocks.size === 2 && panel._chipLabel.text === 'Receiving 50%' && panel._unfocused &&
+        panel._content.get_first_child() === second.actor && !second.content.chipRow,
+        'the LocalSend offer leads without a code and leaves the byte aggregate alone');
+    chip.emit('button-press-event', {get_button: () => clutter.BUTTON_PRIMARY});
+    assert(!panel._unfocused && grabActor === panel.actor && panel.actor.visible,
+        'pressing the chip promotes, rather than closes, the passive ask');
+    press(chip, clutter.EVENT_STOP);
+    assert(!panel.actor.visible && !grabActor, 'the next chip press hides the focused panel');
+    secondService.emit('transfer-medium', 'incoming-two', 'localsend');
+    receiveTransfer('incoming-two', 'transferring', {done: 200, total: 3000});
+    assert(second.title.text === 'Receiving from Tablet' && second.content.progressLabel.text === '6% · LocalSend' &&
+        panel._chipLabel.text === 'Receiving 17%' &&
+        panel._blocks.size === 2, 'two transfers have individual blocks and a byte-weighted whole percent');
+    const stackedTile = second.content.tileActor;
+    assert(stackedTile.get_last_child().text === '2', 'several files use the shared stacked tile');
+    panel.show();
+    send.show();
+    assert(!panel.actor.visible && send.actor.visible && eventFilters.size === 1, 'reopening send also hides receive');
+    panel.show();
+    const postCount = posts().length;
+    receiveTransfer('incoming-one', 'done', {paths: ['/tmp/received.txt']});
+    const secondCancel = second.buttons.get('cancel');
+    assert(first.title.text === 'File received' && panel.actor.visible && keyFocus === secondCancel &&
+        panel._chipLabel.text === 'Receiving 6%' && posts().length === postCount + 1 && posts().at(-1).postedAcknowledged,
+    'completion updates its block without interrupting the other transfer and posts quiet history');
+    secondCancel.emit('clicked');
+    secondCancel.emit('clicked');
+    same(secondService.calls.slice(calls), [['cancelTransfer', 'incoming-two']], 'only explicit Cancel sends one request for that transfer');
+    assert(panel.actor.visible && panel._blocks.has('incoming-two'), 'the canceled block waits for the daemon result');
+    receiveTransfer('incoming-two', 'canceled');
+    assert(panel.actor.visible && panel._blocks.size === 1 && panel._chipLabel.text === 'Received' &&
+        posts().length === postCount + 1 && !feature._receiveTimeout, 'local cancel leaves only the existing result');
+    advance(10000);
+    assert(panel.actor.visible, 'the result timeout waits for the focused panel to close');
+    panel.hide();
+    advance(9000);
+    panel.show();
+    panel.hide();
+    advance(9999);
+    assert(!chip.dead, 'reopening and closing resets the result timeout');
+    advance(1);
+    assert(chip.dead && !feature._receivePanel && !eventFilters.size, 'result leaves 10 s after the last close');
+    send.destroy();
+    await flush();
+}
+{
+    receiveOffer('hidden', {trusted: true});
+    const panel = feature._receivePanel;
+    const postCount = posts().length;
+    receiveTransfer('hidden', 'canceled');
+    assert(!panel.actor.visible && panel._chipLabel.text === "Didn't receive" && posts().length === postCount + 1 &&
+        posts().at(-1).body === '<Phone> canceled.', 'a hidden phone cancellation leaves a result chip and a quiet card');
+    advance(10000);
+}
+for (const [emitter, signal] of [[main.overview, 'showing'], [main.layoutManager, 'monitors-changed']]) {
+    receiveOffer('interrupted', {trusted: true});
+    const panel = feature._receivePanel;
+    panel.show();
+    const calls = secondService.calls.length;
+    emitter.emit(signal);
+    receiveTransfer('interrupted', 'transferring', {done: 500, total: 1200});
+    assert(panel.actor.dead && !feature._receivePanel && !main.panel.statusArea[receiveRole] &&
+        !feature._transfers.get('interrupted').notification && calls === secondService.calls.length,
+    `${signal} dismisses receive chrome without canceling and subsequent progress does not reopen it`);
+    receiveTransfer('interrupted', 'failed');
+    feature._transfers.get('interrupted').notification.destroy();
+    advance(10000);
+}
+for (const [emitter, signal] of [[main.overview, 'showing'], [main.layoutManager, 'monitors-changed']]) {
+    for (const sending of [false, true]) {
+        const panel = await openSend();
+        if (sending) {
+            await pickDevice(panel);
+            secondService.emit('transfer', 'outgoing-id', 'transferring', {done: 25, total: 100});
+        }
+        const calls = secondService.calls.length;
+        const count = posts().length;
+        emitter.emit(signal);
+        assert(feature._sendPanel === panel && main.panel.statusArea[chipRole] === panel._chip && !panel.actor.visible &&
+            !eventFilters.size && secondService.calls.length === calls && posts().length === count,
+        `${signal} hides immediately and keeps the share and chip: sending=${sending}`);
+        panel.show();
+        panel._endButton.emit('clicked');
+        assert(!feature._sendPanel && !main.panel.statusArea[chipRole] && posts().length === count,
+            'End Quick Share removes the chip silently after reopening');
+    }
+}
+{
+    const path = '/tmp/to-send.jpg';
+    const metadata = {valid: true, path: '/tmp/thumbnails/send.png'};
+    thumbnailFiles.set(path, metadata);
+    const panel = await openSend({paths: [path], size: 100});
+    const glyph = panel._tileBin.child.child.child;
+    assert(glyph.gicon.get_names()[0] === 'image-x-generic-symbolic', 'single image starts with a file-type glyph');
+    metadata.query();
+    same(textures.at(-1).slice(1), [40, 40, 1, 1.667], 'send header requests a thumbnail at the tile and resource scales');
+    assert(textures.at(-1)[0].get_path() === metadata.path && panel._tileBin.child.child.effect.radius === 12,
+        'cached image replaces the glyph tile with the shared rounded thumbnail');
+    layoutManager.emit('monitors-changed');
+    theme.scale_factor = 2;
+    panel.actor.get_resource_scale = () => 2;
+    panel.show();
+    same(textures.at(-1).slice(1), [40, 40, 2, 2], 'reopening after a monitor change refreshes the thumbnail for the new scale');
+    assert(panel._tileBin.child.child.effect.radius === 24, 'the reopened thumbnail uses the new scaled radius');
+    theme.scale_factor = 1;
+    panel._endButton.emit('clicked');
+    const pendingPath = '/tmp/pending-send.mp4';
+    const missingMetadata = {valid: false};
+    thumbnailFiles.set(pendingPath, missingMetadata);
+    const pending = await openSend({paths: [pendingPath], size: 100});
+    missingMetadata.query();
+    const request = thumbnailRequests.at(-1);
+    const priorTextures = textures.length;
+    pending._endButton.emit('clicked');
+    emitThumbnail(615, 'file:///tmp/pending-send.mp4');
+    request.reply(615);
+    assert(request.token.is_cancelled() && !thumbnailSignals.size && !timers.size && textures.length === priorTextures,
+        'ending the send cancels thumbnail work before it can update the destroyed header');
+}
+
+const sendRow = feature._page.sendButton;
+sendRow.emit('clicked');
+const chooser = children.at(-1);
+sendRow.emit('clicked');
+assert(children.at(-1) === chooser && main.panel.statusArea.quickSettings.menu.closed, 'send closes Quick Settings and allows only one chooser');
+const unrelated = new Signals(); unrelated.get_pid = () => 7;
+display.emit('window-created', unrelated);
+assert(!unrelated.signals.size, 'other process windows are ignored');
+const chooserWindow = new Signals(); chooserWindow.get_pid = () => 420; chooserWindow.get_monitor = () => 0;
+display.emit('window-created', chooserWindow);
+assert(!activated.length, 'chooser is not raised before shown');
+chooserWindow.emit('shown');
+assert(activated.pop() === chooserWindow && !chooserWindow.signals.size, 'pid-matched chooser is raised once when shown');
+chooser.reply('null');
+assert(!feature._chooser && !feature._chooserWindowId && !feature._sendPanel && !timers.size, 'chooser cancellation disconnects its window watch');
+for (const output of ['bad JSON', '{"paths":["relative"],"size":0}', '{"paths":[3],"size":0}']) {
+    sendRow.emit('clicked'); children.at(-1).reply(output);
+    assert(!feature._sendSource && !feature._sendPanel && !feature._chooserWindowId, 'invalid chooser output cannot open a panel');
+}
+const secondaryPill = quickSettings.menu.sourceActor = new Actor();
+layoutManager.findMonitorForActor = actor => actor === secondaryPill
+    ? layoutManager.monitors.find(monitor => monitor.connector === secondaryMonitor.connector)
+    : layoutManager.primaryMonitor;
+sendRow.emit('clicked');
+const fullscreenOutput = {...secondaryMonitor, inFullscreen: true};
+layoutManager.monitors = [layoutManager.primaryMonitor, fullscreenOutput];
+layoutManager.emit('monitors-changed');
+children.at(-1).reply(JSON.stringify(selection));
+assert(!feature._sendSource && !feature._sendPanel, 'the chooser result checks fullscreen on the replacement monitor');
+layoutManager.monitors = [layoutManager.primaryMonitor, secondaryMonitor];
+sendRow.emit('clicked');
+const movedOutput = {...secondaryMonitor, index: 2};
+const otherOutput = {...secondaryMonitor, connector: 'DP-2'};
+layoutManager.monitors = [layoutManager.primaryMonitor, otherOutput, movedOutput];
+layoutManager.emit('monitors-changed');
+let chooserIndex = 0;
+const movedChooser = Object.assign(new Signals(), {get_pid: () => 420, get_monitor: () => chooserIndex,
+    move_to_monitor: index => (chooserIndex = index)});
+display.emit('window-created', movedChooser);
+movedChooser.emit('shown');
+assert(chooserIndex === 2 && activated.pop() === movedChooser,
+    'the chooser moves to the current index of its original connector');
+quickSettings.menu.sourceActor = null;
+assert(!await shareWithQuickShare(selection.paths), 'the chooser prevents an entry dialog');
+main.panel.statusArea.quickSettings.menu.visible = true;
+children.at(-1).reply(JSON.stringify(selection));
+// close() starts an unmap animation in Shell; keep the actor visible for its last tick.
+main.panel.statusArea.quickSettings.menu.visible = true;
+assert(feature._sendSource && !feature._sendPanel, 'panel waits until Quick Settings is unmapped');
+advance(50);
+assert(feature._sendSource && !feature._sendPanel && timers.size === 1, 'visible Quick Settings keeps the panel deferred');
+const currentOutput = {...movedOutput, index: 1};
+layoutManager.monitors = [layoutManager.primaryMonitor, currentOutput];
+layoutManager.emit('monitors-changed');
+assert(feature._sendSource && feature._sendMonitor(['DP-2']) === layoutManager.primaryMonitor,
+    'an unrelated monitor change preserves the queued share and a removed connector falls back to the primary');
+main.panel.statusArea.quickSettings.menu.visible = false;
+advance(50); await flush();
+const sendPanel = feature._sendPanel;
+assert(sendPanel && secondService.calls.some(call => call[0] === 'startDiscovery'), 'valid chooser output opens the send panel');
+assert(sendPanel.monitor === currentOutput && sendPanel.actor.x >= secondaryArea.x &&
+    sendPanel.actor.y > secondaryArea.y, 'the send panel follows the QS display through the asynchronous chooser');
+layoutManager.primaryMonitor.inFullscreen = true;
+display.emit('in-fullscreen-changed');
+assert(sendPanel.isOpen, 'fullscreen on the primary leaves a secondary send panel open');
+layoutManager.primaryMonitor.inFullscreen = false;
+sendRow.emit('clicked'); assert(children.at(-1) !== undefined && !feature._chooser, 'an open send panel prevents a second chooser');
+secondService.devices = [device]; secondService.emit('devices-changed');
+sendPanel._deviceRows.get(device.path).emit('clicked'); await flush();
+secondService.emit('transfer', 'outgoing-id', 'connecting', {});
+assert(!feature._transfers.has('outgoing-id'), 'outgoing send remains absent from receive notifications');
+feature.disable();
+same(secondService.calls.at(-1), ['disable', false], 'user-mode teardown preserves daemon visibility');
+assert(sendPanel.actor.dead && !main.panel.statusArea[chipRole] && !secondService.signals.size &&
+    !eventFilters.size && !theme.signals.size && !main.overview.signals.size && !layoutManager.signals.size &&
+    secondService.calls.slice(-3).map(([method]) => method).join() === 'cancelTransfer,stopDiscovery,disable',
+'feature disable mid-send cancels, stops discovery, and releases the panel, chip and their signals');
+feature.enable(); feature._page.sendButton.emit('clicked');
+const abandonedChooser = children.at(-1);
+const abandonedWindow = new Signals(); abandonedWindow.get_pid = () => 420;
+display.emit('window-created', abandonedWindow);
+feature.disable();
+assert(abandonedChooser.killed && abandonedChooser.token.is_cancelled() && !display.signals.size && !abandonedWindow.signals.size,
+    'disable kills the chooser and disconnects both window signals');
+feature.enable(); abandonedChooser.reply(JSON.stringify(selection));
+assert(!feature._sendPanel && !feature._sendSource, 'old chooser callback cannot reopen the panel after re-enable');
+feature._page.sendButton.emit('clicked'); children.at(-1).reply(JSON.stringify(selection));
+assert(timers.size === 1, 'queued panel fixture');
+feature.disable();
+assert(!timers.size && !feature._sendPanel, 'disable removes queued panel opening');
+feature.enable();
+const noHostnamed = feature._page;
+chassisRequests.at(-1).reply(null);
+assert(noHostnamed._avatarIcon.gicon.get_file().get_basename() === 'andromeda-quick-share-symbolic.svg',
+    'without hostnamed the card keeps the Quick Share icon');
+feature.disable(); feature.enable();
+const lateChassis = chassisRequests.at(-1), latePage = feature._page;
+feature.disable();
+lateChassis.reply('desktop');
+assert(lateChassis.token.is_cancelled() &&
+    latePage._avatarIcon.gicon.get_file().get_basename() === 'andromeda-quick-share-symbolic.svg',
+'a hostnamed reply after disable is ignored');
+
+// Real Gio queries, without a bus or dialog display.
+const entryDirectory = Gio.File.new_for_path(GLib.dir_make_tmp('andromeda-share-entry-XXXXXX'));
+const entryFiles = ['one #?.txt', 'two.txt', 'empty'].map(name => entryDirectory.get_child(name));
+const entryFolder = entryDirectory.get_child('folder'), entryLink = entryDirectory.get_child('link');
+const folderFiles = ['visible.txt', '.hidden.txt', 'symlink'].map(name => entryFolder.get_child(name));
+const oversizedFolder = entryDirectory.get_child('oversized');
+const oversizedFiles = [];
+try {
+    for (const [index, file] of entryFiles.entries()) {
+        const stream = file.create(Gio.FileCreateFlags.NONE, null);
+        if (index < 2) stream.write_all(new Uint8Array([3, 7][index]), null);
+        stream.close(null);
+    }
+    entryFolder.make_directory(null);
+    entryLink.make_symbolic_link(entryFiles[0].get_path(), null);
+    same(await prepareQuickShareSelection([entryLink.get_path()], null, {allowSelectedFileLinks: true}),
+        {paths: [entryLink.get_path()], size: 3}, 'the chooser still accepts directly selected regular file links');
+    feature.enable();
+    const filesObject = feature._dbus;
+    filesObject.methods.OpenSettings();
+    assert(quickSettings.menu.visible && feature._tile.menu.visible, 'OpenSettings opens the Shell Quick Share page');
+    const callShare = async uris => {
+        let result;
+        await filesObject.methods.ShareAsync([uris], {return_value: value => result = value});
+        assert(result.get_type_string() === '(b)', 'Share replies with an opened boolean');
+        return result.deep_unpack()[0];
+    };
+    const uri = entryFiles[0].get_uri();
+    for (const uris of [[], ['sftp://server/file'], ['file:/tmp/file'], [uri.replace('file://', 'file://server')],
+        [`${uri}?query`], [`${uri}#fragment`], [`${uri}%00`], [`${uri}%ZZ`], [`${uri}\0`], Array(1001).fill(uri),
+        [entryLink.get_uri()], [entryFolder.get_uri()], [entryDirectory.get_child('missing').get_uri()]]) {
+        assert(!await callShare(uris) && !feature._sendSource && !feature._sendPanel,
+            'Share rejects invalid URIs, oversized batches and non-regular files');
+    }
+    assert(await callShare([uri.replace('file://', 'file://localhost'), entryFiles[1].get_uri()]),
+        'Share accepts local file URIs and opens the existing send panel');
+    advance(50); await flush();
+    same(feature._sendPanel._selection, {paths: entryFiles.slice(0, 2).map(file => file.get_path()), size: 10},
+        'Share decodes escaped paths and delegates size queries');
+    feature._sendPanel.destroy();
+    for (const file of folderFiles.slice(0, 2))
+        file.replace_contents(new Uint8Array([42]), null, false, Gio.FileCreateFlags.NONE, null);
+    folderFiles[2].make_symbolic_link(entryFiles[0].get_path(), null);
+    assert(await callShare([entryFolder.get_uri(), uri]), 'Files entry accepts a mixed folder and file selection');
+    advance(50); await flush();
+    const mixed = feature._sendPanel._selection;
+    same({paths: mixed.paths, files: mixed.files.slice().sort(), size: mixed.size}, {
+        paths: [entryFolder.get_path(), entryFiles[0].get_path()],
+        files: [...folderFiles.slice(0, 2), entryFiles[0]].map(file => file.get_path()).sort(),
+        size: 5,
+    }, 'Files entry counts hidden files and skips links inside folders');
+    feature._sendPanel.destroy();
+
+    const pickerApp = Object.assign(new Signals(), {run() { this.emit('activate'); }, hold() {}, quit() {}});
+    const pickerWindow = Object.assign(new Signals(), {set_titlebar() {}, set_child() {}, present() {}, destroy() {}});
+    const pickerMode = Object.assign(new Signals(), {selected: 0, update_property() {}});
+    const chooserActions = {OPEN: 0, SELECT_FOLDER: 1};
+    const pickerButtons = [];
+    const pickerOutput = [];
+    let chooserWidget, pickerMessage;
+    let pickerSelection = [entryFolder];
+    const pickerGtk = {
+        Application: function () { return pickerApp; },
+        ApplicationWindow: function () { return pickerWindow; },
+        HeaderBar: class { pack_start() {} pack_end() {} },
+        Box: class { append() {} },
+        Orientation: {VERTICAL: 1},
+        Label: function (properties) {
+            pickerMessage = {...properties, add_css_class() {}};
+            return pickerMessage;
+        },
+        AccessibleProperty: {LABEL: 0},
+        DropDown: {new_from_strings: () => pickerMode},
+        Button: function ({label}) {
+            const button = Object.assign(new Signals(), {label, sensitive: true, add_css_class() {}});
+            pickerButtons.push(button);
+            return button;
+        },
+        FileChooserAction: chooserActions,
+        FileChooserWidget: function (properties) {
+            chooserWidget = {...properties, get_files: () => ({
+                get_n_items: () => pickerSelection.length, get_item: index => pickerSelection[index],
+            })};
+            return chooserWidget;
+        },
+    };
+    new Function('Gio', 'GLib', 'Gtk', 'MAX_QUICK_SHARE_FILES', 'prepareQuickShareSelection', 'QuickShareSelectionError',
+        'print', strip(read('quick-share-chooser.js')))(
+        Gio, {set_prgname() {}, set_application_name() {}}, pickerGtk, MAX_QUICK_SHARE_FILES,
+        prepareQuickShareSelection, QuickShareSelectionError,
+        value => pickerOutput.push(quickShareSelection(value)));
+    assert(chooserWidget.action === chooserActions.OPEN, 'picker opens in regular-file mode');
+    const shareButton = pickerButtons.find(button => button.label === 'Share');
+    const submitPicker = [...shareButton.signals.values()].find(signal => signal.name === 'clicked').callback;
+    await submitPicker();
+    assert(!pickerOutput.length && shareButton.sensitive, 'Files mode rejects a directory and keeps the chooser open');
+    pickerSelection = Array(MAX_QUICK_SHARE_FILES + 1).fill(entryFiles[0]);
+    await submitPicker();
+    assert(!pickerOutput.length && shareButton.sensitive && pickerMessage.visible && pickerMessage.label === 'Too many files',
+        'an oversized top-level selection shows a validation error');
+    pickerMode.selected = 1;
+    pickerMode.emit('notify::selected');
+    assert(chooserWidget.action === chooserActions.SELECT_FOLDER && chooserWidget.select_multiple && !pickerMessage.visible,
+        'the Folders mode selects one or more folders and clears the old validation error');
+    oversizedFolder.make_directory(null);
+    for (let i = 0; i <= MAX_QUICK_SHARE_FILES; i++) {
+        const file = oversizedFolder.get_child(`file-${i}`);
+        oversizedFiles.push(file);
+        file.create(Gio.FileCreateFlags.NONE, null).close(null);
+    }
+    pickerSelection = [oversizedFolder];
+    await submitPicker();
+    assert(!pickerOutput.length && shareButton.sensitive && pickerMode.sensitive && chooserWidget.sensitive &&
+        pickerMessage.visible && pickerMessage.label === 'Too many files',
+    'an oversized folder shows a path-free validation error and keeps the picker usable');
+    pickerSelection = [entryDirectory.get_child('missing')];
+    await submitPicker();
+    assert(!pickerOutput.length && pickerMessage.visible && pickerMessage.label === 'Could not prepare these files',
+        'a filesystem error shows a generic message without its path');
+    pickerSelection = [entryFolder];
+    await submitPicker();
+    same(pickerOutput.map(({paths, size, files}) => ({paths, size, files: files.slice().sort()})), [{
+        paths: [entryFolder.get_path()], size: 2, files: folderFiles.slice(0, 2).map(file => file.get_path()).sort(),
+    }], 'the GTK picker submits the selected folder and its file count');
+    for (const file of folderFiles)
+        file.delete(null);
+    const paths = entryFiles.map(file => file.get_path());
+    for (const beginShare of [() => shareWithQuickShare(paths), () => callShare(entryFiles.map(file => file.get_uri()))]) {
+        const pending = beginShare();
+        main.overview.visible = true;
+        main.overview.emit('showing');
+        assert(!await beginShare(), 'new shares are blocked while the overview is visible');
+        main.overview.visible = false;
+        assert(!await pending && !feature._sendSource && !feature._sendPanel,
+            'overview showing cancels pending Stash and Files metadata queries even after it closes');
+    }
+    assert(await shareWithQuickShare(paths) && feature._sendSource, 'sharing resumes when the overview closes');
+    main.overview.visibleTarget = true;
+    advance(50); await flush();
+    assert(!feature._sendSource && !feature._sendPanel, 'the delayed panel open checks the overview target');
+    main.overview.visibleTarget = false;
+    const entryPaths = entryFiles.map(file => file.get_path());
+    const pending = shareWithQuickShare(entryPaths);
+    entryPaths.length = 0;
+    assert(!await shareWithQuickShare([entryFiles[0].get_path()]), 'only one size query can be pending');
+    assert(await pending && feature._sendSource, 'valid files queue one panel after async size queries');
+    assert(!await shareWithQuickShare([entryFiles[0].get_path()]), 'a queued panel prevents another entry');
+    advance(50); await flush();
+    same(feature._sendPanel._selection, {paths: entryFiles.map(file => file.get_path()), size: 10},
+        'entry copies its paths and sums file sizes, including empty files');
+    assert(!await shareWithQuickShare([entryFiles[0].get_path()]), 'an open panel keeps the same selection');
+    feature._sendPanel.destroy();
+    for (const paths of [null, [], ['relative'], ['file:///tmp/file'], ['sftp://host/file'], [null],
+        ['/tmp/a\0b'], Array(1001).fill(entryFiles[0].get_path()), [entryFolder.get_path()],
+        [entryLink.get_path()], ['/dev/null'], [entryDirectory.get_child('missing').get_path()]]) {
+        assert(!await shareWithQuickShare(paths) && !feature._sendSource && !feature._sendPanel,
+            'invalid, non-local, missing or non-regular selections never open a dialog');
+    }
+    const panelMenu = {close(options) { this.options = options; }};
+    main.panel.menuManager = {activeMenu: panelMenu};
+    assert(await shareWithQuickShare([entryFiles[2].get_path()]) && panelMenu.options.animate === false &&
+        main.panel.statusArea.quickSettings.menu.closed, 'entry closes open panel menus before scheduling a panel');
+    advance(50); await flush();
+    same(feature._sendPanel._selection, {paths: [entryFiles[2].get_path()], size: 0}, 'empty regular files can be shared');
+    feature._sendPanel.destroy();
+    delete main.panel.menuManager;
+
+    const abandoned = shareWithQuickShare([entryFiles[0].get_path()]);
+    feature.disable();
+    assert(!quickShareAvailable(), 'disable withdraws a pending size query immediately');
+    assert(!filesInstalled && !filesObject.exported && !await callShare([uri]), 'disable removes Files integration and unexports Share');
+    feature.enable();
+    const replacement = shareWithQuickShare([entryFiles[1].get_path()]);
+    assert(!await abandoned && await replacement, 'a canceled old query cannot open a dialog or clear its replacement');
+    advance(50); await flush();
+    same(feature._sendPanel._selection, {paths: [entryFiles[1].get_path()], size: 7}, 'only the re-enabled entry opens');
+    feature.disable();
+
+    setQuickShareEntry({busy: () => false, share() { throw new Error('private path'); }});
+    assert(!await shareWithQuickShare([entryFiles[0].get_path()]), 'dialog failures never throw into callers');
+    setQuickShareEntry({busy() { throw new Error('private path'); }});
+    assert(!await shareWithQuickShare([entryFiles[0].get_path()]), 'availability checks never throw into callers');
+} finally {
+    feature.disable();
+    setQuickShareEntry(null);
+    for (const file of [...oversizedFiles, oversizedFolder, ...folderFiles, ...entryFiles, entryLink, entryFolder, entryDirectory]) {
+        if (file.query_file_type(Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null) !== Gio.FileType.UNKNOWN)
+            file.delete(null);
+    }
+}
+assert(!quickShareAvailable() && !feature._sendPanel && !timers.size, 'registry and send panels are clear after teardown');
+
+{
+    feature.enable();
+    const service = feature._service;
+    const startReceive = id => {
+        service.emit('incoming', id, {trusted: true, kind: 'files', deviceName: 'Pixel',
+            totalSize: 100, files: [{name: 'Photo.jpg', size: 100}]});
+        return feature._receivePanel;
+    };
+    const cancelReceive = id => {
+        feature._action(feature._transfers.get(id), 'cancel');
+        service.emit('transfer', id, 'canceled', {});
+    };
+
+    animationSettings.enable_animations = true;
+    {
+        const popup = new Actor({visible: false});
+        const handlers = shellGlobal.stage.signals.size;
+        const open = () => openAnchoredPopup(popup, 'bottom');
+        popup.set_opacity_override(17);
+        open();
+        assert(isAnchoredPopupOpenHeld(popup) && popup.get_opacity_override() === 1 &&
+            popup.opacity === 0 && popup.scale_y === 0.96 && !timers.size, 'the popup holds its opening values for the warm paint');
+        closeAnchoredPopup(popup, 'bottom');
+        assert(!popup.visible && !isAnchoredPopupOpenHeld(popup) && popup.get_opacity_override() === 17 &&
+            shellGlobal.stage.signals.size === handlers && !popup.signals.size, 'closing during the hold restores the override and disconnects');
+        open();
+        open();
+        assert(shellGlobal.stage.signals.size === handlers + 1 && popup.get_opacity_override() === 1,
+            'reopening replaces the held paint handler');
+        popup.hide();
+        assert(!isAnchoredPopupOpenHeld(popup) && popup.get_opacity_override() === 17 &&
+            shellGlobal.stage.signals.size === handlers && !popup.signals.size, 'hiding directly cancels the held open');
+        open();
+        popup.destroy();
+        shellGlobal.stage.paint();
+        assert(!isAnchoredPopupOpenHeld(popup) && popup.get_opacity_override() === 17 &&
+            shellGlobal.stage.signals.size === handlers && !timers.size, 'destroy cancels the held open and its stage callback');
+    }
+    for (const [name, object, key, value] of [
+        ['animations off', animationSettings, 'enable_animations', false],
+        ['reduced motion', animationSettings, 'reducedMotion', reducedMotion.REDUCE],
+        ['hidden panel', main.panel, 'opacity', 0],
+        ['partly transparent panel', main.panel, 'opacity', 254],
+        ['offscreen startup panel', main.panel, 'translation_y', -36],
+        ['unmapped panel', main.panel, 'mapped', false],
+    ]) {
+        const previous = object[key];
+        object[key] = value;
+        const panel = startReceive(name);
+        const chip = panel._chip;
+        assert(chip.opacity === 255 && chip.container.width === -1 && chip.reactive && chip.can_focus && !timers.size,
+            `${name}: chip arrives at once`);
+        cancelReceive(name);
+        assert(panel.actor.dead && chip.dead && chip.container.dead && !main.panel.statusArea[receiveRole] &&
+            !timers.size, `${name}: chip leaves at once`);
+        object[key] = previous;
+    }
+
+    service.emit('incoming', 'auto-open-slide', {kind: 'files', deviceName: 'Pixel', totalSize: 100,
+        files: [{name: 'Photo.jpg', size: 100}]});
+    const autoOpen = feature._receivePanel;
+    const autoBin = autoOpen._chip.container;
+    assert(autoOpen._unfocused && isAnchoredPopupOpenHeld(autoOpen.actor) && autoBin.width === 0 &&
+        !autoBin.get_transition('width'), 'the receive ask holds its popup and chip at the opening values');
+    shellGlobal.stage.paint({});
+    assert(isAnchoredPopupOpenHeld(autoOpen.actor) && !autoBin.get_transition('width'),
+        'a paint on another view starts neither the popup nor the chip');
+    shellGlobal.stage.paint();
+    assert(!isAnchoredPopupOpenHeld(autoOpen.actor) && autoOpen.actor.get_opacity_override() === -1 &&
+        autoOpen.actor.get_transition('opacity')?.target === 255 && autoBin.get_transition('width')?.target === 140,
+    'the receive popup and chip start easing after the warm paint');
+    service.emit('transfer', 'auto-open-slide', 'declined', {});
+    layoutManager.emit('monitors-changed');
+
+    const oldPanel = startReceive('slide-old');
+    const oldChip = oldPanel._chip;
+    const oldBin = oldChip.container;
+    assert(oldBin.width === 0 && !oldBin.get_transition('width'), 'the bin is collapsed before its first paint');
+    shellGlobal.stage.paint();
+    const firstGrow = oldBin.get_transition('width');
+    assert(oldBin.width === 0 && oldBin.clip_to_allocation && oldChip.opacity === 0 &&
+        firstGrow.duration === 250 && firstGrow.target === 140, 'arrival grows the clipped container from zero');
+    assert(!oldChip.reactive && !oldChip.can_focus && !oldChip.track_hover, 'arrival disables input during the grow');
+    same(firstGrow.curve, standardCurve, 'arrival uses the STANDARD curve');
+    service.emit('transfer', 'slide-old', 'transferring', {done: 5, total: 100});
+    assert(oldBin.get_transition('width') === firstGrow, 'a percentage at the same preferred width keeps the running ease');
+    oldBin.width = 30; // Advance part-way through the first ease in the actor double.
+    oldChip.naturalWidth = 156;
+    service.emit('transfer', 'slide-old', 'transferring', {done: 10, total: 100});
+    const retarget = oldBin.get_transition('width');
+    assert(retarget !== firstGrow && retarget.target === 156 && oldBin.width === 30, 'a new preferred width retargets from the current width');
+    assert(oldChip.opacity === 0 && !oldChip.reactive && !oldChip.can_focus && !oldChip.track_hover,
+        'retargeting the grow keeps the chip hidden and insensitive');
+    advance(250);
+    const fadeIn = oldChip.get_transition('opacity');
+    assert(oldBin.width === -1 && !oldBin.clip_to_allocation && oldChip.opacity === 0 &&
+        fadeIn.target === 255 && fadeIn.duration === 100 && fadeIn.mode === clutter.AnimationMode.LINEAR,
+    'arrival releases fixed width at the end of the grow, then fades in linearly');
+    assert(!oldChip.reactive && !oldChip.can_focus && !oldChip.track_hover, 'arrival keeps input disabled during the fade');
+    advance(100);
+    assert(oldChip.opacity === 255 && oldChip.reactive && oldChip.can_focus && oldChip.track_hover,
+        'arrival restores input after the fade');
+
+    cancelReceive('slide-old');
+    const fadeOut = oldChip.get_transition('opacity');
+    const shrink = oldBin.get_transition('width');
+    assert(oldPanel.actor.dead && !oldChip.dead && oldBin.parent === rightBox &&
+        !oldChip.reactive && !oldChip.can_focus && !main.panel.statusArea[receiveRole] &&
+        oldBin.width === 156 && oldBin.clip_to_allocation && shrink.target === 0 && shrink.duration === 250 &&
+        fadeOut.target === 0 && fadeOut.duration === 100 && fadeOut.mode === clutter.AnimationMode.LINEAR,
+    'cancel releases the role and input immediately while the container shrinks and the chip fades');
+    same(shrink.curve, standardCurve, 'departure uses the STANDARD curve');
+    const newChip = startReceive('slide-new')._chip;
+    assert(main.panel.statusArea[receiveRole] === newChip, 'a new receive takes the role during the old leave');
+    advance(100);
+    assert(oldChip.opacity === 0 && !oldChip.dead, 'the fade finishes while the container is still shrinking');
+    advance(150);
+    assert(oldChip.dead && oldBin.dead && oldBin.width === -1 && main.panel.statusArea[receiveRole] === newChip,
+        'stock destroy of the old chip preserves the replacement role');
+    shrink.onStopped(true);
+    assert(main.panel.statusArea[receiveRole] === newChip, 'a repeated leave completion leaves the replacement alone');
+    cancelReceive('slide-new');
+    layoutManager.emit('monitors-changed');
+    assert(newChip.dead && !main.panel.statusArea[receiveRole] && !timers.size,
+        'a monitor change finishes an already-departing chip immediately');
+
+    for (const phase of ['width', 'opacity']) {
+        const id = `interrupt-arrival-${phase}`;
+        const chip = startReceive(id)._chip;
+        shellGlobal.stage.paint();
+        if (phase === 'opacity')
+            advance(250);
+        (phase === 'width' ? chip.container : chip).remove_transition(phase);
+        assert(chip.container.width === -1 && !chip.container.clip_to_allocation && chip.opacity === 255 &&
+            chip.reactive && chip.can_focus && chip.track_hover && !timers.size,
+        `interrupting the arrival ${phase} settles the chip and restores input`);
+        cancelReceive(id);
+        layoutManager.emit('monitors-changed');
+    }
+
+    for (const destroyed of ['chip', 'container']) {
+        const id = `destroy-departing-${destroyed}`;
+        const chip = startReceive(id)._chip;
+        shellGlobal.stage.paint();
+        advance(250);
+        cancelReceive(id); // Leave interrupts the arrival fade.
+        const {container} = chip;
+        const leave = container.get_transition('width');
+        assert(leave && !chip.reactive && !chip.can_focus && !chip.track_hover,
+            'interrupting the fade with a leave keeps the chip insensitive');
+        chip.remove_all_transitions();
+        container.remove_all_transitions();
+        const actor = destroyed === 'chip' ? chip : container;
+        actor.connect('destroy', () => finishQuickShareChipLeaves());
+        actor.destroy();
+        layoutManager.emit('monitors-changed');
+        leave.onStopped(true);
+        assert(chip.dead && container.dead && !timers.size && !main.panel.statusArea[receiveRole],
+            `${destroyed} destruction during a leave clears the pending finalizer`);
+    }
+
+    assert(feature._showSendPanel(selection), 'send panel opens with animations enabled');
+    advance(50);
+    await flush();
+    const send = feature._sendPanel;
+    const departing = send._chip;
+    assert(isAnchoredPopupOpenHeld(send.actor) && !departing.container.get_transition('width'),
+        'send also holds its chip before the popup paints');
+    shellGlobal.stage.paint();
+    assert(send.actor.get_opacity_override() === -1 && send.actor.get_transition('opacity') &&
+        departing.container.get_transition('width') && departing.opacity === 0, 'send uses the shared arrival after the warm paint');
+    advance(250);
+    advance(100);
+    send._closeButton.emit('clicked');
+    feature._service.emit('changed');
+    assert(feature._sendPanel === send && main.panel.statusArea[chipRole] === departing &&
+        send.actor.get_transition('opacity')?.target === 0 && !send._spinner.playing,
+    'Close animates the panel out and service changes during the animation leave the spinner stopped');
+    send.show();
+    send._endButton.emit('clicked');
+    assert(!feature._sendPanel && !main.panel.statusArea[chipRole] &&
+        departing.get_transition('opacity')?.target === 0, 'End Quick Share uses the shared chip departure');
+    const arriving = startReceive('disable-arriving')._chip;
+    shellGlobal.stage.paint();
+    assert(!departing.dead && departing.container.get_transition('width') && arriving.container.get_transition('width'),
+        'disable fixture has chips sliding in and out');
+    settings.set_boolean('quick-share-enabled', false);
+    feature.disable();
+    settings.set_boolean('quick-share-enabled', true);
+    assert(departing.dead && arriving.dead && !feature._receivePanel && !main.panel.statusArea[receiveRole] &&
+        rightBox.children.length === 1 && !timers.size && !theme.signals.size &&
+        !display.signals.size && !eventFilters.size, 'disable destroys both chips and releases actors, transitions and signals');
+}
+delete quickSettings._network;
+feature.enable();
+assert(quickSettings._indicators.signals.size > 0, 'enable watches for a late stock network indicator');
+feature.disable();
+assert(!quickSettings._indicators.signals.size, 'disable disconnects the pending indicator watch');
+feature.enable();
+quickSettings._network = networkIndicator;
+quickSettings._indicators.emit('child-added', new Actor());
+assert(wifiToggle._items.has(station), 'an unrelated indicator leaves the stock Wi-Fi filter alone');
+quickSettings._indicators.emit('child-added', networkIndicator);
+assert(!wifiToggle._items.has(station) && !quickSettings._indicators.signals.size,
+    'a late stock network indicator gets the filter and releases the watch');
+feature.disable();
+assert(wifiToggle._items.has(station) && !wifiToggle.signals.size, 'disable restores the late stock Wi-Fi toggle');
+
+{
+    settings.set_boolean('notification-sounds-enabled', true);
+    soundSettings.set_boolean('event-sounds', true);
+    feature.enable();
+    const service = feature._service;
+    const sounds = (message, ...names) =>
+        same(soundCalls.splice(0), names.map(name => [name, 'Swoop Share', null]), message);
+    const found = 'quick-share-found', sent = 'quick-share-sent';
+    const received = 'quick-share-received', failed = 'quick-share-failed';
+    const endpointKeys = new Map([['one', 'same-endpoint'], ['one-new-path', 'same-endpoint'], ['one-later-path', 'same-endpoint']]);
+    const list = (...ids) => {
+        service.devices = ids.map(id => ({...device, id, path: nearbyPath(id), name: id, endpointKey: endpointKeys.get(id)}));
+        service.emit('devices-changed');
+    };
+    const finishSend = (id, state = 'done', info = {}) => {
+        service.emit('transfer', id, 'connecting', {});
+        service.emit('transfer', id, state, info);
+    };
+    const finishReceive = (id, state = 'done', info = {paths: ['/tmp/received.txt']}) => {
+        service.emit('incoming', id, {...offer, trusted: true});
+        service.emit('transfer', id, state, info);
+    };
+    const withdrawOffers = (...arrivals) => {
+        for (const protocol of ['quick-share', 'localsend']) {
+            for (const state of ['canceled', 'failed', 'timed-out']) {
+                const id = `${main.sessionMode.currentMode}-${protocol}-${state}`;
+                const count = postCount();
+                service.emit('incoming', id, {...offer, protocol});
+                assert(feature._transfers.has(id), 'unanswered offer is tracked');
+                service.emit('transfer', id, state, {});
+                assert(!feature._transfers.has(id) && postCount() === count,
+                    `${protocol} ${state} before consent leaves no result`);
+            }
+        }
+        sounds('an untrusted offer sounds once as its ask appears; its withdrawal is silent', ...arrivals);
+    };
+    withdrawOffers(...Array(6).fill(found));
+    assert(!feature._receivePanel && !main.panel.statusArea[receiveRole],
+        'the withdrawn offers leave no receive chip');
+    list('one');
+    sounds('updates outside the send panel are silent');
+    assert(feature._showSendPanel(selection), 'sound fixture opens the send panel');
+    advance(50);
+    await flush();
+    const panel = feature._sendPanel;
+    sounds('the first listed device sounds', found);
+    advance(1500);
+    service.devices[0] = {...service.devices[0], name: 'Renamed'};
+    service.emit('devices-changed');
+    sounds('renaming a device is silent');
+    list('one', 'two');
+    sounds('a second listed device sounds', found);
+    advance(1499);
+    list('one', 'two', 'three');
+    sounds('a new device inside 1.5 seconds is silent');
+    advance(1);
+    list('one', 'two', 'three', 'four');
+    sounds('a new device at 1.5 seconds sounds', found);
+    list('two', 'three', 'four');
+    advance(4999);
+    list('one-new-path', 'two', 'three', 'four');
+    sounds('a device that reappears inside five seconds is silent even with a new object path');
+    list('two', 'three', 'four');
+    advance(5000);
+    list('one-later-path', 'two', 'three', 'four');
+    sounds('a device that reappears after five seconds sounds', found);
+    panel.hide();
+    advance(1500);
+    list('one-later-path', 'two', 'three', 'four', 'five');
+    sounds('a hidden send list is silent');
+    panel.show();
+    sounds('the newly visible device sounds', found);
+    panel._deviceRows.get(nearbyPath('five')).emit('clicked');
+    await flush();
+    const sendId = panel._transferId;
+    service.emit('transfer', sendId, 'connecting', {});
+    panel._endButton.emit('clicked');
+    same(service.calls.at(-2), ['cancelTransfer', sendId], 'End Quick Share requests cancellation before stopping discovery');
+    service.emit('transfer', sendId, 'canceled', {error: 'local-canceled'});
+    sounds('End Quick Share is silent');
+
+    finishSend('files');
+    service.emit('outgoing', 'files');
+    service.emit('transfer', 'files', 'done', {});
+    finishSend('text', 'done', {kind: 'text'});
+    sounds('file and text sends sound once each, including a terminal signal before the reply', sent, sent);
+    finishReceive('receive');
+    service.emit('transfer', 'receive', 'done', {});
+    sounds('a trusted offer skips the ask silently and completion sounds once', received);
+    finishSend('peer-declined', 'declined');
+    finishSend('peer-canceled-send', 'failed', {error: 'peer-canceled'});
+    finishReceive('peer-canceled-receive', 'canceled', {});
+    finishSend('connect-failed', 'failed', {error: 'connect-failed'});
+    finishReceive('timeout', 'timed-out', {});
+    service.emit('transfer', 'timeout', 'failed', {});
+    sounds('peer decline, peer cancellation, connection failure and timeout each sound once',
+        failed, failed, failed, failed, failed);
+    for (const protocol of ['quick-share', 'localsend']) {
+        const id = `accepted-${protocol}`;
+        service.emit('incoming', id, {...offer, protocol});
+        feature._action(feature._transfers.get(id), 'accept');
+        service.emit('transfer', id, 'canceled', {});
+        assert(feature._transfers.get(id)?.notification?.body === '<Phone> canceled.',
+            `${protocol} cancellation after acceptance posts a result`);
+    }
+    sounds('accepted Quick Share and LocalSend receives sound the ask, then the failure', found, failed, found, failed);
+    finishSend('local-canceled-send', 'canceled', {error: 'local-canceled'});
+    finishReceive('local-declined-receive', 'declined', {error: 'local-declined'});
+    service.emit('incoming', 'decline-button', offer);
+    feature._action(feature._transfers.get('decline-button'), 'decline');
+    service.emit('transfer', 'decline-button', 'declined', {});
+    service.emit('incoming', 'cancel-button', {...offer, trusted: true});
+    feature._action(feature._transfers.get('cancel-button'), 'cancel');
+    service.emit('transfer', 'cancel-button', 'canceled', {});
+    sounds('explicit local decline and cancellation are silent in both directions after the ask', found);
+
+    assert(feature._showSendPanel(selection), 'reopen send panel for sound rules');
+    advance(50);
+    await flush();
+    for (const [key, target] of [['notification-sounds-enabled', settings], ['event-sounds', soundSettings]]) {
+        target.set_boolean(key, false);
+        advance(1500);
+        list(key);
+        finishSend(key);
+        finishReceive(key + '-receive');
+        finishSend(key + '-failure', 'failed');
+        target.set_boolean(key, true);
+        service.emit('transfer', key, 'done', {});
+        sounds(`${key} silences every event and a muted outcome stays handled`);
+    }
+    notificationSettings.set_boolean('show-banners', false);
+    advance(1500);
+    list('dnd');
+    finishSend('dnd-send');
+    finishReceive('dnd-receive');
+    service.emit('incoming', 'dnd-offer', offer);
+    finishSend('dnd-failed', 'failed');
+    sounds('Do Not Disturb allows discovery and sent only, not the incoming ask', found, sent);
+    notificationSettings.set_boolean('show-banners', true);
+    layoutManager.primaryMonitor.inFullscreen = true;
+    finishReceive('fullscreen-receive');
+    service.emit('incoming', 'fullscreen-offer', offer);
+    finishSend('fullscreen-failed', 'failed');
+    finishSend('fullscreen-sent');
+    sounds('fullscreen silences the incoming ask, received and failed only', sent);
+    layoutManager.primaryMonitor.inFullscreen = false;
+    main.sessionMode.currentMode = 'unlock-dialog';
+    advance(1500);
+    list('locked');
+    finishSend('locked-send');
+    finishSend('locked-failed', 'failed');
+    withdrawOffers();
+    finishReceive('locked-receive');
+    finishReceive('locked-receive-failed', 'failed');
+    sounds('on unlock-dialog only receive outcomes can sound', received, failed);
+    main.sessionMode.currentMode = 'gdm';
+    finishReceive('greeter-receive');
+    finishSend('greeter-send');
+    sounds('Quick Share is silent on the greeter');
+    main.sessionMode.currentMode = 'user';
+    soundTheme = 'theme-without-quick-share';
+    advance(1500);
+    list('no-themed-found');
+    finishSend('fallback-sent');
+    finishReceive('fallback-received');
+    finishReceive('fallback-failed', 'failed');
+    sounds('a theme without the events omits found and uses the specified outcome fallbacks',
+        'complete', 'complete', 'dialog-warning');
+    await flush();
+    feature.disable();
+}
+
+{
+    const snapshots = [];
+    const collect = (source, items, actions) => {
+        same(source, 'swoop-share', 'received downloads have one Stash source');
+        snapshots.push({items, actions});
+    };
+    setToteDownloadSink(collect);
+    try {
+        feature.enable();
+        const service = feature._service;
+        const offer = {kind: 'files', deviceName: 'Pixel 9', files: [{name: 'Plan.pdf', size: 5000}], totalSize: 5000};
+        const single = {id: 'single', name: 'Plan.pdf', received: 0, total: 5000, state: 'active',
+            canCancel: true, origin: 'From Pixel 9', mime: 'application/pdf'};
+        service.emit('incoming', 'single', offer);
+        assert(!snapshots.length, 'unaccepted offers do not enter Stash');
+        feature._action(feature._transfers.get('single'), 'accept');
+        same(snapshots.at(-1).items, [single], 'accepting a file publishes its initial Stash row');
+        service.emit('transfer', 'single', 'transferring', {done: 2000});
+        single.received = 2000;
+        same(snapshots.at(-1).items, [single], 'progress republishes the snapshot with updated byte counts');
+
+        setToteDownloadSink(null);
+        const beforeUnlock = snapshots.length;
+        service.emit('transfer', 'single', 'transferring', {done: 3000});
+        same(snapshots.length, beforeUnlock, 'progress has no Stash sink while locked');
+        single.received = 3000;
+        setToteDownloadSink(collect);
+        same(snapshots.slice(beforeUnlock).map(({items}) => items), [[single]],
+            'the replacement Stash sink immediately receives the current transfer');
+        assert(typeof snapshots.at(-1).actions === 'function', 'the replay includes the download action handler');
+
+        service.emit('incoming', 'multiple', {...offer, trusted: true, files: [...offer.files, ...offer.files], totalSize: 10000});
+        const multiple = {...single, id: 'multiple', name: '2 files', received: 0, total: 10000, mime: ''};
+        same(snapshots.at(-1).items, [single, multiple], 'trusted receives and multiple-file labels appear alongside existing transfers');
+        const {actions} = snapshots.at(-1);
+        actions('single', 'pause');
+        assert(!feature._transfers.get('single').userCanceled, 'Stash can only cancel a Swoop Share receive');
+        actions('single', 'cancel');
+        actions('single', 'cancel');
+        assert(feature._transfers.get('single').userCanceled, 'cancel from Stash marks the receive as user-canceled');
+        same(service.calls.filter(call => call[0] === 'cancelTransfer'), [['cancelTransfer', 'single']],
+            'cancel from Stash calls the shared action once');
+        service.emit('transfer', 'single', 'canceled', {});
+        same(snapshots.at(-1).items, [multiple], 'cancellation removes only the canceled transfer');
+        assert(!feature._transfers.get('single')?.result, 'local cancellation from Stash stays silent');
+        service.emit('transfer', 'multiple', 'done', {paths: []});
+        same(snapshots.at(-1).items, [], 'completion removes the transfer from the snapshot');
+
+        const before = snapshots.length;
+        service.emit('outgoing', 'send');
+        service.emit('transfer', 'send', 'transferring', {done: 100, total: 1000});
+        for (const kind of ['text', 'link'])
+            service.emit('incoming', kind, {kind, trusted: true, deviceName: 'Pixel 9', text: 'https://example.com'});
+        same(snapshots.length, before, 'outgoing, text and link transfers leave Stash alone');
+        for (const state of ['failed', 'timed-out']) {
+            service.emit('incoming', state, {...offer, trusted: true});
+            service.emit('transfer', state, state, {});
+            same(snapshots.at(-1).items, [], `${state} removes the receive from Stash`);
+        }
+        service.emit('incoming', 'disable', {...offer, trusted: true});
+        feature.disable();
+        same(snapshots.at(-1).items, [], 'disabling Quick Share clears the Stash source');
+        const afterDisable = snapshots.length;
+        setToteDownloadSink(null);
+        setToteDownloadSink(collect);
+        same(snapshots.length, afterDisable, 'disabling Quick Share unregisters its snapshot replay');
+        await flush();
+    } finally {
+        feature.disable();
+        setToteDownloadSink(null);
+    }
+}
+
+print(`Quick Share: ${checks} checks PASS`);

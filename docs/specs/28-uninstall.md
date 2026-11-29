@@ -1,0 +1,217 @@
+# 28. Uninstall (user request 2026-11-07)
+
+"On the extension settings, there should be a uninstall button that reverts all of the features and customizations we've done back to stock GNOME."
+
+A button in preferences that undoes everything Andromeda changed outside its own folder, deletes its data, removes the extension and offers a logout.
+
+This feature deletes things, so three rules come first.
+- **Never follow a symlink when deleting.** The live `andromeda@kent` is a symlink to a git worktree in development. Remove the link itself and leave the target untouched. Don't call Shell's `UninstallExtension`: it recursively deletes the children of `extension.dir`, through a symlink, which would empty the worktree.
+- **Only ever delete the fixed paths listed here,** built from `GLib.get_user_*_dir()`. Files that hold user content as well as ours get only our part removed.
+- **Tests never touch the real system.** See Testing.
+
+## Files
+- `prefsPages.js`: the group and the dialogs.
+- New `lib/uninstall.js`: the user-level steps. No St, Clutter or Shell imports, because preferences loads it. Imported statically: its own folder is about to disappear, so a dynamic import afterwards would fail.
+- `helper/andromeda-admin`: new action `purge`.
+- `tools/uninstall-test.js` and new cases in `tools/helper-test.sh`.
+
+## Preferences
+Last group on the Lock & Login page, titled "Uninstall", so the window's search finds it. One `Adw.ActionRow` titled "Uninstall Andromeda", subtitle "Restore stock GNOME and remove this extension", with a suffix button "Uninstall…" with style class `destructive-action`.
+
+The button opens an `Adw.AlertDialog`, with "Cancel" as the default and close responses, and "Uninstall" with `Adw.ResponseAppearance.DESTRUCTIVE`:
+
+> **Uninstall Andromeda?**
+> This restores stock GNOME, including the login screen and boot animation, and removes this extension. It also deletes your clipboard history, Tote pins, Magic Pointer sign-ins and downloaded models, and desk names. The files you pinned are not touched. This can't be undone.
+
+While it runs, the row reads "Uninstalling, this can take a minute…" and the group is insensitive. On success, a second dialog:
+
+> **Andromeda is uninstalled**
+> Log out to finish returning to stock GNOME.
+
+Responses "Later" and "Log Out", the latter calling `org.gnome.SessionManager.Logout(uint32 0)` on the session bus. Either closes the preferences window. If the package manager owns the files (below), the body adds "To delete its files, run: sudo dnf remove andromeda".
+
+On failure, show an alert naming the steps that failed and saying it can be run again. Every step is idempotent. If the administrator prompt is canceled or the system step fails, stop before anything else has changed.
+
+## Order
+1. **System**, only if something is there: read `gdm-install.sh status --json` with no privileges, and look for `/var/lib/andromeda`. If anything is installed, `pkexec <path>/gdm-install.sh purge`. Nothing there means no password prompt.
+   Purge removes the helper-owned Stash CRX under `/var/lib/andromeda/browser` and its matching
+   external extension manifests under `/usr/share/chromium/extensions` and
+   `/usr/share/google-chrome/extensions`. Chromium removes the add-on on its next start.
+   Packaged Stash files are removed by the package manager.
+2. **Disable.** `org.gnome.Shell.Extensions.DisableExtension(uuid)` on the session bus, then poll `GetExtensionInfo` every 100 ms for up to 15 s until `state` is no longer ACTIVE. Timing out is a failure, and nothing below runs, because a running shell would write its state straight back. Then wait 1 s for the async writes that `disable()` starts.
+3. **User state**, `uninstall.restoreUser()`, each item in its own try, collecting failures.
+4. **Remove the extension**, only if step 3 had no failures, so a retry still has its schema and code.
+
+## 1. System: helper action `purge`
+- Add `purge` to the helper's actions. It takes no settings and is root only outside test mode.
+- Boot animation first, since it can fail and takes the longest, so a failure there leaves everything else as it was. Set the theme to Fedora's stock `bgrt` with `plymouth-set-default-theme -R bgrt`, whatever is active now and whatever was saved at enable (user decision 2026-11-07): a custom theme such as `bgrt-pixel` doesn't survive. Skip the rebuild if `bgrt` is already the theme. If `bgrt` isn't installed, fall back to the existing `plymouth_disable`. Only `purge` does this: the Boot animation switch keeps restoring the saved theme. Other themes' files stay on disk, unused.
+- Then exactly what `uninstall` does inside its transaction, with `dconf update`.
+- Then delete `/var/lib/andromeda` (`plymouth-previous-theme`, `greeter`). In test mode that's the matching directories beside `--dest`. Reject a symlink at that path, as `plymouth_enable` does.
+- A package-owned copy stays, as `uninstall` already guarantees through `COPY_MARKER`.
+- `gdm-install.sh` already passes actions through. Check `helper/io.github.kentallenduke.Andromeda.policy` covers it.
+
+## 3. User state
+Audit each item against the code. `disable()` restores some of these already and not always unconditionally, so `restoreUser()` does each one again, and it must be harmless if already done. If a restore lives in a module preferences can't import, such as `writeAppReach` in `features/dynamicColor.js`, move its pure part into `lib/` and import it from both. Don't copy it.
+
+**Other schemas, restored to the saved original, not to a default:**
+- `org.gnome.mutter dynamic-workspaces` and `org.gnome.desktop.wm.preferences num-workspaces`, from `desks-saved-dynamic` and `desks-saved-count`, as `DesksFeature.restoreSettings` does. Then reset `workspace-names`.
+- `org.gnome.desktop.interface` fonts, from `boldText.js`'s saved originals.
+- `org.gnome.desktop.sound theme-name`, if it's `andromeda` or a legacy theme, from `chargingSound.js`'s saved original.
+- `org.gnome.desktop.interface accent-color` and the Flatpak overrides, from the state in `~/.local/share/andromeda/flatpak-override.json`, through the existing journal logic that keeps the user's later edits. Read that file before deleting it.
+- `org.gnome.desktop.a11y.interface reduced-motion` is temporarily changed by the GTK4 app-theme reload path, which restores it after 150 ms and in `disable()`; leave it.
+- `show-banners` is the user's Do Not Disturb, the stock meaning. Leave it.
+
+**Files with user content:**
+- `~/.config/gtk-3.0/gtk.css` and `gtk-4.0/gtk.css`: strip our blocks, current and legacy, using `_stripAppBlocks`'s logic. Delete the file only if nothing is left but whitespace.
+- `~/.local/share/flatpak/overrides/global`: as above.
+- ~~My Computer for Nautilus: remove only the files listed by our `.local/share/nautilus-python/extensions/.andromeda-my-computer` ownership marker (entry point, package, schema and compiled translations), recompile the user schemas, then remove the marker. Unmarked user copies, system copies and unrelated files stay (spec 31 Rev 28).~~ Removed by spec 31 Rev 29.
+- Nautilus: `lib/toteScripts.js` removes owned legacy scripts and Python menu providers using
+  `uninstallLegacyScripts` and `uninstallExtensions`.
+- Stash browser downloads (spec 87): remove the owned native host files and manifests, the Firefox
+  Flatpak policy entry and its signed add-on files, and the journaled Firefox bus override. Keep
+  other policies and overrides. Firefox keeps a `normal_installed` add-on after the policy is
+  removed. Remove the add-on in Firefox to stop it from running.
+- `~/.config/autostart/libcanberra-login-sound.desktop`: only if it has `X-Andromeda-Managed=true`.
+
+**Our own files, deleted:**
+- `~/.local/share/andromeda` (clipboard, models, web sign-ins, `quick-insert.json`, the Flatpak journal)
+- `~/.cache/andromeda`, `$XDG_RUNTIME_DIR/andromeda`, `~/.local/share/tote`, `~/.local/share/sounds/andromeda`, plus `LEGACY_THEMES`' directories
+- The fixed legacy `$HOME/.cache/andromeda` path too, when it differs from `GLib.get_user_cache_dir()/andromeda`: older greeter palette exports ignored `XDG_CACHE_HOME`. Build this legacy path from `GLib.get_home_dir()`; new exports use `GLib.get_user_cache_dir()`.
+- `~/.config/gtk-3.0/{andromeda,chromeos-gnome,tonal}-colors.css` and the same files in `gtk-4.0` (generated app colors, separate from the shared `gtk.css`)
+- `~/.local/share/applications/org.gnome.Andromeda.MagicPointer.Web.desktop`
+
+A recursive delete enumerates with `NOFOLLOW_SYMLINKS`, and removes a symlink it meets rather than descending. Grep the code for any other path Andromeda writes and add it here if it's found.
+
+**Last, Andromeda's own settings:** reset every key through `Gio.Settings` and `settings_schema.list_keys()`. Then remove the UUID from `org.gnome.shell disabled-extensions` and `enabled-extensions`.
+
+## 4. Remove the extension
+Take `~/.local/share/gnome-shell/extensions/andromeda@kent`:
+- A symlink: delete the link and nothing else.
+- A real directory, and `this.path` resolves inside it: delete it, as above.
+- Absent, or `this.path` is under `/usr`: nothing to remove, and it's package-owned, which adds the `dnf remove` line.
+
+## Known limit
+Preferences running from a helper-made copy in `/usr`, with no user copy, can't reach the helper: that copy leaves out `helper/` and `gdm-helper-path`. The `status` call fails and Uninstall stops with a failure before changing anything. The Login screen switches already have this limit. It needs someone to have deleted the user copy by hand. Not fixed.
+
+## Out of scope
+Apart from the boot theme above, it only undoes what Andromeda did. Changes made by hand aren't known to the extension and stay, such as kernel flags and other extensions.
+
+## Testing
+No test may run the flow against the real session.
+- `tools/uninstall-test.js`, under `gjs -m`, launched with `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_RUNTIME_DIR` and `HOME` in a temporary directory, `GSETTINGS_BACKEND=memory`, `GSETTINGS_SCHEMA_DIR` at a compiled copy of the schemas. It refuses to start unless `GSETTINGS_BACKEND` is `memory` and `XDG_DATA_HOME` is under the temporary directory. The D-Bus calls and subprocess runs go through an injected object, so the test stubs them.
+- Cases: a symlinked extension's target survives with every file intact, and a symlink inside a deleted directory is removed without touching its target; saved settings come back to their originals; a `gtk.css` with user rules keeps them and one with only our block goes; a Nautilus script and autostart file that aren't ours stay; `DisableExtension` timing out runs no later step; a failed step keeps the extension folder; a second run succeeds with nothing left to do.
+- `tools/helper-test.sh`, test mode with fake Plymouth: `purge` removes the marked copy, sets `bgrt` even when another theme was saved, falls back when `bgrt` is missing, removes the state directory, a Plymouth failure leaves the rest, and a package-owned copy stays.
+
+Unverified in a shell (no probes while prototyping). To check on a spare user or VM, not on the main session: the whole flow, and that a fresh login is stock.
+
+## Rev 2: what Uninstall and package removal still left behind (2026-11-28)
+
+User, 2026-11-28, after the feature-complete installer check listed them: "yes, close the uninstall and dnf remove
+gaps". `lib/uninstall.js` had not changed since 2026-11-23 while features kept adding per-user files, and removing
+the package without pressing Uninstall first left every system change the helper made.
+
+### A. User state (`lib/uninstall.js`, `restoreUser`)
+Every item is its own step, idempotent, and harmless when there is nothing to do. `restoreUser(settings)` gains a
+second argument `{path, command}` (the extension path and the injected subprocess runner `run()` already has).
+
+1. **State folder.** `GLib.get_user_state_dir()/andromeda` (`session.json` from session restore, the Connect
+   daemon's `quick-share-received.json`) joins the `owned` list. `tools/uninstall-test.sh` and the test's start-up
+   guard also require a temporary `XDG_STATE_HOME`.
+2. **Connect daemon.** Before any file is deleted, run `systemctl --user stop andromeda-connectd.service` through
+   `command`, so a running daemon can't write its folders back. Best effort: any error (no systemd, no such unit) is
+   ignored and is never a failure. A daemon started without the unit exits by itself after 30 s idle.
+3. **App names and icons** (Files > Apps and the app drawer's Rename / Change Icon). Two kinds of entry exist under
+   `~/.local/share/applications`: a generated override (`X-Andromeda-Custom=true`), and the user's own entry with
+   `X-Andromeda-Custom-Name` / `-Icon` and the saved `X-Andromeda-Original-*` fields.
+   - `nautilus/files_computer/app_overrides.py` gains `AppOverrides.reset_all()`: holding the same `applications`
+     lock as `_entry`, walk `applications/` and its subfolders without following any symlink; for each regular
+     `*.desktop` file owned by the user, delete a generated override and restore the original fields of a
+     customized user entry (the logic `reset()` uses, atomic write), and remove the custom icon it pointed to.
+     Entries without our keys and files that don't parse as desktop entries are left untouched and are not
+     failures (someone else's broken file must not block Uninstall). A failure on one of ours (it can't be
+     deleted or rewritten, a folder can't be read) doesn't stop the rest; the errors are raised together at the end.
+   - It is callable as `python3 -I <path>/nautilus/files_computer/app_overrides.py --reset-all` (exit 0, or 1 with
+     the errors on stderr). The module imports only the standard library and `gi`, so `-I` works.
+   - `restoreUser` first looks for the text `X-Andromeda-Custom` in the regular `.desktop` files under
+     `applications/` (no symlinks followed; it reads the files itself, no subprocess; a file or folder it can't
+     read is skipped and the scan goes on) and runs the command only when it finds one, so an account that never
+     renamed an app needs no Python. A failing command is a failed step (`App names and icons`).
+   - It runs before `~/.local/share/andromeda` is deleted, and that folder (it holds the custom icons) is kept
+     when this step failed, like the Flatpak journal rule, so a retry still finds the icons.
+4. **Window shape files.** `WINDOW_FILE` and `RESTORE_FILE` (`lib/appWindowShape.js`) are removed from
+   `~/.config/gtk-3.0` and `gtk-4.0` with the generated color files. Only `disable()` removed them until now, which
+   a Shell crash skips.
+5. **Icon theme reload.** If `org.gnome.desktop.interface icon-theme` is still the temporary reload theme, put back
+   the theme saved in it (`readReloadIconTheme` + `restoreReloadIconTheme`, `lib/appColors.js`), then delete
+   `~/.local/share/icons/<reload theme>`.
+6. **Phone settings from earlier versions.** `/org/gnome/shell/extensions/andromeda/phone/` (`name`, `devices`) and
+   each `device/<id>/` (it holds the paired phone's certificate) are reset through `phoneSettings()`
+   (`lib/phoneDevices.js`; move it to a module preferences can import if that file can't be loaded there). Ids come
+   from dconf: skip any id that isn't a single safe path segment, because an invalid `Gio.Settings` path aborts the
+   process. A missing schema skips the step. Versions before the Connect daemon stored many more keys there than
+   today's schema lists, so the step ends with `dconf reset -f /org/gnome/shell/extensions/andromeda/phone/`
+   through `command`, best effort (no `dconf` tool, or another settings backend, is not a failure).
+   `~/.local/share/dbus-1/services/org.gnome.Andromeda.Connect.service` (written for a development daemon) joins
+   the `owned` list beside the Phone service file, so nothing can start the daemon again.
+7. **The finished dialog names the right command.** With a system copy left in `/usr`, `run()` asks
+   `rpm -qf --quiet <system metadata.json>` through `command`. Owned by an RPM: `To delete its files, run: sudo dnf
+   remove andromeda` (as today). Otherwise (a `meson install`, or no `rpm`): `To delete its files, run: sudo ninja -C
+   build uninstall in the folder you installed Andromeda from.` `run()` returns `removeCommand: 'dnf' | 'meson'`
+   beside `packageOwned`.
+
+Deliberately left: `color-scheme`, `text-scaling-factor` and `enable-animations` chosen in first-run setup are the
+user's own settings, like `show-banners`.
+
+### B. Removing the package (`packaging/andromeda.spec`, `meson.build`, `helper/andromeda-admin`, README)
+1. **`%preun`**, on erase only (`$1` is 0, never on upgrade): run the installed helper's `purge --package-erase`; if
+   that fails (for example the boot image can't be rebuilt), run `remove`; never fail the transaction:
+   `"%{_libexecdir}/andromeda/andromeda-admin" purge --package-erase || "%{_libexecdir}/andromeda/andromeda-admin" remove || :`.
+   That removes the GDM dconf file, its locks and the Andromeda-made dconf profile, the greeter assets, live export
+   and monitor record, marked cursor theme copies, the boot animation (back to `bgrt`) and `/var/lib/andromeda`,
+   as the Uninstall button's system step does.
+   - `--package-erase` is valid with `purge` only and skips the Wi-Fi Direct step (`uninstall_wifi_direct`): the
+     NetworkManager drop-in is the package's `%config` file and the polkit rule its `%ghost`, so RPM removes both
+     (keeping an edited drop-in as `.rpmsave`), and `%postun` reloads NetworkManager. Without it, a stopped
+     NetworkManager makes `nmcli general reload conf` fail, the helper rolls back, and nothing is cleaned (review
+     finding, 2026-11-28). `remove` already leaves Wi-Fi Direct alone.
+2. **`%postun`**, on erase only: `%firewalld_reload` and `/usr/bin/nmcli general reload conf || :`, so the removed
+   zone and NetworkManager drop-in stop applying (`Requires(postun): firewalld-filesystem`).
+3. **`/usr/share/andromeda`** is owned: `install_emptydir` in `meson.build` and `%dir %{_datadir}/andromeda` in
+   `%files`. The helper creates only `greeter` inside it.
+4. **Helper, not packaged** (`PATHS` empty): after `uninstall`/`purge` deletes the greeter assets, remove their
+   parent directory when it is a real, empty directory. A packaged helper leaves the package's directory alone.
+5. **README, Uninstall**: after the Uninstall paragraph, how to delete the installed files: `sudo dnf remove
+   andromeda` for the package, `sudo ninja -C build uninstall` for a `meson install` (plus what its install scripts
+   created, which Meson doesn't track: the rest of the extension folder and `/usr/share/icons/Andromeda`). And the
+   order: use Uninstall in every account first, because the button goes away with the files. Removing the files
+   alone restores the login screen and boot animation (package only), but each account keeps its Andromeda settings
+   and files; installing Andromeda again brings the button back.
+
+Not changed: `purge` still deletes `/var/lib/andromeda` on a packaged install (the helper recreates it when
+needed; `rpm -V` reports it until then), and no `%ghost` entries for helper-made files in `/etc`.
+
+### Testing
+- `tools/uninstall-test.js`: the state folder goes; the stop command runs before the first deletion and its failure
+  is not a failure; with no `X-Andromeda-Custom` text no Python command runs, with one it runs once and its failure
+  is a failed step that keeps the extension; a symlinked `.desktop` or folder is never read or followed; the two
+  window files go from both GTK folders and a user file beside them stays; a stuck reload icon theme returns to the
+  saved theme (or resets when none was saved) and its folder goes; phone keys and a device's keys are reset, an
+  unsafe id is skipped; `removeCommand` is `dnf` when the injected `rpm` succeeds and `meson` when it fails or is
+  missing.
+- `tools/files-computer-test.py`: `reset_all()` deletes a generated override, restores a customized user entry
+  (including a nested one and localized names), removes their custom icons, leaves foreign entries byte for byte,
+  doesn't follow a symlinked folder or file, and reports a bad entry after finishing the others; the CLI's exit codes.
+- `tools/package-test.sh`: the recipe's `%preun` and `%postun` bodies are extracted like `%post` and run against
+  the stage: with `$1` = 1 nothing runs; with `$1` = 0 the helper is called with `purge`, then `uninstall` when
+  `purge` fails, and the scriptlet still exits 0 (the calls are `purge --package-erase` and `remove`). `/usr/share/andromeda` is installed and in `%files`.
+- `tools/helper-test.sh`: `purge --package-erase` never enters the Wi-Fi Direct step (drop-in and rule untouched,
+  no reload) and still cleans the rest; the flag is rejected with any other action. An unpackaged `uninstall` and
+  `purge` remove the empty assets parent, keep it when
+  something else is inside or it is a symlink, and a packaged helper keeps it.
+
+### Rev 2 review notes (2026-11-28, Claude's verdicts)
+- Fixed: package erase with NetworkManager stopped left the login screen configured (`--package-erase`); a failed
+  app reset no longer deletes the custom icons; one unreadable folder no longer hides overrides in its siblings; keys
+  from older phone schemas are reset; the development Connect service file is removed.
+- Skipped: a customized `.desktop` file the user made unreadable is not found by the scan and stays. Reading it is
+  the only way to know it is ours.

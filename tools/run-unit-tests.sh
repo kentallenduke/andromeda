@@ -1,0 +1,46 @@
+#!/bin/bash
+# Display-free JS suite. Helper modules are invoked by their owning tests.
+# No D-Bus/nested/probe tests. Includes settings-index-test.js and system-settings-test.js;
+# uninstall-test.sh isolates HOME. All tools/*-test.js files join the suite automatically.
+set -euo pipefail
+cd "$(dirname "$(realpath "$0")")/.."
+export GSETTINGS_BACKEND=memory
+export GI_TYPELIB_PATH="/usr/lib64/mutter-51:/usr/lib64/gnome-shell${GI_TYPELIB_PATH:+:$GI_TYPELIB_PATH}"
+export LD_LIBRARY_PATH="/usr/lib64/mutter-51${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+passed=0
+failed=0
+for test in tools/*-test.js; do
+  case "$test" in
+    tools/calendar-test.js|tools/setup-test.js|tools/phone-shell-test.js) continue ;;
+    tools/uninstall-test.js) command=(tools/uninstall-test.sh) ;;
+    *)
+      if grep -qE '(^const .*require\(|^import .*node:)' "$test"; then
+        command=(node "$test")
+      else
+        command=(gjs -m "$test")
+      fi ;;
+  esac
+  echo "Running ${command[*]}"
+  if "${command[@]}"; then
+    passed=$((passed + 1))
+  else
+    failed=$((failed + 1))
+    echo "FAIL: $test" >&2
+  fi
+done
+for test in tools/check-browser-packages.py tools/fake-android-test.py tools/vision-device-test.py tools/vision-test.py \
+    tools/motion/analyze-test.py tools/probe/runner-test.py tools/stash-sandbox-host-test.py; do
+  case "$test" in
+    tools/stash-sandbox-host-test.py) command=(python3 -I -B "$test") ;;
+    *) command=(python3 -B "$test") ;;
+  esac
+  echo "Running ${command[*]}"
+  if "${command[@]}"; then
+    passed=$((passed + 1))
+  else
+    failed=$((failed + 1))
+    echo "FAIL: $test" >&2
+  fi
+done
+echo "Unit suite: $passed passed, $failed failed"
+[ "$failed" -eq 0 ]

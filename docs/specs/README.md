@@ -1,0 +1,276 @@
+# Andromeda redesign specs
+
+One spec per feature. Each is meant to be handed to an agent on its own: read this README,
+then the spec, then implement.
+
+**Build order (2026-11-04):** the numbers no longer give it. Remaining work goes 17 (Tote
+drag-out) → 10 (current taskbar/drawer revisions) → 12 (current overview revisions) →
+13/22 (Magic Pointer and vision) → 07 (login screen/GDM).
+Spec 09 now retains only the administrator helper and extension packaging; settings stay
+in the extension preferences (`prefs.js` + `prefsPages.js`, opened through Extension Manager).
+Spec 25 (shade reveal) is **restored** (2026-11-06): timed reveals for top bar menus; 3- and 4-finger swipes follow the fingers on the tray and Quick Settings.
+Spec 11 (window layout menu) is **removed**; spec 26 (hot corners) is **removed** again (Rev 3, 2026-11-18; it was back as Rev 1-2 on 2026-11-17) (19, themed icons, is back as Rev 3 on 2026-11-11);
+their files retain historical designs, not live work. Quarter tiling lives in spec 21.
+Spec 10's taskbar blur/wallpaper clone, floating blurred pill and curved taskbar corners
+are removed; the opaque taskbar, launcher pill and drawer remain live. Spec 12's ChromeOS
+desks bar is removed; its current overview keeps GNOME's thumbnails and workspace cards.
+
+Spec 36 (2026-11-12) replaces the stock app icon menu on the taskbar and in the drawer with Googlebook's items, and adds Manage Windows on click for apps with several windows.
+
+Spec 42 (2026-11-12) replaces the stock workspace switcher dots with a sheet of desk cards and names (board WsRedesignB).
+
+Specs 43–45 (Voice, Local AI, Local AI actions) were removed on 2026-11-13; see `docs/postmortems/voice.md`.
+
+Spec 48 (2026-11-13) adds two toy widgets in a new Toys group: a red Bouncy ball that bounces over the whole desktop with real physics (gravity, restitution, spin, throws, ball-to-ball collisions) and stops animating at rest, and Eyes that follow the pointer through mutter's cursor tracker, never by polling. Check: `gjs -m tools/toys-test.js`.
+
+Spec 39 (2026-11-12) adds the phone pill after the launcher and a phone panel, backed by a bundled copy of GSConnect's daemon (KDE Connect protocol) under our own app ID.
+
+Specs 51–53 (2026-11-13) let other developers add desktop widgets without running code in the Shell: 51 is a declarative layout format rendered by Andromeda, local widget folders (with optional commands) and Install/Remove in the widget panel; 52 lets apps ship widgets in their .desktop file and push updates over D-Bus; 53 is the developer kit (docs, JSON schema, `andromeda-widget validate/pack/new`, live preview).
+
+Spec 59 (2026-11-14) designs the Quick Share tile, detail page and share entries; spec 60 (same day) is Andromeda Connect (`andromeda-connectd`), our own Rust service that replaces the bundled GSConnect daemon for Phone Link (Phase 1) and provides Quick Share (Phases 2–4). No Packet backend.
+
+Spec 61 (2026-11-14) adds handy widgets: Now Playing and Volume mixer (A), Quick toggles (B; the Search bar was removed in Rev 1), Screenshots and Clipboard (C), Sunrise and sunset and Moon phase (E), Network monitor (F). All event-driven; only Now Playing's progress and the Network rates tick, and only while on screen. Rev 3 adds two-finger player swipes to Now Playing.
+
+Spec 63 (2026-11-15) lets you drag desks in the overview's thumbnail strip: dragging past another desk reorders it (`reorder_workspace`), and holding over a desk for 500 ms prompts a combine that happens on release. Names travel with their desks. Window clones in thumbnails are no longer draggable.
+
+Spec 64 (2026-11-15) restores apps on sign-in like ChromeOS (Ask every time by default; Always restore, Don't restore) and adds saved desks: Save as template, Save for later and a Saved desks library in the overview, with the 16-desk limit handled. Part A (restore) shipped; Part B (saved desks) was canceled at the user's request on 2026-11-15 and never merged.
+
+Spec 62 (Bubbles toy widget) was removed on 2026-11-16 at the user's request.
+
+Spec 86 (App bubbles) was merged and then removed on 2026-11-27 at the user's request (too much cross-cutting cost for what it added over minimize and Quick Switch); the whole merge was reverted, Glint answers included. The Mutter relayout gotcha it found stays in AGENTS.md.
+
+Spec 87 (2026-11-28) shows downloads in Stash while they run, with a progress bar per row and a ring on the top bar button: Swoop Share receives (A), browser downloads through the Andromeda Downloads extension for the Chromium family and Firefox plus a native messaging host (B), and partial files in Downloads when no extension is installed (C).
+
+Spec 68 (2026-11-16) adds the Sleepy cat toy widget: it naps on its card, curls up when the pointer comes near, wakes on a click, purrs silently and rarely wanders onto a window's top edge. One per desktop. Breathing stops when idle or covered. Rev 1 crossfades between poses and eases every motion so state changes no longer snap. Check: `gjs -m tools/cat-test.js`.
+
+Spec 65 (2026-11-15) adds an Andromeda Settings tile to the app drawer (a desktop entry that opens preferences) and Andromeda settings rows in drawer search, merged into the Settings section and opening preferences on that row. Rev 1 adds switches right in those results for rows with an on/off key, kept live from `changed::` and insensitive while a required key is off.
+
+Spec 66 (2026-11-15) schedules the dark theme like Android: Sunset to sunrise (default) or Custom time, a manual toggle overrides until the next scheduled change, and scheduled changes wait for the screen to lock or blank. The stock Dark theme tile gets Android's subtitles. Replaces Night Theme Switcher. Rev 1: Power Saver turns dark theme on and app animations off (Shell animations were already off), restoring both after.
+
+Spec 67 (2026-11-15) adds a Keep display on tile (ChromeOS's name) that inhibits idle until turned off or for 30 min / 1 h / 2 h, released while locked. Replaces Caffeine.
+
+Spec 69 (2026-11-16) puts ChromeOS's desk button on the top bar: the current desk's name after the clock, in place of GNOME's Activities dots, with previous/next arrows on hover, scroll to switch, and a drop-down of live desk cards plus New desk. Key `desk-label-enabled` (row Desk label) turns it off and brings GNOME's dots back.
+
+Spec 71 (2026-11-18) strengthens the top bar scrim over busy wallpapers: when the bar region's adjacent-pixel luminance difference is at least 0.03 (star trails), the 70 dp SysUiScrim becomes a 96 dp black gradient at 55% with a smoothstep fade. Googlebook has no equivalent; it keeps the fixed SysUiScrim.
+
+Spec 01 Rev (2026-11-16) turns the full-width "N apps are active" row into a regular Active apps tile (board ActiveAppsTile) that moves, resizes and removes like any other tile.
+
+Spec 74 (2026-11-20) builds Computer in Files as Andromeda's own clean-room work: a Computer page with drive groups, usage bars and pinned folders, storage breakdown with Free up space, eject help and drive health notifications, the phone as a drive, folder sizes, Copy path, sidebar customization and a hybrid column view with preview. Nobody reads the removed third-party plugin's code (see the spec's clean-room rule).
+
+Spec 77 (2026-11-20) adds an extension guard. Extensions that duplicate an Andromeda feature or fight its shell (Dash to Dock, AppIndicator, Caffeine, User Themes, V-Shell, the lock-screen group and others; the uuid list is in the spec) can't be installed or enabled while Andromeda runs. Blocks for features with a switch (System tray, Clipboard history, Desktop icons, Phone Link, Media chip, Wiggle to start) lift while that switch is off, and About > Developer mode lifts them all after a warning and authentication (and each blocked extension asks again). Just Perfection, Blur my Shell, Vitals, Removable Drive Menu and Rounded Window Corners can be enabled, with a warning that they are untested. In Picture, WallShader and Live Lock Screen are compatible.
+
+Spec 78 (2026-11-20) uninstalls apps the ChromeOS/Android way: Uninstall in the taskbar and app drawer menus, and an Apps page under Storage (spec 74), all through one Shell-owned backend (Flatpak, PackageKit with polkit) and one confirmation; core apps can't be removed and tests never remove real apps.
+
+Spec 79 (2026-11-21) requires GDM: the RPM requires `gdm`, and in a session that didn't start from GDM (no `org.gnome.DisplayManager` on the system bus, so GNOME has no lock screen) Andromeda turns itself off with the existing "Andromeda is turned off" notification, and setup can't continue.
+
+Spec 81 (2026-11-21) follows time-of-day slideshow wallpapers like ChromeOS's Chromebook Plus ones: dynamic color, the lock screen and the top bar sample the slideshow's current image (the fade's target from the moment a fade starts), and while both background keys point at a slideshow with light and dark images the dark theme follows it at once instead of spec 66's schedule. Fixes the wallpaper blur's GnomeBG slideshow constructor (`file`, not `filename`). Check: `gjs -m tools/wallpaper-slides-test.js`.
+
+Spec 82 (2026-11-22) gives GTK 4 (libadwaita) and GTK 3 apps Googlebook window shapes through the app-theming `gtk.css` blocks: 16 px corners (GTK 3: top only), a 42 px title bar, 32 px pill and circle header buttons, and window buttons as a 32 px circle in a 48 px slot. No app icon: `button-layout` is never touched. Key `app-window-shape` (row Googlebook windows), active only with Color apps. The app-name chip, its menu and the centered title can't be changed from CSS and are not attempted.
+
+[Spec 83](83-public-release.md) (2026-11-25) records the public release changes to source code, artwork, documentation, credits and licensing, and adds the public-source lint guard.
+
+[Spec 84](84-secondary-top-bar.md) (2026-11-26) gives every secondary display a minimal top bar: the clock on the left (opening the calendar there) and one status pill mirroring the Quick Settings icons (opening Quick Settings there). Popups stay single and move to the clicked display; ink, scrim and opacity work per monitor. Key `secondary-top-bar-enabled`, no row. Phase 3 adds the desk label and desk-switch popup when desks span displays.
+
+[Spec 85](85-taskbar-notification-dots.md) (2026-11-27) puts Android's notification dot on taskbar app icons while the app has notifications: a 9 px tertiary dot with a white ring at the icon's top right, scaling in and out over 300 ms, hidden while the icon's menu is open or it is dragged, and hidden during Do Not Disturb or a Focus session. Key `taskbar-notification-dots`, row "Notification dot on app icon". Rev 2 (2026-11-28): a soft tertiary glow fades in and out around the icon (1.25 s, once) when a new notification arrives for an app you're not in.
+
+[Spec 88](88-top-bar-arrivals.md) (2026-11-28) animates items joining the right side of the top bar: their slot opens over 250 ms like the Swoop Share chip, so the items beside it slide over, and the item drops in with Stash's bounce. Rev 1: a leaving item fades out as a copy (Andromeda's, stock or other extensions') while its gap closes. No animation at startup, after unlock, with animations off or while the bar is hidden. Part of `panel-overflow-enabled`; no new key.
+
+[Spec 89](89-redundant-share-apps.md) (2026-11-28) tells users once per install when Swoop Share or Phone Link covers an installed copy of Packet, LocalSend or KDE Connect, with an Uninstall action when available.
+
+[Spec 91](91-taskbar-icon-motion.md) (2026-11-28) animates the taskbar's Apps pill (L1 Gather on drawer open and close) and Phone Link pill (P3 Hop on panel open and close, P4 connect and disconnect, P5 buzz on a new phone notification, P6 pairing), ported 1:1 from the approved preview; no key, always on.
+
+[Spec 92](92-copy-code.md) (2026-11-28) adds Android's Copy chip to notifications that hold a sign-in code (texts and emails from desktop apps and Phone Link): rule-based detection in `lib/copyCode.js`, the code kept out of clipboard history and cleared after 60 s. Key `notification-copy-code`, row "Copy button for codes". Codes the phone redacts (Android 15+) can't be recovered.
+
+Spec 29 (first-run setup) covers `tools/andromeda-test`, a fake setup flow that changes nothing, and since Rev 2 the real setup and its gate in Andromeda.
+
+**Mockups:** https://claude.ai/artifact/8J96nafY5NJpp9pD7WoDZE (one board per spec; the board
+name is given in each spec). Mockups use the olive light theme; real colors come from
+`features/dynamicColor.js`. Text in `[brackets]` on the mockups is placeholder.
+
+Specs document Andromeda's visible behavior. They cite only public sources (AOSP, Chromium,
+GNOME, Material, public videos and help pages); never a local copy of a proprietary system image.
+
+**Public names (2026-11-09):** the user-visible names are Glint (Magic Pointer), Stash (Tote) and Drop-in (Quick Insert). Older specs and internal identifiers (file names, settings keys, the D-Bus name, CSS classes) keep the old names.
+
+## Workflow (per spec)
+
+When writing or updating a spec, document Andromeda's visible behavior and cite only public
+sources (AOSP, Chromium, GNOME, Material, public videos and help pages).
+
+1. Implement the spec on a branch or as one commit: `git commit -m "<spec>: <summary>"`.
+2. Run `tools/probe/runprobe.sh /tmp/probe-out`. It must print `extension: state=1 error=`,
+   every step, `DONE`, and no `JS ERROR`/`CRITICAL` lines. Add probe steps for the new feature
+   in `tools/probe/probe-ext/extension.js`.
+3. Get a review against the spec: `tools/review.sh <base> docs/specs/NN-name.md` (Codex,
+   read-only). Verify each finding against the code before acting on it.
+4. The user logs out and in to try it (Wayland can't reload extensions in place). Skip the
+   GDM copy while the hold below is in place.
+
+## The login screen has its own copy
+
+Wallpaper and palette updates use `/var/lib/andromeda/greeter` after the helper creates it.
+Only the user who configured GDM owns and updates that directory; another user's session
+does not change the login wallpaper. The installed `/usr/share/andromeda/greeter` assets
+remain the fallback. Updating the live files needs no administrator helper.
+
+**On hold (2026-10-30):** don't run or suggest `sudo ./gdm-install.sh configure` until every
+panel and edge case works in the user session, so a half-finished build can't break the login
+screen. Test login-screen changes with `SESSION_MODE=gdm tools/probe/runprobe.sh <out>` only;
+the user just logs out and in. The rest of this section applies once the hold is lifted.
+
+**2026-11-26:** The user lifted the GDM hold by running configure.
+
+GDM runs as the `gdm` user and only sees system-wide extensions. `helper/andromeda-admin`
+installs its copy at `/usr/share/gnome-shell/extensions/andromeda@kent`; `gdm-install.sh`
+is a compatibility wrapper for the preferences switches. That copy does not follow the
+working tree:
+
+- After any change to code or assets used on the login or lock screen (features registered
+  with the `gdm` session mode, `lib/`, icons, sounds, stylesheet), re-run
+  `sudo ./gdm-install.sh configure`, then log out. No reboot: GDM stops the greeter after
+  login and starts a fresh one on logout, which loads the new copy.
+- The helper copies the whole tree, using the shared exclusions in `helper/treehash.py`:
+  `.git`, `docs`, `tools`, `helper`, `packaging`, `*.zip`,
+  `schemas/gschemas.compiled`, `__pycache__`, `.andromeda-admin-copy` and the generated
+  `gdm-helper-path` install configuration. New runtime files are included automatically.
+  It stages beside the destination, compiles schemas, and verifies metadata, relative JS
+  imports and extension-path template references before swapping the copy into place.
+  A failed preparation leaves the installed copy untouched; failures during activation
+  restore the previous copy and settings.
+- `helper/andromeda-admin status --json` needs no root and reports `installed`,
+  `gdmConfigured`, `helperOwned`, version, tree hash and path. GDM is configured only
+  when its dconf file, locks file and greeter assets exist. Disabling removes those settings
+  and assets, and removes the extension only if it has the helper's ownership marker.
+  The hash covers sorted copied paths and file contents, excluding compiled schemas
+  and the marker, so the working tree and installed copy can be compared directly.
+- `tools/helper-test.sh` checks the staged copy without root, including verification,
+  matching hashes and rejection of a missing `lib/sessionExit.js`. Use
+  `python3 -I helper/verify.py <copy>` to check an existing copy. Excluded development
+  files are not scanned, but a runtime reference into an excluded directory is an error.
+
+Follow `../../AGENTS.md`: respect enable()/disable() (everything created in enable is
+destroyed and every signal disconnected in disable), prefer GNOME APIs, keep metadata.json
+and the schema accurate, one GSettings key + prefs row per new feature toggle.
+
+## Shared values
+
+dp = logical px at scale 1 (GNOME scales them).
+
+| Token | Value |
+|---|---|
+| Top bar height | 36 (Googlebook desktop status bar); its buttons and chips paint 24 (spec 06 Rev 2026-11-12g) |
+| Panel (overlay) width | 376 |
+| Panel corner radius | 36 |
+| Panel padding | 16 |
+| Panel shadow | `box-shadow: 0 10px 50px rgba(0,0,0,0.25)` |
+| Popup shadow (QS, notifications, calendar, clipboard, tote) | the panel shadow above, radius 36 |
+| Grouped list | outer corners 20 (lists, details rows) or 28 (cards/notifications), inner corners 0 (lists) or 4 (cards), gap 2 |
+| Pill button | height 40 (48 touch area), radius 20, padding 0 20 |
+| Switch | Android's 52×32 scaled 0.77 → 40×25 |
+| Section title | 14px bold, padding 10px 18px |
+
+These popup shadows are drawn by `lib/softShadow.js` because St truncates `box-shadow` at the blur radius.
+
+## Color roles (already mapped in `features/dynamicColor.js`)
+
+| Role | Googlebook source | Used for |
+|---|---|---|
+| panel | shade_panel_fallback: secondary tone 80 (dark: 20) | every panel, OSD, popup |
+| tile | surfaceEffect1: neutral 98 (dark 6) at 54% over panel | tiles, notification cards, details rows, slider empty track |
+| iconContainer | surfaceEffect2 | idle icon circle on dual-target tiles |
+| accent | primary / onPrimary | on tiles (non-dual), selected rows, slider fill, switches |
+| footer buttons | surfaceContainerHigh | notification footer, "Pair new device" etc. may use tile |
+| chip highlight | secondary / onSecondary | top-bar chip while its popup is open |
+
+Known color gaps to fix wherever touched: `.slider` uses secondaryContainer (should be accent
+fill + tile track); stacked notifications darken (should all be tile, no stacking).
+
+## Already decided
+
+- `popup-blur-enabled` (default true) now only blurs the wallpaper on the lock and login screens and the overview; menus, panels and the taskbar have no blur (spec 40 Rev 2). Its "Blur" row in Appearance > Shapes was removed on 2026-11-15 at the user's request; the key stays, like the always-on keys under "Simpler preferences". Popup text, icons and dividers are neutral gray (popupInk).
+- Spec 25 restores the Googlebook reveal for top bar menus and motion inside QS and the tray.
+  Swipes remain act-once gestures; other popup motion uses GNOME defaults.
+- Settings stay in the extension preferences; keep adding rows to prefsPages.js.
+- Animation scale (`animation-scale`, double, default 1.0, range 0.25–2.0; a duration
+  scale like Android's, 0.25 fastest) has a slider in Appearance > Animations under an
+  Animations switch bound to GNOME's `enable-animations`. Quarter-step scales affect Andromeda and stock GNOME
+  through the Shell slowdown factor; see spec 33 Rev 2.
+
+## Simpler preferences (user request 2026-11-06)
+
+These features stay, with no row in preferences, and all but Light overview are on by default. Their keys and the code that reads them stay as they are, so nothing changes in `extension.js`' feature registry and they can still be switched for debugging. Don't re-add a row without asking.
+
+- Top Bar: `panel-overflow-enabled`, `pressed-pill-enabled`, `status-bar-enabled`, `panel-menu-reveal-enabled`, `desktop-menu-enabled`, `wifi-dialog-enabled`, `end-session-dialog-enabled`, `quick-settings-enabled`, `calendar-enabled`, `notifications-enabled`, `osd-enabled`, `osd-top-right-enabled`, `notification-swipe-enabled`, `battery-enabled`.
+- Appearance: `app-drawer-enabled`, `overview-type-to-search`, `desks-enabled`, `workspace-corners-enabled`, `workspace-wall-enabled`, `dynamic-color-light-overview`, `desk-switcher-enabled` (spec 42), `wallpaper-parallax` (cleanup 3, 2026-11-18).
+- Top Bar (cleanup 3): `clock-left-enabled`.
+- Appearance (spec 73): `window-tiling-divider`.
+- Appearance (spec 12 Rev 50): `window-tiling-overview-snap`.
+- Top Bar and Taskbar (spec 24 Rev 16): `fullscreen-bar-slide-enabled`.
+- Extension guard (spec 77): `extension-guard-enabled`.
+- Top Bar (spec 84): `secondary-top-bar-enabled`.
+- Performance (spec 23 Rev 5): `gc-pacing-enabled`.
+
+Schema: `desks-enabled` and `app-drawer-enabled` change to default `true`; every other key above already is, except `dynamic-color-light-overview`, which changes to default `false` (the user's choice: the overview stays dark). The drawer still needs the taskbar: `taskbar-enabled` keeps its row, and `_wantsFeature` keeps that dependency. A value already saved as false stays false, because no row can change it now.
+
+`prefsPages.js`:
+- Top Bar page. "Bar" keeps Clock on the left and Hide volume icon. "Menus" keeps Sound when signing out, Clipboard history, Quick Insert and Tote. The "Notifications" group goes entirely. "Battery" keeps "Charging animation" as a plain switch, since its expander's parent row is gone, and ChromeOS charging sound.
+- Appearance page. "Desktop layout" keeps Googlebook taskbar, Always show Taskbar, Quarter tiling, Web search engine and Web suggestions; the last two bind `sensitive` to `taskbar-enabled` now, as nothing can change `app-drawer-enabled`. "Shapes and blur" keeps the blur row and Rounded screen corners. "Motion and text" goes.
+- Bold text moves to "Wallpaper colors", straight after Contrast. It has nothing to do with wallpaper colors, so unlike the other rows in that group its `sensitive` is not bound to `dynamic-color-enabled`.
+
+Unverified in a shell (no probes while prototyping).
+
+**Layout picker exception (explicit user request 2026-11-14):** `window-tiling-layout-picker` gets a row in Appearance > Desktop layout (spec 47 Rev 2).
+
+**Home screen exception (explicit user request 2026-11-10):** `desktop-menu-enabled` regains
+its row on the dedicated **Home screen** page. Desktop icons, Add new apps to home screen,
+App icons in circles and Always show Taskbar move there from Appearance; new Widgets, Trash
+icon and Icon labels switches and the read-only desktop folder location join them. Expanded
+Home settings gains More home settings to open that page. See specs 31 and 16 Rev 7. The
+other always-on features above still keep their keys without rows.
+
+## Preferences cleanup 2 (user request 2026-11-06)
+
+Continues "Simpler preferences": the same rule applies, keys and the code that reads them stay. It supersedes that section where they differ: `taskbar-enabled` and `window-tiling-quarters` lose their rows, and the Battery group becomes Sounds. A value already saved as false stays false, because no row can change it now.
+
+Rows removed, keys kept, all default `true` (schema already has that): `battery-charging-animation`, `taskbar-enabled`, `window-tiling-quarters`. `_wantsFeature` keeps its taskbar dependency. Launcher icon, web search engine and web suggestions no longer bind `sensitive` to `taskbar-enabled`, since nothing could bring them back.
+
+**Pages, in order (user request 2026-11-07):** Top Bar, so the window opens on it, Appearance, Magic Pointer (icon `input-mouse-symbolic`), Lock & Login. The Magic Pointer group moves out of Appearance, with no group title because the page has the name. `magic-pointer-enabled` keeps its "Use Magic Pointer" expander and its default `true`.
+
+**Magic Pointer rows:** "On-device vision" and "Vision Python interpreter" go, with all of `_visionRows` and its device detection, so opening preferences no longer spawns the vision detector. Keys `magic-pointer-vision-device` (default `auto`, which already tries NPU, then GPU, then CPU) and `magic-pointer-vision-python` (default empty, meaning python3) stay and the overlay keeps reading them. `lib/magicPointerVision.js` is unchanged: the overlay and the probe use it. Only the prefs side stops using `visionStatusFile` and `visionSubtitle`.
+At the user's request on 2026-11-09, a "Vision processor" row returned for debugging (see spec 22 Rev 3), still without device detection in preferences; the interpreter row stays removed.
+
+**Sounds group** on the Top Bar page, replacing Battery. Rows in order:
+- "Sound when signing in and out", key `session-exit-sound`, moved here from Menus. Subtitle: "Play a sound when you sign in, sign out, restart or power off". The key keeps its name so saved values survive; its schema summary changes to match.
+- "ChromeOS charging sound", unchanged.
+
+**Charging sound and Ocean (2026-11-13).** An empty saved original theme follows the system default, including the administrator's Ocean default on the login screen. GDM always follows that default: enabling the extension releases any explicit greeter theme, including an old `freedesktop` restore, and stopping charging sounds resets the theme key. Feature sync repeats greeter cleanup while charging sounds are off; user and unlock-dialog sessions only restore stale Andromeda or legacy wrappers and preserve explicit theme choices.
+
+**The sign-in half.** Andromeda plays no sign-in sound today. GNOME does: `/usr/share/gnome/autostart/libcanberra-login-sound.desktop` (from libcanberra-gtk3) runs `canberra-gtk-play --id=desktop-login`, gated on `org.gnome.desktop.sound event-sounds`. Don't add a second player, it would play twice. With the key off, write a user override that hides that autostart entry; with it on, remove the override:
+- Path: `GLib.get_user_config_dir()/autostart/libcanberra-login-sound.desktop`. Contents: `[Desktop Entry]`, `Type=Application`, `Name=GNOME Login Sound`, `Hidden=true`, `X-Andromeda-Managed=true`. gnome-session-service honors `Hidden`.
+- Only ever delete a file containing `X-Andromeda-Managed=true`. A file the user made is left alone, and is not overwritten.
+- Only in the `user` and `unlock-dialog` session modes, never `gdm`. Sync at `SessionExit.enable()` and on `changed::session-exit-sound`. Failures are logged and never block anything.
+- gnome-session reads autostart before the shell starts, so the file has to outlive the session. At logout the shell just exits. A rebase also calls `disable()`, so remove the override only when the extension is really being turned off (`this.disablingExtension`, see `extension.js`), so that a disabled extension doesn't keep the sound muted. No GSettings write to `event-sounds`.
+
+**Icon circles.** New key `app-icon-circles` (b, default `true`), row "Circles behind app icons" in Appearance > Shapes, subtitle "A white circle behind app icons on the taskbar and in the app drawer". Off: every `IconPlate` draws as today's `full` kind (no plate, icon at the full diameter, no glyph class, no device-scale raster) and live views switch at once. Classification stays cached and `view.kind` keeps reporting the classification, so turning it back on needs no reload. `lib/iconPlate.js` holds the state at module level with an exported `setIconCircles(enabled)` that updates every view in `views`. The taskbar feature calls it from enable and `changed::app-icon-circles`, and resets it to `true` in disable; the drawer needs the taskbar, so this covers both. The taskbar's circular `_iconShadow` hides while off, for existing and new buttons, since it would show a circle around a shape that isn't one.
+
+Static checks only for now (no probes while prototyping).
+
+## Preferences cleanup 3 (user request 2026-11-18)
+
+User: "In Andromeda settings, remove ChromeOS charging sound and also remove the charging sound altogether. Wallpaper parallax should stay turned on by default, but remove its settings. For Clear desktop, change this to Reset to default layout. For lock screen, enable Clock on the Left by default but remove its setting."
+
+- **Charging sound removed entirely.** Unlike the always-on rows above, the feature goes too: `features/chargingSound.js`, its `extension.js` registry entry, the `charging-sound-enabled` key, its Top Bar > Sounds row and search entry, `sounds/charging-started-*.ogg` (with their `sounds/README` and `NOTICE.md` lines) and `tools/charging-sound-test.js`. GNOME's own plug and unplug sounds come back. `charging-sound-theme-original` keeps its name (saved values must survive) because the sound theme wrapper, setup's Ocean step and uninstall still use it as the saved original theme; its summary no longer mentions charging. The wrapper's stale cleanup in `_syncFeatures` (including GDM's explicit-theme cleanup above) keeps running, now as if charging sounds were always off. This matches the sound scope rule: Andromeda changes only screenshot and sign in/out sounds.
+- **Empty Trash sound removed entirely** (user, same day: "Remove the \"Empty trash\" sound toggle and feature since we don't have the empty trash sound anymore."). The Top Bar > Sounds "Empty Trash" row and its search entry go, with the `trash-sound-enabled` key, `features/eventSounds.js` and `lib/eventSounds.js` (Trash is their only client) and `tools/event-sounds-test.js`. Emptying the Trash (`lib/trash.js`, its dialog and confirmation) works as before, silently; any watch that existed only to time the sound goes with it. The probe's sound-toggle checks drop their Trash part.
+- **Wallpaper parallax** (`wallpaper-parallax`, default `true`) joins the always-on keys: its Appearance > Desks row and search entry go; the key and feature stay.
+- **Reset to default layout** replaces Clear desktop on the Home screen page: see spec 31 Rev 33.
+- **Login screen clock.** The "Clock on the left" row in Lock & Login > Login screen goes (both the live and the unavailable placeholder group), with its search entry. The login screen always gets the clock on the left: `helper/andromeda-admin` writes `clock-left-enabled=true` to the gdm dconf file on every install, overriding an older `false`, and setup no longer passes the user's top bar value. The helper still accepts a `clock-left=` option so an older caller doesn't fail, and ignores its value. The user's own lock screen follows `clock-left-enabled` (default `true`).
+- **Top bar clock** (user, same day: "Also hide Clock on the left option in the top bar as well"). `clock-left-enabled` (default `true`) joins the always-on keys: the Top Bar > Bar "Clock on the left" expander and its search entry go. Its child "Weather in top bar" (`clock-left-weather`) stays as a plain switch at the top of the Bar group, like "Charging animation" when its parent row went; its search entry drops `requires: ['clock-left-enabled']`.
+
+## Defaults follow the user's setup (user request 2026-11-06)
+
+"The current setup I have right now (all of the settings) should be the default." Compared `dconf dump` with the schema. Three settings change their default: `taskbar-enabled` to `true`, `magic-pointer-enabled` to `true`, `charging-sound-enabled` to `false`.
+
+These saved values are state, not settings, and keep their empty defaults: `magic-pointer-setup-done` (a new user must still get first-run setup), `drawer-web-suggestions-asked`, `tote-recent`, `tote-pinned`, `tote-last-seen`, `desks-saved-count`, `desks-saved-dynamic`, `charging-sound-theme-original`, `bold-text-original`.
+
+The one exception, by the user's decision: `drawer-web-suggestions` stays default `false`, so web suggestions stay opt-in through the drawer's prompt, as spec 10 says.
+

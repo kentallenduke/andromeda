@@ -1,0 +1,463 @@
+<title>Taskbar Icon Motion</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one live taskbar strip on top, then a two-section catalog of variant cards (Apps, Phone Link). */
+:root {
+  --bg: #f6f5f9; --surface: #ffffff; --line: #dedce6; --fg: #1c1b20; --muted: #5d5b66;
+  --accent: #6750a4; --accent-soft: #ebe5f7;
+  --f-display: "Figtree", "Inter", system-ui, sans-serif;
+  --f-body: "Inter", system-ui, sans-serif;
+  --f-mono: "JetBrains Mono", ui-monospace, monospace;
+  /* Taskbar colors copied from stylesheet.css (dark by default). */
+  --tb-surface: #222129; --tb-pill: #35343a; --tb-pill-hover: #44434a; --tb-glyph: #cac5ce;
+  --tb-on: #d0bcff; --tb-on-fg: #381e72; --tb-stage: #17161c;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #121117; --surface: #1c1b22; --line: #2e2d36; --fg: #e7e4ec; --muted: #a29fac;
+  --accent: #d0bcff; --accent-soft: #2c2640; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #121117; --surface: #1c1b22; --line: #2e2d36; --fg: #e7e4ec; --muted: #a29fac;
+  --accent: #d0bcff; --accent-soft: #2c2640; color-scheme: dark }
+.tb-light {
+  --tb-surface: #eeecf4; --tb-pill: #e2e2e9; --tb-pill-hover: #d8d7df; --tb-glyph: #49494f;
+  --tb-on: #6750a4; --tb-on-fg: #ffffff; --tb-stage: #dcdae3;
+}
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--fg); font-family: var(--f-body); font-size: 15px; line-height: 1.5;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 32px 64px; }
+main { max-width: 1120px; margin: 0 auto; display: flex; flex-direction: column; gap: 40px; }
+h1, h2, h3 { font-family: var(--f-display); margin: 0; text-wrap: balance; }
+h1 { font-size: 34px; font-weight: 700; letter-spacing: -0.01em; }
+h2 { font-size: 22px; font-weight: 700; }
+h3 { font-size: 16px; font-weight: 600; }
+p { margin: 0; max-width: 68ch; }
+.lede { color: var(--muted); margin-top: 8px; }
+header { display: flex; flex-direction: column; gap: 4px; }
+
+.controls { display: flex; flex-wrap: wrap; gap: 16px 24px; align-items: center; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; background: var(--surface); }
+.seg button { font: 500 13px var(--f-body); color: var(--muted); background: none; border: 0; padding: 6px 14px; cursor: pointer; }
+.seg button[aria-pressed="true"] { background: var(--accent-soft); color: var(--fg); }
+.seg button:focus-visible, .btn:focus-visible, .pillbtn:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ctl-label { font: 600 11px var(--f-body); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin-right: 8px; }
+
+/* Live taskbar */
+.live { background: var(--surface); border: 1px solid var(--line); border-radius: 20px; padding: 20px; display: flex; flex-direction: column; gap: 18px; }
+.stage { background: var(--tb-stage); border-radius: 14px; overflow-x: auto; padding: 28px 16px; }
+.taskbar { zoom: 1.5; width: 600px; margin: 0 auto; height: 48px; background: var(--tb-surface); border-radius: 0;
+  display: flex; align-items: center; padding: 0 8px; gap: 0; }
+.taskbar .apps { display: flex; gap: 8px; align-items: center; flex: 1; justify-content: center; }
+.appdot { width: 32px; height: 32px; border-radius: 50%; }
+.live-row { display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center; }
+select { font: 500 13px var(--f-body); color: var(--fg); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; }
+label.chk { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; color: var(--muted); }
+.btn { font: 500 13px var(--f-body); color: var(--fg); background: var(--accent-soft); border: 0; border-radius: 999px; padding: 6px 14px; cursor: pointer; }
+.btn:disabled { opacity: 0.4; cursor: default; }
+.status { font: 400 12px var(--f-mono); color: var(--muted); }
+
+/* Pill: 68 x 40, radius 20 inside a 68 x 48 button (stylesheet.css .andromeda-taskbar-launcher). */
+.pillbtn { width: 68px; height: 48px; padding: 0; border: 0; background: none; display: grid; place-items: center; cursor: pointer; flex: none; }
+.pill { width: 68px; height: 40px; border-radius: 20px; background: var(--tb-pill); color: var(--tb-glyph); display: grid; place-items: center; }
+.pillbtn:hover .pill { background: var(--tb-pill-hover); }
+.pillbtn.on .pill { background: var(--tb-on); color: var(--tb-on-fg); }
+.pill svg { width: 24px; height: 24px; overflow: visible; display: block; }
+
+/* Cards */
+section { display: flex; flex-direction: column; gap: 16px; }
+.sec-head { display: flex; flex-direction: column; gap: 4px; }
+.sec-head p { color: var(--muted); }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 16px; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 16px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.card-top { display: flex; gap: 10px; align-items: baseline; }
+.id { font: 500 12px var(--f-mono); color: var(--accent); background: var(--accent-soft); border-radius: 6px; padding: 1px 7px; }
+.card .sum { color: var(--muted); font-size: 14px; }
+.mini { background: var(--tb-surface); border-radius: 12px; display: grid; place-items: center; padding: 14px 0; }
+.mini .zoomer { zoom: var(--z, 2); }
+.btns { display: flex; flex-wrap: wrap; gap: 8px; }
+dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 13px; }
+dt { font: 600 11px var(--f-body); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); padding-top: 2px; }
+dd { margin: 0; font-family: var(--f-mono); font-size: 12px; color: var(--fg); min-width: 0; }
+.tag { font: 600 11px var(--f-body); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.new { color: var(--accent); }
+
+.ship { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 20px; display: flex; flex-direction: column; gap: 10px; }
+.ship ul { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; max-width: 80ch; }
+@media (prefers-reduced-motion: reduce) { .seg button, .btn { transition: none; } }
+</style>
+
+<main>
+<header>
+  <h1>Taskbar Icon Motion</h1>
+  <p class="lede">Micro-animations for the Apps pill (9-dot grid) and the Phone Link pill. Every variant starts on the shipped glyph and ends on it, or on the glyph for the new state (phone, mobile-off, add-to-home-screen). Click a pill or a button to play it.</p>
+</header>
+
+<div class="controls">
+  <div><span class="ctl-label">Speed</span><span class="seg" id="speed"><button data-v="1" aria-pressed="true">1×</button><button data-v="0.5">0.5×</button><button data-v="0.2">0.2×</button></span></div>
+  <div><span class="ctl-label">Card size</span><span class="seg" id="size"><button data-v="1">1×</button><button data-v="2" aria-pressed="true">2×</button><button data-v="3">3×</button></span></div>
+  <div><span class="ctl-label">Taskbar</span><span class="seg" id="tbtheme"><button data-v="dark" aria-pressed="true">Dark</button><button data-v="light">Light</button></span></div>
+  <button class="btn" id="playall">Play every card</button>
+</div>
+
+<div class="live" id="live">
+  <h2>Try it on the taskbar</h2>
+  <div class="stage tbtheme">
+    <div class="taskbar">
+      <div id="liveApps"></div>
+      <div class="apps">
+        <div class="appdot" style="background:linear-gradient(135deg,#7aa7ff,#3f6fd8)"></div>
+        <div class="appdot" style="background:linear-gradient(135deg,#ffd36e,#f0a020)"></div>
+        <div class="appdot" style="background:linear-gradient(135deg,#8fe3b0,#2fa865)"></div>
+        <div class="appdot" style="background:linear-gradient(135deg,#ff9b8f,#e0524a)"></div>
+        <div class="appdot" style="background:linear-gradient(135deg,#c6b5ff,#7b5fd6)"></div>
+      </div>
+      <div id="livePhone"></div>
+    </div>
+  </div>
+  <div class="live-row">
+    <label class="chk">Apps <select id="selL"></select></label>
+    <label class="chk">Phone panel <select id="selP"></select></label>
+    <label class="chk"><input type="checkbox" id="hover"> Hover nudge</label>
+  </div>
+  <div class="live-row">
+    <button class="btn" id="evDisc">Phone disconnects</button>
+    <button class="btn" id="evConn">Phone reconnects</button>
+    <button class="btn" id="evNote">Notification arrives</button>
+    <button class="btn" id="evUnpair">Forget phone</button>
+    <button class="btn" id="evPaired">Pairing done</button>
+    <span class="status" id="liveStatus"></span>
+  </div>
+</div>
+
+<section>
+  <div class="sec-head"><h2>Apps</h2><p>Plays when the app drawer opens (pill turns accent) and closes. The grid is 9 dots of r 2.2 on a 7-unit pitch in a 24 grid (icons/apps-grid-symbolic.svg).</p></div>
+  <div class="grid" id="gridL"></div>
+</section>
+
+<section>
+  <div class="sec-head"><h2>Phone Link</h2><p>P1–P3 play when the phone panel opens and closes, on any glyph. P4–P6 follow the phone's state: connection, an incoming notification, and pairing. Glyphs are the shipped 960-grid Material paths.</p></div>
+  <div class="grid" id="gridP"></div>
+</section>
+
+<div class="ship">
+  <h2>How it would ship</h2>
+  <ul>
+    <li>A Cairo overlay (St.DrawingArea, same player pattern as lib/lottieActor.js) sized to the pill, so pings and buzz marks can draw past the 24 px glyph. It shows only during a transition, then hands back to the stock St.Icon.</li>
+    <li>Times scale with the Shell's animation slow-down; with animations off the glyph swaps with no motion.</li>
+    <li>Nothing loops and nothing polls: each animation runs once per event.</li>
+    <li>P4's disconnect ends on the exact stock mobile-off path; this page draws the slash gap with a mask, so the gap shape mid-transition is approximate.</li>
+    <li>P5 is new behavior: the pill doesn't react to phone notifications today.</li>
+  </ul>
+</div>
+</main>
+
+<script>
+(() => {
+const SVGNS = 'http://www.w3.org/2000/svg';
+const el = (tag, attrs = {}, ns = SVGNS) => { const e = document.createElementNS(ns, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); return e; };
+const h = (tag, attrs = {}, ...kids) => { const e = document.createElement(tag); for (const [k, v] of Object.entries(attrs)) { if (k === 'text') e.textContent = v; else e.setAttribute(k, v); } e.append(...kids); return e; };
+
+// Easing
+const bez = (x1, y1, x2, y2) => t => {
+  if (t <= 0) return 0; if (t >= 1) return 1;
+  let lo = 0, hi = 1, u = t;
+  for (let i = 0; i < 32; i++) { u = (lo + hi) / 2; const x = 3 * (1 - u) ** 2 * u * x1 + 3 * (1 - u) * u * u * x2 + u ** 3; if (x < t) lo = u; else hi = u; }
+  return 3 * (1 - u) ** 2 * u * y1 + 3 * (1 - u) * u * u * y2 + u ** 3;
+};
+const std = bez(0.2, 0, 0, 1), decel = bez(0.05, 0.7, 0.1, 1), accel = bez(0.3, 0, 0.8, 0.15);
+const clamp = p => Math.min(Math.max(p, 0), 1);
+const backOut = (p, s = 1.70158) => { p = clamp(p); const q = p - 1; return 1 + (s + 1) * q ** 3 + s * q ** 2; };
+const seg = (t, a, b) => clamp((t - a) / (b - a));
+const bump = p => Math.sin(Math.PI * clamp(p));
+
+let SPEED = 1;
+const reduce = matchMedia('(prefers-reduced-motion: reduce)');
+
+// ---------- Apps variants ----------
+// f(t) returns {rot, gs, k, dot(d) -> {k, push, s, sq}}. d = {i, j, diag: i+j, corner, edge}.
+const LV = [
+  { id: 'L1', name: 'Gather', sum: 'The eight outer dots pull in toward the center, then spring back out a little past rest.',
+    open: { dur: 520, f: t => ({ k: t < 180 ? 1 - 0.45 * accel(seg(t, 0, 180)) : 0.55 + 0.45 * backOut(seg(t, 180, 520), 2.2) }) },
+    close: { dur: 320, f: t => ({ k: 1 - 0.15 * bump(std(seg(t, 0, 320))) }) },
+    notes: ['Open 520 ms: ring radius ×1→0.55, 0–180 accel; back to 1 with ~10% overshoot, 180–520 back-out (s 2.2)', 'Close 320 ms: ring dips to 0.85 and returns, sine on standard'] },
+  { id: 'L2', name: 'Ripple', sum: 'A wave runs corner to corner: each dot swells and settles in turn.',
+    open: { dur: 440, f: t => ({ dot: d => ({ s: 1 + 0.45 * bump(std(seg(t, d.diag * 45, d.diag * 45 + 260))) }) }) },
+    close: { dur: 440, f: t => ({ dot: d => { const o = (4 - d.diag) * 45; return { s: 1 - 0.4 * bump(std(seg(t, o, o + 260))) }; } }) },
+    notes: ['Open 440 ms: from top-left, diagonal i+j staggered 45 ms; each dot ×1→1.45→1 over 260 ms', 'Close 440 ms: from bottom-right, each dot ×1→0.6→1'] },
+  { id: 'L3', name: 'Quarter turn', sum: 'The whole grid turns 90° and lands on itself, with a small dip in size mid-turn.',
+    open: { dur: 480, f: t => { const p = seg(t, 0, 480); return { rot: 90 * backOut(p, 1.4), gs: 1 - 0.12 * bump(p) }; } },
+    close: { dur: 360, f: t => { const p = seg(t, 0, 360); return { rot: -90 * std(p), gs: 1 - 0.08 * bump(p) }; } },
+    notes: ['Open 480 ms: rotate 0→90° back-out (s 1.4), scale dips to 0.88 at mid', 'Close 360 ms: rotate 0→−90° standard, dip to 0.92'] },
+  { id: 'L4', name: 'Bloom', sum: 'The grid opens outward like the drawer it opens, then settles. On close it draws in.',
+    open: { dur: 460, f: t => { const a = t < 200 ? decel(seg(t, 0, 200)) : 1 - std(seg(t, 200, 460)); return { dot: d => ({ push: a * (d.corner ? 2 : d.edge ? 1.5 : 0) }) }; } },
+    close: { dur: 320, f: t => { const a = -bump(std(seg(t, 0, 320))); return { dot: d => ({ push: a * (d.corner ? 1.6 : d.edge ? 1.2 : 0) }) }; } },
+    notes: ['Open 460 ms: edge dots out 1.5, corners 2.0 units (24 grid), 0–200 decel; back 200–460 standard', 'Close 320 ms: edges in 1.2, corners 1.6 and back, sine on standard'] },
+  { id: 'L5', name: 'Tiles', sum: 'Dots square off into tiny app tiles for a beat, then round back into dots.',
+    open: { dur: 560, f: t => ({ dot: d => { const o = d.diag * 20; const sq = t < 200 + o ? std(seg(t, o, 200 + o)) : 1 - std(seg(t, 300 + o, 480 + o)); return { sq }; } }) },
+    close: { dur: 320, f: t => ({ dot: () => ({ sq: 0.7 * bump(std(seg(t, 0, 320))) }) }) },
+    notes: ['Open 560 ms: per dot, stagger 20 ms by diagonal; circle→rounded square (side +9%, radius 25%) 0–200, hold to 300, back 300–480', 'Close 320 ms: all dots 70% of the way to squares and back'] },
+];
+
+// ---------- Phone variants ----------
+// Frames return partial props; glyph is 'phone' | 'off' | 'discover'.
+const L_SLASH = Math.hypot(863.6 - 62, -38.3 + 853);
+const PV = [
+  { id: 'P1', name: 'Tilt', kind: 'panel', sum: 'The phone tips toward you as the panel opens and rocks back into place.',
+    open: { dur: 520, f: t => ({ rot: t < 160 ? -10 * std(seg(t, 0, 160)) : -10 + 10 * backOut(seg(t, 160, 520), 1.7) }) },
+    close: { dur: 300, f: t => ({ rot: 6 * bump(std(seg(t, 0, 300))) }) },
+    notes: ['Open 520 ms: rotate about glyph center 0→−10°, 0–160 standard; back to 0 with ~1° overshoot, 160–520 back-out', 'Close 300 ms: +6° and back, sine on standard'] },
+  { id: 'P2', name: 'Screen wake', sum: 'The screen lights up solid for a moment and fades, and the camera dot pulses, like a phone waking.', kind: 'panel',
+    open: { dur: 560, f: t => ({ glow: t < 120 ? 0.55 * std(seg(t, 0, 120)) : 0.55 * (1 - std(seg(t, 120, 560))), cam: 1 + 0.35 * bump(seg(t, 0, 360)) }) },
+    close: { dur: 300, f: t => ({ sc: 1 - 0.06 * bump(std(seg(t, 0, 300))) }) },
+    notes: ['Open 560 ms: screen fill 0→55% glyph color 0–120, fades 120–560 standard; camera ×1→1.35→1 over 0–360', 'Close 300 ms: whole glyph ×1→0.94→1'] },
+  { id: 'P3', name: 'Hop', sum: 'The phone hops up with the panel rising above it, then lands.', kind: 'panel',
+    open: { dur: 480, f: t => t < 180 ? { ty: -90 * decel(seg(t, 0, 180)), sc: 1 + 0.06 * decel(seg(t, 0, 180)) }
+      : { ty: -90 * (1 - backOut(seg(t, 180, 480), 1.7)), sc: 1 + 0.06 * (1 - std(seg(t, 180, 480))) } },
+    close: { dur: 320, f: t => ({ ty: 60 * bump(std(seg(t, 0, 320))) }) },
+    notes: ['Open 480 ms: up 90/960 of the glyph (2.25 px at 24) and ×1.06, 0–180 decel; lands 180–480 back-out (small dip below rest)', 'Close 320 ms: down 60/960 and back'] },
+  { id: 'P4', name: 'Connection', kind: 'conn', sum: 'Reconnect: the slash pulls back to its corner and a ring pings out from the phone. Disconnect: the slash draws in.',
+    connect: { dur: 780, f: t => ({ glyph: 'phone', slash: 1 - std(seg(t, 0, 300)), ring: decel(seg(t, 260, 780)), ringOp: 0.9 * (1 - seg(t, 260, 780)) }) },
+    disconnect: { dur: 320, f: t => ({ glyph: 'phone', slash: std(seg(t, 0, 300)) }) },
+    notes: ['Connect 780 ms: from mobile-off, slash retracts bottom-right→top-left 0–300 standard; outline ring ×1→1.28, opacity 0.9→0, 260–780 decel; ends on phone', 'Disconnect 320 ms: slash draws top-left→bottom-right 0–300 standard, body cut around it; ends on stock mobile-off'] },
+  { id: 'P5', name: 'Buzz', kind: 'note', isNew: true, sum: 'A new phone notification makes the phone vibrate briefly, with buzz marks on both sides.',
+    note: { dur: 520, f: t => { const w = Math.sin(2 * Math.PI * t / 130); return { rot: 7 * w * (1 - seg(t, 0, 520)), buzz: (w > 0 ? 0.9 : 0.35) * (t < 390 ? 1 : 1 - seg(t, 390, 520)) }; } },
+    notes: ['Notification 520 ms: rotate ±7° at 130 ms period, amplitude decays linearly to 0; buzz marks flicker with the swing and fade 390–520', 'Only while connected; once per notification batch, never looped'] },
+  { id: 'P6', name: 'Pairing', kind: 'pair', sum: 'With no phone paired, the arrow slides into the screen. When pairing succeeds the arrow sinks into the camera dot and the phone pings.',
+    arrive: { dur: 520, f: t => { const p = decel(seg(t, 0, 380)); return { glyph: 'discover', ax: -150 * (1 - p), ay: 150 * (1 - p), aop: std(seg(t, 0, 200)), sc: 1 - 0.05 * bump(seg(t, 340, 520)) }; } },
+    paired: { dur: 800, f: t => { const p = accel(seg(t, 0, 280)); return { glyph: 'discover', asc: 1 - p, ax: -21 * p, ay: -237 * p, aop: 1 - seg(t, 200, 280), cam: t < 240 ? 0 : backOut(seg(t, 240, 560), 2.5), ring: decel(seg(t, 320, 800)), ringOp: 0.9 * (1 - seg(t, 320, 800)) }; } },
+    notes: ['Arrive 520 ms (unpaired, or pairing starts): arrow slides in from 150,150 (960 grid) 0–380 decel, fades in 0–200; glyph ×0.95 dip 340–520', 'Paired 800 ms: arrow shrinks to 0 toward the camera dot 0–280 accel; camera pops 0→1 240–560 back-out (s 2.5); ring ping 320–800; ends on phone'] },
+];
+
+// ---------- Glyph geometry ----------
+const BODY = 'M265.65-25.87q-33.49 0-56.63-22.98-23.15-22.98-23.15-56.24v-749.82q0-32.74 23.52-56.26 23.52-23.53 56.26-23.53h426.7q33.49 0 56.63 23.15 23.15 23.15 23.15 56.64v137.35q18 5.47 30.28 20.84 12.29 15.37 12.29 34.17v72.72q0 20.13-12.29 35.83-12.28 15.7-30.28 21v427.91q0 33.26-23.15 56.24-23.14 22.98-56.63 22.98h-426.7Zm-.56-78.65h427.82v-750.96H265.09v750.96Zm0 0v-750.96 750.96Z';
+const CAM = 'M502.54-718.54q9.85-9.85 9.85-23.55 0-13.69-9.85-23.54-9.84-9.85-23.54-9.85t-23.54 9.85q-9.85 9.85-9.85 23.54 0 13.7 9.85 23.55 9.84 9.84 23.54 9.84t23.54-9.84Z';
+const ARROW = 'M538.87-490.78v72.26q0 15.79 10.65 26 10.66 10.22 26.31 10.22 15.65 0 25.84-10.61 10.2-10.6 10.2-26.18v-157.13q0-16.63-11.45-28.4t-28.16-11.77H414.57q-15.79 0-26.01 10.65-10.21 10.65-10.21 26.02t10.21 25.85q10.22 10.48 26.01 10.48h73.26L364-419q-10.7 10.61-10.7 25.2 0 14.58 11.04 25.28 10.46 11.26 25.4 11.26 14.93 0 26.3-11.26l122.83-122.26Z';
+const OFF = 'M840.3-15.09 38.83-830q-9.13-10.13-9.63-22.92-.5-12.78 9.63-23.26 10.13-10.47 23.26-10.47t23.26 10.69L887.26-61.61q10.13 10.13 9.63 23.26t-10.63 23.26Q876.13-4.95 863-4.95t-22.7-10.14ZM274.7-933h419.08q32.67 0 55.94 23.28Q773-886.45 773-853.78v137.35q18.57 5.47 30.57 20.84 12 15.37 12 34.85v72.04q0 19.93-12 35.87-12 15.94-30.57 20.92v165.74q0 19.8-12.35 29.7-12.36 9.91-27.18 9.91-15.04 0-27.64-9.65-12.61-9.64-12.61-29.4v-488.17H195.48q0-31.93 23.28-55.58Q242.03-933 274.7-933Zm227.84 214.46q9.85-9.85 9.85-23.55 0-13.69-9.85-23.54-9.84-9.85-23.54-9.85t-23.54 9.85q-9.85 9.85-9.85 23.54 0 13.7 9.85 23.55 9.84 9.84 23.54 9.84t23.54-9.84ZM266.22-27q-32.67 0-55.94-23.28Q187-73.55 187-106.22v-667.21l79.22 80.78v586.43H693.5h-.28v-152.43L773-177.3v71.08q0 31.54-22.86 55.38Q727.27-27 694.35-27H266.22Zm167.39-371.65Zm115.3-96.44Z';
+
+let uid = 0;
+class Icon {
+  constructor(kind) {
+    this.kind = kind; this.anim = null; this.h = 0; this.hTarget = 0; this.last = 0; this.raf = 0;
+    this.btn = h('button', { class: 'pillbtn', type: 'button' });
+    const pill = h('div', { class: 'pill' });
+    this.btn.append(pill);
+    this.btn.addEventListener('pointerenter', () => { if (this.hoverOn) { this.hTarget = 1; this.kick(); } });
+    this.btn.addEventListener('pointerleave', () => { this.hTarget = 0; this.kick(); });
+    if (kind === 'apps') this.buildApps(pill); else this.buildPhone(pill);
+    this.draw({});
+  }
+  buildApps(pill) {
+    this.btn.setAttribute('aria-label', 'Apps');
+    const svg = el('svg', { viewBox: '0 0 24 24' }); this.g = el('g'); svg.append(this.g); this.dots = [];
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) {
+      const r = el('rect', { fill: 'currentColor' }); this.g.append(r);
+      const corner = i !== 1 && j !== 1, edge = !corner && !(i === 1 && j === 1);
+      this.dots.push({ r, i, j, diag: i + j, corner, edge });
+    }
+    pill.append(svg);
+  }
+  buildPhone(pill) {
+    this.btn.setAttribute('aria-label', 'Phone Link');
+    this.glyph = 'phone';
+    const id = 'm' + (++uid);
+    const svg = el('svg', { viewBox: '0 -960 960 960' });
+    const defs = el('defs'), mask = el('mask', { id, maskUnits: 'userSpaceOnUse', x: -300, y: -1260, width: 1560, height: 1560 });
+    mask.append(el('rect', { x: -300, y: -1260, width: 1560, height: 1560, fill: 'white' }));
+    this.gap = el('line', { x1: 62, y1: -853, x2: 863.6, y2: -38.3, stroke: 'black', 'stroke-width': 150, 'stroke-linecap': 'round' });
+    mask.append(this.gap); defs.append(mask); svg.append(defs);
+    this.root = el('g'); svg.append(this.root);
+    this.masked = el('g', { mask: `url(#${id})` });
+    this.body = el('path', { d: BODY, fill: 'currentColor' });
+    this.glowR = el('rect', { x: 265, y: -855.5, width: 428, height: 751, fill: 'currentColor', opacity: 0 });
+    this.cam = el('path', { d: CAM, fill: 'currentColor' });
+    this.arrow = el('path', { d: ARROW, fill: 'currentColor' });
+    this.masked.append(this.body, this.glowR, this.cam, this.arrow);
+    this.slash = el('line', { x1: 62, y1: -853, x2: 863.6, y2: -38.3, stroke: 'currentColor', 'stroke-width': 65, 'stroke-linecap': 'round' });
+    this.off = el('path', { d: OFF, fill: 'currentColor' });
+    this.ring = el('rect', { x: 186, y: -935, width: 587, height: 909, rx: 80, fill: 'none', stroke: 'currentColor', 'stroke-width': 36, opacity: 0 });
+    this.buzzL = el('line', { x1: 80, y1: -640, x2: 80, y2: -320, stroke: 'currentColor', 'stroke-width': 44, 'stroke-linecap': 'round', opacity: 0 });
+    this.buzzR = el('line', { x1: 900, y1: -640, x2: 900, y2: -320, stroke: 'currentColor', 'stroke-width': 44, 'stroke-linecap': 'round', opacity: 0 });
+    this.root.append(this.masked, this.slash, this.off, this.ring, this.buzzL, this.buzzR);
+    pill.append(svg);
+  }
+  set hoverOn(v) { this._hover = v; if (!v) { this.hTarget = 0; this.kick(); } }
+  get hoverOn() { return this._hover; }
+  play(tr, onEnd) {
+    if (reduce.matches) { onEnd?.(); this.draw({}); return; }
+    this.anim = { tr, start: performance.now(), onEnd }; this.kick();
+  }
+  kick() { if (!this.raf) { this.last = performance.now(); this.raf = requestAnimationFrame(this.step); } }
+  step = now => {
+    this.raf = 0;
+    const dt = (now - this.last) * SPEED; this.last = now;
+    let fr = {}, active = false;
+    if (this.anim) {
+      const t = (now - this.anim.start) * SPEED;
+      if (t >= this.anim.tr.dur) { const a = this.anim; this.anim = null; a.onEnd?.(); }
+      else { fr = this.anim.tr.f(t); active = true; }
+    }
+    if (this.h !== this.hTarget) {
+      const d = dt / 150; this.h = this.hTarget > this.h ? Math.min(this.hTarget, this.h + d) : Math.max(this.hTarget, this.h - d);
+      active = active || this.h !== this.hTarget;
+    }
+    this.draw(fr);
+    if (active) this.kick();
+  };
+  draw(fr) { if (this.kind === 'apps') this.drawApps(fr); else this.drawPhone(fr); }
+  drawApps(fr) {
+    const hk = 1 + 0.07 * std(this.h);
+    this.g.setAttribute('transform', `translate(12 12) rotate(${fr.rot || 0}) scale(${fr.gs ?? 1}) translate(-12 -12)`);
+    for (const d of this.dots) {
+      const dx = 7 * (d.j - 1), dy = 7 * (d.i - 1), len = Math.hypot(dx, dy);
+      const v = fr.dot ? fr.dot(d) : {};
+      const k = (v.k ?? fr.k ?? 1) * hk, push = v.push || 0;
+      const cx = 12 + dx * k + (len ? dx / len * push : 0), cy = 12 + dy * k + (len ? dy / len * push : 0);
+      const s = v.s ?? 1, sq = v.sq ?? 0;
+      const side = 4.4 * s * (1 + 0.09 * sq), rx = side / 2 * (1 - 0.75 * sq);
+      const r = d.r; r.setAttribute('x', cx - side / 2); r.setAttribute('y', cy - side / 2);
+      r.setAttribute('width', side); r.setAttribute('height', side); r.setAttribute('rx', rx);
+    }
+  }
+  drawPhone(fr) {
+    const glyph = fr.glyph || this.glyph;
+    const rot = (fr.rot || 0) - 6 * std(this.h), ty = fr.ty || 0, sc = fr.sc ?? 1;
+    this.root.setAttribute('transform', `translate(480 -480) rotate(${rot}) scale(${sc}) translate(-480 480) translate(0 ${ty})`);
+    const slash = fr.slash;
+    const stockOff = glyph === 'off' && slash == null;
+    this.masked.style.display = stockOff ? 'none' : '';
+    this.off.style.display = stockOff ? '' : 'none';
+    const showCam = glyph === 'phone' || fr.cam != null;
+    this.cam.style.display = showCam ? '' : 'none';
+    const cs = fr.cam ?? 1;
+    this.cam.setAttribute('transform', `translate(479 -742) scale(${cs}) translate(-479 742)`);
+    this.arrow.style.display = glyph === 'discover' ? '' : 'none';
+    const asc = fr.asc ?? 1;
+    this.arrow.setAttribute('transform', `translate(${fr.ax || 0} ${fr.ay || 0}) translate(500 -505) scale(${asc}) translate(-500 505)`);
+    this.arrow.setAttribute('opacity', fr.aop ?? 1);
+    this.glowR.setAttribute('opacity', fr.glow || 0);
+    if (slash != null && slash > 0.004) {
+      const dash = `${slash * L_SLASH} ${L_SLASH * 2}`;
+      this.slash.style.display = ''; this.gap.style.display = '';
+      this.slash.setAttribute('stroke-dasharray', dash); this.gap.setAttribute('stroke-dasharray', dash);
+    } else { this.slash.style.display = 'none'; this.gap.style.display = 'none'; }
+    const ro = fr.ringOp || 0;
+    this.ring.setAttribute('opacity', ro);
+    this.ring.setAttribute('transform', `translate(480 -480) scale(${1 + 0.28 * (fr.ring || 0)}) translate(-480 480)`);
+    this.buzzL.setAttribute('opacity', fr.buzz || 0); this.buzzR.setAttribute('opacity', fr.buzz || 0);
+  }
+  setOn(on) { this.on = on; this.btn.classList.toggle('on', on); this.btn.setAttribute('aria-pressed', on); }
+  setGlyph(g) { this.glyph = g; if (!this.anim) this.draw({}); }
+}
+
+// ---------- Cards ----------
+const size = { v: 2 };
+const allIcons = [];
+const replayers = [];
+function card(v, icon, buttons, extra = '') {
+  const c = h('article', { class: 'card' });
+  const top = h('div', { class: 'card-top' }, h('span', { class: 'id', text: v.id }), h('h3', { text: v.name }));
+  if (v.isNew) top.append(h('span', { class: 'tag new', text: 'new behavior' }));
+  const zoomer = h('div', { class: 'zoomer' }, icon.btn);
+  const mini = h('div', { class: 'mini tbtheme' }, zoomer);
+  const btns = h('div', { class: 'btns' });
+  for (const [label, fn] of buttons) { const b = h('button', { class: 'btn', type: 'button', text: label }); b.addEventListener('click', fn); btns.append(b); }
+  const dl = h('dl');
+  const labels = extra || ['Open', 'Close'];
+  v.notes.forEach((n, i) => { dl.append(h('dt', { text: labels[i] || '' }), h('dd', { text: n.replace(/^[A-Za-z ]+?\d+ ms: /, m => m.replace(/^[A-Za-z ]+/, '')) })); });
+  c.append(top, h('p', { class: 'sum', text: v.sum }), mini, btns, dl);
+  return c;
+}
+
+const gridL = document.getElementById('gridL');
+for (const v of LV) {
+  const ic = new Icon('apps'); allIcons.push(ic); ic.setOn(false);
+  const open = () => { ic.setOn(true); ic.play(v.open); };
+  const close = () => { ic.setOn(false); ic.play(v.close); };
+  ic.btn.addEventListener('click', () => ic.on ? close() : open());
+  gridL.append(card(v, ic, [['Open', open], ['Close', close]]));
+  replayers.push(() => { ic.setOn(true); ic.play(v.open, () => setTimeout(() => close(), 500 / SPEED)); });
+}
+
+const gridP = document.getElementById('gridP');
+for (const v of PV) {
+  const ic = new Icon('phone'); allIcons.push(ic); ic.setOn(false);
+  let buttons, labels, replay;
+  if (v.kind === 'panel') {
+    const open = () => { ic.setOn(true); ic.play(v.open); };
+    const close = () => { ic.setOn(false); ic.play(v.close); };
+    ic.btn.addEventListener('click', () => ic.on ? close() : open());
+    buttons = [['Open panel', open], ['Close panel', close]];
+    replay = () => { open(); setTimeout(close, (v.open.dur + 500) / SPEED); };
+  } else if (v.kind === 'conn') {
+    ic.setGlyph('off');
+    const connect = () => { if (ic.glyph !== 'off') return; ic.play(v.connect, () => ic.setGlyph('phone')); };
+    const disconnect = () => { if (ic.glyph !== 'phone') return; ic.play(v.disconnect, () => ic.setGlyph('off')); };
+    ic.btn.addEventListener('click', () => ic.glyph === 'off' ? connect() : disconnect());
+    buttons = [['Reconnect', connect], ['Disconnect', disconnect]]; labels = ['Connect', 'Disconnect'];
+    replay = () => { if (ic.glyph === 'off') { connect(); setTimeout(disconnect, (v.connect.dur + 600) / SPEED); } else { disconnect(); setTimeout(connect, (v.disconnect.dur + 600) / SPEED); } };
+  } else if (v.kind === 'note') {
+    const buzz = () => ic.play(v.note);
+    ic.btn.addEventListener('click', buzz);
+    buttons = [['Notification arrives', buzz]]; labels = ['Buzz', 'When'];
+    replay = buzz;
+  } else {
+    ic.setGlyph('discover');
+    const arrive = () => { ic.setGlyph('discover'); ic.play(v.arrive); };
+    const paired = () => { if (ic.glyph !== 'discover') return; ic.play(v.paired, () => ic.setGlyph('phone')); };
+    ic.btn.addEventListener('click', () => ic.glyph === 'discover' ? paired() : arrive());
+    buttons = [['Start pairing', arrive], ['Pairing done', paired]]; labels = ['Arrive', 'Paired'];
+    replay = () => { arrive(); setTimeout(paired, (v.arrive.dur + 500) / SPEED); };
+  }
+  gridP.append(card(v, ic, buttons, labels));
+  replayers.push(replay);
+}
+
+// ---------- Live taskbar ----------
+const liveA = new Icon('apps'), liveP = new Icon('phone');
+allIcons.push(liveA, liveP);
+document.getElementById('liveApps').append(liveA.btn);
+document.getElementById('livePhone').append(liveP.btn);
+const selL = document.getElementById('selL'), selP = document.getElementById('selP');
+for (const v of LV) selL.append(h('option', { value: v.id, text: `${v.id} ${v.name}` }));
+for (const v of PV.filter(v => v.kind === 'panel')) selP.append(h('option', { value: v.id, text: `${v.id} ${v.name}` }));
+selP.append(h('option', { value: '', text: 'No motion' }));
+const P = Object.fromEntries(PV.map(v => [v.id, v])), L = Object.fromEntries(LV.map(v => [v.id, v]));
+liveA.btn.addEventListener('click', () => { const v = L[selL.value]; const on = !liveA.on; liveA.setOn(on); liveA.play(on ? v.open : v.close); });
+liveP.btn.addEventListener('click', () => {
+  const on = !liveP.on; liveP.setOn(on); const v = P[selP.value];
+  if (v) liveP.play(on ? v.open : v.close); else if (!liveP.anim) liveP.draw({});
+});
+const btn = id => document.getElementById(id);
+const status = btn('liveStatus');
+function syncLive() {
+  const g = liveP.glyph;
+  btn('evDisc').disabled = g !== 'phone'; btn('evConn').disabled = g !== 'off';
+  btn('evNote').disabled = g !== 'phone'; btn('evUnpair').disabled = g === 'discover'; btn('evPaired').disabled = g !== 'discover';
+  status.textContent = { phone: 'Connected · phone', off: 'Not connected · mobile-off', discover: 'No phone paired · add-to-home-screen' }[g];
+}
+btn('evDisc').addEventListener('click', () => { liveP.play(P.P4.disconnect, () => { liveP.setGlyph('off'); syncLive(); }); liveP.glyph = 'phone'; });
+btn('evConn').addEventListener('click', () => { liveP.play(P.P4.connect, () => { liveP.setGlyph('phone'); syncLive(); }); });
+btn('evNote').addEventListener('click', () => liveP.play(P.P5.note));
+btn('evUnpair').addEventListener('click', () => { liveP.setGlyph('discover'); syncLive(); liveP.play(P.P6.arrive); });
+btn('evPaired').addEventListener('click', () => liveP.play(P.P6.paired, () => { liveP.setGlyph('phone'); syncLive(); }));
+syncLive();
+const hoverBox = btn('hover');
+hoverBox.addEventListener('change', () => { liveA.hoverOn = liveP.hoverOn = hoverBox.checked; });
+
+// ---------- Controls ----------
+function segCtl(id, fn) {
+  const s = document.getElementById(id);
+  s.addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    for (const x of s.querySelectorAll('button')) x.setAttribute('aria-pressed', x === b);
+    fn(b.dataset.v);
+  });
+}
+segCtl('speed', v => { SPEED = Number(v); });
+segCtl('size', v => { document.documentElement.style.setProperty('--z', v); });
+segCtl('tbtheme', v => { for (const e of document.querySelectorAll('.tbtheme')) e.classList.toggle('tb-light', v === 'light'); });
+btn('playall').addEventListener('click', () => replayers.forEach(r => r()));
+})();
+</script>

@@ -1,0 +1,828 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Andromeda widget manifest (format 1)",
+  "$comment": "Unknown keys are ignored by the runtime. Filesystem containment, folder/id equality, and serialized byte limits require the model and package helper.",
+  "type": "object",
+  "required": [
+    "format",
+    "id",
+    "name",
+    "layout"
+  ],
+  "properties": {
+    "format": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z][A-Za-z0-9_-]*(\\.[A-Za-z0-9_-]+){2,}$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40,
+      "pattern": "^[^\\u0000]*$"
+    },
+    "description": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 120,
+      "pattern": "^[^\\u0000]*$"
+    },
+    "author": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 40,
+      "pattern": "^[^\\u0000]*$"
+    },
+    "version": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 40,
+      "pattern": "^[^\\u0000]*$"
+    },
+    "group": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 40,
+      "pattern": "^[^\\u0000]*$"
+    },
+    "app": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^[A-Za-z0-9_.-]+\\.desktop$"
+    },
+    "icon": {
+      "allOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "pattern": "^[^\\u0000]*$"
+        },
+        {
+          "not": {
+            "enum": [
+              ".."
+            ]
+          }
+        },
+        {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[A-Za-z0-9_.-]+$"
+            },
+            {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/relativePath"
+                },
+                {
+                  "pattern": "\\.[sS][vV][gG]$|\\.[pP][nN][gG]$"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "layout": {
+      "$ref": "#/$defs/relativePath"
+    },
+    "preview": {
+      "$ref": "#/$defs/relativePath"
+    },
+    "spans": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 8
+      },
+      "default": [
+        2,
+        2
+      ]
+    },
+    "minSpans": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 8
+      }
+    },
+    "maxSpans": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 8
+      }
+    },
+    "keepAspect": {
+      "type": "boolean",
+      "default": false
+    },
+    "commands": {
+      "type": "object",
+      "maxProperties": 64,
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "argv"
+        ],
+        "properties": {
+          "argv": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 128,
+            "prefixItems": [
+              {
+                "allOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096,
+                    "pattern": "^[^\\u0000]*$"
+                  },
+                  {
+                    "anyOf": [
+                      {
+                        "pattern": "^/"
+                      },
+                      {
+                        "$ref": "#/$defs/relativePath"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "items": {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 4096,
+              "pattern": "^[^\\u0000]*$"
+            }
+          },
+          "timeout": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 30,
+            "default": 10
+          },
+          "output": {
+            "enum": [
+              "layout",
+              "none"
+            ],
+            "default": "none"
+          }
+        }
+      }
+    },
+    "refreshOn": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "add",
+          "unlock",
+          "resume"
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "relativePath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "^(?!/)(?![\\s\\S]*[\\\\\\u0000])(?:(?!\\.\\.(?:/|$))[^/]+)(?:/(?!\\.\\.(?:/|$))[^/]+)*$"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "spans"
+        ],
+        "properties": {
+          "spans": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "const": 1
+              }
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "minSpans": {
+            "prefixItems": [
+              {
+                "maximum": 1
+              }
+            ]
+          },
+          "maxSpans": {
+            "prefixItems": [
+              {
+                "minimum": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "anyOf": [
+          {
+            "required": [
+              "spans"
+            ],
+            "properties": {
+              "spans": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "const": 2
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "not": {
+              "required": [
+                "spans"
+              ]
+            }
+          }
+        ]
+      },
+      "then": {
+        "properties": {
+          "minSpans": {
+            "prefixItems": [
+              {
+                "maximum": 2
+              }
+            ]
+          },
+          "maxSpans": {
+            "prefixItems": [
+              {
+                "minimum": 2
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "spans"
+        ],
+        "properties": {
+          "spans": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "const": 3
+              }
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "minSpans": {
+            "prefixItems": [
+              {
+                "maximum": 3
+              }
+            ]
+          },
+          "maxSpans": {
+            "prefixItems": [
+              {
+                "minimum": 3
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "spans"
+        ],
+        "properties": {
+          "spans": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "const": 4
+              }
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "minSpans": {
+            "prefixItems": [
+              {
+                "maximum": 4
+              }
+            ]
+          },
+          "maxSpans": {
+            "prefixItems": [
+              {
+                "minimum": 4
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "spans"
+        ],
+        "properties": {
+          "spans": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "const": 5
+              }
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "minSpans": {
+            "prefixItems": [
+              {
+                "maximum": 5
+              }
+            ]
+          },
+          "maxSpans": {
+            "prefixItems": [
+              {
+                "minimum": 5
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "spans"
+        ],
+        "properties": {
+          "spans": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "const": 6
+              }
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "minSpans": {
+            "prefixItems": [
+              {
+                "maximum": 6
+              }
+            ]
+          },
+          "maxSpans": {
+            "prefixItems": [
+              {
+                "minimum": 6
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "spans"
+        ],
+        "properties": {
+          "spans": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "const": 7
+              }
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "minSpans": {
+            "prefixItems": [
+              {
+                "maximum": 7
+              }
+            ]
+          },
+          "maxSpans": {
+            "prefixItems": [
+              {
+                "minimum": 7
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "spans"
+        ],
+        "properties": {
+          "spans": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "const": 8
+              }
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "minSpans": {
+            "prefixItems": [
+              {
+                "maximum": 8
+              }
+            ]
+          },
+          "maxSpans": {
+            "prefixItems": [
+              {
+                "minimum": 8
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "spans"
+        ],
+        "properties": {
+          "spans": {
+            "type": "array",
+            "prefixItems": [
+              {},
+              {
+                "const": 1
+              }
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "minSpans": {
+            "prefixItems": [
+              {},
+              {
+                "maximum": 1
+              }
+            ]
+          },
+          "maxSpans": {
+            "prefixItems": [
+              {},
+              {
+                "minimum": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "anyOf": [
+          {
+            "required": [
+              "spans"
+            ],
+            "properties": {
+              "spans": {
+                "type": "array",
+                "prefixItems": [
+                  {},
+                  {
+                    "const": 2
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "not": {
+              "required": [
+                "spans"
+              ]
+            }
+          }
+        ]
+      },
+      "then": {
+        "properties": {
+          "minSpans": {
+            "prefixItems": [
+              {},
+              {
+                "maximum": 2
+              }
+            ]
+          },
+          "maxSpans": {
+            "prefixItems": [
+              {},
+              {
+                "minimum": 2
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "spans"
+        ],
+        "properties": {
+          "spans": {
+            "type": "array",
+            "prefixItems": [
+              {},
+              {
+                "const": 3
+              }
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "minSpans": {
+            "prefixItems": [
+              {},
+              {
+                "maximum": 3
+              }
+            ]
+          },
+          "maxSpans": {
+            "prefixItems": [
+              {},
+              {
+                "minimum": 3
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "spans"
+        ],
+        "properties": {
+          "spans": {
+            "type": "array",
+            "prefixItems": [
+              {},
+              {
+                "const": 4
+              }
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "minSpans": {
+            "prefixItems": [
+              {},
+              {
+                "maximum": 4
+              }
+            ]
+          },
+          "maxSpans": {
+            "prefixItems": [
+              {},
+              {
+                "minimum": 4
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "spans"
+        ],
+        "properties": {
+          "spans": {
+            "type": "array",
+            "prefixItems": [
+              {},
+              {
+                "const": 5
+              }
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "minSpans": {
+            "prefixItems": [
+              {},
+              {
+                "maximum": 5
+              }
+            ]
+          },
+          "maxSpans": {
+            "prefixItems": [
+              {},
+              {
+                "minimum": 5
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "spans"
+        ],
+        "properties": {
+          "spans": {
+            "type": "array",
+            "prefixItems": [
+              {},
+              {
+                "const": 6
+              }
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "minSpans": {
+            "prefixItems": [
+              {},
+              {
+                "maximum": 6
+              }
+            ]
+          },
+          "maxSpans": {
+            "prefixItems": [
+              {},
+              {
+                "minimum": 6
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "spans"
+        ],
+        "properties": {
+          "spans": {
+            "type": "array",
+            "prefixItems": [
+              {},
+              {
+                "const": 7
+              }
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "minSpans": {
+            "prefixItems": [
+              {},
+              {
+                "maximum": 7
+              }
+            ]
+          },
+          "maxSpans": {
+            "prefixItems": [
+              {},
+              {
+                "minimum": 7
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "spans"
+        ],
+        "properties": {
+          "spans": {
+            "type": "array",
+            "prefixItems": [
+              {},
+              {
+                "const": 8
+              }
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "minSpans": {
+            "prefixItems": [
+              {},
+              {
+                "maximum": 8
+              }
+            ]
+          },
+          "maxSpans": {
+            "prefixItems": [
+              {},
+              {
+                "minimum": 8
+              }
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

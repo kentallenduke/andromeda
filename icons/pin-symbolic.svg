@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <!-- Outline of pin-filled-symbolic: the same pin with its body cut out. -->
+  <path fill="#bebebe" fill-rule="evenodd" d="M5 1h6v2l-1 .75V7l2.5 2v1.5H8.75V14L8 16l-.75-2v-3.5H3.5V9L6 7V3.75L5 3zM7.25 2.25h1.5V7.5l1.85 1.75H5.4L7.25 7.5z"/>
+</svg>

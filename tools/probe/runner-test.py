@@ -1,0 +1,411 @@
+"""Exercise dry-run planning and lane outcomes without starting GNOME Shell."""
+
+from contextlib import redirect_stdout
+from difflib import unified_diff
+import fcntl
+from io import StringIO
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import time
+import unittest
+from unittest.mock import patch
+
+import probe_lanes
+import probe_plan
+from probe_logs import results
+
+
+class ProbeRunnerTest(unittest.TestCase):
+    def setUp(self):
+        root = TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.out = Path(root.name)
+        self.changed = []
+        self.untracked = []
+        self.patches = {}
+        self.failure = self.flake = self.incomplete = self.skipped = False
+        self.hw_failure = False
+        self.launches = []
+
+    def git(self, *args, **_kwargs):
+        if args[0] == 'merge-base':
+            return 'base\n'
+        if args[0] == 'rev-parse':
+            return 'sha\n'
+        if args[0] == 'ls-files':
+            return '\0'.join(self.untracked) if '--others' in args else ''
+        if args[0] == 'show':
+            return (probe_plan.ROOT / args[1].split(':', 1)[1]).read_text()
+        if args[0] == 'diff' and '--name-only' in args:
+            return '\0'.join(self.changed) if args[2] == 'base' else ''
+        if args[0] == 'diff' and '-U0' in args:
+            return self.patches.get(args[-1], '')
+        self.fail(f'Unexpected git arguments {args}')
+
+    def cli(self, *args):
+        output = StringIO()
+        with (patch.object(sys, 'argv', ['probe_lanes.py', *args]),
+              patch.object(probe_plan, 'git', self.git),
+              patch.object(probe_lanes, 'git', self.git),
+              patch.object(probe_lanes, 'output_root', return_value=self.out),
+              patch.object(probe_lanes, 'LOCK', self.out / 'heavy.lock'),
+              patch.object(probe_lanes, 'wait_for_memory'),
+              patch.object(probe_lanes, 'run_process', self.fake_process),
+              patch.object(signal, 'signal'), redirect_stdout(output)):
+            status = probe_lanes.main()
+        return status, output.getvalue()
+
+    def fake_process(self, command, *, env=None, **_kwargs):
+        if command[0] == 'gjs':
+            return 0  # The synthetic Shell log has no unallowlisted errors.
+        path = command[1]
+        if command[0] == probe_plan.ROOT / 'tools/hw-sweep.sh':
+            self.assertEqual(path.name, 'hw')
+            self.launches.append((path.name, env))
+            return int(self.hw_failure)
+        steps = env['PROBE_STEPS'].split(',') if env['PROBE_STEPS'] else []
+        self.launches.append((path.name, env))
+        if not steps:
+            if path.name == 's1667':
+                steps = ['notifications', 'phoneLink', 'widgets', 'shadeReveals']
+            elif path.name == 'lt':
+                steps = ['largeText', 'largeTextSurfaces', 'widgetLargeText', 'notifications', 'phoneLink', 'widgets']
+        log = ['extension: state=1 error= mode=']
+        status = 0
+        for name in steps:
+            log.append(f'{name}: START')
+            if (self.failure and name in {'phoneLink', 'phonePanelMotion'}) or (self.flake and name == 'shadeReveals'):
+                log.append(f'{name}: synthetic regression: ERROR')
+                status = 1
+            elif self.skipped and name == 'largeTextSurfaces':
+                log.append(f'{name}: SKIP text-scaling-factor=1')
+            elif name != 'motion':
+                log.append(f'{name}: assertion: PASS')
+            log.append(f'{name}: END')
+        if not self.incomplete or path.name != 's1667':
+            log.append('DONE')
+        if 'motion' in steps:
+            log.append('motion analysis: PASS (motion-analysis.txt)')
+        path.mkdir()
+        (path / 'log.txt').write_text('\n'.join(log) + '\n')
+        (path / 'shell.log').touch()
+        return status
+
+    def test_docs_tools_and_preferences_need_no_probe(self):
+        self.changed = ['AGENTS.md', 'docs/specs/a.txt', 'lib/README.md', 'prefs.js', 'prefsGalaxy.js',
+                        'tools/probe/select.sh', 'tools/motion/analyze.py', 'tools/coverage-test.js']
+        self.untracked = ['tools/probe/fixtures/test.js', 'tools/probe/probe-ext/README.md',
+                          'prefs/page.js', 'prefsPages.js']
+        self.assertEqual(self.cli('select', 'base'), (0, 'no probe needed\n'))
+
+    def test_fixture_and_driver_changes_select_the_affected_steps(self):
+        for path, step in [('tools/probe/quick-insert-provider.js', 'quickInsert'),
+                           ('tools/probe/probe-ext/appMenu.js', 'app-menu'),
+                           ('lib/settingsIndex.js', 'settingsDrawer'),
+                           ('features/appDrawer.js', 'settingsDrawer')]:
+            with self.subTest(path=path):
+                self.changed = [path]
+                self.assertIn(step, self.cli('select', 'base')[1].split('PROBE_STEPS=')[1].split()[0].split(','))
+
+        self.changed = [probe_plan.PROBE]
+        source = (probe_plan.ROOT / probe_plan.PROBE).read_text().splitlines()
+        line = next(i for i, value in enumerate(source, 1) if value.startswith('async function notificationsAtScale('))
+        self.patches[probe_plan.PROBE] = f'@@ -{line} +{line} @@\n-old line\n+new line\n'
+        self.assertIn('PROBE_STEPS=notifications ', self.cli('select', 'base')[1])
+
+    def test_mode_guard_edits_select_the_modes_from_both_sides(self):
+        self.changed = [probe_plan.PROBE]
+        source = (probe_plan.ROOT / probe_plan.PROBE).read_text()
+        contents = probe_plan.contents
+        screen_capture = "    if (mode === 'screen-capture') {\n"
+        cases = [
+            (source.replace("    if (mode === 'phone-link')", "    if (\n        mode === 'phone-link-legacy'\n    )"),
+             ['PROBE_STEPS=phoneLink PROBE_MODE=phone-link ',
+              'PROBE_STEPS=phoneLink PROBE_MODE=phone-link-legacy ']),
+            (source.replace(screen_capture, screen_capture + '        await wait(10);\n'),
+             ['PROBE_STEPS=screenCapture PROBE_MODE=screen-capture ']),
+            (source.replace(screen_capture + '        await featureReady(ext);\n', screen_capture),
+             ['PROBE_STEPS=screenCapture PROBE_MODE=screen-capture ']),
+            (source.replace('        await appsProbe();', '        await appsProbe(ext);'),
+             ['PROBE_STEPS= PROBE_MODE=apps ']),
+        ]
+        for before, expected in cases:
+            with self.subTest(expected=expected):
+                self.patches[probe_plan.PROBE] = ''.join(unified_diff(
+                    before.splitlines(keepends=True), source.splitlines(keepends=True), n=0))
+                self.assertTrue(self.patches[probe_plan.PROBE])
+                with patch.object(probe_plan, 'contents', side_effect=lambda path, rev:
+                                  before if path == probe_plan.PROBE and rev == 'base' else contents(path, rev)):
+                    status, output = self.cli('select', 'base')
+                self.assertEqual(status, 0)
+                runs = [line[line.index('PROBE_STEPS='):].split('SESSION_MODE=')[0]
+                        for line in output.splitlines() if 'PROBE_STEPS=' in line]
+                self.assertEqual(runs, expected)
+
+    def test_text_only_steps_and_text_edits(self):
+        cases = [('tools/probe/largeTextSurfaces.js', 'largeTextSurfaces'),
+                 ('tools/probe/widgetsLocal.js', 'widgetLargeText'), ('features/wifiDialog.js', 'largeText')]
+        for path, step in cases:
+            with self.subTest(step=step):
+                self.changed = [path]
+                self.assertTrue(any(line.startswith('lt ') for line in self.cli('select', 'base')[1].splitlines()))
+                _, output = self.cli('select', 'base', '--scales', 's1,s1667,s2,lt')
+                lanes = [line.split()[0] for line in output.splitlines() if 'PROBE_STEPS=' in line and
+                         step in line.split('PROBE_STEPS=')[1].split()[0].split(',')]
+                self.assertEqual(lanes, ['lt'])
+        self.changed = ['features/quickSettings.js']
+        for edit in ['// Bold Text', 'this._saveOriginals();', 'font-weight: 600']:
+            with self.subTest(edit=edit):
+                self.patches[self.changed[0]] = f'@@ -1,0 +1 @@\n+{edit}\n'
+                self.assertIn('PROBE_TEXT_SCALE=1.25', self.cli('select', 'base')[1])
+
+    def test_fixed_monitor_scale_allows_both_text_scales(self):
+        cases = [('features/notifications.js', 'notifications'), ('features/phone/panel.js', 'phoneLink'),
+                 ('features/phone/panel.js', 'phonePanelMotion'), ('features/widgetPicker.js', 'widgets'),
+                 ('features/loginScreen.js', 'gdm')]
+        for path, step in cases:
+            for scales, expected in [('s1,s2', []), ('s1667,lt', ['s1667', 'lt'])]:
+                with self.subTest(step=step, scales=scales):
+                    self.changed = [path]
+                    _, output = self.cli('select', 'base', '--scales', scales)
+                    lanes = [line.split()[0] for line in output.splitlines() if 'PROBE_STEPS=' in line and
+                             step in line.split('PROBE_STEPS=')[1].split()[0].split(',')]
+                    self.assertEqual(lanes, expected)
+
+    def test_only_text_scale_steps_without_checks_are_skipped(self):
+        log = self.out / 'log.txt'
+        log.write_text('extension: state=1 error=\nlargeTextSurfaces: START\nlargeTextSurfaces: SKIP text-scaling-factor=1\n'
+                       'largeTextSurfaces: END\nwidgetLargeText: START\nscale: configured scale: PASS\nwidgetLargeText: END\n'
+                       'notifications: START\ncreate plain: START\nnotifications: geometry PASS\ncreate plain: END\n'
+                       'notifications: END\nDONE\n')
+        self.assertEqual(results(log, {'largeTextSurfaces', 'widgetLargeText', 'largeText'}),
+                         (True, set(), {'largeTextSurfaces', 'widgetLargeText', 'largeText'}))
+        log.write_text('extension: state=1 error=\nshadeReveals: START\nDONE\n')
+        self.assertEqual(results(log, ()), (False, {'shadeReveals'}, set()))
+        self.changed = ['features/boldText.js']
+        self.skipped = True
+        status, output = self.cli('select', 'base', '--run')
+        self.assertEqual(status, 1)
+        self.assertIn('SKIPPED lt — largeTextSurfaces', output)
+
+    def test_check_status_ignores_label_and_payload_tokens(self):
+        log = self.out / 'log.txt'
+        cases = [
+            ('desktop-drag-out: no JS ERROR or CRITICAL in shell log slice PASS '
+             '{"offset":23835,"bytes":131481,"errors":[]}', set()),
+            ('x: some ERROR label FAIL {"note":"PASS"}', {'desktopDragOut'}),
+            ('label: PASS {"e":"ERROR"}', set()),
+            ('x: some ERROR label PASS ["detail: FAIL followed by ERROR in the payload"]', set()),
+            ('x: some ERROR label PASS', set()),
+        ]
+        for line, failed in cases:
+            with self.subTest(line=line):
+                log.write_text(f'extension: state=1 error=\ndesktopDragOut: START\n{line}\n'
+                               'desktopDragOut: END\nDONE\n')
+                self.assertEqual(results(log, {'desktopDragOut'}), (True, failed, set()))
+
+    def test_overview_performance_targets_are_measurements(self):
+        log = self.out / 'log.txt'
+        prefix = ('extension: state=1 error= mode=overview-perf\noverviewPerf: START\n'
+                  'perf: open 0 motion gaps <= 2x median: max=94.2ms median=16.6ms target=missed\n'
+                  'perf: open 0 desks sync work < 15ms: 16.0ms (outermost desks methods) target=missed\n')
+        suffix = 'overviewPerf: END\nDONE\n'
+        for status, failed in [('PASS', set()), ('ERROR', {'overviewPerf'})]:
+            log.write_text(prefix + f'perf: open 0 opacity and monitor geometry computed at most once per frame: {status}\n' + suffix)
+            self.assertEqual(results(log, {'overviewPerf'}), (True, failed, set()))
+
+    def test_motion_recording_and_post_done_analysis(self):
+        path = self.out / 'log.txt'
+        log = ('extension: state=1 error= mode=motion\n'
+               'motion: START\nmotion: wifi-share-open-back film\nmotion: END\nDONE\n')
+        for analysis, failed in [('', set()),
+                                 ('motion analysis: PASS (motion-analysis.txt)\n', set()),
+                                 ('motion analysis: ERROR exit=1 (see motion-analysis.txt)\n', {'motion'})]:
+            with self.subTest(analysis=analysis):
+                path.write_text(log + analysis)
+                self.assertEqual(results(path, ()), (True, failed, set()))
+                if analysis.startswith('motion analysis: PASS'):
+                    self.assertEqual(results(path, {'motion'}), (True, set(), set()))
+        path.write_text('extension: state=1 error=\nDONE\nmotion analysis: ERROR exit=1\n')
+        self.assertEqual(results(path, ()), (True, {'[outside steps]'}, set()))
+
+    def test_select_exit_status_follows_lane_results(self):
+        self.changed = ['features/phone/panel.js']
+        self.failure = True
+        status, output = self.cli('select', 'base', '--run')
+        self.assertEqual(status, 1)
+        self.assertIn('FAIL s1667 — phoneLink, phonePanelMotion', output)
+        self.failure = False
+        status, output = self.cli('select', 'base', '--run')
+        self.assertEqual(status, 0)
+        self.assertIn('PASS s1667', output)
+
+    def test_sweep_stamps_only_after_every_lane_passes(self):
+        stamp = self.out / 'last-sweep-sha'
+        self.failure = self.flake = True
+        status, output = self.cli('sweep')
+        self.assertEqual(status, 1)
+        self.assertIn('FAIL s1667 — phoneLink, phonePanelMotion (known flakes: shadeReveals)', output)
+        self.assertFalse(stamp.exists())
+        full_env = {path: env for path, env in self.launches if path in probe_plan.LANES}
+        self.assertNotIn('notifications', full_env['s1667']['PROBE_SKIP'].split(','))
+        self.assertNotIn('notifications', full_env['lt']['PROBE_SKIP'].split(','))
+        self.assertIn('notifications', full_env['s2']['PROBE_SKIP'].split(','))
+        for lane, env in full_env.items():
+            self.assertEqual('largeTextSurfaces' in env['PROBE_SKIP'].split(','), lane != 'lt')
+
+        self.failure = False
+        self.incomplete = True
+        self.assertEqual(self.cli('sweep')[0], 1)
+        self.assertFalse(stamp.exists())
+        self.incomplete = False
+        self.skipped = True
+        self.assertEqual(self.cli('sweep')[0], 1)
+        self.assertFalse(stamp.exists())
+        self.skipped = False
+        self.hw_failure = True
+        status, output = self.cli('sweep')
+        self.assertEqual(status, 1)
+        self.assertIn('FAIL hw', output)
+        self.assertFalse(stamp.exists())
+
+        self.hw_failure = False
+        status, output = self.cli('sweep')
+        self.assertEqual(status, 0)
+        self.assertIn('PASS s1667 (known flakes: shadeReveals)', output)
+        self.assertIn('PASS hw', output)
+        self.assertEqual(self.launches[-1][0], 'hw')
+        self.assertTrue(any(path == 's1667-motion' for path, _ in self.launches))
+        self.assertEqual(stamp.read_text(), 'sha\n')
+        launches = len(self.launches)
+        self.assertEqual(self.cli('sweep'), (0, 'Sweep already completed for sha\n'))
+        self.assertEqual(len(self.launches), launches)
+
+    def test_sweep_no_hw_skips_hardware_and_leaves_stamp_unchanged(self):
+        status, output = self.cli('sweep', '--no-hw')
+        self.assertEqual(status, 0)
+        self.assertIn('SKIPPED hw (--no-hw)', output)
+        self.assertFalse(any(path == 'hw' for path, _ in self.launches))
+        self.assertFalse((self.out / 'last-sweep-sha').exists())
+        self.assertEqual(self.cli('sweep')[0], 0)
+        self.assertEqual(self.launches[-1][0], 'hw')
+
+    def test_signals_reap_the_lane_before_unlocking(self):
+        child = '''
+import os, signal, subprocess, sys, time
+from pathlib import Path
+ready = Path(sys.argv[1])
+def cleanup(signum, frame):
+    time.sleep(0.1)
+    ready.with_suffix('.cleaned').touch()
+    sys.exit(0)
+signal.signal(signal.SIGTERM, cleanup)
+group = subprocess.Popen(['sleep', '60'])
+detached = subprocess.Popen(['sleep', '60'], start_new_session=True)
+ready.write_text(f'{os.getpid()} {group.pid} {detached.pid}')
+time.sleep(60)
+'''
+        outer = '''
+import fcntl, signal, sys
+import probe_lanes
+for sig in (signal.SIGINT, signal.SIGTERM):
+    signal.signal(sig, probe_lanes.interrupt.handle)
+try:
+    with open(sys.argv[1], 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        probe_lanes.run_process([sys.executable, '-c', sys.argv[2], sys.argv[3]])
+except probe_lanes.ProbeInterrupted as error:
+    sys.exit(128 + error.args[0])
+'''
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(sig=sig):
+                lock = self.out / 'test.lock'
+                ready = self.out / f'pids-{sig}'
+                process = subprocess.Popen([sys.executable, '-B', '-c', outer, str(lock), child, str(ready)],
+                                           cwd=probe_lanes.HERE)
+                try:
+                    deadline = time.monotonic() + 5
+                    while not (ready.exists() and ready.stat().st_size) and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    pids = ready.read_text().split()
+                    self.assertEqual(len(pids), 3)
+                    process.send_signal(sig)
+                    self.assertEqual(process.wait(timeout=5), 128 + sig)
+                    with lock.open() as acquired:
+                        fcntl.flock(acquired, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        self.assertTrue(ready.with_suffix('.cleaned').exists())
+                        self.assertFalse(any(Path(f'/proc/{pid}').exists() for pid in pids))
+                finally:
+                    if process.poll() is None:
+                        process.terminate()
+                        process.wait(timeout=25)
+
+    def test_stop_shell_waits_before_signaling_wrapper_on_interrupt(self):
+        source = (probe_lanes.HERE / 'runprobe.sh').read_text()
+        cleanup = source[source.index('H= RT= PID='):source.index('# Keep Shell caches')]
+        runner = 'set -e\n' + cleanup + '''
+RT=$1
+keep_home=1
+fusermount3() { :; }
+"$2" -c "$3" "$RT" &
+PID=$!
+while [ ! -s "$RT/probe-shell.pid" ]; do sleep 0.01; done
+touch "$RT/ready"
+if [ "$4" = normal ]; then
+    stop_shell
+else
+    wait "$PID"
+fi
+'''
+        wrapper = '''
+import os, signal, sys, time
+from pathlib import Path
+root = Path(sys.argv[1])
+def record(event):
+    with (root / 'events').open('a') as log:
+        print(event, file=log)
+def stop_wrapper(signum, frame):
+    record('wrapper signaled')
+    sys.exit(0)
+def stop_shell(signum, frame):
+    time.sleep(0.2)
+    record('shell disabled')
+    sys.exit(0)
+signal.signal(signal.SIGTERM, stop_wrapper)
+shell_pid = os.fork()
+if shell_pid == 0:
+    signal.signal(signal.SIGTERM, stop_shell)
+    (root / 'probe-shell.pid').write_text(str(os.getpid()))
+else:
+    os.waitpid(shell_pid, 0)
+while True:
+    signal.pause()
+'''
+        for sig in (None, signal.SIGINT, signal.SIGTERM):
+            with self.subTest(sig=sig):
+                root = self.out / str(sig)
+                root.mkdir()
+                process = subprocess.Popen(['bash', '-c', runner, 'runner', root, sys.executable, wrapper,
+                                            'interrupt' if sig else 'normal'], start_new_session=True)
+                try:
+                    deadline = time.monotonic() + 5
+                    while not (root / 'ready').exists() and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    self.assertTrue((root / 'ready').exists())
+                    if sig:
+                        process.send_signal(sig)
+                    self.assertEqual(process.wait(timeout=5), 128 + sig if sig else 0)
+                    expected = ['shell disabled', 'wrapper signaled']
+                    self.assertEqual((root / 'events').read_text().splitlines(), expected if sig else expected[::-1])
+                finally:
+                    if process.poll() is None:
+                        os.killpg(process.pid, signal.SIGKILL)
+                        process.wait(timeout=5)
+
+
+if __name__ == '__main__':
+    unittest.main()

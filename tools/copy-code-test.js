@@ -1,0 +1,108 @@
+import {findCode, notificationText} from '../lib/copyCode.js';
+
+const fillToCut = end => 'x'.repeat(4096 - 'Your code\n'.length - end.length) + end;
+const cases = [
+    ['482913 is your verification code', '482913'],
+    ['Your Google verification code is G-482913', '482913'],
+    ['Use 4829 as Microsoft account security code', '4829'],
+    ["Your Apple Account code is: 482913. Don't share it. @apple.com #482913", '482913'],
+    ['Your login code: 482 913', '482913'],
+    ['Your code is 7KQ2M9', '7KQ2M9'],
+    ['123-456 is your one-time password', '123456', 'Amazon'],
+    ['Your PIN is 0420', '0420'],
+    ['Your order #48291375 has shipped', null],
+    ['Your code is ready, meeting at 12:30', null],
+    ['Verify your account: call +1 555 123 4567', null],
+    ['Verify your account: call +1 (555) 123-4567', null],
+    ['Verify your account: call +1(555)123-4567', null],
+    ['Payment of $4,829.00 confirmed', null],
+    ['Flight UA 4829 confirmed', null],
+    ['Card ending in 4829 was used to log in', null],
+    ['Sensitive notification content hidden', null],
+    ['Use promo code SAVE20NOW', null],
+    ['Code review at 2026-11-28', null],
+    ['Your codes 482913 and 551204', null],
+    ['Meet at 4829 Main St to confirm', null],
+    ['Meet at 4829 mainst to confirm', null],
+    ['Meet at 4829 Main st. to confirm', null],
+    ['mail.google.com\nAndromeda test code\nYour Example verification code is 482913.', '482913'],
+    ['<b>482913</b> is your code', '482913'],
+    ['Your code&#58; 482913', '482913'],
+    ['mail2.example.com\nYour code is ready', null],
+    ['482913.example.com\nYour code is ready', null],
+    ['localhost:4829\nYour code is ready', null],
+    ['code.example.com\n482913', null],
+    ['Code hidden by your phone. Open it on your phone.', null],
+    ['WA-482913 is the verification code', '482913'],
+    ['Your security code is FB-000042', '000042'],
+    ['Your authentication code is ４８２\u200b９１３', '482913'],
+    ['Your code is <a href="https://example.com/?q=1>0">4&#x38;2913</a>', '482913'],
+    ['123-4567-890 is your two-factor code', '1234567890'],
+    ['Confirm 1234-5678-9012', null],
+    ['Confirm 123 456 789 012', null],
+    ['Your code 012345678', null],
+    ['The barcode is 482913', null],
+    ['The zipcode and postcode are 482913', null],
+    ['Use discount code 482913', null],
+    ['Use coupon code 482913', null],
+    ['Use gift card code 482913', null],
+    ['Use referral code 482913', null],
+    ['Confirm with 7kq2m9', null],
+    ['Confirm with KQ2MAP', null],
+    ['Confirm with KQZMAP', null],
+    ['Code AB-482913-CD', null],
+    ['Verify using + 482913', null],
+    ['Confirm 12:4829', null],
+    ['Confirm 4829/12', null],
+    ['Confirm 4829.12', null],
+    ['Confirm 4829,12', null],
+    ['Confirm 4829 USD', null],
+    ['Confirm EUR 4829', null],
+    ['Confirm 4829%', null],
+    ['Confirm 4829 GB', null],
+    ['Confirm 4829 pm', null],
+    ['Confirm that Monday is 4829', null],
+    ['Confirm 4829 on November 1', null],
+    ['Confirm with a message about next year 2026', null],
+    ['2026 is your PIN', '2026'],
+    ['Confirm room number 4829', null],
+    ['Your invoice code is 482913', null],
+    ['The tracking code: 482913', null],
+    ['Your account code is 482913', null],
+    ['Invoice code: 482913. Your PIN is 551204.', '551204'],
+    ['Confirm #482913', null],
+    ['# example code 482913', null],
+    ['Confirm card ending in digits shown 4829', null],
+    ['Your verification code is 482913. #482913', '482913'],
+    ['Your codes are 482913, 551204, or 482913', null],
+    ['Your code is 482913. Alternate value 551204.', '482913'],
+    ['Candidate 482913. 551204 is the login code.', '551204'],
+    ['482913 is available. Verification 551204.', '551204'],
+    ['482913 verification 551204', null],
+    ['Your code is 482913. Your PIN is 551204.', null],
+    ['482913', '482913', 'Sign-in confirmation'],
+    ['a'.repeat(4097) + ' 482913', null, 'Your code'],
+    [fillToCut(' 12345') + '678901', null, 'Your code'],
+    [fillToCut(' 482 913') + '5', null, 'Your code'],
+    [fillToCut(' G-12345') + '678901', null, 'Your code'],
+    [fillToCut(' 12345'), '12345', 'Your code'],
+    [fillToCut(' 12345 ') + 'end', '12345', 'Your code'],
+];
+
+for (const [body, expected, title = ''] of cases) {
+    const code = findCode(title, body);
+    if (code !== expected)
+        throw new Error(`findCode(${JSON.stringify(title)}, ${JSON.stringify(body.slice(0, 120))}) returned ${code}, expected ${expected}`);
+}
+
+const preview = notificationText(' <b>Sign-in &amp; security</b> ', [
+    '  https://mail2.example.com:443/path?id=482913 ',
+    'Subject &quot;Example&quot;',
+    '<img src="example"/>Preview with &lt;3, &#x1F600; and &apos;digits&apos;',
+].join('\r\n'));
+if (preview !== ' Sign-in & security \nSubject "Example"\nPreview with <3, 😀 and \'digits\'')
+    throw new Error(`Unexpected cleaned notification text: ${JSON.stringify(preview)}`);
+if (notificationText(null, undefined) !== '\n' || findCode(null, undefined) !== null)
+    throw new Error('Missing title and body should be treated as empty');
+
+print(`Copy code from notifications: ${cases.length} detection cases and text cleanup PASS`);

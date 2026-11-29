@@ -1,0 +1,731 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.andromeda" path="/org/gnome/shell/extensions/andromeda/">
+    <key name="extension-guard-enabled" type="b">
+      <default>true</default>
+      <summary>Guard against conflicting Shell extensions</summary>
+    </key>
+    <key name="extension-guard-developer-mode" type="b">
+      <default>false</default>
+      <summary>Allow conflicting Shell extensions after authentication</summary>
+    </key>
+    <key name="extension-warnings-shown" type="as">
+      <default>[]</default>
+      <summary>Shell extensions that have already shown a warning</summary>
+    </key>
+    <key name="extension-guard-allowed" type="as">
+      <default>[]</default>
+      <summary>Shell extensions authorized in developer mode</summary>
+    </key>
+    <key name="gc-pacing-enabled" type="b">
+      <default>true</default>
+      <summary>Defer GJS garbage collection while the user is active</summary>
+    </key>
+    <key name="dark-theme-schedule" type="s">
+      <default>'sunset'</default>
+      <choices><choice value="none"/><choice value="sunset"/><choice value="custom"/></choices>
+      <summary>Dark theme schedule</summary>
+    </key>
+    <key name="dark-theme-custom-start" type="i">
+      <default>1320</default>
+      <range min="0" max="1439"/>
+      <summary>Dark theme start time in minutes after midnight</summary>
+    </key>
+    <key name="dark-theme-custom-end" type="i">
+      <default>360</default>
+      <range min="0" max="1439"/>
+      <summary>Dark theme end time in minutes after midnight</summary>
+    </key>
+    <key name="dark-theme-override" type="s">
+      <default>''</default>
+      <choices><choice value=""/><choice value="on"/><choice value="off"/></choices>
+      <summary>Manual dark theme override</summary>
+    </key>
+    <key name="dark-theme-override-until" type="x">
+      <default>0</default>
+      <summary>Unix time when the manual dark theme override expires</summary>
+    </key>
+    <key name="dark-theme-power-saver-restore" type="s">
+      <default>''</default>
+      <choices><choice value=""/><choice value="default"/><choice value="prefer-dark"/></choices>
+      <summary>Color scheme to restore after Power Saver</summary>
+    </key>
+    <key name="power-saver-animations-restore" type="b">
+      <default>false</default>
+      <summary>Restore app animations after Power Saver</summary>
+    </key>
+    <key name="keep-display-on-duration" type="i">
+      <default>0</default>
+      <summary>Keep display on duration in minutes</summary>
+      <description>Last chosen duration: 0 (until turned off), 30, 60 or 120. The active state and deadline are not saved.</description>
+    </key>
+    <key name="focus-duration" type="i">
+      <default>25</default>
+      <range min="1" max="300"/>
+      <summary>Focus session duration in minutes</summary>
+    </key>
+    <key name="focus-dnd" type="b">
+      <default>true</default>
+      <summary>Do Not Disturb while in Focus</summary>
+    </key>
+    <key name="focus-pomodoro" type="b">
+      <default>false</default>
+      <summary>Alternate Focus rounds and breaks</summary>
+    </key>
+    <key name="focus-short-break" type="i">
+      <default>5</default>
+      <range min="1" max="60"/>
+      <summary>Short Pomodoro break in minutes</summary>
+    </key>
+    <key name="focus-long-break" type="i">
+      <default>15</default>
+      <range min="1" max="60"/>
+      <summary>Long Pomodoro break in minutes</summary>
+    </key>
+    <key name="focus-rounds" type="i">
+      <default>4</default>
+      <range min="1" max="2147483647"/>
+      <summary>Focus rounds between long breaks</summary>
+    </key>
+    <key name="focus-phase" type="s">
+      <default>'focus'</default>
+      <choices><choice value="focus"/><choice value="short"/><choice value="long"/></choices>
+      <summary>Current Pomodoro phase</summary>
+    </key>
+    <key name="focus-round" type="i">
+      <default>1</default>
+      <range min="1" max="2147483647"/>
+      <summary>Current Pomodoro round</summary>
+    </key>
+    <key name="focus-phase-duration" type="i">
+      <default>0</default>
+      <range min="0" max="300"/>
+      <summary>Current phase length including added time, or zero for no session</summary>
+    </key>
+    <key name="focus-pinned" type="b">
+      <default>true</default>
+      <summary>Pin Focus to the top bar</summary>
+    </key>
+    <key name="focus-used" type="b">
+      <default>false</default>
+      <summary>A Focus session has been started before</summary>
+    </key>
+    <key name="focus-end-time" type="x">
+      <default>0</default>
+      <summary>Focus deadline in realtime microseconds, or zero for no session</summary>
+    </key>
+    <key name="focus-dnd-owned" type="b">
+      <default>false</default>
+      <summary>Focus owns the current Do Not Disturb setting</summary>
+    </key>
+    <key name="quick-share-enabled" type="b">
+      <default>true</default>
+      <summary>Share files with nearby Android phones and computers</summary>
+    </key>
+    <key name="redundant-apps-notified" type="as">
+      <default>[]</default>
+      <summary>Sharing app groups already covered by a Swoop Share notification</summary>
+    </key>
+    <key name="quick-share-bluetooth-scan" type="b">
+      <default>true</default>
+      <summary>Find nearby sharing devices with Bluetooth while hidden</summary>
+    </key>
+    <key name="phone-enabled" type="b">
+      <default>true</default>
+      <summary>Connect a phone for battery, files and notifications</summary>
+    </key>
+    <key name="phone-files-enabled" type="b">
+      <default>true</default>
+      <summary>Mount a connected phone's files in Files</summary>
+    </key>
+    <key name="files-computer-enabled" type="b">
+      <default>true</default>
+      <summary>Show Computer in Files</summary>
+    </key>
+    <key name="files-computer-on-launch" type="b">
+      <default>false</default>
+      <summary>Open Files on Computer when launching the app</summary>
+    </key>
+    <key name="files-column-view-enabled" type="b">
+      <default>true</default>
+      <summary>Offer Columns as a view in Files</summary>
+    </key>
+    <key name="files-open-folders-double-click" type="b">
+      <default>false</default>
+      <summary>Open folders with a double-click in Columns and on Computer</summary>
+    </key>
+    <key name="files-folder-sizes-enabled" type="b">
+      <default>true</default>
+      <summary>Show folder sizes in the Files list view</summary>
+    </key>
+    <key name="files-folder-sizes-column-added" type="b">
+      <default>false</default>
+      <summary>Files has applied the enabled Folder sizes switch</summary>
+    </key>
+    <key name="drive-health-notifications-enabled" type="b">
+      <default>true</default>
+      <summary>Notify about drive health warnings</summary>
+    </key>
+    <key name="files-copy-path-enabled" type="b">
+      <default>true</default>
+      <summary>Offer Copy path in the Files context menu</summary>
+    </key>
+    <key name="files-pinned-folders" type="as">
+      <default>[]</default>
+      <summary>Folders pinned to Computer in Files</summary>
+    </key>
+    <key name="files-pinned-folders-seeded" type="b">
+      <default>false</default>
+      <summary>Default Computer folders have been seeded</summary>
+    </key>
+    <key name="files-quick-share-seen" type="x">
+      <default>0</default>
+      <summary>Unix time the Swoop Share inbox was last opened in Files</summary>
+    </key>
+    <key name="files-show-system-drives" type="b">
+      <default>false</default>
+      <summary>Show system drives on Computer in Files</summary>
+    </key>
+    <key name="files-sidebar-hidden" type="as">
+      <default>[]</default>
+      <summary>Locations hidden from the Files sidebar</summary>
+    </key>
+    <key name="files-bookmark-icons" type="a{ss}">
+      <default>{}</default>
+      <summary>Custom icons for Files bookmarks by URI</summary>
+    </key>
+    <key name="files-column-view-active" type="b">
+      <default>false</default>
+      <summary>Column view is active in Files</summary>
+    </key>
+    <key name="files-preview-pane-visible" type="b">
+      <default>true</default>
+      <summary>Show the preview pane in column view</summary>
+    </key>
+    <key name="files-preview-width-chars" type="i">
+      <default>32</default>
+      <range min="12" max="80"/>
+      <summary>Preview pane width in Files column view, in characters</summary>
+    </key>
+    <key name="files-column-auto-fit" type="b">
+      <default>false</default>
+      <summary>Resize Files columns to fit filenames</summary>
+    </key>
+    <key name="files-column-width-chars" type="i">
+      <default>24</default>
+      <range min="12" max="80"/>
+      <summary>Default column width in Files column view, in characters</summary>
+    </key>
+    <key name="animation-scale" type="d">
+      <default>1.0</default>
+      <range min="0.25" max="2.0"/>
+      <summary>Animation duration scale for Andromeda and GNOME Shell (0.25 fastest, 2 slowest)</summary>
+    </key>
+    <key name="setup-stage" type="s">
+      <default>'new'</default>
+      <choices><choice value="new"/><choice value="ready"/><choice value="finished"/></choices>
+      <summary>First-run setup stage</summary>
+    </key>
+    <key name="setup-choices" type="s">
+      <default>''</default>
+      <summary>Saved first-run setup choices as JSON</summary>
+    </key>
+    <key name="setup-rerun-requested" type="b">
+      <default>false</default>
+      <summary>Open setup again from preferences</summary>
+    </key>
+    <key name="magic-pointer-enabled" type="b">
+      <default>true</default>
+      <summary>Use Glint</summary>
+    </key>
+    <key name="magic-pointer-web-engine" type="s">
+      <choices><choice value="auto"/><choice value="chromium"/><choice value="webkit"/></choices>
+      <default>'auto'</default>
+      <summary>Website engine for Glint</summary>
+    </key>
+    <key name="magic-pointer-vision-device" type="s">
+      <choices>
+        <choice value="auto"/>
+        <choice value="npu"/>
+        <choice value="gpu"/>
+        <choice value="cpu"/>
+        <choice value="off"/>
+      </choices>
+      <default>'auto'</default>
+      <summary>On-device vision processor; auto prefers NPU, then GPU, then CPU</summary>
+    </key>
+    <key name="magic-pointer-vision-python" type="s">
+      <default>''</default>
+      <summary>Python interpreter for on-device vision; empty uses python3</summary>
+    </key>
+    <key name="magic-pointer-setup-done" type="b">
+      <default>false</default>
+      <summary>Glint first-run setup has been completed</summary>
+    </key>
+    <key name="magic-pointer-wiggle" type="b">
+      <default>true</default>
+      <summary>Wiggle the cursor to start Glint</summary>
+    </key>
+    <key name="magic-pointer-sensitivity" type="i">
+      <range min="0" max="3"/>
+      <default>2</default>
+      <summary>Cursor wiggling sensitivity</summary>
+    </key>
+    <key name="magic-pointer-shortcut" type="as">
+      <default>['&lt;Super&gt;g']</default>
+      <summary>Toggle Glint</summary>
+    </key>
+    <key name="magic-pointer-assistant" type="s">
+      <choices>
+        <choice value="gemini"/>
+        <choice value="chatgpt"/>
+        <choice value="claude"/>
+      </choices>
+      <default>'gemini'</default>
+      <summary>Glint assistant</summary>
+    </key>
+    <key name="burn-in-shift-enabled" type="b">
+      <default>true</default>
+      <summary>Pixel shift on OLED displays</summary>
+    </key>
+    <key name="desk-label-enabled" type="b">
+      <default>true</default>
+      <summary>Show the current desk's name instead of GNOME's desk dots</summary>
+    </key>
+    <key name="desk-switcher-enabled" type="b">
+      <default>true</default>
+      <summary>Show desk cards and names when switching workspaces</summary>
+    </key>
+    <key name="desks-enabled" type="b">
+      <default>true</default>
+      <summary>Redesigned desks and overview</summary>
+    </key>
+    <key name="wallpaper-parallax" type="b">
+      <default>true</default>
+      <summary>Wallpaper lags behind desks while switching</summary>
+    </key>
+    <key name="desks-switch-previous" type="as">
+      <default>['&lt;Super&gt;&lt;Control&gt;bracketleft']</default>
+      <summary>Switch to the previous desk</summary>
+    </key>
+    <key name="desks-switch-next" type="as">
+      <default>['&lt;Super&gt;&lt;Control&gt;bracketright']</default>
+      <summary>Switch to the next desk</summary>
+    </key>
+    <key name="desks-move-previous" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;bracketleft']</default>
+      <summary>Move the focused window to the previous desk and follow it</summary>
+    </key>
+    <key name="desks-move-next" type="as">
+      <default>['&lt;Super&gt;&lt;Shift&gt;bracketright']</default>
+      <summary>Move the focused window to the next desk and follow it</summary>
+    </key>
+    <key name="desks-saved-dynamic" type="s">
+      <default>''</default>
+      <summary>Dynamic workspace setting to restore when desks are turned off</summary>
+    </key>
+    <key name="desks-saved-count" type="i">
+      <default>0</default>
+      <summary>Workspace count setting to restore when desks are turned off</summary>
+    </key>
+    <key name="app-drawer-enabled" type="b">
+      <default>true</default>
+      <summary>Use the optional app drawer on Super</summary>
+    </key>
+    <key name="overview-type-to-search" type="b">
+      <default>true</default>
+      <summary>Typing in the overview searches in the app drawer</summary>
+    </key>
+    <key name="drawer-search-engine" type="s">
+      <choices>
+        <choice value="duckduckgo"/>
+        <choice value="google"/>
+      </choices>
+      <default>'duckduckgo'</default>
+      <summary>Search engine used for app drawer web searches and suggestions</summary>
+    </key>
+    <key name="drawer-web-suggestions" type="b">
+      <default>false</default>
+      <summary>Send app drawer search text to your search engine for web suggestions</summary>
+    </key>
+    <key name="drawer-web-suggestions-asked" type="b">
+      <default>false</default>
+      <summary>The web suggestions prompt has been answered</summary>
+    </key>
+    <key name="taskbar-enabled" type="b">
+      <default>true</default>
+      <summary>Use the optional taskbar desktop layout</summary>
+    </key>
+    <key name="taskbar-position" type="s">
+      <choices>
+        <choice value="bottom"/>
+        <choice value="left"/>
+        <choice value="right"/>
+      </choices>
+      <default>'bottom'</default>
+      <summary>Taskbar position</summary>
+      <description>Physical screen edge for the taskbar on every monitor.</description>
+    </key>
+    <key name="taskbar-always-show" type="b">
+      <default>true</default>
+      <summary>Always show the taskbar and reserve space for it</summary>
+    </key>
+    <key name="taskbar-notification-dots" type="b">
+      <default>true</default>
+      <summary>Notification dot on app icon</summary>
+      <description>Show a dot on taskbar apps with notifications when Do Not Disturb and Focus are off.</description>
+    </key>
+    <key name="fullscreen-bar-slide-enabled" type="b">
+      <default>true</default>
+      <summary>Slide the top bar and taskbar away when a window goes fullscreen</summary>
+    </key>
+    <key name="app-icon-circles" type="b">
+      <default>true</default>
+      <summary>Circles behind app icons</summary>
+    </key>
+    <key name="themed-icons" type="b">
+      <default>false</default>
+      <summary>Themed app icons</summary>
+    </key>
+    <key name="popup-blur-enabled" type="b">
+      <default>true</default>
+      <summary>Blur the lock and login screens and the overview</summary>
+    </key>
+    <key name="window-tiling-quarters" type="b">
+      <default>true</default>
+      <summary>Drag a window into a screen corner to fill a quarter of the screen</summary>
+    </key>
+    <key name="window-tiling-overview-snap" type="b">
+      <default>true</default>
+      <summary>Snap windows by dragging to the sides of the overview</summary>
+    </key>
+    <key name="window-tiling-divider" type="b">
+      <default>true</default>
+      <summary>Gap and resize handle between side-by-side windows</summary>
+    </key>
+    <key name="window-tiling-layout-picker" type="b">
+      <default>true</default>
+      <summary>Show the layout picker while dragging a window</summary>
+    </key>
+    <key name="window-tiling-snap-assist" type="b">
+      <default>true</default>
+      <summary>After you snap a window to one side, pick another window for the other side</summary>
+    </key>
+    <key name="window-tiling-divider-placeholder" type="s">
+      <choices><choice value="auto"/><choice value="always"/><choice value="never"/></choices>
+      <default>'auto'</default>
+      <summary>When to cover side-by-side windows with their app icon while the divider is dragged</summary>
+    </key>
+    <key name="wifi-dialog-enabled" type="b">
+      <default>true</default>
+      <summary>Redesigned Wi-Fi password dialog</summary>
+    </key>
+    <key name="system-tray-enabled" type="b">
+      <default>true</default>
+      <summary>Show icons from apps that use the legacy tray</summary>
+    </key>
+    <key name="panel-overflow-enabled" type="b">
+      <default>true</default>
+      <summary>Keep top bar items in an overflow menu when space is limited</summary>
+    </key>
+    <key name="clipboard-enabled" type="b">
+      <default>true</default>
+      <summary>Enable clipboard history</summary>
+    </key>
+    <key name="quick-insert-enabled" type="b">
+      <default>true</default>
+      <summary>Enable Drop-in</summary>
+    </key>
+    <key name="quick-insert-shortcut" type="as">
+      <default>['&lt;Super&gt;q', '&lt;Super&gt;&lt;Shift&gt;F23']</default>
+      <summary>Open Drop-in</summary>
+    </key>
+    <key name="clipboard-show-icon" type="b">
+      <default>true</default>
+      <summary>Show clipboard history in the top bar</summary>
+    </key>
+    <key name="clipboard-shortcut" type="as">
+      <default>['&lt;Super&gt;c']</default>
+      <summary>Open clipboard history at the pointer</summary>
+    </key>
+    <key name="battery-enabled" type="b">
+      <default>true</default>
+      <summary>Use the Android-style battery icon in the top bar</summary>
+    </key>
+    <key name="battery-charging-animation" type="b">
+      <default>true</default>
+      <summary>Play the Android charging animation when plugged in</summary>
+    </key>
+    <key name="ready-notifications-block-enabled" type="b">
+      <default>true</default>
+      <summary>Block “is ready” notifications</summary>
+    </key>
+    <key name="notification-sounds-enabled" type="b">
+      <default>true</default>
+      <summary>Including sounds apps choose</summary>
+    </key>
+    <key name="dialog-sounds-enabled" type="b">
+      <default>true</default>
+      <summary>Prompts, permission requests and apps not responding</summary>
+    </key>
+    <key name="charging-sound-theme-original" type="s">
+      <default>''</default>
+      <summary>Original sound theme to restore when the wrapper is removed</summary>
+    </key>
+    <key name="cursor-theme-original" type="s">
+      <default>''</default>
+      <summary>Original cursor theme to restore when Andromeda is uninstalled</summary>
+    </key>
+    <key name="tote-enabled" type="b">
+      <default>true</default>
+      <summary>Show recent captures, downloads and pinned files in Stash</summary>
+    </key>
+    <key name="tote-previews" type="b">
+      <default>true</default>
+      <summary>Show file previews in the Stash top bar button</summary>
+    </key>
+    <key name="tote-pinned" type="as">
+      <default>[]</default>
+      <summary>Pinned file URIs, newest first</summary>
+    </key>
+    <key name="tote-recent" type="as">
+      <default>[]</default>
+      <summary>Recent files, newest first, encoded as type:unix seconds added:URI (screenshot, recording or download)</summary>
+    </key>
+    <key name="tote-last-seen" type="x">
+      <default>0</default>
+      <summary>Unix time Stash last saved; files modified before it aren't picked up by the startup scan</summary>
+    </key>
+    <key name="status-icons-enabled" type="b">
+      <default>true</default>
+      <summary>Enable status bar icon settings</summary>
+    </key>
+    <key name="status-icons-hide-volume" type="b">
+      <default>true</default>
+      <summary>Hide the volume icon from the top bar</summary>
+    </key>
+    <key name="panel-menu-reveal-enabled" type="b">
+      <default>true</default>
+      <summary>Unroll top bar menus with a shade reveal</summary>
+    </key>
+    <key name="notifications-enabled" type="b">
+      <default>true</default>
+      <summary>Move notifications into a separate top bar bell</summary>
+    </key>
+    <key name="notification-copy-code" type="b">
+      <default>true</default>
+      <summary>Offer to copy sign-in codes from notifications</summary>
+    </key>
+    <key name="calendar-enabled" type="b">
+      <default>true</default>
+      <summary>Use the ChromeOS-style calendar, weather and world clock menu</summary>
+    </key>
+    <key name="desktop-menu-enabled" type="b">
+      <default>true</default>
+      <summary>Use the Googlebook desktop menu</summary>
+    </key>
+    <key name="desktop-recent-wallpapers" type="as">
+      <default>[]</default>
+      <summary>Recently used desktop wallpapers</summary>
+      <description>Most recent first, up to ten JSON objects with light and dark wallpaper URIs. Internal history, with no preferences row.</description>
+    </key>
+    <key name="desktop-icons-enabled" type="b">
+      <default>true</default>
+      <summary>Show apps, files and folders on the desktop</summary>
+    </key>
+    <key name="desktop-clear-request" type="x">
+      <default>0</default>
+      <summary>Reset desktop layout request</summary>
+      <description>Internal request timestamp in milliseconds. Only changes received by the running desktop feature reset its layout; requests made while it is disabled are ignored.</description>
+    </key>
+    <key name="desktop-drives-enabled" type="b">
+      <default>true</default>
+      <summary>Show mounted drives on the desktop</summary>
+      <description>Show local mounted drives at the top right when desktop icons are enabled. Drive icons are not saved in the desktop layout.</description>
+    </key>
+    <key name="desktop-widgets-enabled" type="b">
+      <default>true</default>
+      <summary>Show desktop widgets</summary>
+      <description>Show saved desktop widgets and Browse widgets in the desktop menu. Turning this off keeps the widget layout.</description>
+    </key>
+    <key name="desktop-icon-labels" type="b">
+      <default>true</default>
+      <summary>Show desktop icon labels</summary>
+      <description>Show names below desktop apps, files, folders, shortcuts and Trash. Accessible names remain available when labels are hidden.</description>
+    </key>
+    <key name="prefs-initial-page" type="s">
+      <default>''</default>
+      <summary>Initial preferences page</summary>
+      <description>Preferences destination requested by a desktop menu or drawer search: a page name, optionally followed by /row-id. Preferences reads and clears this value before showing the page and focusing the row.</description>
+    </key>
+    <key name="prefs-initial-search" type="s">
+      <default>''</default>
+      <summary>Initial preferences search</summary>
+      <description>Preferences search query requested by drawer search. Preferences reads and clears this value before opening the search bar and focusing the query.</description>
+    </key>
+    <key name="session-restore-mode" type="s">
+      <choices>
+        <choice value="ask"/>
+        <choice value="always"/>
+        <choice value="never"/>
+      </choices>
+      <default>'ask'</default>
+      <summary>Restore apps on sign-in</summary>
+      <description>Ask every time, always restore clean sessions, or never restore apps.</description>
+    </key>
+    <key name="session-restore-handled" type="x">
+      <default>0</default>
+      <summary>Last handled session snapshot</summary>
+      <description>Timestamp of the snapshot considered for restoration at sign-in.</description>
+    </key>
+    <key name="desktop-add-new-apps" type="b">
+      <default>false</default>
+      <summary>Add newly installed apps to the home screen</summary>
+    </key>
+    <key name="osd-enabled" type="b">
+      <default>true</default>
+      <summary>Redesigned on-screen displays</summary>
+    </key>
+    <key name="osd-top-right-enabled" type="b">
+      <default>true</default>
+      <summary>Show notification banners at the top right</summary>
+    </key>
+    <key name="end-session-dialog-enabled" type="b">
+      <default>true</default>
+      <summary>Redesigned shell dialogs</summary>
+    </key>
+    <key name="session-exit-sound" type="b">
+      <default>true</default>
+      <summary>Play a sound when you sign in, sign out, restart or power off</summary>
+    </key>
+    <key name="debug-motion-trace" type="b">
+      <default>false</default>
+      <summary>Record Quick Settings motion for debugging</summary>
+    </key>
+    <key name="quick-settings-enabled" type="b">
+      <default>true</default>
+      <summary>Use ChromeOS-style thick sliders in Quick Settings and a live media pill in the top bar</summary>
+    </key>
+    <key name="qs-tiles" type="s">
+      <default>''</default>
+      <summary>Quick Settings tile order, sizes and known tiles as JSON</summary>
+    </key>
+    <key name="qs-tiles-seen" type="as">
+      <default>[]</default>
+      <summary>Quick Settings tiles that have been available on this machine</summary>
+    </key>
+    <key name="media-chip-enabled" type="b">
+      <default>true</default>
+      <summary>Show what's playing in the top bar, with play and pause</summary>
+    </key>
+    <key name="clock-left-enabled" type="b">
+      <default>true</default>
+      <summary>Show the ChromeOS-style date and time at the far left of the top bar</summary>
+    </key>
+    <key name="clock-left-weather" type="b">
+      <default>true</default>
+      <summary>Show the current weather beside the top bar date</summary>
+    </key>
+    <key name="status-bar-enabled" type="b">
+      <default>true</default>
+      <summary>Android-style top bar: a gradient over the wallpaper, black icons over bright wallpapers and a black bar when a window reaches it</summary>
+    </key>
+    <key name="secondary-top-bar-enabled" type="b">
+      <default>true</default>
+      <summary>Show a top bar with the date and time on secondary monitors</summary>
+    </key>
+    <key name="pressed-pill-enabled" type="b">
+      <default>true</default>
+      <summary>Turn a top bar button into a white pill with inverted icons while its menu is open</summary>
+    </key>
+    <key name="workspace-wall-enabled" type="b">
+      <default>true</default>
+      <summary>Play ChromeOS's hit-the-wall animation when swiping past the first or last workspace</summary>
+    </key>
+    <key name="screen-corners-enabled" type="b">
+      <default>true</default>
+      <summary>Round the corners of each screen</summary>
+    </key>
+    <key name="lock-screen-pin-keypad" type="b">
+      <default>false</default>
+      <summary>Show a ChromeOS PIN keypad on the unlock card; useful only for all-digit passwords</summary>
+    </key>
+    <key name="lock-screen-enabled" type="b">
+      <default>true</default>
+      <summary>Android-style lock screen: a large clock without blur, a small clock with notifications on the right, and blur only when swiping up to the password prompt</summary>
+    </key>
+    <key name="dynamic-color-enabled" type="b">
+      <default>true</default>
+      <summary>Theme the shell and apps with Android-style colors from the wallpaper</summary>
+    </key>
+    <key name="dynamic-color-style" type="s">
+      <choices>
+        <choice value="standard"/>
+        <choice value="vivid"/>
+        <choice value="neutral"/>
+        <choice value="custom"/>
+      </choices>
+      <default>'standard'</default>
+      <summary>Palette style: standard (Android Tonal Spot), vivid (Vibrant), neutral, or custom to pick the shell's and apps' styles separately</summary>
+    </key>
+    <key name="dynamic-color-shell-style" type="s">
+      <choices>
+        <choice value="standard"/>
+        <choice value="vivid"/>
+        <choice value="neutral"/>
+      </choices>
+      <default>'standard'</default>
+      <summary>The shell's palette style when the style is custom</summary>
+    </key>
+    <key name="dynamic-color-apps-style" type="s">
+      <choices>
+        <choice value="standard"/>
+        <choice value="vivid"/>
+        <choice value="neutral"/>
+      </choices>
+      <default>'standard'</default>
+      <summary>The apps' palette style when the style is custom</summary>
+    </key>
+    <key name="dynamic-color-contrast" type="s">
+      <choices>
+        <choice value="standard"/>
+        <choice value="medium"/>
+        <choice value="high"/>
+      </choices>
+      <default>'standard'</default>
+      <summary>Contrast level, like Android's color contrast setting</summary>
+    </key>
+    <key name="dynamic-color-apps" type="b">
+      <default>true</default>
+      <summary>Also theme GTK 4 (libadwaita) and GTK 3 apps through gtk.css</summary>
+    </key>
+    <key name="app-window-shape" type="b">
+      <default>true</default>
+      <summary>Give GTK apps Googlebook window corners, title bar and window buttons (needs dynamic-color-apps)</summary>
+    </key>
+    <key name="dynamic-color-light-overview" type="b">
+      <default>false</default>
+      <summary>In light style, draw the overview and screenshot toolbar with the light palette instead of GNOME's dark one</summary>
+    </key>
+    <key name="bold-text-enabled" type="b">
+      <default>false</default>
+      <summary>Make all text bolder, like Android's Bold text (adds 300 to every font weight)</summary>
+    </key>
+    <key name="bold-text-original" type="a{ss}">
+      <default>{}</default>
+      <summary>The interface fonts as they were before Bold text, restored when it turns off</summary>
+    </key>
+    <key name="notification-swipe-enabled" type="b">
+      <default>true</default>
+      <summary>Swipe notifications sideways to dismiss them, like Android</summary>
+    </key>
+    <key name="workspace-corners-enabled" type="b">
+      <default>true</default>
+      <summary>Round workspace cards above the app grid and while swiping between workspaces, not only in the window picker</summary>
+    </key>
+    <key name="screen-capture-redesign" type="b">
+      <default>true</default>
+      <summary>Googlebook screen capture</summary>
+    </key>
+  </schema>
+</schemalist>

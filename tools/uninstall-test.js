@@ -1,0 +1,839 @@
+// Run only with HOME and every XDG directory inside a fresh /tmp fixture,
+// GSETTINGS_BACKEND=memory, and GSETTINGS_SCHEMA_DIR pointing at a compiled copy.
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+
+import {ASSISTANTS} from '../lib/assistants.js';
+
+import {AdminHelperError} from '../lib/adminHelper.js';
+import {run, restoreUser, removeExtension, removeBundledOcean, removeBundledSoundTheme} from '../lib/uninstall.js';
+import {RELOAD_ICON_THEME, syncAppReach, writeReloadIconTheme} from '../lib/appColors.js';
+import {syncBrowserHosts} from '../lib/browserHost.js';
+import {STASH_BUS_NAME} from '../lib/toteDownloads.js';
+import {WINDOW_FILE, RESTORE_FILE} from '../lib/appWindowShape.js';
+import {phoneSettings} from '../lib/phoneDevices.js';
+import {EXTENSION_NAMES, LEGACY_SCRIPT_NAMES, syncDesktop, syncFilesComputer, syncQuickShare, uninstallLegacyScripts,
+    installStash, refreshStash, stashInstalled, uninstallStash} from '../lib/toteScripts.js';
+
+const under = (path, parent) => path?.startsWith(`${parent}/`);
+const temporary = GLib.canonicalize_filename(GLib.get_tmp_dir(), null);
+const environmentNames = ['HOME', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME',
+    'XDG_RUNTIME_DIR', 'XDG_STATE_HOME', 'GSETTINGS_SCHEMA_DIR', 'XDG_DATA_DIRS'];
+const paths = environmentNames.map(name => GLib.getenv(name));
+if (GLib.getenv('GSETTINGS_BACKEND') !== 'memory' || paths.some(path => !path || !GLib.path_is_absolute(path)))
+    throw new Error('Refusing to run without memory settings and absolute temporary HOME/XDG paths');
+let root = paths[0];
+while (root && root !== '/' && !paths.every(path => path === root || under(path, root)))
+    root = GLib.path_get_dirname(root);
+if (GLib.getenv('GSETTINGS_BACKEND') !== 'memory' || !root || !under(root, temporary))
+    throw new Error('Refusing to run outside an isolated temporary directory with the memory settings backend');
+for (const name of environmentNames) {
+    const path = GLib.getenv(name);
+    if (!(path === root || under(path, root)) || GLib.canonicalize_filename(path, null) !== path)
+        throw new Error(`${name} must be inside the test temporary directory`);
+    let file = Gio.File.new_for_path(path);
+    while (file) {
+        if (file.query_file_type(Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null) === Gio.FileType.SYMBOLIC_LINK)
+            throw new Error(`Test paths must not contain symlinks: ${name}`);
+        file = file.get_parent();
+    }
+}
+if (GLib.get_user_data_dir() !== GLib.getenv('XDG_DATA_HOME') ||
+    GLib.get_user_config_dir() !== GLib.getenv('XDG_CONFIG_HOME') ||
+    GLib.get_user_cache_dir() !== GLib.getenv('XDG_CACHE_HOME') ||
+    GLib.get_user_state_dir() !== GLib.getenv('XDG_STATE_HOME') ||
+    GLib.get_user_runtime_dir() !== GLib.getenv('XDG_RUNTIME_DIR') || GLib.get_home_dir() !== GLib.getenv('HOME') ||
+    GLib.get_system_data_dirs().join(':') !== `${root}/system-data`)
+    throw new Error('GLib did not use the isolated test environment');
+
+const UUID = 'andromeda@kent';
+const legacyPhoneReset = ['dconf', 'reset', '-f', '/org/gnome/shell/extensions/andromeda/phone/'];
+const systemMetadata = `${root}/system-extension/metadata.json`;
+const extensionOptions = {systemMetadata};
+const data = GLib.get_user_data_dir();
+const config = GLib.get_user_config_dir();
+const cache = GLib.get_user_cache_dir();
+const runtime = GLib.get_user_runtime_dir();
+const stateDir = GLib.get_user_state_dir();
+const extension = `${data}/gnome-shell/extensions/${UUID}`;
+const source = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
+const settings = new Gio.Settings({schema_id: 'org.gnome.shell.extensions.andromeda'});
+const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+const sound = new Gio.Settings({schema_id: 'org.gnome.desktop.sound'});
+const wm = new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'});
+const mutter = new Gio.Settings({schema_id: 'org.gnome.mutter'});
+const shell = new Gio.Settings({schema_id: 'org.gnome.shell'});
+const notifications = new Gio.Settings({schema_id: 'org.gnome.desktop.notifications'});
+
+function assert(condition, message) {
+    if (!condition)
+        throw new Error(message);
+}
+
+function write(path, contents) {
+    GLib.mkdir_with_parents(GLib.path_get_dirname(path), 0o700);
+    GLib.file_set_contents(path, contents);
+}
+
+function read(path) {
+    return new TextDecoder('utf-8', {fatal: true}).decode(Gio.File.new_for_path(path).load_contents(null)[1]);
+}
+
+function exists(path) {
+    return Gio.File.new_for_path(path).query_file_type(Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null) !== Gio.FileType.UNKNOWN;
+}
+
+function link(path, target) {
+    GLib.mkdir_with_parents(GLib.path_get_dirname(path), 0o700);
+    Gio.File.new_for_path(path).make_symbolic_link(target, null);
+}
+
+const filesSources = EXTENSION_NAMES.map(name => `nautilus/${name}`);
+
+function makeSource(path) {
+    write(`${path}/gdm-helper-path`, '/test-only/andromeda-admin\n');
+    for (const name of filesSources)
+        write(`${path}/${name}`, read(source.get_child(name).get_path()));
+    write(`${path}/nested/keep.js`, 'keep every file in the worktree\n');
+}
+
+function stubs({system = false, active = false, cancel = false, invalid = false,
+    helperOwned = false, states = [2], onState = null, onStop = null, resetApps = null, rpmError = null,
+    dconfError = null} = {}) {
+    const calls = [];
+    let elapsed = 0;
+    let polls = 0;
+    return {
+        calls,
+        systemMetadata,
+        adminArgv: (path, ...args) => ['pkexec', `${path}/gdm-install.sh`, ...args],
+        now: () => elapsed,
+        systemStateExists: () => system,
+        async command(argv) {
+            calls.push(argv);
+            if (argv[0] === 'systemctl') {
+                assert(argv.join(' ') === 'systemctl --user stop andromeda-connectd.service', 'Unexpected systemctl command');
+                onStop?.();
+                return '';
+            }
+            if (argv[0] === 'dconf') {
+                if (dconfError)
+                    throw new Error(dconfError);
+                return '';
+            }
+            if (argv[0] === 'python3') {
+                assert(resetApps && argv[1] === '-I' && argv[3] === '--reset-all', 'Unexpected Python command');
+                resetApps(argv[2]);
+                return '';
+            }
+            if (argv[0] === 'rpm') {
+                assert(argv.join(' ') === `rpm -qf --quiet ${systemMetadata}`, 'Unexpected RPM query');
+                if (rpmError)
+                    throw new Error(rpmError);
+                return '';
+            }
+            if (argv[0] === 'pkexec') {
+                assert(argv[2] === 'purge' &&
+                    (argv.length === 3 && argv[1].endsWith('/gdm-install.sh') ||
+                     argv.length === 5 && argv[1] === '/usr/libexec/andromeda-admin' && argv[3] === '--source'),
+                'Unexpected privileged command');
+                if (cancel)
+                    throw new Error('Administrator prompt canceled');
+                if (helperOwned)
+                    Gio.File.new_for_path(systemMetadata).delete(null);
+                return '';
+            }
+            assert(argv.length === 3 && argv[0].endsWith('/gdm-install.sh') &&
+                argv[1] === 'status' && argv[2] === '--json', 'Unexpected subprocess');
+            return JSON.stringify(invalid ? {} : {installed: helperOwned, gdmConfigured: false, plymouth: {active: false}});
+        },
+        async shell(method) {
+            calls.push(method);
+            if (method !== 'GetExtensionInfo')
+                return true;
+            const state = active ? 1 : states[Math.min(polls++, states.length - 1)];
+            onState?.(state);
+            return state;
+        },
+        async wait(milliseconds) {
+            calls.push(milliseconds);
+            elapsed += milliseconds;
+        },
+    };
+}
+
+function reset() {
+    for (const key of settings.settings_schema.list_keys())
+        settings.reset(key);
+}
+
+const worktree = `${root}/worktree`;
+makeSource(worktree);
+const compiled = 'schemas/gschemas.compiled';
+GLib.mkdir_with_parents(`${worktree}/schemas`, 0o700);
+Gio.File.new_for_path(`${GLib.getenv('GSETTINGS_SCHEMA_DIR')}/gschemas.compiled`)
+    .copy(Gio.File.new_for_path(`${worktree}/${compiled}`), Gio.FileCopyFlags.NONE, null, null);
+const worktreeContents = new Map(['gdm-helper-path', ...filesSources, 'nested/keep.js'].map(name => [name, read(`${worktree}/${name}`)]));
+const restoreFixture = () => restoreUser(settings, {path: worktree, command: stubs().command});
+const scriptPath = name => `${data}/nautilus/scripts/${name}`;
+const pythonPath = name => `${data}/nautilus-python/extensions/${name}`;
+const stashProvider = pythonPath('andromeda-stash.py');
+const shareProvider = pythonPath('andromeda-quick-share.py');
+const homeProvider = pythonPath('andromeda-home-screen.py');
+const computerProvider = pythonPath('andromeda-files-computer.py');
+const shareScript = scriptPath('Share with Quick Share');
+const unrelatedScript = '#!/bin/sh\necho user script\n';
+const marked = name => `#!/bin/sh\n# Andromeda managed: ${name}\n# previous version\n`;
+// Exact pre-marker script bytes, including the ending newline, exercise LEGACY_CHECKSUMS.
+const legacyScript = (object, method) => [
+    "#!/usr/bin/env bash",
+    "# Nautilus supplies one URI per line. Quote each as a GVariant string, never shell code.",
+    "set -euo pipefail",
+    "uris='['",
+    "separator=''",
+    "while IFS= read -r uri; do",
+    "    [[ \"$uri\" == file://* ]] || continue",
+    "    uri=${uri//\\\\/\\\\\\\\}",
+    "    uri=${uri//\\'/\\\\\\'}",
+    "    uri=${uri//$'\\r'/\\\\r}",
+    "    uri=${uri//$'\\t'/\\\\t}",
+    "    uris+=\"${separator}'${uri}'\"",
+    "    separator=', '",
+    "done <<< \"${NAUTILUS_SCRIPT_SELECTED_URIS:-}\"",
+    "uris+=']'",
+    'gdbus call --session --dest org.gnome.Shell \\',
+    `    --object-path /org/gnome/Shell/Extensions/Andromeda/${object} \\`,
+    `    --method org.gnome.Shell.Extensions.Andromeda.${object}.${method} "$uris"`,
+    '',
+].join('\n');
+const legacyPin = legacyScript('Tote', 'Pin');
+const legacyUnpin = legacyScript('Tote', 'Unpin');
+const legacyHome = legacyScript('Desktop', 'AddPlaces');
+
+const oldScripts = new Map([
+    ['Pin to Stash', marked('nautilus-pin-to-tote.sh')],
+    ['Unpin from Stash', legacyUnpin],
+    ['Pin to Tote', legacyPin],
+    ['Unpin from Tote', marked('nautilus-unpin-from-tote.sh')],
+    ['Add to home screen', marked('nautilus-add-to-desktop.sh')],
+    ['Add to Desktop', legacyHome],
+    ['Share with Quick Share', marked('nautilus-quick-share.sh')],
+]);
+assert(LEGACY_SCRIPT_NAMES.length === oldScripts.size && LEGACY_SCRIPT_NAMES.every(name => oldScripts.has(name)),
+    'Uninstall checks all current and former script names');
+const scriptsGone = () => [...oldScripts.keys()].every(name => !exists(scriptPath(name)));
+const providersGone = () => EXTENSION_NAMES.every(name => !exists(pythonPath(name)));
+const absentSource = `${root}/removed-system-copy`;
+const removeFixture = path => Gio.File.new_for_path(path).delete(null);
+
+assert(!stashInstalled() && !refreshStash(worktree, true), 'Stash starts opted out');
+assert(installStash(absentSource, false) && syncDesktop(absentSource, true, false) &&
+    syncQuickShare(absentSource, true, false) && syncFilesComputer(absentSource, true, false),
+    'Installing without nautilus-python succeeds without source files');
+assert(!exists(`${data}/nautilus-python`) && !exists(`${data}/nautilus`) && !stashInstalled(),
+    'An unavailable dependency creates no Files integration or new Stash opt-in');
+
+for (const migrate of [
+    () => refreshStash(worktree, false),
+    () => installStash(worktree, false),
+    () => syncDesktop(worktree, true, false),
+    () => syncDesktop(worktree, false, false),
+    () => syncQuickShare(worktree, true, false),
+    () => syncQuickShare(worktree, false, false),
+    () => syncFilesComputer(worktree, true, false),
+    () => syncFilesComputer(worktree, false, false),
+]) {
+    for (const [name, contents] of oldScripts)
+        write(scriptPath(name), contents);
+    assert(migrate() && scriptsGone() && providersGone() && exists(`${data}/nautilus/scripts`),
+        'Every integration migrates all owned scripts even without nautilus-python');
+    assert(stashInstalled() && refreshStash(worktree, true) &&
+        read(stashProvider) === read(`${worktree}/nautilus/andromeda-stash.py`),
+        'Migrated Stash opt-in installs its provider when Python becomes available');
+    uninstallStash();
+    assert(!stashInstalled() && providersGone(), 'Turning Stash integration off clears its opt-in');
+}
+for (const namespace of ['ChromeOSGnome', 'Tonal', 'Andromeda']) {
+    write(scriptPath('Pin to Tote'), legacyPin.replaceAll('Andromeda', namespace));
+    uninstallLegacyScripts();
+    assert(scriptsGone(), `Uninstall recognizes the shipped ${namespace} pin script byte-for-byte`);
+}
+for (const [name, contents] of oldScripts)
+    write(scriptPath(name), contents.replace(/^# Andromeda managed:.*\n/m, '') + '# Customized by the user\n');
+write(scriptPath('Add to Desktop'), legacyHome);
+assert(!refreshStash(worktree, true) && !exists(scriptPath('Add to Desktop')),
+    'A home screen script is cleaned up without opting into Stash');
+assert(installStash(worktree, true) && syncDesktop(worktree, true, true) && syncQuickShare(worktree, true, true),
+    'Python providers install independently of unrelated scripts using the same names');
+uninstallStash();
+assert(exists(homeProvider) && exists(shareProvider), 'Stash opt-out preserves the other providers');
+syncDesktop(worktree, false, true);
+syncQuickShare(worktree, false, true);
+assert(providersGone(), 'Turning off desktop icons and Quick Share removes their owned providers');
+for (const [name, contents] of oldScripts) {
+    if (name === 'Add to Desktop')
+        continue;
+    const custom = contents.replace(/^# Andromeda managed:.*\n/m, '') + '# Customized by the user\n';
+    assert(read(scriptPath(name)) === custom, 'Unmarked customized scripts survive');
+    removeFixture(scriptPath(name));
+}
+for (const name of oldScripts.keys())
+    write(scriptPath(name), unrelatedScript);
+assert(!refreshStash(worktree, true), 'A user script with any former name never opts into Stash');
+uninstallLegacyScripts();
+for (const name of oldScripts.keys()) {
+    assert(read(scriptPath(name)) === unrelatedScript, `Migration preserves an unrelated script at ${name}`);
+    removeFixture(scriptPath(name));
+}
+print('PASS: owned legacy scripts and checksums migrate on every path; user scripts and the Stash opt-in survive');
+
+const callerScript = `${root}/legacy-script.sh`;
+write(callerScript, marked('nautilus-quick-share.sh'));
+link(shareScript, callerScript);
+assert(syncQuickShare(worktree, false) && exists(shareScript) && read(shareScript) === read(callerScript),
+    'Migration preserves a user symlink to owned script contents');
+removeFixture(shareScript);
+
+write(scriptPath('Pin to Tote'), legacyPin);
+write(stashProvider, '# unrelated provider\n');
+assert(!refreshStash(worktree, true) && stashInstalled() && scriptsGone() &&
+    read(stashProvider) === '# unrelated provider\n',
+    'A conflicting Python file blocks install while migration preserves the Stash opt-in');
+uninstallStash();
+assert(!stashInstalled() && read(stashProvider) === '# unrelated provider\n',
+    'Stash opt-out clears pending migration and preserves the conflicting file');
+removeFixture(stashProvider);
+
+for (const [name, enable, disable] of [
+    ['andromeda-stash.py', () => installStash(worktree, true), uninstallStash],
+    ['andromeda-quick-share.py', () => syncQuickShare(worktree, true, true), () => syncQuickShare(worktree, false)],
+    ['andromeda-home-screen.py', () => syncDesktop(worktree, true, true), () => syncDesktop(worktree, false)],
+    ['andromeda-files-computer.py', () => syncFilesComputer(worktree, true, true), () => syncFilesComputer(worktree, false)],
+]) {
+    const target = pythonPath(name);
+    const shipped = `${worktree}/nautilus/${name}`;
+    write(target, '# unrelated provider\n');
+    assert(!enable(), `Install refuses to replace a user provider: ${name}`);
+    disable();
+    assert(read(target) === '# unrelated provider\n', `Removal preserves a user provider: ${name}`);
+    removeFixture(target);
+    link(target, shipped);
+    assert(!enable(), `Install refuses to follow a provider symlink: ${name}`);
+    disable();
+    assert(exists(target), `Removal preserves a provider symlink: ${name}`);
+    removeFixture(target);
+    write(target, marked(name));
+    assert(enable() && read(target) === read(shipped), `Install updates a marked provider: ${name}`);
+    disable();
+    assert(!exists(target), `Removal deletes a marked provider: ${name}`);
+}
+assert(scriptsGone(), 'Providers never create scripts');
+print('PASS: all four Python providers install and remove independently and respect user files and symlinks');
+
+reset();
+link(extension, worktree);
+settings.set_string('desks-saved-dynamic', 'false');
+settings.set_int('desks-saved-count', 7);
+mutter.set_boolean('dynamic-workspaces', true);
+wm.set_int('num-workspaces', 3);
+wm.set_strv('workspace-names', ['My desk', 'Another desk']);
+settings.set_value('bold-text-original', new GLib.Variant('a{ss}', {
+    'font-name': 'Fixture Sans 13', 'document-font-name': 'Fixture Serif 12',
+}));
+iface.set_string('font-name', 'Fixture Sans Bold 13');
+iface.set_string('document-font-name', 'Fixture Serif Bold 12');
+settings.set_string('charging-sound-theme-original', 'original-theme');
+settings.set_string('cursor-theme-original', 'OriginalCursor');
+iface.set_string('cursor-theme', 'Andromeda');
+sound.set_string('theme-name', 'tonal');
+iface.set_string('accent-color', 'red');
+GLib.mkdir_with_parents(`${data}/flatpak`, 0o700);
+write(`${data}/flatpak/overrides/global`, '# user override\n[Context]\nfilesystems=home:ro;\n');
+await syncAppReach(iface, 'green');
+// A later user edit must survive journal undo byte-for-byte outside our entries.
+write(`${data}/flatpak/overrides/global`, read(`${data}/flatpak/overrides/global`)
+    .replace('filesystems=', 'filesystems=/user-added:ro;') + '[Environment]\nUSER_SETTING=keep\n');
+const browserSource = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent().get_path();
+const braveProfile = `${config}/BraveSoftware/Brave-Origin`;
+const nativeManifest = 'io.github.kentallenduke.andromeda_stash.json';
+const braveHost = `${braveProfile}/NativeMessagingHosts/${nativeManifest}`;
+const foreignChrome = `${config}/google-chrome/NativeMessagingHosts/${nativeManifest}`;
+const firefoxApp = `${GLib.get_home_dir()}/.var/app/org.mozilla.firefox`;
+const firefoxSandboxHost = `${firefoxApp}/config/mozilla/native-messaging-hosts`;
+const firefoxOverride = `${data}/flatpak/overrides/org.mozilla.firefox`;
+const firefoxJournal = `${data}/andromeda/browser/flatpak-firefox.json`;
+const firefoxPolicy = `${data}/flatpak/extension/org.mozilla.firefox.systemconfig`;
+GLib.mkdir_with_parents(braveProfile, 0o700);
+write(foreignChrome, 'user native host manifest\n');
+write(firefoxOverride, '# user Firefox override\n[Environment]\nKEEP=1\n');
+const browserOptions = {systemRoot: `${root}/unused-system`,
+    flatpakInfo: async () => ({arch: 'x86_64', branch: 'stable'})};
+await syncBrowserHosts(browserSource, new Gio.Cancellable(), browserOptions);
+assert(exists(braveHost) && exists(`${firefoxSandboxHost}/stashbus.py`) &&
+    read(firefoxOverride).includes(`${STASH_BUS_NAME}=talk`), 'Stash browser uninstall fixture installed');
+const firefoxJournalState = JSON.parse(read(firefoxJournal));
+assert(firefoxJournalState.status === 'applied', 'Successful setup marked the override applied');
+// Simulate Shell stopping after the override reached disk and before the journal was marked applied.
+write(firefoxJournal, JSON.stringify({...firefoxJournalState, status: 'pending'}));
+if (exists(`${browserSource}/browser/andromeda-stash.xpi`))
+    assert(exists(firefoxPolicy), 'Stash browser policy uninstall fixture installed');
+const block = name => `/* ${name} dynamic color: start */\n@import url("${name}-colors.css");\n/* ${name} dynamic color: end */\n`;
+write(`${config}/gtk-3.0/gtk.css`, block('andromeda') + block('tonal') + 'label { color: red; }\n');
+write(`${config}/gtk-4.0/gtk.css`, block('chromeos-gnome') + block('andromeda') + '  \n');
+for (const gtk of ['gtk-3.0', 'gtk-4.0']) {
+    for (const name of ['andromeda', 'tonal', 'chromeos-gnome'])
+        write(`${config}/${gtk}/${name}-colors.css`, 'generated');
+    for (const name of [WINDOW_FILE, RESTORE_FILE])
+        write(`${config}/${gtk}/${name}`, 'generated window shape');
+}
+const userStyle = `${config}/gtk-3.0/my-style.css`;
+write(userStyle, 'user style');
+await writeReloadIconTheme('OriginalIcons');
+const reloadTheme = `${data}/icons/${RELOAD_ICON_THEME}`;
+iface.set_string('icon-theme', RELOAD_ICON_THEME);
+iface.set_string('color-scheme', 'prefer-dark');
+iface.set_double('text-scaling-factor', 1.25);
+iface.set_boolean('enable-animations', false);
+const phone = phoneSettings(worktree);
+const phoneId = 'test_phone-0123456789abcdef0123456789';
+const device = phoneSettings(worktree, phoneId);
+const unsafeDevice = phoneSettings(worktree, 'nested/pair');
+phone.set_string('name', 'Old computer name');
+phone.set_strv('devices', ['', 'unsafe//id', 'nested/pair', phoneId]);
+device.set_string('certificate-pem', 'Old pairing certificate');
+device.set_string('name', 'Old phone name');
+device.set_string('type', 'tablet');
+device.set_boolean('paired', true);
+unsafeDevice.set_string('name', 'Unrelated nested setting');
+write(`${data}/nautilus/scripts/Pin to Stash`, '#!/bin/sh\necho user script\n');
+write(`${data}/nautilus/scripts/Unpin from Stash`, oldScripts.get('Unpin from Stash'));
+write(scriptPath('Add to Desktop'), legacyHome);
+write(shareScript, '# Andromeda managed: nautilus-quick-share.sh\n# previous version\n');
+write(shareProvider, '# unrelated provider\n');
+write(stashProvider, marked('andromeda-stash.py'));
+write(homeProvider, marked('andromeda-home-screen.py'));
+assert(syncFilesComputer(worktree, true, true), 'Installs the Computer provider for the full uninstall');
+write(scriptPath('Pin to Tote'), unrelatedScript);
+write(scriptPath('Unpin from Tote'), oldScripts.get('Unpin from Tote'));
+write(`${config}/autostart/libcanberra-login-sound.desktop`, '[Desktop Entry]\nHidden=true\n');
+const protectedFile = `${root}/user-files/pinned.txt`;
+write(protectedFile, 'user content must survive');
+write(`${data}/andromeda/clipboard/pins.json`, 'private clipboard');
+write(`${data}/andromeda/models/model`, 'private model');
+write(`${stateDir}/andromeda/session.json`, 'previous session');
+write(`${stateDir}/andromeda/quick-share-received.json`, 'received files');
+write(`${data}/andromeda/web/gemini/cookies.sqlite`, 'private WebKit profile');
+write(`${data}/andromeda/web-chromium/brave-origin-stable/Default/Cookies`, 'private Chromium profile');
+link(`${data}/andromeda/directory-link`, `${root}/user-files`);
+link(`${data}/andromeda/dangling-link`, `${root}/missing`);
+link(`${data}/tote/pinned-file`, protectedFile);
+for (const directory of [`${cache}/andromeda`, `${runtime}/andromeda`,
+    `${GLib.get_home_dir()}/.cache/andromeda`,
+    ...['andromeda', 'chromeos-gnome', 'tonal'].map(theme => `${data}/sounds/${theme}`)])
+    write(`${directory}/nested/state`, 'owned data');
+write(`${data}/applications/org.gnome.Andromeda.MagicPointer.Web.desktop`, 'owned desktop entry');
+write(`${data}/applications/org.gnome.Andromeda.Settings.desktop`, 'owned settings entry');
+write(`${data}/applications/org.gnome.Andromeda.AboutComputer.desktop`, 'owned About This Computer entry');
+const servicesDir = `${data}/dbus-1/services`;
+write(`${servicesDir}/org.gnome.Andromeda.Phone.service`, 'owned phone service');
+write(`${servicesDir}/org.gnome.Andromeda.Connect.service`, 'owned Connect service');
+write(`${servicesDir}/org.example.User.service`, 'user service');
+for (const provider of ASSISTANTS) {
+    write(`${data}/applications/org.gnome.Andromeda.MagicPointer.${provider.name}.desktop`, 'owned provider entry');
+    write(`${data}/andromeda/assistant-icons/${provider.id}.png`, 'owned site icon');
+}
+settings.set_int('magic-pointer-sensitivity', 3);
+shell.set_strv('enabled-extensions', ['before@example', UUID, 'after@example']);
+shell.set_strv('disabled-extensions', [UUID, 'disabled@example']);
+notifications.set_boolean('show-banners', false);
+const motionSchema = Gio.SettingsSchemaSource.get_default().lookup('org.gnome.desktop.a11y.interface', true);
+const motion = motionSchema?.has_key('reduced-motion') ? new Gio.Settings({settings_schema: motionSchema}) : null;
+const reducedMotion = motion?.get_value('reduced-motion').print(true);
+
+const stateBeforeStop = [`${data}/andromeda/clipboard/pins.json`, `${stateDir}/andromeda/session.json`,
+    `${config}/gtk-4.0/gtk.css`, `${reloadTheme}/index.theme`, scriptPath('Unpin from Tote'), extension];
+let absentAtStop;
+let iconAtStop;
+const ops = stubs({onStop() {
+    absentAtStop = stateBeforeStop.filter(path => !exists(path));
+    iconAtStop = iface.get_string('icon-theme');
+    throw new Error('systemctl could not connect to the service manager');
+}});
+const result = await run({settings, path: worktree}, ops);
+assert(!result.failures.length, result.failures.join('\n'));
+assert(!result.packageOwned && !exists(extension), 'The user extension symlink must be removed');
+const stop = ops.calls.findIndex(call => call[0] === 'systemctl');
+assert(absentAtStop?.length === 0 && iconAtStop === RELOAD_ICON_THEME && stop > ops.calls.indexOf(1000) &&
+    ops.calls[stop].join(' ') === 'systemctl --user stop andromeda-connectd.service',
+`Best-effort daemon stop must run before file cleanup (missing paths ${absentAtStop}, icon theme ${iconAtStop})`);
+assert(JSON.stringify(ops.calls.filter(call => call[0] === 'dconf')) === JSON.stringify([legacyPhoneReset]),
+    'Legacy phone reset must target only the phone settings subtree');
+assert(!ops.calls.some(call => ['python3', 'rpm'].includes(call[0])),
+    'Uncustomized apps and an absent system copy need no Python or RPM command');
+for (const [name, contents] of worktreeContents)
+    assert(read(`${worktree}/${name}`) === contents, `Worktree file changed: ${name}`);
+assert(read(protectedFile) === 'user content must survive', 'A symlink target was touched');
+assert(!mutter.get_boolean('dynamic-workspaces') && wm.get_int('num-workspaces') === 7, 'Saved workspace settings were not restored');
+assert(!wm.get_user_value('workspace-names'), 'Desk names were not reset');
+assert(iface.get_string('font-name') === 'Fixture Sans 13' && iface.get_string('document-font-name') === 'Fixture Serif 12', 'Saved fonts were not restored');
+assert(sound.get_string('theme-name') === 'original-theme', 'Saved legacy sound theme was not restored');
+assert(iface.get_string('cursor-theme') === 'OriginalCursor', 'Saved cursor theme was not restored');
+assert(iface.get_string('accent-color') === 'red', 'Saved accent was not restored');
+assert(read(`${data}/flatpak/overrides/global`) === '# user override\n[Context]\nfilesystems=/user-added:ro;home:ro;\n[Environment]\nUSER_SETTING=keep\n', 'Flatpak undo did not preserve later user edits');
+assert(!exists(braveHost) && !exists(`${firefoxSandboxHost}/${nativeManifest}`) &&
+    !exists(`${firefoxApp}/.mozilla/native-messaging-hosts/${nativeManifest}`) &&
+    !exists(`${firefoxSandboxHost}/stashbus.py`) && !exists(`${firefoxSandboxHost}/andromeda-stash-host`) &&
+    !exists(firefoxPolicy) && !exists(firefoxJournal) && read(foreignChrome) === 'user native host manifest\n' &&
+    read(firefoxOverride) === '# user Firefox override\n[Environment]\nKEEP=1\n',
+'Full uninstall removes Stash browser files and restores the Firefox override despite a pending journal');
+assert(read(`${config}/gtk-3.0/gtk.css`) === 'label { color: red; }\n' && !exists(`${config}/gtk-4.0/gtk.css`), 'GTK user rules or empty-file removal failed');
+assert(read(`${data}/nautilus/scripts/Pin to Stash`).includes('user script') && !exists(`${data}/nautilus/scripts/Unpin from Stash`), 'Script ownership check failed');
+assert(!exists(scriptPath('Add to Desktop')), 'Add to Desktop script survived uninstall');
+assert(!exists(shareScript) && !exists(stashProvider) && !exists(homeProvider) && !exists(computerProvider) &&
+    read(shareProvider) === '# unrelated provider\n',
+    'Full uninstall removes owned Files integrations and preserves unrelated providers');
+assert(read(scriptPath('Pin to Tote')) === unrelatedScript && !exists(scriptPath('Unpin from Tote')),
+    'Legacy script ownership check failed');
+assert(read(`${config}/autostart/libcanberra-login-sound.desktop`) === '[Desktop Entry]\nHidden=true\n', 'Unmanaged autostart entry was touched');
+for (const path of [`${data}/andromeda`, `${data}/tote`, `${cache}/andromeda`, `${runtime}/andromeda`, `${stateDir}/andromeda`,
+    `${GLib.get_home_dir()}/.cache/andromeda`,
+    ...['andromeda', 'chromeos-gnome', 'tonal'].map(theme => `${data}/sounds/${theme}`),
+    `${data}/applications/org.gnome.Andromeda.MagicPointer.Web.desktop`,
+    `${data}/applications/org.gnome.Andromeda.Settings.desktop`,
+    `${data}/applications/org.gnome.Andromeda.AboutComputer.desktop`,
+    `${servicesDir}/org.gnome.Andromeda.Phone.service`, `${servicesDir}/org.gnome.Andromeda.Connect.service`,
+    ...ASSISTANTS.map(provider => `${data}/applications/org.gnome.Andromeda.MagicPointer.${provider.name}.desktop`),
+    ...['gtk-3.0', 'gtk-4.0'].flatMap(gtk => ['andromeda', 'tonal', 'chromeos-gnome'].map(name => `${config}/${gtk}/${name}-colors.css`))])
+    assert(!exists(path), `Owned path survived: ${path}`);
+assert(read(`${servicesDir}/org.example.User.service`) === 'user service', 'Uninstall changed an unrelated D-Bus service');
+for (const gtk of ['gtk-3.0', 'gtk-4.0']) {
+    for (const name of [WINDOW_FILE, RESTORE_FILE])
+        assert(!exists(`${config}/${gtk}/${name}`), `${gtk} window shape file survived: ${name}`);
+}
+assert(read(userStyle) === 'user style', 'Uninstall changed a user file beside the window shapes');
+assert(iface.get_string('icon-theme') === 'OriginalIcons' && !exists(reloadTheme), 'Icon theme was not restored and removed');
+for (const entry of [phone, device]) {
+    for (const key of entry.settings_schema.list_keys())
+        assert(entry.get_user_value(key) === null, `Legacy phone setting was not reset: ${key}`);
+}
+assert(unsafeDevice.get_string('name') === 'Unrelated nested setting', 'Reset followed an unsafe device ID');
+for (const key of settings.settings_schema.list_keys())
+    assert(settings.get_user_value(key) === null, `Extension key was not reset: ${key}`);
+assert(shell.get_strv('enabled-extensions').join() === 'before@example,after@example' &&
+    shell.get_strv('disabled-extensions').join() === 'disabled@example', 'Other extensions were touched');
+assert(!notifications.get_boolean('show-banners'), 'Do Not Disturb was changed');
+assert(!motion || motion.get_value('reduced-motion').print(true) === reducedMotion, 'Reduced motion was changed');
+assert(iface.get_string('color-scheme') === 'prefer-dark' && iface.get_double('text-scaling-factor') === 1.25 &&
+    !iface.get_boolean('enable-animations'), 'First-run appearance preferences were changed');
+assert(!ops.calls.some(call => Array.isArray(call) && call[0] === 'pkexec'), 'Empty system state prompted for privileges');
+assert(ops.calls.indexOf('DisableExtension') < ops.calls.indexOf('GetExtensionInfo') && ops.calls.includes(1000), 'Disable/poll/drain ordering failed');
+print('PASS: symlinked worktree and nested targets survive; saved settings, GTK/Flatpak edits, owned data and settings are restored');
+print('PASS: best-effort daemon stop precedes deletion; state, window shapes, reload theme and legacy phone settings are cleaned up');
+
+const second = await run({settings, path: worktree}, stubs());
+assert(!second.failures.length && !second.packageOwned, `Second run failed: ${second.failures}`);
+phone.set_string('name', 'Computer without legacy schemas');
+const missingSchemaOps = stubs({dconfError: 'dconf could not connect to the session bus'});
+const missingSchemas = await run({settings, path: absentSource}, missingSchemaOps);
+assert(JSON.stringify(missingSchemaOps.calls.filter(call => call[0] === 'dconf')) === JSON.stringify([legacyPhoneReset]) &&
+    !missingSchemas.failures.length && phone.get_string('name') === 'Computer without legacy schemas',
+    'A missing schema must still attempt the legacy phone reset and ignore a dconf failure');
+phone.reset('name');
+
+write(`${reloadTheme}/index.theme`, '[Icon Theme]\nName=Andromeda reload\n');
+iface.set_string('icon-theme', RELOAD_ICON_THEME);
+assert(!(await restoreFixture()).length && iface.get_user_value('icon-theme') === null && !exists(reloadTheme),
+    'Without a saved icon theme, uninstall must reset the setting and remove the reload folder');
+const linkedTheme = `${root}/user-files/icon-theme`;
+write(`${linkedTheme}/index.theme`, '[Icon Theme]\nInherits=LinkedIcons,hicolor\n');
+link(reloadTheme, linkedTheme);
+iface.set_string('icon-theme', RELOAD_ICON_THEME);
+assert(!(await restoreFixture()).length && iface.get_user_value('icon-theme') === null && !exists(reloadTheme) &&
+    exists(`${linkedTheme}/index.theme`), 'Uninstall must remove the reload theme symlink without reading or removing its target');
+print('PASS: missing or symlinked icon theme data resets the original setting to its default');
+
+{
+    const applications = `${data}/applications`;
+    const outside = `${root}/user-files/apps`;
+    const markedEntry = '[Desktop Entry]\nX-Andromeda-Custom-Name=true\n';
+    const desktopLink = `${applications}/linked.desktop`;
+    const folderLink = `${applications}/linked-folder`;
+    write(`${outside}/keep.desktop`, markedEntry);
+    link(desktopLink, `${outside}/keep.desktop`);
+    link(folderLink, outside);
+    write(`${applications}/foreign.desktop`, '[Desktop Entry]\nName=Foreign app\n');
+    write(`${applications}/ignore.txt`, markedEntry);
+    const unreadable = Gio.File.new_for_path(`${applications}/unreadable`);
+    unreadable.make_directory(null);
+    const flags = Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS;
+    const originalMode = unreadable.query_info('unix::mode', flags, null).get_attribute_uint32('unix::mode');
+    const custom = `${applications}/nested/marked.desktop`;
+    const icon = `${data}/andromeda/app-icons/owned.png`;
+    unreadable.set_attribute_uint32('unix::mode', 0o000, flags, null);
+    try {
+        const noOverrides = stubs();
+        const clean = await run({settings, path: worktree}, noOverrides);
+        assert(!clean.failures.length && !noOverrides.calls.some(call => ['grep', 'python3'].includes(call[0])),
+            'The scan must skip links, non-desktop files and unreadable folders without launching a subprocess');
+
+        link(extension, worktree);
+        write(custom, Uint8Array.of(0xff, 0, ...new TextEncoder().encode(markedEntry)));
+        write(icon, 'custom icon');
+        let observedAppReset;
+        const failure = stubs({resetApps(script) {
+            observedAppReset = script === `${worktree}/nautilus/files_computer/app_overrides.py` && exists(icon);
+            throw new Error('could not restore desktop entry');
+        }});
+        const failedApps = await run({settings, path: worktree}, failure);
+        assert(observedAppReset && failure.calls.filter(call => call[0] === 'python3').length === 1 &&
+            failedApps.failures.join() === 'App names and icons: could not restore desktop entry' &&
+            exists(extension) && read(icon) === 'custom icon',
+        'A marker in a nested file with invalid UTF-8 must trigger cleanup once, and failure must keep the extension and icon');
+    } finally {
+        unreadable.set_attribute_uint32('unix::mode', originalMode, flags, null);
+    }
+    const retryApps = stubs({resetApps() { removeFixture(custom); }});
+    const fixedApps = await run({settings, path: worktree}, retryApps);
+    assert(!fixedApps.failures.length && !exists(extension) && !exists(custom) && !exists(icon) &&
+        retryApps.calls.filter(call => call[0] === 'python3').length === 1 &&
+        exists(desktopLink) && exists(folderLink) && read(`${outside}/keep.desktop`) === markedEntry,
+    'Retry must run app cleanup once, remove the icon and preserve both symlinks and their targets');
+    print('PASS: desktop scan skips links and unreadable folders, finds binary markers, and keeps custom icons for retry');
+}
+
+settings.set_string('charging-sound-theme-original', '');
+sound.set_string('theme-name', 'andromeda');
+settings.set_string('cursor-theme-original', 'OriginalCursor');
+iface.set_string('cursor-theme', 'LaterCursor');
+const defaultSound = await restoreFixture();
+assert(!defaultSound.length && sound.get_user_value('theme-name') === null &&
+    sound.get_string('theme-name') === sound.get_default_value('theme-name').deep_unpack(),
+'An empty saved sound theme must reset the key to follow the default');
+assert(iface.get_string('cursor-theme') === 'LaterCursor', 'Uninstall overwrote a later cursor theme choice');
+print('PASS: empty saved sound theme restores the default without a user override');
+link(extension, worktree);
+const linkedPath = await run({settings, path: extension}, stubs());
+assert(!linkedPath.failures.length && !exists(extension), 'A source path through the live symlink must remove only the link');
+for (const [name, contents] of worktreeContents)
+    assert(read(`${worktree}/${name}`) === contents, `Symlink source path changed worktree file: ${name}`);
+write(`${config}/autostart/libcanberra-login-sound.desktop`, '[Desktop Entry]\nX-Andromeda-Managed=true\nHidden=true\n');
+assert(!(await restoreFixture()).length && !exists(`${config}/autostart/libcanberra-login-sound.desktop`), 'Managed autostart entry survived');
+write(`${data}/nautilus/scripts/Unpin from Stash`, oldScripts.get('Unpin from Stash'));
+write(scriptPath('Add to Desktop'), legacyHome);
+write(scriptPath('Unpin from Tote'), legacyUnpin);
+assert(!(await restoreFixture()).length &&
+    !exists(`${data}/nautilus/scripts/Unpin from Stash`) &&
+    !exists(scriptPath('Add to Desktop')) &&
+    !exists(scriptPath('Unpin from Tote')) &&
+    read(`${data}/nautilus/scripts/Pin to Stash`).includes('user script') &&
+    read(scriptPath('Pin to Tote')) === unrelatedScript,
+'Script ownership cleanup must work after system purge removes the shipped source');
+for (const [managed, systemInstalled, selected, reset] of [
+    [false, false, 'ocean', false], [true, false, 'ocean', true],
+    [true, true, 'ocean', false], [true, false, 'oxygen', false],
+]) {
+    write(`${data}/sounds/ocean/index.theme`, 'keep if unmanaged');
+    if (managed)
+        write(`${data}/sounds/ocean/.andromeda-managed`, 'Andromeda');
+    sound.set_string('theme-name', selected);
+    await removeBundledOcean(sound, {systemInstalled});
+    assert(exists(`${data}/sounds/ocean`) === !managed &&
+        (sound.get_user_value('theme-name') === null) === reset,
+    'Ocean removal must require ownership and reset only a selected theme without a system copy');
+}
+print('PASS: bundled Ocean removal requires marker; sound theme reset respects system copy and user choice');
+const systemSound = `${root}/system-data/sounds/andromeda-os`;
+write(`${root}/off-path/sounds/andromeda-os/index.theme`, 'off-path system copy');
+for (const [state, systemCopy, selected, reset] of [
+    ['unmanaged', null, 'andromeda-os', false], ['managed', null, 'andromeda-os', true],
+    ['managed', 'packaged', 'andromeda-os', false], ['managed', 'marked', 'andromeda-os', false],
+    ['managed', null, 'oxygen', false], ['missing', null, 'andromeda-os', true],
+    ['missing', 'packaged', 'andromeda-os', false],
+]) {
+    const target = `${data}/sounds/andromeda-os`;
+    if (state !== 'missing')
+        write(`${target}/index.theme`, 'keep if unmanaged');
+    if (state === 'managed')
+        write(`${target}/.andromeda-managed`, 'Andromeda');
+    if (systemCopy)
+        write(`${systemSound}/index.theme`, `${systemCopy} system copy`);
+    if (systemCopy === 'marked')
+        write(`${systemSound}/.andromeda-managed`, 'Andromeda');
+    sound.set_string('theme-name', selected);
+    await removeBundledSoundTheme(sound);
+    assert(exists(target) === (state === 'unmanaged') &&
+        (sound.get_user_value('theme-name') === null) === reset &&
+        exists(`${systemSound}/index.theme`) === Boolean(systemCopy),
+    `Andromeda OS uninstall with user copy ${state}, system copy ${systemCopy}, selection ${selected}`);
+    if (systemCopy === 'marked')
+        Gio.File.new_for_path(`${systemSound}/.andromeda-managed`).delete(null);
+    if (systemCopy)
+        Gio.File.new_for_path(`${systemSound}/index.theme`).delete(null);
+}
+print('PASS: bundled sound theme preserves unmanaged copies and resets only without a copy on the search path');
+print('PASS: repeat uninstall is harmless; managed login sound override is removed');
+
+const protectedScript = `${root}/user-files/script.sh`;
+const protectedScriptContents = oldScripts.get('Pin to Stash');
+write(protectedScript, protectedScriptContents);
+for (const name of oldScripts.keys()) {
+    const path = scriptPath(name);
+    const original = exists(path) ? read(path) : null;
+    if (original !== null)
+        Gio.File.new_for_path(path).delete(null);
+    link(path, protectedScript);
+    const ownedName = name === 'Add to Desktop' ? 'Unpin from Tote' : 'Add to Desktop';
+    write(scriptPath(ownedName), oldScripts.get(ownedName));
+    const failures = await restoreFixture();
+    assert(failures.some(failure => failure.startsWith('Nautilus scripts:') && failure.includes('symlink')) &&
+        exists(path) && read(protectedScript) === protectedScriptContents && !exists(scriptPath(ownedName)),
+    `Script symlink safety check failed: ${name}`);
+    Gio.File.new_for_path(path).delete(null);
+    if (original !== null)
+        write(path, original);
+}
+print('PASS: all current and legacy script names retain uninstall symlink protection');
+
+makeSource(extension);
+settings.set_string('desks-saved-dynamic', 'true');
+settings.set_int('desks-saved-count', 5);
+settings.set_int('magic-pointer-sensitivity', 3);
+write(`${data}/andromeda/clipboard/keep`, 'state before disable');
+for (const options of [{system: true, cancel: true}, {invalid: true},
+    {active: true}, {states: [7]}, {states: [8]}]) {
+    const blocked = stubs(options);
+    const failed = await run({settings, path: extension}, blocked);
+    assert(failed.failures.length === 1, 'A failed system/disable step should stop the flow');
+    assert(read(`${data}/andromeda/clipboard/keep`) === 'state before disable' && exists(extension), 'A blocked flow changed user files');
+    assert(settings.get_string('desks-saved-dynamic') === 'true', 'A blocked flow changed saved settings');
+    if (options.active || options.states) {
+        assert(blocked.now() === 15000 && blocked.calls.filter(call => call === 100).length === 150 && !blocked.calls.includes(1000), 'Disable timeout did not stop before drain/user steps');
+    } else {
+        assert(!blocked.calls.includes('DisableExtension'), 'System failure did not stop before disable');
+    }
+}
+print('PASS: canceled purge, invalid system status and 15 s timeouts in states 1, 7 and 8 run no user or extension cleanup');
+
+{
+    const blocked = stubs({system: true});
+    const repair = new AdminHelperError();
+    blocked.adminArgv = () => { throw repair; };
+    const failed = await run({settings, path: extension}, blocked);
+    assert(failed.failures[0] === `System: ${repair.message}` && blocked.calls.length === 0,
+        'A damaged helper reports repair instructions without executing a helper or disabling');
+}
+
+write(`${data}/andromeda/flatpak-override.json`, '{broken journal');
+write(`${data}/andromeda/web/gemini/cookies.sqlite`, 'private WebKit profile');
+write(`${data}/andromeda/web-chromium/brave-origin-stable/Default/Cookies`, 'private Chromium profile');
+for (const provider of ASSISTANTS) {
+    write(`${data}/applications/org.gnome.Andromeda.MagicPointer.${provider.name}.desktop`, 'owned provider entry');
+    write(`${data}/andromeda/assistant-icons/${provider.id}.svg`, 'owned site icon');
+}
+const failed = await run({settings, path: extension}, stubs());
+assert(failed.failures.some(failure => failure.startsWith('Accent and Flatpak overrides:')), 'Journal error was not named');
+assert(exists(extension) && read(`${data}/andromeda/clipboard/keep`) === 'state before disable', 'Failure removed code or the restore journal directory');
+assert(settings.get_int('magic-pointer-sensitivity') === 3, 'Failure erased retry settings');
+assert(!exists(`${data}/andromeda/web`) && !exists(`${data}/andromeda/web-chromium`),
+    'Both private browser profiles must be removed even when the restore journal is retained');
+assert(!exists(`${data}/andromeda/assistant-icons`) && ASSISTANTS.every(provider =>
+    !exists(`${data}/applications/org.gnome.Andromeda.MagicPointer.${provider.name}.desktop`)),
+'Provider entries and site icons must be removed even when the restore journal is retained');
+write(`${data}/andromeda/flatpak-override.json`, JSON.stringify({added: [], accent: 'red'}));
+const retryOps = stubs({system: true});
+const retry = await run({settings, path: extension}, retryOps);
+assert(!retry.failures.length && !exists(extension), `Retry failed: ${retry.failures}`);
+assert(retryOps.calls[1][0] === 'pkexec' && retryOps.calls.indexOf('DisableExtension') === 2, 'Purge must finish before disabling');
+assert(mutter.get_boolean('dynamic-workspaces') && wm.get_int('num-workspaces') === 5, 'Saved dynamic workspace setting failed');
+print('PASS: named restore failure retains code and journal for a successful retry; a real installed directory is removed');
+
+makeSource(extension);
+const unrelated = `${root}/other-checkout`;
+makeSource(unrelated);
+let rejected = false;
+try {
+    await removeExtension(unrelated, extensionOptions);
+} catch {
+    rejected = true;
+}
+assert(rejected && exists(extension), 'Unrelated real extension directory must stay');
+write(systemMetadata, '{}');
+assert((await removeExtension('/usr/share/gnome-shell/extensions/andromeda@kent', extensionOptions)).packageOwned && exists(extension), 'Package files must stay');
+Gio.File.new_for_path(`${config}/gtk-4.0`).delete(null);
+link(`${config}/gtk-4.0`, `${root}/user-files`);
+const linkedParent = await restoreFixture();
+assert(linkedParent.some(failure => failure.includes('symlink')) && read(protectedFile) === 'user content must survive', 'Linked parent must be rejected without touching its target');
+// Removing this fixture link is safe: it is beneath the verified temporary config.
+Gio.File.new_for_path(`${config}/gtk-4.0`).delete(null);
+await removeExtension(extension, extensionOptions);
+link(extension, `${root}/absent-worktree`);
+await removeExtension(worktree, extensionOptions);
+assert(!exists(extension), 'Dangling extension symlink survived');
+print('PASS: unrelated/package directories stay; linked parents are rejected; dangling extension links are removed');
+
+assert((await removeExtension(worktree, extensionOptions)).packageOwned, 'A remaining system copy must request package removal');
+for (const [rpmError, expected] of [[null, 'dnf'], ['File is not owned by any package', 'meson'],
+    ['Failed to execute child process rpm', 'meson']]) {
+    const operations = stubs({rpmError});
+    const removed = await run({settings, path: worktree}, operations);
+    assert(!removed.failures.length && removed.packageOwned && removed.removeCommand === expected &&
+        operations.calls.filter(call => call[0] === 'rpm').map(call => call.join(' ')).join() ===
+            `rpm -qf --quiet ${systemMetadata}`,
+    `System copy with RPM result ${rpmError} must report ${expected}`);
+}
+print('PASS: system copy reports dnf for RPM ownership and Meson for rejected or missing RPM');
+
+for (const path of [worktree, '/usr/share/gnome-shell/extensions/andromeda@kent']) {
+    write(systemMetadata, '{}');
+    const purgeOps = stubs({helperOwned: true});
+    const purged = await run({settings, path}, purgeOps);
+    assert(!purged.failures.length && !purged.packageOwned && !exists(systemMetadata),
+        `A purged helper copy must not request package removal: ${purged.failures}`);
+    assert(purgeOps.calls.some(call => Array.isArray(call) && call[0] === 'pkexec'), 'The helper copy was not purged by the stub');
+}
+print('PASS: package removal is requested only while injected system metadata exists, including after a stubbed helper purge');
+
+for (const present of [true, false]) {
+    makeSource(extension);
+    if (present)
+        write(systemMetadata, '{}');
+    else
+        Gio.File.new_for_path(systemMetadata).delete(null);
+    const removed = await removeExtension(extension, extensionOptions);
+    assert(removed.packageOwned === present && !exists(extension),
+        `User copy removal must report packageOwned=${present} with injected system metadata present=${present}`);
+}
+print('PASS: user copy removal reports packageOwned true with injected system metadata and false without it');
+
+const actualHome = `${root}/actual-home`;
+GLib.mkdir_with_parents(`${actualHome}/data`, 0o700);
+link(`${root}/linked-home`, actualHome);
+link(`${root}/linked-data`, `${actualHome}/data`);
+write(`${actualHome}/data/keep`, 'unrelated user data');
+for (const dataRoot of [`${root}/linked-home/data`, `${root}/linked-data`]) {
+    const linkedExtension = `${dataRoot}/gnome-shell/extensions/${UUID}`;
+    makeSource(linkedExtension);
+    const removed = await removeExtension(linkedExtension, {dataRoot, systemMetadata});
+    assert(!removed.packageOwned && !exists(linkedExtension), 'A trusted data root reached through a symlink must allow extension cleanup');
+    assert(read(`${actualHome}/data/keep`) === 'unrelated user data', 'Cleanup through a trusted root touched unrelated data');
+}
+print('PASS: trusted data roots may be symlinks or have symlinked parents; unrelated data survives');
+
+makeSource(extension);
+write(`${data}/andromeda/clipboard/keep`, 'state before disable');
+settings.set_int('magic-pointer-sensitivity', 3);
+const observedStates = [];
+const transitionOps = stubs({states: [1, 8, 7, 2], onState(state) {
+    observedStates.push(state);
+    assert(read(`${data}/andromeda/clipboard/keep`) === 'state before disable' && exists(extension),
+        `User cleanup started before state 2 (poll reported ${state})`);
+    assert(settings.get_int('magic-pointer-sensitivity') === 3, 'Saved settings changed before state 2');
+}});
+const transitioned = await run({settings, path: extension}, transitionOps);
+assert(!transitioned.failures.length && observedStates.join() === '1,8,7,2',
+    `Disable polling must wait through ACTIVATING and DEACTIVATING: ${transitioned.failures}`);
+assert(transitionOps.calls.filter(call => call === 100).length === 3 && transitionOps.calls.includes(1000), 'Transitional states must be polled before draining');
+assert(!exists(extension) && !exists(`${data}/andromeda`) && settings.get_user_value('magic-pointer-sensitivity') === null,
+    'User cleanup did not finish after state 2');
+print('PASS: states 1, 8 and 7 preserve user files and settings until state 2, then cleanup completes');
+print('All uninstall tests passed (temporary HOME/XDG directories, memory settings, stubbed D-Bus and subprocesses).');

@@ -1,0 +1,2622 @@
+// No display or session bus required: gjs -m tools/performance-test.js
+import {shellStyleBindings} from './shell-style-test-utils.js';
+import './motion-test-utils.js';
+import GdkPixbuf from 'gi://GdkPixbuf';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
+
+import {deleteFile, identity, identitySync, io, RELOAD_ICON_THEME, isChromiumWindowClass, reloadIconThemeText,
+    parseReloadIconTheme, readReloadIconTheme, writeReloadIconTheme, restoreReloadIconTheme,
+    removeReloadIconTheme} from '../lib/appColors.js';
+import {WINDOW_FILE, RESTORE_FILE, gtk3WindowCss, gtk4WindowCss, restoreGlyphSvg} from '../lib/appWindowShape.js';
+import {fold, QuickInsertSources, rank, recentFiles} from '../lib/quickInsertSources.js';
+import {BOUNCER_DIM, curtainDim} from '../lib/lockCurtainDim.js';
+import {quickShareAvailable, setQuickShareEntry, shareWithQuickShare} from '../lib/quickShareEntry.js';
+import {DownloadStore, downloadStatus, isDownloadPlaceholder, PARTIAL_DOWNLOAD_SOURCE,
+    PartialDownloadTracker, partialDownloadSuffix} from '../lib/toteDownloads.js';
+import {resolveWallpaper, wallpaperSlideTimeout} from '../lib/wallpaper.js';
+import {cancelImage} from '../lib/widgets/imageData.js';
+import {withImageFallback} from '../lib/widgets/imagePixbuf.js';
+
+// Shell's signalTracker installs these helpers on GObject.Object. Supply the
+// same ownership surface here while exercising actual Gio monitor signals.
+const signalOwners = new WeakMap();
+GObject.Object.prototype.connectObject = function (...args) {
+    const owner = args.pop();
+    let handlers = signalOwners.get(this);
+    if (!handlers) {
+        handlers = new Map();
+        signalOwners.set(this, handlers);
+    }
+    if (!handlers.has(owner))
+        handlers.set(owner, []);
+    for (let i = 0; i < args.length; i += 2)
+        handlers.get(owner).push(this.connect(args[i], args[i + 1]));
+};
+GObject.Object.prototype.disconnectObject = function (owner) {
+    const handlers = signalOwners.get(this);
+    for (const id of handlers?.get(owner) ?? [])
+        this.disconnect(id);
+    handlers?.delete(owner);
+};
+
+// GLib caches the user data dir on first use, and earlier sections reach that
+// first use indirectly (gvfs's file-delete hook looks up its metadata tree), so
+// the Drop-in data-dir fixture must be in the environment from the start.
+// (gjs itself caches the system data dirs at startup; XDG_DATA_DIRS below only
+// reaches child processes.)
+const fixture = GLib.dir_make_tmp('andromeda-performance-XXXXXX');
+const saved = ['XDG_DATA_HOME', 'XDG_DATA_DIRS'].map(name => [name, GLib.getenv(name)]);
+GLib.setenv('XDG_DATA_HOME', fixture, true);
+
+const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
+const assert = (passed, message) => {
+    if (!passed)
+        throw new Error(message);
+};
+const read = path => new TextDecoder().decode(root.resolve_relative_path(path).load_contents(null)[1]);
+const wait = ms => new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
+    resolve();
+    return GLib.SOURCE_REMOVE;
+}));
+async function until(predicate) {
+    const deadline = GLib.get_monotonic_time() + 5000000;
+    while (!predicate()) {
+        assert(GLib.get_monotonic_time() < deadline, 'async fixture timed out');
+        await wait(10);
+    }
+}
+
+// Exercise the real loader with deferred module resolution, including a late
+// import from a canceled enable arriving during a new enable.
+const extensionSource = read('extension.js');
+const registry = [...extensionSource.matchAll(/\['([^']+)', \['([^']+)', '([^']+)'\], \[([^\]]+)\]\]/gu)]
+    .map(([, name, path, className, modes]) => ({name, path, className, modes}));
+const gdmModuleCount = registry.filter(entry => entry.modes.includes("'gdm'")).length;
+const loaderSource = extensionSource.replace(/^import[\s\S]*?;\n/gmu, '')
+    // Supply the shared runtime below, keeping Shell's runtime graph out of the fixture.
+    .replace(/async function loadRuntime\(\) \{[\s\S]*?(?=const FEATURES)/u,
+        'const checks = () => ({blocked: {gnome: false, packages: false, displayManager: false}, magicAvailable: true});\n' +
+        'const hardRequirementsMet = () => true;\nconst existingInstall = () => false;\n' +
+        `${extensionSource.match(/^function pendingSetupChoices\([\s\S]*?\n\}\n/mu)[0]}` +
+        'let runtimeError = null;\nlet greeterCoverModule = {createGreeterCover};\n' +
+        'let runtime = {DesktopStartup, wallpaperBlur, SessionCleanup, sessionExit, ' +
+        'PowerSaverWatch, PowerSaverAnimations, WindowMenuAnchor, UnifiedMenus, batteryModel, clearBlurSurfaces, clearWallpaperCache, ' +
+        'createGreeterCover, restoreDesksSettings, syncFilesComputer, trackHiddenPlayerWindows() {}, untrackHiddenPlayerWindows() {}};\n')
+    .replace('export default class Andromeda', 'return class Andromeda')
+    .replace('import(`./features/${path}`)', 'loadFeature(path)');
+function loaderFixture(mode, cover = null) {
+    const requests = [];
+    const enabled = [];
+    const disabled = [];
+    const errors = [];
+    const appLifecycle = [];
+    const filesComputerSyncs = [];
+    const off = new Set();
+    let signal = 0;
+    const settings = {get_boolean: key => !off.has(key), get_string: () => 'finished',
+        connect: () => ++signal, disconnect() {}};
+    const main = {sessionMode: {currentMode: mode, connectObject() {}, disconnectObject() {}},
+        layoutManager: {_startingUp: false, disconnectObject() {},
+            uiGroup: {add_style_class_name() {}, remove_style_class_name() {}}},
+        extensionManager: {lookup: () => ({state: 1, enabled: true})}};
+    class Base { getSettings() { return settings; } }
+    class Helper { enable() {} disable() {} destroy() {} }
+    class Apps {
+        constructor(owner) { this.owner = owner; }
+        enable() { appLifecycle.push(['enable', this.owner.powerSaver]); }
+        disable() {
+            assert(this.owner.powerSaver, 'app animations must unsubscribe before the shared watch is destroyed');
+            appLifecycle.push(['disable', this.owner.disablingExtension]);
+        }
+    }
+    const sessionExit = {enable() {}, disable() {}};
+    const syncFilesComputer = (_path, enabled) => {
+        filesComputerSyncs.push(enabled);
+        return true;
+    };
+    const loadFeature = path => new Promise(resolve => requests.push({path, resolve}));
+    const ExtensionClass = new Function('Gio', 'St', 'Extension', 'Main', 'ExtensionState',
+        'clearBlurSurfaces', 'clearWallpaperCache', 'PowerSaverWatch', 'PowerSaverAnimations', 'sessionExit', 'DesktopStartup', 'WindowMenuAnchor', 'UnifiedMenus',
+        'SessionCleanup', 'loadFeature', 'logError', 'wallpaperBlur', 'batteryModel', 'createGreeterCover', 'restoreDesksSettings', 'AnimationScale',
+        'releaseGreeterSoundTheme', 'soundThemeWrapper', 'syncFilesComputer', loaderSource)(Gio, {Settings: {get: () => ({})}}, Base, main, {DEACTIVATING: 7},
+        () => {}, () => {}, Helper, Apps, sessionExit, Helper, Helper, Helper, Helper, loadFeature, error => errors.push(error),
+        {enable() {}, disable() {}}, {disable() { disabled.push('battery-model'); }}, () => cover, () => {},
+        class { enable() {} disable() {} }, () => {}, {enable() {}, disable() {}, sync() {}}, syncFilesComputer);
+    const extension = new ExtensionClass();
+    const resolve = request => {
+        const entry = registry.find(item => item.path === request.path);
+        const module = {[entry.className]: class {
+            constructor(owner) { this.owner = owner; }
+            enable() {
+                if (entry.name === 'dark-theme')
+                    assert(this.owner.powerSaver, 'shared Power Saver watch must exist before dark-theme.enable');
+                if (entry.name === 'app-drawer')
+                    assert(this.owner._features.has('taskbar'), 'taskbar must exist before drawer.enable');
+                enabled.push(entry.name);
+                this.enabled = true;
+            }
+            disable() { disabled.push(entry.name); }
+        }};
+        if (entry.name === 'app-uninstall')
+            module.stopAppUninstall = () => {};
+        request.resolve(module);
+    };
+    return {extension, requests, enabled, disabled, errors, off, resolve, main, appLifecycle, filesComputerSyncs};
+}
+const gdm = loaderFixture('gdm');
+gdm.extension.enable();
+let quickSettingsReady = false;
+const quickSettingsReadyPromise = gdm.extension.featureReady('quick-settings').then(feature => {
+    assert(feature.enabled && gdm.extension._features.get('quick-settings') === feature,
+        'readiness must return the current feature after enable completes');
+    quickSettingsReady = true;
+});
+const allReady = gdm.extension.featureReady();
+await wait(0);
+assert(!gdm.errors.length, `GDM runtime initialization failed: ${gdm.errors.map(error => error.message).join(', ')}`);
+assert(!gdm.appLifecycle.length, 'GDM must never manage the app animation preference');
+assert(!quickSettingsReady, 'readiness must wait for cold imports');
+assert(gdm.requests.length === gdmModuleCount && gdm.requests.every(request =>
+    registry.find(entry => entry.path === request.path).modes.includes("'gdm'")),
+'GDM must request only its feature modules');
+for (const request of [...gdm.requests].reverse())
+    gdm.resolve(request);
+await until(() => !gdm.extension._loadingFeatures.size);
+await quickSettingsReadyPromise;
+assert(await allReady === gdm.extension._features, 'session readiness must wait for all wanted features');
+await gdm.extension.featureReady('magic-pointer').then(() => {
+    throw new Error('GDM must reject a user-only readiness request');
+}, error => assert(error.message.includes('not enabled'), 'mode rejection must explain the disabled feature'));
+assert(!gdm.errors.length && gdm.enabled.join(',') === registry.filter(entry => entry.modes.includes("'gdm'"))
+    .map(entry => entry.name).join(','), 'out-of-order imports must preserve feature enable order');
+gdm.main.extensionManager.lookup = () => ({state: 7, enabled: false});
+gdm.extension.disable();
+assert(gdm.enabled.length + 1 === gdm.disabled.length && gdm.disabled.at(-1) === 'battery-model',
+    'every loaded GDM feature and the shared battery model must disable');
+assert(!gdm.filesComputerSyncs.length, 'GDM must never sync the Files Computer provider');
+
+const cancelled = loaderFixture('user');
+cancelled.off.add('magic-pointer-enabled');
+cancelled.extension.enable();
+const cancelledReady = cancelled.extension.featureReady('taskbar').then(() => {
+    throw new Error('a canceled enable must not report readiness');
+}, error => assert(error.message.includes('disabled'), 'a canceled readiness request must reject'));
+assert(!cancelled.requests.some(request => request.path === 'magicPointer.js'), 'disabled keys must not import');
+const old = [...cancelled.requests];
+cancelled.extension.disable();
+assert(cancelled.appLifecycle.at(-1)[1] === false, 'temporary disable must expose disablingExtension=false to app animations');
+assert(cancelled.filesComputerSyncs.length === 1 && cancelled.filesComputerSyncs[0] === true,
+    'temporary disable must leave the Files Computer provider enabled');
+for (const request of old)
+    cancelled.resolve(request);
+await wait(0);
+await cancelledReady;
+assert(!cancelled.enabled.length && !cancelled.extension._features,
+    'disable during import must leave no features, even after late resolution');
+cancelled.extension.enable();
+assert(cancelled.extension._features.has('taskbar') && cancelled.extension._features.has('app-drawer'),
+    'warm enable must preserve synchronous feature lookup');
+cancelled.extension.disable();
+assert(!cancelled.errors.length, 'loader lifecycle must not log errors');
+
+const toggled = loaderFixture('user');
+toggled.extension.enable();
+assert(toggled.filesComputerSyncs.length === 1 && toggled.filesComputerSyncs[0] === true,
+    'user-mode enable must sync the Files Computer provider with true');
+toggled.off.add('app-drawer-enabled');
+toggled.extension._syncFeatures();
+for (const request of [...toggled.requests].reverse())
+    toggled.resolve(request);
+await until(() => !toggled.extension._loadingFeatures.size);
+assert(!toggled.enabled.includes('app-drawer'), 'a key switched off while importing must stay off');
+toggled.off.delete('app-drawer-enabled');
+toggled.extension._syncFeatures();
+assert(toggled.extension._features.has('app-drawer'), 'a completed import must support warm key toggles');
+assert(await toggled.extension.featureReady('app-drawer') === toggled.extension._features.get('app-drawer'),
+    'warm key toggles must expose the new enabled instance');
+const restoreBeforeLock = toggled.extension._features.get('session-restore');
+toggled.main.sessionMode.currentMode = 'unlock-dialog';
+toggled.extension._syncFeatures();
+await toggled.extension.featureReady();
+assert(!toggled.extension._features.has('app-drawer'), 'lock must remove the user-only feature');
+assert(toggled.extension._features.get('session-restore') === restoreBeforeLock,
+    'locking keeps the session recorder and its watchers alive');
+toggled.main.sessionMode.currentMode = 'user';
+toggled.extension._syncFeatures();
+assert((await toggled.extension.featureReady('app-drawer')).enabled,
+    'readiness after a session pop must return the recreated feature');
+assert(toggled.appLifecycle.filter(([event]) => event === 'enable').length === 1 &&
+    toggled.extension._powerSaverAnimations, 'app animation ownership must survive lock and unlock without restarting');
+assert(toggled.extension._features.get('session-restore') === restoreBeforeLock,
+    'unlocking keeps the original session recorder without offering again');
+// The lock screen's disable completes its unlock run, which pops the session
+// mode and re-enters _syncFeatures; that inner sync must not disable it again.
+const reentrant = toggled.extension._features.get('app-drawer');
+const drawerDisables = () => toggled.disabled.filter(name => name === 'app-drawer').length;
+const disablesBefore = drawerDisables();
+const disableDrawer = reentrant.disable;
+reentrant.disable = function () {
+    disableDrawer.call(this);
+    toggled.extension._syncFeatures();
+};
+toggled.off.add('app-drawer-enabled');
+toggled.extension._syncFeatures();
+assert(drawerDisables() === disablesBefore + 1 &&
+    !toggled.extension._features.has('app-drawer'), 'a disable that re-enters the sync must run once');
+toggled.main.extensionManager.lookup = () => ({state: 7, enabled: false});
+toggled.extension.disable();
+assert(toggled.appLifecycle.at(-1)[0] === 'disable' && toggled.appLifecycle.at(-1)[1] === true,
+    'real extension turn-off must expose disablingExtension=true before app animation restoration');
+assert(toggled.filesComputerSyncs.length === 2 && toggled.filesComputerSyncs[1] === false,
+    'real extension turn-off must sync the Files Computer provider with false');
+print('lazy feature loading: PASS (mode, ordering, keys, cancellation, readiness, warm lookup, session pop)');
+
+let present;
+const cover = {ready: new Promise(resolve => { present = resolve; }), disable() { present(); }};
+const covered = loaderFixture('gdm', cover);
+covered.extension.enable();
+let coverReady = false;
+const coveredReady = covered.extension.featureReady().then(() => { coverReady = true; });
+await wait(0);
+assert(!coverReady && !covered.requests.length && covered.extension._loadingFeatures.has('greeter-cover'),
+    'cover wait must precede the first import and participate in feature readiness');
+present();
+await until(() => covered.requests.length === gdmModuleCount);
+covered.requests.forEach(covered.resolve);
+await coveredReady;
+assert(coverReady && !covered.extension._firstSync, 'first presented frame must release exactly the initial sync');
+covered.extension.disable();
+let cancelCover;
+const cancelledCover = loaderFixture('gdm', {ready: new Promise(resolve => { cancelCover = resolve; }),
+    disable() { cancelCover(); }});
+cancelledCover.extension.enable();
+const coverCancelled = cancelledCover.extension.featureReady().then(() => false, () => true);
+cancelledCover.extension.disable();
+assert(await coverCancelled && !cancelledCover.requests.length,
+    'disabling during the cover wait must reject readiness and cancel the initial sync');
+print('greeter cover loading: PASS (paint gate, first import, readiness and cancellation)');
+
+// Count the transitive modules actually requested by the entry points, and load
+// the direct imports to catch missing exports without importing Shell UI code.
+function moduleGraph(file, visited = new Set()) {
+    const path = file.get_path();
+    if (visited.has(path))
+        return visited;
+    visited.add(path);
+    const source = new TextDecoder().decode(file.load_contents(null)[1]);
+    for (const [, relative] of source.matchAll(/\b(?:import|export)\s+[^;]*?\bfrom\s+['"]([^'"]+)['"]/gu)) {
+        if (relative.startsWith('.'))
+            moduleGraph(file.get_parent().resolve_relative_path(relative), visited);
+    }
+    return visited;
+}
+const materialPath = '/lib/material-color-utilities/';
+const colorFile = root.resolve_relative_path('features/dynamicColor.js');
+const colorModules = [...moduleGraph(colorFile)].filter(path => path.includes(materialPath));
+assert(colorModules.length === 27 && !colorModules.some(path => path.endsWith('/index.js')),
+    `dynamic color must load 27 Material modules through direct imports, got ${colorModules.length}`);
+assert(![...moduleGraph(root.resolve_relative_path('prefs.js'))].some(path => path.includes(materialPath)),
+    'preferences must not load the Material color library');
+for (const [, names, path] of read('features/dynamicColor.js')
+    .matchAll(/import \{([^}]+)\} from '([^']*material-color-utilities[^']+)'/gu)) {
+    const imported = await import(colorFile.get_parent().resolve_relative_path(path).get_uri());
+    for (const name of names.split(',').map(value => value.trim()))
+        assert(name in imported, `direct Material import must export ${name}`);
+}
+print('Material imports: PASS (27 modules, exports resolve, preferences load none)');
+
+// Pause actual _apply/_applyShell file reads, change inputs, then resolve them.
+const colorSource = read('features/dynamicColor.js');
+const colorHelpers = colorSource.slice(colorSource.indexOf('const RUNTIME_DIR'), colorSource.indexOf('// GNOME 47'));
+const colorQueues = colorSource.slice(colorSource.indexOf('let appReachWrites'), colorSource.indexOf('const seedCache'));
+const generatorFiles = new Function(colorHelpers.slice(colorHelpers.indexOf('const GENERATOR_FILES'),
+    colorHelpers.indexOf('function generatorIdentity')) + '\nreturn GENERATOR_FILES;')();
+const generatorModules = moduleGraph(root.resolve_relative_path('lib/widgets/imageDecode.js'), moduleGraph(colorFile));
+assert(generatorFiles.map(name => root.resolve_relative_path(name).get_path()).sort().join() ===
+    [...generatorModules].sort().join(), 'the generator identity must cover its local modules and the decoder subprocess');
+const colorDirectories = [];
+const fileText = file => new TextDecoder().decode(file.load_contents(null)[1]);
+const filesIn = dir => {
+    const children = dir.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
+    const names = [];
+    try {
+        let info;
+        while ((info = children.next_file(null)))
+            names.push(info.get_name());
+    } finally {
+        children.close(null);
+    }
+    return names.sort();
+};
+const removeTree = file => {
+    if (file.query_file_type(Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null) === Gio.FileType.DIRECTORY) {
+        for (const name of filesIn(file))
+            removeTree(file.get_child(name));
+    }
+    file.delete(null);
+};
+function colorFixture(holdWrites = false) {
+    const directory = Gio.File.new_for_path(GLib.dir_make_tmp('andromeda-color-XXXXXX'));
+    colorDirectories.push(directory);
+    const put = (name, contents) => {
+        const file = directory.get_child(name);
+        GLib.file_set_contents(file.get_path(), contents);
+        return file;
+    };
+    const wallpaper = put('wallpaper-a', 'light');
+    const darkWallpaper = put('wallpaper-dark', 'dark');
+    const runtime = directory.resolve_relative_path('run/andromeda');
+    runtime.make_directory_with_parents(null);
+    const cache = directory.resolve_relative_path('cache/andromeda/dynamic-color');
+    const dot = runtime.get_child('calendar-dot-1F1F1F.svg');
+    const otherDot = runtime.get_child('calendar-dot-FFFFFF.svg');
+    const dependency = root.resolve_relative_path('lib/material-color-utilities/utils/math_utils.js');
+    const generatorDependency = put('generator-dependency.js', 'original generator dependency');
+    const stockFiles = new Map(['light', 'dark', 'high-contrast'].map(variant =>
+        [variant, put(`gnome-shell-${variant}.css`, `${variant}-css`)]));
+    const config = {PACKAGE_VERSION: '51.0'};
+    const requests = [];
+    const writeRequests = [];
+    const settingWrites = [];
+    const reloadTimers = new Map();
+    const reloadIo = {holdRead: false, reads: []};
+    const windows = [];
+    let nextReloadTimer = -1;
+    const writes = new Map();
+    const css = new Map();
+    const stats = {cssBuilds: 0, themeSwaps: 0, quantizations: 0};
+    const values = new Map(Object.entries({'dynamic-color-enabled': true, 'dynamic-color-apps': true,
+        'dynamic-color-style': 'standard', 'dynamic-color-contrast': 'standard',
+        'dynamic-color-apps-style': undefined, 'dynamic-color-shell-style': undefined,
+        'dynamic-color-light-overview': false, 'app-window-shape': false,
+        'color-scheme': 'default', 'gtk-theme': 'Adwaita', 'icon-theme': 'MoreWaita',
+        'picture-uri': wallpaper.get_uri(), 'picture-uri-dark': darkWallpaper.get_uri(),
+        'picture-options': undefined, 'primary-color': undefined}));
+    function signals(object, accepts = () => true) {
+        const handlers = new Map();
+        return Object.assign(object, {
+            connectObject(...args) {
+                const owner = args.pop();
+                for (let i = 0; i < args.length; i += 2)
+                    assert(accepts(args[i]), `unknown signal ${args[i]}`);
+                handlers.set(owner, [...(handlers.get(owner) ?? []), ...args]);
+            },
+            disconnectObject(owner) { handlers.delete(owner); },
+            emit(name) {
+                assert(accepts(name), `unknown signal ${name}`);
+                for (const args of [...handlers.values()]) {
+                    for (let i = 0; i < args.length; i += 2) {
+                        if (args[i] === name)
+                            args[i + 1](this);
+                    }
+                }
+            },
+        });
+    }
+    const settingsDouble = (entries, defaults = new Map()) => {
+        const keys = new Set([...entries.keys(), ...defaults.keys()]);
+        const get = key => entries.get(key) ?? defaults.get(key);
+        const valueOf = value => ({deep_unpack: () => value});
+        return signals({get_boolean: get, get_string: get, get_value: key => valueOf(get(key) ?? null),
+            get_user_value: key => entries.has(key) ? valueOf(entries.get(key)) : null,
+            set_string(key, value) {
+                assert(keys.has(key), `unknown setting ${key}`);
+                const previous = get(key);
+                settingWrites.push([key, value]);
+                entries.set(key, value);
+                if (get(key) !== previous)
+                    this.emit(`changed::${key}`);
+                return true;
+            },
+            reset(key) {
+                assert(keys.has(key), `unknown setting ${key}`);
+                const previous = get(key);
+                settingWrites.push([key, null]);
+                entries.delete(key);
+                if (get(key) !== previous)
+                    this.emit(`changed::${key}`);
+            }}, name => name.startsWith('changed::') && keys.has(name.slice('changed::'.length)));
+    };
+    const settings = settingsDouble(values, new Map([['icon-theme', 'Adwaita']]));
+    const motionValues = new Map([['reduced-motion', 'no-preference']]);
+    const motionSettings = settingsDouble(motionValues);
+    const motionSchema = {has_key: key => motionValues.has(key)};
+    const login = signals({});
+    const system = signals({high_contrast: false, notify(name) { this.emit(`notify::${name}`); }});
+    class Theme {
+        constructor(params) { Object.assign(this, params); this.custom = []; }
+        get_custom_stylesheets() { return this.custom; }
+        load_stylesheet(file) { this.custom.push(file); }
+        unload_stylesheet(file) { this.custom = this.custom.filter(other => !other.equal(file)); }
+    }
+    const stock = variant => new Theme({default_stylesheet: stockFiles.get(variant)});
+    let theme = stock('light');
+    const ctx = signals({get_theme: () => theme, set_theme(next) { theme = next; this.emit('changed'); }});
+    const main = {sessionMode: signals({currentMode: 'user', colorScheme: 'prefer-dark', stylesheetName: 'gnome-shell.css'},
+        name => name === 'updated'),
+        getStyleVariant: () => main.sessionMode.colorScheme === 'prefer-light' &&
+            values.get('color-scheme') !== 'prefer-dark' ? 'light' : 'dark',
+        extensionManager: {lookup: () => ({stylesheet: main.ownSheet})},
+        layoutManager: signals({}), loadTheme: () => ctx.set_theme(stock(main.getStyleVariant()))};
+    const testFile = new Proxy(Gio.File, {get(target, name) {
+        if (name === 'new_for_uri')
+            return uri => stockFiles.get(uri.match(/^resource:\/\/\/org\/gnome\/shell\/theme\/gnome-shell-(light|dark)\.css$/)?.[1]) ??
+                Gio.File.new_for_uri(uri);
+        return target[name];
+    }});
+    const deps = {Gio: new Proxy(Gio, {get(target, name) {
+        if (name === 'Settings')
+            return class { constructor({settings_schema: schema}) { return schema === motionSchema ? motionSettings : settings; } };
+        if (name === 'SettingsSchemaSource')
+            return {get_default: () => ({lookup: schema => schema === 'org.gnome.desktop.a11y.interface' ? motionSchema : null})};
+        return name === 'File' ? testFile : target[name];
+    }}), GLib: new Proxy(GLib, {get(target, name) {
+        if (name === 'get_user_runtime_dir')
+            return () => runtime.get_parent().get_path();
+        if (name === 'get_user_cache_dir')
+            return () => directory.get_child('cache').get_path();
+        if (name === 'timeout_add') {
+            return (_priority, ms, callback) => {
+                assert(ms === 150 || ms === 300, 'app reload timers use the 150 ms hold or 300 ms scheme delay');
+                const id = nextReloadTimer--;
+                reloadTimers.set(id, {ms, callback});
+                return id;
+            };
+        }
+        if (name === 'source_remove')
+            return id => reloadTimers.delete(id) || target.source_remove(id);
+        return target[name];
+    }}), Main: main, Config: config, LoginManager: {getLoginManager: () => login},
+        global: {stage: {}, get_window_actors: () => windows.map(wmClass => ({meta_window: {get_wm_class: () => wmClass}}))},
+        deleteFile, identity, io, resolveWallpaper, wallpaperSlideTimeout, cancelImage,
+        RELOAD_ICON_THEME, isChromiumWindowClass, writeReloadIconTheme, restoreReloadIconTheme, removeReloadIconTheme,
+        readReloadIconTheme: async () => {
+            const theme = await readReloadIconTheme();
+            if (reloadIo.holdRead)
+                await new Promise(resolve => reloadIo.reads.push(resolve));
+            return theme;
+        },
+        identitySync: file => identitySync(file.equal(dependency) ? generatorDependency : file),
+        wallpaperSeed: async file => {
+            stats.quantizations++;
+            return file.equal(darkWallpaper) ? 2 : 1;
+        },
+        SCHEMES: {standard: true}, CONTRAST_LEVELS: {standard: 0}, GOOGLE_BLUE: 0xff1b6ef3,
+        readGreeterTheme: () => ({shellTheme: main.greeterTheme}),
+        LiveGreeterExport: class { disable() {} },
+        St: {Theme, ThemeContext: {get_for_stage: () => ctx}, Settings: {get: () => system}},
+        buildScheme(seed, isDark, style, contrast, wallpaper) {
+            const marker = JSON.stringify([wallpaper, seed, style, contrast, isDark]);
+            return {scheme: {isDark, marker}, roles: {primary: marker, onPrimary: marker}};
+        },
+        readText: file => main.ownSheet?.equal(file) ? Promise.resolve(fileText(file)) :
+            new Promise(resolve => requests.push({file, resolve: () => resolve(fileText(file))})),
+        writeText: async (file, contents) => {
+            if (holdWrites)
+                await new Promise(resolve => writeRequests.push({resolve}));
+            writes.set(file.get_uri(), contents);
+            GLib.file_set_contents(file.get_path(), contents);
+        },
+        hex: value => value, cssCache: css, dotFiles: new Map(), dynamicColorStats: stats,
+        remember(cache, key, value) { cache.set(key, value); return value; },
+        minify: value => value, recolorStylesheet: value => value,
+        shellRoleRules(roles, scheme, style) {
+            const file = JSON.parse(scheme.marker)[3] === 'dot-change' ? otherDot : dot;
+            deps.dotFiles.set(file.get_basename(), '<svg/>');
+            return `${roles.primary}:${style}`;
+        },
+        recolorRules: value => value, extensionRoleRules: roles => roles.primary, dashRule: () => '',
+    };
+    const {Feature, isLightShell, generatorIdentity, seedCache, colorIdle} = new Function(...Object.keys(deps),
+        shellStyleBindings + 'setDynamicShell(true);\n' +
+        colorQueues +
+        'const seedCache = new Map();\n' +
+        colorHelpers + colorSource.slice(colorSource.indexOf('export class DynamicColorFeature'))
+            .replace('export class DynamicColorFeature', 'class DynamicColorFeature') +
+        '\nreturn {Feature: DynamicColorFeature, isLightShell, generatorIdentity, seedCache, colorIdle: () => colorWrites};')(...Object.values(deps));
+    const apps = [];
+    const extension = {uuid: 'fixture', path: root.get_path(), metadata: {version: 1}};
+    const newFeature = () => {
+        const feature = new Feature(extension, settings);
+        Object.assign(feature, {_scheduleApply() {}, _queuePrepare() {}, _setLightOverview() {},
+            _exportGreeterPalette: async () => {}, _removeApps: async () => {},
+            _applyApps: async (light, dark, inputs) => apps.push({light, dark, inputs}),
+            _extractSeed: async (uri) => ({seed: uri === darkWallpaper.get_uri() ? 2 : 1,
+                wallpaper: [[uri, identitySync(Gio.File.new_for_uri(uri))]]})});
+        return feature;
+    };
+    const feature = newFeature();
+    Object.assign(feature, {_enabled: true, _seed: 1, _wallpaperKey: identitySync(wallpaper),
+        _wallpaper: [[wallpaper.get_uri(), identitySync(wallpaper)]],
+        _interface: settings, _background: settings, _themeContext: ctx, _stockSheet: theme.default_stylesheet,
+        _generatorIdentity: generatorIdentity(extension)});
+    ctx.connectObject('changed', () => feature._onThemeChanged(), feature);
+    const runReloadTimer = (ms = 150) => {
+        const timers = [...reloadTimers].filter(([, timer]) => timer.ms === ms);
+        assert(timers.length === 1, `only one ${ms} ms app reload timer is pending`);
+        const [[id, {callback}]] = timers;
+        reloadTimers.delete(id);
+        assert(callback() === GLib.SOURCE_REMOVE, 'app reload timers run once');
+    };
+    return {feature, newFeature, requests, writeRequests, writes, css, stats, values, settings,
+        settingWrites, reloadTimers, reloadIo, windows, runReloadTimer,
+        apps, ctx, stock, stockFiles, config, main, system, put, directory, runtime, cache,
+        wallpaper, darkWallpaper, dot, otherDot, isLightShell, seedCache, colorIdle,
+        generatorIdentity: () => generatorIdentity(extension)};
+}
+async function publishColor(test, feature = test.feature) {
+    const count = test.requests.length;
+    const pending = feature._apply();
+    await until(() => test.requests.length > count);
+    test.requests[count].resolve();
+    await pending;
+}
+for (const input of ['style', 'contrast', 'wallpaper', 'mode', 'disable']) {
+    const test = colorFixture();
+    const pending = test.feature._apply();
+    await until(() => test.requests.length === 1);
+    if (input === 'style')
+        test.values.set('dynamic-color-style', 'vivid');
+    else if (input === 'contrast')
+        test.values.set('dynamic-color-contrast', 'high');
+    else if (input === 'wallpaper') {
+        test.values.set('picture-uri', test.put('wallpaper-b', 'new wallpaper').get_uri());
+        test.feature._extract();
+    } else if (input === 'mode')
+        test.values.set('color-scheme', 'prefer-dark');
+    else
+        test.feature._enabled = false;
+    test.feature._queueApply();
+    test.requests[0].resolve();
+    await pending;
+    assert(!test.css.size && !test.writes.size && !test.stats.themeSwaps && !test.apps.length,
+        `${input} during CSS reads must discard the old generation before caching, writing or installing`);
+    if (input === 'disable')
+        continue;
+    const current = test.feature._apply();
+    await until(() => test.requests.length === 2);
+    test.requests[1].resolve();
+    await current;
+    const [key, generated] = [...test.css][0];
+    const fields = JSON.parse(key);
+    const expected = JSON.stringify(fields.slice(0, 5));
+    assert(generated.shell.includes(expected) && test.stats.themeSwaps === 1 && test.apps.length === 1,
+        `${input}: the next generation must cache and install colors matching its complete input key`);
+    const warm = test.feature._apply();
+    await warm;
+    assert(test.requests.length === 2 && test.stats.cssBuilds === 1 && test.stats.themeSwaps === 1,
+        `${input}: a warm apply must retain the corrected palette without another theme swap`);
+    const stockReload = test.stock(input === 'mode' ? 'dark' : 'light');
+    test.ctx.set_theme(stockReload);
+    assert(test.stats.cssBuilds === 1 && test.stats.themeSwaps === 2 &&
+        test.ctx.get_theme() === test.feature._installedTheme &&
+        test.ctx.get_theme().default_stylesheet.equal(test.feature._installedSet.shell),
+    'a same-variant stock reload restores the installed sheet synchronously');
+}
+// The final async write can also lose to a setting signal. Cached bytes still
+// describe their original key, but the obsolete generation must not install.
+const lateColor = colorFixture(true);
+const latePending = lateColor.feature._apply();
+await until(() => lateColor.requests.length === 1);
+lateColor.requests[0].resolve();
+await until(() => lateColor.writeRequests.length === 1);
+lateColor.values.set('dynamic-color-style', 'neutral');
+lateColor.feature._queueApply();
+lateColor.writeRequests[0].resolve();
+await latePending;
+assert(!lateColor.stats.themeSwaps && !lateColor.feature._shellKey,
+    'a generation invalidated during writes must neither install nor mark its shell key applied');
+
+const liveSheets = colorFixture();
+const previousOnly = liveSheets.put('previous-only.css', 'superseded custom stylesheet');
+liveSheets.ctx.get_theme().load_stylesheet(previousOnly);
+await publishColor(liveSheets);
+await liveSheets.feature.whenIdle();
+liveSheets.values.set('color-scheme', 'prefer-dark');
+const incoming = liveSheets.stock('dark');
+const incomingApplication = liveSheets.put('application.css', 'incoming application stylesheet');
+const disabled = liveSheets.put('disabled.css', 'soon to be disabled');
+const enabled = liveSheets.put('enabled.css', 'enabled during generation');
+incoming.application_stylesheet = incomingApplication;
+incoming.load_stylesheet(disabled);
+liveSheets.ctx.set_theme(incoming);
+const fallbackTheme = liveSheets.ctx.get_theme();
+assert(fallbackTheme.default_stylesheet.equal(liveSheets.feature._installedSet.shell) &&
+    fallbackTheme.application_stylesheet.equal(incomingApplication) &&
+    fallbackTheme.custom.some(file => file.equal(disabled)) && !fallbackTheme.custom.some(file => file.equal(previousOnly)),
+    'a cache miss keeps the generated appearance with the incoming application and custom sheets');
+const liveWallpaperKey = identitySync(liveSheets.darkWallpaper);
+Object.assign(liveSheets.feature, {_seed: 2, _wallpaperKey: liveWallpaperKey,
+    _wallpaper: [[liveSheets.darkWallpaper.get_uri(), liveWallpaperKey]]});
+const liveApply = liveSheets.feature._apply();
+await until(() => liveSheets.requests.length === 2);
+fallbackTheme.unload_stylesheet(disabled);
+fallbackTheme.load_stylesheet(enabled);
+liveSheets.ctx.emit('changed');
+liveSheets.requests[1].resolve();
+await liveApply;
+await liveSheets.feature.whenIdle();
+const liveTheme = liveSheets.ctx.get_theme();
+assert(liveTheme !== fallbackTheme && liveTheme.application_stylesheet.equal(incomingApplication) &&
+    liveTheme.custom.some(file => file.equal(enabled)) && !liveTheme.custom.some(file => file.equal(disabled)),
+    'the async install keeps changes to the live custom sheets made while it was building');
+
+for (const early of [false, true]) {
+    const contrast = colorFixture();
+    contrast.ctx.disconnectObject(contrast.feature);
+    contrast.system.high_contrast = true;
+    const highContrastStock = contrast.stock('high-contrast');
+    contrast.ctx.set_theme(highContrastStock);
+    const feature = contrast.newFeature();
+    feature.enable();
+    await feature.whenIdle();
+    delete feature._queuePrepare;
+    await feature._apply();
+    await until(() => contrast.requests.length === 1);
+    assert(contrast.ctx.get_theme() === highContrastStock &&
+        !contrast.cache.query_exists(null), 'cold preparation leaves high contrast active');
+    if (!early) {
+        contrast.requests[0].resolve();
+        await until(() => contrast.requests.length === 2);
+        contrast.requests[1].resolve();
+        await feature.whenIdle();
+        for (const variant of ['light', 'dark']) {
+            const set = feature._preparedSets.get(variant);
+            assert(set?.data.config.highContrast === false && set.shell.query_exists(null) &&
+                contrast.cache.get_child(`dynamic-color-${variant}.json`).query_exists(null),
+            `high contrast prepares and saves the normal ${variant} theme`);
+        }
+        assert(contrast.ctx.get_theme() === highContrastStock && contrast.stats.themeSwaps === 0,
+            'background preparation never installs a normal theme in high contrast');
+    }
+    contrast.system.high_contrast = false;
+    contrast.ctx.set_theme(contrast.stock('light'));
+    if (early) {
+        assert(contrast.ctx.get_theme().default_stylesheet.equal(highContrastStock.default_stylesheet) &&
+            !contrast.isLightShell(), 'a cold exit during preparation keeps the high-contrast appearance in the same turn');
+        contrast.requests[0].resolve();
+        await feature.whenIdle();
+        // Let the synthetic color-scheme notification enqueue its apply before
+        // manually running the coalesced apply in this fixture.
+        await new Promise(resolve => GLib.idle_add(GLib.PRIORITY_LOW, () => {
+            resolve();
+            return GLib.SOURCE_REMOVE;
+        }));
+        feature._queuePrepare = () => {};
+        await publishColor(contrast, feature);
+        await feature.whenIdle();
+    }
+    assert(feature._installedSet && contrast.ctx.get_theme().default_stylesheet.equal(feature._installedSet.shell) &&
+        feature._installedSet.data.variant === 'light' && contrast.requests.length === 2,
+    `leaving cold high contrast ${early ? 'during' : 'after'} preparation installs the normal light theme`);
+    feature.disable();
+    await feature.whenIdle();
+}
+
+const flip = colorFixture();
+flip.main.ownSheet = flip.put('extension.css', 'own stylesheet');
+const initial = flip.feature._apply();
+await until(() => flip.requests.length === 1);
+flip.requests[0].resolve();
+await initial;
+await flip.feature.whenIdle();
+const lightTheme = flip.ctx.get_theme();
+const lightSet = flip.feature._installedSet;
+const lightFile = identitySync(lightSet.shell);
+const extensionFile = identitySync(lightSet.extension);
+flip.values.set('color-scheme', 'prefer-dark');
+const darkStock = flip.stock('dark');
+const application = flip.put('application.css', 'application stylesheet');
+const custom = flip.put('custom.css', 'custom stylesheet');
+darkStock.application_stylesheet = application;
+for (const sheet of [custom, lightSet.extension, flip.main.ownSheet])
+    darkStock.load_stylesheet(sheet);
+flip.ctx.set_theme(darkStock);
+assert(flip.ctx.get_theme() !== lightTheme && flip.ctx.get_theme().default_stylesheet.equal(lightSet.shell) &&
+    flip.ctx.get_theme().application_stylesheet.equal(application) && flip.ctx.get_theme().custom[0].equal(custom) &&
+    flip.isLightShell() &&
+    flip.feature._stockSheet === darkStock.default_stylesheet && flip.stats.themeSwaps === 2,
+    'a missing prepared variant synchronously reinstalls the old dynamic theme and keeps its classes');
+flip.values.set('color-scheme', 'default');
+flip.ctx.set_theme(flip.stock('light'));
+
+const prepare = flip.feature._prepareShell({
+    ...flip.feature._shellInputs(), generation: flip.feature._applyGeneration,
+    shellStyle: 'standard', contrast: 'standard', lightOverview: false,
+}, false, new Gio.Cancellable());
+await until(() => flip.requests.length === 2);
+flip.requests[1].resolve();
+await prepare;
+const darkSet = flip.feature._preparedSets.get('dark');
+assert(darkSet.data.wallpaper[0][0] === flip.darkWallpaper.get_uri() &&
+    new TextDecoder().decode(darkSet.shell.load_contents(null)[1]).includes(`[${JSON.stringify(identitySync(flip.darkWallpaper))},2,`),
+    'preparation uses the opposite wallpaper identity and seed');
+assert(!darkSet.shell.equal(lightSet.shell) && !darkSet.extension.equal(lightSet.extension) &&
+    identitySync(lightSet.shell) === lightFile && identitySync(lightSet.extension) === extensionFile &&
+    darkSet.dots.some(file => file.equal(flip.dot)) && flip.dot.query_exists(null),
+    'preparation writes distinct sheets and their assets for immediate reuse');
+flip.values.set('color-scheme', 'prefer-dark');
+const swaps = flip.stats.themeSwaps;
+flip.ctx.set_theme(darkStock);
+const installed = flip.ctx.get_theme();
+assert(installed.default_stylesheet.equal(darkSet.shell) && installed.application_stylesheet.equal(application) &&
+    installed.custom.map(file => file.get_uri()).join() === [custom, darkSet.extension, flip.main.ownSheet]
+        .map(file => file.get_uri()).join() && !flip.isLightShell() && flip.stats.themeSwaps === swaps + 1,
+    'the changed handler installs the prepared variant and matching classes, with the stock theme’s custom and application sheets');
+flip.feature._wallpaper = darkSet.data.wallpaper;
+flip.feature._wallpaperKey = identitySync(flip.darkWallpaper);
+flip.feature._seed = 2;
+await flip.feature._apply();
+await flip.feature.whenIdle();
+assert(flip.requests.length === 2 && flip.ctx.get_theme() === installed && flip.stats.themeSwaps === swaps + 1,
+    'the async apply keeps the already installed prepared theme');
+
+delete flip.feature._queuePrepare;
+flip.values.set('dynamic-color-contrast', 'high');
+const writesBeforeCancel = flip.writes.size;
+flip.feature._queuePrepare({
+    ...flip.feature._shellInputs(), generation: flip.feature._applyGeneration,
+    shellStyle: 'standard', contrast: 'high', lightOverview: false,
+});
+await until(() => flip.requests.length === 3);
+const cancelledPrepare = flip.feature._prepareCancellable;
+flip.feature._queueApply();
+flip.requests[2].resolve();
+await flip.feature.whenIdle();
+assert(cancelledPrepare.is_cancelled() && flip.writes.size === writesBeforeCancel &&
+    flip.ctx.get_theme() === installed, 'input invalidation cancels background preparation before it writes or installs');
+flip.values.set('dynamic-color-contrast', 'standard');
+
+flip.system.high_contrast = true;
+const highContrast = flip.stock('high-contrast');
+highContrast.load_stylesheet(darkSet.extension);
+flip.ctx.set_theme(highContrast);
+assert(flip.ctx.get_theme() === highContrast && !highContrast.custom.length && flip.stats.themeSwaps === swaps + 1,
+    'high contrast leaves the stock theme installed and removes the copied generated overlay');
+flip.system.high_contrast = false;
+flip.ctx.set_theme(darkStock);
+assert(flip.ctx.get_theme().default_stylesheet.equal(darkSet.shell) && flip.stats.themeSwaps === swaps + 2,
+    'leaving high contrast restores the dynamic sheet inside the stock reload');
+
+flip.ctx.disconnectObject(flip.feature);
+await flip.feature.whenIdle();
+const manifest = flip.cache.get_child('dynamic-color-dark.json');
+const manifestText = fileText(manifest);
+const cachedDark = flip.cache.get_child(darkSet.shell.get_basename());
+const cachedDot = flip.cache.get_child(flip.dot.get_basename());
+assert(flip.cache.get_child('dynamic-color-light.json').query_exists(null) &&
+    fileText(cachedDark) === fileText(darkSet.shell) && fileText(cachedDot) === fileText(flip.dot),
+    'the persistent cache contains both variants and copies the generated sheets and assets');
+removeTree(flip.runtime.get_parent());
+for (const mode of ['user', 'unlock-dialog']) {
+    flip.main.sessionMode.currentMode = mode;
+    flip.ctx.set_theme(flip.stock('dark'));
+    const warm = flip.newFeature();
+    let themeAtExtraction;
+    warm._extract = () => { themeAtExtraction = flip.ctx.get_theme(); };
+    warm.enable();
+    assert(flip.ctx.get_theme().default_stylesheet.equal(cachedDark) &&
+        themeAtExtraction === warm._installedTheme && !flip.runtime.query_exists(null),
+        `${mode}: enable restores a matching cache before extraction after logout removes the runtime dir`);
+    warm.disable();
+    await warm.whenIdle();
+}
+for (const [description, invalidate, restore] of [
+    ['stylesheet name', () => { flip.main.sessionMode.stylesheetName = 'different.css'; },
+        () => { flip.main.sessionMode.stylesheetName = 'gnome-shell.css'; }],
+    ['settings', () => flip.values.set('dynamic-color-contrast', 'high'),
+        () => flip.values.set('dynamic-color-contrast', 'standard')],
+    ['light overview', () => flip.values.set('dynamic-color-light-overview', true),
+        () => flip.values.set('dynamic-color-light-overview', false)],
+    ['high contrast', () => { flip.system.high_contrast = true; }, () => { flip.system.high_contrast = false; }],
+    ['Shell version', () => { flip.config.PACKAGE_VERSION = '51.1'; }, () => { flip.config.PACKAGE_VERSION = '51.0'; }],
+    ['stock stylesheet contents', () => flip.put('gnome-shell-dark.css', 'dark-new'),
+        () => flip.put('gnome-shell-dark.css', 'dark-css')],
+    ['missing asset', () => cachedDot.delete(null), () => GLib.file_set_contents(cachedDot.get_path(), '<svg/>')],
+    ['malformed manifest', () => GLib.file_set_contents(manifest.get_path(), '{'),
+        () => GLib.file_set_contents(manifest.get_path(), manifestText)],
+    ['foreign variant', () => GLib.file_set_contents(manifest.get_path(),
+        fileText(flip.cache.get_child('dynamic-color-light.json'))),
+    () => GLib.file_set_contents(manifest.get_path(), manifestText)],
+    ['stylesheet identity', () => {
+        flip.main.ownSheet = flip.put('other-extension.css', 'other stylesheet');
+    }, () => { flip.main.ownSheet = flip.directory.get_child('extension.css'); }],
+    ['wallpaper identity', () => flip.put('wallpaper-dark', 'changed on disk'), () => {}],
+]) {
+    const startupStock = flip.stock('dark');
+    flip.ctx.set_theme(startupStock);
+    invalidate();
+    const cold = flip.newFeature();
+    cold._extract = () => {};
+    cold.enable();
+    assert(flip.ctx.get_theme() === startupStock && cold._installedTheme === null,
+        `enable falls back to async with a manifest mismatch in ${description}`);
+    cold.disable();
+    await cold.whenIdle();
+    restore();
+}
+
+const generator = colorFixture();
+await publishColor(generator);
+await generator.feature.whenIdle();
+const generatorManifest = generator.cache.get_child('dynamic-color-light.json');
+const oldBuild = fileText(generatorManifest);
+const oldIdentity = JSON.parse(oldBuild).config.generator;
+generator.put('generator-dependency.js', 'updated palette dependency with different bytes');
+const newIdentity = generator.generatorIdentity();
+assert(newIdentity !== oldIdentity, 'a palette dependency update changes the build identity');
+generator.feature._generatorIdentity = newIdentity;
+await publishColor(generator);
+await generator.feature.whenIdle();
+assert(generator.stats.cssBuilds === 2 && generator.stats.themeSwaps === 1 &&
+    JSON.parse(fileText(generatorManifest)).config.generator === newIdentity,
+    'the apply rebuilds CSS after a generator update and keeps the installed theme when the bytes match');
+GLib.file_set_contents(generatorManifest.get_path(), oldBuild);
+generator.ctx.disconnectObject(generator.feature);
+const generatorStock = generator.stock('light');
+generator.ctx.set_theme(generatorStock);
+const newBuild = generator.newFeature();
+newBuild._extract = () => {};
+newBuild.enable();
+assert(generator.ctx.get_theme() === generatorStock && newBuild._installedSet === null,
+    'enable rejects a snapshot from an older generator even though the other inputs still match');
+newBuild.disable();
+await newBuild.whenIdle();
+
+const seed = colorFixture();
+const slideshow = image => `<background><static><duration>60</duration><file>${image.get_path()}</file></static></background>`;
+const slides = seed.put('wallpaper.xml', slideshow(seed.wallpaper));
+seed.values.set('picture-uri', slides.get_uri());
+delete seed.feature._extractSeed;
+seed.feature._extract();
+await seed.feature.whenIdle();
+await publishColor(seed);
+await seed.feature.whenIdle();
+const seedManifest = JSON.parse(fileText(seed.cache.get_child('dynamic-color-light.json')));
+assert(seed.stats.quantizations === 1 && seedManifest.seed === 1 &&
+    seedManifest.wallpaper.map(([uri]) => uri).join() === [slides.get_uri(), seed.wallpaper.get_uri()].join(),
+    'the snapshot saves the quantized seed and both slideshow identities');
+seed.feature.disable();
+await seed.feature.whenIdle();
+seed.seedCache.clear();
+const warmSeed = seed.newFeature();
+delete warmSeed._extractSeed;
+warmSeed.enable();
+await warmSeed.whenIdle();
+await warmSeed._apply();
+await warmSeed.whenIdle();
+assert(seed.stats.quantizations === 1 && seed.stats.cssBuilds === 1 && warmSeed._seed === 1 &&
+    warmSeed._wallpaperMonitors.length === 2,
+    'a warm process reuses the snapshot seed and CSS while watching both wallpaper files');
+seed.put('wallpaper-a', 'updated image in the same slideshow');
+await until(() => seed.stats.quantizations > 1);
+await warmSeed.whenIdle();
+const quantizations = seed.stats.quantizations;
+warmSeed.disable();
+await warmSeed.whenIdle();
+seed.seedCache.clear();
+seed.put('wallpaper.xml', `${slideshow(seed.wallpaper)}\n`);
+await warmSeed._extractSeed(slides.get_uri(), new Gio.Cancellable());
+assert(seed.stats.quantizations === quantizations + 1,
+    'editing the slideshow invalidates the seed even when it still selects the same image');
+
+const runtime = colorFixture();
+const unmanaged = runtime.runtime.get_child('unmanaged.css');
+const orphan = runtime.runtime.get_child(`dynamic-color-shell-light-${'a'.repeat(64)}.css`);
+GLib.file_set_contents(unmanaged.get_path(), 'not a generated stylesheet');
+const originalCopy = Gio.File.prototype.copy_async;
+let releaseCopy;
+let holdCopy = true;
+Gio.File.prototype.copy_async = function (...args) {
+    if (holdCopy && this.get_parent().equal(runtime.runtime)) {
+        holdCopy = false;
+        releaseCopy = () => originalCopy.apply(this, args);
+    } else {
+        originalCopy.apply(this, args);
+    }
+};
+const filesOf = set => [set.shell, set.extension, ...set.dots];
+try {
+    await publishColor(runtime);
+    await until(() => releaseCopy);
+    const superseded = runtime.feature._installedSet;
+    runtime.values.set('dynamic-color-contrast', 'dot-change');
+    const preparation = runtime.feature._prepareShell({
+        ...runtime.feature._shellInputs(), generation: runtime.feature._applyGeneration,
+        shellStyle: 'standard', contrast: 'dot-change',
+    }, false, new Gio.Cancellable());
+    await until(() => runtime.requests.length === 2);
+    runtime.requests[1].resolve();
+    await preparation;
+    const prepared = runtime.feature._preparedSets.get('dark');
+    await runtime.colorIdle();
+    GLib.file_set_contents(orphan.get_path(), 'superseded generation');
+    await publishColor(runtime);
+    await runtime.colorIdle();
+    const installed = runtime.feature._installedSet;
+    assert(!installed.shell.equal(superseded.shell) && !orphan.query_exists(null) &&
+        [installed, prepared, superseded].flatMap(filesOf).every(file => file.query_exists(null)),
+        'runtime pruning keeps the installed and prepared sets and files being copied to a snapshot');
+    releaseCopy();
+    await runtime.feature.whenIdle();
+    const expected = new Set([unmanaged, ...filesOf(installed), ...filesOf(prepared)].map(file => file.get_basename()));
+    assert(filesIn(runtime.runtime).join() === [...expected].sort().join() &&
+        !runtime.dot.query_exists(null) && runtime.otherDot.query_exists(null),
+        'runtime pruning removes superseded CSS and dots when the snapshot releases them');
+} finally {
+    Gio.File.prototype.copy_async = originalCopy;
+}
+
+const atomic = colorFixture();
+await publishColor(atomic);
+const atomicManifest = atomic.cache.get_child('dynamic-color-light.json');
+assert(!atomicManifest.query_exists(null) && atomic.feature._installedSet.shell.query_exists(null),
+    'the live shell installs before its low-priority manifest write');
+await atomic.feature.whenIdle();
+const previousManifest = fileText(atomicManifest);
+const previousFiles = filesIn(atomic.cache);
+for (const name of [`dynamic-color-shell-light-${'a'.repeat(64)}.css`, 'calendar-dot-FFFFFF.svg', '.snapshot-abandoned'])
+    GLib.file_set_contents(atomic.cache.get_child(name).get_path(), 'orphan');
+
+const originalMove = Gio.File.prototype.move;
+let renameAttempts = 0;
+let stagedSnapshot;
+let failRename = true;
+Gio.File.prototype.move = function (destination, ...args) {
+    if (destination.equal(atomicManifest)) {
+        renameAttempts++;
+        const data = JSON.parse(fileText(this));
+        stagedSnapshot = ['shell', 'extension'].map(name => `dynamic-color-${name}-${data.variant}-${data.id}.css`)
+            .concat(data.dots, atomicManifest.get_basename()).sort();
+        if (failRename)
+            throw new Error('injected snapshot rename failure');
+        assert(this.get_parent().equal(destination.get_parent()) &&
+            fileText(destination) === previousManifest &&
+            stagedSnapshot.every(name => atomic.cache.get_child(name).query_exists(null)),
+        'the same-directory rename publishes only after all referenced files are ready');
+    }
+    return originalMove.call(this, destination, ...args);
+};
+try {
+    atomic.values.set('dynamic-color-contrast', 'high');
+    await publishColor(atomic);
+    await atomic.feature.whenIdle();
+    assert(renameAttempts === 1 && fileText(atomicManifest) === previousManifest &&
+        filesIn(atomic.cache).join() === previousFiles.join() && atomic.feature._installedSet.shell.query_exists(null),
+    'a failed commit leaves the old snapshot and the live theme intact and prunes orphan files');
+
+    failRename = false;
+    await atomic.feature._apply();
+    await atomic.feature.whenIdle();
+    assert(renameAttempts === 2 && fileText(atomicManifest) !== previousManifest &&
+        filesIn(atomic.cache).join() === stagedSnapshot.join() &&
+        atomic.feature._installedSet.shell.query_exists(null) && atomic.dot.query_exists(null),
+    'a retry replaces the manifest and bounds the cache to its referenced files without deleting live files');
+} finally {
+    Gio.File.prototype.move = originalMove;
+}
+
+atomic.ctx.disconnectObject(atomic.feature);
+atomic.ctx.set_theme(atomic.stock('light'));
+const cached = atomic.newFeature();
+cached._extract = () => {};
+cached.enable();
+const cachedSet = cached._installedSet;
+assert(cachedSet?.shell.get_parent().equal(atomic.cache), 'the committed snapshot can be installed from the cache');
+const installedManifest = fileText(atomicManifest);
+atomicManifest.delete(null);
+const prepared = cached._prepareShell({
+    ...cached._shellInputs(), generation: cached._applyGeneration,
+    shellStyle: 'standard', contrast: 'high',
+}, false, new Gio.Cancellable());
+await until(() => atomic.requests.length === 3);
+atomic.requests.at(-1).resolve();
+await prepared;
+await cached.whenIdle();
+assert(atomic.cache.get_child('dynamic-color-dark.json').query_exists(null) &&
+    atomic.ctx.get_theme() === cached._installedTheme &&
+    [cachedSet.shell, cachedSet.extension, ...cachedSet.dots].every(file => file.query_exists(null)),
+'pruning a new snapshot keeps the cached files installed by this shell even if their manifest disappears');
+GLib.file_set_contents(atomicManifest.get_path(), installedManifest);
+cached.disable();
+await cached.whenIdle();
+
+atomic.main.sessionMode.currentMode = 'gdm';
+atomic.main.greeterTheme = {seed: 3, light: true, style: 'standard', contrast: 'standard'};
+const stockGreeter = atomic.stock('light');
+atomic.ctx.set_theme(stockGreeter);
+const coveredGreeter = atomic.newFeature();
+coveredGreeter.enable();
+assert(coveredGreeter.greeterThemePending && atomic.ctx.get_theme() === stockGreeter,
+    'GDM ignores the persistent snapshot and retains the cover until the exported theme applies');
+coveredGreeter.disable();
+await coveredGreeter.whenIdle();
+
+const greeter = colorFixture();
+greeter.main.sessionMode.currentMode = 'gdm';
+Object.assign(greeter.feature, {_greeter: true,
+    _shellTheme: {seed: 3, light: false, style: 'standard', contrast: 'standard'}});
+const greeterApply = greeter.feature._apply();
+await until(() => greeter.requests.length === 1);
+greeter.requests[0].resolve();
+await greeterApply;
+const greeterTheme = greeter.ctx.get_theme();
+greeter.ctx.set_theme(greeter.stock('light'));
+assert(greeter.ctx.get_theme().default_stylesheet.equal(greeterTheme.default_stylesheet) &&
+    !greeter.isLightShell() && greeter.stats.themeSwaps === 2,
+    'GDM keeps the exported palette on subsequent stock theme changes');
+assert(!greeter.cache.query_exists(null) && greeterTheme.default_stylesheet.get_parent().equal(greeter.runtime),
+    'GDM only writes its runtime theme');
+greeter.ctx.disconnectObject(greeter.feature);
+greeter.system.high_contrast = true;
+greeter.main.greeterTheme = greeter.feature._shellTheme;
+const greeterStock = greeter.stock('high-contrast');
+greeter.ctx.set_theme(greeterStock);
+const accessibleGreeter = greeter.newFeature();
+accessibleGreeter.enable();
+assert(greeter.ctx.get_theme() === greeterStock && !accessibleGreeter.greeterThemePending,
+    'GDM high-contrast startup uses the stock sheet and releases the greeter cover gate');
+print('dynamic color: PASS (live stylesheets, high contrast, warm seeds, generator identity, runtime pruning, atomic publication, GDM)');
+
+for (const wmClass of ['brave-origin', 'brave-browser', 'brave-abcdef-Default', 'google-chrome',
+    'chromium-browser', 'microsoft-edge', 'vivaldi-stable', 'Chrome', 'msedge', 'opera', 'thorium', 'cromite'])
+    assert(isChromiumWindowClass(wmClass), `${wmClass} is a Chromium-family window`);
+for (const wmClass of ['org.gnome.Nautilus', 'firefox', 'code', 'kitty', 'org.chromium', null])
+    assert(!isChromiumWindowClass(wmClass), `${wmClass} does not trigger an icon theme reload`);
+const moreWaitaAlias = `[Icon Theme]
+Name=Andromeda reload
+Comment=Andromeda switches to this for a moment so Chromium rereads GTK colors.
+Inherits=MoreWaita,hicolor
+Hidden=true
+Directories=
+`;
+assert(reloadIconThemeText('MoreWaita') === moreWaitaAlias &&
+    reloadIconThemeText('') === moreWaitaAlias.replace('MoreWaita', 'Adwaita'),
+'the alias inherits the current icon theme or Adwaita when empty');
+assert(parseReloadIconTheme(moreWaitaAlias) === 'MoreWaita' &&
+    parseReloadIconTheme(reloadIconThemeText(RELOAD_ICON_THEME)) === null &&
+    parseReloadIconTheme('[Icon Theme]\nInherits=\n') === null && parseReloadIconTheme(null) === null,
+'recovery reads a usable Inherits entry');
+
+const reload = colorFixture();
+const icons = Gio.File.new_for_path(fixture).get_child('icons');
+if (icons.query_exists(null))
+    removeTree(icons);
+const aliasDir = icons.get_child(RELOAD_ICON_THEME);
+const aliasFile = aliasDir.get_child('index.theme');
+const motionFlip = [['reduced-motion', 'reduce'], ['reduced-motion', 'no-preference']];
+const iconFlip = [['icon-theme', RELOAD_ICON_THEME], ['icon-theme', 'MoreWaita']];
+const chromiumFlip = [...motionFlip, ...iconFlip];
+const expectReloadWrites = (expected, message) => assert(JSON.stringify(reload.settingWrites) === JSON.stringify(expected),
+    `${message}. Writes: ${JSON.stringify(reload.settingWrites)}`);
+const setReloadMode = mode => {
+    reload.main.sessionMode.currentMode = mode;
+    reload.main.sessionMode.emit('updated');
+};
+
+let reloader = reload.newFeature();
+reloader.enable();
+await reloader.whenIdle();
+assert(icons.query_exists(null) && fileText(aliasFile) === moreWaitaAlias,
+    'enable prepares the icons directory and alias for future Flatpak launches');
+expectReloadWrites([], 'enable with an ordinary theme leaves the setting alone');
+reload.windows.push('org.gnome.Nautilus', 'firefox');
+reloader._reloadRunningApps();
+reload.runReloadTimer();
+expectReloadWrites(motionFlip, 'ordinary GTK reload with no Chromium window');
+assert(!reload.reloadTimers.size, 'ordinary GTK reload schedules no extra timer');
+
+reload.settingWrites.length = 0;
+reload.windows.push('brave-abcdef-Default');
+reloader._reloadRunningApps();
+expectReloadWrites(motionFlip.slice(0, 1), 'reduced motion flips first');
+reload.runReloadTimer();
+expectReloadWrites(motionFlip, 'reduced motion is restored before the icon theme flip');
+await reloader.whenIdle();
+expectReloadWrites(chromiumFlip.slice(0, 3), 'the alias is active for the second timer');
+assert(fileText(aliasFile) === moreWaitaAlias, 'the alias inherits the actual theme before it is selected');
+reload.runReloadTimer();
+expectReloadWrites(chromiumFlip, 'the icon theme is restored last');
+
+const aliasIdentity = identitySync(aliasFile);
+reload.settingWrites.length = 0;
+reloader._reloadRunningApps();
+reloader._reloadRunningApps();
+reload.runReloadTimer();
+await reloader.whenIdle();
+reloader._reloadRunningApps();
+expectReloadWrites(chromiumFlip.slice(0, 3), 'requests during either flip wait for the active reload');
+reload.runReloadTimer();
+expectReloadWrites([...chromiumFlip, motionFlip[0]], 'the queued reload starts after the icon theme restore');
+reload.runReloadTimer();
+await reloader.whenIdle();
+reload.runReloadTimer();
+expectReloadWrites([...chromiumFlip, ...chromiumFlip], 'two requests coalesce into one additional reload');
+assert(!reload.reloadTimers.size && identitySync(aliasFile) === aliasIdentity, 'an unchanged alias file is reused');
+
+reload.settingWrites.length = 0;
+reloader._reloadRunningApps();
+setReloadMode('unlock-dialog');
+reload.runReloadTimer();
+await reloader.whenIdle();
+expectReloadWrites(motionFlip, 'the lock between flips defers the Chromium reload');
+assert(!reload.reloadTimers.size, 'no Chromium timer starts while locked');
+setReloadMode('user');
+await reloader.whenIdle();
+expectReloadWrites(chromiumFlip.slice(0, 3), 'unlock resumes the Chromium flip without another GTK flip');
+setReloadMode('unlock-dialog');
+setReloadMode('user');
+await reloader.whenIdle();
+expectReloadWrites(chromiumFlip.slice(0, 3), 'unlock leaves an alias owned by the active flip alone');
+reload.runReloadTimer();
+expectReloadWrites(chromiumFlip, 'the resumed Chromium flip restores the theme');
+
+for (const duringIconFlip of [true, false]) {
+    const phase = duringIconFlip ? 'icon theme flip' : 'reduced motion flip';
+    reload.settingWrites.length = 0;
+    reloader._reloadRunningApps();
+    if (duringIconFlip) {
+        reload.runReloadTimer();
+        await reloader.whenIdle();
+    }
+    reloader._reloadRunningApps(); // A second palette was written during the reload.
+    setReloadMode('unlock-dialog');
+    reload.runReloadTimer();
+    await reloader.whenIdle();
+    const firstReload = duringIconFlip ? chromiumFlip : motionFlip;
+    expectReloadWrites(firstReload, `lock during the ${phase} restores the setting and defers the queued reload`);
+    assert(!reload.reloadTimers.size, `lock during the ${phase} leaves no active timer`);
+    setReloadMode('user');
+    await reloader.whenIdle();
+    expectReloadWrites([...firstReload, motionFlip[0]], `unlock after the ${phase} starts with reduced motion`);
+    reload.runReloadTimer();
+    await reloader.whenIdle();
+    reload.runReloadTimer();
+    await reloader.whenIdle();
+    expectReloadWrites([...firstReload, ...chromiumFlip], `unlock after the ${phase} runs one full reload`);
+    assert(!reload.reloadTimers.size, `unlock after the ${phase} leaves no extra timer`);
+}
+
+for (const end of ['timeout', 'disable']) {
+    for (const nextTheme of ['Papirus', null]) {
+        reload.settingWrites.length = 0;
+        if (nextTheme)
+            reload.values.set('icon-theme', 'MoreWaita');
+        else
+            reload.values.delete('icon-theme');
+        reloader._reloadRunningApps();
+        reload.runReloadTimer();
+        await reloader.whenIdle();
+        expectReloadWrites(chromiumFlip.slice(0, 3), `${end}: the alias is active before restore`);
+        if (nextTheme)
+            reload.settings.set_string('icon-theme', nextTheme);
+        if (end === 'disable')
+            reloader.disable();
+        else
+            reload.runReloadTimer();
+        await reloader.whenIdle();
+        expectReloadWrites([...chromiumFlip.slice(0, 3), ['icon-theme', nextTheme]],
+            `${end}: ${nextTheme ? 'keeps the user’s new theme' : 'resets an originally unset theme'}`);
+        assert(reload.values.get('icon-theme') === (nextTheme ?? undefined),
+            `${end}: the original default stays unset or the user’s edit persists`);
+        if (end === 'disable') {
+            reloader = reload.newFeature();
+            reloader.enable();
+            await reloader.whenIdle();
+        }
+    }
+}
+
+for (const duringIconFlip of [false, true]) {
+    reload.settingWrites.length = 0;
+    if (duringIconFlip)
+        reload.values.set('icon-theme', '');
+    reloader._reloadRunningApps();
+    if (duringIconFlip) {
+        reload.runReloadTimer();
+        await reloader.whenIdle();
+        assert(parseReloadIconTheme(fileText(aliasFile)) === 'Adwaita', 'an empty theme uses Adwaita for inheritance');
+    }
+    reloader._reloadRunningApps();
+    reloader.disable();
+    await reloader.whenIdle();
+    expectReloadWrites(duringIconFlip ? [...chromiumFlip.slice(0, 3), ['icon-theme', '']] : motionFlip,
+        'disable restores the saved setting and discards the pending reload');
+    assert(!reload.reloadTimers.size && !aliasDir.query_exists(null), 'disable removes the pending timer and unused alias');
+    if (!duringIconFlip) {
+        reloader = reload.newFeature();
+        reloader.enable();
+        await reloader.whenIdle();
+    }
+}
+
+for (const [theme, restored] of [['MoreWaita', 'MoreWaita'], [RELOAD_ICON_THEME, null], [null, null]]) {
+    if (theme !== null)
+        await writeReloadIconTheme(theme);
+    reload.settingWrites.length = 0;
+    reload.values.set('icon-theme', RELOAD_ICON_THEME);
+    reloader = reload.newFeature();
+    reloader.enable();
+    await reloader.whenIdle();
+    expectReloadWrites([['icon-theme', restored]], 'enable repairs a stale alias without flipping');
+    assert(fileText(aliasFile) === reloadIconThemeText(restored ?? 'Adwaita'),
+        'enable prepares the alias with the repaired theme');
+    assert(!reload.reloadTimers.size, 'repair does not schedule a flip');
+    reloader.disable();
+    await reloader.whenIdle();
+}
+
+await writeReloadIconTheme('MoreWaita');
+reload.settingWrites.length = 0;
+reload.values.set('icon-theme', RELOAD_ICON_THEME);
+setReloadMode('unlock-dialog');
+reloader = reload.newFeature();
+reloader.enable();
+reloader._reloadRunningApps();
+await reloader.whenIdle();
+expectReloadWrites([], 'the lock screen does not flip or repair app reload settings');
+reloader.disable();
+await reloader.whenIdle();
+assert(!reload.reloadTimers.size && aliasFile.query_exists(null), 'disable retains the active alias for later recovery');
+reloader.enable();
+setReloadMode('user');
+await reloader.whenIdle();
+expectReloadWrites([['icon-theme', 'MoreWaita']], 'unlock repairs a stale alias without flipping');
+assert(!reload.reloadTimers.size, 'unlock repair schedules no flip');
+
+for (const changeDuringRead of ['lock', 'theme']) {
+    setReloadMode('unlock-dialog');
+    reload.settings.set_string('icon-theme', RELOAD_ICON_THEME);
+    reload.settingWrites.length = 0;
+    reload.reloadIo.holdRead = true;
+    setReloadMode('user');
+    await until(() => reload.reloadIo.reads.length === 1);
+    if (changeDuringRead === 'lock')
+        setReloadMode('unlock-dialog');
+    else
+        reload.settings.set_string('icon-theme', 'Papirus');
+    reload.reloadIo.holdRead = false;
+    reload.reloadIo.reads.shift()();
+    await reloader.whenIdle();
+    expectReloadWrites(changeDuringRead === 'lock' ? [] : [['icon-theme', 'Papirus']],
+        `repair honors a change of ${changeDuringRead === 'lock' ? 'mode' : 'theme'} during the read`);
+}
+
+reload.settingWrites.length = 0;
+reloader._reloadRunningApps();
+reloader._reloadRunningApps();
+setReloadMode('unlock-dialog');
+reload.runReloadTimer();
+reloader.disable();
+await reloader.whenIdle();
+reloader.enable();
+setReloadMode('user');
+await reloader.whenIdle();
+expectReloadWrites(motionFlip, 'disable discards the deferred full and Chromium reloads');
+assert(!reload.reloadTimers.size, 'reenable schedules no discarded reload');
+reloader.disable();
+await reloader.whenIdle();
+print('Chromium app reload: PASS (alias at enable, guarded restore and repair, coalescing, lock and unlock)');
+
+reload.values.set('icon-theme', 'MoreWaita');
+reload.settingWrites.length = 0;
+reloader = reload.newFeature();
+reloader.enable();
+await reloader.whenIdle();
+const changeReloadScheme = () => {
+    reload.values.set('color-scheme', reload.values.get('color-scheme') === 'prefer-dark' ? 'default' : 'prefer-dark');
+    reload.settings.emit('changed::color-scheme');
+};
+const restoreSchemeFlip = async (previousWrites, message) => {
+    await reloader.whenIdle();
+    expectReloadWrites([...previousWrites, iconFlip[0]], `${message} selects the alias`);
+    reload.runReloadTimer();
+    await reloader.whenIdle();
+    expectReloadWrites([...previousWrites, ...iconFlip], `${message} restores the theme`);
+    assert(!reload.reloadTimers.size, `${message} leaves no timer`);
+};
+
+changeReloadScheme();
+await reloader.whenIdle();
+expectReloadWrites([], 'a color-scheme change waits for the portal delay');
+reload.runReloadTimer(300);
+await restoreSchemeFlip([], 'a color-scheme change reloads Chromium only');
+
+reload.settingWrites.length = 0;
+const browser = reload.windows.pop();
+changeReloadScheme();
+reload.runReloadTimer(300);
+await reloader.whenIdle();
+expectReloadWrites([], 'a color-scheme change with no Chromium window leaves settings alone');
+assert(!reload.reloadTimers.size, 'a color-scheme change with no Chromium window leaves no timer');
+reload.windows.push(browser);
+
+reload.values.set('dynamic-color-apps', false);
+changeReloadScheme();
+await reloader.whenIdle();
+expectReloadWrites([], 'a color-scheme change with app theming off leaves settings alone');
+assert(!reload.reloadTimers.size, 'a color-scheme change with app theming off leaves no timer');
+reload.values.set('dynamic-color-apps', true);
+
+changeReloadScheme();
+const firstSchemeTimer = reload.reloadTimers.keys().next().value;
+changeReloadScheme();
+assert(!reload.reloadTimers.has(firstSchemeTimer), 'a second color-scheme change restarts the delay');
+reload.runReloadTimer(300);
+await restoreSchemeFlip([], 'two rapid color-scheme changes coalesce into one Chromium flip');
+
+for (const aliasActive of [false, true]) {
+    reload.settingWrites.length = 0;
+    reloader._reloadRunningApps();
+    changeReloadScheme();
+    reload.runReloadTimer();
+    if (aliasActive)
+        await reloader.whenIdle();
+    // Expire the scheme delay during either alias preparation or the active alias.
+    reload.runReloadTimer(300);
+    await reloader.whenIdle();
+    expectReloadWrites(chromiumFlip.slice(0, 3), 'a color-scheme change waits for the running reload');
+    reload.runReloadTimer();
+    await restoreSchemeFlip(chromiumFlip, 'a color-scheme change during a reload adds one Chromium-only flip');
+}
+
+for (const switchAgain of [false, true]) {
+    reload.settingWrites.length = 0;
+    setReloadMode('unlock-dialog');
+    changeReloadScheme();
+    reload.runReloadTimer(300);
+    await reloader.whenIdle();
+    expectReloadWrites([], 'a color-scheme change while locked defers the Chromium flip');
+    if (switchAgain)
+        changeReloadScheme();
+    setReloadMode('user');
+    if (switchAgain) {
+        await reloader.whenIdle();
+        expectReloadWrites([], 'unlock honors the latest color-scheme delay');
+        reload.runReloadTimer(300);
+    }
+    await restoreSchemeFlip([], 'unlock resumes the deferred Chromium-only flip');
+}
+
+reload.settingWrites.length = 0;
+changeReloadScheme();
+assert(reload.reloadTimers.size === 1, 'the color-scheme delay is active before disable');
+reloader.disable();
+await reloader.whenIdle();
+expectReloadWrites([], 'disable during the color-scheme delay leaves settings alone');
+assert(!reload.reloadTimers.size, 'disable removes the color-scheme timer');
+print('Chromium color-scheme reload: PASS (300 ms delay, window and theming gates, coalescing, unlock, disable)');
+
+// Exercise the real async app I/O in an isolated data/config tree. Hold a producer
+// and then the Flatpak write to reproduce idle between invalidated generations.
+const appColorSource = read('lib/appColors.js').replace(/^import[^;]+;\n/gmu, '').replaceAll('export ', '');
+const reachDirectory = Gio.File.new_for_path(GLib.dir_make_tmp('andromeda-app-reach-XXXXXX'));
+const reachGLib = new Proxy(GLib, {get(target, name) {
+    if (['get_user_data_dir', 'get_user_config_dir', 'get_user_runtime_dir'].includes(name))
+        return () => reachDirectory.get_path();
+    return target[name];
+}});
+const reachSettings = {apps: true, accent: 'red', get_boolean() { return this.apps; },
+    get_string() { return this.accent; }, set_string(_key, value) { this.accent = value; return true; }, disconnectObject() {}};
+const reachTheme = {unload_stylesheet() {}};
+const ReachFeature = new Function('Gio', 'GLib', 'St', 'Main', 'nearestAccent', 'gtk3Css', 'gtk4Css',
+    'WINDOW_FILE', 'RESTORE_FILE', 'gtk3WindowCss', 'gtk4WindowCss', 'restoreGlyphSvg', 'global', 'cancelImage',
+    shellStyleBindings + colorHelpers + colorQueues +
+    appColorSource + '\n' +
+    colorSource.slice(colorSource.indexOf('export class DynamicColorFeature'))
+        .replace('export class', 'return class'))(Gio, reachGLib,
+    {Settings: {get: () => ({disconnectObject() {}})}, ThemeContext: {get_for_stage: () => ({get_theme: () => reachTheme})}},
+    {sessionMode: {disconnectObject() {}}, layoutManager: {disconnectObject() {}}, loadTheme() {}}, () => 'yellow', () => 'gtk3 colors', () => 'gtk4 colors',
+    WINDOW_FILE, RESTORE_FILE, gtk3WindowCss, gtk4WindowCss, restoreGlyphSvg, {stage: {}}, cancelImage);
+const deferred = () => {
+    let resolve;
+    const promise = new Promise(done => (resolve = done));
+    return {promise, resolve};
+};
+const reachFixture = () => {
+    const feature = new ReachFeature({}, reachSettings);
+    Object.assign(feature, {_enabled: true, _seed: 1, _interface: reachSettings,
+        _background: reachSettings, _themeContext: {disconnectObject() {}},
+        _wallpaperUri: () => 'file:///fixture', _setLightOverview() {}});
+    feature._apply = async function () {
+        const inputs = {generation: this._applyGeneration = {}, gtk3Dark: false};
+        if (this.gate) {
+            const gate = this.gate;
+            this.gate = null;
+            gate.started = true;
+            await gate.promise;
+        }
+        if (!this._current(inputs) || this._seed === null)
+            return;
+        if (reachSettings.apps)
+            await this._applyApps({primary: 1}, {}, inputs);
+        else
+            await this._removeApps();
+    };
+    return feature;
+};
+const reachFile = reachDirectory.resolve_relative_path('flatpak/overrides/global');
+const reachState = reachDirectory.resolve_relative_path('andromeda/flatpak-override.json');
+const reachRead = file => new TextDecoder().decode(file.load_contents(null)[1]);
+const replaceReach = Object.getOwnPropertyDescriptor(Gio.File.prototype, 'replace_contents_bytes_async');
+const heldReach = [];
+let holdReach = true;
+Gio.File.prototype.replace_contents_bytes_async = function (...args) {
+    if (holdReach && this.equal(reachFile))
+        heldReach.push(() => replaceReach.value.apply(this, args));
+    else
+        replaceReach.value.apply(this, args);
+};
+for (const directory of colorDirectories)
+    removeTree(directory);
+try {
+    const probeSource = read('tools/probe/probe-ext/extension.js').split('async function appThemingReach(')[1];
+    const readerFailures = [];
+    const readers = new Function('Gio', 'GLib', 'global', 'state', 'check',
+        probeSource.slice(probeSource.indexOf('    const read ='), probeSource.indexOf('    const settled =')) +
+        '\nreturn {read, readState, filesystems, write};')(Gio, GLib, reachFile, reachState,
+        (name, passed) => { if (!passed) readerFailures.push(name); });
+    assert(readers.read(reachFile) === null && readers.filesystems().length === 0 && readers.readState() === null &&
+        readerFailures.length === 2, 'missing probe files must record failed checks without aborting');
+    readers.write(reachFile, 'invalid keyfile');
+    readers.write(reachState, 'invalid json');
+    assert(readers.filesystems().length === 0 && readers.readState() === null && readerFailures.length === 4,
+        'malformed probe files must record failed checks without aborting');
+    readers.write(reachFile, null);
+    readers.write(reachState, null);
+
+    GLib.mkdir_with_parents(reachDirectory.get_child('flatpak').get_path(), 0o700);
+    const feature = reachFixture();
+    const gate = feature.gate = deferred();
+    feature._queueApply();
+    const firstApply = feature._applyWrite;
+    assert(firstApply instanceof Promise, 'the apply must be tracked before its idle runs');
+    let idle = false;
+    const pending = feature.whenIdle().then(() => (idle = true));
+    await until(() => gate.started);
+    const extraction = deferred();
+    feature._extractSeed = () => extraction.promise;
+    feature._extract();
+    gate.resolve();
+    await firstApply;
+    assert(!idle && feature._seed === null && !reachFile.query_exists(null),
+        'an invalidated apply finishing must not settle while extraction can still queue its replacement');
+    extraction.resolve(1);
+    await until(() => heldReach.length === 1);
+    assert(!idle, 'idle must include a reach write queued by the replacement generation');
+    heldReach.shift()();
+    await pending;
+    const keyFile = new GLib.KeyFile();
+    keyFile.load_from_file(reachFile.get_path(), GLib.KeyFileFlags.NONE);
+    assert(keyFile.get_string_list('Context', 'filesystems').join(';') ===
+        'xdg-config/gtk-3.0:ro;xdg-config/gtk-4.0:ro' && JSON.parse(reachRead(reachState)).added.length === 2 &&
+        reachRead(reachDirectory.resolve_relative_path('gtk-4.0/gtk.css')).includes('@import'),
+    'idle must cover the fresh Flatpak file, committed ownership and GTK imports');
+
+    // An old instance's undo and a newly enabled instance share the write queues.
+    feature.disable();
+    const next = reachFixture();
+    const applyNext = next._apply.bind(next);
+    let retried = false;
+    next._apply = async () => {
+        if (!retried) {
+            retried = true;
+            next._scheduleApply(true);
+        } else {
+            await applyNext();
+        }
+    };
+    next._queueApply();
+    idle = false;
+    const reenabled = next.whenIdle().then(() => (idle = true));
+    await until(() => heldReach.length === 1);
+    assert(!idle && retried && !reachFile.query_exists(null),
+        'idle must follow retry idles and wait for the old instance undo before the new write');
+    heldReach.shift()();
+    await reenabled;
+    assert(reachFile.query_exists(null) && reachSettings.accent === 'yellow',
+        'the re-enabled instance must finish applying after teardown');
+    next._queueApply();
+    next.disable();
+    await next.whenIdle();
+    assert(!next._applyId && !next._applyRetryId && !next._pendingWork.size &&
+        !reachFile.query_exists(null) && !reachState.query_exists(null) && reachSettings.accent === 'red',
+    'disable must release queued idle promises and settle only after complete undo');
+} finally {
+    holdReach = false;
+    Object.defineProperty(Gio.File.prototype, 'replace_contents_bytes_async', replaceReach);
+    removeTree(reachDirectory);
+}
+print('app theming idle: PASS (probe read failures, generation restart, delayed Flatpak I/O, GTK, retry, re-enable, disable/undo)');
+
+// Run the standalone source probe with its isolated four-provider fixture. This
+// also verifies that it awaits discovery and supplies its Gio.Cancellable.
+const sourceProbe = new Gio.SubprocessLauncher({flags: Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE});
+const providerFixture = root.resolve_relative_path('tools/probe/fixtures/quick-insert').get_path();
+sourceProbe.setenv('XDG_DATA_HOME', providerFixture, true);
+sourceProbe.setenv('XDG_DATA_DIRS', providerFixture, true);
+sourceProbe.setenv('GSETTINGS_BACKEND', 'memory', true);
+const sourceCheck = sourceProbe.spawnv(['gjs', '-m', root.resolve_relative_path('tools/probe/quick-insert-sources-check.js').get_path()]);
+const [, sourceOutput, sourceErrors] = sourceCheck.communicate_utf8(null, null);
+assert(sourceCheck.get_successful(), `standalone Drop-in source probe failed: ${sourceErrors}`);
+print(sourceOutput.trim());
+
+// Exercise the real clipboard row/reuse methods with two pinned snippets whose
+// visible labels are identical, including a refresh that reverses their order.
+class ResultActor {
+    constructor(params = {}) {
+        Object.assign(this, params);
+        this.handlers = new Map();
+        this.clutter_text = {set_markup() {}};
+    }
+
+    add_child() {}
+    connect(name, callback) { this.handlers.set(name, callback); }
+    emit(name) { this.handlers.get(name)?.(); }
+}
+const fileRequests = [];
+const quickInsertSource = read('features/quickInsert.js');
+const QuickInsertFeature = new Function('Gio', 'GLib', 'fold', 'rank', 'searchFiles', 'St', 'box', 'Clutter', 'Pango', 'markup',
+    quickInsertSource.slice(quickInsertSource.indexOf('export class QuickInsertFeature')).replace('export class', 'return class'))(
+    Gio, GLib, fold, rank,
+    (query, recents, cancellable) => new Promise(resolve => fileRequests.push({query, recents, cancellable, resolve})),
+    {Button: ResultActor, Icon: ResultActor, Label: ResultActor}, params => new ResultActor(params),
+    {Orientation: {VERTICAL: 1}, ActorAlign: {CENTER: 1}}, {EllipsizeMode: {END: 1}}, value => value);
+const quickInsert = new QuickInsertFeature({}, {});
+quickInsert._resultCache = new Map();
+quickInsert._resultActors = [];
+quickInsert._navigation = [];
+quickInsert._sectionKey = 'Clipboard';
+quickInsert._query = '';
+const inserted = [];
+quickInsert._insert = text => inserted.push(text);
+const snippets = ['first', 'second'].map(hash => ({hash, text: `Same first line\n${hash}`, pinnedAt: 1}));
+const snippetButtons = snippets.map(item => quickInsert._clipboardRow(item));
+assert(new Set(snippetButtons).size === 2 && quickInsert._resultCache.size === 2,
+    'pinned snippets with identical labels must own separate buttons');
+for (const button of snippetButtons)
+    button.emit('clicked');
+quickInsert._resultActors = [];
+quickInsert._navigation = [];
+const refreshedButtons = [...snippets].reverse().map(item => quickInsert._clipboardRow(item));
+assert(refreshedButtons[0] === snippetButtons[1] && refreshedButtons[1] === snippetButtons[0],
+    'clipboard refresh must reuse buttons by entry hash');
+for (const button of refreshedButtons)
+    button.emit('clicked');
+assert(inserted.join('|') === [...snippets, ...[...snippets].reverse()].map(item => item.text).join('|'),
+    'each reused clipboard button must insert its complete snippet');
+
+// Resolve the index before and after recent-file callbacks, then supersede a
+// pending search. Refreshed recents must merge without reviving removed entries.
+const fileResult = (id, n = `report ${id}`) => ({uri: `file:///fixture/${id}`, n});
+const missingRecent = fileResult('missing');
+const indexedFile = fileResult('indexed');
+const sharedFile = fileResult('shared');
+const refreshedRecent = fileResult('refreshed');
+quickInsert.isOpen = true;
+quickInsert._category = 'files';
+quickInsert._query = 'report';
+quickInsert._recents = [missingRecent];
+quickInsert._indexedFiles = [];
+quickInsert._providerResults = new Map();
+quickInsert._pendingProviders = new Set();
+quickInsert._providers = new Map();
+quickInsert._updateResults = () => {};
+let recentChecks = 0;
+quickInsert._sourceCache = {recents: [refreshedRecent, sharedFile], checkRecents() { recentChecks++; }};
+quickInsert._startSearch();
+assert(!fileRequests[0].recents.length, 'the index reply must not capture an old recents snapshot');
+fileRequests[0].resolve([indexedFile, sharedFile]);
+await wait(0);
+assert(quickInsert._files.includes(indexedFile), 'completed indexed search must display its results');
+quickInsert._sourcesChanged('checked');
+assert(quickInsert._files.includes(indexedFile) && quickInsert._files.includes(refreshedRecent) &&
+    !quickInsert._files.includes(missingRecent) && quickInsert._files.filter(file => file.uri === sharedFile.uri).length === 1,
+    'late existence checks must retain indexed files, remove missing recents and deduplicate URIs');
+quickInsert._sourcesChanged('recents');
+assert(recentChecks === 1 && quickInsert._files.includes(indexedFile) && fileRequests.length === 1,
+    'XBEL refresh must retain indexed results without launching another search');
+let entryText = 'notes';
+quickInsert._entry = {get_text: () => entryText};
+quickInsert._endButton = {};
+quickInsert._closeTones = () => {};
+quickInsert._refreshLocalSource = () => {};
+quickInsert._queryChanged();
+await until(() => fileRequests.length === 2);
+assert(!quickInsert._indexedFiles.length && !quickInsert._files.length,
+    'a new query must discard the previous query\'s indexed results');
+const notesRecent = fileResult('recent-notes', 'notes recent');
+const notesIndexed = fileResult('indexed-notes', 'notes indexed');
+quickInsert._sourceCache.recents = [notesRecent];
+quickInsert._sourcesChanged('recents');
+fileRequests[1].resolve([notesIndexed]);
+await wait(0);
+assert(quickInsert._files.includes(notesRecent) && quickInsert._files.includes(notesIndexed),
+    'an index reply must merge the recents refreshed while it was pending');
+quickInsert._startSearch();
+entryText = 'budget';
+quickInsert._queryChanged();
+fileRequests[2].resolve([fileResult('stale', 'notes stale')]);
+await wait(0);
+assert(fileRequests[2].cancellable.is_cancelled() && quickInsert._indexedFiles[0] === notesIndexed,
+    'canceled searches must not overwrite the active indexed results');
+await until(() => fileRequests.length === 4);
+quickInsert.isOpen = false;
+quickInsert._search.cancel();
+fileRequests[3].resolve([fileResult('closed', 'budget closed')]);
+await wait(0);
+assert(!quickInsert._files.length && !quickInsert._debounce,
+    'a reply after close must leave results and owned debounce sources untouched');
+print('Drop-in results: PASS (clipboard hash/action reuse, recents/index races, query cancellation, close)');
+
+// Real asynchronous Gio discovery, XBEL bounds, monitor invalidation and cleanup.
+GLib.setenv('XDG_DATA_DIRS', `${fixture}/system`, true);
+assert(GLib.get_user_data_dir() === fixture, 'the data-dir fixture must be in place before GLib caches it');
+const write = (path, contents) => GLib.file_set_contents(`${fixture}/${path}`, contents);
+const desktop = name => `[Desktop Entry]\nType=Application\nName=${name}\nExec=true\n`;
+GLib.mkdir_with_parents(`${fixture}/gnome-shell/search-providers`, 0o700);
+GLib.mkdir_with_parents(`${fixture}/applications`, 0o700);
+write('applications/org.gnome.Calendar.desktop', desktop('Calendar fixture'));
+write('gnome-shell/search-providers/calendar.ini', '[Shell Search Provider]\nDesktopId=org.gnome.Calendar.desktop\n' +
+    'BusName=org.gnome.Calendar\nObjectPath=/org/gnome/Calendar/SearchProvider\nVersion=2\n');
+const bookmarks = new GLib.BookmarkFile();
+for (let i = 0; i < 260; i++) {
+    const uri = Gio.File.new_for_path(`${fixture}/recent-${i}.txt`).get_uri();
+    bookmarks.set_mime_type(uri, 'text/plain');
+    bookmarks.add_application(uri, 'Performance fixture', 'true %u');
+    bookmarks.set_modified_date_time(uri, GLib.DateTime.new_from_unix_utc(1700000000 + i));
+    if (i >= 62)
+        write(`recent-${i}.txt`, 'recent file');
+}
+write('recently-used.xbel', bookmarks.to_data());
+const bounded = await recentFiles(new Gio.Cancellable());
+assert(bounded.length === 200 && bounded[0].n === 'recent-259.txt' && bounded.at(-1).n === 'recent-60.txt',
+    'recents must be bounded to the newest 200 before existence checks');
+let updates = 0;
+const cache = new QuickInsertSources(() => updates++);
+const proto = Object.getPrototypeOf(Gio.File.new_for_path(fixture));
+const originalQuery = proto.query_info_async;
+let active = 0, peak = 0;
+proto.query_info_async = async function (...args) {
+    peak = Math.max(peak, ++active);
+    try { return await originalQuery.apply(this, args); } finally { active--; }
+};
+try {
+    cache.enable();
+    await until(() => cache.providers.has('calendar') && cache.recents.length === 200);
+    assert(cache.providers.get('calendar').appInfo.get_name() === 'Calendar fixture', 'async desktop metadata must load');
+    const snapshot = cache.recents;
+    const pending = cache.checkRecents();
+    assert(cache.recents === snapshot, 'cached recents must be visible before existence replies');
+    await pending;
+    assert(cache.recents.length === 198 && peak <= 8, 'existence queries must prune missing files with bounded concurrency');
+    const before = updates;
+    write('applications/org.gnome.Calendar.desktop', desktop('Calendar changed'));
+    await until(() => updates > before && cache.providers.get('calendar').appInfo.get_name() === 'Calendar changed');
+    print('Drop-in sources: PASS (async discovery, newest 200, eight checks, monitor invalidation)');
+    cache.destroy();
+    const after = updates;
+    write('applications/org.gnome.Calendar.desktop', desktop('After disable'));
+    await wait(200);
+    assert(updates === after && !cache._monitors.length && !cache._refreshId,
+        'destroy must cancel monitors, callbacks and sources');
+} finally {
+    cache.destroy();
+    proto.query_info_async = originalQuery;
+    for (const [name, value] of saved) {
+        if (value === null)
+            GLib.unsetenv(name);
+        else
+            GLib.setenv(name, value, true);
+    }
+    // This fixture is under /tmp; delete only files created by this test.
+    const remove = file => {
+        if (file.query_file_type(Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null) === Gio.FileType.DIRECTORY) {
+            const enumerator = file.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
+            let info;
+            while ((info = enumerator.next_file(null)))
+                remove(file.get_child(info.get_name()));
+            enumerator.close(null);
+        }
+        file.delete(null);
+    };
+    try {
+        remove(Gio.File.new_for_path(fixture));
+    } catch {
+        // A late async cache write can land after enumeration; the fixture is ours.
+        Gio.Subprocess.new(['rm', '-rf', '--', fixture], Gio.SubprocessFlags.NONE).wait(null);
+    }
+}
+print('performance lifecycle: PASS');
+
+// Completion signals must defer past unmap, cancel their fallback, and remain
+// cancellable when disable wins the race.
+const motionSource = read('lib/notificationMotion.js');
+const completionStart = motionSource.indexOf('export class NotificationCompletion');
+const completionSource = motionSource.slice(completionStart, motionSource.indexOf('\nexport ', completionStart));
+const NotificationCompletion = new Function('GLib', 'adjustAnimationTime', completionSource.replace('export class', 'return class'))(GLib, ms => ms);
+const CompletionActor = GObject.registerClass({Signals: {done: {}}}, class CompletionActor extends GObject.Object {});
+const completionActor = new CompletionActor();
+let ready = false, completed = 0;
+const completion = new NotificationCompletion(() => ready, [[completionActor, ['done']]], () => completed++);
+completion.wait();
+const fallback = completion._fallbackId;
+ready = true;
+completionActor.emit('done');
+assert(!completed, 'completion must leave the signal/unmap stack before restoring actors');
+await until(() => completed === 1);
+assert(!completion._idleId && !completion._fallbackId && !completion._actors.length &&
+    !GLib.MainContext.default().find_source_by_id(fallback), 'completion must release all owned sources and signals');
+const cancelledCompletion = new NotificationCompletion(() => false, [[completionActor, ['done']]], () => completed++);
+cancelledCompletion.wait();
+cancelledCompletion.destroy();
+completionActor.emit('done');
+await wait(0);
+assert(completed === 1, 'canceled completion must not run');
+let fallbackReady = false;
+const fallbackCompletion = new NotificationCompletion(() => fallbackReady, [], () => completed++);
+fallbackCompletion.wait();
+await until(() => !fallbackCompletion._idleId);
+fallbackReady = true; // Simulate a state change with no completion signal.
+await until(() => completed === 2);
+assert(!fallbackCompletion._fallbackId && !fallbackCompletion._idleId, 'one-shot fallback must release its sources');
+
+const notificationSource = read('features/notifications.js');
+const NotificationsFeature = new Function('MessageList', 'GLib', 'Main',
+    notificationSource.slice(notificationSource.indexOf('export class NotificationsFeature'))
+        .replace('export class', 'return class'))(
+    {NotificationMessageGroup: class Group {}, NotificationMessage: class Message {}}, GLib, {messageTray: {}});
+const notifications = new NotificationsFeature({}, {});
+notifications._messages = new Map();
+notifications._groups = new Map();
+notifications._dirtyGroups = new Set();
+notifications._dirtyInteractions = new Set();
+notifications._dirtyMessages = new Set();
+notifications._scheduleSync = () => {};
+const groups = Array.from({length: 50}, () => ({}));
+for (const group of groups)
+    notifications._groups.set(group, {});
+const interactions = [];
+let structural = 0;
+notifications._syncGroupInteraction = group => interactions.push(group);
+notifications._syncNotifications = () => structural++;
+notifications._queueInteraction(groups[17]);
+notifications._flushSync();
+assert(interactions.length === 1 && interactions[0] === groups[17] && structural === 0,
+    'hover must dispatch just one group without structural work');
+notifications._queueSync();
+notifications._flushSync();
+assert(structural === 1 && !notifications._dirtyInteractions.size, 'structural updates must still reconcile the list');
+let timestamps = 0;
+notifications._syncTimestamp = () => timestamps++;
+notifications._messages = new Map([[{mapped: true}, {meta: {visible: true}}],
+    [{mapped: false}, {meta: {visible: true}}], [{mapped: true}, {meta: {visible: false}}]]);
+notifications._syncTimestampTimer(true);
+assert(timestamps === 1 && notifications._timeId, 'opening must refresh only visible timestamps and start the timer');
+const timeId = notifications._timeId;
+notifications._syncTimestampTimer(false);
+assert(!notifications._timeId && !GLib.MainContext.default().find_source_by_id(timeId), 'closed tray must own no timestamp timer');
+print('notification updates: PASS (one of 50, visible timestamps, completion/cancel/fallback sources)');
+
+// Simulate a large installation with measurable cell costs. Test the actual
+// budget/reconciliation loop rather than a second implementation of it.
+const idles = new Map();
+let idleId = 0, clock = 0;
+const idleGLib = {PRIORITY_DEFAULT_IDLE: 0, SOURCE_CONTINUE: true, SOURCE_REMOVE: false,
+    get_monotonic_time: () => clock, utf8_normalize: GLib.utf8_normalize, NormalizeMode: GLib.NormalizeMode,
+    idle_add(_priority, callback) { idles.set(++idleId, callback); return idleId; },
+    source_remove(id) { idles.delete(id); }};
+const drawerSource = read('features/appDrawer.js');
+const drawerMatcher = drawerSource.slice(drawerSource.indexOf('function normalize('),
+    drawerSource.indexOf('\nfunction label(')).replace(/^export /gm, '');
+// The grid geometry constants are plain numbers at the top of the module.
+const drawerSizes = drawerSource.match(/^const (?:CELL_SIZE|GUTTER|ROW_HEIGHT) = [^;]+;$/gmu).join('\n');
+const AppDrawerFeature = new Function('GLib', 'global', 'SETTINGS_ID', `${drawerSizes}\n${drawerMatcher}\n${
+    drawerSource.slice(drawerSource.indexOf('export class AppDrawerFeature')).replace('export class', 'return class')}`)(
+    idleGLib, {stage: {key_focus: null}}, 'org.gnome.Settings.desktop');
+const drawer = new AppDrawerFeature({}, {});
+let appIds = Array.from({length: 250}, (_, i) => `app-${i.toString().padStart(3, '0')}`);
+let keywordReads = 0;
+const makeApp = id => ({get_id: () => id, get_name: () => id, get_app_info: () => ({
+    get_keywords() { keywordReads++; return [`keyword ${id.slice(4)}`]; }, get_generic_name: () => '',
+})});
+const apps = new Map(appIds.map(id => [id, makeApp(id)]));
+drawer._appSystem = {get_installed: () => appIds.map(id => ({should_show: () => true, get_id: () => id})),
+    lookup_app: id => apps.get(id)};
+drawer._parentalControls = {shouldShowApp: () => true};
+drawer._themeContext = {scale_factor: 1};
+drawer._appButtons = new Map();
+drawer._providerResults = new Map();
+drawer._panelKeywords = new Map();
+drawer._apps = [];
+drawer._grid = {layout_manager: {attach() {}, get_child_meta: () => ({set_property() {}})}};
+drawer._queueLayout = () => {};
+let created = 0;
+drawer._createAppButton = app => {
+    created++;
+    clock += 1200;
+    return {app, child: {get_last_child: () => ({})}, set_size() {}, cancelDrag() {}, destroy() {}};
+};
+drawer._buildGrid();
+assert(!created && drawer._gridBuildId, 'initial grid construction must be deferred to an idle');
+let batches = 0, largest = 0;
+function drain() {
+    while (idles.size) {
+        const [id, callback] = [...idles][0];
+        const before = created;
+        if (!callback())
+            idles.delete(id);
+        largest = Math.max(largest, created - before);
+        batches++;
+        assert(batches < 1000, 'drawer idle must finish');
+    }
+}
+drain();
+assert(created === 250 && batches > 1 && largest <= 4 && !drawer._gridBuildId,
+    'large installation must populate in budgeted idle chunks');
+drawer._terms = ['app-00'];
+assert(drawer._matchApps().map(app => app.get_id()).join(',') === appIds.slice(0, 5).join(','),
+    'indexed app prefixes retain alphabetical order and the five-app cap');
+drawer._terms = ['keyword', '042'];
+assert(drawer._matchApps()[0] === apps.get('app-042') && keywordReads === 250,
+    'typing matches indexed keywords without rereading app metadata');
+const originalButtons = new Map(drawer._appButtons);
+appIds = [...appIds.slice(1), 'app-new'];
+apps.set('app-new', makeApp('app-new'));
+drawer._buildGrid();
+drain();
+assert(created === 251 && drawer._gridButtons.length === 250 && drawer._gridButtons.every(button =>
+    button.app.get_id() === 'app-new' || originalButtons.get(button.app.get_id()) === button),
+    'installed-changed must create only the new app and retain all unchanged actors');
+drawer._buildGrid();
+const superseded = drawer._gridBuildId;
+drawer._buildGrid();
+assert(!idles.has(superseded) && idles.size === 1, 'a new refresh must cancel the pending build');
+drain();
+print('drawer population: PASS (250 apps, 4 ms chunks, keyed reuse, refresh cancellation)');
+
+const emitter = () => {
+    const handlers = new Map();
+    return {connectObject(...args) {
+        args.pop();
+        for (let i = 0; i < args.length; i += 2)
+            handlers.set(args[i], args[i + 1]);
+    }, disconnectObject() { handlers.clear(); }, emit(name) { handlers.get(name)?.(); }};
+};
+
+// Wire the actual lock-row signals for 50 sources. A swipe only finishes that
+// row's height animation; visibility/content/insertion/removal still reconcile.
+const lockSource = read('features/lockScreen.js');
+let mediaScans = 0, stackScans = 0;
+const LockScreen = new Function('GLib', 'NotificationHeightMotion', 'updateNotificationStack', 'holdStable',
+    'curtainDim', 'BOUNCER_DIM', 'addWallpaperBlur',
+    lockSource.slice(lockSource.indexOf('class LockScreen {'), lockSource.indexOf('export class LockScreenFeature'))
+        .replace('class LockScreen', 'return class LockScreen'))(GLib, class Motion {
+    constructor() { this.running = true; this.finishes = 0; }
+    finish() { this.running = false; this.finishes++; }
+    destroy() { this.running = false; this.destroyed = true; }
+}, () => stackScans++, () => () => {}, curtainDim, BOUNCER_DIM, () => ({}));
+const lock = Object.create(LockScreen.prototype);
+Object.assign(lock, {_alive: true, _palette: {light: false}, _progress: 0, _powerSaver: false});
+const lockRow = () => ({...emitter(), visible: true, reactive: false, translation_x: 0, translation_y: 0,
+    get_effect: () => null, add_style_class_name() {}});
+const lockSources = new Map(Array.from({length: 50}, () => [emitter(), {sourceBox: lockRow(), detailed: false}]));
+lock.dialog = {get_stage: () => ({}), _notificationsBox: {_sources: lockSources}};
+lock._notificationList = {get_children: () => [...lockSources.values()].map(obj => obj.sourceBox)};
+lock._rows = new Map();
+lock._dirtySources = new Set();
+lock._syncMediaCards = () => mediaScans++;
+lock._syncRowSwipe = () => {};
+const builtRows = [];
+lock._buildRow = row => builtRows.push(row);
+lock._watchRows();
+assert(lock._rows.size === 50 && builtRows.length === 50 && mediaScans === 1 && stackScans === 1,
+    'initial lock reconciliation must watch and build every source');
+mediaScans = stackScans = 0;
+builtRows.length = 0;
+const swipedRow = [...lock._rows.keys()][17];
+const swipedState = lock._rows.get(swipedRow);
+for (let frame = 1; frame <= 100; frame++) {
+    swipedRow.translation_x = frame;
+    swipedRow.emit('notify::translation-x');
+}
+assert(swipedState.motion.finishes === 1 && [...lock._rows.values()].every(state =>
+    state === swipedState || state.motion.finishes === 0), 'swiping must finish only the affected row\'s motion');
+assert(!lock._rowsId && !mediaScans && !stackScans && !builtRows.length,
+    '100 swipe translations must queue no source/media/corner scan or row rebuild');
+swipedRow.translation_x = 0;
+swipedState.motion.running = true;
+swipedRow.emit('notify::translation-x');
+assert(swipedState.motion.running, 'resting translation must preserve a new expansion motion');
+swipedRow.emit('notify::visible');
+await until(() => !lock._rowsId);
+assert(mediaScans === 1 && stackScans === 1 && !builtRows.length,
+    'visibility changes must still reconcile media and stack corners');
+swipedState.source.emit('notify::count');
+await until(() => !lock._rowsId);
+assert(builtRows.length === 1 && builtRows[0] === swipedRow,
+    'content changes must rebuild only the dirty source');
+const addedSource = emitter();
+const addedRow = lockRow();
+lockSources.set(addedSource, {sourceBox: addedRow, detailed: false});
+lock.queueRows();
+await until(() => !lock._rowsId);
+const addedState = lock._rows.get(addedRow);
+assert(lock._rows.size === 51 && builtRows.at(-1) === addedRow,
+    'structural updates must watch and build newly added rows');
+lockSources.delete(addedSource);
+addedRow.emit('destroy');
+await until(() => !lock._rowsId);
+assert(lock._rows.size === 50 && addedState.motion.destroyed && mediaScans === 4 && stackScans === 4,
+    'row removal must release its motion and reconcile without leaving an owned source');
+print('lock-screen row motion: PASS (one of 50, 100 translations, zero scans, structural updates)');
+
+const indicators = emitter();
+const quickSettings = {_indicators: indicators, _system: null};
+const batterySource = read('features/battery.js');
+const BatteryFeature = new Function('Main', 'GLib',
+    batterySource.slice(batterySource.indexOf('export class BatteryFeature')).replace('export class', 'return class'))(
+    {panel: {statusArea: {quickSettings}}}, idleGLib);
+const battery = new BatteryFeature({}, {});
+battery._enabled = true;
+const icon = () => ({parent: null, get_parent() { return this.parent; }});
+battery._icon = icon();
+battery._toggleIcon = icon();
+let attached = 0;
+battery._attach = function () {
+    attached++;
+    this._icon.parent = this._system;
+    this._toggleIcon.parent = this._system;
+};
+const system = () => ({...emitter(), _percentageLabel: {disconnectObject() {}},
+    _indicator: {show() {}}, _systemItem: {powerToggle: {_icon: {show() {}}}},
+    _sync() {}, remove_child(child) { child.parent = null; }});
+battery._watchIndicators();
+battery._queueAttach();
+drain();
+assert(!battery._attachId && !attached && !idles.size, 'absent stock battery must leave no repeating attach source');
+quickSettings._system = system();
+indicators.emit('child-added');
+drain();
+assert(attached === 1 && battery._system === quickSettings._system, 'child-added must attach a late stock battery');
+battery._indicators = indicators;
+indicators.translation_x = 12;
+indicators.opacity = 0;
+battery._destroyChip();
+assert(battery._attachIndicators === indicators && indicators.translation_x === 0 && indicators.opacity === 255,
+    'finishing the charging chip must preserve the attachment watcher');
+quickSettings._system.emit('destroy');
+assert(!battery._system && !battery._icon.parent && !battery._toggleIcon.parent,
+    'stock destroy must detach owned icons before disposing the children');
+quickSettings._system = system();
+indicators.emit('child-added');
+drain();
+assert(attached === 2 && !battery._attachId, 'replacement stock battery must attach without polling');
+battery._detachSystem();
+assert(!battery._system && !battery._icon.parent && !battery._toggleIcon.parent, 'detach must restore stock and release owned icons');
+print('battery attachment: PASS (late child, charging chip, destruction, replacement, zero polling)');
+
+// Run the real Stash settings wiring and deferred save with memory-only settings.
+const toteSource = read('features/tote.js');
+class ToteMenu {
+    constructor() { this.rows = []; this.actor = {hide() {}}; }
+    connectObject() {}
+    disconnectObject() {}
+    addAction(label, callback) { this.rows.push({label, callback}); }
+    addMenuItem(row) { this.rows.push(row); }
+    open() { this.isOpen = true; }
+    close(options) { this.isOpen = false; this.closedImmediately = options.animate === false; }
+    destroy() { this.destroyed = true; }
+}
+const copiedToteImages = [];
+const makeToteFeature = new Function('GLib', 'Gio', 'PopupMenu', 'St', 'Main', 'quickShareAvailable', 'shareWithQuickShare',
+    'downloadStatus', 'isDownloadPlaceholder', 'PARTIAL_DOWNLOAD_SOURCE', 'partialDownloadSuffix',
+    'GdkPixbuf', 'cancelImage', 'withImageFallback', 'decodeImage', 'pixbufFromImage', 'streamPixbufFallback',
+    toteSource.slice(toteSource.indexOf('const MAX_METADATA_REQUESTS')).replace('export class', 'return class'))
+    .bind(null, GLib, Gio, {PopupMenu: ToteMenu, PopupSeparatorMenuItem: class { constructor() { this.label = 'separator'; } }},
+        {Side: {TOP: 0}, ClipboardType: {CLIPBOARD: 1},
+            Clipboard: {get_default: () => ({set_content: (...args) => copiedToteImages.push(args)})}},
+        {uiGroup: {add_child() {}}}, quickShareAvailable, shareWithQuickShare,
+        downloadStatus, isDownloadPlaceholder, PARTIAL_DOWNLOAD_SOURCE, partialDownloadSuffix);
+const ToteFeature = makeToteFeature(GdkPixbuf, cancelImage);
+const toteValues = new Map([['tote-pinned', ['file:///old-pin']], ['tote-recent', []]]);
+const toteSignals = new Map();
+const toteSettings = {get_strv: key => [...toteValues.get(key)],
+    set_strv(key, value) {
+        toteValues.set(key, [...value]);
+        toteSignals.get(`changed::${key}`)?.();
+    },
+    set_int64() {}, connect(name, callback) { toteSignals.set(name, callback); return name; }};
+const tote = new ToteFeature({}, toteSettings);
+let toteRefreshes = 0, toteValidations = 0;
+Object.assign(tote, {_enabled: true, _records: new Map(), _stats: {saves: 0},
+    _validate() { toteValidations++; }, _syncPinMonitors() {},
+    _queueRefresh() { toteRefreshes++; }});
+new Function(toteSource.slice(toteSource.indexOf('        this._signals ='),
+    toteSource.indexOf('        this._dbus ='))).call(tote);
+tote._load();
+await until(() => tote._stats.saves === 1);
+tote._pinned.unshift('file:///new-pin');
+tote._recent.push({type: 'download', added: tote._now(), uri: 'file:///new-download'});
+tote._save();
+const pendingToteSave = tote._saveId;
+const beforePreview = toteRefreshes;
+for (let i = 0; i < 4; i++)
+    toteSignals.get('changed::tote-previews')();
+assert(tote._saveId === pendingToteSave && tote._pinned[0] === 'file:///new-pin' &&
+    tote._recent[0]?.uri === 'file:///new-download' && toteValidations === 1 &&
+    toteRefreshes === beforePreview + 4,
+    'preview toggles during the save window must only refresh presentation, preserving pending pins/downloads');
+await until(() => !tote._saveId);
+assert(toteValues.get('tote-pinned').includes('file:///new-pin') &&
+    toteValues.get('tote-recent')[0].endsWith(':file:///new-download') && tote._stats.saves === 2,
+    'the single deferred save must persist new pins and downloads after preview toggles');
+tote._pinned.unshift('file:///pending-before-load');
+tote._save();
+tote._load();
+assert(tote._pinned[0] === 'file:///pending-before-load' &&
+    toteValues.get('tote-pinned')[0] === 'file:///pending-before-load',
+    'a persisted-state reload must flush pending mutations before reading');
+await until(() => !tote._saveId);
+print('Stash saves: PASS (preview-only refresh, pending pins/downloads, batching, flush before reload)');
+
+{
+    const directory = Gio.File.new_for_path('/tmp/stash-downloads');
+    const file = directory.get_child('overwritten.txt');
+    const uri = file.get_uri();
+    const now = 200000;
+    const old = {uri, type: 'download', added: now - 20};
+    const downloads = new ToteFeature({}, {});
+    const queries = [];
+    const previewDrops = [];
+    let glows = 0, fullRefreshes = 0;
+    let monitorChanged, rows, previews;
+    const directoryInfo = new Gio.FileInfo();
+    directoryInfo.set_file_type(Gio.FileType.DIRECTORY);
+    Object.assign(downloads, {
+        _enabled: true, _serial: 0, _lastSeen: 0, _pending: new Map(), _pinRequests: new Map(), _metadataRequests: new Map(),
+        _doneDownloads: new Set(), _completedDownloadUris: new Set(), _failedDownloads: new Map(), _now: () => now,
+        _recent: [{uri: 'file:///newer.txt', type: 'download', added: now}, old], _pinned: [],
+        _downloads: new DownloadStore(rowsChanged => downloads._downloadsChanged(rowsChanged)),
+        _partialDownloads: new PartialDownloadTracker(), _partialUpdate: Infinity, _downloadSenders: new Map(),
+        _sources: [{file: directory, type: 'download'}], _monitors: new Map(),
+        _closingContexts: new Map(), _contextAnchor: {set_position() {}, set_size() {}},
+        _manager: {addMenu() {}, removeMenu() {}}, _records: new Map(), _surface: {disarm() {}, _queuePointer() {}},
+        _panel: {menu: {isOpen: false, close() { this.isOpen = false; }}},
+        _downloadBlock: {}, _rows: new Map(), _previews: new Map(), _settings: {get_boolean: () => true},
+        _query(target, accept, shouldStart) {
+            if (target.equal(directory))
+                accept(directoryInfo);
+            else if (!shouldStart || shouldStart())
+                queries.push(accept);
+        },
+        _watch(_target, changed) { monitorChanged = changed; return true; },
+        _scan() {}, _glow() { glows++; }, _metadata() {}, _flushSave() {},
+        _refresh() {
+            fullRefreshes++;
+            this._refreshPending = false;
+            this._closeContext();
+            this._syncDownloads();
+        },
+        _reconcile(_list, items) { rows = items; },
+        _syncPreviews(uris, completed) {
+            previews = uris;
+            previewDrops.push(...uris.filter(value => completed.has(value)));
+        },
+    });
+    const info = new Gio.FileInfo();
+    info.set_file_type(Gio.FileType.REGULAR);
+    info.set_size(48);
+    info.set_attribute_uint64('time::modified', now - 1);
+    downloads._watchSources();
+    const monitorAdd = target => monitorChanged(target, null, Gio.FileMonitorEvent.CHANGES_DONE_HINT);
+    downloads._add(file, 'download', {scan: true, metadata: info});
+    monitorAdd(file);
+    queries.shift()(info);
+    assert(downloads._recent.at(-1) === old && !glows, 'scans and monitor events leave an existing recent in place');
+    await until(() => !downloads._refreshId);
+
+    downloads._context(uri, {get_transformed_position: () => [0, 0], get_transformed_size: () => [32, 32]});
+    const context = downloads._contextMenu;
+    const refreshesWithMenu = fullRefreshes;
+    const transfer = {id: 'receive', name: 'Received file.txt', received: 24, total: 48, state: 'active'};
+    downloads._downloads.setSource('swoop-share', [transfer]);
+    await until(() => rows.some(row => row.id === transfer.id));
+    downloads._downloads.removeSource('swoop-share');
+    await until(() => !rows.some(row => row.id === transfer.id));
+    const received = directory.get_child(transfer.name);
+    const placeholder = info.dup();
+    placeholder.set_size(0);
+    monitorAdd(received);
+    queries.shift()(placeholder);
+    assert(!downloads._recent.some(row => row.uri === received.get_uri()) && !glows,
+        'an empty Downloads placeholder does not create a recent or glow');
+    monitorAdd(received);
+    queries.shift()(info);
+    await until(() => !downloads._refreshId);
+    assert(rows.some(row => row.uri === received.get_uri()) && previews.includes(received.get_uri()) &&
+        downloads._contextMenu === context && context.isOpen && fullRefreshes === refreshesWithMenu,
+    'a monitor insertion updates the Downloads block and tray after the progress row goes, with the context menu open');
+
+    const overwrite = {id: 'overwrite', name: file.get_basename(), path: file.get_path(),
+        received: 24, total: 48, state: 'paused'};
+    downloads._downloads.setSource('browser', [overwrite]);
+    assert(context.isOpen && downloads._contextUri === uri, 'hiding a target defers closing its context menu');
+    await until(() => context.destroyed);
+    assert(context.closedImmediately && !downloads._contextMenu && !downloads._contextUri &&
+        !rows.some(row => row === old) && !previews.includes(uri),
+    'download sync closes the context menu for the hidden URI and removes its file row and preview');
+
+    const done = {...overwrite, state: 'done'};
+    downloads._downloads.setSource('browser', [done]);
+    downloads._syncDownloadTerminals(downloads._downloads.items());
+    assert(queries.length === 1, 'repeated terminal snapshots only queue one completion');
+    await until(() => !downloads._refreshId);
+    const pending = rows.find(row => row.id === done.id);
+    assert(pending?.state === 'done' && !rows.includes(old) && !previews.includes(uri) && !previewDrops.length && glows === 1,
+    'the overwrite keeps its done progress row and hides the old file while validation is pending');
+    const row = {_tote: {label: {text: pending.name}, mime: pending.mime, status: {}, failed: false,
+        bar: {}, toggleAction: null, toggle: {}, cancel: {}, actions: {}}};
+    downloads._syncDownloadRow(row, pending);
+    assert(row._tote.bar.fraction === 1, 'the overwrite progress bar stays full while validation is pending');
+    downloads._add(file, 'download', {scan: true, metadata: info});
+    assert(queries.length === 1 && downloads._visibleDownloads().some(row => row.id === done.id),
+        'scan metadata cannot finish an overwrite in place of its query');
+    monitorAdd(file);
+    queries.shift()(info);
+    assert(downloads._visibleDownloads().some(row => row.id === done.id), 'a superseded query cannot finish the overwrite');
+    queries.shift()(info);
+    await until(() => !downloads._refreshId);
+    assert(downloads._recent[0].uri === uri && downloads._recent[0].added === now &&
+        downloads._recent.filter(item => item.uri === uri).length === 1 && glows === 2 &&
+        rows[0] === downloads._recent[0] && !rows.some(row => row.id === done.id) &&
+        previews[0] === uri && previewDrops.join() === uri,
+    'validation promotes the replacement at a tied timestamp, removes its progress row, and drops and glows once');
+
+    const missing = {...done, id: 'missing'};
+    downloads._downloads.setSource('browser', [missing]);
+    await until(() => rows.some(row => row.id === missing.id));
+    queries.shift()(null, true);
+    await until(() => !downloads._refreshId && !downloads._saveId);
+    assert(!rows.some(row => row.id === missing.id || row.uri === uri) &&
+        !previews.includes(uri) && previewDrops.join() === uri && glows === 2,
+    'a missing replacement drops the pending row without a preview drop or glow');
+    downloads._downloads.removeSource('browser');
+
+    const {CREATED, CHANGED, CHANGES_DONE_HINT, DELETED, MOVED_IN, MOVED_OUT, RENAMED} = Gio.FileMonitorEvent;
+    const staging = directory.get_child('overwritten.txt.part');
+    const partialRows = (items = rows) => items.filter(row => row.key === PARTIAL_DOWNLOAD_SOURCE);
+    const menu = downloads._panel.menu;
+    downloads._recent = [{uri: 'file:///newer.txt', type: 'download', added: now}, old];
+    monitorChanged(staging, null, CREATED);
+    queries.shift()(placeholder);
+    await until(() => !downloads._refreshId);
+    assert(partialRows().length === 1 && !rows.includes(old), 'a partial hides the old download during an overwrite');
+    menu.isOpen = true;
+
+    monitorChanged(staging, null, CHANGED);
+    const trailingId = downloads._partialUpdateId;
+    assert(!queries.length && trailingId, 'a throttled event has a trailing read scheduled');
+    monitorChanged(staging, file, RENAMED);
+    assert(!GLib.MainContext.default().find_source_by_id(trailingId), 'renaming cancels the trailing read');
+    await until(() => !downloads._refreshId);
+    assert(queries.length === 1 && partialRows().length === 1 && menu.isOpen && glows === 2,
+        'the progress row remains visible while the rename completion awaits metadata');
+
+    monitorAdd(file);
+    queries.shift()(placeholder);
+    assert(glows === 2, 'a superseded query cannot promote a rename completion');
+    queries.shift()(placeholder);
+    monitorAdd(file);
+    queries.shift()(placeholder);
+    await until(() => !downloads._refreshId);
+    assert(menu.isOpen && rows[0]?.uri === uri && !partialRows().length &&
+        downloads._recent[0].added === now && downloads._recent.filter(row => row.uri === uri).length === 1 &&
+        glows === 3 && previewDrops.join() === [uri, uri].join(),
+    'a confirmed empty overwrite replaces the progress row, promotes the new file, and glows once');
+
+    const preexisting = directory.get_child('preexisting.txt.part');
+    const finished = directory.get_child('preexisting.txt');
+    const finishedUri = finished.get_uri();
+    assert(!partialRows().length, 'a pre-existing partial with no activity has no progress row');
+    monitorChanged(preexisting, finished, RENAMED);
+    assert(queries.length === 1 && !downloads._recent.some(row => row.uri === finishedUri) && glows === 3,
+        'renaming a pre-existing partial validates the destination before promotion');
+    queries.shift()(placeholder);
+    await until(() => !downloads._refreshId);
+    assert(rows[0]?.uri === finishedUri && !partialRows().length && glows === 4 && previewDrops.at(-1) === finishedUri,
+        'the source suffix confirms an empty completion even when the partial never had a row');
+
+    // A real timer must update the row even when no other monitor event arrives.
+    const retry = directory.get_child('retry.txt.part');
+    monitorChanged(retry, null, CREATED);
+    queries.shift()(info);
+    monitorChanged(retry, null, CHANGED);
+    monitorChanged(retry, null, CHANGES_DONE_HINT);
+    assert(!queries.length, 'events inside the throttle window do not trigger immediate size reads');
+    await until(() => queries.length > 0);
+    assert(queries.length === 1, 'throttled events coalesce into one trailing size read');
+    const grown = info.dup();
+    grown.set_size(96);
+    queries.shift()(grown);
+    assert(downloads._downloads.items()[0]?.received === 96 &&
+        downloads._partialUpdate === downloads._partialDownloads.nextExpiry(),
+    'the trailing read publishes the last size and leaves only the expiry scheduled');
+
+    const [deleted] = partialRows(downloads._downloads.items());
+    monitorChanged(retry, null, DELETED);
+    assert(!partialRows(downloads._downloads.items()).length && !downloads._partialUpdateId,
+        'deleting a partial removes its row and expiry immediately');
+    monitorChanged(retry, null, CREATED);
+    queries.shift()(placeholder);
+    await until(() => !downloads._refreshId);
+    const [recreated] = partialRows();
+    assert(partialRows().length === 1 && recreated.id !== deleted.id && recreated.received === 0,
+        'recreating a partial at the same path shows exactly one fresh progress row');
+
+    monitorChanged(retry, null, MOVED_OUT);
+    assert(!partialRows(downloads._downloads.items()).length && !downloads._partialUpdateId && !queries.length,
+        'moving a partial out removes its row and expiry immediately');
+    await until(() => !downloads._refreshId);
+    assert(!partialRows().length, 'the moved-out partial is gone from Stash');
+
+    const outsidePartial = Gio.File.new_for_path('/tmp/elsewhere/moved-in.txt.part');
+    for (const [label, name, other, event] of [
+        ['CREATED', 'retry.txt', null, CREATED],
+        ['CHANGES_DONE_HINT', 'closed.txt', null, CHANGES_DONE_HINT],
+        ['MOVED_IN', 'moved-in.txt', outsidePartial, MOVED_IN],
+    ]) {
+        const target = directory.get_child(name);
+        const targetUri = target.get_uri();
+        const beforeGlows = glows;
+        const beforeDrops = previewDrops.length;
+        monitorChanged(target, other, event);
+        assert(queries.length === 1, `${label} queries the final file`);
+        queries.shift()(placeholder);
+        assert(!downloads._recent.some(row => row.uri === targetUri) && glows === beforeGlows,
+            `${label} keeps a zero-byte final file out of recents`);
+
+        monitorChanged(target, other, event);
+        queries.shift()(info);
+        await until(() => !downloads._refreshId);
+        assert(downloads._recent.filter(row => row.uri === targetUri).length === 1 && !partialRows().length &&
+            glows === beforeGlows + 1 && previewDrops.length === beforeDrops,
+        `${label} adds a non-empty file as an ordinary recent`);
+    }
+    await until(() => !downloads._saveId);
+}
+print('Stash downloads: PASS (D-Bus and rename completions, ordinary arrivals, partial removal, trailing reads)');
+
+{
+    const downloads = new ToteFeature({}, {});
+    const item = {order: 1, received: 3000};
+    const row = {};
+    let summaryUpdates = 0;
+    let updated = false;
+    Object.assign(downloads, {_enabled: true, _downloads: {items: () => [item]},
+        _rows: new Map([['downloads:progress:1', row]]),
+        _syncDownloadRow(actor, progress) { updated = actor === row && progress === item; },
+        _syncDownloadSummary() { summaryUpdates++; },
+        _queueRefresh() { throw new Error('number-only updates must not queue a Stash refresh'); }});
+    downloads._downloadsChanged(false);
+    assert(updated && summaryUpdates === 1, 'a number-only update syncs the existing row and ring in place');
+}
+
+{
+    const uri = 'file:///full-size.jpg';
+    const token = new Gio.Cancellable();
+    const png = new GLib.Bytes(Uint8Array.of(137, 80, 78, 71));
+    let finishDecode = null;
+    let size = 20 * 1024 * 1024 + 1;
+    const CopyTote = makeToteFeature(GdkPixbuf, cancelImage, withImageFallback,
+        (file, _size, cancellable, options) => new Promise(resolve => {
+            assert(file.get_uri() === uri && cancellable === token && options.mode === 'png',
+                'Stash requests a full-resolution PNG from the helper');
+            finishDecode = resolve;
+        }));
+    const copying = new CopyTote({}, {});
+    Object.assign(copying, {_enabled: true, _cancellable: token, _query: (_file, done) => done({get_size: () => size})});
+    copying._copyImage(uri);
+    assert(!finishDecode, 'Stash preserves the 20 MiB limit for Copy Image');
+    size--;
+    copying._copyImage(uri);
+    finishDecode(png);
+    await until(() => copiedToteImages.length === 1);
+    assert(copiedToteImages[0][1] === 'image/png' && copiedToteImages[0][2] === png,
+        'Stash publishes the helper’s PNG bytes as-is');
+    copying._copyImage(uri);
+    token.cancel();
+    finishDecode(png);
+    await Promise.resolve();
+    await Promise.resolve();
+    assert(copiedToteImages.length === 1, 'Stash ignores a PNG that arrives after cancellation');
+}
+
+// Run the Stash thumbnail queue with a deterministic system thumbnailer.
+{
+    const recording = 'file:///recording.mp4';
+    const broken = 'file:///broken.mp4';
+    const cachedFailure = 'file:///cached-failure.mp4';
+    const removed = 'file:///removed.mp4';
+    const generated = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, false, 8, 256, 192);
+    generated.fill(0x000000ff);
+    const checks = [], generations = [], saves = [], failures = [];
+    let refreshes = 0;
+    const cancellable = new Gio.Cancellable();
+    // Keep real file reads while asserting the helper gets the legacy thumbnail box.
+    const ThumbnailToteFeature = makeToteFeature(GdkPixbuf, cancelImage, withImageFallback,
+        async (file, width, token, options) => {
+            assert(token === cancellable && width === 208 && options.height === 160 &&
+                options.mode === 'box' && !options.orient, 'Stash sends original thumbnail dimensions and orientation to the helper');
+            const [bytes] = await io(file, 'load_bytes_async', 'load_bytes_finish', token);
+            if (bytes.get_data()[0] !== 1)
+                throw new Error('Invalid image fixture');
+            return GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, false, 8, width, options.height);
+        }, pixbuf => pixbuf, async () => { throw new Error('Failed stream fixture'); });
+    const thumbnails = new ThumbnailToteFeature({}, {});
+    Object.assign(thumbnails, {_enabled: true, _cancellable: cancellable, _records: new Map(),
+        _pinned: [recording, broken, cachedFailure, removed], _recent: [],
+        _thumbnailQueue: [], _thumbnailsActive: 0, _stats: {thumbnailPeak: 0},
+        _queueRefresh() { refreshes++; },
+        _thumbnailFactory: {
+            can_thumbnail(uri, mime, mtime) {
+                checks.push(uri);
+                return uri !== cachedFailure && mime === 'video/mp4' && mtime === 42;
+            },
+            async generate_thumbnail_async(uri, mime, token) {
+                generations.push([uri, mime, token]);
+                if (uri === broken)
+                    throw new Error('Invalid video');
+                return generated;
+            },
+            async save_thumbnail_async(pixbuf, uri, mtime, token) {
+                saves.push([pixbuf, uri, mtime, token]);
+                throw new Error('Thumbnail cache is read-only');
+            },
+            async create_failed_thumbnail_async(uri, mtime, token) {
+                failures.push([uri, mtime, token]);
+            },
+        }});
+    const info = new Gio.FileInfo();
+    info.set_file_type(Gio.FileType.REGULAR);
+    info.set_content_type('video/mp4');
+    info.set_display_name('Recording');
+    info.set_icon(new Gio.ThemedIcon({name: 'video-x-generic'}));
+    info.set_attribute_uint64('time::modified', 42);
+    info.set_attribute_uint32('time::modified-usec', 123);
+    for (const uri of thumbnails._pinned)
+        thumbnails._metadata(uri, info);
+    const removedRecord = thumbnails._records.get(removed);
+    thumbnails._records.delete(removed);
+    await until(() => thumbnails._thumbnailsActive === 0);
+    const preview = thumbnails._records.get(recording);
+    const failed = thumbnails._records.get(broken);
+    assert(!thumbnails._thumbnailQueue.length && !preview.loading && !failed.loading,
+        'Stash releases every thumbnail request after generation, cache writes, or removal');
+    assert(preview.pixbuf?.width === 208 && preview.pixbuf?.height === 156 && !preview.failed && refreshes === 5,
+        'Stash refreshes with the aspect-preserving thumbnail even when saving it fails');
+    assert(failed.failed && !failed.pixbuf && !removedRecord.pixbuf,
+        'Stash keeps the fallback icon after generation fails and ignores removed records');
+    thumbnails._metadata(broken, info);
+    assert(checks.length === 4 && generations.length === 3 && generations.every(([uri, mime, token]) =>
+        uri !== cachedFailure && mime === 'video/mp4' && token === cancellable),
+        'Stash skips cached failures and does not retry failed records');
+    assert(saves.length === 1 && saves[0][0] === generated && saves[0][1] === recording &&
+        saves[0][2] === 42 && saves[0][3] === cancellable &&
+        failures.length === 1 && failures[0][0] === broken && failures[0][1] === 42 && failures[0][2] === cancellable,
+        'Stash caches the full thumbnail or failure with the file mtime in seconds');
+
+    const directory = Gio.File.new_for_path(GLib.dir_make_tmp('andromeda-stash-thumbnails-XXXXXX'));
+    const image = directory.get_child('image.png');
+    const corrupt = directory.get_child('corrupt.png');
+    try {
+        image.replace_contents(Uint8Array.of(1), null, false, Gio.FileCreateFlags.NONE, null);
+        corrupt.replace_contents(new Uint8Array(4), null, false, Gio.FileCreateFlags.NONE, null);
+        const cachedInfo = (file, mime = 'video/mp4') => {
+            const cached = info.dup();
+            cached.set_content_type(mime);
+            cached.set_attribute_byte_string('thumbnail::path', file.get_path());
+            cached.set_attribute_boolean('thumbnail::is-valid', true);
+            return cached;
+        };
+        const sized = cachedInfo(corrupt);
+        sized.set_attribute_boolean('thumbnail::is-valid', false);
+        sized.set_attribute_byte_string('thumbnail::path-xlarge', corrupt.get_path());
+        sized.set_attribute_boolean('thumbnail::is-valid-xlarge', false);
+        sized.set_attribute_byte_string('thumbnail::path-large', image.get_path());
+        sized.set_attribute_boolean('thumbnail::is-valid-large', true);
+        const sizedHit = 'file:///sized-cache.mp4';
+        const genericHit = 'file:///generic-cache.mp4';
+        const missingCache = 'file:///missing-cache.mp4';
+        const cases = [
+            [sizedHit, sized],
+            [genericHit, cachedInfo(image)],
+            [missingCache, cachedInfo(directory.get_child('missing.png'))],
+            [image.get_uri(), cachedInfo(corrupt, 'image/png')],
+            [cachedFailure, cachedInfo(corrupt)],
+        ];
+        const requests = [];
+        const load = thumbnails._loadThumbnail.bind(thumbnails);
+        thumbnails._loadThumbnail = request => {
+            requests.push(request.uri);
+            return load(request);
+        };
+        thumbnails._pinned = cases.map(([uri]) => uri);
+        for (const [uri, metadata] of cases)
+            thumbnails._metadata(uri, metadata);
+        await until(() => thumbnails._thumbnailsActive === 0);
+
+        assert([sizedHit, genericHit].every(uri => thumbnails._records.get(uri).pixbuf),
+            'Stash prefers a valid large cache entry over a stale generic entry and supports generic-only metadata');
+        assert([missingCache, image.get_uri()].every(uri => {
+            const record = thumbnails._records.get(uri);
+            return record.pixbuf && !record.failed;
+        }), 'Stash recovers from cache read and decode failures using the factory or the source image');
+        assert(thumbnails._records.get(cachedFailure).failed &&
+            checks.length === 6 && checks.slice(4).includes(missingCache) && checks.slice(4).includes(cachedFailure) &&
+            generations.length === 4 && generations.at(-1)[0] === missingCache,
+            'Stash checks the factory once per video cache miss and marks a failed record only if fallback cannot work');
+        assert(!thumbnails._thumbnailQueue.length && requests.length === cases.length &&
+            cases.every(([uri]) => requests.includes(uri) && !thumbnails._records.get(uri).loading),
+            'Stash completes each cache fallback in its original queue slot');
+    } finally {
+        for (const file of [image, corrupt, directory]) {
+            if (file.query_exists(null))
+                file.delete(null);
+        }
+    }
+}
+print('Stash video thumbnails: PASS (cache selection and fallback, generation, removal, queue completion)');
+
+// Run the real context menu and metadata mapping against local and remote records.
+const stashDirectory = Gio.File.new_for_path(GLib.dir_make_tmp('andromeda-stash-menu-XXXXXX'));
+const stashFile = stashDirectory.get_child('share.txt');
+stashFile.replace_contents(new Uint8Array(4), null, false, Gio.FileCreateFlags.NONE, null);
+const stashUri = stashFile.get_uri(), stashShares = [];
+let stashPanelClosed = false;
+Object.assign(tote, {_surface: {disarm() {}}, _closingContexts: new Map(), _manager: {addMenu() {}, removeMenu() {}},
+    _contextAnchor: {set_position() {}, set_size() {}},
+    _panel: {menu: {close(options) { stashPanelClosed = options.animate === false; }}}});
+const stashRowButton = {get_transformed_position: () => [0, 0], get_transformed_size: () => [32, 32]};
+setQuickShareEntry({busy: () => false, share(selection) {
+    assert(!tote._contextMenu && stashPanelClosed, 'Stash closes its context and panel before sharing');
+    stashShares.push(selection); return true;
+}});
+try {
+    for (const [uri, mime, type, available, present] of [
+        [stashUri, 'text/plain', Gio.FileType.REGULAR, true, true],
+        [stashUri, 'image/png', Gio.FileType.REGULAR, true, true],
+        [stashUri, 'inode/directory', Gio.FileType.DIRECTORY, true, false],
+        [stashUri, 'inode/fifo', Gio.FileType.SPECIAL, true, false],
+        ['sftp://host/share.txt', 'text/plain', Gio.FileType.REGULAR, true, false],
+        [stashUri, 'text/plain', Gio.FileType.REGULAR, false, false],
+    ]) {
+        if (!available) setQuickShareEntry(null);
+        tote._pinned = [uri];
+        tote._records.set(uri, {modified: '0:0', loading: true});
+        const info = new Gio.FileInfo();
+        info.set_file_type(type); info.set_content_type(mime); info.set_display_name('share.txt');
+        info.set_icon(new Gio.ThemedIcon({name: 'text-x-generic'}));
+        tote._metadata(uri, info);
+        assert(tote._records.get(uri).type === type, 'Stash metadata retains the file type for menu eligibility');
+        tote._context(uri, stashRowButton);
+        const menu = tote._contextMenu;
+        const copy = menu.rows.findIndex(row => row.label === (mime === 'image/png' ? 'Copy image' : 'Copy'));
+        const share = menu.rows.findIndex(row => row.label === 'Send to nearby device…');
+        assert((share >= 0) === present && copy >= 0, 'Stash sharing requires an available feature and a local regular file');
+        if (present) {
+            assert(share === copy + 2 && menu.rows[share - 1].label === 'separator' &&
+                menu.rows[share + 1].label === 'separator', 'Stash sharing has its own group after Copy or Copy image');
+            stashPanelClosed = false;
+            await menu.rows[share].callback();
+            assert(menu.closedImmediately && stashShares.at(-1).paths[0] === stashFile.get_path(),
+                'Stash passes the local path after closing its menu');
+        }
+    }
+    assert(stashShares.length === 2, 'both file and image menus dispatch through the entry');
+    setQuickShareEntry({busy: () => false, share() { throw new Error('unexpected share'); }});
+    tote._records.delete(stashUri);
+    tote._context(stashUri, stashRowButton);
+    assert(!tote._contextMenu.rows.some(row => row.label === 'Send to nearby device…'), 'Stash hides sharing until metadata is known');
+} finally {
+    setQuickShareEntry(null);
+    tote._closeContext();
+    await until(() => !tote._closingContexts.size);
+    stashFile.delete(null);
+    stashDirectory.delete(null);
+}
+print('Stash menus: PASS (file/image groups, local regular files, feature availability, close before share)');
+
+// Fake only the D-Bus transport. The real model owns the shared proxies and
+// fans out changes, including initialization after subscribers come and go.
+const batteryProxies = [];
+const modelErrors = [];
+// The model enumerates UPower devices on the connection; this fixture has none to report.
+const proxyGio = {Cancellable: Gio.Cancellable, DBusCallFlags: Gio.DBusCallFlags,
+    DBus: {system: {call() {}}}, DBusProxy: {
+    makeProxyWrapper(xml) {
+        return class Proxy {
+            constructor(bus, name, path, ready, cancellable) {
+                Object.assign(this, {xml, path, ready, cancellable, handlers: new Map(),
+                    IsPresent: true, Percentage: 50, State: 2, OnBattery: true});
+                batteryProxies.push(this);
+            }
+            connectObject(name, callback) { this.handlers.set(name, callback); }
+            disconnectObject() { this.handlers.clear(); }
+            connectSignal(name, callback) { this.handlers.set(name, callback); return name; }
+            disconnectSignal(name) { this.handlers.delete(name); }
+            EnumerateDevicesRemote(callback) { callback([[]], null); }
+            emit() { this.handlers.get('g-properties-changed')?.(); }
+            run_dispose() { this.disposed = true; }
+        };
+    },
+}};
+const modelSource = ['lib/asyncProxy.js', 'lib/batteryModel.js']
+    .map(path => read(path).replace(/^import[^;]+;\n/gmu, '').replaceAll('export ', '')).join('\n');
+const model = new Function('Gio', 'GLib', 'logError', `${modelSource}\nreturn batteryModel;`)(
+    proxyGio, GLib, error => modelErrors.push(error));
+const readState = new Function('GLib', batterySource.replace(/^import[^;]+;\n/gmu, '')
+    .replaceAll('export ', '') + '\nreturn readBatteryState;')(GLib);
+const readings = [];
+const releaseBar = model.ref(() => readings.push(readState(model.device, model.profiles, model.upower)));
+let qsChanges = 0;
+const releaseQS = model.ref(() => qsChanges++);
+assert(batteryProxies.length === 3 && batteryProxies.filter(proxy => proxy.path.endsWith('/DisplayDevice')).length === 1,
+    'both consumers must share exactly one DisplayDevice proxy and one set of supporting proxies');
+for (const proxy of batteryProxies)
+    proxy.ready(proxy, null);
+assert(readings.length === 3 && qsChanges === 3,
+    'initialization must notify all consumers without waiting for a property change');
+model.device.Percentage = 15;
+model.device.emit();
+assert(readings.at(-1).profile === 'error' && qsChanges === 4,
+    'battery percentage changes must fan out to the icon and Quick Settings');
+model.upower.OnBattery = false;
+model.upower.emit();
+assert(readings.at(-1).attribution === 'bolt', 'OnBattery must retain precedence over a lagging Device.State');
+model.profiles.ActiveProfile = 'power-saver';
+model.profiles.emit();
+assert(readings.at(-1).attribution === 'plus', 'power-saver attribution must retain precedence over charging');
+model.profiles.ActiveProfile = 'balanced';
+model.device.State = 5;
+model.device.ChargeThresholdEnabled = true;
+model.device.emit();
+assert(readings.at(-1).attribution === 'defend', 'charge protection must retain its battery attribution');
+releaseQS();
+releaseQS();
+const previousQS = qsChanges;
+assert(!batteryProxies.some(proxy => proxy.disposed), 'independent releases must leave remaining users connected');
+model.device.State = 0;
+model.device.emit();
+assert(readings.at(-1).attribution === 'question' && qsChanges === previousQS,
+    'unknown battery state retains its question glyph and released consumers receive no further callbacks');
+model.device.IsPresent = false;
+model.device.emit();
+assert(readings.at(-1) === null, 'no battery must preserve the stock power icon');
+const staleChange = model.device.handlers.get('g-properties-changed');
+releaseBar();
+assert(batteryProxies.every(proxy => proxy.disposed && proxy.cancellable.is_cancelled() && !proxy.handlers.size) &&
+    !model.device && !model.profiles && !model.upower && !model._users.size,
+    'last unref must cancel initialization, disconnect watches and dispose all proxies');
+const releaseNew = model.ref(() => qsChanges++);
+for (const proxy of batteryProxies.slice(0, 3))
+    proxy.ready(proxy, null);
+staleChange();
+releaseBar();
+assert(qsChanges === previousQS && batteryProxies.length === 6 && model._users.size === 1,
+    'late callbacks and repeated old unrefs must not affect a re-enabled model');
+model.disable();
+releaseNew();
+// AsyncProxy disposes a pending proxy only once its canceled init returns.
+assert(batteryProxies.slice(3).every(proxy => !proxy.disposed && proxy.cancellable.is_cancelled()),
+    'disable must cancel pending initialization without disposing a proxy still initializing');
+for (const proxy of batteryProxies.slice(3))
+    proxy.ready(proxy, new GLib.Error(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED, 'cancelled'));
+assert(batteryProxies.every(proxy => proxy.disposed) && !model._users.size && !modelErrors.length,
+    'extension disable must release all proxies even with outstanding references');
+for (const source of [batterySource, read('features/quickSettings.js')])
+    assert(source.includes('batteryModel.ref(') && source.includes('this._releaseBattery?.()') &&
+        !source.includes('makeProxyWrapper'), 'each feature must acquire and release the shared model');
+print('shared battery: PASS (one proxy, initialization, fan-out, behavior, independent releases, cancellation, disable)');

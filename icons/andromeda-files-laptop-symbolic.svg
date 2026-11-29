@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <!-- Andromeda laptop in Adwaita's symbolic weight (2 px outline), for the Files sidebar and path bar. -->
+  <path fill="#2e3436" d="M4 2C2.895 2 2 2.895 2 4v6c0 .552.448 1 1 1h10c.552 0 1-.448 1-1V4c0-1.105-.895-2-2-2zm0 2h8v5H4z"/>
+  <path fill="#2e3436" d="M1 12h14c.552 0 1 .448 1 1s-.448 1-1 1H1c-.552 0-1-.448-1-1s.448-1 1-1z"/>
+</svg>

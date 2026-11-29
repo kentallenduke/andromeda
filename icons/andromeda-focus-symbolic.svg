@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="1.71 2.15 16.6 16.6">
+  <!-- ChromeOS Focus mode lamp, converted from Chromium ash/resources/vector_icons/focus_mode_lamp.icon
+       (Copyright 2023 The Chromium Authors, BSD-style license; see NOTICE.md). The viewBox is cropped
+       around the glyph so it fills the top bar's 16 px icon box like the other status icons. -->
+  <path fill="#222222" fill-rule="evenodd" d="M9.13 17.98V16.12H2.39V17.98H9.13Z
+    M15.23 7.74H12.76V4.77H14.18L15.23 7.74Z
+    M6.5 15.12V7.11C6.5 6.99 6.54 6.9 6.61 6.83C6.68 6.75 6.78 6.72 6.89 6.72H10.9V8.86
+    C10.9 9.06 10.97 9.24 11.12 9.38C11.26 9.53 11.44 9.6 11.64 9.6H16.85
+    C17.09 9.6 17.3 9.5 17.46 9.3C17.61 9.08 17.63 8.84 17.52 8.6L15.93 4.11
+    C15.78 3.75 15.56 3.46 15.25 3.24C14.93 3.02 14.58 2.91 14.2 2.91H12.76
+    C12.3 2.91 11.91 3.06 11.58 3.37C11.24 3.66 11.04 4.03 10.98 4.46V4.86H6.98
+    C6.33 4.86 5.77 5.09 5.32 5.56C4.85 6.01 4.62 6.56 4.62 7.2V15.12H6.5Z"/>
+</svg>

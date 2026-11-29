@@ -1,0 +1,12 @@
+[
+  ["[device]\n# wifi.backend=wpa_supplicant\n", true],
+  ["[device]\nwifi.backend = wpa_supplicant\n[device-wlan]\nwifi.backend=wpa_supplicant\n", true],
+  ["[device-andromeda-qs]\nwifi.backend=wpa_supplicant\n", true],
+  ["[connection]\nwifi.backend=iwd\n[device]\n# wifi.backend=iwd\n", true],
+  ["[device]\nwifi.backend=iwd\n", false],
+  ["[device.aqsd0]\nmatch-device=interface-name:aqsd0\nwifi.backend=iwd\n", false],
+  ["[device-unrelated]\nmatch-device=interface-name:wlan9\nwifi.backend=iwd\n", false],
+  ["[device-other]\nwifi.backend=unexpected\n", false],
+  ["[device-empty]\nwifi.backend=\n", false],
+  ["[device-andromeda-qs]\nwifi.backend=iwd\n", false]
+]

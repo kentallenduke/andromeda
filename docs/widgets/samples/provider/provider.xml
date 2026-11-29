@@ -1,0 +1,18 @@
+<node><interface name="org.gnome.Andromeda.WidgetProvider1">
+  <method name="GetLayout">
+    <arg type="s" direction="in"/><arg type="s" direction="in"/>
+    <arg type="(ii)" direction="in"/><arg type="a{sv}" direction="in"/>
+    <arg type="s" direction="out"/>
+  </method>
+  <method name="Activate">
+    <arg type="s" direction="in"/><arg type="s" direction="in"/>
+    <arg type="s" direction="in"/><arg type="a{sv}" direction="in"/>
+  </method>
+  <method name="InstanceAdded">
+    <arg type="s" direction="in"/><arg type="s" direction="in"/>
+    <arg type="a{sv}" direction="in"/>
+  </method>
+  <method name="InstanceRemoved">
+    <arg type="s" direction="in"/><arg type="s" direction="in"/>
+  </method>
+</interface></node>

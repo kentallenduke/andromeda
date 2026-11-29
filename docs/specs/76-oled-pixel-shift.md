@@ -1,0 +1,139 @@
+# 76. OLED pixel shift
+
+User request 2026-11-20. Andromeda's always-visible chrome (36 dp top bar, taskbar, home-screen
+icons and widgets) is the classic OLED burn-in pattern. GNOME 51 and Mutter have no burn-in
+protection (only idle blank/dim and dark style), and ChromeOS has none for its shelf. Android
+does: SystemUI's `BurnInHelperKt` moves always-on content along a slow zigzag. Andromeda
+adopts that idea for its chrome, on by default for monitors it detects as OLED, with a toggle.
+
+Already covered elsewhere, not rebuilt here: taskbar autohide (`taskbar-always-show` = false,
+spec 10), dark theme schedule (spec 66), 15 s lock-screen blank (07 Rev 32), bars hide in
+fullscreen (24 Rev 15/16).
+
+## Reference values (Googlebook SystemUI, `doze/util/BurnInHelperKt`)
+
+```java
+getBurnInOffset(amplitude, xAxis) =
+    (int) zigzag(System.currentTimeMillis() / 60000f, amplitude, xAxis ? 43f : 271f);
+zigzag(t, amplitude, period): f = (t % period) / (period / 2); if (f > 1) f = 2 - f;
+    return lerp(0, amplitude, f);
+```
+
+Android's AOD amplitudes are 8 dp (x) and 50 dp (y), meant for a clock on a black screen. Chrome
+that sits in a 36 dp bar can't move that far. Andromeda uses the same zigzag with:
+
+- five whole-px positions per axis with equal dwell, centered:
+  `offset = min(4, floor(zigzag(tMinutes, 5, period))) - 2`, so each axis takes -2…+2 logical px
+  and each value holds for a fifth of every half period. (Android's `(int) zigzag(t, 4, P)`
+  reaches +2 only at the exact peak, which a timer can skip; found in review.)
+- periods 43 min (x) and 67 min (y). They are coprime, so the path covers the 5×5 box. Android's
+  271 min y period would leave y nearly still across a working day.
+- `tMinutes` = wall clock (`GLib.get_real_time() / 60e6`), so the position is stateless: after a
+  suspend or unlock, it is recomputed, not resumed.
+
+## Part A. OLED detection (`lib/oledDetect.js`, new)
+
+Pure parsing plus a reader, using GLib/Gio only (no St, Clutter, Meta, Main), so `prefs.js` can
+import it too.
+
+- `parseEdid(bytes) -> {oled: boolean, signal: string|null, vendor, product, name}`. Look at,
+  in order, and stop at the first hit:
+  1. **DisplayID 1.3 Display Device Data block** (tag `0x0C`): Display Device Technology byte,
+     `(tech & 0xF0) === 0x50` "Organic LED/OEL".
+  2. **DisplayID 2.x Display Parameters block** (tag `0x21`): byte `0x1E`,
+     `((b >> 4) & 0x07) === 2` "Organic LED".
+  3. **AMD FreeSync vendor-specific data block** in a CTA-861 extension (OUI `0x00001A`),
+     version >= 3, Flags 5 byte `(b >> 6) === 2` "Display is OLED".
+  4. **Known-panel table** (`lib/oledPanels.js`, a small array of `{vendor, namePrefix}` or
+     `{vendor, product}`). Start with Samsung Display laptop AMOLED panels: PNP `SDC`, monitor
+     name descriptor starting `ATNA`. Only add entries with a source; note it in a comment.
+  5. A monitor name descriptor containing `OLED` (case-insensitive).
+  DisplayID may be an EDID extension block (tag `0x70`) or a standalone blob. Byte offsets and
+  payload pointers must match edid-decode (`parse_displayid_display_device`,
+  `parse_displayid_parameters_v2`, `cta_amd`). Its `x` points at the data block's tag byte, so
+  `0x1E` counts from the tag, header included. Verified on the user's laptop (Dell XPS 13, LG
+  `LP134WQ…`): its DisplayID 2.0 extension's `0x21` block (32 bytes with header) has
+  `b[0x1E] = 0x13`, technology 1 = Active Matrix LCD. Truncated or malformed blocks are skipped,
+  never throw. A DisplayID 2 block that declares LCD (1) is a definite "not OLED": later
+  signals don't override it. [edid-decode source](https://github.com/gjasny/v4l-utils/tree/master/utils/edid-decode)
+- sysfs `edid` files `stat` as size 0; read to EOF, don't trust the size.
+- Rejected: an HDR static-metadata "min luminance near 0" heuristic. Many LCD EDIDs leave it 0,
+  and mini-LED reports near-black too.
+- `readConnectorEdid(connector, cancellable)`: async read of `/sys/class/drm/card*-<connector>/edid`
+  through `Gio.File` (`load_contents_async`). Enumerate `/sys/class/drm` asynchronously; empty,
+  missing or unreadable files mean "not OLED".
+- **Shell side** (`features/pixelShift.js`): map each `Main.layoutManager.monitors[i]` to its
+  connector. Use Mutter's monitor objects if they're introspectable in Mutter 51 (check
+  `/usr/lib64/mutter-51` typelib: `global.backend.get_monitor_manager()` and per-monitor
+  `get_connector()` / logical monitor). Otherwise call `org.gnome.Mutter.DisplayConfig`
+  `GetCurrentState` asynchronously and match logical monitors by geometry. Re-detect on
+  `Main.layoutManager` `monitors-changed`, deferred to an idle, cancelling any read in flight.
+  Cache results per connector + vendor + product + serial.
+- `tools/oled-detect.js` (`gjs -m`): prints each connector with vendor, product, name, verdict
+  and the signal that decided it. The user runs it on their desktop's OLED monitor; a miss there
+  means a new table entry, not a new heuristic.
+
+## Part B. Pixel shift (`features/pixelShift.js`, new)
+
+- Key `burn-in-shift-enabled` (b, default `true`). Summary `Pixel shift on OLED displays`.
+  On means "shift on monitors detected as OLED". Nothing shifts on a monitor not detected as
+  OLED, whatever the key says. Feature modes: `user` only (not `unlock-dialog`, the lock screen
+  blanks after 15 s; not `gdm`).
+- What moves, by the same (x, y) offset per monitor, as `translation_x/y = offset * scale_factor`
+  (`St.ThemeContext...scale_factor`, whole px; AGENTS.md display-scale rules), set instantly with
+  no ease:
+  - **Top bar** on that monitor: the content boxes (`Main.panel._leftBox`, `_centerBox`,
+    `_rightBox`, or Andromeda's own wrappers if it replaced them). **Never** `Main.panel` or
+    `Main.layoutManager.panelBox`: `features/battery.js`, `features/iconChip.js`,
+    `features/quickSharePanelBase.js` treat `Main.panel.translation_y !== 0` as "panel hidden",
+    and `lib/startupChrome.js` and the shade reveal / fullscreen slide own those translations.
+  - **Taskbar** on that monitor: its contents (launcher pill, app icons, tray), never the bar
+    container. Autohide owns the container's translation (`features/taskbar.js`, "Autohide
+    changes translation only"), and drag motion and the unlock animation (`unlockItems()`) set
+    translation on items. If no actor has a free translation, add one Andromeda-owned wrapper.
+  - **Home screen**: the desktop icon grid and the widget layer on that monitor
+    (`features/desktop.js`, widgets). Hit testing, drop outlines and drag start positions must
+    line up with what's painted. The unlock rings animate items, so shift a container, not items.
+  - Audit every other writer of `translation_x/y` on each chosen actor and list them in the commit
+    message. Exactly one owner per actor.
+- What doesn't move: windows, wallpaper, bar and taskbar backgrounds, scrims (spec 71), screen
+  corners, popups and menus (transient; BoxPointers follow their source actor's transformed
+  position, check that), OSDs, notifications, lock and login screens. Struts and work areas
+  don't change: translation never changes allocation.
+- **Scheduling**: one `GLib.timeout_add(GLib.PRIORITY_LOW, ...)` to the next instant either axis's
+  whole-px value changes, computed from the zigzag (about every 4.3 min for x, 6.7 min for y), then
+  re-armed. No periodic tick (USER RULE: no polling). No source at all when the key is off, no
+  monitor is OLED, the session is locked, or every OLED monitor is blanked or in fullscreen. On
+  unlock / un-blank / monitors-changed, recompute and apply at once.
+- Off (key false, feature disabled, monitor no longer OLED): restore translation 0 on every actor
+  it shifted; remove the source; disconnect everything (`connectObject(..., this)`).
+- Large Text, scales 1, 1.667 and 2: offsets are logical px × `scale_factor`, so at 1.667 they are
+  whole logical px (≈1.67 physical); never multiply by the fractional monitor scale.
+
+## Part C. Settings row (`prefsPages.js`)
+
+- Appearance page, new group `Display` after `Top bar`: `Adw.SwitchRow` title `Pixel shift`,
+  subtitle `Moves the top bar, taskbar and home screen by a few pixels over time on OLED
+  displays to prevent burn-in`. Bound to `burn-in-shift-enabled`.
+- The row uses `lib/oledDetect.js` (async, on `map` per AGENTS.md GTK4 rule) to append a second
+  line: `OLED display detected: <name>` (comma-separated if several) or `No OLED display detected`.
+  The row stays sensitive either way.
+- Add the row to drawer search (spec 65) like other switch rows.
+- Schema key in `schemas/org.gnome.shell.extensions.andromeda.gschema.xml`;
+  `glib-compile-schemas --strict --dry-run schemas/` passes. American English everywhere.
+
+## Checks
+
+- `tools/oled-detect-test.js` (gjs): synthetic EDID fixtures, built in the test, for each
+  signal 1–5, a plain IPS LCD EDID (negative), truncated blocks, a DisplayID extension block and a
+  standalone DisplayID blob. **No real EDIDs in the repo**: they carry panel serial numbers.
+- `tools/pixel-shift-test.js`: zigzag values match the Java formula at sample times; offsets stay
+  within -2…+2; next-change computation never returns a time in the past or less than 1 s ahead.
+- Targeted probe step: a test hook marks the probe monitor as OLED; assert the top bar boxes,
+  taskbar contents and desktop grid get the same whole-px translation, `Main.panel.translation_y`
+  stays 0, the work area is unchanged, the source is removed when the key is set false in the
+  probe's own settings backend (never `gsettings`), and no CRITICAL appears. Scale 1 and 2.
+- Real checks (user): run `gjs -m tools/oled-detect.js` on the laptop (expect not OLED: LG
+  `LP134WQ…` IPS) and on the desktop OLED monitor (expect OLED; if not, report the printed
+  vendor/product/name for the table). Open Settings > Appearance > Pixel shift and confirm the
+  detection line.

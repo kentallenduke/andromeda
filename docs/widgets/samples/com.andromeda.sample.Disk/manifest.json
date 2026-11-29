@@ -1,0 +1,24 @@
+{
+  "format": 1,
+  "id": "com.andromeda.sample.Disk",
+  "name": "Disk",
+  "description": "Sample storage meters in your wallpaper colors",
+  "author": "Andromeda",
+  "version": "1.0",
+  "group": "Andromeda samples",
+  "icon": "application-x-addon-symbolic",
+  "spans": [
+    2,
+    2
+  ],
+  "minSpans": [
+    2,
+    1
+  ],
+  "maxSpans": [
+    4,
+    2
+  ],
+  "keepAspect": false,
+  "layout": "layout.json"
+}

@@ -1,0 +1,8 @@
+{
+  "uuid": "andromeda-test@kent",
+  "name": "Andromeda Test",
+  "description": "A fake Andromeda first-run setup that changes nothing",
+  "shell-version": ["50", "51"],
+  "session-modes": ["user"],
+  "version": 1
+}

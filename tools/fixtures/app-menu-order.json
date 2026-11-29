@@ -1,0 +1,15 @@
+[
+  {"id": "open", "label": "Open", "icon": "document-open-symbolic", "group": 1, "surfaces": ["files"]},
+  {"id": "new-window", "label": "New Window", "icon": "andromeda-new-window-symbolic", "group": 1, "surfaces": ["drawer", "files"]},
+  {"id": "shortcuts", "label": "Shortcuts", "icon": "system-run-symbolic", "group": 1, "surfaces": ["drawer", "files"]},
+  {"id": "add-to-taskbar", "label": "Add to Taskbar", "icon": "andromeda-pin-symbolic", "group": 2, "surfaces": ["drawer", "files"]},
+  {"id": "remove-from-taskbar", "label": "Remove from Taskbar", "icon": "andromeda-unpin-symbolic", "group": 2, "surfaces": ["drawer", "files"]},
+  {"id": "add-to-home", "label": "Add to home screen", "icon": "andromeda-add-to-home-symbolic", "group": 2, "surfaces": ["drawer"]},
+  {"id": "rename", "label": "Rename…", "icon": "andromeda-rename-symbolic", "group": 2, "surfaces": ["drawer", "files"]},
+  {"id": "change-icon", "label": "Change Icon…", "icon": "image-x-generic-symbolic", "group": 2, "surfaces": ["drawer", "files"]},
+  {"id": "reset", "label": "Reset Name and Icon", "icon": "andromeda-reset-symbolic", "group": 2, "surfaces": ["drawer", "files"]},
+  {"id": "app-info", "label": "App info", "icon": "andromeda-properties-symbolic", "group": 3, "surfaces": ["drawer", "files"]},
+  {"id": "storage", "label": "Storage…", "icon": "drive-harddisk-symbolic", "group": 3, "surfaces": ["files"]},
+  {"id": "uninstall", "label": "Uninstall…", "icon": "user-trash-symbolic", "group": 3, "surfaces": ["drawer", "files"]},
+  {"id": "close", "label": "Close", "icon": "andromeda-close-symbolic", "group": 4, "surfaces": ["drawer", "files"]}
+]

@@ -1,0 +1,5 @@
+{
+  "helper": "@ADMIN_HELPER@",
+  "extension": "@EXTENSION_DIR@",
+  "greeter-assets": "@GREETER_ASSETS_DIR@"
+}

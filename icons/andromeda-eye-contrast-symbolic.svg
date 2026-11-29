@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <defs>
+    <clipPath id="eye">
+      <path clip-rule="evenodd" d="M0 0H16V16H0ZM4.4 7.667a3.6 3.6 0 1 0 7.2 0a3.6 3.6 0 1 0-7.2 0Z"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#eye)">
+    <path fill="#bebebe" transform="scale(0.016667) translate(0 960)" d="M216-283Q98-366 40-500q58-134 176-217t264-83q146 0 264 83t176 217q-58 134-176 217t-264 83q-146 0-264-83Z"/>
+  </g>
+  <path fill="#bebebe" fill-rule="evenodd" d="M5.1 7.667a2.9 2.9 0 1 0 5.8 0a2.9 2.9 0 1 0-5.8 0ZM6 7.667a2 2 0 1 0 4 0a2 2 0 1 0-4 0Z"/>
+  <path fill="#bebebe" d="M8 5.667A2 2 0 0 0 8 9.667Z"/>
+</svg>

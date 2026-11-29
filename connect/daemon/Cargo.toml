@@ -1,0 +1,36 @@
+[package]
+name = "andromeda-connectd"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+connect-test = []
+
+[dependencies]
+andromeda-connect-proto = { path = "../proto" }
+andromeda-connect-quickshare = { path = "../quickshare" }
+prost = { version = "0.14", default-features = false, features = ["derive", "std"] }
+tokio = { workspace = true, features = ["process"] }
+zbus.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-journald.workspace = true
+tracing-subscriber.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
+rcgen.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+http-body-util = { workspace = true, features = ["channel"] }
+rustls-pki-types = { version = "1", features = ["std"] }
+ring = "0.17"
+socket2 = { version = "0.6", features = ["all"] }
+libc = "0.2"
+pem = "4"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+zbus = { workspace = true, features = ["p2p"] }

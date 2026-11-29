@@ -1,0 +1,12 @@
+# Regenerates connect/quickshare/src/proto/*.rs (NETWORK REQUIRED; not in the workspace).
+# cargo run --release --manifest-path tools/quickshare-proto-gen/Cargo.toml -- connect/quickshare/proto OUT
+# then copy OUT/<pkg>.rs to connect/quickshare/src/proto/<pkg with _>.rs
+[package]
+name = "quickshare-proto-gen"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+prost-build = "0.14"
+protox = "0.9"
+
+[workspace]

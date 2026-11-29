@@ -1,0 +1,17 @@
+{
+  "uuid": "andromeda@kent",
+  "name": "Andromeda",
+  "description": "An Android-style desktop for GNOME, with wallpaper-based dynamic color",
+  "shell-version": [
+    "50",
+    "51"
+  ],
+  "version": 1,
+  "version-name": "1.0 Beta",
+  "session-modes": [
+    "user",
+    "unlock-dialog",
+    "gdm"
+  ],
+  "settings-schema": "org.gnome.shell.extensions.andromeda"
+}

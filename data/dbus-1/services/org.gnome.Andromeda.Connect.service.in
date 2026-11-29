@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.gnome.Andromeda.Connect
+Exec=@LIBEXECDIR@/andromeda-connectd
+SystemdService=andromeda-connectd.service

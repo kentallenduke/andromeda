@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Contacts probe
+Exec=/usr/bin/true
+Icon=avatar-default-symbolic

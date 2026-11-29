@@ -1,0 +1,3100 @@
+import Atk from 'gi://Atk';
+import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
+import GioUnix from 'gi://GioUnix';
+import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
+import Meta from 'gi://Meta';
+import Pango from 'gi://Pango';
+import Shell from 'gi://Shell';
+import St from 'gi://St';
+
+import {adjustAnimationTime} from 'resource:///org/gnome/shell/misc/animationUtils.js';
+import * as ParentalControlsManager from 'resource:///org/gnome/shell/misc/parentalControlsManager.js';
+import * as SignalTracker from 'resource:///org/gnome/shell/misc/signalTracker.js';
+import * as DND from 'resource:///org/gnome/shell/ui/dnd.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
+import {loadRemoteSearchProviders} from 'resource:///org/gnome/shell/ui/remoteSearch.js';
+
+import {appIcon} from '../lib/appIconOverrides.js';
+import {stableTree} from '../lib/a11y.js';
+import {ensureAboutComputerDesktopEntry, ensureSettingsDesktopEntry} from '../lib/settingsDesktopEntry.js';
+import {SETTINGS_INDEX} from '../lib/settingsIndex.js';
+import {hasNautilusPythonAsync} from '../lib/toteScripts.js';
+import {SYSTEM_TOGGLES} from '../lib/systemSettings.js';
+import {activateTile, watchTiles} from '../lib/qsTileWatch.js';
+import {isLightShell, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
+import {cubicBezier, setTimelineBezier} from '../lib/easing.js';
+import {IconPlate} from '../lib/iconPlate.js';
+import {DrawerSurface} from '../lib/drawerSurface.js';
+import {DrawerMotionTrace} from '../lib/drawerMotionTrace.js';
+import {guardAppDrag} from '../lib/appDrag.js';
+import {addGroupedMenuShadow} from '../lib/groupedMenu.js';
+import {RevealBounds, RoundedClip} from '../lib/roundedClip.js';
+import {SEARCH_ENGINES, WebSuggestions} from '../lib/webSuggestions.js';
+import {TouchSwipe} from '../lib/touchSwipe.js';
+import {TaskbarAppMenu, destroyMenuAfterPaint, flushPendingMenus} from './taskbar.js';
+import {confirmEmptyTrash} from '../lib/trash.js';
+import {taskbarEdge, sideDrawerGeometry} from '../lib/taskbarGeometry.js';
+import {largeTextEnabled, wholeLineHeight} from '../lib/textLayout.js';
+import {motionTime, easeActor, STANDARD, EMPHASIZED_DECELERATE, EMPHASIZED_ACCELERATE,
+    STANDARD_DECELERATE, STANDARD_ACCELERATE} from '../lib/motion.js';
+
+const CELL_SIZE = 96;
+const GUTTER = 12;
+const SIDE_PADDING = 24 - GUTTER / 2;
+const ROW_HEIGHT = CELL_SIZE + GUTTER;
+const SEARCH_TOP = 42;
+const SEARCH_HEIGHT = 52;
+const CONTENT_TOP = SEARCH_TOP + SEARCH_HEIGHT + 16;
+const RESULTS_TOP = SEARCH_TOP + SEARCH_HEIGHT + 12;
+const SCROLL_FADE_HEIGHT = 24;
+const FAST_SCROLL_CURVE = [0.42, 0, 0.58, 1];
+const standard = cubicBezier(...STANDARD);
+const accelerate = cubicBezier(...EMPHASIZED_ACCELERATE);
+const decelerate = cubicBezier(0.05, 0.7, 0.1, 1);
+// Interpolators.EMPHASIZED: two cubics meeting at (1/6, 0.4).
+const emphasized = value => value < 1 / 6
+    ? 0.4 * accelerate(value * 6) : 0.4 + 0.6 * decelerate((value - 1 / 6) * 6 / 5);
+// Clutter smooth-scroll units to pixels, as in Shell's ScrollGesture.
+const SCROLL_MULTIPLIER = 10;
+// Remote GNOME providers use search.js's debounce; local app matching is immediate.
+const SEARCH_DELAY = 150;
+const FILES_ID = 'org.gnome.Nautilus.desktop';
+const SETTINGS_ID = 'org.gnome.Settings.desktop';
+
+Gio._promisify(Gio.AppInfo, 'get_default_for_uri_scheme_async');
+
+function normalize(text) {
+    return GLib.utf8_normalize(text, -1, GLib.NormalizeMode.ALL).replace(/\p{M}/gu, '');
+}
+
+function indexText(name) {
+    const normalized = normalize(name);
+    const folded = normalized.toLowerCase();
+    // Keep case until boundaries have been found: lowercasing first loses camelCase.
+    const wordStarts = [];
+    const characters = Array.from(normalized);
+    for (let i = 1; i < characters.length; i++) {
+        const previous = characters[i - 1];
+        const current = characters[i];
+        const boundary = /[^\p{L}\p{N}]/u.test(previous) ||
+            /\p{Ll}/u.test(previous) && /\p{Lu}/u.test(current) ||
+            /\p{L}/u.test(previous) && /\p{Nd}/u.test(current) ||
+            /\p{Nd}/u.test(previous) && /\p{L}/u.test(current);
+        if (boundary)
+            wordStarts.push(characters.slice(i).join('').toLowerCase());
+    }
+    return {folded, wordStarts};
+}
+
+function matchRank({folded, wordStarts}, query, han) {
+    if (folded === query)
+        return 0;
+    if (folded.startsWith(query))
+        return 1;
+    return (han ? folded.includes(query) : wordStarts.some(word => word.startsWith(query))) ? 2 : -1;
+}
+
+export function compareApps(a, b) {
+    return compareNames(a.get_name(), b.get_name(), a.get_id(), b.get_id());
+}
+
+function compareNames(a, b, aId, bId) {
+    return a.localeCompare(b, undefined, {sensitivity: 'base', numeric: true}) ||
+        aId.localeCompare(bId);
+}
+
+export function matchItems(items, query, limit, getName, getKeywords, compare = (a, b) =>
+    compareNames(getName(a), getName(b), a.id, b.id)) {
+    return matchIndex(items.map(item => indexItem(item, getName(item), getKeywords(item))),
+        query, limit, compare);
+}
+
+function indexItem(item, name, keywords) {
+    return {item, name: indexText(name), keywords: keywords.map(indexText)};
+}
+
+function matchIndex(index, query, limit, compare) {
+    const foldedQuery = normalize(query).toLowerCase();
+    const han = /\p{Script=Han}/u.test(foldedQuery);
+    const ranked = [[], [], []];
+    const unmatched = [];
+    for (const entry of index) {
+        const rank = matchRank(entry.name, foldedQuery, han);
+        if (rank >= 0)
+            ranked[rank].push(entry.item);
+        else
+            unmatched.push(entry);
+    }
+    const matches = [];
+    for (const group of ranked) {
+        if (compare)
+            group.sort(compare);
+        matches.push(...group.slice(0, limit - matches.length));
+        if (matches.length === limit)
+            return matches;
+    }
+    if (matches.length < limit && Array.from(query).length >= 3) {
+        const extra = unmatched.filter(({keywords}) =>
+            keywords.some(keyword => matchRank(keyword, foldedQuery, han) >= 0)).map(({item}) => item);
+        if (compare)
+            extra.sort(compare);
+        matches.push(...extra.slice(0, limit - matches.length));
+    }
+    return matches;
+}
+
+function label(text, styleClass = '') {
+    const actor = new St.Label({text, style_class: styleClass,
+        x_expand: true, y_align: Clutter.ActorAlign.CENTER});
+    actor.clutter_text.set_single_line_mode(true);
+    actor.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+    return actor;
+}
+
+const DrawerAppCaption = GObject.registerClass(
+class DrawerAppCaption extends St.Label {
+    vfunc_get_preferred_height(width) {
+        if (!largeTextEnabled())
+            return super.vfunc_get_preferred_height(width);
+        const content = this.get_parent();
+        const iconHeight = content.get_first_child().get_preferred_height(-1)[1];
+        const spacing = content.get_theme_node().get_length('spacing');
+        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        // Reserve the same caption area for each cell so the icons stay aligned.
+        const budget = Math.max(0, ROW_HEIGHT * scale - iconHeight - spacing);
+        return [budget, budget];
+    }
+
+    vfunc_allocate(box) {
+        if (!largeTextEnabled()) {
+            super.vfunc_allocate(box);
+            return;
+        }
+        this.set_allocation(box);
+        const content = this.get_theme_node().get_content_box(box);
+        const height = wholeLineHeight(this, content.get_width(), content.get_height(), Infinity,
+            Pango.WrapMode.WORD_CHAR);
+        content.y2 = content.y1 + height;
+        this.clutter_text.allocate(content);
+    }
+
+    vfunc_paint(context) {
+        // Pango still draws a first line at zero height.
+        if (this.clutter_text.allocation.get_height() > 0)
+            super.vfunc_paint(context);
+    }
+});
+
+const ResultTextLayout = GObject.registerClass(
+class ResultTextLayout extends Clutter.LayoutManager {
+    vfunc_get_preferred_width() {
+        // The expanding text slot takes the width left by the icon and controls.
+        return [0, 0];
+    }
+
+    vfunc_get_preferred_height(container, forWidth) {
+        const height = Math.max(...container.get_children().map(child => child.get_preferred_height(forWidth)[1]));
+        return [height, height];
+    }
+
+    vfunc_allocate(container, box) {
+        const children = container.get_children();
+        const [title, subtitle] = children;
+        const [width, height] = box.get_size();
+        const [, titleWidth] = title.get_preferred_width(-1);
+        const subtitleWidth = subtitle?.get_preferred_width(-1)[1] ?? 0;
+        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        // Keep the subtitle beside a short title; give it room before ellipsizing the title.
+        const subtitleSpace = Math.min(subtitleWidth, Math.max(0, width - 16 * scale));
+        const widths = [Math.min(titleWidth, width - subtitleSpace)];
+        widths.push(Math.min(subtitleWidth, width - widths[0]));
+        const rtl = container.get_text_direction() === Clutter.TextDirection.RTL;
+        let x = 0;
+        children.forEach((child, index) => {
+            const [, naturalHeight] = child.get_preferred_height(widths[index]);
+            const h = Math.min(height, Math.ceil(naturalHeight));
+            const left = box.x1 + (rtl ? width - x - widths[index] : x);
+            const childBox = new Clutter.ActorBox();
+            childBox.set_origin(Math.round(left), Math.round(box.y1 + (height - h) / 2));
+            childBox.set_size(Math.round(left + widths[index]) - Math.round(left), Math.round(h));
+            child.allocate(childBox);
+            x += widths[index];
+        });
+    }
+});
+
+const DrawerFastScroller = GObject.registerClass(
+class DrawerFastScroller extends St.Widget {
+    _init(drawer) {
+        super._init({reactive: true, style_class: 'andromeda-drawer-fast-scroll', visible: false});
+        this._drawer = drawer;
+        this._targetSection = null;
+        this._highlightedButton = null;
+        this._highlightId = 0;
+        this.add_accessible_state(Atk.StateType.HORIZONTAL);
+        this._track = new St.Widget({style_class: 'andromeda-drawer-scroll-track'});
+        this._thumb = new St.Widget({style_class: 'andromeda-drawer-scroll-thumb'});
+        this._popup = new St.Label({style_class: 'andromeda-drawer-scroll-letter',
+            visible: false, opacity: 0, x_align: Clutter.ActorAlign.CENTER});
+        for (const actor of [this._track, this._thumb, this._popup])
+            this.add_child(actor);
+        const adjustment = drawer._scroll.vadjustment;
+        adjustment.connectObject('notify::value', () => this.queueSync(),
+            'notify::upper', () => this.queueSync(),
+            'notify::page-size', () => this.queueSync(), this);
+        this.connectObject('event', (_actor, event) => this._event(event), 'destroy', () => {
+            this._clearHighlight(false);
+            this._grab?.dismiss();
+            if (this._syncId)
+                GLib.source_remove(this._syncId);
+            adjustment.disconnectObject(this);
+        }, this);
+    }
+
+    _event(event) {
+        const type = event.type();
+        if (type === Clutter.EventType.TOUCH_BEGIN ||
+            type === Clutter.EventType.BUTTON_PRESS && event.get_button() === 1) {
+            const [, y] = event.get_coords();
+            const [, top] = this.get_transformed_position();
+            if (this._grab || y < top + this._thumb.y ||
+                y > top + this._thumb.y + this._thumb.height)
+                return Clutter.EVENT_PROPAGATE;
+            this._offset = y - top - this._thumb.y;
+            this._grab = global.stage.grab(this);
+            const value = this._drawer._scroll.vadjustment.value;
+            const section = this._drawer._scrollSections.findLast(item =>
+                item.row * ROW_HEIGHT * this._scale <= value);
+            this._popup.text = section?.name ?? '';
+            this._popup.y = Math.clamp(this._thumb.y - 24 * this._scale,
+                0, Math.max(0, this.height - this._popup.height));
+            this._setActive(true);
+            this._selectSection(section);
+            return Clutter.EVENT_STOP;
+        }
+        if (type === Clutter.EventType.MOTION || type === Clutter.EventType.TOUCH_UPDATE) {
+            if (!this._grab)
+                return Clutter.EVENT_PROPAGATE;
+            const [, y] = event.get_coords();
+            const [, top] = this.get_transformed_position();
+            const fraction = Math.clamp((y - top - this._offset) /
+                Math.max(1, this.height - this._thumb.height), 0, 1);
+            const sections = this._drawer._scrollSections;
+            const section = sections[Math.min(sections.length - 1, Math.floor(fraction * sections.length))];
+            if (section) {
+                this._selectSection(section);
+                this._thumb.y = fraction * (this.height - this._thumb.height);
+                this._popup.text = section.name;
+                this._popup.y = Math.clamp(this._thumb.y - 24 * this._scale,
+                    0, Math.max(0, this.height - this._popup.height));
+            }
+            return Clutter.EVENT_STOP;
+        }
+        if ([Clutter.EventType.BUTTON_RELEASE, Clutter.EventType.TOUCH_END,
+            Clutter.EventType.TOUCH_CANCEL].includes(type)) {
+            if (!this._grab)
+                return Clutter.EVENT_PROPAGATE;
+            this.stop();
+            return Clutter.EVENT_STOP;
+        }
+        return Clutter.EVENT_PROPAGATE;
+    }
+
+    _selectSection(section) {
+        if (!this._grab || !section || this._targetSection === section)
+            return;
+        this._clearHighlight();
+        this._targetSection = section;
+        const adjustment = this._drawer._scroll.vadjustment;
+        const max = Math.max(0, adjustment.upper - adjustment.page_size);
+        adjustment.remove_transition('value');
+        adjustment.value = Math.min(max, section.row * ROW_HEIGHT * this._scale);
+        // Section scrolling is immediate. Let its adjustment notifications settle
+        // before activating, and discard letters passed over in the same frame.
+        this._highlightId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._highlightId = 0;
+            if (this._grab && this._targetSection === section) {
+                const button = this._drawer._appButtons.get(section.id);
+                if (button) {
+                    this._highlightedButton = button;
+                    this._scaleButton(button, true);
+                }
+            }
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _scaleButton(button, active, animate = true) {
+        const settings = St.Settings.get();
+        const duration = animate && settings.enable_animations &&
+            settings.reducedMotion !== St.ReducedMotion.REDUCE ? (active ? 225 : 275) : 0;
+        easeActor(button, {scale_x: active ? 1.15 : 1, scale_y: active ? 1.15 : 1, duration}, FAST_SCROLL_CURVE);
+    }
+
+    _clearHighlight(animate = true) {
+        if (this._highlightId)
+            GLib.source_remove(this._highlightId);
+        this._highlightId = 0;
+        this._targetSection = null;
+        if (this._highlightedButton)
+            this._scaleButton(this._highlightedButton, false, animate);
+        this._highlightedButton = null;
+    }
+
+    configure(width, height, scale) {
+        this._scale = scale;
+        // Keep the 58px touch target. The idle thumb ends 8px inside
+        // the straight card edge; the track stops before its bottom radius.
+        this.set_position(width - (8 + 34) * scale, 14 * scale);
+        this.set_size(58 * scale, Math.max(0, height - (14 + 28) * scale));
+        this._track.set_position(27 * scale, 0);
+        this._track.set_size(6 * scale, this.height);
+        this._thumb.set_position(26 * scale, 0);
+        this._thumb.set_size(8 * scale, Math.min(52 * scale, this.height));
+        this._popup.set_position(-40 * scale, 0);
+        this._popup.set_size(58 * scale, 48 * scale);
+        this.queueSync();
+    }
+
+    queueSync() {
+        if (this._syncId)
+            return;
+        this._syncId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._syncId = 0;
+            const adjustment = this._drawer._scroll.vadjustment;
+            const max = adjustment.upper - adjustment.page_size;
+            this.visible = this._drawer._grid.visible && max > 0 && this.height > 0;
+            this.opacity = this._drawer._grid.opacity;
+            this.reactive = this.visible && this.opacity === 255 &&
+                !this._drawer._terms.length && !this._drawer._searchTimeline;
+            if (!this.reactive)
+                this.stop();
+            if (!this._grab)
+                this._thumb.y = Math.max(0, this.height - this._thumb.height) *
+                    (max > 0 ? adjustment.value / max : 0);
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _setActive(active) {
+        const duration = St.Settings.get().enable_animations &&
+            St.Settings.get().reduced_motion !== St.ReducedMotion.REDUCE ? 150 : 0;
+        easeActor(this._track, {x: (active ? 26 : 27) * this._scale,
+            width: (active ? 8 : 6) * this._scale, duration});
+        easeActor(this._thumb, {x: (active ? 25 : 26) * this._scale,
+            width: (active ? 10 : 8) * this._scale, duration});
+        this._popup.remove_all_transitions();
+        if (active)
+            this._popup.show();
+        easeActor(this._popup, {opacity: active ? 255 : 0, duration: duration ? (active ? 200 : 150) : 0,
+            onComplete: () => {
+                if (!active)
+                    this._popup.hide();
+            }}, active ? STANDARD_DECELERATE : STANDARD_ACCELERATE);
+    }
+
+    stop(animate = true) {
+        this._clearHighlight(animate);
+        if (!this._grab)
+            return;
+        this._grab.dismiss();
+        this._grab = null;
+        this._setActive(false);
+        this.queueSync();
+    }
+});
+
+const DrawerAppButton = GObject.registerClass(
+class DrawerAppButton extends St.Button {
+    _init(drawer, app, params) {
+        super._init(params);
+        this._drawer = drawer;
+        this.app = app;
+        this._delegate = this;
+        this._dragging = false;
+        this._menu = null;
+        this._menuShowing = false;
+        this.connect('popup-menu', () => this.popupMenu(true));
+        const rightClick = new Clutter.ClickGesture({
+            required_button: Clutter.BUTTON_SECONDARY, recognize_on_press: true});
+        rightClick.connect('recognize', () => this.popupMenu());
+        this.add_action(rightClick);
+        const longPress = new Clutter.LongPressGesture();
+        longPress.connect('recognize', () => this.popupMenu());
+        this.add_action(longPress);
+        this._draggable = DND.makeDraggable(this, {timeoutThreshold: 200});
+        guardAppDrag(this._draggable);
+        this._draggable.connectObject('drag-begin', () => {
+            this._setDragging(true);
+            drawer.close();
+            Main.overview.beginItemDrag(this);
+        }, 'drag-cancelled', () => {
+            // Cancellation starts snap-back; the source is still owned by DND.
+            Main.overview.cancelledItemDrag(this);
+        }, 'drag-end', () => {
+            this._setDragging(false);
+            Main.overview.endItemDrag(this);
+            if (drawer._enabled)
+                drawer._queueRefresh();
+        }, this);
+        this.connect('destroy', () => {
+            if (this._dragging) {
+                this._setDragging(false);
+                Main.overview.endItemDrag(this);
+            }
+            this._draggable.disconnectObject(this);
+            this._destroyMenu();
+            this._draggable = null;
+        });
+    }
+
+    _setDragging(dragging) {
+        this._dragging = dragging;
+        this._drawer._dragSource = dragging ? this : null;
+        const taskbar = this._drawer._taskbar;
+        if (taskbar) {
+            taskbar._dragging = dragging;
+            taskbar.syncVisibility();
+            if (!dragging)
+                taskbar.clearDropTargets();
+        }
+    }
+
+    cancelDrag() {
+        if (!this._draggable._grab)
+            return;
+        if (!this._draggable._animationInProgress)
+            this._draggable._cancelDrag(global.get_current_time());
+        this._draggable._dragActor?.remove_all_transitions();
+    }
+
+    popupMenu(keyboard = false) {
+        const drawer = this._drawer;
+        if (!drawer._enabled || !drawer.isOpen || this._dragging)
+            return;
+        drawer._closeMenu();
+        this.cancelDrag();
+        // Disabling the recognizer also cancels a press waiting to become a drag.
+        this._draggable._dndGesture.enabled = false;
+        if (!this._menu) {
+            this._menu = new TaskbarAppMenu(this._iconPlate, St.Side.TOP,
+                {context: 'drawer', onEmptyTrash: () => drawer.confirmEmptyTrash(),
+                    getAppUninstall: () => drawer._extension._features.get('app-uninstall'), settings: drawer._settings,
+                    isEnabled: () => drawer._enabled,
+                    favoritesSection: true, showSingleWindows: true});
+            const menu = this._menu;
+            menu.setApp(this.app);
+            menu.actor.add_style_class_name('andromeda-desktop-menu');
+            menu.actor.add_style_class_name('andromeda-taskbar-menu');
+            menu.actor.add_style_class_name('andromeda-drawer-menu');
+            addGroupedMenuShadow(menu);
+            Main.uiGroup.add_child(menu.actor);
+            menu.actor.hide();
+            drawer._menuManager.addMenu(menu);
+            menu.connectObject('open-state-changed', (_menu, open) => {
+                this._draggable._dndGesture.enabled = !open;
+                if (open) {
+                    this._menuShowing = true;
+                    drawer._menuButton = this;
+                } else {
+                    if (drawer._menuButton === this)
+                        drawer._menuButton = null;
+                }
+            }, 'menu-closed', () => {
+                this._menuShowing = false;
+                if (drawer._resultsPending)
+                    drawer._queueResultsRender();
+            }, this);
+            // Sections emit their own activation signal. Stock callbacks have
+            // already run by this point; pinning and closing keep the sheet up.
+            menu.connectObject('activate', (_menu, item) => {
+                if (![menu._toggleFavoriteItem, menu._quitItem].includes(item))
+                    drawer.close();
+            }, this);
+            menu._actionSection.connectObject('activate', () => drawer.close(), this);
+        }
+        const menu = this._menu;
+        menu.actor[isLightShell()
+            ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-taskbar-light');
+        Main.uiGroup.set_child_above_sibling(menu.actor, drawer._actor);
+        drawer._menuButton = this;
+        menu.open();
+        if (keyboard)
+            menu.actor.navigate_focus(null, St.DirectionType.TAB_FORWARD, false);
+    }
+
+    _destroyMenu() {
+        this._menuShowing = false;
+        if (!this._menu)
+            return;
+        const menu = this._menu;
+        this._menu = null;
+        menu.disconnectObject(this);
+        menu._actionSection.disconnectObject(this);
+        menu.close({animate: false});
+        this._drawer._menuManager.removeMenu(menu);
+        if (this._drawer._menuButton === this)
+            this._drawer._menuButton = null;
+        destroyMenuAfterPaint(menu, this._drawer);
+    }
+
+    getDragActor() {
+        return new IconPlate(this.app, 44);
+    }
+
+    getDragActorSource() {
+        return this._iconPlate;
+    }
+});
+
+export class AppDrawerFeature {
+    constructor(extension, settings) {
+        this._extension = extension;
+        this._settings = settings;
+    }
+
+    enable() {
+        this._enabled = true;
+        this._trashCancellable = new Gio.Cancellable();
+        this._trashRequest = null;
+        this.isOpen = false;
+        this._desktopEntryCancellable = new Gio.Cancellable();
+        Promise.all([ensureSettingsDesktopEntry(this._extension.path, this._desktopEntryCancellable),
+            ensureAboutComputerDesktopEntry(this._extension.path, this._desktopEntryCancellable)]).catch(error => {
+            if (!error.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                console.warn(`Andromeda desktop entries: ${error.message}`);
+        });
+        this._overOverview = false;
+        this._layoutId = 0;
+        this._paintId = this._animationLater = 0;
+        this._warmTranslation = null;
+        this._afterPaint = null;
+        this._sheetRect = null;
+        this._timeline = null;
+        this._searchTimeline = null;
+        this._searchPaintId = this._searchIdleId = 0;
+        this._searching = false;
+        this._skipSearchTransition = false;
+        this._searchStarting = false;
+        this._searchLayout = [];
+        this._searchHeight = 0;
+        this._searchProgress = 1;
+        this._gesture = null;
+        this._handleDrag = null;
+        this._handleGrab = null;
+        this._openProgress = 0;
+        this._scrollSequence = null;
+        this._refreshId = 0;
+        this._refreshPending = false;
+        this._overviewHiddenId = 0;
+        this._queryFocusId = 0;
+        this._searchTimeoutId = 0;
+        this._generation = 0;
+        this._queryText = '';
+        this._terms = [];
+        this._renderedQuery = '';
+        this._renderedTerms = [];
+        this._renderedGeneration = -1;
+        this._previous = new Map();
+        this._providerResults = new Map();
+        this._providers = [];
+        this._resultRows = new Map();
+        this._resultSections = new Map();
+        this._foreignSettings = new Map();
+        this._tileWatch = null;
+        this._tileIndex = [];
+        this._settingsIndex = null;
+        this._appIndex = null;
+        this._panelKeywords = new Map();
+        this._searchPrewarmId = 0;
+        this._searchDataCancellable = new Gio.Cancellable();
+        this._browser = null;
+        this._gridButtons = [];
+        this._dragSource = null;
+        this._appButtons = new Map();
+        this._apps = [];
+        this._columns = 6;
+        this._scrollSections = [];
+        this._resultButtons = [];
+        this._pressedResultButtons = new Set();
+        this._resultsPending = false;
+        this._resultsRenderId = 0;
+        this._resultRevealButton = null;
+        this._resultRevealPaintId = this._resultRevealIdleId = 0;
+        this._resetSearchScroll = false;
+        this._appResults = [];
+        this._webSuggestions = [];
+        this._webCancellable = null;
+        this._webSuggestionsClient = new WebSuggestions();
+        this._appSystem = Shell.AppSystem.get_default();
+        this._parentalControls = ParentalControlsManager.getDefault();
+        this._searchSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.search-providers'});
+        this._a11ySettings = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.keyboard'});
+        this._themeContext = St.ThemeContext.get_for_stage(global.stage);
+        this._controls = Main.overview._overview.controls;
+
+        this._actor = new St.Widget({reactive: true, visible: false,
+            accessible_name: 'App drawer'});
+        this._menuManager = new PopupMenu.PopupMenuManager(this._actor);
+        this._menuButton = null;
+        this._scrim = new St.Widget({style_class: 'andromeda-drawer-scrim', reactive: false});
+        this._actor.add_child(this._scrim);
+        this._sheetClip = new St.Widget();
+        this._sheetClip.add_accessible_state(Atk.StateType.HORIZONTAL);
+        this._actor.add_child(this._sheetClip);
+        // Translate a parent of the cached card. Translating the effect's own
+        // actor calls queue_redraw(), invalidating its source texture each tick.
+        this._sheetMotion = new St.Widget();
+        this._sheetMotion.add_accessible_state(Atk.StateType.HORIZONTAL);
+        this._sheetClip.add_child(this._sheetMotion);
+        this._panel = new St.Widget({style_class: 'andromeda-app-drawer',
+            layout_manager: new Clutter.BinLayout(), reactive: true});
+        this._sheetMotion.add_child(this._panel);
+        // Bound before the offscreen effect: the scroll grid can be much taller
+        // than the sheet, and an effect cannot bound its own input framebuffer.
+        this._panel.add_effect_with_name('andromeda-drawer-bounds', new RevealBounds());
+        this._surface = new DrawerSurface();
+        this._panel.add_effect_with_name('andromeda-drawer-surface', this._surface);
+        this._panelContent = new St.BoxLayout({style_class: 'andromeda-drawer-layout',
+            orientation: Clutter.Orientation.VERTICAL, x_expand: true, y_expand: true,
+            style: 'spacing: 0;'});
+        this._panelContent.add_accessible_state(Atk.StateType.HORIZONTAL);
+        this._panel.add_child(this._panelContent);
+        this._handleBand = new St.Widget({reactive: true, can_focus: false,
+            x_expand: true, y_expand: true, y_align: Clutter.ActorAlign.START});
+        this._handle = new St.Widget({style_class: 'andromeda-drawer-handle', can_focus: false});
+        this._handleBand.add_child(this._handle);
+        this._panel.add_child(this._handleBand);
+        this._handleBand.connectObject('button-press-event', (_actor, event) => this._handlePress(event),
+            'captured-event', (_actor, event) => this._handleDrag ? this._handleEvent(event) : Clutter.EVENT_PROPAGATE, this);
+        this._entry = new St.Entry({style_class: 'andromeda-drawer-search',
+            hint_text: 'Search web and more', can_focus: true, x_align: Clutter.ActorAlign.CENTER,
+            y_align: Clutter.ActorAlign.CENTER,
+            accessible_name: 'Search web and more'});
+        this._entry.get_hint_actor().x_align = Clutter.ActorAlign.START;
+        this._entry.set_primary_icon(new St.Bin({style_class: 'andromeda-drawer-search-icon',
+            y_align: Clutter.ActorAlign.CENTER,
+            child: new St.Icon({icon_name: 'system-search-symbolic', icon_size: 24,
+                x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER})}));
+        this._clearIcon = new St.Button({style_class: 'andromeda-drawer-clear',
+            visible: false, can_focus: true, reactive: true, accessible_name: 'Clear search',
+            child: new St.Icon({icon_name: 'window-close-symbolic', icon_size: 24})});
+        const secondary = new St.Widget({layout_manager: new Clutter.BinLayout()});
+        secondary.add_accessible_state(Atk.StateType.HORIZONTAL);
+        secondary.add_child(this._clearIcon);
+        this._entry.set_secondary_icon(secondary);
+        this._syncSearchIcon();
+        this._clearIcon.connectObject('clicked', () => {
+            this._entry.grab_key_focus();
+            this._entry.set_text('');
+        }, this);
+        this._searchBox = new St.Bin({height: SEARCH_HEIGHT * this._themeContext.scale_factor,
+            x_expand: true, child: this._entry});
+        this._panelContent.add_child(this._searchBox);
+        this._searchGap = new St.Widget();
+        this._panelContent.add_child(this._searchGap);
+        this._content = new St.Viewport({style_class: 'andromeda-drawer-content',
+            layout_manager: new Clutter.BinLayout(), x_expand: true});
+        this._content.add_accessible_state(Atk.StateType.HORIZONTAL);
+        this._grid = new St.Widget({layout_manager: new Clutter.GridLayout({
+            column_homogeneous: true}), x_expand: true, y_expand: true, y_align: Clutter.ActorAlign.START});
+        this._grid.add_accessible_state(Atk.StateType.HORIZONTAL);
+        this._results = new St.BoxLayout({style_class: 'andromeda-drawer-results',
+            orientation: Clutter.Orientation.VERTICAL, visible: false, x_expand: true,
+            y_expand: true, y_align: Clutter.ActorAlign.START});
+        this._results.add_accessible_state(Atk.StateType.HORIZONTAL);
+        this._content.add_child(this._grid);
+        this._content.add_child(this._results);
+        this._scroll = new St.ScrollView({style_class: 'andromeda-drawer-scroll',
+            overlay_scrollbars: true, x_expand: true, child: this._content,
+            hscrollbar_policy: St.PolicyType.NEVER,
+            vscrollbar_policy: St.PolicyType.EXTERNAL});
+        // Bound the fade's offscreen texture to the viewport. St owns the "fade" name.
+        this._scroll.add_effect_with_name('andromeda-drawer-scroll-bounds', new RevealBounds());
+        this._scroll.add_effect_with_name('andromeda-drawer-scroll-fade', new St.ScrollViewFade({fade_edges: false}));
+        this._body = new St.Widget({clip_to_allocation: true});
+        this._body.add_accessible_state(Atk.StateType.HORIZONTAL);
+        this._body.add_child(this._scroll);
+        this._fastScroller = new DrawerFastScroller(this);
+        this._body.add_child(this._fastScroller);
+        this._panelContent.add_child(this._body);
+        this._entry.clutter_text.connectObject('text-changed', () => this._queryChanged(), this);
+        this._settings.connectObject('changed::drawer-web-suggestions', () => {
+            this._cancelWebSuggestions();
+            this._webSuggestions = [];
+            if (!this._settings.get_boolean('drawer-web-suggestions'))
+                this._webSuggestionsClient.destroy();
+            this._queryChanged();
+        }, 'changed::drawer-search-engine', () => {
+            this._cancelWebSuggestions();
+            this._webSuggestions = [];
+            this._queryChanged();
+        }, 'changed::drawer-web-suggestions-asked', () => {
+            if (this.isOpen)
+                this._queueResultsRender();
+        }, this);
+        this._actor.connectObject('captured-event', (_actor, event) => this._capturedEvent(event), this);
+        Main.layoutManager.addTopChrome(this._actor);
+        this.syncStacking();
+        this._appSystem.connectObject('installed-changed', () => this._queueRefresh(), this);
+        this._searchSettings.connectObject('changed', () => this._reloadProviders(), this);
+        this._appInfoMonitor = Gio.AppInfoMonitor.get();
+        this._appInfoMonitor.connectObject('changed', () => this._refreshBrowser(), this);
+        this._parentalControls.connectObject('app-filter-changed', () => this._queueRefresh(), this);
+        this._themeContext.connectObject('notify::scale-factor', () => {
+            if (this._gesture || this._handleDrag)
+                this.close(false);
+            this._fastScroller.stop();
+            this._queueRefresh();
+        }, this);
+        connectShellStyle(() => this._syncStyle(), this);
+        this._syncStyle();
+        this._settings.connectObject('changed::debug-motion-trace', () => this._syncMotionTrace(), this);
+        this._syncMotionTrace();
+        // BackgroundMenu makes wallpaper actors reactive. Watch replacements
+        // through the persistent group, but receive input on the picked actors.
+        this._backgroundGroup = Main.layoutManager._backgroundGroup;
+        this._backgroundActors = new Set();
+        this._backgroundGroup.connectObject('child-added', (_group, actor) => this._watchBackground(actor), this);
+        for (const actor of this._backgroundGroup.get_children())
+            this._watchBackground(actor);
+        // Continue an existing sequence if the sheet moves under the pointer;
+        // rejected sequences still propagate, through their finish event.
+        global.stage.connectObject('captured-event', (_stage, event) => {
+            return !this._menuButton && this._scrollSequence ? this.handleScroll(event) : Clutter.EVENT_PROPAGATE;
+        }, this);
+        Main.layoutManager.connectObject('monitors-changed', () => this.close(false), this);
+        global.display.connectObject('workareas-changed', () => this._queueLayout(), this);
+        Main.overview.connectObject('showing', () => this.close(false),
+            'hiding', () => {
+                if (this._overOverview && this.isOpen)
+                    this.close(false);
+            }, this);
+        Main.sessionMode.connectObject('updated', () => {
+            if (Main.sessionMode.currentMode !== 'user')
+                this.close(false);
+        }, this);
+        this._queueRefresh();
+        this._searchPrewarmId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._searchPrewarmId = 0;
+            this._prewarmSearch();
+            return GLib.SOURCE_REMOVE;
+        });
+        // extension.js enables the drawer only alongside the taskbar.
+        this._taskbar = this._extension._features.get('taskbar');
+        this._taskbar.setLauncherHandler(source => this.toggle(source));
+        this._taskbar.setLauncherExpanded(this.isOpen);
+        this._touchClose = new TouchSwipe(this._panel, {
+            prepare: event => {
+                const actor = global.stage.get_event_actor(event);
+                const handle = this._handleBand.contains(actor);
+                if (!this.isOpen || this.isAnimating || this._gesture || this._handleDrag || this._menuButton ||
+                    this._fastScroller.contains(actor) || this._entry.contains(actor) ||
+                    !handle && this._scroll.vadjustment.value > this._scroll.vadjustment.lower)
+                    return null;
+                return {direction: this._side && this._edge === 'left' ? -1 : 1,
+                    axis: this._side ? 'x' : 'y', handle};
+            },
+            canBegin: context => this._canCloseGesture() && !this._handleDrag &&
+                (context.handle || this._scroll.vadjustment.value <= this._scroll.vadjustment.lower),
+            begin: (context, event) => {
+                if (!this._beginCloseGesture(event, true, context.handle))
+                    return false;
+                this._touchClose.watchGrab(this._grab);
+                return true;
+            },
+            canContinue: () => this._enabled && this.isOpen && this._gesture?.tracking &&
+                !this._menuButton && Main.sessionMode.currentMode === 'user',
+            update: (context, distance) => this.updateGesture(1 - distance * context.direction / this._gesture.travel),
+            end: (context, velocity, cancelled) => this._settleGesture(velocity * context.direction, cancelled),
+        });
+        this._touchClose.enable();
+
+        // Shell 51 overviewControls.js connects its anonymous overlay callback with
+        // connectObject(..., controls). The tracker owns exactly this display handler.
+        // GJS's *_matched wrapper only accepts signalId/detail/func, not tracker data;
+        // using its signal-only match would also block other extensions' callbacks.
+        const tracker = SignalTracker.debugGetSignalTrackers().get(global.display);
+        const ids = tracker?._map.get(this._controls)?.ownerSignals ?? [];
+        if (ids.length !== 1)
+            throw new Error('App drawer: cannot identify the stock controls overlay-key handler');
+        this._stockOverlayId = ids[0];
+        GObject.signal_handler_block(global.display, this._stockOverlayId);
+        global.display.connectObject('overlay-key', () => {
+            // Keep overviewControls.js's sticky-keys guard.
+            if (!this._a11ySettings.get_boolean('stickykeys-enable'))
+                this.toggle();
+        }, this);
+    }
+
+    _syncStyle() {
+        const light = isLightShell();
+        for (const actor of [this._panel, this._scrim]) {
+            if (light)
+                actor.add_style_class_name('andromeda-drawer-light');
+            else
+                actor.remove_style_class_name('andromeda-drawer-light');
+        }
+        this._menuButton?._menu?.actor[light
+            ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-taskbar-light');
+    }
+
+    _syncMotionTrace() {
+        this._motionTrace?.destroy();
+        this._motionTrace = this._settings.get_boolean('debug-motion-trace')
+            ? new DrawerMotionTrace(this) : null;
+    }
+
+    _queueRefresh() {
+        if (this._timeline || this._gesture && this._warmTranslation === null) {
+            this._refreshPending = true;
+            return;
+        }
+        if (this._refreshId)
+            return;
+        this._refreshId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._refreshId = 0;
+            if (this._timeline || this._gesture && this._warmTranslation === null) {
+                this._refreshPending = true;
+                return GLib.SOURCE_REMOVE;
+            }
+            const appSetChanged = this._buildGrid();
+            this._reloadProviders(appSetChanged);
+            if (this._resultsPending && !this._dragSource) {
+                if (this._terms.length)
+                    this._queueResultsRender();
+                else
+                    this._clearResults();
+            }
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _buildGrid() {
+        // Closing the drawer only hides it. Keep its source and IconPlate intact
+        // through snap-back and drag-end; that signal queues a fresh app sync.
+        if (this._dragSource)
+            return false;
+        this._fastScroller?.stop(false);
+        if (this._gridBuildId)
+            GLib.source_remove(this._gridBuildId);
+        const scale = this._themeContext.scale_factor;
+        const layout = this._grid.layout_manager;
+        layout.row_spacing = 0;
+        layout.column_spacing = 0;
+        const previousIds = new Set(this._apps.map(app => app.get_id()));
+        const installed = this._appSystem.get_installed();
+        this._refreshAppData(installed);
+        this._panelKeywords.clear();
+        for (const info of installed) {
+            const id = info.get_id();
+            const panel = /^gnome-(.+)-panel\.desktop$/.exec(id)?.[1];
+            if (panel) {
+                const keywords = (info.get_keywords() ?? []).map(indexText);
+                this._panelKeywords.set(id, keywords);
+                this._panelKeywords.set(panel, keywords);
+            }
+        }
+        const settingsResults = this._providerResults.get(SETTINGS_ID);
+        if (settingsResults)
+            settingsResults.index = this._indexSettingsMetas(settingsResults.metas);
+        this._updateScrollSections();
+        const ids = new Set(this._apps.map(app => app.get_id()));
+        for (const [id, button] of this._appButtons) {
+            if (ids.has(id))
+                continue;
+            if (global.stage.key_focus && button.contains(global.stage.key_focus))
+                this._entry.grab_key_focus();
+            button.cancelDrag();
+            button.destroy();
+            this._appButtons.delete(id);
+        }
+        this._gridButtons = this._apps.map(app => this._appButtons.get(app.get_id())).filter(Boolean);
+        let index = 0;
+        // Prewarm after enable, yielding after 4 ms or twelve cells. Opening uses
+        // the same ongoing build rather than moving the whole cost into open().
+        this._gridBuildId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            if (this._dragSource) {
+                this._gridBuildId = 0;
+                return GLib.SOURCE_REMOVE;
+            }
+            if (this._timeline || this._gesture && this._warmTranslation === null) {
+                this._gridBuildId = 0;
+                this._refreshPending = true;
+                return GLib.SOURCE_REMOVE;
+            }
+            const deadline = GLib.get_monotonic_time() + 4000;
+            let count = 0;
+            while (index < this._apps.length && count++ < 12) {
+                const app = this._apps[index];
+                let button = this._appButtons.get(app.get_id());
+                if (!button) {
+                    button = this._createAppButton(app, scale);
+                    this._appButtons.set(app.get_id(), button);
+                    layout.attach(button, index % this._columns, Math.floor(index / this._columns), 1, 1);
+                    this._gridButtons.splice(index, 0, button);
+                } else {
+                    this._syncAppButton(button, app);
+                    button.set_size(this._cellWidth(scale), ROW_HEIGHT * scale);
+                    const meta = layout.get_child_meta(this._grid, button);
+                    meta.set_property('left-attach', index % this._columns);
+                    meta.set_property('top-attach', Math.floor(index / this._columns));
+                }
+                index++;
+                if (GLib.get_monotonic_time() >= deadline)
+                    break;
+            }
+            this._queueLayout();
+            if (index < this._apps.length)
+                return GLib.SOURCE_CONTINUE;
+            this._gridBuildId = 0;
+            return GLib.SOURCE_REMOVE;
+        });
+        return ids.size !== previousIds.size || this._apps.some(app => !previousIds.has(app.get_id()));
+    }
+
+    _syncAppButton(button, app) {
+        if (button.app !== app) {
+            button.app = app;
+            button._menu?.setApp(app);
+        }
+        const name = app.get_name();
+        if (button.accessible_name !== name) {
+            button.accessible_name = name;
+            button.child.get_last_child().text = name;
+        }
+    }
+
+    _createAppButton(app, scale) {
+        const button = new DrawerAppButton(this, app, {style_class: 'andromeda-drawer-app',
+            can_focus: true, reactive: true, track_hover: true,
+            width: this._cellWidth(scale), height: ROW_HEIGHT * scale, accessible_name: app.get_name()});
+        button.set_pivot_point(0.5, 0.5);
+        const box = new St.BoxLayout({style_class: 'andromeda-drawer-app-content',
+            orientation: Clutter.Orientation.VERTICAL, y_align: Clutter.ActorAlign.CENTER,
+            x_expand: true});
+        const icon = new St.Bin({style_class: 'andromeda-drawer-app-icon',
+            x_align: Clutter.ActorAlign.CENTER, child: new IconPlate(app, 44)});
+        button._iconPlate = icon.child;
+        button._icon = icon.child._icon;
+        box.add_child(icon);
+        const name = new DrawerAppCaption({text: app.get_name(), style_class: 'andromeda-drawer-app-label',
+            x_expand: true, y_align: Clutter.ActorAlign.CENTER});
+        name.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        name.clutter_text.line_wrap = true;
+        name.clutter_text.line_wrap_mode = Pango.WrapMode.WORD_CHAR;
+        name.clutter_text.line_alignment = Pango.Alignment.CENTER;
+        box.add_child(name);
+        button.set_child(box);
+        this._wireButton(button, () => button.app.activate());
+        return button;
+    }
+
+    _cellWidth(scale) {
+        return (CELL_SIZE + GUTTER * (this._columns - 1) / this._columns) * scale;
+    }
+
+    _updateScrollSections() {
+        this._scrollSections = [];
+        let previous;
+        this._apps.forEach((app, index) => {
+            const first = Array.from(app.get_name())[0] ?? '';
+            const name = /\p{L}/u.test(first) ? first.toLocaleUpperCase() : '#';
+            if (name !== previous)
+                this._scrollSections.push({name, row: Math.floor(index / this._columns), id: app.get_id()});
+            previous = name;
+        });
+    }
+
+    _providerKey(provider) {
+        const {proxy} = provider;
+        return JSON.stringify([provider.id, proxy?.g_name, proxy?.g_object_path,
+            proxy?.g_interface_name, proxy?.g_flags]);
+    }
+
+    _reloadProviders(requery = true) {
+        // Like search.js, respect both the stock search settings and parental controls.
+        const providers = loadRemoteSearchProviders(this._searchSettings)
+            .filter(provider => this._parentalControls.shouldShowApp(provider.appInfo));
+        const previous = new Map(this._providers.map(provider => [this._providerKey(provider), provider]));
+        let providerSetChanged = previous.size !== providers.length;
+        this._providers = providers.map(provider => {
+            const existing = previous.get(this._providerKey(provider));
+            if (!existing) {
+                providerSetChanged = true;
+                return provider;
+            }
+            // Keep pending replies and row callbacks using the same provider.
+            existing.appInfo = provider.appInfo;
+            return existing;
+        });
+        if (requery || providerSetChanged) {
+            this._previous.clear();
+            this._queryChanged();
+        } else if (this.isOpen && this._terms.length) {
+            this._queueResultsRender();
+        }
+    }
+
+    toggle(source = null) {
+        if (this.isOpen)
+            this.close();
+        else
+            this.open(source);
+    }
+
+    syncStacking() {
+        if (!this._enabled)
+            return;
+        // Rebuilt taskbars also go just below the shield. Keep their corners
+        // under the scrim and sheet; the drawer's clips leave the bar exposed.
+        Main.uiGroup.set_child_below_sibling(this._actor, Main.layoutManager.screenShieldGroup);
+    }
+
+    open(source = null, monitorIndex = Main.layoutManager.primaryIndex, {keepOverview = false, query = null} = {}) {
+        this._cancelHandleDrag(false);
+        if (this._gesture)
+            this.close(false);
+        if (!this._enabled || this.isOpen || Main.sessionMode.currentMode !== 'user')
+            return;
+        this._source = source;
+        this._monitorIndex = source
+            ? Main.layoutManager.findIndexForActor(source) : monitorIndex;
+        if (this._monitorIndex < 0)
+            this._monitorIndex = Main.layoutManager.primaryIndex;
+        this._stopAnimation();
+        if (!this._prepareOpen(keepOverview))
+            return;
+        if (query !== null) {
+            // Type-to-search needs local results on the opening frame.
+            this._skipSearchTransition = true;
+            this._entry.set_text(query);
+            this._entry.clutter_text.set_cursor_position(-1);
+        }
+        this._panel.opacity = 255;
+        this._setOpenProgress(0);
+        this._sheetMotion[this._side ? 'translation_x' : 'translation_y'] = this._shiftRange;
+        this._animate(true);
+    }
+
+    openWithQuery(text) {
+        if (!this._enabled || this.isOpen)
+            return false;
+        this.open(null, global.display.get_current_monitor(), {keepOverview: true, query: text});
+        if (!this.isOpen)
+            return false;
+        if (this._overOverview)
+            return true;
+        // Restore focus synchronously if the overview's reset/modal pop steals it.
+        // The next event then uses the entry's normal IM path, exactly once.
+        this._queryFocusId = global.stage.connect('notify::key-focus', () => {
+            // Only the hand-over needs this; later focus moves belong to the drawer and its menus.
+            if (!Main.overview.visible && !Main.overview.animationInProgress) {
+                global.stage.disconnect(this._queryFocusId);
+                this._queryFocusId = 0;
+                return;
+            }
+            const focus = global.stage.key_focus;
+            if (this.isOpen && this._grab && !this._grab.is_revoked() &&
+                (!focus || !this._actor.contains(focus)))
+                this._entry.grab_key_focus();
+        });
+        return true;
+    }
+
+    _prepareOpen(keepOverview = false) {
+        this._taskbar?.hideTooltip();
+        this._taskbar?.closeMenus();
+        this._overOverview = keepOverview && Main.overview.visible && Main.overview.visibleTarget;
+        if (!this._overOverview) {
+            // The overview's modal pop can undo our initial entry focus.
+            if (!this._overviewHiddenId && (Main.overview.visible || Main.overview.animationInProgress)) {
+                this._overviewHiddenId = Main.overview.connect('hidden', () => {
+                    Main.overview.disconnect(this._overviewHiddenId);
+                    this._overviewHiddenId = 0;
+                    const focus = global.stage.key_focus;
+                    if (this.isOpen && (!focus || !this._actor.contains(focus)))
+                        this._entry.grab_key_focus();
+                });
+            }
+            Main.overview.hide();
+        }
+        this._stopSearchAnimation();
+        // Clearing the entry syncs search state through text-changed.
+        if (this._entry.get_text())
+            this._entry.set_text('');
+        else
+            this._syncSearchState();
+        this.isOpen = true;
+        this._position();
+        this.syncStacking();
+        this._actor.show();
+        this._grab = Main.pushModal(this._actor, {
+            actionMode: this._overOverview ? Shell.ActionMode.OVERVIEW : Shell.ActionMode.NORMAL,
+        });
+        if (this._grab.is_revoked()) {
+            this.close(false);
+            return false;
+        }
+        this._taskbar?.setLauncherExpanded(true);
+        this._entry.grab_key_focus();
+        this._scroll.vadjustment.value = 0;
+        return true;
+    }
+
+    handleScroll(event, monitorIndex = -1) {
+        if (this._menuButton || this._handleDrag || event.type() !== Clutter.EventType.SCROLL ||
+            event.get_scroll_direction() !== Clutter.ScrollDirection.SMOOTH ||
+            (event.get_scroll_source() !== Clutter.ScrollSource.FINGER &&
+             event.get_source_device()?.get_device_type() !== Clutter.InputDeviceType.TOUCHPAD_DEVICE))
+            return Clutter.EVENT_PROPAGATE;
+        const [dx, deltaY] = event.get_scroll_delta();
+        const dy = event.get_scroll_flags() & Clutter.ScrollFlags.INVERTED ? -deltaY : deltaY;
+        const finished = (dx === 0 && dy === 0) ||
+            event.get_scroll_finish_flags() !== Clutter.ScrollFinishFlags.NONE;
+        const time = event.get_time();
+        if (!this._scrollSequence && !finished) {
+            const accepted = Math.abs(dy) > Math.abs(dx) && (this.isOpen
+                ? dy > 0 && this._beginCloseGesture(event)
+                : dy < 0 && this.beginGesture(monitorIndex));
+            this._scrollSequence = {accepted: Boolean(accepted), samples: [{time, position: 0}], position: 0};
+        }
+        const sequence = this._scrollSequence;
+        if (!sequence)
+            return Clutter.EVENT_PROPAGATE;
+        if (!this._gesture?.tracking)
+            sequence.accepted = false;
+        if (sequence.accepted && dy !== 0) {
+            const scale = this._themeContext.scale_factor;
+            sequence.position += dy * SCROLL_MULTIPLIER;
+            sequence.samples.push({time, position: sequence.position});
+            sequence.samples = sequence.samples.filter(sample => time - sample.time <= 100);
+            this.updateGesture(this._gesture.progress - dy * SCROLL_MULTIPLIER * scale / this._gesture.travel);
+        }
+        if (finished) {
+            this._scrollSequence = null;
+            if (!sequence.accepted)
+                return Clutter.EVENT_PROPAGATE;
+            const recent = sequence.samples.filter(sample => time - sample.time <= 100);
+            const first = recent[0];
+            const velocity = first && time > first.time
+                ? (sequence.position - first.position) / (time - first.time) : 0;
+            this._settleGesture(velocity);
+            return Clutter.EVENT_STOP;
+        }
+        return sequence.accepted ? Clutter.EVENT_STOP : Clutter.EVENT_PROPAGATE;
+    }
+
+    _watchBackground(actor) {
+        if (!(actor instanceof Meta.BackgroundActor) || this._backgroundActors.has(actor))
+            return;
+        this._backgroundActors.add(actor);
+        actor.connectObject('scroll-event', (_actor, event) => {
+            if (actor.get_parent() !== this._backgroundGroup)
+                return Clutter.EVENT_PROPAGATE;
+            const [x, y] = event.get_coords();
+            const monitor = Main.layoutManager.monitors.find(m =>
+                x >= m.x && x < m.x + m.width && y >= m.y && y < m.y + m.height);
+            return this.handleScroll(event, monitor?.index ?? -1);
+        }, 'destroy', () => this._backgroundActors.delete(actor), this);
+    }
+
+    get isAnimating() {
+        return Boolean(this._timeline || this._searchTimeline || this._paintId || this._animationLater);
+    }
+
+    get gestureTravel() {
+        return this._gesture?.travel ?? 0;
+    }
+
+    get isGestureTracking() {
+        return Boolean(this._enabled && this._gesture?.tracking);
+    }
+
+    beginGesture(monitorIndex) {
+        if (!this._enabled || this.isOpen || this._actor.visible || this.isAnimating || this._gesture ||
+            Main.layoutManager._startingUp || this._taskbar?._endingSession ||
+            Main.sessionMode.currentMode !== 'user' || Main.actionMode !== Shell.ActionMode.NORMAL ||
+            Main.modalCount > 0 || Main.overview.visible || Main.overview.visibleTarget ||
+            !Main.layoutManager.monitors[monitorIndex])
+            return false;
+        this._source = null;
+        this._monitorIndex = monitorIndex;
+        this._position();
+        return this._beginGesture(0);
+    }
+
+    _canCloseGesture() {
+        return this._enabled && this.isOpen && !this.isAnimating && !this._gesture &&
+            !this._menuButton && Main.sessionMode.currentMode === 'user';
+    }
+
+    _handlePress(event) {
+        if (event.get_button() !== Clutter.BUTTON_PRIMARY || event.is_pointer_emulated() ||
+            !this._canCloseGesture() || this._handleDrag || this._touchClose._context)
+            return Clutter.EVENT_PROPAGATE;
+        const [x, y] = event.get_coords();
+        this._handleDrag = {x, y, samples: [{time: event.get_time(), position: 0}], position: 0};
+        return Clutter.EVENT_STOP;
+    }
+
+    _handleEvent(event) {
+        const type = event.type();
+        if (type === Clutter.EventType.KEY_PRESS && event.get_key_symbol() === Clutter.KEY_Escape) {
+            this._cancelHandleDrag();
+            return Clutter.EVENT_STOP;
+        }
+        const lostButton = type === Clutter.EventType.MOTION && !(event.get_state() & Clutter.ModifierType.BUTTON1_MASK);
+        const release = lostButton ||
+            type === Clutter.EventType.BUTTON_RELEASE && event.get_button() === Clutter.BUTTON_PRIMARY;
+        if (type !== Clutter.EventType.MOTION && !release)
+            return Clutter.EVENT_PROPAGATE;
+        const drag = this._handleDrag;
+        if (lostButton && !this._handleGrab) {
+            this._cancelHandleDrag();
+            return Clutter.EVENT_PROPAGATE;
+        }
+        const [x, y] = event.get_coords();
+        const dy = this._side ? (x - drag.x) * (this._edge === 'left' ? -1 : 1) : y - drag.y;
+        const time = event.get_time();
+        drag.position = dy / this._themeContext.scale_factor;
+        drag.samples.push({time, position: drag.position});
+        drag.samples = drag.samples.filter(sample => time - sample.time <= 100);
+        if (!this._handleGrab && !release) {
+            if (!this._canCloseGesture() || this._touchClose._context) {
+                this._cancelHandleDrag();
+                return Clutter.EVENT_PROPAGATE;
+            }
+            const threshold = St.Settings.get().drag_threshold;
+            if (drag.body) {
+                const dx = this._side ? y - drag.y : x - drag.x;
+                if (Math.max(Math.abs(dx), Math.abs(dy)) <= threshold)
+                    return Clutter.EVENT_PROPAGATE;
+                if (dy <= threshold || dy <= Math.abs(dx)) {
+                    this._cancelHandleDrag();
+                    return Clutter.EVENT_PROPAGATE;
+                }
+            } else if (Math.abs(dy) <= threshold) {
+                return Clutter.EVENT_STOP;
+            }
+            this._beginGesture(1);
+            this._handleGrab = global.stage.grab(this._handleBand);
+            this._handleGrab.connectObject('notify::revoked', grab => {
+                if (grab.is_revoked())
+                    this._cancelHandleDrag();
+            }, this);
+            if (this._handleGrab.is_revoked()) {
+                this._cancelHandleDrag();
+                return Clutter.EVENT_STOP;
+            }
+        }
+        if (this._handleGrab) {
+            this.updateGesture(1 - dy / this._gesture.travel);
+            if (release) {
+                const first = drag.samples[0];
+                const velocity = !lostButton && time > first.time
+                    ? (drag.position - first.position) / (time - first.time) : 0;
+                this._cancelHandleDrag(false);
+                this._settleGesture(velocity);
+            }
+        } else if (release) {
+            this._cancelHandleDrag(false);
+            return drag.body ? Clutter.EVENT_PROPAGATE : Clutter.EVENT_STOP;
+        }
+        return Clutter.EVENT_STOP;
+    }
+
+    _cancelHandleDrag(settle = true) {
+        this._handleDrag = null;
+        if (!this._handleGrab)
+            return;
+        this._handleGrab.disconnectObject(this);
+        this._handleGrab.dismiss();
+        this._handleGrab = null;
+        if (settle)
+            this._settleGesture(0, true);
+    }
+
+    _beginCloseGesture(event, touch = false, handle = false) {
+        if (!this._canCloseGesture() || this._handleDrag)
+            return false;
+        // Touch is admitted on the panel at its resting position. Keep its
+        // ScrollView pan unless the sequence began at the top or on the handle.
+        if (touch)
+            return (handle || this._scroll.vadjustment.value <= this._scroll.vadjustment.lower) && this._beginGesture(1);
+        const [x, y] = event.get_coords();
+        const [px, py] = this._panel.get_transformed_position();
+        const [pw, ph] = this._panel.get_transformed_size();
+        if (x >= px && x < px + pw && y >= py && y < py + ph && this._scroll.vadjustment.value > 0)
+            return false;
+        return this._beginGesture(1);
+    }
+
+    _beginGesture(progress) {
+        const monitor = Main.layoutManager.monitors[this._monitorIndex];
+        const bar = this._taskbar.getBarRect(this._monitorIndex);
+        if (this._side) {
+            const clip = this._sideGeometry.clip;
+            this._actor.set_clip(clip.x, clip.y, clip.width, clip.height);
+        } else {
+            this._actor.set_clip(monitor.x, monitor.y, monitor.width,
+                (bar?.y ?? monitor.y + monitor.height) - monitor.y);
+        }
+        this._gesture = {tracking: true, closing: this.isOpen, progress,
+            travel: this._side ? Math.abs(this._shiftRange) : this._panel.height + 64 * this._themeContext.scale_factor};
+        this._sheetClip.remove_clip();
+        this._panel.opacity = 255;
+        this.updateGesture(progress);
+        this.syncStacking();
+        this._actor.show();
+        this._taskbar?.hideTooltip();
+        this._taskbar?.syncVisibility();
+        this._prepareSurface(progress === 0);
+        if (progress === 0)
+            this._waitForPaint(() => {});
+        return true;
+    }
+
+    updateGesture(progress) {
+        if (!this._gesture?.tracking)
+            return;
+        this._setGestureProgress(progress);
+    }
+
+    _setGestureProgress(progress) {
+        this._gesture.progress = Math.clamp(progress, 0, 1);
+        this._setSheetTranslation((1 - this._gesture.progress) * this._gesture.travel * (this._side && this._edge === 'left' ? -1 : 1));
+        this._setOpenProgress(this._gesture.progress);
+    }
+
+    _setSheetTranslation(translation) {
+        if (this._warmTranslation !== null)
+            this._warmTranslation = translation;
+        else
+            this._sheetMotion[this._side ? 'translation_x' : 'translation_y'] = translation;
+    }
+
+    _prepareSurface(warm = false) {
+        this._surface.enabled = true;
+        this._surface.setAlpha(warm ? 0 : 1);
+        if (warm) {
+            this._warmTranslation = this._sheetMotion[this._side ? 'translation_x' : 'translation_y'];
+            this._sheetMotion[this._side ? 'translation_x' : 'translation_y'] = 0;
+        }
+    }
+
+    _finishSurfaceWarm() {
+        if (this._warmTranslation !== null) {
+            this._sheetMotion[this._side ? 'translation_x' : 'translation_y'] = this._warmTranslation;
+            this._warmTranslation = null;
+        }
+        this._surface.setAlpha(1);
+    }
+
+    _releaseSurface() {
+        this._finishSurfaceWarm();
+        this._surface.enabled = false;
+        if (this._refreshPending && this._enabled) {
+            this._refreshPending = false;
+            this._queueRefresh();
+        }
+    }
+
+    _waitForPaint(ready) {
+        this._afterPaint = ready;
+        if (this._paintId || this._animationLater)
+            return;
+        this._paintId = global.stage.connect('after-paint', () => {
+            const pending = this._refreshId || this._gridBuildId || this._layoutId || this._fastScroller._syncId;
+            global.stage.disconnect(this._paintId);
+            this._paintId = 0;
+            this._animationLater = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
+                this._animationLater = 0;
+                // A cold open can overlap the incremental grid build. Finish its
+                // layout and paint before starting the clock, never during motion.
+                if (pending || this._refreshId || this._gridBuildId || this._layoutId || this._fastScroller._syncId) {
+                    this._waitForPaint(this._afterPaint);
+                    return GLib.SOURCE_REMOVE;
+                }
+                const callback = this._afterPaint;
+                this._afterPaint = null;
+                this._finishSurfaceWarm();
+                callback();
+                return GLib.SOURCE_REMOVE;
+            });
+            // The held repaint can be the last frame on an otherwise idle
+            // output. Give the BEFORE_REDRAW callback its own frame.
+            global.stage.queue_redraw();
+        });
+        global.stage.queue_redraw();
+    }
+
+    _setOpenProgress(progress) {
+        this._openProgress = Math.clamp(progress, 0, 1);
+        this._scrim.opacity = Math.round(this._openProgress * 255);
+    }
+
+    settleGesture(velocity, cancelled = false) {
+        this._settleGesture(velocity, cancelled);
+    }
+
+    _settleGesture(velocity, cancelled = false) {
+        if (!this._gesture?.tracking)
+            return;
+        const open = this._gesture.closing ? this._gesture.progress >= 0.5 : this._gesture.progress > 0.5;
+        this.endGesture(cancelled ? this._gesture.closing : Math.abs(velocity) > 0.4 ? velocity < 0 : open);
+    }
+
+    endGesture(open) {
+        if (!this._gesture?.tracking)
+            return;
+        this._gesture.tracking = false;
+        if (open && !this._gesture.closing && !this._prepareOpen())
+            return;
+        const from = this._gesture.progress;
+        const target = open ? 1 : 0;
+        const finish = () => {
+            this._setGestureProgress(target);
+            this._gesture = null;
+            this._releaseSurface();
+            this._actor.remove_clip();
+            this._clipSheet();
+            if (!open)
+                this.close(false);
+            this._taskbar?.syncVisibility();
+        };
+        const settings = St.Settings.get();
+        if (!settings.enable_animations || settings.reduced_motion === St.ReducedMotion.REDUCE) {
+            this._stopAnimation();
+            finish();
+            return;
+        }
+        const duration = adjustAnimationTime(motionTime(Math.max(100,
+            Math.round(Math.abs(target - from) * (open ? 300 : 250)))));
+        const start = () => {
+            const timeline = new Clutter.Timeline({actor: this._panel, duration});
+            setTimelineBezier(timeline, ...(open ? EMPHASIZED_DECELERATE : EMPHASIZED_ACCELERATE));
+            timeline.connectObject('new-frame', () => {
+                this._setGestureProgress(from + (target - from) * timeline.get_progress());
+            }, 'completed', () => {
+                timeline.disconnectObject(this);
+                this._timeline = null;
+                finish();
+            }, this);
+            this._timeline = timeline;
+            timeline.start();
+        };
+        if (this._paintId || this._animationLater)
+            this._waitForPaint(start);
+        else
+            start();
+    }
+
+    close(animate = true) {
+        this._cancelHandleDrag(false);
+        this._touchClose?.cancel();
+        this._closeMenu();
+        if (this._scrollSequence)
+            this._scrollSequence.accepted = false;
+        if (this._gesture) {
+            animate = false;
+            this._gesture = null;
+            this._actor.remove_clip();
+        }
+        this.isOpen = false;
+        this._overOverview = false;
+        this._fastScroller.stop(animate);
+        if (this._queryFocusId)
+            global.stage.disconnect(this._queryFocusId);
+        this._queryFocusId = 0;
+        if (this._overviewHiddenId)
+            Main.overview.disconnect(this._overviewHiddenId);
+        this._overviewHiddenId = 0;
+        this._cancelSearch();
+        this._cancelResultsRender();
+        this._cancelResultReveal();
+        this._skipSearchTransition = false;
+        this._stopSearchAnimation();
+        this._previous.clear();
+        this._taskbar?.setLauncherExpanded(false);
+        if (this._grab) {
+            Main.popModal(this._grab);
+            this._grab = null;
+        }
+        this._source = null;
+        this._stopAnimation();
+        this._clipSheet();
+        if (!animate || !this._actor.visible || this._panel.opacity === 0) {
+            this._panel.opacity = 0;
+            this._setOpenProgress(0);
+            this._actor.hide();
+            this._taskbar?.syncVisibility();
+            return;
+        }
+        this._animate(false);
+    }
+
+    _closeMenu() {
+        this._menuButton?._menu?.close({animate: false});
+        this._menuButton = null;
+    }
+
+    _stopAnimation() {
+        if (this._paintId)
+            global.stage.disconnect(this._paintId);
+        if (this._animationLater)
+            global.compositor.get_laters().remove(this._animationLater);
+        this._paintId = this._animationLater = 0;
+        this._afterPaint = null;
+        if (this._timeline) {
+            this._timeline.disconnectObject(this);
+            this._timeline.stop();
+            this._timeline.set_actor(null);
+            this._timeline = null;
+        }
+        this._releaseSurface();
+    }
+
+    _animate(opening) {
+        const settings = St.Settings.get();
+        const duration = settings.enable_animations && settings.reduced_motion !== St.ReducedMotion.REDUCE
+            ? adjustAnimationTime(motionTime(opening ? 300 : 250)) : 0;
+        const progress = opening ? 1 : 0;
+        const translation = opening ? 0 : this._shiftRange;
+        if (!duration) {
+            this._panel.opacity = 255;
+            this._setOpenProgress(progress);
+            this._sheetMotion[this._side ? 'translation_x' : 'translation_y'] = opening ? 0 : translation;
+            if (!opening)
+                this._actor.hide();
+            return;
+        }
+        const start = () => {
+            const fromProgress = this._openProgress;
+            const fromTranslation = this._sheetMotion[this._side ? 'translation_x' : 'translation_y'];
+            const timeline = new Clutter.Timeline({actor: this._panel, duration});
+            timeline.connectObject('new-frame', () => {
+                this._motionTrace?.recordTick(timeline);
+                const fraction = timeline.get_elapsed_time() / duration;
+                const t = opening ? emphasized(fraction) : accelerate(fraction);
+                this._setOpenProgress(fromProgress + (progress - fromProgress) * t);
+                this._sheetMotion[this._side ? 'translation_x' : 'translation_y'] = fromTranslation + (translation - fromTranslation) * t;
+            }, 'completed', () => {
+                timeline.disconnectObject(this);
+                this._timeline = null;
+                this._panel.opacity = 255;
+                this._setOpenProgress(progress);
+                this._sheetMotion[this._side ? 'translation_x' : 'translation_y'] = translation;
+                this._releaseSurface();
+                if (!opening)
+                    this._actor.hide();
+            }, this);
+            this._timeline = timeline;
+            timeline.start();
+        };
+        // Warm at the resting position with transparent shader output. Warming
+        // below the monitor/clip never paints the icons and defers cost into motion.
+        this._prepareSurface(opening);
+        this._waitForPaint(start);
+    }
+
+    _queueLayout() {
+        if (!this.isOpen || this._gesture || this._layoutId)
+            return;
+        this._layoutId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._layoutId = 0;
+            if (this.isOpen && !this._gesture)
+                this._position();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _position() {
+        if (this._layoutId)
+            GLib.source_remove(this._layoutId);
+        this._layoutId = 0;
+        const scale = this._themeContext.scale_factor;
+        const monitor = Main.layoutManager.monitors[this._monitorIndex];
+        if (!monitor)
+            return;
+        const area = Main.layoutManager.getWorkAreaForMonitor(this._monitorIndex);
+        this._edge = taskbarEdge(this._settings);
+        this._side = this._edge !== 'bottom';
+        const bar = this._taskbar.getBarRect(this._monitorIndex);
+        const bottom = monitor.y + monitor.height - 64 * scale;
+        const columns = 6;
+        if (this._columns !== columns) {
+            this._columns = columns;
+            this._updateScrollSections();
+        }
+        const cellWidth = this._cellWidth(scale);
+        // A build cut short by motion leaves stale attachments; repair only the
+        // cells that are wrong so a plain reposition still touches nothing.
+        for (const [index, app] of this._apps.entries()) {
+            const button = this._appButtons.get(app.get_id());
+            if (!button)
+                continue;
+            if (button.width !== cellWidth || button.height !== ROW_HEIGHT * scale)
+                button.set_size(cellWidth, ROW_HEIGHT * scale);
+            const meta = this._grid.layout_manager.get_child_meta(this._grid, button);
+            if (meta.left_attach !== index % columns)
+                meta.set_property('left-attach', index % columns);
+            if (meta.top_attach !== Math.floor(index / columns))
+                meta.set_property('top-attach', Math.floor(index / columns));
+        }
+        const width = Math.round((2 * SIDE_PADDING * scale) + columns * cellWidth);
+        this._sideGeometry = this._side ? sideDrawerGeometry(monitor, area, bar, this._edge, width, scale) : null;
+        const height = this._side ? this._sideGeometry.height : Math.max(0, Math.floor(Math.min(800 * scale,
+            monitor.height * 3 / 4, bottom - area.y - 8 * scale)));
+        this._entry.width = width - 56 * scale;
+        this._entry.height = SEARCH_HEIGHT * scale;
+        this._searchBox.height = SEARCH_HEIGHT * scale;
+        this._sizeSearchBody(width, height, scale);
+        // App cell sizes and attachments are updated by _buildGrid, including
+        // scale changes. Positioning a retained sheet must not touch every cell.
+        for (const [key, button] of this._resultRows) {
+            if (key.startsWith('applications:'))
+                button.set_size(cellWidth, ROW_HEIGHT * scale);
+        }
+        const panelX = this._side ? this._sideGeometry.x : monitor.x + (monitor.width - width) / 2;
+        const panelY = this._side ? this._sideGeometry.y : bottom - height;
+        this._sheetRect = {x: panelX, y: panelY, width, height};
+        this._panel.set_size(width, height);
+        this._panel.set_position(panelX, panelY);
+        this._handleBand.set_size(width, (this._side ? 40 : SEARCH_TOP) * scale);
+        this._handle.set_size(32 * scale, 4 * scale);
+        this._handle.set_position((width - 32 * scale) / 2, 16 * scale);
+        this._handle.visible = !this._side;
+        const scrimHeight = Math.clamp((bar?.y ?? monitor.y + monitor.height) - monitor.y, 0, monitor.height);
+        this._scrim.set_position(monitor.x, monitor.y);
+        this._scrim.set_size(monitor.width, scrimHeight);
+        if (this._side) {
+            const clip = this._sideGeometry.clip;
+            this._scrim.set_position(clip.x, clip.y);
+            this._scrim.set_size(clip.width, clip.height);
+        }
+        this._setOpenProgress(this._openProgress);
+        this._actor.set_size(global.stage.width, global.stage.height);
+        this._sheetClip.set_size(global.stage.width, global.stage.height);
+        this._sheetMotion.set_size(global.stage.width, global.stage.height);
+        this._sheetMotion[this._side ? 'translation_y' : 'translation_x'] = 0;
+        this._shiftRange = this._side ? this._sideGeometry.shift : monitor.height;
+        if (!this._gesture)
+            this._clipSheet();
+    }
+
+    _clipSheet() {
+        if (this._side) {
+            const {x, y, width, height} = this._sideGeometry.clip;
+            this._sheetClip.set_clip(x, y, width, height);
+        } else if (this._sheetRect) {
+            const {x, y, width, height} = this._sheetRect;
+            this._sheetClip.set_clip(x, y, width, height);
+        }
+    }
+
+    _sizeSearchBody(width, height, scale) {
+        const contentTop = this._searching ? RESULTS_TOP : CONTENT_TOP;
+        // Only the space below the pill changes. Keep the drawer's CSS stable.
+        this._searchGap.height = (contentTop - SEARCH_TOP - SEARCH_HEIGHT) * scale;
+        const bodyHeight = Math.max(0, height - contentTop * scale);
+        this._scroll.set_size(width, bodyHeight);
+        const fade = this._scroll.get_effect('andromeda-drawer-scroll-fade');
+        fade.fade_margins = new Clutter.Margin({top: SCROLL_FADE_HEIGHT * scale});
+        this._body.set_size(width, bodyHeight);
+        this._fastScroller.configure(width, bodyHeight, scale);
+    }
+
+    _cancelSearch() {
+        this._generation++;
+        this._cancellable?.cancel();
+        this._cancellable = null;
+        this._cancelWebSuggestions();
+        if (this._searchTimeoutId)
+            GLib.source_remove(this._searchTimeoutId);
+        this._searchTimeoutId = 0;
+        this._searchPromise = null;
+    }
+
+    _cancelWebSuggestions() {
+        this._webCancellable?.cancel();
+        this._webCancellable = null;
+    }
+
+    _syncSearchIcon() {
+        const hasText = this._entry.get_text().length > 0;
+        this._clearIcon.visible = hasText;
+    }
+
+    _queryChanged() {
+        const query = this._entry.get_text();
+        const textChanged = query !== this._queryText;
+        this._queryText = query;
+        this._cancelSearch();
+        this._terms = query.trim().split(/\s+/).filter(Boolean);
+        if (Array.from(query.trim()).length < 2 ||
+            !this._settings.get_boolean('drawer-web-suggestions'))
+            this._webSuggestions = [];
+        this._syncSearchIcon();
+        if (!this._terms.length)
+            this._previous.clear();
+        this._providerResults.clear();
+        // Same-text requeries let _renderResults restore the focused result by key.
+        if (textChanged && global.stage.key_focus && this._results.contains(global.stage.key_focus))
+            this._entry.grab_key_focus();
+        if (!this.isOpen) {
+            this._syncSearchState();
+            return;
+        }
+        this._resetSearchScroll = true;
+        if (this._terms.length) {
+            this._searchTimeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, SEARCH_DELAY, () => {
+                this._searchTimeoutId = 0;
+                this._startSearch();
+                return GLib.SOURCE_REMOVE;
+            });
+        }
+        this._flushResults();
+    }
+
+    _syncSearchState() {
+        const searching = this._terms.length > 0;
+        const animate = !this._skipSearchTransition;
+        this._skipSearchTransition = false;
+        if (this.isOpen && this._searching === searching)
+            return;
+        this._searching = searching;
+        this._fastScroller.stop();
+        if (this.isOpen && this._sheetRect)
+            this._sizeSearchBody(this._sheetRect.width, this._sheetRect.height, this._themeContext.scale_factor);
+        this._animateSearchState(animate);
+    }
+
+    _clearResults() {
+        if (this._dragSource) {
+            this._resultsPending = true;
+            return;
+        }
+        this._resultsPending = false;
+        this._cancelResultReveal();
+        for (const row of this._resultButtons)
+            row.cancelDrag?.();
+        this._results.destroy_all_children();
+        this._resultButtons = [];
+        this._appResults = [];
+        this._resultRows.clear();
+        this._resultSections.clear();
+        this._searchLayout = [];
+        this._searchHeight = 0;
+    }
+
+    _stopSearchAnimation() {
+        if (this._searchPaintId)
+            global.stage.disconnect(this._searchPaintId);
+        if (this._searchIdleId)
+            GLib.source_remove(this._searchIdleId);
+        this._searchPaintId = this._searchIdleId = 0;
+        this._searchStarting = false;
+        if (!this._searchTimeline)
+            return;
+        this._searchTimeline.disconnectObject(this);
+        this._searchTimeline.stop();
+        this._searchTimeline.set_actor(null);
+        this._searchTimeline = null;
+    }
+
+    _queueSearchLayout() {
+        if (this._searchPaintId || this._searchIdleId)
+            return;
+        this._searchPaintId = global.stage.connect('after-paint', () => {
+            global.stage.disconnect(this._searchPaintId);
+            this._searchPaintId = 0;
+            this._searchIdleId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                this._searchIdleId = 0;
+                // A reply may have replaced the sections since the paint.
+                if (!this._grid.has_allocation() || !this._results.has_allocation() ||
+                    this._searchLayout.some(section => !section.actor.has_allocation() ||
+                        section.rows.some(row => !row.actor.has_allocation()))) {
+                    this._queueSearchLayout();
+                    return GLib.SOURCE_REMOVE;
+                }
+                let height = 0;
+                this._searchLayout.forEach((section, index, sections) => {
+                    const next = sections[index + 1];
+                    section.height = next ? next.actor.y - section.actor.y : section.actor.height;
+                    for (const row of section.rows)
+                        row.offset = row.actor.y;
+                    if (!section.apps)
+                        height += section.height;
+                });
+                // Keep the grid's travel fixed through provider replies and reversals.
+                if (this._searchStarting && (this._searchProgress === 0 || this._searchProgress === 1))
+                    this._searchHeight = height;
+                this._applySearchProgress(this._searchProgress);
+                if (this._searchStarting) {
+                    this._searchStarting = false;
+                    this._results.opacity = 255;
+                    this._searchTimeline.start();
+                }
+                return GLib.SOURCE_REMOVE;
+            });
+        });
+        global.stage.queue_redraw();
+    }
+
+    _applySearchProgress(progress) {
+        this._searchProgress = progress;
+        const clampProgress = (value, start, end) => Math.clamp((value - start) / (end - start), 0, 1);
+        const gridAlpha = clampProgress(progress, 0.45, 1);
+        const rowAlpha = 1 - clampProgress(progress, 0, 0.4);
+        let removed = 0;
+        // Unlike the launcher, our result icons do not line up with the grid.
+        // Crossfade both icon sets; fade each pill as a whole without squashing it.
+        for (const section of this._searchLayout) {
+            section.actor.translation_y = -removed;
+            section.actor.opacity = Math.round(255 * (section.apps ? 1 - gridAlpha : rowAlpha));
+            if (section.apps)
+                continue;
+            for (const row of section.rows)
+                row.actor.translation_y = -row.offset * progress;
+            removed += section.height * progress;
+        }
+        this._grid.opacity = Math.round(255 * gridAlpha);
+        this._grid.translation_y = this._searchHeight * (1 - progress);
+        this._fastScroller.opacity = this._grid.opacity;
+    }
+
+    _animateSearchState(changed) {
+        const searching = this._terms.length > 0;
+        const finish = () => {
+            this._grid.visible = !searching;
+            this._results.visible = searching;
+            this._results.opacity = 255;
+            if (!searching)
+                this._clearResults();
+            this._fastScroller.queueSync();
+        };
+        const settings = St.Settings.get();
+        if (!this.isOpen || !settings.enable_animations || settings.reduced_motion === St.ReducedMotion.REDUCE) {
+            this._stopSearchAnimation();
+            this._applySearchProgress(searching ? 0 : 1);
+            finish();
+            return;
+        }
+        if (!changed) {
+            this._applySearchProgress(this._searchTimeline ? this._searchProgress : searching ? 0 : 1);
+            if (!this._searchTimeline)
+                finish();
+            return;
+        }
+        this._stopSearchAnimation();
+        const from = this._searchProgress;
+        const target = searching ? 0 : 1;
+        if (from === target) {
+            this._applySearchProgress(target);
+            finish();
+            return;
+        }
+        if (!this._results.visible)
+            this._results.opacity = 0;
+        this._grid.show();
+        this._results.show();
+        const duration = adjustAnimationTime(motionTime(300));
+        const timeline = new Clutter.Timeline({actor: this._scroll, duration});
+        timeline.connectObject('new-frame', () => {
+            const t = standard(timeline.get_elapsed_time() / duration);
+            this._applySearchProgress(from + (target - from) * t);
+        }, 'completed', () => {
+            this._stopSearchAnimation();
+            this._applySearchProgress(target);
+            finish();
+        }, this);
+        this._searchTimeline = timeline;
+        this._searchStarting = true;
+        this._fastScroller.reactive = false;
+        this._applySearchProgress(from);
+        this._fastScroller.queueSync();
+        this._queueSearchLayout();
+    }
+
+    _startSearch() {
+        const generation = this._generation;
+        const terms = [...this._terms];
+        const query = terms.join(' ');
+        const cancellable = this._cancellable ??= new Gio.Cancellable();
+        this._startWebSuggestions();
+        const searches = this._providers.map(async provider => {
+            try {
+                const previous = this._previous.get(provider.id);
+                const subsearch = previous && query.startsWith(previous.terms.join(' '));
+                const ids = subsearch
+                    ? await provider.getSubsearchResultSet(previous.ids, terms, cancellable)
+                    : await provider.getInitialResultSet(terms, cancellable);
+                if (!this._enabled || generation !== this._generation)
+                    return;
+                this._previous.set(provider.id, {ids, terms});
+                const uniqueIds = [...new Set(ids)];
+                let metas = await provider.getResultMetas(
+                    provider.id === FILES_ID ? uniqueIds.slice(0, 3) : uniqueIds, cancellable);
+                if (!this._enabled || generation !== this._generation)
+                    return;
+                metas = [...new Map(metas.map(meta => [meta.id, meta])).values()];
+                let index;
+                if (provider.id === SETTINGS_ID) {
+                    index = this._indexSettingsMetas(metas);
+                    metas = matchIndex(index, query, 3, (a, b) => compareNames(a.name, b.name, a.id, b.id));
+                    index = index.filter(({item}) => metas.includes(item));
+                } else {
+                    metas = metas.slice(0, 3);
+                }
+                this._providerResults.set(provider.id, {provider, metas, index});
+                this._queueResultsRender();
+            } catch (error) {
+                if (!cancellable.is_cancelled())
+                    console.warn(`Andromeda app drawer: ${provider.id}: ${error.message}`);
+            }
+        });
+        this._searchPromise = Promise.allSettled(searches);
+    }
+
+    _refreshAppData(installed = this._appSystem.get_installed()) {
+        this._apps = installed
+            .filter(info => info.should_show() && this._parentalControls.shouldShowApp(info))
+            .map(info => this._appSystem.lookup_app(info.get_id())).filter(Boolean)
+            .sort(compareApps);
+        this._indexApps();
+    }
+
+    _indexApps() {
+        // _apps is filtered for NoDisplay and parental controls. AppSystem
+        // search would also match descriptions and executables.
+        const apps = [...new Map(this._apps.map(app => [app.get_id(), app])).values()];
+        this._appIndex = apps.map(app => {
+            const info = app.get_app_info();
+            return indexItem(app, app.get_name(), [...(info.get_keywords() ?? []), info.get_generic_name() ?? '']);
+        });
+    }
+
+    _matchApps() {
+        // _apps is already sorted in the order used to break search ties.
+        return matchIndex(this._appIndex, this._terms.join(' '), 5);
+    }
+
+    _keywordsForPanel(id) {
+        if (!this._panelKeywords.has(id)) {
+            // Keep the provider's ID for activation, even when it's only a panel name.
+            const panelId = `gnome-${id}-panel.desktop`;
+            const info = GioUnix.DesktopAppInfo.new(id) ?? GioUnix.DesktopAppInfo.new(panelId);
+            this._panelKeywords.set(id, (info?.get_keywords() ?? []).map(indexText));
+        }
+        return this._panelKeywords.get(id);
+    }
+
+    _indexSettingsMetas(metas) {
+        return metas.map(meta => ({item: meta, name: indexText(meta.name), keywords: this._keywordsForPanel(meta.id)}));
+    }
+
+    _ensureSearchData() {
+        if (!this._appIndex)
+            this._refreshAppData();
+        if (!this._settingsIndex)
+            this._buildSettingsIndex(false);
+        if (!this._tileWatch) {
+            this._tileWatch = watchTiles(() => {
+                if (this._indexTiles() && this._terms.length)
+                    this._queueResultsRender();
+            });
+            this._indexTiles();
+        }
+    }
+
+    async _prewarmSearch() {
+        const cancellable = this._searchDataCancellable;
+        try {
+            this._ensureSearchData();
+            this._refreshBrowser();
+            const available = await hasNautilusPythonAsync(cancellable);
+            if (!cancellable.is_cancelled() && available) {
+                this._buildSettingsIndex(true);
+                this._queueResultsRender();
+            }
+        } catch (error) {
+            if (!cancellable.is_cancelled())
+                console.warn(`Andromeda app drawer: search prewarm: ${error.message}`);
+        }
+    }
+
+    _buildSettingsIndex(hasNautilusPython) {
+        this._settingsIndex = SETTINGS_INDEX.filter(entry => !entry.requiresNautilusPython || hasNautilusPython)
+            .map(entry => indexItem({id: entry.id, name: entry.title, andromeda: entry},
+                entry.title, [...entry.keywords, entry.pageTitle, entry.subtitle]));
+    }
+
+    async _refreshBrowser() {
+        const cancellable = this._searchDataCancellable;
+        const request = Gio.AppInfo.get_default_for_uri_scheme_async('https', cancellable);
+        this._browserRequest = request;
+        const browser = await request.catch(() => null);
+        if (this._browserRequest !== request || cancellable.is_cancelled())
+            return;
+        this._browser = browser;
+        this._queueResultsRender();
+    }
+
+    _matchSettings() {
+        const metas = this._providerResults.get(SETTINGS_ID)?.index ?? [];
+        const native = metas.filter(({item: meta}) => !this._tileIndex.some(({item: {quickSetting: tile}}) => tile.panel &&
+            [tile.panel, `gnome-${tile.panel}-panel.desktop`].includes(meta.id) &&
+            meta.name.toLowerCase() === tile.title.toLowerCase()));
+        const rank = meta => meta.quickSetting ? 0 : meta.andromeda ? 1 : 2;
+        return matchIndex([...this._tileIndex, ...this._settingsIndex, ...native], this._terms.join(' '), 3,
+            (a, b) => rank(a) - rank(b) ||
+            compareNames(a.name, b.name, a.id, b.id));
+    }
+
+    _systemTiles() {
+        const editor = this._extension._features?.get('quick-settings')?._edit;
+        return (this._tileWatch?.source.rows() ?? []).flatMap(tile => {
+            const entry = SYSTEM_TOGGLES.find(candidate => candidate.id === tile.id);
+            return entry && (editor?.isNativelyVisible(tile.actor) ?? tile.actor.visible)
+                ? [{id: tile.id, name: tile.title, quickSetting: {...tile, ...entry}}] : [];
+        });
+    }
+
+    _indexTiles() {
+        const tiles = this._systemTiles();
+        if (tiles.length === this._tileIndex.length && tiles.every(({quickSetting: tile}, index) => {
+            const previous = this._tileIndex[index].item.quickSetting;
+            return tile.actor === previous.actor && tile.title === previous.title && tile.subtitle === previous.subtitle;
+        }))
+            return false;
+        this._tileIndex = tiles.map(meta => indexItem(meta, meta.name, [meta.id, ...meta.quickSetting.keywords]));
+        return true;
+    }
+
+    _queueResultsRender() {
+        if (!this._enabled || !this.isOpen || this._resultsRenderId)
+            return;
+        if (!this._terms.length && !this._searching && !this._resetSearchScroll)
+            return;
+        // Let the input event or popup unmap finish before reparenting the result rows.
+        this._resultsRenderId = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
+            this._resultsRenderId = 0;
+            this._flushResults();
+            return GLib.SOURCE_REMOVE;
+        });
+        this._entry.queue_redraw();
+    }
+
+    _cancelResultsRender() {
+        if (this._resultsRenderId)
+            global.compositor.get_laters().remove(this._resultsRenderId);
+        this._resultsRenderId = 0;
+    }
+
+    _cancelResultReveal() {
+        if (this._resultRevealPaintId)
+            global.stage.disconnect(this._resultRevealPaintId);
+        if (this._resultRevealIdleId)
+            GLib.source_remove(this._resultRevealIdleId);
+        this._resultRevealPaintId = this._resultRevealIdleId = 0;
+        this._resultRevealButton = null;
+    }
+
+    _flushResults() {
+        this._cancelResultsRender();
+        this._resultsPending = false;
+        if (!this._enabled || !this.isOpen)
+            return;
+        this._renderResults();
+        this._syncSearchState();
+        if (this._resetSearchScroll) {
+            this._resetSearchScroll = false;
+            this._scroll.vadjustment.value = 0;
+        }
+    }
+
+    _queueResultReveal(button) {
+        // A render may change the allocation again before the reveal idle runs.
+        this._cancelResultReveal();
+        this._resultRevealButton = button;
+        this._resultRevealPaintId = global.stage.connect('after-paint', () => {
+            global.stage.disconnect(this._resultRevealPaintId);
+            this._resultRevealPaintId = 0;
+            this._resultRevealIdleId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                this._resultRevealIdleId = 0;
+                this._resultRevealButton = null;
+                if (global.stage.key_focus === button)
+                    this._scrollToButton(button);
+                return GLib.SOURCE_REMOVE;
+            });
+        });
+        global.stage.queue_redraw();
+    }
+
+    _openQuickSetting(panel) {
+        const info = panel ? GioUnix.DesktopAppInfo.new(`gnome-${panel}-panel.desktop`) : null;
+        if (info)
+            info.launch([], global.create_app_launch_context(0, -1));
+        else
+            Main.panel.statusArea.quickSettings.menu.open();
+    }
+
+    _quickSettingRow(tile) {
+        const icon = new St.Icon();
+        const row = this._resultRow(tile.title, this._resultIcon(icon, null, 'emblem-system-symbolic', true),
+            this._quickSettingSubtitle(tile), () => this._openQuickSetting(tile.panel));
+        const sync = this._addSettingSwitch(row, tile.title, () => tile.actor.checked,
+            () => tile.actor.reactive, () => activateTile(tile.actor));
+        const syncIcon = () => {
+            icon.gicon = tile.actor.gicon ?? null;
+            if (!icon.gicon)
+                icon.icon_name = tile.actor.iconName || tile.actor.icon_name || 'emblem-system-symbolic';
+        };
+        tile.actor.connectObject('notify::checked', sync, 'notify::reactive', sync,
+            'notify::icon-name', syncIcon, 'notify::gicon', syncIcon, row);
+        syncIcon();
+        return row;
+    }
+
+    _quickSettingSubtitle(tile) {
+        return tile.subtitle ? `Quick Settings · ${tile.subtitle}` : 'Quick Settings';
+    }
+
+    _openSetting(entry) {
+        this._settings.reset('prefs-initial-search');
+        this._settings.set_string('prefs-initial-page', `${entry.page}/${entry.id}`);
+        this._extension.openPreferences();
+    }
+
+    _settingsForSchema(schema) {
+        if (!schema)
+            return this._settings;
+        if (!this._foreignSettings.has(schema))
+            this._foreignSettings.set(schema, new Gio.Settings({schema_id: schema}));
+        return this._foreignSettings.get(schema);
+    }
+
+    _settingRow(entry) {
+        const row = this._resultRow(entry.title, this._resultIcon(new St.Icon({icon_size: 40,
+            gicon: Gio.icon_new_for_string(`${this._extension.path}/icons/andromeda-app-settings.svg`)})),
+        `Andromeda · ${entry.pageTitle}`, () => this._openSetting(entry));
+        if (!entry.key || !entry.choices && !['switch', 'expander'].includes(entry.kind))
+            return row;
+        const settings = this._settingsForSchema(entry.schema);
+        const shell = entry.id === 'dark-theme-schedule' ? this._settingsForSchema('org.gnome.shell') : null;
+        const requirements = (entry.requires ?? []).map(requirement => requirement.split('='));
+        const sensitive = () => requirements.every(([key, value]) => value === undefined
+            ? this._settings.get_boolean(key) : this._settings.get_string(key) === value) &&
+            (entry.key !== 'magic-pointer-enabled' || this._extension._compatibility?.magicAvailable !== false) &&
+            !shell?.get_strv('enabled-extensions').includes('nightthemeswitcher@romainvigier.fr');
+        const state = () => entry.values
+            ? settings.get_string(entry.key) === entry.values[1] : settings.get_boolean(entry.key);
+        const sync = entry.choices ? this._addSettingChoice(row, entry, settings, sensitive)
+            : this._addSettingSwitch(row, entry.title, state, sensitive, () => {
+                if (entry.values)
+                    settings.set_string(entry.key, entry.values[Number(!state())]);
+                else
+                    settings.set_boolean(entry.key, !state());
+            });
+        settings.connectObject(`changed::${entry.key}`, sync, row);
+        for (const [key] of requirements)
+            this._settings.connectObject(`changed::${key}`, sync, row);
+        shell?.connectObject('changed::enabled-extensions', sync, row);
+        return row;
+    }
+
+    _addSettingChoice(row, entry, settings, sensitive) {
+        // Keep the pill at its label's natural width; the result text yields the space.
+        const valueLabel = new St.Label({text: '', y_align: Clutter.ActorAlign.CENTER});
+        valueLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        const content = new St.BoxLayout({style_class: 'andromeda-drawer-setting-choice-content'});
+        content.add_child(valueLabel);
+        content.add_child(new St.Icon({icon_name: 'pan-down-symbolic', icon_size: 16,
+            y_align: Clutter.ActorAlign.CENTER}));
+        stableTree(content);
+        const button = new St.Button({style_class: 'andromeda-drawer-setting-choice',
+            reactive: true, can_focus: false, track_hover: true,
+            accessible_name: entry.title, accessible_role: Atk.Role.COMBO_BOX,
+            y_align: Clutter.ActorAlign.CENTER, child: content});
+        button.add_accessible_state(Atk.StateType.HORIZONTAL);
+        const items = new Map();
+        const sync = () => {
+            const value = settings.get_string(entry.key);
+            valueLabel.text = entry.choices.find(([choice]) => choice === value)?.[1] ?? value;
+            button.accessible_description = valueLabel.text;
+            button.reactive = sensitive();
+            button.opacity = button.reactive ? 255 : 128;
+            for (const [choice, item] of items)
+                item.setOrnament(choice === value ? PopupMenu.Ornament.CHECK : PopupMenu.Ornament.NONE);
+            if (!button.reactive && row._menu?.isOpen)
+                row._menu.close();
+        };
+        row._drawerChoice = (keyboard = false) => {
+            if (!this._enabled || !this.isOpen || !sensitive())
+                return;
+            this._closeMenu();
+            if (!row._menu) {
+                const menu = new PopupMenu.PopupMenu(button, 0.5, St.Side.TOP);
+                row._menu = menu;
+                for (const name of ['andromeda-desktop-menu', 'andromeda-taskbar-menu',
+                    'andromeda-drawer-menu', 'andromeda-drawer-choice-menu'])
+                    menu.actor.add_style_class_name(name);
+                addGroupedMenuShadow(menu);
+                Main.uiGroup.add_child(menu.actor);
+                menu.actor.hide();
+                this._menuManager.addMenu(menu);
+                for (const [value, title] of entry.choices) {
+                    const item = new PopupMenu.PopupMenuItem(title);
+                    item.connectObject('activate', () => {
+                        if (sensitive())
+                            settings.set_string(entry.key, value);
+                        menu.close();
+                    }, row);
+                    menu.addMenuItem(item);
+                    items.set(value, item);
+                }
+                menu.actor.connectObject('captured-event', (_actor, event) => {
+                    if (event.type() === Clutter.EventType.KEY_PRESS && event.get_key_symbol() === Clutter.KEY_space &&
+                        event.get_flags() & Clutter.EventFlags.FLAG_REPEATED)
+                        return Clutter.EVENT_STOP;
+                    return Clutter.EVENT_PROPAGATE;
+                }, row);
+                menu.connectObject('open-state-changed', (_menu, open) => {
+                    if (open) {
+                        row._menuShowing = true;
+                        this._menuButton = row;
+                    } else if (this._menuButton === row) {
+                        this._menuButton = null;
+                    }
+                }, 'menu-closed', () => {
+                    row._menuShowing = false;
+                    if (this._enabled && this.isOpen)
+                        row.grab_key_focus();
+                    if (this._resultsPending)
+                        this._queueResultsRender();
+                }, row);
+                row.connectObject('destroy', () => {
+                    row._menuShowing = false;
+                    row._menu = null;
+                    menu.disconnectObject(row);
+                    menu.close({animate: false});
+                    this._menuManager.removeMenu(menu);
+                    if (this._menuButton === row)
+                        this._menuButton = null;
+                    destroyMenuAfterPaint(menu, this);
+                }, row);
+            }
+            sync();
+            const menu = row._menu;
+            menu.actor[isLightShell()
+                ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-taskbar-light');
+            Main.uiGroup.set_child_above_sibling(menu.actor, this._actor);
+            this._menuButton = row;
+            menu.open();
+            if (keyboard)
+                (items.get(settings.get_string(entry.key)) ?? items.values().next().value)?.grab_key_focus();
+        };
+        this._wireButton(button, () => row._drawerChoice(), false);
+        row.child.add_child(button);
+        row._drawerChoiceButton = button;
+        row._drawerChoiceLabel = valueLabel;
+        sync();
+        return sync;
+    }
+
+    _addSettingSwitch(row, title, state, sensitive, activate) {
+        const toggle = new PopupMenu.Switch(false);
+        // The button owns input; the stock pan gesture would only change the visual state.
+        toggle.reactive = toggle.can_focus = false;
+        stableTree(toggle);
+        const button = new St.Button({style_class: 'andromeda-drawer-setting-switch',
+            reactive: true, can_focus: false, track_hover: true,
+            accessible_name: title, accessible_role: Atk.Role.TOGGLE_BUTTON,
+            y_align: Clutter.ActorAlign.CENTER, child: toggle});
+        button.add_accessible_state(Atk.StateType.HORIZONTAL);
+        row.accessible_role = Atk.Role.TOGGLE_BUTTON;
+        const sync = () => {
+            const on = state();
+            toggle.state = on;
+            button.reactive = sensitive();
+            button.opacity = button.reactive ? 255 : 128;
+            for (const actor of [row, button]) {
+                if (on)
+                    actor.add_accessible_state(Atk.StateType.CHECKED);
+                else
+                    actor.remove_accessible_state(Atk.StateType.CHECKED);
+            }
+        };
+        row._drawerToggle = () => {
+            if (!sensitive())
+                return;
+            activate();
+        };
+        this._wireButton(button, row._drawerToggle, false);
+        row.child.add_child(button);
+        row._drawerSwitch = toggle;
+        row._drawerSwitchButton = button;
+        sync();
+        return sync;
+    }
+
+    _renderResults() {
+        if (this._dragSource) {
+            this._resultsPending = true;
+            return;
+        }
+        if (!this._terms.length)
+            return;
+        // Keep a popup source or pressed button mapped through its activation.
+        if (this._pressedResultButtons.size || this._resultButtons.some(button => button._menuShowing)) {
+            this._resultsPending = true;
+            return;
+        }
+        this._ensureSearchData();
+        const focused = this._resultButtons.find(button => button === global.stage.key_focus);
+        let wasVisible = false;
+        if (focused) {
+            const {top, bottom} = this._buttonScrollBounds(focused);
+            const {value, page_size: pageSize} = this._scroll.vadjustment;
+            wasVisible = top < bottom && top >= value && bottom <= value + pageSize;
+        }
+        const focusKey = [...this._resultRows].find(([, row]) => row === focused || focused && row.contains(focused))?.[0];
+        const focusIndex = this._resultRows.get(focusKey)?._drawerButtons?.indexOf(focused);
+        this._resultButtons = [];
+        const used = new Set();
+        const removeRow = (key, row) => {
+            if (key === focusKey)
+                this._entry.grab_key_focus();
+            row.cancelDrag?.();
+            row.destroy();
+            this._resultRows.delete(key);
+        };
+        const reuse = (key, signature, create, identity = null) => {
+            used.add(key);
+            let row = this._resultRows.get(key);
+            if (row && (row._drawerSignature !== signature || row._drawerIdentity !== identity)) {
+                removeRow(key, row);
+                row = null;
+            }
+            if (!row) {
+                row = create();
+                row._drawerSignature = signature;
+                row._drawerIdentity = identity;
+                this._resultRows.set(key, row);
+            }
+            return row;
+        };
+        const sections = [];
+        const section = (key, title, rows, icons = false, header = null) => {
+            sections.push(this._section(key, title, rows, icons, header));
+        };
+        const query = this._entry.get_text();
+        this._renderedQuery = query;
+        this._renderedTerms = this._terms;
+        const engine = this._searchEngine();
+        this._appResults = this._matchApps();
+        const apps = this._appResults.map(app => {
+            const row = reuse(`applications:${app.get_id()}`, app.get_id(),
+                () => this._createAppButton(app, this._themeContext.scale_factor));
+            this._syncAppButton(row, app);
+            return row;
+        });
+        if (apps.length)
+            section('applications', 'Apps', apps, true);
+        const providers = [...this._providers].sort((a, b) => {
+            const rank = id => id === SETTINGS_ID ? 0 : id === FILES_ID ? 1 : 2;
+            return rank(a.id) - rank(b.id);
+        });
+        const settingsProvider = providers.find(provider => provider.id === SETTINGS_ID) ?? {id: SETTINGS_ID};
+        const renderProvider = provider => {
+            const result = provider.id === SETTINGS_ID ? {metas: this._matchSettings()}
+                : this._providerResults.get(provider.id);
+            if (!result?.metas.length)
+                return;
+            const title = provider.appInfo?.get_name() ??
+                (provider.id === SETTINGS_ID ? 'Settings' : provider.id === FILES_ID ? 'Files' : provider.id);
+            const rows = result.metas.map(meta => {
+                if (meta.quickSetting) {
+                    const tile = meta.quickSetting;
+                    const row = reuse(`quick-settings:${tile.id}`, '', () => this._quickSettingRow(tile), tile.actor);
+                    this._updateResultText(row, tile.title, this._quickSettingSubtitle(tile));
+                    if (row._drawerSwitchButton.accessible_name !== tile.title)
+                        row._drawerSwitchButton.accessible_name = tile.title;
+                    return row;
+                }
+                if (meta.andromeda) {
+                    const entry = meta.andromeda;
+                    return reuse(`andromeda-settings:${entry.id}`, JSON.stringify([entry.title, entry.pageTitle]),
+                        () => this._settingRow(entry));
+                }
+                const subtitle = meta.description || (provider.id === SETTINGS_ID ? 'Settings' : '');
+                const app = provider.id === SETTINGS_ID ? null : this._appSystem.lookup_app(meta.id);
+                const name = app?.get_name() ?? meta.name;
+                const key = `${provider.id}:${meta.id}`;
+                const previous = this._resultRows.get(key);
+                if (previous?._drawerMeta === meta && previous._drawerMetaApp === app &&
+                    previous._drawerTitleLabel.text === name) {
+                    previous._drawerProvider = provider;
+                    used.add(key);
+                    return previous;
+                }
+                const icon = app ? null : meta.createIcon?.(40);
+                const iconKey = app ? app.get_id()
+                    : icon instanceof St.Icon ? icon.gicon?.to_string() ?? icon.icon_name : null;
+                const signature = JSON.stringify([name, subtitle, iconKey]);
+                let usedIcon = false;
+                // An unidentified thumbnail can only reuse the row for this reply.
+                const row = reuse(key, signature, () => {
+                    usedIcon = true;
+                    return this._resultRow(name, this._resultIcon(icon, app,
+                        provider.id === FILES_ID ? 'text-x-generic-symbolic' : 'emblem-system-symbolic',
+                        provider.id === SETTINGS_ID),
+                    subtitle, () => row._drawerProvider.activateResult(
+                        row._drawerMeta.id, this._renderedTerms, global.get_current_time()));
+                }, iconKey ? null : meta);
+                row._drawerMeta = meta;
+                row._drawerMetaApp = app;
+                row._drawerProvider = provider;
+                if (!usedIcon)
+                    icon?.destroy();
+                return row;
+            });
+            section(provider.id, title, rows);
+        };
+        renderProvider(settingsProvider);
+        const web = () => this._searchWeb(this._renderedQuery);
+        const webHeader = reuse('web-header', '', () => {
+            const header = new St.Button({style_class: 'andromeda-drawer-section-header',
+                reactive: true, can_focus: true, track_hover: true, accessible_name: 'Web Search'});
+            const box = new St.BoxLayout({x_expand: true});
+            box.add_child(label('Web Search', 'andromeda-drawer-section-title'));
+            box.add_child(new St.Icon({icon_name: 'go-next-symbolic', icon_size: 20,
+                style_class: 'andromeda-drawer-section-next', x_expand: true,
+                x_align: Clutter.ActorAlign.END, y_align: Clutter.ActorAlign.CENTER}));
+            header.set_child(box);
+            this._wireButton(header, web);
+            return header;
+        });
+        const webRow = reuse('web-query', '', () => this._resultRow(query,
+            this._resultIcon(new St.Icon({icon_name: 'system-search-symbolic'})), '', web));
+        this._updateResultText(webRow, query);
+        const webRows = [webRow];
+        if (this._settings.get_boolean('drawer-web-suggestions')) {
+            const seen = new Set([query.trim().toLowerCase()]);
+            for (const suggestion of this._webSuggestions) {
+                const key = suggestion.toLowerCase();
+                if (seen.has(key))
+                    continue;
+                seen.add(key);
+                webRows.push(reuse(`web-suggestion:${suggestion}`, suggestion, () =>
+                    this._resultRow(suggestion,
+                        this._resultIcon(new St.Icon({icon_name: 'system-search-symbolic'})), '',
+                        () => this._searchWeb(suggestion), true)));
+            }
+        } else if (!this._settings.get_boolean('drawer-web-suggestions-asked')) {
+            webRows.push(reuse('web-prompt', engine.name, () => this._webSuggestionsPrompt()));
+        }
+        section('web', 'Web Search', webRows, false, webHeader);
+        for (const provider of providers.filter(candidate => candidate.id !== SETTINGS_ID))
+            renderProvider(provider);
+        const browser = this._browser;
+        const actions = [reuse('web', JSON.stringify([engine.name, browser?.get_id(), appIcon(browser)?.to_string()]),
+            () => this._resultRow(`Search on ${engine.name}`,
+                this._resultIcon(null, this._iconApp(browser), 'web-browser-symbolic'), '', web))];
+        const launchers = providers.filter(provider => provider.canLaunchSearch).sort((a, b) => {
+            const rank = id => id === FILES_ID ? 0 : id === SETTINGS_ID ? 1 : 2;
+            return rank(a.id) - rank(b.id);
+        });
+        let andromedaIndex = actions.length;
+        for (const provider of launchers.slice(0, 5)) {
+            const info = provider.appInfo;
+            const name = info?.get_name() ??
+                (provider.id === FILES_ID ? 'Files' : provider.id === SETTINGS_ID ? 'Settings' : provider.id);
+            const app = this._appSystem.lookup_app(provider.id) ?? this._iconApp(info);
+            const signature = JSON.stringify([name, appIcon(info)?.to_string(), this._providerKey(provider)]);
+            actions.push(reuse(`launch:${provider.id}`, signature,
+                () => this._resultRow(`Search on ${name}`, this._resultIcon(null, app), '',
+                    () => provider.launchSearch(this._renderedTerms, global.get_current_time()))));
+            if (provider.id === FILES_ID || provider.id === SETTINGS_ID)
+                andromedaIndex = actions.length;
+        }
+        const settingsApp = this._appSystem.lookup_app('org.gnome.Andromeda.Settings.desktop');
+        actions.splice(andromedaIndex, 0, reuse('launch:andromeda-settings',
+            JSON.stringify([settingsApp?.get_name(), appIcon(settingsApp)?.to_string()]), () =>
+                this._resultRow(`Search on ${settingsApp?.get_name() ?? 'Andromeda Settings'}`, this._resultIcon(settingsApp ? null : new St.Icon({
+                    gicon: new Gio.FileIcon({file: Gio.File.new_for_path(`${this._extension.path}/icons/andromeda-app-settings.svg`)}),
+                    icon_size: 40,
+                }), settingsApp), '', () => {
+                    this._settings.reset('prefs-initial-page');
+                    this._settings.set_string('prefs-initial-search', this._renderedTerms.join(' '));
+                    this._extension.openPreferences();
+                })));
+        section('launchers', 'Search in Apps', actions);
+        for (const [key, row] of this._resultRows) {
+            if (!used.has(key))
+                removeRow(key, row);
+        }
+        this._syncResultSections(sections);
+        const focusRow = this._resultRows.get(focusKey);
+        const focusButton = focusRow?._drawerButtons?.[focusIndex] ?? focusRow;
+        if (focusButton?.can_focus && focusButton !== global.stage.key_focus)
+            focusButton.grab_key_focus();
+        this._searchLayout = this._results.get_children().map(actor => ({actor,
+            apps: actor._drawerAppSection, height: 0,
+            rows: actor.has_style_class_name('andromeda-drawer-group')
+                ? actor.get_children().map(row => ({actor: row, offset: 0})) : []}));
+        if (this._searchTimeline) {
+            this._applySearchProgress(this._searchProgress);
+            this._queueSearchLayout();
+        }
+        this._renderedGeneration = this._generation;
+        if (focusButton && focusButton === global.stage.key_focus &&
+            (wasVisible || focusButton === this._resultRevealButton))
+            this._queueResultReveal(focusButton);
+        else
+            this._cancelResultReveal();
+    }
+
+    _searchEngine() {
+        const engine = this._settings.get_string('drawer-search-engine');
+        return Object.hasOwn(SEARCH_ENGINES, engine) ? SEARCH_ENGINES[engine] : SEARCH_ENGINES.duckduckgo;
+    }
+
+    _searchWeb(query) {
+        try {
+            Gio.AppInfo.launch_default_for_uri(`${this._searchEngine().searchUrl}${encodeURIComponent(query)}`,
+                global.create_app_launch_context(global.get_current_time(), -1));
+        } catch {
+            console.warn('Andromeda app drawer: web search activation failed');
+        }
+    }
+
+    async _startWebSuggestions() {
+        const query = this._entry.get_text().trim();
+        if (!this._enabled || !this.isOpen || !this._settings.get_boolean('drawer-web-suggestions') ||
+            Array.from(query).length < 2)
+            return;
+        this._cancelWebSuggestions();
+        const cancellable = new Gio.Cancellable();
+        this._webCancellable = cancellable;
+        const suggestions = await this._webSuggestionsClient.search(query, cancellable,
+            this._settings.get_string('drawer-search-engine'));
+        if (!this._enabled || !this.isOpen || this._webCancellable !== cancellable || cancellable.is_cancelled())
+            return;
+        this._webCancellable = null;
+        this._webSuggestions = suggestions;
+        this._queueResultsRender();
+    }
+
+    _webSuggestionsPrompt() {
+        const row = new St.BoxLayout({style_class: 'andromeda-drawer-result andromeda-drawer-web-prompt',
+            x_expand: true});
+        row.add_accessible_state(Atk.StateType.HORIZONTAL);
+        const text = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL,
+            x_expand: true, y_align: Clutter.ActorAlign.CENTER});
+        text.add_accessible_state(Atk.StateType.HORIZONTAL);
+        text.add_child(label('Get web suggestions?'));
+        text.add_child(label(`What you type is sent to ${this._searchEngine().name}`, 'andromeda-drawer-subtitle'));
+        row.add_child(text);
+        row._drawerButtons = [];
+        for (const [title, enabled] of [['Turn on', true], ['No thanks', false]]) {
+            const button = new St.Button({style_class: 'andromeda-drawer-prompt-button',
+                label: title, reactive: true, can_focus: true, track_hover: true,
+                y_align: Clutter.ActorAlign.CENTER});
+            this._wireButton(button, () => {
+                this._entry.grab_key_focus();
+                this._settings.set_boolean('drawer-web-suggestions-asked', true);
+                this._settings.set_boolean('drawer-web-suggestions', enabled);
+            }, false);
+            row.add_child(button);
+            row._drawerButtons.push(button);
+        }
+        return row;
+    }
+
+    _iconApp(info) {
+        return appIcon(info) ? {
+            get_app_info: () => info,
+            create_icon_texture: size => new St.Icon({gicon: appIcon(info), icon_size: size}),
+        } : null;
+    }
+
+    _resultIcon(icon, app = null, fallback = 'application-x-executable-symbolic', forceSymbolic = false) {
+        if (app)
+            return new IconPlate(app, 40);
+        if (forceSymbolic && icon && !(icon instanceof St.Icon)) {
+            icon.destroy();
+            icon = null;
+        }
+        icon ??= new St.Icon({icon_name: fallback});
+        const names = icon instanceof St.Icon && icon.gicon instanceof Gio.ThemedIcon ? icon.gicon.get_names()
+            : [icon.icon_name ?? ''];
+        const symbolic = icon instanceof St.Icon && (forceSymbolic || icon.is_symbolic ||
+            names.some(name => name.endsWith('-symbolic') || /^text-x-generic(?:-|$)/.test(name)));
+        if (symbolic)
+            icon.icon_size = 24;
+        const box = new St.Bin({style_class: symbolic
+            ? 'andromeda-drawer-result-icon andromeda-drawer-symbolic-icon' : 'andromeda-drawer-thumbnail',
+        clip_to_allocation: true, child: icon});
+        if (!symbolic)
+            box.add_effect_with_name('andromeda-drawer-thumbnail-clip', new RoundedClip(8 * this._themeContext.scale_factor));
+        return box;
+    }
+
+    _section(key, title, rows, icons, webHeader) {
+        let section = this._resultSections.get(key);
+        if (!section) {
+            const header = webHeader ?? new St.Bin({style_class: 'andromeda-drawer-section-header',
+                x_align: Clutter.ActorAlign.FILL, child: label(title, 'andromeda-drawer-section-title')});
+            if (!header.can_focus)
+                header.add_accessible_state(Atk.StateType.HORIZONTAL);
+            const group = icons
+                ? new St.Widget({layout_manager: new Clutter.GridLayout({column_homogeneous: true}),
+                    style_class: 'andromeda-drawer-app-results', x_align: Clutter.ActorAlign.START})
+                : new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL, style_class: 'andromeda-drawer-group'});
+            group.add_accessible_state(Atk.StateType.HORIZONTAL);
+            header._drawerAppSection = group._drawerAppSection = icons;
+            section = {key, header, group};
+            this._resultSections.set(key, section);
+        }
+        const {header, group} = section;
+        if (header._drawerSectionTitle !== title) {
+            header._drawerSectionTitle = title;
+            if (!webHeader)
+                header.child.text = title;
+        }
+        if (header.can_focus)
+            this._resultButtons.push(header);
+        rows.forEach((row, index) => {
+            this._syncResultClass(row, 'andromeda-drawer-first', index === 0);
+            this._syncResultClass(row, 'andromeda-drawer-last', index === rows.length - 1);
+            if (icons) {
+                const layout = group.layout_manager;
+                if (!row.get_parent()) {
+                    layout.attach(row, index, 0, 1, 1);
+                } else {
+                    const meta = layout.get_child_meta(group, row);
+                    if (meta.left_attach !== index)
+                        meta.set_property('left-attach', index);
+                }
+            }
+            this._placeResultActor(group, row, index);
+            this._resultButtons.push(...(row._drawerButtons ?? [row]));
+        });
+        return section;
+    }
+
+    _syncResultSections(sections) {
+        const keys = new Set(sections.map(section => section.key));
+        for (const [key, {header, group}] of this._resultSections) {
+            if (!keys.has(key)) {
+                header.destroy();
+                group.destroy();
+                this._resultSections.delete(key);
+            }
+        }
+        sections.forEach(({header, group}, index) => {
+            // The first header sits closer: its text is centered 40 below the pill.
+            this._syncResultClass(header, 'andromeda-drawer-section-first', index === 0);
+            this._placeResultActor(this._results, header, index * 2);
+            this._placeResultActor(this._results, group, index * 2 + 1);
+        });
+    }
+
+    _placeResultActor(parent, actor, index) {
+        if (!actor.get_parent())
+            parent.insert_child_at_index(actor, index);
+        else if (parent.get_child_at_index(index) !== actor)
+            parent.set_child_at_index(actor, index);
+    }
+
+    _syncResultClass(actor, name, enabled) {
+        if (actor.has_style_class_name(name) !== enabled)
+            actor[enabled ? 'add_style_class_name' : 'remove_style_class_name'](name);
+    }
+
+    _resultRow(name, icon, subtitle, activate, fillIn = false) {
+        const row = new St.Button({style_class: 'andromeda-drawer-result',
+            reactive: true, can_focus: true, track_hover: true, x_expand: true,
+            accessible_name: [name, subtitle].filter(Boolean).join(', ')});
+        const box = new St.BoxLayout({style_class: 'andromeda-drawer-result-content', x_expand: true});
+        icon.y_align = Clutter.ActorAlign.CENTER;
+        box.add_child(icon);
+        const text = new St.Widget({layout_manager: new ResultTextLayout(),
+            y_align: Clutter.ActorAlign.CENTER, x_expand: true});
+        text.add_accessible_state(Atk.StateType.HORIZONTAL);
+        row._drawerTitleLabel = label(name);
+        text.add_child(row._drawerTitleLabel);
+        if (subtitle) {
+            row._drawerSubtitleLabel = label(` • ${subtitle}`, 'andromeda-drawer-subtitle');
+            text.add_child(row._drawerSubtitleLabel);
+        }
+        box.add_child(text);
+        if (fillIn) {
+            const button = new St.Button({style_class: 'andromeda-drawer-fill-in',
+                reactive: true, can_focus: false, track_hover: true,
+                accessible_name: 'Fill in search', y_align: Clutter.ActorAlign.CENTER,
+                child: new St.Icon({gicon: Gio.icon_new_for_string(`${this._extension.path}/icons/fill-in-symbolic.svg`),
+                    icon_size: 20})});
+            this._wireButton(button, () => {
+                this._entry.grab_key_focus();
+                this._entry.set_text(name);
+                this._entry.clutter_text.set_cursor_position(-1);
+            }, false);
+            box.add_child(button);
+        }
+        row.set_child(box);
+        this._wireButton(row, activate);
+        return row;
+    }
+
+    _updateResultText(row, title, subtitle = '') {
+        const subtitleText = ` • ${subtitle}`;
+        if (row._drawerTitleLabel.text === title &&
+            (!row._drawerSubtitleLabel || row._drawerSubtitleLabel.text === subtitleText))
+            return;
+        row._drawerTitleLabel.text = title;
+        if (row._drawerSubtitleLabel)
+            row._drawerSubtitleLabel.text = subtitleText;
+        row.accessible_name = subtitle ? `${title}, ${subtitle}` : title;
+    }
+
+    _wireButton(button, activate, close = true) {
+        button._drawerActivate = () => {
+            const overOverview = close && this._overOverview;
+            if (close)
+                this.close();
+            try {
+                activate();
+                if (overOverview)
+                    Main.overview.hide();
+            } catch (error) {
+                console.warn(`Andromeda app drawer: activation failed: ${error.message}`);
+            }
+        };
+        button.connectObject('clicked', (_button, which) => {
+            if (which === Clutter.BUTTON_PRIMARY && !this._menuButton && !button._dragging)
+                button._drawerActivate();
+        },
+            'notify::pressed', () => {
+                if (button.pressed) {
+                    if (this._results.contains(button))
+                        this._pressedResultButtons.add(button);
+                } else {
+                    this._pressedResultButtons.delete(button);
+                    if (this._resultsPending)
+                        this._queueResultsRender();
+                }
+            },
+            'destroy', () => this._pressedResultButtons.delete(button),
+            'key-focus-in', () => this._scrollToButton(button, button === this._resultButtons?.[0]), button);
+    }
+
+    _buttonScrollBounds(button) {
+        // Use the stored allocations, even if relayout is pending.
+        const box = button.allocation;
+        let top = box.y1;
+        for (let parent = button.get_parent(); parent && parent !== this._content; parent = parent.get_parent())
+            top += parent.allocation.y1;
+        return {top, bottom: top + box.y2 - box.y1};
+    }
+
+    _scrollToButton(button, showTitle = false) {
+        const {top, bottom} = this._buttonScrollBounds(button);
+        // A button not allocated yet keeps Clutter's +/-Infinity box, so its height is NaN.
+        if (!(bottom > top))
+            return;
+        const adjustment = this._scroll.vadjustment;
+        const {lower, upper, page_size: pageSize} = adjustment;
+        // Keep the whole row in view when the viewport has no room for the fade beside it.
+        const fadeHeight = Math.min(SCROLL_FADE_HEIGHT * this._themeContext.scale_factor,
+            Math.max(0, pageSize - (bottom - top)));
+        const fadeLimit = Math.max(lower, top - fadeHeight);
+        // The first row sits under its section title; show that too on focus.
+        const value = showTitle ? lower : adjustment.value;
+        adjustment.value = Math.clamp(Math.max(value, bottom - pageSize), lower,
+            Math.min(fadeLimit, Math.max(lower, upper - pageSize)));
+    }
+
+    _firstSearchResult() {
+        const {header, group} = this._resultSections.get('web') ?? {};
+        const launchers = this._resultSections.get('launchers')?.group;
+        return this._resultButtons.find(button =>
+            button !== header && !group?.contains(button) && !launchers?.contains(button));
+    }
+
+    async _activateFirst() {
+        if (!this._enabled || !this.isOpen || this._terms.length && this._renderedGeneration !== this._generation)
+            return;
+        const first = this._terms.length ? this._firstSearchResult() : this._gridButtons[0];
+        if (first || !this._terms.length) {
+            first?._drawerActivate();
+            return;
+        }
+        const generation = this._generation;
+        if (this._searchTimeoutId) {
+            GLib.source_remove(this._searchTimeoutId);
+            this._searchTimeoutId = 0;
+            this._startSearch();
+        }
+        await this._searchPromise;
+        if (this._enabled && this.isOpen && generation === this._generation) {
+            if (this._resultsRenderId)
+                this._flushResults();
+            if (this._renderedGeneration === generation)
+                (this._firstSearchResult() ?? this._resultButtons[0])?._drawerActivate();
+        }
+    }
+
+    _capturedEvent(event) {
+        // Captured events start at the modal/grab actor, so the stage cannot see pointer drags.
+        if (this._handleDrag) {
+            if (this._handleGrab || event.type() !== Clutter.EventType.KEY_PRESS)
+                return this._handleEvent(event);
+            // A key press drops a drag that hasn't started; Escape then closes as usual.
+            this._handleDrag = null;
+        }
+        if (!this.isOpen || this._menuButton)
+            return Clutter.EVENT_PROPAGATE;
+        // The warm card is paintable at rest but still visually absent.
+        if (this._warmTranslation !== null &&
+            [Clutter.EventType.BUTTON_PRESS, Clutter.EventType.TOUCH_BEGIN].includes(event.type()))
+            return Clutter.EVENT_STOP;
+        if (event.type() === Clutter.EventType.SCROLL)
+            return this.handleScroll(event);
+        if ([Clutter.EventType.BUTTON_PRESS, Clutter.EventType.TOUCH_BEGIN].includes(event.type())) {
+            const [x, y] = event.get_coords();
+            const [px, py] = this._panel.get_transformed_position();
+            const [pw, ph] = this._panel.get_transformed_size();
+            if (x < px || y < py || x >= px + pw || y >= py + ph) {
+                this.close();
+                return Clutter.EVENT_STOP;
+            }
+            if (event.type() === Clutter.EventType.BUTTON_PRESS && event.get_button() === Clutter.BUTTON_PRIMARY &&
+                !event.is_pointer_emulated() && this._canCloseGesture() && !this._touchClose._context &&
+                !this._handleDrag && this._scroll.vadjustment.value <= this._scroll.vadjustment.lower) {
+                const actor = global.stage.get_event_actor(event);
+                if (this._handleBand.contains(actor) || this._entry.contains(actor) ||
+                    this._clearIcon.contains(actor) || this._fastScroller.contains(actor))
+                    return Clutter.EVENT_PROPAGATE;
+                for (let parent = actor; parent && parent !== this._panel; parent = parent.get_parent()) {
+                    if (parent instanceof St.Button || parent instanceof St.ScrollBar)
+                        return Clutter.EVENT_PROPAGATE;
+                }
+                this._handleDrag = {y, x, body: true, samples: [{time: event.get_time(), position: 0}], position: 0};
+                return Clutter.EVENT_PROPAGATE;
+            }
+        }
+        if (event.type() !== Clutter.EventType.KEY_PRESS)
+            return Clutter.EVENT_PROPAGATE;
+        const key = event.get_key_symbol();
+        if (key === Clutter.KEY_Escape && !(event.get_state() & (Clutter.ModifierType.SHIFT_MASK |
+            Clutter.ModifierType.CONTROL_MASK | Clutter.ModifierType.MOD1_MASK | Clutter.ModifierType.SUPER_MASK))) {
+            if (this._entry.get_text()) {
+                this._entry.grab_key_focus();
+                this._entry.set_text('');
+            } else {
+                this.close();
+            }
+            return Clutter.EVENT_STOP;
+        }
+        const focus = global.stage.key_focus;
+        const inClear = focus === this._clearIcon;
+        const inSecondary = inClear;
+        const secondary = this._clearIcon.visible ? this._clearIcon : null;
+        const inEntry = !inSecondary && (focus === this._entry || focus && this._entry.contains(focus));
+        const currentResults = this._renderedGeneration === this._generation;
+        const buttons = this._terms.length ? (currentResults ? this._resultButtons : []) : this._gridButtons;
+        const index = buttons.indexOf(focus);
+        if (index >= 0 && buttons[index].popupMenu && (key === Clutter.KEY_Menu ||
+            key === Clutter.KEY_F10 && event.get_state() & Clutter.ModifierType.SHIFT_MASK)) {
+            buttons[index].popupMenu(true);
+            return Clutter.EVENT_STOP;
+        }
+        if ([Clutter.KEY_Return, Clutter.KEY_KP_Enter].includes(key)) {
+            if (inClear) {
+                this._entry.grab_key_focus();
+                this._entry.set_text('');
+            } else if (inEntry && this._terms.length) {
+                this._activateFirst().catch(logError);
+            } else if (!inEntry) {
+                buttons[index]?._drawerActivate();
+            }
+            return Clutter.EVENT_STOP;
+        }
+        if (key === Clutter.KEY_space && this._terms.length && !currentResults && focus && this._results.contains(focus))
+            return Clutter.EVENT_STOP;
+        if (key === Clutter.KEY_space && index >= 0 && buttons[index] === this._resultRows.get('launch:andromeda-settings')) {
+            if (!(event.get_flags() & Clutter.EventFlags.FLAG_REPEATED))
+                buttons[index]._drawerActivate();
+            return Clutter.EVENT_STOP;
+        }
+        if (key === Clutter.KEY_space && (buttons[index]?._drawerToggle || buttons[index]?._drawerChoice)) {
+            if (!(event.get_flags() & Clutter.EventFlags.FLAG_REPEATED)) {
+                if (buttons[index]._drawerChoice)
+                    buttons[index]._drawerChoice(true);
+                else
+                    buttons[index]._drawerToggle();
+            }
+            return Clutter.EVENT_STOP;
+        }
+        if ([Clutter.KEY_Tab, Clutter.KEY_ISO_Left_Tab].includes(key)) {
+            const backwards = key === Clutter.KEY_ISO_Left_Tab ||
+                event.get_state() & Clutter.ModifierType.SHIFT_MASK;
+            if (inEntry) {
+                (backwards ? buttons.at(-1) : secondary ?? buttons[0])?.grab_key_focus();
+            } else if (inSecondary) {
+                (backwards ? this._entry : buttons[0])?.grab_key_focus();
+            } else {
+                const next = index + (backwards ? -1 : 1);
+                if (next < 0 && secondary)
+                    secondary.grab_key_focus();
+                else if (next < 0 || next >= buttons.length)
+                    this._entry.grab_key_focus();
+                else
+                    buttons[next].grab_key_focus();
+            }
+            return Clutter.EVENT_STOP;
+        }
+        const arrows = [Clutter.KEY_Left, Clutter.KEY_Right, Clutter.KEY_Up, Clutter.KEY_Down];
+        if (arrows.includes(key) && (!inEntry || key === Clutter.KEY_Up || key === Clutter.KEY_Down)) {
+            let next;
+            if (inEntry)
+                next = key === Clutter.KEY_Up ? -1 : 0;
+            else {
+                const step = !this._terms.length && [Clutter.KEY_Up, Clutter.KEY_Down].includes(key) ? this._columns : 1;
+                const backwards = [Clutter.KEY_Left, Clutter.KEY_Up].includes(key);
+                const rtl = this._grid.get_text_direction() === Clutter.TextDirection.RTL;
+                const direction = rtl && [Clutter.KEY_Left, Clutter.KEY_Right].includes(key) ? -1 : 1;
+                next = index + (backwards ? -step : step) * direction;
+                if (this._terms.length && index < this._appResults.length && key === Clutter.KEY_Down)
+                    next = this._appResults.length < buttons.length ? this._appResults.length : index;
+                else if (this._terms.length && index < this._appResults.length && key === Clutter.KEY_Up)
+                    next = -1;
+            }
+            if (next < 0 && (inEntry || key === Clutter.KEY_Up))
+                this._entry.grab_key_focus();
+            else
+                buttons[Math.clamp(next, 0, buttons.length - 1)]?.grab_key_focus();
+            return Clutter.EVENT_STOP;
+        }
+        // Typing while navigating results should continue editing the query.
+        if (!inEntry && key === Clutter.KEY_BackSpace) {
+            this._entry.grab_key_focus();
+            const characters = Array.from(this._entry.get_text());
+            this._entry.set_text(characters.slice(0, -1).join(''));
+            this._entry.clutter_text.set_cursor_position(-1);
+            return Clutter.EVENT_STOP;
+        }
+        const character = Clutter.keysym_to_unicode(key);
+        if (!inEntry && character >= 32 &&
+            !(event.get_state() & (Clutter.ModifierType.CONTROL_MASK | Clutter.ModifierType.MOD1_MASK |
+                Clutter.ModifierType.SUPER_MASK))) {
+            this._entry.grab_key_focus();
+            this._entry.clutter_text.insert_text(String.fromCodePoint(character), -1);
+            this._entry.clutter_text.set_cursor_position(-1);
+            return Clutter.EVENT_STOP;
+        }
+        return Clutter.EVENT_PROPAGATE;
+    }
+
+    confirmEmptyTrash() {
+        if (!this._enabled || Main.sessionMode.currentMode !== 'user')
+            return null;
+        const request = this._trashRequest;
+        if (request?.dialog) {
+            request.dialog.open();
+            return request;
+        }
+        this._trashRequest = confirmEmptyTrash({cancellable: this._trashCancellable});
+        return this._trashRequest;
+    }
+
+    disable() {
+        this._enabled = false;
+        this._desktopEntryCancellable?.cancel();
+        this._desktopEntryCancellable = null;
+        this._trashCancellable?.cancel();
+        this._trashCancellable = null;
+        this._trashRequest?.destroy();
+        this._trashRequest = null;
+        this._touchClose?.disable();
+        this._touchClose = null;
+        this.close(false);
+        if (this._searchPrewarmId)
+            GLib.source_remove(this._searchPrewarmId);
+        this._searchPrewarmId = 0;
+        this._searchDataCancellable.cancel();
+        this._searchDataCancellable = this._browserRequest = this._browser = null;
+        this._appInfoMonitor.disconnectObject(this);
+        this._appInfoMonitor = null;
+        this._tileWatch?.destroy();
+        this._tileWatch = null;
+        this._tileIndex = this._appIndex = this._settingsIndex = [];
+        this._panelKeywords.clear();
+        this._motionTrace?.destroy();
+        this._motionTrace = null;
+        this._webSuggestionsClient.destroy();
+        this._webSuggestionsClient = null;
+        this._webSuggestions = [];
+        this._settings.disconnectObject(this);
+        for (const button of this._appButtons.values())
+            button.cancelDrag();
+        for (const row of this._resultButtons)
+            row.cancelDrag?.();
+        if (this._layoutId)
+            GLib.source_remove(this._layoutId);
+        if (this._refreshId)
+            GLib.source_remove(this._refreshId);
+        if (this._gridBuildId)
+            GLib.source_remove(this._gridBuildId);
+        this._layoutId = this._refreshId = this._gridBuildId = 0;
+        this._resultsPending = false;
+        global.display.disconnectObject(this);
+        if (this._stockOverlayId) {
+            GObject.signal_handler_unblock(global.display, this._stockOverlayId);
+            this._stockOverlayId = 0;
+        }
+        this._taskbar?.setLauncherHandler(null);
+        this._taskbar = null;
+        this._backgroundGroup.disconnectObject(this);
+        for (const actor of this._backgroundActors)
+            actor.disconnectObject(this);
+        this._backgroundActors.clear();
+        this._backgroundGroup = this._scrollSequence = null;
+        global.stage.disconnectObject(this);
+        Main.layoutManager.disconnectObject(this);
+        Main.overview.disconnectObject(this);
+        Main.sessionMode.disconnectObject(this);
+        this._themeContext.disconnectObject(this);
+        disconnectShellStyle(this);
+        this._appSystem.disconnectObject(this);
+        this._searchSettings.disconnectObject(this);
+        this._parentalControls.disconnectObject(this);
+        this._entry.clutter_text.disconnectObject(this);
+        this._clearIcon.disconnectObject(this);
+        this._handleBand.disconnectObject(this);
+        this._actor.disconnectObject(this);
+        this._fastScroller.destroy();
+        this._actor.destroy();
+        this._surface = null;
+        flushPendingMenus(this);
+        this._menuManager = null;
+        this._handle = this._handleBand = this._panelContent = null;
+        this._sheetClip = this._sheetMotion = this._body = this._searchBox = this._searchGap = null;
+        this._clearIcon = this._fastScroller = null;
+        this._actor = this._scrim = this._panel = this._entry = this._grid = this._results = this._scroll = null;
+        this._gridButtons = this._resultButtons = this._apps = this._appResults = this._providers = null;
+        this._providerResults.clear();
+        this._resultRows.clear();
+        this._resultSections.clear();
+        this._foreignSettings.clear();
+        this._searchLayout = [];
+        this._appButtons.clear();
+        this._content = this._controls = this._source = null;
+    }
+}

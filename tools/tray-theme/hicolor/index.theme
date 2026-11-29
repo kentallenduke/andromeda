@@ -1,0 +1,11 @@
+[Icon Theme]
+Name=Andromeda tray samples
+Comment=Original sample artwork for testing IconThemePath
+Directories=16x16/apps
+
+[16x16/apps]
+Size=16
+Type=Scalable
+MinSize=8
+MaxSize=256
+Context=Applications

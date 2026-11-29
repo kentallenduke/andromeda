@@ -1,0 +1,3168 @@
+#!/usr/bin/bash
+# All helper writes stay in a temporary directory; no root, dconf or greeter.
+set -euo pipefail
+if [[ $EUID -eq 0 ]]; then
+    echo 'Run tools/helper-test.sh without root.' >&2
+    exit 1
+fi
+SRC=$(dirname "$(dirname "$(realpath "$0")")")
+exec python3 -I - "$SRC" <<'PY'
+import base64
+import fcntl
+import hashlib
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import shutil
+from pathlib import Path
+import re
+import signal
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from types import SimpleNamespace
+from unittest.mock import patch
+import xml.etree.ElementTree as ET
+
+sys.dont_write_bytecode = True
+source = Path(sys.argv[1])
+sys.path.insert(0, str(source / 'helper'))
+from treehash import copy_tree, excluded, tree_entries, tree_files, tree_hash
+from verify import verify
+
+helper = source / 'helper/andromeda-admin'
+verifier = source / 'helper/verify.py'
+loader = importlib.machinery.SourceFileLoader('andromeda_admin', str(helper))
+spec = importlib.util.spec_from_loader(loader.name, loader)
+admin = importlib.util.module_from_spec(spec)
+loader.exec_module(admin)
+
+for relative, directory in tree_entries(source):
+    member = admin.ExtensionTreeMember(relative.as_posix())
+    if directory:
+        member.type = tarfile.DIRTYPE
+    assert len(member.tobuf(tarfile.USTAR_FORMAT)) == tarfile.BLOCKSIZE, relative
+print('PASS: all installable checkout paths fit USTAR headers')
+
+
+def command(*arguments, success=True, **kwargs):
+    result = subprocess.run([str(arg) for arg in arguments], capture_output=True, text=True, **kwargs)
+    assert (result.returncode == 0) == success, (arguments, result.returncode, result.stdout, result.stderr)
+    return result
+
+
+def assert_parser_error(arguments, message):
+    with patch('sys.stderr', io.StringIO()) as errors:
+        try:
+            admin.main(arguments)
+        except SystemExit as error:
+            assert error.code == 2 and message in errors.getvalue(), errors.getvalue()
+        else:
+            raise AssertionError(f'Expected a parser error for {arguments}')
+
+
+def write(path, contents):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(contents, encoding='utf-8')
+
+
+def clean_staging(parent):
+    assert not list(parent.glob('.*.stage-*')), list(parent.iterdir())
+    assert not list(parent.glob('.*.old-*')), list(parent.iterdir())
+
+
+def read_status(destination):
+    output = io.StringIO()
+    with patch('sys.stdout', output):
+        admin.status(destination, True, test_mode=True)
+    return json.loads(output.getvalue())
+
+
+with tempfile.TemporaryDirectory(prefix='andromeda-helper-test-') as temporary:
+    temporary = Path(temporary)
+    # Mock only the privilege re-exec and Python invocation; never elevate or
+    # change GDM. The wrapper must use the checkout helper or the configured path.
+    wrapper = (source / 'gdm-install.sh').read_text()
+    privilege_check = ('if [[ $EUID -ne 0 && ${1:-install} != status &&\n'
+                       '    ! (${1:-} == browser && ${2:-} == status) ]]; then')
+    assert wrapper.count(privilege_check) == 1
+    wrapper = wrapper.replace(privilege_check, 'if false; then')
+    fake_python = temporary / 'bin/python3'
+    write(fake_python, '#!/usr/bin/python3 -I\nimport json, sys\nprint(json.dumps(sys.argv[1:]))\n')
+    fake_python.chmod(0o755)
+    environment = {**os.environ, 'PATH': f'{fake_python.parent}:{os.environ["PATH"]}'}
+    wifi_installer = source / 'tools/install-wifi-direct.sh'
+    sudo_called = temporary / 'sudo-called'
+    fake_sudo = fake_python.with_name('sudo')
+    write(fake_sudo, '#!/bin/sh\n: > "$ANDROMEDA_TEST_SUDO_CALLED"\nexit 99\n')
+    fake_sudo.chmod(0o755)
+    installer_env = {**environment, 'ANDROMEDA_TEST_SUDO_CALLED': str(sudo_called)}
+    command('bash', '-n', wifi_installer)
+    output = command(wifi_installer, '--dry-run', env=installer_env)
+    assert output.stdout.split()[0] == 'sudo' and 'wifi-direct-install --grant' in output.stdout
+    assert 'PKEXEC_UID=' not in output.stdout
+    for options in [('--unknown',), ('--dry-run', '--unknown'), ('',)]:
+        output = command(wifi_installer, *options, success=False, env=installer_env)
+        assert output.returncode == 2 and 'Usage:' in output.stderr
+    for option in ('--grant', '--g'):
+        output = command(source / 'gdm-install.sh', 'wifi-direct-install', option, success=False, env=installer_env)
+        assert output.returncode == 2 and 'Grant Wi-Fi Direct access' in output.stderr
+    assert not sudo_called.exists()
+    print('PASS: Wi-Fi Direct installer dry-run prints and argument errors never invoke sudo')
+    packaged = temporary / 'prefix with spaces/share/gnome-shell/extensions/andromeda@kent'
+    packaged_helper = temporary / 'prefix with spaces/libexec/andromeda-admin'
+    write(packaged / 'gdm-install.sh', (source / 'gdm-install.sh').read_text())
+    write(packaged / 'gdm-helper-path', f'{packaged_helper}\n')
+    for directory, selected in ((source, helper), (packaged, packaged_helper)):
+        result = command('bash', '-c', wrapper, directory / 'gdm-install.sh',
+                         'configure', 'clock-left=false', 'argument with spaces', env=environment)
+        assert json.loads(result.stdout) == ['-I', str(selected), 'configure', 'clock-left=false',
+                                              'argument with spaces', '--source', str(directory)]
+        # The real status branch must bypass privilege escalation. Fake Python
+        # only records arguments; it never executes the helper or reads the system.
+        result = command('bash', '-c', (source / 'gdm-install.sh').read_text(),
+                         directory / 'gdm-install.sh', 'status', '--json', env=environment)
+        assert json.loads(result.stdout) == ['-I', str(selected), 'status', '--json', '--source', str(directory)]
+    result = command('bash', '-c', wrapper, source / 'gdm-install.sh',
+                     'setup', '--login', '--packages=tesseract,sshfs,chromium', '--plymouth', 'hide-volume=false', 'clock-left=true',
+                     env=environment)
+    assert json.loads(result.stdout) == ['-I', str(helper), 'setup', '--login', '--packages=tesseract,sshfs,chromium', '--plymouth',
+                                          'hide-volume=false', 'clock-left=true', '--source', str(source)]
+    print('PASS: checkout and packaged GDM wrappers resolve the helper and preserve arguments')
+
+    # Use the real wrapper and helper with the Meson paths.json layout.
+    packaged_helper_file = packaged_helper.parent / 'andromeda/andromeda-admin'
+    for name in ('andromeda-admin', 'treehash.py', 'verify.py', 'browser_packages.py'):
+        write(packaged_helper_file.with_name(name), (helper.parent / name).read_text())
+    packaged_helper.symlink_to(packaged_helper_file.relative_to(packaged_helper.parent))
+    write(packaged_helper_file.with_name('paths.json'), json.dumps({'extension': str(packaged)}))
+    result = command('bash', packaged / 'gdm-install.sh', 'status', '--json')
+    assert json.loads(result.stdout)['path'] == str(packaged)
+    for action in ((), ('install',), ('configure',), ('setup', '--login', '--plymouth'),
+                   ('plymouth-enable',), ('plymouth-disable',), ('uninstall',), ('remove',), ('purge',),
+                   ('packages-install', 'tesseract'), ('status', '--json')):
+        result = command('python3', '-I', packaged_helper, *action, '--source', source, success=False)
+        assert result.returncode == 2 and '--source must resolve to the packaged extension directory' in result.stderr
+    print('PASS: packaged wrapper supplies the configured source and the helper rejects mismatches for every action')
+
+    destination = temporary / 'installed'
+    live = temporary / 'installed-greeter-live'
+    flags = ['--dest', destination, '--no-dconf', '--no-greeter']
+    browser_dest = temporary / 'browser-installed'
+    browser_flags = ['--dest', browser_dest, '--no-dconf', '--no-greeter']
+    browser_paths = admin.browser_paths(browser_dest, True)
+
+    def browser(*args, **kwargs):
+        return command(helper, 'browser', *args, *browser_flags, **kwargs)
+
+    def browser_status():
+        return json.loads(browser('status', '--json').stdout)
+
+    assert not browser_status()['installed']
+    assert browser('unknown', success=False).returncode == 2
+    unsigned = temporary / 'unsigned-checkout'
+    unsigned.mkdir()
+    assert 'SKIP:' in browser('install', '--source', unsigned).stdout
+    assert not browser_paths.archive.exists()
+    artifact = source / 'browser/andromeda-stash.crx'
+    if artifact.is_file():
+        browser('install')
+        version = admin.manifest_version(artifact.parent, 'chromium')
+        assert browser_status() == {'installed': True, 'packageOwned': False, 'version': version}
+        assert browser_paths.archive.read_bytes() == artifact.read_bytes()
+        for file in (browser_paths.archive, browser_paths.marker, *browser_paths.manifests):
+            assert stat.S_IMODE(file.stat().st_mode) == 0o644, file
+        for file in browser_paths.manifests:
+            assert json.loads(file.read_text()) == admin.external_manifest('/var/lib/andromeda/browser/andromeda-stash.crx', version)
+        before = [file.stat().st_ino for file in (browser_paths.archive, *browser_paths.manifests)]
+        browser('install')
+        assert [file.stat().st_ino for file in (browser_paths.archive, *browser_paths.manifests)] == before
+        foreign = browser_paths.manifests[0]
+        write(foreign, '{"external_crx":"foreign"}')
+        assert 'unmanaged browser manifest' in browser('install', success=False).stderr
+        assert not browser_status()['installed']
+        browser('remove')
+        browser('remove')
+        assert not browser_paths.archive.exists() and not browser_paths.marker.exists()
+        assert not browser_paths.manifests[1].exists() and json.loads(foreign.read_text())['external_crx'] == 'foreign'
+        foreign.unlink()
+        copy_tree(artifact.parent, unsigned / 'browser')
+        write(unsigned / 'browser/background.js', '// stale')
+        assert 'differs from background.js' in browser('install', '--source', unsigned, success=False).stderr
+        assert not browser_paths.archive.exists()
+        foreign.parent.rmdir()
+        foreign.parent.symlink_to(unsigned)
+        assert 'symlink' in browser('install', success=False).stderr
+        foreign.parent.unlink()
+
+        command(helper, 'install', *browser_flags)
+        assert browser_status()['installed'], 'Login screen setup also installs the CRX'
+        command(helper, 'remove', *browser_flags)
+        assert browser_status()['installed'], 'Turning off the login screen keeps the browser integration'
+        write(browser_dest.with_name(f'{browser_dest.name}-plymouth-themes') / 'bgrt/bgrt.plymouth', 'stock')
+        with patch.object(admin, 'command_output', return_value='bgrt'):
+            assert admin.main(['purge', *map(str, browser_flags)]) == 0
+        assert not browser_status()['installed'] and not any(file.exists() for file in browser_paths.manifests)
+    print('PASS: browser status, verified staged install, login setup, and ownership-checked removal')
+    with patch.object(admin.os, 'geteuid', return_value=0):
+        for action in ('install', 'status'):
+            for options in (['--dest', str(destination)], ['--no-dconf'], ['--no-greeter'], list(map(str, flags))):
+                assert_parser_error([action, *options], 'test flags are for unprivileged tests only')
+    print('PASS: root cannot use any test flag, including with status')
+    assert '--package-erase' not in command(helper, '--help').stdout
+    for action in ((), ('install',), ('configure',), ('uninstall',), ('remove',), ('status',),
+                   ('plymouth-enable',), ('plymouth-disable',), ('setup',), ('packages-install', 'tesseract'),
+                   ('migrate-wifi-direct',), ('wifi-direct-install',)):
+        assert_parser_error([*action, '--package-erase'], '--package-erase is only valid with purge')
+    print('PASS: --package-erase is hidden and is valid only with purge')
+    absent = json.loads(command(helper, 'status', '--json', *flags).stdout)
+    assert absent.pop('wifiDirect')['helperVersion'] is None
+    assert absent == {'installed': False,
+                      'gdmConfigured': admin.DCONF.is_file() and admin.DCONF_LOCKS.is_file() and admin.GREETER_ASSETS.is_dir(),
+                      'helperOwned': False, 'version': None, 'treeHash': None, 'path': str(destination),
+                      'plymouth': admin.plymouth_status(temporary / 'installed-plymouth-themes')}
+    assert all(isinstance(value, bool) for value in absent['plymouth'].values())
+    for action in ('install', 'configure', 'uninstall', 'plymouth-enable', 'plymouth-disable', 'setup', 'packages-install'):
+        result = command(helper, action, *(['tesseract'] if action == 'packages-install' else []), success=False)
+        assert result.returncode == 1 and 'privileges' in result.stderr, result.stderr
+    command(helper, 'configure', *flags, success=False)
+
+    # Prepare a baseline tree for the isolated CLI tests.
+    copy_tree(source, destination)
+    themed = Path('icons/themed/google-photos-symbolic.svg')
+    assert (destination / themed).read_bytes() == (source / themed).read_bytes()
+    command('glib-compile-schemas', '--strict', destination / 'schemas')
+    command('python3', '-I', verifier, destination)
+    expected_hash = tree_hash(source)
+    assert tree_hash(destination) == expected_hash
+    for relative, directory in tree_entries(source):
+        mode = stat.S_IMODE((destination / relative).stat().st_mode)
+        expected = 0o755 if directory else 0o644 | ((source / relative).stat().st_mode & 0o111)
+        assert mode == expected, (relative, oct(mode), oct(expected))
+    for name in ('docs', 'tools', 'helper', 'packaging', '.git'):
+        assert not (destination / name).exists(), name
+    print('PASS: copied tree verifies, permissions are normalized, source/copy hashes match')
+
+    (destination / 'lib/sessionExit.js').unlink()
+    result = command('python3', '-I', verifier, destination, success=False)
+    for name in ('extension.js:', 'features/endSessionDialog.js:', 'features/taskbar.js:'):
+        assert name in result.stderr, result.stderr
+    assert 'sessionExit.js' in result.stderr
+    print('PASS: deleting lib/sessionExit.js reports every importing runtime file')
+
+    # A successful refresh removes stale files and preserves the copied file set.
+    write(destination / 'stale.txt', 'old\n')
+    command(helper, 'configure', 'hide-volume=false', *flags, '--source', source, 'clock-left=false')
+    assert live.is_dir() and live.stat().st_uid == os.getuid()
+    assert stat.S_IMODE(live.stat().st_mode) == 0o755
+    write(live / 'state', 'keep live exports across configure')
+    assert not (destination / 'stale.txt').exists()
+    info = json.loads(command(helper, 'status', '--json', *flags).stdout)
+    assert info.pop('wifiDirect')['helperVersion'] == 7
+    assert info == {'installed': True, 'version': json.loads((source / 'metadata.json').read_text())['version'],
+                    'gdmConfigured': absent['gdmConfigured'], 'helperOwned': True,
+                    'treeHash': expected_hash, 'path': str(destination), 'plymouth': absent['plymouth']}, info
+    assert (destination / admin.COPY_MARKER).is_file()
+    bundle = temporary / 'installed-system/usr/libexec/andromeda'
+    entrypoint = bundle.with_name('andromeda-admin')
+    policy = temporary / 'installed-system/usr/share/polkit-1/actions' / admin.POLICY_NAME
+    assert entrypoint.readlink() == Path('andromeda/andromeda-admin')
+    assert {path.name for path in bundle.iterdir()} == {
+        *(Path(relative).name for relative in admin.BUNDLE_FILES), admin.BUNDLE_MARKER,
+        admin.WIFI_DIRECT_HELPER, admin.WIFI_DIRECT_RULE, 'andromeda-wifi-direct-access'}
+    for relative in admin.BUNDLE_FILES:
+        original = source / relative
+        installed = bundle / original.name
+        assert installed.read_bytes() == original.read_bytes()
+        assert stat.S_IMODE(installed.stat().st_mode) == (0o755 if original == helper else 0o644)
+    for path, mode in ((bundle, 0o755), (bundle.parent, 0o755), (policy.parent, 0o755),
+                       (policy, 0o644), (bundle / admin.BUNDLE_MARKER, 0o644)):
+        assert stat.S_IMODE(path.stat().st_mode) == mode, path
+    assert ET.parse(policy).findtext('./action/annotate') == '/usr/libexec/andromeda-admin'
+    wifi_helper = bundle / admin.WIFI_DIRECT_HELPER
+    wifi_rule = admin.wifi_direct_rule_path(destination, True)
+    assert wifi_helper.read_bytes() == helper.with_name(admin.WIFI_DIRECT_HELPER).read_bytes()
+    assert stat.S_IMODE(wifi_helper.stat().st_mode) == 0o755
+    template = helper.with_name(admin.WIFI_DIRECT_RULE).read_text()
+    assert (bundle / admin.WIFI_DIRECT_RULE).read_text() == template
+    assert not wifi_rule.exists(), 'Login-screen install must not grant Wi-Fi Direct'
+    for args in ((), ('add',), ('del',), ('add', 'aqsd1'), ('other',)):
+        result = command(wifi_helper, *args, success=False)
+        assert result.returncode == 1 and not result.stdout
+        assert result.stderr == 'Andromeda Wi-Fi Direct interface operation failed\n'
+    wifi_loader = importlib.machinery.SourceFileLoader('andromeda_wifi_direct', str(wifi_helper))
+    wifi_spec = importlib.util.spec_from_loader(wifi_loader.name, wifi_loader)
+    wifi = importlib.util.module_from_spec(wifi_spec)
+    wifi_loader.exec_module(wifi)
+    fixture = temporary / 'wifi-station'
+    nets = fixture / 'sys/class/net'
+    runtime = fixture / 'run/andromeda-wifi-direct'
+    runtime.parent.mkdir(parents=True)
+    sysctl = fixture / 'proc/sys/net'
+    drop_in_source = source / 'data/NetworkManager/50-andromeda-quickshare.conf'
+    drop_in = fixture / 'etc/NetworkManager/conf.d' / drop_in_source.name
+    assert drop_in_source.read_bytes() == wifi.DROP_IN_CONTENTS
+    write(nets / 'wlan0/phy80211/name', 'phy4\n')
+    devices = fixture / 'wdevs'
+    original = [['wlan0', 4, 0x400000001, 5], [None, 4, 0x400000002, 0],
+                ['wlan1', 7, 0x700000001, 8]]
+    write(devices, json.dumps(original))
+    fake = fixture / 'bin/fake-network-tool'
+    write(fake, """#!/usr/bin/python3 -I
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import sys
+
+root = Path(sys.argv[0]).parent.parent
+tool = Path(sys.argv[0]).name
+args = sys.argv[1:]
+assert os.environ == {'LC_ALL': 'C', 'PATH': '/usr/bin:/usr/sbin'}
+assert Path.cwd() == Path('/')
+table = root / 'table'
+records = root / 'run/andromeda-wifi-direct'
+net = root / 'sys/class/net/aqsd0'
+failure = (root / 'failure').read_text() if (root / 'failure').exists() else ''
+state = root / 'wdevs'
+devices = json.loads(state.read_text())
+vrf = net.with_name('aqsvrf0')
+ports = root / 'vrf-ports.json'
+
+def remember(event):
+    with (root / 'commands').open('a') as log:
+        log.write(event + '\\n')
+
+if tool == 'nmcli':
+    if args == ['general', 'reload', 'conf']:
+        assert not net.exists() and not (records / 'intent').exists()
+        remember('nmcli reload')
+        if failure == 'nm-reload':
+            sys.exit(1)
+        if failure == 'nm-reload-interrupt':
+            # nmcli replaces the helper's inherited SIGINT disposition.
+            signal.signal(signal.SIGINT, lambda _signal, _frame: sys.exit(130))
+            os.killpg(os.getpgid(os.getppid()), signal.SIGINT)
+            assert os.getsid(0) == os.getpid()
+            assert any(fd.resolve() == records / 'lock' for fd in Path('/proc/self/fd').iterdir())
+    else:
+        assert args == ['--terse', '--escape', 'no', '--fields', 'DEVICE,TYPE,STATE', 'device', 'status']
+        print('idle:wifi:disconnected\\nunsafe:name:wifi:connected\\nwlan0:wifi:connected')
+elif tool == 'NetworkManager':
+    assert args == ['--print-config']
+    assert not net.exists() and not (records / 'intent').exists()
+    remember('nm print-config')
+    if failure == 'nm-print-config':
+        sys.exit(1)
+    print((root / 'merged.conf').read_text(), end='')
+elif tool == 'gdbus':
+    assert args == ['call', '--system', '--dest', 'org.freedesktop.DBus', '--object-path',
+                    '/org/freedesktop/DBus', '--method', 'org.freedesktop.DBus.NameHasOwner',
+                    'fi.w1.wpa_supplicant1']
+    print('(false,)' if failure == 'no-supplicant' else '(true,)')
+elif tool == 'nft':
+    if args == ['list', 'tables', 'inet']:
+        if table.exists():
+            print('table inet andromeda_qs')
+        sys.exit()
+    if args == ['-a', '-t', 'list', 'table', 'inet', 'andromeda_qs']:
+        print(table.read_text().replace('table inet andromeda_qs {',
+              'table inet andromeda_qs { # handle 37', 1), end='')
+        sys.exit()
+    assert args == ['-f', '-']
+    batch = sys.stdin.read()
+    if batch.startswith('destroy table '):
+        assert batch == 'destroy table inet handle 37\\n'
+        remember('nft destroy')
+        if failure == 'nft-destroy':
+            sys.exit(1)
+        table.unlink(missing_ok=True)
+    elif batch.startswith('create table '):
+        match = re.fullmatch(r'create table inet andromeda_qs [{] comment "([0-9a-f]{32})"; [}]\\n', batch)
+        adoption = ' adopted' if vrf.is_dir() else ''
+        assert match and (records / 'nft').read_text() == f'pending {match[1]}{adoption}\\n'
+        assert (records / 'intent').is_file() and not net.exists()
+        remember('nft create')
+        if table.exists():
+            sys.exit(1)
+        table.write_text(f'table inet andromeda_qs {{\\n\\tcomment "{match[1]}"\\n}}\\n')
+    else:
+        assert (records / 'intent').is_file()
+        stage, ident, *adoption = (records / 'nft').read_text().split()
+        assert adoption == (['adopted'] if vrf.is_dir() else [])
+        comment = f'\\tcomment "{ident}"\\n'
+        assert stage == 'owned' and comment in table.read_text() and not net.exists()
+        remember('nft add')
+        if failure == 'nft-add':
+            sys.exit(1)
+        table.write_text(batch.replace('\\n', '\\n' + comment, 1))
+elif tool == 'ip':
+    if args == ['-json', '-details', 'link', 'show', 'dev', 'aqsvrf0']:
+        assert vrf.is_dir()
+        if failure in ('vrf-vanished', 'vrf-lookup'):
+            remember('ip vrf lookup failed')
+            if failure == 'vrf-vanished':
+                vrf.rmdir()
+            sys.exit(1)
+        print((root / 'vrf.json').read_text())
+        sys.exit()
+    if args == ['-json', 'link', 'show', 'master', 'aqsvrf0']:
+        if failure == 'vrf-ports-vanished':
+            vrf.rmdir()
+        print('{' if failure == 'vrf-ports-json' else ports.read_text())
+        sys.exit()
+    if args == ['link', 'delete', 'dev', 'aqsvrf0']:
+        assert ports.read_text() == '[]' and table.exists()
+        remember('ip vrf delete')
+        vrf.rmdir()
+        sys.exit()
+    if args == ['link', 'set', 'aqsd0', 'master', 'aqsvrf0']:
+        assert net.exists() and vrf.is_dir() and json.loads(ports.read_text()) == []
+        assert (root / 'proc/sys/net/ipv4/conf/aqsd0/arp_ignore').read_text() == '99\\n'
+        assert (root / 'proc/sys/net/ipv6/conf/aqsd0/disable_ipv6').read_text() == '0\\n'
+        remember('ip master')
+        if failure == 'master':
+            sys.exit(1)
+        ports.write_text(json.dumps([{'ifindex': 7, 'ifname': 'aqsd0'}]))
+        sys.exit()
+    assert args == ['link', 'set', 'aqsd0', 'multicast', 'off']
+    assert net.exists()
+    if vrf.is_dir():
+        assert json.loads(ports.read_text()) == [{'ifindex': 7, 'ifname': 'aqsd0'}]
+    assert (root / 'proc/sys/net/ipv4/conf/aqsd0/arp_ignore').read_text() == '1\\n'
+    assert (root / 'proc/sys/net/ipv6/conf/aqsd0/disable_ipv6').read_text() == '1\\n'
+    remember('ip multicast off')
+    if failure == 'multicast':
+        sys.exit(1)
+elif args == ['dev']:
+    if failure == 'iw-list':
+        sys.exit(1)
+    for phy in sorted({device[1] for device in devices}):
+        print(f'phy#{phy}')
+        for name, index, wdev, ifindex in devices:
+            if phy != index:
+                continue
+            print(f'\\tInterface {name}' if name else '\\tUnnamed/non-netdev interface')
+            if ifindex:
+                print(f'\\t\\tifindex {ifindex}')
+            print(f'\\t\\twdev {wdev:#x}')
+elif args == ['phy', 'phy4', 'interface', 'add', 'aqsd0', 'type', 'managed']:
+    assert table.exists() and not net.exists()
+    assert list(map(int, (records / 'intent').read_text().split())) == [
+        4, *(device[2] for device in devices if device[1] == 4)]
+    devices.append(['aqsd0', 4, 0x400000003, 7])
+    state.write_text(json.dumps(devices))
+    net.mkdir()
+    (root / 'proc/sys/net/ipv4/conf/aqsd0/arp_ignore').write_text('99\\n')
+    (root / 'proc/sys/net/ipv6/conf/aqsd0/disable_ipv6').write_text('0\\n')
+    remember('iw phy add')
+elif len(args) == 3 and args[0] == 'wdev' and args[2] == 'del':
+    assert not (records / 'nft').exists() or table.exists()
+    remember('iw ' + ' '.join(args))
+    if failure == 'iw-delete':
+        sys.exit(1)
+    if failure != 'iw-keep':
+        owned, = [device for device in devices if device[2] == int(args[1], 16)]
+        devices.remove(owned)
+        state.write_text(json.dumps(devices))
+        if owned[0] == 'aqsd0':
+            shutil.rmtree(net)
+        if ports.exists():
+            ports.write_text(json.dumps([port for port in json.loads(ports.read_text()) if port['ifindex'] != owned[3]]))
+else:
+    sys.exit(f'unexpected operation: {tool} {args}')
+""")
+    fake.chmod(0o755)
+    for tool_name in ('iw', 'ip', 'nft', 'nmcli', 'NetworkManager', 'gdbus'):
+        fake.with_name(tool_name).symlink_to(fake.name)
+    with patch.dict(os.environ, {'PATH': str(fake.parent), 'DBUS_SYSTEM_BUS_ADDRESS': 'untrusted'}):
+        station = wifi.Station(net=nets, runtime=runtime, sysctl=sysctl, rule=wifi_rule,
+                               template=bundle / admin.WIFI_DIRECT_RULE, drop_in=drop_in,
+                               network_manager=shutil.which('NetworkManager'),
+                               **{name: shutil.which(name) for name in ('iw', 'ip', 'nft', 'nmcli', 'gdbus')})
+
+    def station_refuses(verb, exception, uid='1000'):
+        try:
+            station.operate(verb, uid)
+        except exception:
+            return
+        raise AssertionError(f'{verb} must fail with {exception}')
+
+    table = fixture / 'table'
+    failure = fixture / 'failure'
+    station_dir = nets / 'aqsd0'
+    event_log = fixture / 'commands'
+    intent = runtime / 'intent'
+    created = runtime / 'created'
+    nft = runtime / 'nft'
+    merged = fixture / 'merged.conf'
+    vrf = nets / 'aqsvrf0'
+
+    def create_vrf(kind='vrf', number=30561, ports=()):
+        vrf.mkdir()
+        write(fixture / 'vrf.json', json.dumps([{'ifname': 'aqsvrf0', 'ifindex': 12,
+            'linkinfo': {'info_kind': kind, 'info_data': {'table': number}}}]))
+        write(fixture / 'vrf-ports.json', json.dumps(list(ports)))
+
+    assert command(wifi_helper, 'version').stdout == '7\n'
+    command(wifi_helper, 'version', 'add', success=False)
+    policy = drop_in_source.read_text()
+    valid_config = '# Configuration\n[device]\nwifi.backend=wpa_supplicant\n\n' + policy
+    write(wifi_rule, template.replace('@INSTALL_UID@', '1000'))
+    write(event_log, '')
+    for kind, number, ports in (
+        ('dummy', 30561, []),
+        ('vrf', 30562, []),
+        ('vrf', 30561, [{'ifindex': 8, 'ifname': 'foreign'}]),
+    ):
+        create_vrf(kind, number, ports)
+        station_refuses('add', ValueError)
+        vrf.rmdir()
+    assert not event_log.read_text()
+    for mode in ('duplicate', 'vrf-json', 'vrf-ports-json', 'vrf-lookup', 'vrf-vanished', 'vrf-ports-vanished'):
+        create_vrf()
+        links = fixture / 'vrf.json'
+        if mode == 'duplicate':
+            write(links, json.dumps(json.loads(links.read_text()) * 2))
+        elif mode == 'vrf-json':
+            write(links, '{')
+        write(failure, mode)
+        uid = os.geteuid()
+        root_check = iter((0,))
+        with patch.object(wifi, 'Station', return_value=station), \
+                patch.object(sys, 'argv', [str(wifi_helper), 'add']), \
+                patch.object(wifi.os, 'geteuid', side_effect=lambda: next(root_check, uid)), \
+                patch.object(wifi.os, 'umask'), patch.dict(os.environ, {'PKEXEC_UID': '1000'}):
+            try:
+                wifi.main()
+            except SystemExit as error:
+                assert error.code == wifi.FAILURE
+            else:
+                raise AssertionError(f'add must refuse {mode}')
+        assert not any(path.exists() for path in (station_dir, table, intent, created, nft))
+        assert vrf.exists() == (not mode.endswith('vanished'))
+        if vrf.exists():
+            vrf.rmdir()
+        failure.unlink()
+    assert event_log.read_text().splitlines() == ['ip vrf lookup failed'] * 2
+    write(event_log, '')
+    create_vrf()
+    station_refuses('add', wifi.HelperUnavailable)
+    write(drop_in, drop_in_source.read_text() + '\n')
+    station_refuses('add', wifi.HelperUnavailable)
+    write(drop_in, drop_in_source.read_text())
+    wifi_rule.unlink()
+    station_refuses('add', FileNotFoundError)
+    legacy = template.splitlines(keepends=True)[1] + template[template.index('    if (action.id !=='):]
+    legacy_rule = legacy.replace('@INSTALL_UID@', '1000')
+    write(wifi_rule, legacy_rule)
+    station_refuses('add', ValueError)
+    station_refuses('del', ValueError)
+    migration_pending = destination.with_name(f'{destination.name}-system') / 'run' / (
+        admin.WIFI_DIRECT_CLEANUP_PENDING.name)
+    run_tool = subprocess.run
+    for cleanup_fails in (True, False):
+        write(wifi_rule, legacy_rule)
+        write(devices, json.dumps(original + [['aqsd0', 4, 0x400000009, 7]]))
+        station_dir.mkdir(exist_ok=True)
+        write(created, 'aqsd0 7 phy4\n')
+        created.chmod(0o600)
+        write(event_log, '')
+
+        def migrate_cleanup(arguments, **options):
+            if arguments[0] == str(fake.with_name('iw')):
+                return run_tool(arguments, **options)
+            assert arguments == [str(helper.with_name(admin.WIFI_DIRECT_HELPER)), 'del']
+            assert options['env'] == {'LC_ALL': 'C'}
+            assert wifi_rule.read_text() == legacy_rule and migration_pending.is_file()
+            if cleanup_fails:
+                return SimpleNamespace(returncode=1)
+            station.operate('del')
+            return SimpleNamespace(returncode=0)
+
+        with patch.object(admin.subprocess, 'run', side_effect=migrate_cleanup):
+            assert admin.main(['migrate-wifi-direct', '--dest', str(destination), '--no-dconf', '--no-greeter']) == 0
+        assert not wifi_rule.exists()
+        assert stat.S_IMODE(migration_pending.parent.stat().st_mode) == 0o700
+        assert migration_pending.is_file() == cleanup_fails
+        assert station_dir.exists() == created.exists() == cleanup_fails
+        assert event_log.read_text().splitlines() == ([] if cleanup_fails else ['iw wdev 0x400000009 del'])
+        with patch.object(admin.subprocess, 'run', side_effect=AssertionError('migration must be idempotent')):
+            assert admin.main(['migrate-wifi-direct', '--dest', str(destination), '--no-dconf', '--no-greeter']) == 0
+        assert migration_pending.is_file() == cleanup_fails
+    write(wifi_rule, template.replace('@INSTALL_UID@', '1000'))
+    command(helper, 'migrate-wifi-direct', '--dest', destination, '--no-dconf', '--no-greeter')
+    assert wifi_rule.is_file()
+    station_refuses('add', ValueError, '1001')
+    assert 'iw phy add' not in event_log.read_text() and not table.exists()
+    event_log.write_text('')
+    write(failure, 'nm-reload')
+    station_refuses('add', subprocess.CalledProcessError)
+    assert event_log.read_text().splitlines() == ['nmcli reload']
+    assert not station_dir.exists() and not table.exists() and not intent.exists()
+
+    write(failure, 'nm-print-config')
+    station_refuses('add', wifi.HelperUnavailable)
+    failure.unlink()
+    with patch.object(station, 'network_manager', str(fixture / 'missing-NetworkManager')):
+        station_refuses('add', wifi.HelperUnavailable)
+    backend_fixtures = json.loads((source / 'tools/wifi-direct-backend-fixtures.json').read_text())
+    for config, allowed in backend_fixtures:
+        assert wifi.supplicant_config(config) == allowed, config
+        if '[device-andromeda-qs]\n' in config:
+            config = config.replace('[device-andromeda-qs]\n', policy)
+        else:
+            config += policy
+        write(merged, config)
+        if allowed:
+            station.check_nm_policy()
+        else:
+            station_refuses('add', wifi.UnsupportedBackend)
+    write(merged, valid_config)
+    write(failure, 'no-supplicant')
+    station_refuses('add', wifi.UnsupportedBackend)
+    failure.unlink()
+    for contents, exception in (
+        ('[main]\n', wifi.HelperUnavailable),
+        (policy.replace('aqsvrf0', 'foreign'), wifi.HelperUnavailable),
+        (policy.replace('origin:andromeda-quickshare', 'origin:foreign'), wifi.HelperUnavailable),
+        (policy + 'stop-match=yes\n', wifi.HelperUnavailable),
+        (policy + '\n[device]\nallowed-connections=\n', wifi.HelperUnavailable),
+        (policy + '\n[device-later]\nallowed-connections=origin:foreign\n', wifi.HelperUnavailable),
+        (policy + '\n[device.later]\nallowed-connections=origin:foreign\n', wifi.HelperUnavailable),
+        (policy + '\n[device-later]\nstop-match=yes\n', wifi.HelperUnavailable),
+        (policy + '\n[device-andromeda-qs]\nallowed-connections=\n', wifi.HelperUnavailable),
+    ):
+        write(merged, contents)
+        write(event_log, '')
+        station_refuses('add', exception)
+        assert event_log.read_text().splitlines() == ['nmcli reload', 'nm print-config']
+    assert not any(path.exists() for path in (station_dir, table, intent, created, nft))
+    write(merged, valid_config)
+
+    # Startup uses del with a grant even when there is no station record.
+    foreign_table = 'table inet andromeda_qs {\n}\n'
+    write(table, foreign_table)
+    write(event_log, '')
+    station.operate('del', '1000')
+    assert table.read_text() == foreign_table and not event_log.read_text()
+    station_refuses('add', subprocess.CalledProcessError)
+    assert table.read_text() == foreign_table
+    assert event_log.read_text().splitlines() == ['nmcli reload', 'nm print-config', 'nft create']
+    assert not any(path.exists() for path in (station_dir, intent, created, nft))
+    table.unlink()
+    for comment in ('', '\tcomment "' + '2' * 32 + '"\n'):
+        for state in ('pending', 'owned'):
+            foreign = 'table inet andromeda_qs {\n' + comment + '}\n'
+            write(table, foreign)
+            station.write_record('nft', (state, '1' * 32))
+            station.operate('del', '1000')
+            assert table.read_text() == foreign and not nft.exists()
+    write(table, foreign_table)
+    station.write_record('nft', (1,))
+    station.operate('del', '1000')
+    assert table.read_text() == foreign_table and not nft.exists()
+    table.unlink()
+    station.write_record('nft', ('pending', '1' * 32))
+    station.operate('del', '1000')
+    assert not nft.exists()
+
+    create_vrf()
+    ipv4 = {'arp_ignore': '1', 'arp_announce': '2', 'rp_filter': '1', 'forwarding': '0',
+            'accept_redirects': '0', 'send_redirects': '0', 'accept_source_route': '0', 'proxy_arp': '0'}
+    for name in ipv4:
+        write(sysctl / 'ipv4/conf/aqsd0' / name, '99\n')
+    write(sysctl / 'ipv6/conf/aqsd0/disable_ipv6', '0\n')
+    write(failure, 'nft-add')
+    station_refuses('add', subprocess.CalledProcessError)
+    assert not any(path.exists() for path in (station_dir, table, intent, nft))
+
+    original_record_writer = station.write_record
+
+    def fail_nft_marker(name, fields):
+        if name == 'nft' and fields[0] == 'owned':
+            raise OSError('simulated failed nft marker write')
+        original_record_writer(name, fields)
+
+    with patch.object(station, 'write_record', side_effect=fail_nft_marker):
+        station_refuses('add', OSError)
+    assert not any(path.exists() for path in (station_dir, table, intent, nft))
+
+    failure.unlink()
+    class SimulatedCrash(BaseException):
+        pass
+
+    def crash_after_create(name, fields):
+        if name == 'nft' and fields[0] == 'owned':
+            raise SimulatedCrash
+        original_record_writer(name, fields)
+
+    vrf.rmdir()
+    for verb, adopted in (('del', False), ('del', True), ('add', False)):
+        if adopted:
+            create_vrf()
+        with patch.object(station, 'write_record', side_effect=crash_after_create):
+            station_refuses('add', SimulatedCrash)
+        stage, ident, *adoption = nft.read_text().split()
+        assert adoption == (['adopted'] if adopted else [])
+        assert stage == 'pending' and f'comment "{ident}"' in table.read_text() and not station_dir.exists()
+        if not adopted:
+            create_vrf()
+        event_log.write_text('')
+        station.operate(verb, '1000')
+        events = event_log.read_text().splitlines()
+        if verb == 'del':
+            assert events == (['nft destroy'] if adopted else ['ip vrf delete', 'nft destroy'])
+        else:
+            assert events[0] == 'nft destroy' and 'ip vrf delete' not in events
+        assert table.exists() == nft.exists() == (verb == 'add')
+        if verb == 'add':
+            assert nft.read_text().split()[1] != ident
+            assert vrf.is_dir()
+            station.operate('del', '1000')
+        assert vrf.exists() == (adopted or verb == 'add')
+        if vrf.exists():
+            vrf.rmdir()
+
+    event_log.write_text('')
+    station.operate('add', '1000')
+    assert event_log.read_text().splitlines() == [
+        'nmcli reload', 'nm print-config', 'nft create', 'nft add', 'iw phy add', 'ip multicast off']
+    assert created.read_text() == f'4 {0x400000003} 7\n' and not intent.exists()
+    assert re.fullmatch(r'owned [0-9a-f]{32}\n', nft.read_text())
+    create_vrf()
+    station.operate('del', '1000')
+    assert event_log.read_text().splitlines()[-3:] == [
+        'iw wdev 0x400000003 del', 'ip vrf delete', 'nft destroy']
+    assert not any(path.exists() for path in (vrf, station_dir, table, created, nft))
+
+    create_vrf()
+    event_log.write_text('')
+    station.operate('add', '1000')
+    assert event_log.read_text().splitlines() == [
+        'nmcli reload', 'nm print-config', 'nft create', 'nft add', 'iw phy add', 'ip master', 'ip multicast off']
+    assert station_dir.is_dir() and created.read_text() == f'4 {0x400000003} 7\n' and not intent.exists()
+    assert re.fullmatch(r'owned [0-9a-f]{32} adopted\n', nft.read_text())
+    assert stat.S_IMODE(runtime.stat().st_mode) == 0o700
+    for record in (created, nft, runtime / 'lock'):
+        assert stat.S_IMODE(record.stat().st_mode) == 0o600
+    with station.runtime_lock(), (runtime / 'lock').open('rb') as contender:
+        try:
+            fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            pass
+        else:
+            raise AssertionError('another helper must wait for the runtime lock')
+        before = event_log.read_text()
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+        try:
+            with patch.object(wifi, 'LOCK_TIMEOUT', 0.03):
+                for verb in ('add', 'del'):
+                    station_refuses(verb, TimeoutError)
+            assert signal.SIGALRM in signal.pthread_sigmask(signal.SIG_BLOCK, set())
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        assert event_log.read_text() == before and station_dir.exists() and created.exists()
+        assert not signal.getitimer(signal.ITIMER_REAL)[0]
+    assert all((sysctl / 'ipv4/conf/aqsd0' / name).read_text() == value + '\n' for name, value in ipv4.items())
+    assert (sysctl / 'ipv6/conf/aqsd0/disable_ipv6').read_text() == '1\n'
+    assert [line.strip() for line in table.read_text().splitlines()] == [
+        'table inet andromeda_qs {',
+        f'comment "{nft.read_text().split()[1]}"',
+        'chain qs_input {', 'type filter hook input priority -10; policy accept;',
+        'iifname != { "aqsd0", "aqsvrf0" } accept', 'ct state established,related accept',
+        'udp sport 67 udp dport 68 accept', 'counter drop', '}',
+        'chain qs_forward {', 'type filter hook forward priority -10; policy accept;',
+        'iifname { "aqsd0", "aqsvrf0" } counter drop', 'oifname { "aqsd0", "aqsvrf0" } counter drop', '}',
+        'chain qs_output {', 'type filter hook output priority -10; policy accept;',
+        'oifname != { "aqsd0", "aqsvrf0" } accept', 'udp sport 68 udp dport 67 accept',
+        'meta l4proto tcp meta skuid 1000 accept', 'counter drop', '}', '}']
+    station_refuses('add', ValueError)
+    assert station_dir.exists() and table.exists(), 'Duplicate add must preserve the existing live station'
+
+    for mode, error in (('iw-delete', subprocess.CalledProcessError), ('iw-keep', ValueError)):
+        write(failure, mode)
+        station_refuses('del', error)
+        assert station_dir.exists() and table.exists() and created.exists()
+    write(failure, 'nft-destroy')
+    station_refuses('del', wifi.FirewallCleanupFailed)
+    assert not station_dir.exists() and table.exists() and nft.exists()
+    failure.unlink()
+    station.operate('del')
+    assert event_log.read_text().splitlines()[-2:] == ['nft destroy', 'nft destroy']
+    assert vrf.is_dir() and 'ip vrf delete' not in event_log.read_text()
+    assert not any(path.exists() for path in (station_dir, table, created, nft))
+
+    # A failed publication and failed link configuration both reconcile under
+    # the original lock. The filter remains loaded until wdev deletion.
+    def fail_created(name, fields):
+        if name == 'created':
+            raise OSError('simulated failed record write')
+        original_record_writer(name, fields)
+
+    with patch.object(station, 'write_record', side_effect=fail_created):
+        station_refuses('add', OSError)
+    assert event_log.read_text().splitlines()[-2:] == ['iw wdev 0x400000003 del', 'nft destroy']
+    assert not station_dir.exists() and not table.exists() and not intent.exists()
+    for mode in ('master', 'multicast'):
+        write(failure, mode)
+        station_refuses('add', subprocess.CalledProcessError)
+        failure.unlink()
+        assert vrf.is_dir() and not any(path.exists() for path in (station_dir, table, intent))
+
+    # Model an interrupted add with a persisted intent and a live station.
+    for verb in ('del', 'add'):
+        if not vrf.exists():
+            create_vrf()
+        station.operate('add')
+        created.unlink()
+        station.write_record('intent', (4, 0x400000001, 0x400000002))
+        event_log.write_text('')
+        station.operate(verb)
+        assert event_log.read_text().splitlines()[:2] == [
+            'iw wdev 0x400000003 del', 'nft destroy']
+        assert vrf.is_dir() and 'ip vrf delete' not in event_log.read_text()
+        assert station_dir.exists() == (verb == 'add') and not intent.exists()
+    station.operate('del')
+    vrf.rmdir()
+    ident = '1' * 32
+    write(table, f'table inet andromeda_qs {{\n\tcomment "{ident}"\n}}\n')
+    station.write_record('nft', ('owned', ident))
+    station.write_record('intent', (4, 0x400000001, 0x400000002))
+    write(failure, 'iw-list')
+    station.operate('del')
+    assert not table.exists() and not intent.exists()
+    station.operate('del')
+    assert not table.exists() and not intent.exists()
+    failure.unlink()
+
+    for kind, number, ports, record, delete in (
+        ('vrf', 30561, [], None, False),
+        ('dummy', 30561, [], 'owned', False),
+        ('vrf', 30562, [], 'owned', False),
+        ('vrf', 30561, [{'ifindex': 7, 'ifname': 'aqsd0'}], 'pending', False),
+        ('vrf', 30561, [{'ifindex': 8, 'ifname': 'foreign'}], 'owned', False),
+        ('vrf', 30561, [], 'legacy', True),
+    ):
+        create_vrf(kind, number, ports)
+        if record == 'legacy':
+            station.write_record('nft', (1,))
+            write(table, foreign_table)
+        elif record:
+            station.write_record('nft', (record, ident))
+            write(table, f'table inet andromeda_qs {{\n\tcomment "{ident}"\n}}\n')
+        event_log.write_text('')
+        station.operate('del', '1000')
+        events = event_log.read_text().splitlines()
+        assert vrf.exists() != delete
+        assert ('ip vrf delete' in events) == delete
+        if record == 'legacy':
+            assert table.read_text() == foreign_table
+            table.unlink()
+        elif delete:
+            assert events.index('ip vrf delete') < events.index('nft destroy')
+        else:
+            vrf.rmdir()
+        station.operate('del', '1000')
+
+    for vrf_failure in ('vrf-vanished', 'vrf-lookup'):
+        station.operate('add', '1000')
+        create_vrf()
+        write(failure, vrf_failure)
+        event_log.write_text('')
+        if vrf_failure == 'vrf-vanished':
+            station.operate('del', '1000')
+        else:
+            station_refuses('del', subprocess.CalledProcessError)
+            vrf.rmdir()
+        failure.unlink()
+        assert event_log.read_text().splitlines() == [
+            'iw wdev 0x400000003 del', 'ip vrf lookup failed', 'nft destroy']
+        assert not any(path.exists() for path in (vrf, station_dir, table, intent, created, nft))
+
+    # Pre-existing same-phy and different-phy links, plus a replacement
+    # reusing the old name and ifindex, all survive reconciliation.
+    for phy, wdev, record, fields in (
+        (4, 0x400000009, 'intent', (4, 0x400000009)),
+        (7, 0x700000009, 'intent', (4, 0x400000001)),
+        (4, 0x400000009, 'created', (4, 0x400000003, 7)),
+    ):
+        write(devices, json.dumps(original + [['aqsd0', phy, wdev, 7]]))
+        station_dir.mkdir()
+        station.write_record(record, fields)
+        event_log.write_text('')
+        station_refuses('add', ValueError)
+        station.operate('del')
+        assert station_dir.exists() and 'iw wdev' not in event_log.read_text()
+        assert json.loads(devices.read_text())[-1] == ['aqsd0', phy, wdev, 7]
+        station_dir.rmdir()
+    # Rev 3 records authorize wdev deletion only when phy and ifindex match.
+    for phy, ifindex, verb in ((7, 7, 'del'), (4, 9, 'del'), (4, 7, 'del'), (4, 7, 'add')):
+        if verb == 'add':
+            create_vrf()
+        write(devices, json.dumps(original + [['aqsd0', phy, 0x400000009, ifindex]]))
+        station_dir.mkdir()
+        write(created, 'aqsd0 7 phy4\n')
+        created.chmod(0o600)
+        event_log.write_text('')
+        station.operate(verb)
+        matched = (phy, ifindex) == (4, 7)
+        steps = ['iw wdev 0x400000009 del'] if matched else []
+        assert [line for line in event_log.read_text().splitlines() if line.startswith('iw wdev')] == steps
+        assert station_dir.exists() == (not matched or verb == 'add')
+        assert created.exists() == table.exists() == (verb == 'add')
+        if not matched:
+            assert json.loads(devices.read_text())[-1] == ['aqsd0', phy, 0x400000009, ifindex]
+            station_dir.rmdir()
+    station.operate('del')
+    assert not created.exists()
+    write(failure, 'nm-reload-interrupt')
+    for verb in ('add', 'del'):
+        if verb == 'add' and not vrf.exists():
+            create_vrf()
+        pid = os.fork()
+        if pid == 0:
+            code = 1
+            try:
+                os.setsid()
+                run = station.run
+
+                def interrupt(arguments, **options):
+                    for signum in (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTSTP,
+                                   signal.SIGTTIN, signal.SIGTTOU):
+                        os.kill(os.getpid(), signum)
+                    return run(arguments, **options)
+
+                uid = os.geteuid()
+                root_check = iter((0,))
+                with patch.object(wifi, 'Station', return_value=station), \
+                        patch.object(sys, 'argv', [str(wifi_helper), verb]), \
+                        patch.object(wifi.os, 'geteuid', side_effect=lambda: next(root_check, uid)), \
+                        patch.object(station, 'run', side_effect=interrupt) as commands, \
+                        patch.dict(os.environ, {'PKEXEC_UID': '1000'}):
+                    wifi.main()
+                    assert commands.call_count > 1
+                code = 0
+            finally:
+                os._exit(code)
+        assert os.waitpid(pid, 0)[1] == 0, verb
+        assert station_dir.exists() == created.exists() == (verb == 'add') and not intent.exists()
+    failure.unlink()
+    print('PASS: station lock bounds and inheritance, terminal SIGINT during nmcli reload, and reconciliation')
+    wifi_rule.unlink()
+
+    access_helper = bundle / 'andromeda-wifi-direct-access'
+    assert stat.S_IMODE(access_helper.stat().st_mode) == 0o755
+    access_loader = importlib.machinery.SourceFileLoader('wifi_access', str(access_helper))
+    access_spec = importlib.util.spec_from_loader(access_loader.name, access_loader)
+    access = importlib.util.module_from_spec(access_spec)
+    access_loader.exec_module(access)
+    lstat = Path.lstat
+    wrong_owner = None
+
+    def root_view(path):
+        info = lstat(path)
+        # Keep the modes and file types from the actual files. Model root
+        # ownership and the trusted parents outside the fixture.
+        mode = (stat.S_IFDIR | 0o755) if path in temporary.parents else info.st_mode
+        return SimpleNamespace(st_mode=mode, st_uid=int(path == wrong_owner))
+
+    wifi_rule.parent.mkdir(parents=True, exist_ok=True)
+    pending = runtime.parent / 'andromeda-wifi-direct-cleanup-pending'
+    with patch.object(Path, 'lstat', root_view), patch.object(os, 'geteuid', return_value=0), \
+            patch.object(os, 'fchown'), \
+            patch.object(access, 'HELPER', wifi_helper), patch.object(access, 'RULE', wifi_rule), \
+            patch.object(access, 'CLEANUP_PENDING', pending), \
+            patch.object(access, 'TEMPLATE', bundle / admin.WIFI_DIRECT_RULE), patch.object(access.pwd, 'getpwuid'):
+        with patch.object(sys, 'argv', [str(access_helper), 'grant']), patch.dict(os.environ, {'PKEXEC_UID': '1000'}):
+            access.main()
+            access.main()
+        rule = wifi_rule.read_text()
+        assert rule == template.replace('@INSTALL_UID@', '1000')
+        assert stat.S_IMODE(wifi_rule.stat().st_mode) == 0o644
+        with patch.object(sys, 'argv', [str(access_helper), 'grant']), patch.dict(os.environ, {'PKEXEC_UID': '1001'}):
+            try:
+                access.main()
+            except ValueError as error:
+                assert 'must revoke' in str(error)
+            else:
+                raise AssertionError('another UID must not replace an active grant')
+        assert wifi_rule.read_text() == rule
+        for outcomes, expected, last_line in (
+            ([1, 0], 0, 'link-removed'),
+            ([1, 1, 1], 2, 'link-unconfirmed'),
+            ([2, 2, 2], 3, 'link-removed'),
+        ):
+            for disconnected in (False, True):
+                write(wifi_rule, rule)
+                calls = iter(outcomes)
+
+                def cleanup(arguments, **options):
+                    assert pending.is_file() and not wifi_rule.exists(), 'Publish cleanup before removing the grant'
+                    assert arguments == [str(wifi_helper), 'del']
+                    assert options['env'] == {'LC_ALL': 'C'} and options['timeout'] > wifi.LOCK_TIMEOUT
+                    return SimpleNamespace(returncode=next(calls))
+
+                reader, writer = os.pipe()
+                os.close(reader)
+                with tempfile.TemporaryFile(mode='w+') as result, os.fdopen(writer, 'w') as closed, \
+                        patch.object(sys, 'argv', [str(access_helper), 'revoke']), \
+                        patch.object(subprocess, 'run', side_effect=cleanup) as run, \
+                        patch.object(access.time, 'sleep'), patch('sys.stdout', closed if disconnected else result), \
+                        patch('sys.stderr', closed if disconnected else io.StringIO()):
+                    assert access.main() == expected
+                    if not disconnected:
+                        result.seek(0)
+                        assert result.read().splitlines() == ['grant-removed', last_line]
+                    assert run.call_count == len(outcomes)
+                assert not wifi_rule.exists()
+                assert pending.is_file() == (expected != 0)
+        for invalid in ('writable-parent', 'unowned-parent', 'symlink-parent', 'symlink-helper'):
+            if invalid == 'writable-parent':
+                bundle.chmod(0o775)
+            elif invalid == 'unowned-parent':
+                wrong_owner = bundle
+            elif invalid == 'symlink-parent':
+                bundle.rename(bundle.with_name('real-helper'))
+                bundle.symlink_to('real-helper')
+            else:
+                wifi_helper.rename(wifi_helper.with_name('real-helper'))
+                wifi_helper.symlink_to('real-helper')
+            try:
+                access.grant(1001, wifi_rule)
+            except ValueError as error:
+                assert 'Untrusted system path' in str(error)
+            else:
+                raise AssertionError(invalid)
+            if invalid == 'writable-parent':
+                bundle.chmod(0o755)
+            elif invalid == 'unowned-parent':
+                wrong_owner = None
+            else:
+                path = bundle if invalid == 'symlink-parent' else wifi_helper
+                path.unlink()
+                path.with_name('real-helper').rename(path)
+            assert not wifi_rule.exists()
+        with patch.object(sys, 'argv', [str(access_helper), 'grant']), patch.dict(os.environ, {'PKEXEC_UID': '1001'}):
+            access.main()
+        assert wifi_rule.read_text() == template.replace('@INSTALL_UID@', '1001')
+    print('PASS: explicit grant and revoke, trusted helper path, and recorded interface ownership')
+    inode = bundle.stat().st_ino
+    command(entrypoint, 'configure', '--source', source, *flags)
+    command(entrypoint, 'setup', *flags)
+    assert bundle.stat().st_ino == inode, 'Installed helper must not refresh itself'
+    command(helper, *flags)  # default action and default source
+    assert bundle.stat().st_ino != inode, 'Terminal checkout action refreshes the bundle'
+    bundle_inode = bundle.stat().st_ino
+    assert (live / 'state').read_text() == 'keep live exports across configure'
+    print('PASS: rootless configure creates owner-writable 0755 live directory and preserves exports')
+    assert tree_hash(destination) == expected_hash
+    clean_staging(temporary)
+
+    # Bad source imports, metadata and schemas must not alter an existing install.
+    broken = temporary / 'broken-source'
+    copy_tree(source, broken)
+    (broken / 'lib/sessionExit.js').unlink()
+    inode = destination.stat().st_ino
+    result = command(helper, 'install', '--source', broken, *flags, success=False)
+    assert 'Verification failed' in result.stderr and 'sessionExit.js' in result.stderr, result.stderr
+    assert destination.stat().st_ino == inode and tree_hash(destination) == expected_hash
+    assert bundle.stat().st_ino == bundle_inode
+    clean_staging(temporary)
+    write(broken / 'lib/sessionExit.js', (source / 'lib/sessionExit.js').read_text())
+    write(broken / 'metadata.json', '{broken')
+    result = command(helper, 'configure', '--source', broken, *flags, success=False)
+    assert 'metadata.json' in result.stderr
+    assert destination.stat().st_ino == inode and tree_hash(destination) == expected_hash
+    clean_staging(temporary)
+    write(broken / 'metadata.json', (source / 'metadata.json').read_text())
+    schema = broken / 'schemas/org.gnome.shell.extensions.andromeda.gschema.xml'
+    write(schema, '<broken>')
+    result = command(helper, 'install', '--source', broken, *flags, success=False)
+    assert 'glib-compile-schemas' in result.stderr
+    assert destination.stat().st_ino == inode and tree_hash(destination) == expected_hash
+    clean_staging(temporary)
+    write(schema, (source / schema.relative_to(broken)).read_text())
+    for required in ('extension.js', 'stylesheet.css', 'prefs.js'):
+        (broken / required).unlink()
+        result = command(helper, 'install', '--source', broken, *flags, success=False)
+        assert f'{required}: missing required runtime file' in result.stderr, result.stderr
+        assert destination.stat().st_ino == inode and tree_hash(destination) == expected_hash
+        clean_staging(temporary)
+        write(broken / required, (source / required).read_text())
+    print('PASS: CLI refresh/status and rollback for import, metadata and schema failures')
+
+    # Open the fixture only in the child. The parent takes its contents from the pipe.
+    stream_args = ['--source', str(broken), *map(str, flags)]
+    parent_pid = os.getpid()
+    write_extension_tree = admin.write_extension_tree
+    unpack_extension_tree = admin.unpack_extension_tree
+
+    def write_in_child(root, writer):
+        assert os.getpid() != parent_pid and root == broken
+        write_extension_tree(root, writer)
+
+    def read_in_parent(reader, stage):
+        assert os.getpid() == parent_pid and stat.S_ISFIFO(os.fstat(reader.fileno()).st_mode)
+        unpack_extension_tree(reader, stage)
+
+    def reject_source_open(function):
+        def checked(path, *args, **kwargs):
+            if os.getpid() == parent_pid and isinstance(path, (str, bytes, os.PathLike)):
+                assert not Path(os.fsdecode(path)).absolute().is_relative_to(broken), path
+            return function(path, *args, **kwargs)
+        return checked
+
+    with patch.object(admin, 'write_extension_tree', write_in_child), \
+            patch.object(admin, 'unpack_extension_tree', side_effect=read_in_parent) as unpack, \
+            patch.object(admin, 'install_greeter_sound_theme'), \
+            patch('builtins.open', reject_source_open(open)), \
+            patch.object(io, 'open', reject_source_open(io.open)), \
+            patch.object(os, 'open', reject_source_open(os.open)), \
+            patch.object(shutil, 'copyfile', reject_source_open(shutil.copyfile)):
+        assert admin.main(['install', *stream_args]) == 0
+        unpack.assert_called_once()
+    assert tree_hash(destination) == tree_hash(broken) == expected_hash
+    for relative, directory in tree_entries(broken):
+        mode = 0o755 if directory else 0o644 | ((broken / relative).stat().st_mode & 0o111)
+        assert stat.S_IMODE((destination / relative).stat().st_mode) == mode, relative
+    inode = destination.stat().st_ino
+    print('PASS: install reads the fixture in the child, with matching hash and normalized modes')
+
+    long_names = temporary / 'long-names'
+    long_names_copy = temporary / 'long-names-copy'
+    long_names_copy.mkdir()
+    dirname = 'd' * 100
+    long_directories = (Path(dirname), Path('p' * 60, dirname))
+    for relative in long_directories:
+        (long_names / relative).mkdir(parents=True)
+    admin.copy_extension_tree_as_user(long_names, long_names_copy, True)
+    for relative in long_directories:
+        assert (long_names_copy / relative).is_dir(), relative
+
+    oversized = Path('parent', 'f' * 101)
+    write(long_names / oversized, '')
+    try:
+        admin.write_extension_tree(long_names, io.BytesIO())
+    except ValueError as error:
+        assert str(oversized) in str(error) and 'USTAR' in str(error), error
+    else:
+        raise AssertionError('Expected an error naming the path that exceeds USTAR limits')
+    print('PASS: 100-byte directory basenames round-trip and oversized paths are named in the error')
+
+    def archive_member(name, kind=tarfile.REGTYPE, size=0):
+        member = tarfile.TarInfo(name)
+        member.type = kind
+        member.size = size
+        return member.tobuf(tarfile.USTAR_FORMAT)
+
+    def send_members(writer, members):
+        writer.write(archive_member('staged', size=1))
+        writer.write(b'x'.ljust(tarfile.BLOCKSIZE, b'\0'))
+        for member in members:
+            writer.write(member)
+        writer.write(bytes(2 * tarfile.BLOCKSIZE))
+
+    def blocked_tree_reader(_root, writer):
+        writer.write(archive_member('sym', tarfile.SYMTYPE))
+        writer.flush()
+        time.sleep(6)
+
+    waitpid = os.waitpid
+    child_statuses = []
+
+    def record_tree_reader_exit(pid, options):
+        result = waitpid(pid, options)
+        child_statuses.append(result[1])
+        return result
+
+    failed_copy = temporary / 'failed-copy'
+    failed_copy.mkdir()
+    with patch.object(admin, 'write_extension_tree', blocked_tree_reader), \
+            patch.object(os, 'waitpid', record_tree_reader_exit):
+        started = time.monotonic()
+        try:
+            admin.copy_extension_tree_as_user(broken, failed_copy, True)
+        except ValueError as error:
+            assert str(error) == 'Unsupported member type in the extension archive', error
+        else:
+            raise AssertionError('Expected the original archive error from the unpacker')
+        elapsed = time.monotonic() - started
+    assert elapsed < 3, f'Unpack error waited {elapsed:.2f}s for the blocked reader'
+    reader_status, = child_statuses
+    assert os.WIFSIGNALED(reader_status) and os.WTERMSIG(reader_status) == signal.SIGKILL, reader_status
+    print('PASS: unpack failure kills and reaps a blocked reader and promptly raises the original error')
+
+    bad_streams = [
+        ([archive_member('sym', tarfile.SYMTYPE)], 'Unsupported member type'),
+        ([archive_member('hard', tarfile.LNKTYPE)], 'Unsupported member type'),
+        ([archive_member('pax', tarfile.XHDTYPE)], 'Unsupported member type'),
+        ([archive_member('staged')], 'Duplicate extension archive path'),
+        ([archive_member('missing/file')], 'Missing parent directory'),
+        ([archive_member('staged/file')], 'Missing parent directory'),
+        ([archive_member('large', size=admin.MAX_EXTENSION_BYTES)], 'exceeds 256 MiB'),
+        ((archive_member(f'file-{i}') for i in range(admin.MAX_EXTENSION_MEMBERS)), 'exceeds 20,000 members'),
+    ]
+    for name in ('../x', str(temporary / 'outside'), 'docs', 'a//b', 'a/./b', 'a\\b', 'a\0b'):
+        bad_streams.append(([archive_member(name)], 'Invalid extension archive path'))
+    for members, message in bad_streams:
+        def write_invalid_tree(_root, writer):
+            send_members(writer, members)
+
+        with patch.object(admin, 'write_extension_tree', write_invalid_tree), \
+                patch.object(admin, 'run_command', side_effect=AssertionError('invalid archive reached the compiler')), \
+                patch('sys.stderr', io.StringIO()):
+            try:
+                admin.main(['install', *stream_args])
+            except admin.ExtensionTreeError as error:
+                assert message in str(error), error
+            else:
+                raise AssertionError(f'Expected archive failure: {message}')
+        assert destination.stat().st_ino == inode and tree_hash(destination) == expected_hash
+        clean_staging(temporary)
+
+    def failed_tree_reader(_root, writer):
+        send_members(writer, [])
+        writer.flush()
+        raise OSError('simulated reader failure after sending a complete archive')
+
+    with patch.object(admin, 'write_extension_tree', failed_tree_reader), \
+            patch.object(admin, 'run_command', side_effect=AssertionError('failed reader reached the compiler')), \
+            patch('sys.stdout', io.StringIO()) as protocol, patch('sys.stderr', io.StringIO()) as errors:
+        assert admin.main(['setup', '--login', *stream_args]) == 0
+        assert 'FAIL login Cannot copy extension tree' in protocol.getvalue()
+        assert 'Could not receive the extension tree' in errors.getvalue()
+    assert destination.stat().st_ino == inode and tree_hash(destination) == expected_hash
+    clean_staging(temporary)
+    print('PASS: invalid archives, both caps and a nonzero reader exit preserve the installed tree')
+
+    setup_only = temporary / 'bundle-only'
+    bundle, entrypoint, policy = admin.bundle_paths(setup_only, True)
+    bundle_flags = ['--dest', setup_only, '--no-dconf', '--no-greeter']
+    pkexec_env = {**os.environ, 'PKEXEC_UID': str(os.getuid())}
+    for arguments in (('setup', '--wifi-direct', '--login'), ('wifi-direct-install',), ('install',)):
+        fresh = temporary / f'wifi-bootstrap-{arguments[0]}'
+        fresh_bundle, fresh_entrypoint, fresh_policy = admin.bundle_paths(fresh, True)
+        fresh_flags = ['--dest', fresh, '--no-dconf', '--no-greeter']
+        result = command(helper, *arguments, *fresh_flags, env=pkexec_env)
+        assert (fresh_bundle / admin.BUNDLE_MARKER).is_file() and fresh_policy.is_file()
+        assert fresh_entrypoint.resolve(strict=True) == fresh_bundle / 'andromeda-admin'
+        grant = admin.wifi_direct_rule_path(fresh, True)
+        if arguments[0] == 'setup':
+            assert result.stdout.splitlines()[:2] == ['STEP wifi-direct', 'OK wifi-direct']
+            assert 'OK login' in result.stdout and grant.read_text() == template.replace('@INSTALL_UID@', str(os.getuid()))
+        elif arguments[0] == 'install':
+            command(fresh_entrypoint, 'configure', *fresh_flags, env=pkexec_env)
+        blocked = command(fresh_entrypoint, 'wifi-direct-install', '--grant', *fresh_flags, env=pkexec_env, success=False)
+        assert 'Quick Share permission prompt' in blocked.stderr
+        assert grant.exists() == (arguments[0] == 'setup')
+        if arguments[0] == 'install':
+            blocked = command(fresh_entrypoint, 'setup', '--wifi-direct', *fresh_flags, env=pkexec_env, success=False)
+            assert 'Use the Andromeda setup action' in blocked.stderr
+            assert not grant.exists()
+            direct = command(fresh_entrypoint.resolve(), 'setup', '--wifi-direct', *fresh_flags, env=pkexec_env)
+            assert 'OK wifi-direct' in direct.stdout and grant.is_file()
+    print('PASS: only setup with --wifi-direct grants permission through the admin helper under pkexec')
+    entrypoint.parent.mkdir(parents=True)
+    entrypoint.symlink_to('missing')
+    result = command(helper, 'setup', *bundle_flags, env=pkexec_env, success=False)
+    assert admin.BUNDLE_REPAIR in result.stderr and entrypoint.readlink() == Path('missing')
+    entrypoint.unlink()
+    bootstraps = [subprocess.Popen([helper, 'setup', *bundle_flags], env=pkexec_env,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(2)]
+    for process in bootstraps:
+        _, error = process.communicate()
+        assert process.returncode == 0 or admin.BUNDLE_REPAIR in error, error
+    assert sorted(process.returncode for process in bootstraps) == [0, 1]
+    assert not setup_only.exists() and (bundle / admin.BUNDLE_MARKER).is_file()
+    setup_rule = admin.wifi_direct_rule_path(setup_only, True)
+    assert not setup_rule.exists(), 'Setup without --wifi-direct must leave the grant absent'
+    write(setup_rule, template.replace('@INSTALL_UID@', str(os.getuid())))
+    bundle_inode = bundle.stat().st_ino
+    for arguments in (('setup',), ('setup', '--login'), ('setup', '--wifi-direct'),
+                      ('wifi-direct-install',), ('install',), ('configure',)):
+        wifi_setup = arguments == ('setup', '--wifi-direct')
+        result = command(helper, *arguments, *bundle_flags, env=pkexec_env, success=wifi_setup)
+        if wifi_setup:
+            assert 'STEP wifi-direct\nFAIL wifi-direct ' in result.stdout
+        assert admin.BUNDLE_REPAIR in result.stdout + result.stderr and bundle.stat().st_ino == bundle_inode
+    legacy_only = temporary / 'wifi-only'
+    wifi_bundle, _, _ = admin.bundle_paths(legacy_only, True)
+    for name in admin.WIFI_DIRECT_BUNDLE:
+        write(wifi_bundle / name, (helper.parent / name).read_text())
+    result = command(helper, 'wifi-direct-install', '--dest', legacy_only,
+                     '--no-dconf', '--no-greeter', env=pkexec_env, success=False)
+    assert admin.BUNDLE_REPAIR in result.stderr and set(path.name for path in wifi_bundle.iterdir()) == set(
+        admin.WIFI_DIRECT_BUNDLE)
+    bundle.chmod(0o775)
+    result = command(helper, 'setup', *bundle_flags, env=pkexec_env, success=False)
+    assert admin.BUNDLE_REPAIR in result.stderr and bundle.stat().st_ino == bundle_inode
+    bundle.chmod(0o755)
+    command(entrypoint, 'setup', *bundle_flags, env=pkexec_env)
+    command(entrypoint, 'uninstall', *bundle_flags)
+    assert entrypoint.is_symlink() and policy.is_file() and setup_rule.is_file(), \
+        'Login-screen disable preserves the bundle and Wi-Fi Direct grant'
+    no_plymouth = {**os.environ, 'PATH': str(temporary / 'no-executables')}
+    marker = bundle / admin.BUNDLE_MARKER
+    marker.unlink()
+    result = command(helper, 'setup', *bundle_flags, env=pkexec_env, success=False)
+    assert admin.BUNDLE_REPAIR in result.stderr and bundle.stat().st_ino == bundle_inode
+    command(helper, 'purge', *bundle_flags, env=no_plymouth)
+    assert bundle.stat().st_ino == bundle_inode, 'Purge preserves an unmarked bundle'
+    entrypoint.unlink()
+    entrypoint.symlink_to('missing')
+    command(helper, 'setup', *bundle_flags)
+    assert bundle.stat().st_ino != bundle_inode and marker.is_file()
+    assert entrypoint.resolve(strict=True) == bundle.resolve() / 'andromeda-admin'
+    write(bundle / 'paths.json', json.dumps({'extension': str(setup_only)}))
+    protected_bundle_inode = bundle.stat().st_ino
+    result = command(helper, 'setup', *bundle_flags, env=pkexec_env, success=False)
+    assert admin.BUNDLE_REPAIR in result.stderr and bundle.stat().st_ino == protected_bundle_inode
+    command(helper, 'setup', *bundle_flags)
+    command(helper, 'purge', *bundle_flags, env=no_plymouth)
+    assert bundle.stat().st_ino == protected_bundle_inode and entrypoint.is_symlink() and policy.is_file()
+    access = bundle / admin.WIFI_DIRECT_ACCESS
+    contents = access.read_bytes()
+    setup_rule.unlink()
+    sudo_env = dict(os.environ)
+    sudo_env.pop('PKEXEC_UID', None)
+    for caller in ('', '0', '+1000', '4294967295'):
+        result = command(helper, 'wifi-direct-install', '--grant', *bundle_flags,
+                         env={**sudo_env, 'SUDO_UID': caller}, success=False)
+        assert 'Cannot resolve the requesting account' in result.stderr and not setup_rule.exists()
+    sudo_env['SUDO_UID'] = str(os.getuid())
+    with patch.dict(os.environ, sudo_env, clear=True), patch.object(admin.pwd, 'getpwuid', side_effect=KeyError):
+        try:
+            admin.main(['wifi-direct-install', '--grant', *map(str, bundle_flags)])
+        except ValueError as error:
+            assert str(error) == 'Cannot resolve the requesting account' and not setup_rule.exists()
+        else:
+            raise AssertionError('The terminal installer must verify that SUDO_UID names an account')
+    command(helper, 'wifi-direct-install', '--grant', *bundle_flags, env=sudo_env)
+    assert setup_rule.read_text() == template.replace('@INSTALL_UID@', sudo_env['SUDO_UID'])
+    assert bundle.stat().st_ino == protected_bundle_inode and access.read_bytes() == contents
+    command(entrypoint, 'wifi-direct-install', '--grant', *bundle_flags, env=sudo_env)
+    print('PASS: terminal grants preserve the packaged access helper')
+    (bundle / 'paths.json').unlink()
+    command(entrypoint, 'purge', *bundle_flags, env=no_plymouth)
+    assert not bundle.exists() and not entrypoint.is_symlink() and not policy.exists() and not setup_rule.exists()
+    clean_staging(bundle.parent)
+    clean_staging(policy.parent)
+    print('PASS: pkexec bootstraps once, the terminal repairs incomplete bundles, and package files are preserved')
+    print('PASS: checkout helper modes, link and policy, no self-refresh, and marker-only purge')
+
+    # Scan excluded files neither here nor in the real source. Runtime references
+    # into those directories still fail, even if the file happens to exist.
+    fixture = temporary / 'references'
+    write(fixture / 'metadata.json', json.dumps({'uuid': 'test', 'shell-version': ['51'], 'settings-schema': 'test'}))
+    write(fixture / 'schemas/gschemas.compiled', 'test')
+    for required in ('extension.js', 'stylesheet.css', 'prefs.js'):
+        write(fixture / required, '')
+    write(fixture / 'lib/present.js', '')
+    write(fixture / 'tools/probe.js', "import './not-shipped.js';")
+    write(fixture / 'entry.js', '''
+// import './comment.js';
+/* import('./block-comment.js'); */
+const example = "from './quoted-example.js'";
+import {present} from './lib/present.js';
+import './lib/present.js';
+export * from './lib/present.js';
+await import('./lib/present.js');
+await import(`file://${ext.path}/lib/present.js`);
+const assets = [`${this._extension.path}/lib/present.js`, `${extension.path}/lib/present.js`,
+    `${this.path}/lib/present.js`, `${ext.path}/lib/${name}.js`];
+theme.add_search_path(`${this.path}/lib`);
+''')
+    assert verify(fixture), 'a folder that ships files (an icon search path) is a valid reference'
+    for required in ('extension.js', 'metadata.json', 'stylesheet.css', 'prefs.js', 'schemas/gschemas.compiled'):
+        file = fixture / required
+        contents = file.read_text()
+        file.unlink()
+        report = io.StringIO()
+        assert not verify(fixture, report)
+        assert f'{required}: missing required runtime file' in report.getvalue(), report.getvalue()
+        write(file, contents)
+    with (fixture / 'entry.js').open('a') as output:
+        output.write('''
+import './missing-static.js';
+import './missing-bare.js';
+await import('./missing-dynamic.js');
+const missing = [`${this._extension.path}/missing-asset.svg`, `${ext.path}/missing-ext.js`,
+    `${extension.path}/missing-extension.js`, `${this.path}/missing-this.js`];
+import './tools/probe.js';
+import '../outside.js';
+theme.add_search_path(`${this.path}/empty-icons`);
+theme.add_search_path(`${this.path}/missing-icons`);
+''')
+    (fixture / 'empty-icons').mkdir()
+    report = io.StringIO()
+    assert not verify(fixture, report)
+    for reference in ('missing-static.js', 'missing-bare.js', 'missing-dynamic.js', 'missing-asset.svg',
+                      'missing-ext.js', 'missing-extension.js', 'missing-this.js', 'tools/probe.js', 'outside.js',
+                      'empty-icons: empty folder', 'missing-icons: missing file'):
+        assert reference in report.getvalue(), report.getvalue()
+    assert 'not-shipped.js' not in report.getvalue()
+    assert 'excluded from' in report.getvalue() and 'outside the extension' in report.getvalue()
+    (fixture / 'schemas/gschemas.compiled').unlink()
+    write(fixture / 'metadata.json', '{}')
+    report = io.StringIO()
+    assert not verify(fixture, report)
+    assert all(key in report.getvalue() for key in ('uuid', 'shell-version', 'settings-schema', 'gschemas.compiled'))
+    print('PASS: static/dynamic imports, path templates, exclusions, containment and all five required runtime files')
+
+    # Check the exact hash stream, including the ordering of a.js vs a/file.js.
+    hash_fixture = temporary / 'hash'
+    for name, contents in {'a/file.js': 'nested', 'a.js': 'first', 'z': 'last'}.items():
+        write(hash_fixture / name, contents)
+    digest = hashlib.sha256(b'a.js\0first\0a/file.js\0nested\0z\0last\0').hexdigest()
+    assert tree_hash(hash_fixture) == digest
+    for name in ('docs/ignore', 'tools/ignore', 'helper/ignore', 'packaging/ignore',
+                 '.git/ignore', 'archive.zip', 'schemas/gschemas.compiled', 'a/__pycache__/ignore',
+                 '.andromeda-admin-copy', 'gdm-helper-path', 'paths.json'):
+        write(hash_fixture / name, 'excluded')
+        assert excluded(Path(name)), name
+    write(hash_fixture / '.hidden-file', 'excluded')
+    (hash_fixture / 'a/.hidden-empty').mkdir()
+    write(hash_fixture / 'a/.hidden-dir/file', 'excluded')
+    for relative, _ in tree_entries(hash_fixture):
+        assert not any(part.startswith('.') for part in relative.parts), relative
+    assert tree_hash(hash_fixture) == digest
+    for name in ('accent-é', 'bmp-\ue000', 'astral-\U00010000', '\ue000', '\U00010000'):
+        write(hash_fixture / name, name)
+    (hash_fixture / 'file-link').symlink_to('a.js')
+    (hash_fixture / 'directory-link').symlink_to('a', target_is_directory=True)
+    hash_copy = temporary / 'hash-copy'
+    copy_tree(hash_fixture, hash_copy)
+    helper_copy = temporary / 'hash-helper-copy'
+    helper_copy.mkdir()
+    admin.copy_extension_tree_as_user(hash_fixture, helper_copy, True)
+    for copied in (hash_copy, helper_copy):
+        hidden = list(copied.rglob('.*'))
+        assert not hidden, hidden
+        assert tree_hash(copied) == tree_hash(hash_fixture)
+    for name, target in [('outside', temporary / 'installed'), ('cycle', hash_fixture),
+                         ('dangling', hash_fixture / 'missing'), ('self-link', hash_fixture / 'self-link')]:
+        link = hash_fixture / name
+        link.symlink_to(target)
+        try:
+            tree_hash(hash_fixture)
+            raise AssertionError(f'Python accepted invalid link: {name}')
+        except (ValueError, OSError, RuntimeError):
+            pass
+        command('python3', '-I', source / 'helper/treehash.py', hash_fixture, success=False)
+        link.unlink()
+    print('PASS: hash and copy exclusions, Unicode paths and internal/invalid symlinks')
+
+    # A failure after swapping restores both the old tree and a staged settings file.
+    settings = temporary / 'settings'
+    locks = temporary / 'transaction-dconf/locks/90-andromeda'
+    write(settings, 'old settings')
+    try:
+        with admin.Transaction() as transaction:
+            stage = transaction.stage_directory(destination)
+            write(stage / 'new-file', 'new tree')
+            transaction.stage_file(settings, 'new settings')
+            transaction.stage_file(locks, 'new locks\n')
+            transaction.apply()
+            assert (destination / 'new-file').exists() and settings.read_text() == 'new settings'
+            assert locks.read_text() == 'new locks\n'
+            raise RuntimeError('simulated activation failure')
+    except RuntimeError as error:
+        assert str(error) == 'simulated activation failure'
+    assert destination.stat().st_ino == inode and tree_hash(destination) == expected_hash
+    assert settings.read_text() == 'old settings'
+    assert not locks.exists()
+    clean_staging(locks.parent)
+    clean_staging(temporary)
+
+    # Fail between the two renames, after the original has been moved aside.
+    rename = Path.rename
+    try:
+        with admin.Transaction() as transaction:
+            stage = transaction.stage_directory(destination)
+
+            def fail_stage(path, target):
+                if path == stage:
+                    raise OSError('simulated staging rename failure')
+                return rename(path, target)
+
+            with patch.object(Path, 'rename', fail_stage):
+                transaction.apply()
+    except OSError as error:
+        assert str(error) == 'simulated staging rename failure'
+    assert destination.stat().st_ino == inode and tree_hash(destination) == expected_hash
+    clean_staging(temporary)
+    print('PASS: exact hash format and rollback during/after the atomic swap')
+
+    # A package-managed extension is already GDM's copy. Both direct and
+    # symlinked sources must only update settings/assets, without even staging
+    # or recompiling the extension. All privileged paths remain temporary.
+    alias = temporary / 'system-source'
+    alias.symlink_to(destination, target_is_directory=True)
+    packaged_dconf = temporary / 'gdm.d/90-andromeda'
+    packaged_locks = packaged_dconf.parent / 'locks/90-andromeda'
+    packaged_profile = temporary / 'etc/dconf/profile/gdm'
+    profile_paths = (packaged_profile, temporary / 'usr/share/dconf/profile/gdm',
+                     temporary / 'usr/local/share/dconf/profile/gdm')
+    expected_profile = ('# Created by Andromeda. Removed when Andromeda is uninstalled.\n'
+                        'user-db:user\nsystem-db:gdm\n'
+                        'file-db:/usr/share/gdm/greeter-dconf-defaults\n')
+    legacy_dconfs = [packaged_dconf.parent / name for name in ('90-tonal', '90-chromeos-gnome')]
+    legacy_locks = [packaged_locks.parent / path.name for path in legacy_dconfs]
+    expected_locks = ('/org/gnome/shell/enabled-extensions\n'
+                      '/org/gnome/shell/disable-user-extensions\n'
+                      '/org/gnome/shell/disabled-extensions\n')
+    packaged_assets = temporary / 'packaged-system/share/andromeda/greeter'
+    packaged_live = temporary / 'var-lib-andromeda/greeter'
+    (destination / admin.COPY_MARKER).unlink()  # Model a package-owned tree.
+    schema_inode = (destination / 'schemas/gschemas.compiled').stat().st_ino
+    packaged_paths = json.dumps({'extension': str(destination)})
+    write(destination / 'paths.json', packaged_paths)
+    for action in (('install',), ('configure',), ('setup', '--login')):
+        result = command(helper, *action, '--source', source, *flags, success=action[0] == 'setup')
+        assert ('Cannot replace the package-owned Andromeda extension' in result.stdout + result.stderr), result
+        if action[0] == 'setup':
+            assert 'STEP login\nFAIL login ' in result.stdout
+        assert destination.stat().st_ino == inode and tree_hash(destination) == expected_hash
+        assert (destination / 'paths.json').read_text() == packaged_paths
+        assert not (destination / admin.COPY_MARKER).exists()
+        clean_staging(temporary)
+    print('PASS: checkout install, configure and setup refuse to replace a packaged extension')
+
+    def prepare_assets(target):
+        write(target / 'palette.json', 'new palette')
+        write(target / 'wallpaper', 'new wallpaper')
+
+    copy_greeter_assets = admin.copy_greeter_assets
+    dconf_contents = admin.dconf_contents
+    packaged_system_data = temporary / 'packaged-system/share'
+    packaged_local_data = temporary / 'packaged-local/share'
+    packaged_sound = packaged_system_data / admin.SOUND_THEME
+    packaged_cursor = packaged_system_data / 'icons/Andromeda/cursor.theme'
+    write(packaged_sound / 'index.theme', 'package-owned theme')
+
+    def prepare_dconf(hide_volume, cursor=(None, None), **kwargs):
+        result = subprocess.CompletedProcess([], 0, "['other@example']", '')
+        with patch.object(admin.subprocess, 'run', return_value=result):
+            return dconf_contents(hide_volume, cursor, **kwargs)
+
+    def check_greeter_assets_parent():
+        assets_parent = packaged_assets.parent
+        linked_assets = temporary / 'linked-assets'
+        linked_palette = linked_assets / 'greeter/palette.json'
+        write(linked_palette, 'external palette')
+        with patch.object(admin, 'bundle_paths', return_value=admin.bundle_paths(destination, True)), \
+                patch.object(admin, 'run_command'):
+            for action in ('uninstall', 'purge'):
+                write(packaged_assets / 'palette.json', 'package greeter palette')
+                assert admin.main([action]) == 0
+                assert assets_parent.is_dir() and not list(assets_parent.iterdir())
+
+                with patch.object(admin, 'PATHS', {}):
+                    write(packaged_assets / 'palette.json', 'checkout greeter palette')
+                    assert admin.main([action]) == 0
+                    assert not assets_parent.exists()
+
+                    keep = assets_parent / 'keep'
+                    write(keep, 'unrelated file')
+                    write(packaged_assets / 'palette.json', 'checkout greeter palette')
+                    assert admin.main([action]) == 0
+                    assert list(assets_parent.iterdir()) == [keep] and keep.read_text() == 'unrelated file'
+                    keep.unlink()
+                    assets_parent.rmdir()
+
+                    assets_parent.symlink_to(linked_assets, target_is_directory=True)
+                    if action == 'purge':
+                        # purge still refuses every linked path before it changes anything.
+                        try:
+                            admin.main([action])
+                            raise AssertionError('purge followed a linked assets parent')
+                        except ValueError as error:
+                            assert str(error) == f'Refusing to follow a symlink: {assets_parent}'
+                    else:
+                        assert admin.main([action]) == 0
+                    assert assets_parent.is_symlink() and linked_palette.read_text() == 'external palette'
+                    assets_parent.unlink()
+
+                    assets_parent.mkdir()
+                    with patch.object(admin.os, 'geteuid', return_value=os.getuid()):
+                        assert admin.main([action, *map(str, flags)]) == 0
+                    assert assets_parent.is_dir()
+        print('PASS: uninstall and purge remove empty checkout assets parents and preserve packaged, nonempty, linked, or skipped parents')
+
+    open_directory_path = admin.open_directory_path
+    staged_browser_paths = admin.browser_paths(temporary / 'packaged-browser', True)
+    with patch.multiple(admin, PATHS={'extension': str(destination)}, DEST=destination,
+                           WIFI_DIRECT_DROP_IN=temporary / 'NetworkManager/50-andromeda-quickshare.conf',
+                           DCONF=packaged_dconf, DCONF_LOCKS=packaged_locks,
+                           DCONF_PROFILE_PATH=packaged_profile, DCONF_PROFILE_PATHS=profile_paths,
+                           GREETER_ASSETS=packaged_assets, GREETER_LIVE=packaged_live, GDM_STATE=temporary / 'gdm-state',
+                           GREETER_MONITORS=packaged_live.with_name('greeter-monitors'),
+                           GREETER_OPERATION_LOCK=temporary / 'packaged-greeter.lock',
+                           PLYMOUTH_THEMES=temporary / 'packaged-plymouth-themes',
+                           PLYMOUTH_PREVIOUS=temporary / 'packaged-plymouth-state/previous',
+                           SYSTEM_DATA=packaged_system_data, LOCAL_DATA=packaged_local_data,
+                           browser_paths=lambda *_: staged_browser_paths,
+                           LEGACY_DESTS=[], LEGACY_DCONFS=legacy_dconfs), \
+            patch.object(admin, 'greeter_data_dirs', side_effect=AssertionError('no greeter probe for /usr/share')), \
+            patch.object(admin, 'wifi_direct_rule_path', return_value=temporary / admin.WIFI_DIRECT_RULE), \
+            patch.object(admin, 'plymouth_purge'), \
+            patch.object(admin, 'greeter_operation_lock'), \
+            patch.object(admin.os, 'chown') as chown, \
+            patch.object(admin.os, 'geteuid', return_value=0), \
+            patch.object(admin, 'copy_extension_tree_as_user', side_effect=AssertionError('must not copy onto itself')), \
+            patch.object(admin, 'copy_greeter_assets', side_effect=prepare_assets), \
+            patch.object(admin, 'open_directory_path',
+                         side_effect=lambda path, **kw: open_directory_path(path, test_mode=True,
+                                                                           trusted=kw.get('trusted', False))), \
+            patch.object(admin, 'read_cursor_settings', return_value=('', '')), \
+            patch.object(admin, 'read_session_monitors', side_effect=FileNotFoundError('no test export')), \
+            patch.object(admin, 'dconf_contents', side_effect=prepare_dconf):
+        info = read_status(destination)
+        assert info['installed'] and not info['gdmConfigured'] and not info['helperOwned'], info
+        # Settings and assets are insufficient without the extension-loading locks.
+        write(packaged_dconf, 'settings only')
+        assert not read_status(destination)['gdmConfigured']
+        packaged_dconf.unlink()
+        packaged_assets.mkdir(parents=True)
+        assert not read_status(destination)['gdmConfigured']
+        write(packaged_dconf, 'settings without locks')
+        assert not read_status(destination)['gdmConfigured']
+        for action in ('install', 'configure'):
+            for root in (destination, alias):
+                for path in [*legacy_dconfs, *legacy_locks]:
+                    write(path, 'legacy settings or locks\n')
+                write(packaged_dconf, 'clock-left-enabled=false\n')
+                with patch.object(admin, 'run_command') as run:
+                    assert admin.main([action, '--source', str(root), 'clock-left=false']) == 0
+                    run.assert_called_once_with(['dconf', 'update'])
+                assert destination.stat().st_ino == inode and tree_hash(destination) == expected_hash
+                assert (destination / 'schemas/gschemas.compiled').stat().st_ino == schema_inode
+                assert 'clock-left-enabled=true' in packaged_dconf.read_text()
+                assert 'clock-left-enabled=false' not in packaged_dconf.read_text()
+                assert 'cursor-theme=' not in packaged_dconf.read_text()
+                assert packaged_locks.read_text() == expected_locks
+                assert stat.S_IMODE(packaged_locks.stat().st_mode) == 0o644
+                assert packaged_profile.read_text() == expected_profile
+                assert stat.S_IMODE(packaged_profile.stat().st_mode) == 0o644
+                assert stat.S_IMODE(packaged_profile.parent.stat().st_mode) == 0o755
+                assert not any(path.exists() for path in [*legacy_dconfs, *legacy_locks])
+                assert (packaged_assets / 'palette.json').read_text() == 'new palette'
+                assert packaged_live.is_dir() and stat.S_IMODE(packaged_live.stat().st_mode) == 0o755
+                chown.assert_any_call(packaged_live.parent, 0, 0)
+                assert any(call.args[0] == packaged_live or call.args[0].name.startswith('.greeter.stage-')
+                           for call in chown.call_args_list)
+                info = read_status(destination)
+                assert info['installed'] and info['gdmConfigured'] and not info['helperOwned'], info
+                clean_staging(temporary)
+                clean_staging(packaged_dconf.parent)
+                clean_staging(packaged_locks.parent)
+                clean_staging(packaged_profile.parent)
+                packaged_profile.unlink()  # Both install and configure must create a missing profile.
+        write(packaged_cursor, '[Icon Theme]\nName=Andromeda\n')
+        write(packaged_profile, expected_profile)
+        # Failed activation restores settings, locks, profiles, assets and legacy files.
+        for action in ('install', 'configure', 'uninstall'):
+            if action == 'install':
+                packaged_profile.unlink()
+            for path in [*legacy_dconfs, *legacy_locks]:
+                write(path, 'legacy settings or locks\n')
+            originals = {path: path.read_bytes() for path in
+                         [packaged_dconf, packaged_locks, packaged_assets / 'palette.json',
+                          *legacy_dconfs, *legacy_locks]}
+            with patch.object(admin, 'run_command', side_effect=[RuntimeError('dconf update failed'), None]) as run:
+                try:
+                    admin.main([action, '--source', str(destination)])
+                    raise AssertionError('activation failure was ignored')
+                except RuntimeError as error:
+                    assert str(error) == 'dconf update failed'
+                assert run.call_count == 2
+                run.assert_called_with(['dconf', 'update'])
+            assert all(path.read_bytes() == contents for path, contents in originals.items())
+            if action == 'install':
+                assert not packaged_profile.exists()
+                write(packaged_profile, expected_profile)
+            else:
+                assert packaged_profile.read_text() == expected_profile
+            clean_staging(temporary)
+            clean_staging(packaged_dconf.parent)
+            clean_staging(packaged_locks.parent)
+            clean_staging(packaged_profile.parent)
+
+        live_palette = json.dumps(dict.fromkeys(admin.GREETER_ROLES, '#1a2b3c') | {'version': 1})
+        greeter_environment = {**os.environ, 'PROBE_OUT': str(temporary), 'PROBE_SESSION': 'gdm',
+                               'ANDROMEDA_PROBE_GREETER_DIR': str(packaged_assets),
+                               'ANDROMEDA_PROBE_GREETER_LIVE_DIR': str(packaged_live)}
+
+        def greeter_directory():
+            return Path(command('gjs', '-m', source / 'tools/probe/greeter-assets-test.js', '--directory',
+                                env=greeter_environment).stdout.strip())
+
+        for uid, exported in ((0, (b'', b'')), (os.getuid(), (b'{broken\n', b'image')),
+                              (os.getuid(), (live_palette.encode() + b'\n', b''))):
+            write(packaged_live / 'palette.json', live_palette)
+            write(packaged_live / 'wallpaper', 'existing live wallpaper')
+            assert greeter_directory() == packaged_live
+            with patch.dict(os.environ, {'PKEXEC_UID': str(uid)}), \
+                    patch.object(admin, 'copy_greeter_assets', copy_greeter_assets), \
+                    patch.object(admin, 'read_greeter_assets_as_user', return_value=exported):
+                with patch.object(admin, 'run_command', side_effect=[RuntimeError('dconf update failed'), None]):
+                    try:
+                        admin.main(['configure', '--source', str(destination)])
+                        raise AssertionError('activation failure was ignored')
+                    except RuntimeError as error:
+                        assert str(error) == 'dconf update failed'
+                assert greeter_directory() == packaged_live
+                with patch.object(admin, 'run_command'):
+                    assert admin.main(['configure', '--source', str(destination)]) == 0
+            assert not (packaged_assets / 'wallpaper').exists()
+            assert packaged_live.is_dir() and not list(packaged_live.iterdir())
+            assert greeter_directory() == packaged_assets
+            clean_staging(packaged_live.parent)
+        print('PASS: stock fallback clears the live export and failed activation restores it')
+
+        prior_dconf = packaged_dconf.read_text().replace("theme-name='andromeda-os'", "theme-name='ocean'")
+        assert "theme-name='ocean'" in prior_dconf
+        write(packaged_assets / 'palette.json', live_palette)
+        write(packaged_assets / 'wallpaper', 'existing installed wallpaper')
+        write(packaged_live / 'palette.json', live_palette)
+        write(packaged_live / 'wallpaper', 'existing live wallpaper')
+        write(packaged_live / 'cover.jpg', 'existing cover')
+        write(packaged_live / 'state', 'existing state')
+        def fail_setup_plymouth(*args):
+            assert admin.read_key(packaged_dconf, 'theme-name') == "'andromeda-os'"
+            assert (packaged_sound / 'index.theme').is_file()
+            assert (packaged_sound / admin.SOUND_MARKER).is_file() == (existing_sound != 'packaged')
+            assert not list(packaged_assets.iterdir()) and not list(packaged_live.iterdir())
+            raise RuntimeError('simulated Plymouth failure')
+
+        for existing_sound in ('packaged', None, 'marked'):
+            admin.remove(packaged_sound)
+            if existing_sound:
+                write(packaged_sound / 'index.theme', f'{existing_sound} theme')
+            if existing_sound == 'marked':
+                write(packaged_sound / admin.SOUND_MARKER, 'pre-existing helper copy')
+            write(packaged_dconf, prior_dconf)
+            output = io.StringIO()
+            with patch.object(admin, 'run_command') as run, patch('sys.stdout', output), \
+                    patch.object(admin.shutil, 'which', return_value=None), \
+                    patch.dict(os.environ, {'PKEXEC_UID': '0'}), \
+                    patch.object(admin, 'copy_greeter_assets', copy_greeter_assets), \
+                    patch.object(admin, 'plymouth_enable', side_effect=fail_setup_plymouth):
+                assert admin.main(['setup', '--login', '--plymouth', '--source', str(destination)]) == 0
+                run.assert_called_once_with(['dconf', 'update'])
+            assert 'OK login\nSTEP plymouth\nFAIL plymouth simulated Plymouth failure' in output.getvalue()
+            assert admin.read_key(packaged_dconf, 'theme-name') == "'andromeda-os'"
+            assert packaged_locks.read_text() == expected_locks
+            for directory in (packaged_assets, packaged_live):
+                assert not list(directory.iterdir())
+                clean_staging(directory.parent)
+            assert destination.stat().st_ino == inode
+            assert (packaged_sound / 'index.theme').is_file()
+            assert (packaged_sound / admin.SOUND_MARKER).is_file() == (existing_sound != 'packaged')
+            if existing_sound == 'packaged':
+                assert (packaged_sound / 'index.theme').read_text() == 'packaged theme'
+            else:
+                assert (packaged_sound / 'index.theme').read_bytes() == (
+                    destination / admin.SOUND_THEME / 'index.theme').read_bytes()
+
+        admin.remove(packaged_sound)
+        for data_dirs in ([], [packaged_system_data]):
+            output = io.StringIO()
+            with patch.object(admin.os, 'statvfs', return_value=SimpleNamespace(f_flag=os.ST_RDONLY)), \
+                    patch.object(admin, 'greeter_data_dirs', return_value=data_dirs) as detect, \
+                    patch.object(admin, 'run_command') as run, patch('sys.stdout', output):
+                assert admin.main(['setup', '--login', '--source', str(destination)]) == 0
+                run.assert_called_once_with(['dconf', 'update'])
+                detect.assert_called_once_with()
+            assert f'WARN login sound theme: Cannot confirm {packaged_local_data} is in the greeter data path' in output.getvalue()
+            assert not packaged_sound.exists() and not (packaged_local_data / admin.SOUND_THEME).exists()
+        write(packaged_sound / 'index.theme', 'package-owned theme')
+        print('PASS: Plymouth failure preserves the packaged login install, settings and greeter sounds')
+        print('PASS: a read-only /usr/share reports a warning when the local greeter search path cannot be confirmed')
+
+        with patch.object(admin, 'run_command') as run:
+            assert admin.main(['install']) == 0
+            run.assert_called_once_with(['dconf', 'update'])
+        assert "\n[org/gnome/desktop/interface]\ncursor-theme='Andromeda'\n" in packaged_dconf.read_text()
+        for action in ('remove', 'uninstall'):
+            with patch.object(admin, 'run_command') as run:
+                assert admin.main([action]) == 0
+                run.assert_called_once_with(['dconf', 'update'])
+            info = read_status(destination)
+            assert info['installed'] and not info['gdmConfigured'] and not info['helperOwned'], info
+            assert destination.stat().st_ino == inode and tree_hash(destination) == expected_hash
+            assert (destination / 'schemas/gschemas.compiled').stat().st_ino == schema_inode
+            assert not packaged_dconf.exists() and not packaged_locks.exists() and not packaged_assets.exists()
+            assert not packaged_profile.exists()
+            assert not packaged_live.exists()
+            assert not any(path.exists() for path in [*legacy_dconfs, *legacy_locks])
+            clean_staging(temporary)
+            clean_staging(packaged_dconf.parent)
+            clean_staging(packaged_locks.parent)
+            clean_staging(packaged_profile.parent)
+        assert packaged_cursor.is_file()
+        print('PASS: GDM selects the packaged cursor theme only when installed and remove clears the setting')
+
+        wifi_files = {admin.WIFI_DIRECT_DROP_IN: '# administrator edit\n',
+                      admin.wifi_direct_rule_path(destination, False): 'installed Wi-Fi Direct rule\n'}
+        for path, contents in wifi_files.items():
+            write(path, contents)
+        write(packaged_dconf, 'settings')
+        write(packaged_locks, expected_locks)
+        write(packaged_profile, expected_profile)
+        write(packaged_assets / 'palette.json', 'palette')
+        write(packaged_live / 'wallpaper', 'live wallpaper')
+        write(admin.PLYMOUTH_PREVIOUS, 'previous boot theme\n')
+        with patch.object(admin, 'uninstall_wifi_direct', side_effect=AssertionError('Wi-Fi Direct is managed by RPM')), \
+                patch.object(admin, 'run_command') as run, patch.object(admin, 'plymouth_purge') as purge_boot:
+            assert admin.main(['purge', '--package-erase']) == 0
+            run.assert_called_once_with(['dconf', 'update'])
+            purge_boot.assert_called_once_with(admin.PLYMOUTH_THEMES, admin.PLYMOUTH_PREVIOUS)
+        assert all(path.read_text() == contents for path, contents in wifi_files.items())
+        for path in wifi_files:
+            path.unlink()
+        assert not any(path.exists() for path in (packaged_dconf, packaged_locks, packaged_profile, packaged_assets,
+                                                  packaged_live, admin.PLYMOUTH_PREVIOUS.parent))
+        assert packaged_assets.parent.is_dir() and destination.stat().st_ino == inode
+        print('PASS: package erase purges GDM and boot state and leaves Wi-Fi Direct files and reload to RPM')
+
+        # Profiles from either distribution path suppress local profile creation.
+        for vendor_profile in profile_paths[1:]:
+            write(vendor_profile, 'system-db:vendor\n')
+            for action in ('install', 'configure'):
+                with patch.object(admin, 'run_command'):
+                    assert admin.main([action, '--source', str(destination)]) == 0
+                assert not packaged_profile.exists()
+                assert vendor_profile.read_text() == 'system-db:vendor\n'
+            vendor_profile.unlink()
+
+        # Only the first line can claim ownership, and links are never followed.
+        user_profile = f'user-db:custom\n{admin.DCONF_PROFILE_MARKER}\n'
+        write(packaged_profile, user_profile)
+        profile_inode = packaged_profile.stat().st_ino
+        for action in ('install', 'configure', 'uninstall', 'purge'):
+            with patch.object(admin, 'run_command'):
+                assert admin.main([action, '--source', str(destination)]) == 0
+            assert packaged_profile.read_text() == user_profile
+            assert packaged_profile.stat().st_ino == profile_inode
+        packaged_profile.unlink()
+        linked_profile = temporary / 'linked-profile'
+        write(linked_profile, expected_profile)
+        for target in (linked_profile, temporary / 'missing-profile'):
+            packaged_profile.symlink_to(target)
+            for action in ('install', 'configure', 'uninstall', 'purge'):
+                with patch.object(admin, 'run_command'):
+                    assert admin.main([action, '--source', str(destination)]) == 0
+                assert packaged_profile.is_symlink()
+                assert linked_profile.read_text() == expected_profile
+            packaged_profile.unlink()
+        for action in ('uninstall', 'purge'):
+            write(packaged_profile, expected_profile)
+            packaged_profile.chmod(0o000)
+            try:
+                with patch.object(admin, 'run_command'):
+                    assert admin.main([action]) == 0
+                assert packaged_profile.exists()
+                assert stat.S_IMODE(packaged_profile.stat().st_mode) == 0o000
+            finally:
+                packaged_profile.chmod(0o644)
+            assert packaged_profile.read_text() == expected_profile
+            with patch.object(admin, 'run_command'):
+                assert admin.main([action]) == 0
+            assert not packaged_profile.exists()
+
+        # Isolated CLI flags must skip both profile creation and profile deletion.
+        with patch.object(admin.os, 'geteuid', return_value=os.getuid()), patch.object(admin, 'run_command') as run:
+            for action in ('install', 'configure'):
+                assert admin.main([action, '--source', str(destination), *map(str, flags)]) == 0
+                assert not packaged_profile.exists()
+            write(packaged_profile, expected_profile)
+            for action in ('uninstall', 'purge'):
+                assert admin.main([action, *map(str, flags)]) == 0
+                assert packaged_profile.read_text() == expected_profile
+            run.assert_not_called()
+        packaged_profile.unlink()
+        clean_staging(packaged_profile.parent)
+
+        check_greeter_assets_parent()
+        # The same disable action removes copies actually created by the helper.
+        write(destination / admin.COPY_MARKER, 'helper copy')
+        write(packaged_dconf, 'settings')
+        write(packaged_locks, expected_locks)
+        write(packaged_assets / 'palette.json', 'palette')
+        info = read_status(destination)
+        assert info['installed'] and info['gdmConfigured'] and info['helperOwned'], info
+        with patch.object(admin, 'run_command') as run:
+            assert admin.main(['uninstall']) == 0
+            run.assert_called_once_with(['dconf', 'update'])
+        info = read_status(destination)
+        assert not any(info[key] for key in ('installed', 'gdmConfigured', 'helperOwned')), info
+        assert not destination.exists() and not packaged_dconf.exists() and not packaged_assets.exists()
+        assert not packaged_locks.exists()
+        clean_staging(temporary)
+    print('PASS: packaged trees start unconfigured; enabling configures GDM and disabling preserves all package files')
+    assert (packaged_sound / 'index.theme').read_text() == 'package-owned theme'
+    assert not (packaged_local_data / admin.SOUND_THEME).exists()
+    print('PASS: locks contain only extension-loading keys; legacy cleanup and failed activation restore all GDM files')
+    print('PASS: missing GDM profiles are staged with exact contents/modes and rolled back on failed activation')
+    print('PASS: vendor/user profiles, symlinks and unreadable profiles survive; marked profiles are removed; --no-dconf skips profiles')
+    print('PASS: only marked helper-owned trees are removed on disable; settings, locks and assets are required for status')
+    command(helper, 'install', '--source', source, *flags)
+
+    # Pure dconf preparation is tested with temporary files and a mocked read.
+    dconf = temporary / 'dconf'
+    legacy = [temporary / 'tonal', temporary / 'chromeos']
+    with patch.object(admin, 'DCONF', dconf), patch.object(admin, 'LEGACY_DCONFS', legacy):
+        assert admin.current('status-icons-hide-volume') == 'true'
+        write(legacy[0], 'status-icons-hide-volume=false\n')
+        assert admin.current('status-icons-hide-volume') == 'false'
+        write(dconf, "enabled-extensions=['other@example']\nstatus-icons-hide-volume=true\n")
+        assert admin.current('status-icons-hide-volume') == 'true'
+        for value in ('', '@as []', "['other@example']", "['andromeda@kent', 'other@example']"):
+            result = subprocess.CompletedProcess([], 0, value, '')
+            with patch.object(admin.subprocess, 'run', return_value=result) as read:
+                contents = admin.dconf_contents('false')
+                assert contents.count('andromeda@kent') == 1, contents
+                assert 'other@example' in contents or value == '@as []', contents
+                assert 'status-icons-hide-volume=false' in contents and 'clock-left-enabled=true' in contents
+                assert "[org/gnome/desktop/sound]\ntheme-name='andromeda-os'" in contents
+                assert read.call_args.kwargs['env']['DCONF_PROFILE'] == 'gdm'
+
+    rev_dest = temporary / 'rev33'
+    for name in ('extension.js', 'stylesheet.css', 'prefs.js', 'schemas/gschemas.compiled'):
+        write(rev_dest / name, '')
+    write(rev_dest / 'metadata.json', (source / 'metadata.json').read_text())
+    rev_flags = ['--source', str(rev_dest), '--dest', str(rev_dest), '--no-dconf', '--no-greeter']
+    rev_home = temporary / 'rev33-greeter-home'
+    rev_config = rev_home / '.config'
+    rev_forwarded_config = rev_home / 'custom-config'
+    rev_monitors = rev_config / admin.MONITORS
+    rev_monitors_record = temporary / 'rev33-greeter-monitors'
+    rev_lock = temporary / 'rev33-greeter.lock'
+    rev_state = temporary / 'rev33-gdm'
+    dynamic = rev_state / 'seat0/config'
+    static = rev_state / '.config'
+    migrated = rev_state / '.migrated-dyn-users'
+    rev_icons = temporary / 'rev33-icons'
+    rev_local_icons = temporary / 'rev33-local-icons'
+    rev_dconf = temporary / 'rev33-greeter-dconf/90-andromeda'
+    drop_in = rev_dconf.with_name(admin.CURSOR_DROP_IN)
+    defaults = ("'Adwaita'", '24')
+
+    def rev_command(action, cursor=defaults, *, cursor_error=None):
+        with patch.dict(os.environ, {'XDG_CONFIG_HOME': str(rev_forwarded_config)}), \
+                patch.object(admin, 'read_cursor_settings', return_value=cursor, side_effect=cursor_error), \
+                patch.object(admin, 'run_command', side_effect=AssertionError('unexpected system command')), \
+                patch.object(admin, 'plymouth_purge'), \
+                patch.object(admin, 'install_greeter_sound_theme'), \
+                patch('sys.stdout', io.StringIO()), patch('sys.stderr', io.StringIO()) as warning:
+            assert admin.main([action, *rev_flags], bundle_ready=True) == 0
+        return warning.getvalue()
+
+    display_xml = b'''<?xml version="1.0" encoding="UTF-8"?>
+<monitors version="2">
+  <configuration>
+    <layoutmode>logical</layoutmode>
+    <logicalmonitor>
+      <x>0</x><y>0</y><scale>1.6666667</scale><primary>yes</primary><presentation>yes</presentation>
+      <transform><rotation>normal</rotation><flipped>no</flipped></transform>
+      <monitor>
+        <monitorspec><connector>eDP-1</connector><vendor>BOE</vendor><product>Panel</product><serial>1</serial></monitorspec>
+        <mode>
+          <width>2560</width><height>1600</height><rate>120</rate><ratemode>variable</ratemode><flag>interlace</flag>
+        </mode>
+        <underscanning>no</underscanning><maxbpc>10</maxbpc><rgbrange>full</rgbrange><colormode>default</colormode>
+      </monitor>
+    </logicalmonitor>
+    <disabled>
+      <monitorspec><connector>DP-1</connector><vendor>DEL</vendor><product>Display</product><serial>2</serial></monitorspec>
+    </disabled>
+    <forlease>
+      <monitorspec><connector>DP-1</connector><vendor>DEL</vendor><product>Display</product><serial>2</serial></monitorspec>
+    </forlease>
+  </configuration>
+</monitors>
+'''.replace(b'\n', b'\r\n')
+    assert {element.tag for element in ET.fromstring(display_xml).iter()} == admin.MONITORS_ELEMENTS
+
+    def marked_display(data):
+        root = b'<monitors version="2">'
+        return data.replace(root, root + admin.MONITORS_MARKER, 1)
+
+    rev_config.mkdir(parents=True)
+    rev_monitors.write_bytes(display_xml)
+    write(rev_forwarded_config / admin.MONITORS, '<monitors version="2"/>\n')
+    write(migrated, '')
+    assert 'run the login screen once, then install again' in rev_command('install')
+    assert not dynamic.exists() and not rev_monitors_record.exists()
+    dynamic.mkdir(parents=True, mode=0o700)
+    installed_monitors = dynamic / admin.MONITORS
+    backup = dynamic / admin.MONITORS_BACKUP
+    original_display = 'a greeter layout from before Andromeda\n'
+    write(installed_monitors, original_display)
+    original_inode = installed_monitors.stat().st_ino
+    record_target = temporary / 'unowned-monitor-record'
+    write(record_target, 'keep')
+    rev_monitors_record.symlink_to(record_target)
+    assert rev_command('configure').startswith('Greeter displays:')
+    assert record_target.read_text() == 'keep' and installed_monitors.stat().st_ino == original_inode
+    assert not backup.exists()
+    rev_monitors_record.unlink()
+    system_replace = os.replace
+
+    def fail_monitor_replace(old, new, **kwargs):
+        if new == admin.MONITORS and str(old).startswith(f'.{admin.MONITORS}.stage-'):
+            raise PermissionError('simulated greeter display replace failure')
+        return system_replace(old, new, **kwargs)
+
+    with patch.object(admin.os, 'replace', side_effect=fail_monitor_replace):
+        assert 'simulated greeter display replace failure' in rev_command('configure')
+    assert installed_monitors.stat().st_ino == original_inode
+    assert not backup.exists() and not rev_monitors_record.exists()
+    clean_staging(dynamic)
+    assert rev_command('configure') == ''
+    assert installed_monitors.read_bytes() == marked_display(display_xml)
+    info, owner = installed_monitors.stat(), dynamic.stat()
+    assert (info.st_uid, info.st_gid) == (owner.st_uid, owner.st_gid)
+    assert stat.S_IMODE(info.st_mode) == 0o644
+    assert backup.read_text() == original_display and backup.stat().st_ino == original_inode
+    assert rev_monitors_record.stat().st_uid == os.geteuid()
+    assert stat.S_IMODE(rev_monitors_record.stat().st_mode) == 0o600
+    print('PASS: all Mutter 51 monitor elements are accepted and the bytes come from ~/.config')
+    updated_xml = display_xml.replace(b'120', b'144').replace(b'1.6666667', b'1.5')
+    rev_monitors.write_bytes(updated_xml)
+    assert rev_command('configure') == ''
+    assert installed_monitors.read_bytes() == marked_display(updated_xml)
+    assert backup.read_text() == original_display and backup.stat().st_ino == original_inode
+
+    bad_monitors = [
+        b'<!DOCTYPE monitors [<!ENTITY test SYSTEM "file:///etc/passwd">]><monitors version="2">&test;</monitors>',
+        b'<monitors version="2"><unknown/></monitors>',
+        b'<monitors version="2"><interlace/></monitors>',
+        b'<monitors version="2"><?unexpected test?></monitors>',
+        b'<monitors version="2">' + b' ' * admin.MAX_MONITORS_BYTES + b'</monitors>',
+        b'<monitors version="1"></monitors>',
+        b'<monitors version="2">\xff</monitors>',
+    ]
+    for data in bad_monitors:
+        rev_monitors.write_bytes(data)
+        warning = rev_command('configure')
+        assert len(warning.splitlines()) == 1 and warning.startswith('Greeter displays:'), warning
+        assert installed_monitors.read_bytes() == marked_display(updated_xml)
+    rev_monitors.unlink()
+    with_symlink = rev_config / 'valid.xml'
+    with_symlink.write_bytes(display_xml)
+    rev_monitors.symlink_to(with_symlink)
+    warning = rev_command('configure')
+    assert len(warning.splitlines()) == 1 and warning.startswith('Greeter displays:'), warning
+    assert installed_monitors.read_bytes() == marked_display(updated_xml)
+    rev_monitors.unlink()
+    write(installed_monitors, 'a newer unmanaged layout')
+    rev_monitors_record.unlink()
+    unmanaged_inode = installed_monitors.stat().st_ino
+    for action in ('uninstall', 'purge'):
+        warning = rev_command(action)
+        assert len(warning.splitlines()) == 1 and 'unmanaged monitors.xml' in warning, warning
+        assert installed_monitors.read_text() == 'a newer unmanaged layout'
+        assert installed_monitors.stat().st_ino == unmanaged_inode
+        assert backup.read_text() == original_display and backup.stat().st_ino == original_inode
+    print('PASS: uninstall and purge leave an unmanaged greeter layout and its backup in place')
+    rev_monitors.write_bytes(display_xml)
+    assert rev_command('configure') == '' and rev_monitors_record.is_file()
+    assert installed_monitors.read_bytes() == marked_display(display_xml)
+    assert backup.read_text() == original_display and backup.stat().st_ino == original_inode
+    installed_monitors.write_bytes(updated_xml)  # Mutter rewrote the file and dropped the comment.
+    assert rev_command('configure') == ''
+    assert installed_monitors.read_bytes() == marked_display(display_xml)
+    installed_monitors.write_bytes(updated_xml)
+
+    def fail_monitor_restore(old, new, **kwargs):
+        if old == admin.MONITORS_BACKUP and new == admin.MONITORS:
+            assert rev_monitors_record.is_file()
+            raise PermissionError('simulated greeter display restore failure')
+        return system_replace(old, new, **kwargs)
+
+    with patch.object(admin.os, 'replace', side_effect=fail_monitor_restore):
+        assert 'simulated greeter display restore failure' in rev_command('uninstall')
+    assert installed_monitors.read_bytes() == updated_xml
+    assert backup.stat().st_ino == original_inode and rev_monitors_record.is_file()
+    assert rev_command('configure') == '' and rev_monitors_record.read_bytes() == b''
+    system_unlink = os.unlink
+
+    def fail_monitor_record_unlink(path, **kwargs):
+        if path == rev_monitors_record.name and kwargs.get('dir_fd') is not None:
+            assert installed_monitors.stat().st_ino == original_inode and not backup.exists()
+            raise PermissionError('simulated greeter display record removal failure')
+        return system_unlink(path, **kwargs)
+
+    with patch.object(admin.os, 'unlink', side_effect=fail_monitor_record_unlink):
+        assert 'simulated greeter display record removal failure' in rev_command('uninstall')
+    assert rev_monitors_record.is_file()
+    assert rev_command('purge') == ''
+    assert installed_monitors.read_text() == original_display and not backup.exists() and not rev_monitors_record.exists()
+    assert installed_monitors.stat().st_ino == original_inode
+    assert rev_command('uninstall') == '' and installed_monitors.read_text() == original_display
+    for current in (None, marked_display(display_xml)):
+        installed_monitors.rename(backup)
+        if current is not None:
+            installed_monitors.write_bytes(current)
+        assert rev_command('uninstall') == '' and not backup.exists()
+        assert installed_monitors.stat().st_ino == original_inode
+    print('PASS: dynamic GDM rejects unsafe XML and symlinks, replaces unmanaged and Mutter-rewritten layouts, and restores its original backup')
+
+    migrated.unlink()
+    static.mkdir()
+    rev_monitors.write_bytes(display_xml)
+    assert rev_command('configure') == ''
+    assert (static / admin.MONITORS).read_bytes() == marked_display(display_xml)
+    assert installed_monitors.read_text() == original_display
+    (static / admin.MONITORS).write_bytes(updated_xml)
+    assert rev_command('configure') == ''
+    assert (static / admin.MONITORS).read_bytes() == marked_display(display_xml)
+    assert not (static / admin.MONITORS_BACKUP).exists()
+    (static / admin.MONITORS).write_bytes(updated_xml)
+
+    def fail_monitor_unlink(path, **kwargs):
+        if path == admin.MONITORS and kwargs.get('dir_fd') is not None:
+            assert rev_monitors_record.is_file()
+            raise PermissionError('simulated greeter display removal failure')
+        return system_unlink(path, **kwargs)
+
+    with patch.object(admin.os, 'unlink', side_effect=fail_monitor_unlink):
+        assert 'simulated greeter display removal failure' in rev_command('uninstall')
+    assert (static / admin.MONITORS).read_bytes() == updated_xml and rev_monitors_record.is_file()
+    assert rev_command('uninstall') == '' and not (static / admin.MONITORS).exists()
+    assert not rev_monitors_record.exists()
+    print('PASS: removing a recorded greeter layout can be retried without a backup')
+    legacy_xml = b'<monitors version="2"><interlace/></monitors>'
+    (static / admin.MONITORS).write_bytes(marked_display(legacy_xml))
+    assert rev_command('uninstall') == '' and not (static / admin.MONITORS).exists()
+    static.rmdir()
+    static.symlink_to(dynamic, target_is_directory=True)
+    assert rev_command('configure').startswith('Greeter displays:')
+    assert installed_monitors.read_text() == original_display
+    static.unlink()
+    static.mkdir()
+    rev_monitors.write_bytes(b'<monitors version="2"/>')
+    assert rev_command('configure') == ''
+    assert (static / admin.MONITORS).read_bytes() == marked_display(b'<monitors version="2"></monitors>')
+    rev_monitors.write_bytes(display_xml)
+    print('PASS: static GDM uses .config and skips symlinked configuration directories')
+
+    cursor_user = admin.display_cursor_user(rev_dest, True)
+
+    def fake_user_dconf(argv, **options):
+        assert os.getpid() != parent_pid
+        assert argv[:2] == ['/usr/bin/dconf', 'read']
+        assert options['env']['HOME'] == str(rev_home) and options['env']['XDG_CONFIG_HOME'] == str(rev_config)
+        value = {'cursor-theme': b"'Test Cursor'\n", 'cursor-size': b'42\n'}
+        return subprocess.CompletedProcess(argv, 0, value[argv[-1].rsplit('/', 1)[1]], b'')
+
+    with patch.dict(os.environ, {'XDG_CONFIG_HOME': str(rev_forwarded_config)}), \
+            patch.object(admin.subprocess, 'run', side_effect=fake_user_dconf):
+        assert admin.read_cursor_settings(cursor_user, False) == ["'Test Cursor'", '42']
+        assert admin.read_cursor_settings(cursor_user, True) == ('', '')
+    print('PASS: the dconf child uses the installing user\'s ~/.config despite forwarded XDG_CONFIG_HOME')
+
+    system_theme = rev_icons / 'System Cursor+'
+    (system_theme / 'cursors').mkdir(parents=True)
+    system_alias = rev_icons / 'Alias'
+    alternatives = temporary / 'rev33-alternatives'
+    alternatives.mkdir()
+    (alternatives / 'cursor').symlink_to(system_theme)
+    system_alias.symlink_to(Path('..') / alternatives.name / 'cursor')
+    for name in (system_theme.name, system_alias.name):
+        assert rev_command('configure', (repr(name), '32')) == ''
+        assert admin.read_key(rev_dconf, 'cursor-theme') == repr(name)
+        assert admin.read_key(rev_dconf, 'cursor-size') == '32'
+        assert not (rev_icons / name / admin.CURSOR_MARKER).exists()
+    local_name = 'Local_Cursor-2.0'
+    (rev_local_icons / local_name / 'cursors').mkdir(parents=True)
+    assert 'cursor theme was not found' in rev_command('configure', (repr(local_name), '32'))
+    assert not admin.read_key(rev_dconf, 'cursor-theme') and not (rev_icons / local_name).exists()
+    assert admin.read_key(rev_dconf, 'cursor-size') == '32'
+    andromeda_theme = alternatives / 'Andromeda'
+    write(andromeda_theme / 'cursor.theme', '[Icon Theme]\n')
+    (rev_icons / 'Andromeda').symlink_to(Path('..') / alternatives.name / andromeda_theme.name)
+    with patch.object(admin, 'display_cursor_user', return_value=None):
+        assert rev_command('configure') == ''
+    assert admin.read_key(rev_dconf, 'cursor-theme') == "'Andromeda'"
+    warning = rev_command('configure', cursor_error=OSError('simulated dconf read failure'))
+    assert warning.splitlines() == ['Greeter cursor settings: simulated dconf read failure']
+    assert admin.read_key(rev_dconf, 'cursor-theme') == "'Andromeda'"
+    assert not admin.read_key(rev_dconf, 'cursor-size')
+    with patch.object(admin.os, 'geteuid', return_value=os.geteuid() + 1):
+        assert admin.fallback_cursor_theme(rev_icons, True) is None
+    print('PASS: cursor fallback accepts a trusted Andromeda alias and rejects a link owned by another user')
+    assert rev_command('configure') == ''
+    assert '[org/gnome/desktop/interface]' not in rev_dconf.read_text()
+    assert rev_command('configure', ("'Adwaita'", '64')) == ''
+    assert admin.read_key(rev_dconf, 'cursor-size') == '64' and not admin.read_key(rev_dconf, 'cursor-theme')
+    assert rev_command('configure', ("'Adwaita';inject", '257')).splitlines() == [
+        'Greeter cursor theme: invalid cursor theme name',
+        'Greeter cursor size: expected an integer from 8 to 256',
+    ]
+    assert '[org/gnome/desktop/interface]' not in rev_dconf.read_text()
+    print('PASS: cursor defaults emit no keys, and only /usr/share/icons themes and their trusted aliases are referenced')
+
+    def cursor_fixture(name, parent=rev_home / '.local/share/icons'):
+        theme = parent / name
+        write(theme / 'index.theme', '[Icon Theme]\nName=Test\n')
+        write(theme / 'cursor.theme', '[Icon Theme]\nInherits=Test\n')
+        write(theme / 'cursors/left_ptr', 'Xcurtest data')
+        (theme / 'cursors/arrow').symlink_to('left_ptr')
+        return theme
+
+    personal_source = cursor_fixture('Personal')
+    assert rev_command('configure', ("'Personal'", '24')) == ''
+    personal = rev_icons / 'Personal'
+    assert (personal / admin.CURSOR_MARKER).read_bytes() == admin.CURSOR_MARKER_CONTENTS
+    assert (personal / 'cursors/arrow').readlink() == Path('left_ptr')
+    assert (personal / 'cursors/left_ptr').read_bytes() == b'Xcurtest data'
+    assert admin.read_key(rev_dconf, 'cursor-theme') == "'Personal'"
+    assert not admin.read_key(rev_dconf, 'cursor-size')
+    for name in ('', 'cursors', 'index.theme', 'cursor.theme', 'cursors/left_ptr', admin.CURSOR_MARKER):
+        path = personal / name
+        assert stat.S_IMODE(path.stat().st_mode) == (0o755 if path.is_dir() else 0o644)
+    write(personal_source / 'cursors/left_ptr', 'Xcurupdated data')
+    assert rev_command('configure', ("'Personal'", '24')) == ''
+    assert (personal / 'cursors/left_ptr').read_bytes() == b'Xcurupdated data'
+    admin.remove(personal_source)
+    personal_inode = personal.stat().st_ino
+    assert rev_command('configure', ("'Personal'", '24')) == ''
+    assert personal.stat().st_ino == personal_inode and admin.read_key(rev_dconf, 'cursor-theme') == "'Personal'"
+    assert (personal / 'cursors/left_ptr').read_bytes() == b'Xcurupdated data'
+    cursor_fixture('Personal')
+    print('PASS: configure refreshes managed cursor copies and retains them when the user copy is absent')
+    cursor_fixture('Legacy', rev_home / '.icons')
+    assert rev_command('configure', ("'Legacy'", '24')) == ''
+    assert (rev_icons / 'Legacy' / admin.CURSOR_MARKER).is_file()
+    admin.remove(personal / 'cursors')
+    assert rev_command('configure', ("'Personal'", '24')) == ''
+    assert (personal / 'cursors/left_ptr').read_bytes() == b'Xcurtest data'
+
+    broken_cursor = cursor_fixture('BadMagic')
+    write(broken_cursor / 'cursors/left_ptr', 'not Xcursor')
+    escaping_cursor = cursor_fixture('Escape')
+    (escaping_cursor / 'cursors/arrow').unlink()
+    (escaping_cursor / 'cursors/arrow').symlink_to('../index.theme')
+    cursor_fixture('Occupied')
+    write(rev_icons / 'Occupied/keep', 'unmanaged')
+    for name in ('BadMagic', 'Escape', 'Occupied', 'Missing'):
+        warning = rev_command('configure', (repr(name), '48'))
+        assert len(warning.splitlines()) == 1 and warning.startswith('Greeter cursor theme:'), warning
+        assert not (rev_icons / name / admin.CURSOR_MARKER).exists()
+        assert not admin.read_key(rev_dconf, 'cursor-theme') and admin.read_key(rev_dconf, 'cursor-size') == '48'
+        clean_staging(rev_icons)
+    assert (rev_icons / 'Occupied/keep').read_text() == 'unmanaged'
+
+    def forged_cursor_archive(_user, _name, writer):
+        with tarfile.open(fileobj=writer, mode='w|', format=tarfile.USTAR_FORMAT) as archive:
+            entry = tarfile.TarInfo('cursors')
+            entry.type = tarfile.DIRTYPE
+            archive.addfile(entry)
+            entry = tarfile.TarInfo('cursors/escape')
+            entry.type = tarfile.SYMTYPE
+            entry.linkname = '../index.theme'
+            archive.addfile(entry)
+
+    with patch.object(admin, 'write_cursor_archive', side_effect=forged_cursor_archive):
+        assert 'invalid cursor alias' in rev_command('configure', ("'Forged'", '24'))
+    assert not (rev_icons / 'Forged').exists()
+    print('PASS: user cursor themes retain safe aliases and modes, and reject bad magic, escaping aliases and unmarked collisions')
+
+    unknown = '# Custom login cursor\n' + admin.CURSOR_DROP_IN_MARKER.decode() + '\n'
+    known = admin.CURSOR_DROP_IN_MARKER.decode() + "\n[org/gnome/desktop/interface]\ncursor-theme='Andromeda'\n"
+    write(drop_in, unknown)
+    assert rev_command('configure') == '' and drop_in.read_text() == unknown
+    write(drop_in, known)
+    cursor_fixture('Rollback')
+    before_dconf = rev_dconf.read_bytes()
+    apply_transaction = admin.Transaction.apply
+
+    def fail_cursor_transaction(transaction):
+        apply_transaction(transaction)
+        raise RuntimeError('simulated failure after switching files')
+
+    try:
+        with patch.object(admin.Transaction, 'apply', fail_cursor_transaction):
+            rev_command('configure', ("'Rollback'", '48'))
+    except RuntimeError as error:
+        assert str(error) == 'simulated failure after switching files'
+    else:
+        raise AssertionError('simulated failure was ignored')
+    assert drop_in.read_text() == known and rev_dconf.read_bytes() == before_dconf
+    assert not (rev_icons / 'Rollback').exists()
+    assert rev_command('configure') == '' and not drop_in.exists()
+    assert rev_command('uninstall') == ''
+    assert not personal.exists() and not (rev_icons / 'Legacy').exists() and not rev_dconf.exists()
+    assert (rev_icons / 'Occupied/keep').is_file() and (rev_icons / 'Andromeda/cursor.theme').is_file()
+    assert (system_theme / 'cursors').is_dir() and system_alias.is_symlink()
+    assert (rev_local_icons / local_name / 'cursors').is_dir()
+    assert rev_command('configure', ("'Personal'", '24')) == ''
+    assert personal.is_dir() and (static / admin.MONITORS).is_file()
+    (static / admin.MONITORS).write_bytes(updated_xml)
+    assert rev_command('purge') == ''
+    assert not personal.exists() and not (static / admin.MONITORS).exists() and not rev_dconf.exists()
+    assert not rev_monitors_record.exists()
+    print('PASS: rollback restores the known 95 drop-in, and uninstall and purge remove only managed assets')
+
+    original_flock = fcntl.flock
+    apply_transaction = admin.Transaction.apply
+    update_monitors = admin.update_greeter_monitors
+
+    def check_operation_lock():
+        with rev_lock.open('rb') as contender:
+            try:
+                original_flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                raise AssertionError('the greeter operation lock must exclude other helpers')
+
+    def track_flock(descriptor, flags):
+        if os.path.samestat(os.fstat(descriptor), rev_lock.stat()):
+            lock_events.append(flags)
+        return original_flock(descriptor, flags)
+
+    def apply_locked(transaction):
+        check_operation_lock()
+        lock_events.append('transaction')
+        return apply_transaction(transaction)
+
+    def update_locked(*args):
+        check_operation_lock()
+        lock_events.append('displays')
+        return update_monitors(*args)
+
+    for action in ('install', 'configure', 'uninstall', 'purge'):
+        lock_events = []
+        with patch.object(admin.fcntl, 'flock', side_effect=track_flock), \
+                patch.object(admin.Transaction, 'apply', apply_locked), \
+                patch.object(admin, 'update_greeter_monitors', side_effect=update_locked):
+            assert rev_command(action) == ''
+        assert lock_events == [fcntl.LOCK_EX, 'transaction', 'displays'], (action, lock_events)
+        with rev_lock.open('rb') as contender:
+            original_flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    print('PASS: install, configure, uninstall and purge each hold one operation lock through the display update')
+
+    assets = temporary / 'greeter'
+    assets.mkdir()
+    for environment, uid in (({'PKEXEC_UID': '123', 'SUDO_UID': '456'}, 123), ({'SUDO_UID': '456'}, 456)):
+        owned = temporary / f'owner-{uid}/greeter'
+        with patch.dict(admin.os.environ, environment, clear=True), \
+                patch.object(admin.pwd, 'getpwuid') as caller, patch.object(admin.os, 'chown') as ownership:
+            caller.return_value.pw_gid = 789
+            with admin.Transaction() as transaction:
+                admin.prepare_live_directory(transaction, owned, False)
+                transaction.apply()
+            caller.assert_called_once_with(uid)
+            ownership.assert_any_call(owned.parent, 0, 0)
+            assert ownership.call_args.args[1:] == (uid, 789)
+            assert owned.is_dir() and stat.S_IMODE(owned.stat().st_mode) == 0o755
+        with patch.dict(admin.os.environ, environment, clear=True), \
+                patch.object(admin.pwd, 'getpwuid') as caller, \
+                patch.object(admin, 'read_greeter_assets_as_user', return_value=(b'', b'')) as read:
+            admin.copy_greeter_assets(assets)
+            caller.assert_called_once_with(uid)
+            read.assert_called_once_with(caller.return_value)
+    print('PASS: live directory ownership prefers PKEXEC_UID, then SUDO_UID, with root-owned 0755 parent')
+
+    for environment in ({}, {'PKEXEC_UID': '0', 'SUDO_UID': str(os.getuid())}):
+        write(assets / 'palette.json', 'old palette')
+        write(assets / 'wallpaper', 'old wallpaper')
+        with patch.dict(os.environ, environment, clear=True), \
+                patch.object(admin, 'read_greeter_assets_as_user') as read, patch('sys.stdout', io.StringIO()) as output:
+            admin.copy_greeter_assets(assets)
+            read.assert_not_called()
+        assert not list(assets.iterdir())
+        assert output.getvalue().startswith('No installing user;') and len(output.getvalue().splitlines()) == 1
+    print('PASS: absent and zero installing uid use stock greeter assets')
+
+    installing_user = SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid(), pw_dir=str(temporary / 'home'),
+                                      pw_name='installing-user')
+    export = Path(installing_user.pw_dir) / '.cache/andromeda/greeter-palette.json'
+    png = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQ0rYBAADkAIIqLs31AAAAAElFTkSuQmCC')
+    valid = temporary / 'wallpaper with spaces.png'
+    valid.write_bytes(png)
+    palette = dict.fromkeys(('primary', 'onPrimary', 'onSurface', 'onSurfaceVariant',
+                             'surfaceContainerHigh', 'error', 'clockLight'), '#1a2b3c')
+    palette.update(version=1, blur=False, theme={'seed': 123, 'style': 'tonal-spot',
+                                                'contrast': 'standard', 'light': True})
+
+    contract = temporary / 'greeter-theme-contract.js'
+    write(contract, '''
+const {GREETER_ROLES, GREETER_OPTIONAL_ROLES, validateShellTheme} = await import(ARGV[0]);
+print(JSON.stringify([GREETER_ROLES, GREETER_OPTIONAL_ROLES, JSON.parse(ARGV[1]).map(validateShellTheme)]));
+''')
+    theme = palette['theme']
+    themes = [theme, {**theme, 'seed': 0xFFFFFFFF}, {**theme, 'seed': 1.0, 'extra': 'ignored'},
+              {**theme, 'seed': -1}, {**theme, 'seed': 0x100000000}, {**theme, 'seed': 1.5},
+              {**theme, 'seed': True}, {**theme, 'style': 'tonal-spot\n'}, {**theme, 'contrast': 'x' * 33},
+              {**theme, 'light': 1}, {}, None]
+    required, optional, validated_themes = json.loads(command('gjs', '-m', contract,
+        (source / 'lib/greeterTheme.js').as_uri(), json.dumps(themes)).stdout)
+    assert set(required) == admin.GREETER_ROLES and set(optional) == admin.GREETER_OPTIONAL_ROLES
+    assert validated_themes == [admin.validate_shell_theme(theme) for theme in themes]
+    print('PASS: helper color roles and shell theme validation match GJS')
+
+    def palette_line(data):
+        return (json.dumps(data) + '\n').encode()
+
+    invalid_lines = [b'{broken\n', b'[]\n', b'\xff\n', palette_line({**palette, 'version': True}),
+                     palette_line({**palette, 'wallpaperUri': valid.as_uri()}),
+                     palette_line({**palette, 'primary': '#123456\n'}),
+                     palette_line({**palette, 'clockLight': 'red'}),
+                     palette_line({key: value for key, value in palette.items() if key != 'error'}),
+                     palette_line({**palette, 'blur': 'false'}),
+                     palette_line({**palette, 'theme': {**theme, 'seed': 1.5}})]
+    with patch.dict(os.environ, {'PKEXEC_UID': str(installing_user.pw_uid)}), \
+            patch.object(admin.pwd, 'getpwuid', return_value=installing_user), \
+            patch.object(admin, 'read_greeter_assets_as_user') as read:
+        for line in invalid_lines:
+            read.return_value = (line, png)
+            write(assets / 'palette.json', 'stale palette')
+            write(assets / 'wallpaper', 'stale wallpaper')
+            with patch('sys.stderr', io.StringIO()) as diagnostics:
+                admin.copy_greeter_assets(assets)
+            assert not list(assets.iterdir()), line
+            assert 'Invalid greeter palette export' in diagnostics.getvalue(), diagnostics.getvalue()
+        palette_with_mixed_case = {**palette, 'clockLight': '#aBc123'}
+        line = b'  ' + palette_line(palette_with_mixed_case)
+        read.return_value = (line, png)
+        admin.copy_greeter_assets(assets)
+        installed = (assets / 'palette.json').read_bytes()
+        assert json.loads(installed) == palette_with_mixed_case and installed != line
+        assert (assets / 'wallpaper').read_bytes() == png
+    print('PASS: parent rejects invalid palette lines and writes a re-serialized valid export')
+
+    # An unrelated source may contain an installer and a different library.
+    write(destination / 'tools/install-greeter-assets.js', "throw new Error('wrong installer');")
+    write(destination / 'lib/greeterTheme.js', "throw new Error('wrong palette library');")
+    packaged_helper = temporary / 'libexec/andromeda/andromeda-admin'
+    installer = packaged_helper.with_name('install-greeter-assets.js')
+    write(installer, (source / 'tools/install-greeter-assets.js').read_text())
+    write(installer.with_name('greeterTheme.js'), (source / 'lib/greeterTheme.js').read_text())
+    expected_environment = {'HOME': installing_user.pw_dir, 'USER': installing_user.pw_name, 'PATH': os.environ['PATH']}
+    run_subprocess = subprocess.run
+
+    def run_greeter_validator(*args, **kwargs):
+        assert kwargs['env'] == expected_environment, kwargs['env']
+        return run_subprocess(*args, **kwargs)
+
+    with patch.dict(os.environ, {'PKEXEC_UID': str(installing_user.pw_uid)}), \
+            patch.object(admin.pwd, 'getpwuid', return_value=installing_user):
+        admin.copy_greeter_assets(assets)
+        assert not list(assets.iterdir())
+        for invalid in ('{broken\n', '{}', json.dumps({key: value for key, value in palette.items() if key != 'error'}),
+                        json.dumps({**palette, 'primary': 'red'})):
+            write(export, invalid)
+            write(assets / 'palette.json', 'stale palette')
+            write(assets / 'wallpaper', 'stale wallpaper')
+            with patch('sys.stderr', io.StringIO()) as diagnostics:
+                admin.copy_greeter_assets(assets)
+            assert not list(assets.iterdir()), invalid
+            assert 'Invalid greeter palette export; the greeter will use the stock background' in diagnostics.getvalue()
+        print('PASS: malformed or invalid cache through the real GJS validator falls back to stock assets')
+        broken_installer = temporary / 'broken-validator/install-greeter-assets.js'
+        write(broken_installer, installer.read_text())
+        result = command('gjs', '-m', broken_installer, '--validate', input='{}', success=False)
+        assert 'greeterTheme.js' in result.stderr, result.stderr
+        # Even an extra source argument cannot affect the selected library.
+        write(export, json.dumps({**palette, 'wallpaperUri': valid.as_uri(), 'unused': 42}))
+        for script in (source / 'tools/install-greeter-assets.js', installer):
+            validated = command('gjs', '-m', script, '--validate', destination, input=export.read_text())
+            assert json.loads(validated.stdout) == [palette, valid.as_uri()]
+        for helper_file in (helper, packaged_helper):
+            with patch.object(admin, 'HELPER', helper_file), \
+                    patch.dict(os.environ, {'HOME': '/root', 'USER': 'root', 'XDG_CACHE_HOME': '/root/.cache'}), \
+                    patch.object(admin.subprocess, 'run', side_effect=run_greeter_validator):
+                admin.copy_greeter_assets(assets)
+            assert json.loads((assets / 'palette.json').read_bytes()) == palette
+            assert (assets / 'wallpaper').read_bytes() == png
+            assert all(stat.S_IMODE(path.stat().st_mode) == 0o644 for path in assets.iterdir())
+
+        non_utf8 = temporary / os.fsdecode(b'wallpaper-\xff.png')
+        non_utf8.write_bytes(png)
+        svg = temporary / 'wallpaper.svg'
+        doctype = ('<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" '
+                   '"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">')
+        svg_root = '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>'
+        svg.write_bytes(('<?xml version="1.0"?>\n<!-- before -->\n' + doctype +
+                         '\n<!-- after -->\n' + svg_root).encode())
+        for uri, contents in ((non_utf8.as_uri(), png),
+                              (valid.as_uri().replace('file://', 'file://localhost', 1), png)):
+            write(export, json.dumps({**palette, 'wallpaperUri': uri}))
+            admin.copy_greeter_assets(assets)
+            assert (assets / 'wallpaper').read_bytes() == contents, uri
+            assert json.loads((assets / 'palette.json').read_bytes()) == palette
+        write(export, json.dumps({**palette, 'wallpaperUri': svg.as_uri()}))
+        svg_available = run_subprocess(['gjs', '-m', str(installer), '--check-image', str(svg)],
+                                       capture_output=True, check=False).returncode == 0
+        admin.copy_greeter_assets(assets)
+        if svg_available:
+            assert (assets / 'wallpaper').read_bytes() == svg.read_bytes()
+        else:
+            assert not (assets / 'wallpaper').exists(), 'An unavailable SVG loader must leave the stock background'
+        assert not admin.wallpaper_is_image(('<!DOCTYPE svg []>' + svg_root).encode())
+        assert not admin.wallpaper_is_image((doctype * 2 + svg_root).encode())
+        assert not admin.wallpaper_is_image((' ' * 4096 + doctype + svg_root).encode())
+        print('PASS: non-UTF-8 and localhost file URIs; SVG publication requires readable image dimensions')
+
+        unreadable = temporary / 'unreadable.png'
+        unreadable.write_bytes(png)
+        unreadable.chmod(0)
+        symlink = temporary / 'unreadable-link.png'
+        symlink.symlink_to(unreadable)
+        non_image = temporary / 'not-an-image.png'
+        write(non_image, 'not an image')
+        large = temporary / 'large.png'
+        with large.open('wb') as output:
+            output.write(png)
+            output.truncate(65 * 1024 * 1024)
+        bad_escape = temporary / 'wallpaper%zz.png'
+        bad_escape.write_bytes(png)
+        oversized = temporary / 'oversized.png'
+        oversized.write_bytes(png[:16] + (8192).to_bytes(4, 'big') * 2 + png[24:])
+        rejected_uris = [path.as_uri() for path in (unreadable, symlink, non_image, large, oversized)]
+        rejected_uris += [valid.as_uri().replace('file://', 'file://remote', 1), 'file://[/wallpaper.png',
+                          'file:relative.png', valid.as_uri() + '%00', bad_escape.as_uri().replace('%25', '%'),
+                          valid.as_uri() + '\n', 'https://example.com/wallpaper.png']
+        for uri in rejected_uris:
+            write(export, json.dumps({**palette, 'wallpaperUri': uri}))
+            with tempfile.TemporaryFile(mode='w+') as diagnostics, patch('sys.stderr', diagnostics):
+                admin.copy_greeter_assets(assets)
+                diagnostics.seek(0)
+                assert diagnostics.read().startswith('Wallpaper unavailable; keeping the stock greeter background: ')
+            assert not (assets / 'wallpaper').exists(), uri
+            assert json.loads((assets / 'palette.json').read_bytes()) == palette
+    print('PASS: checkout and bundled validators ignore source code and use a clean installing-user environment')
+    print('PASS: the greeter reader copies PNG bytes and rejects invalid URIs, unreadable files and invalid images')
+    policy = source / 'helper/io.github.kentallenduke.Andromeda.policy'
+    generated_policy = temporary / policy.name
+    generated_helper_path = '/opt/Andromeda & Friends/libexec/andromeda-admin'
+    command('python3', '-I', source / 'packaging/policy.py', policy, generated_policy, generated_helper_path)
+    for path, annotation in ((policy, '/usr/libexec/andromeda-admin'), (generated_policy, generated_helper_path)):
+        action = ET.parse(path).getroot().find('action')
+        assert action.attrib['id'] == 'io.github.kentallenduke.Andromeda.admin'
+        assert action.findtext('defaults/allow_active') == 'auth_admin'
+        assert action.find('annotate').text == annotation
+        wifi = ET.parse(path).find("./action[@id='io.github.kentallenduke.Andromeda.wifi-direct']")
+        assert wifi.findtext('annotate') == '/usr/libexec/andromeda/andromeda-wifi-direct'
+        assert [entry.text for entry in wifi.find('defaults')] == ['no'] * 3
+        for verb in ('grant', 'revoke'):
+            access = ET.parse(path).find(f"./action[@id='io.github.kentallenduke.Andromeda.wifi-direct-{verb}']")
+            assert [entry.text for entry in access.find('defaults')] == ['no', 'no', 'auth_admin']
+            assert access.findtext("./annotate[@key='org.freedesktop.policykit.exec.path']") == \
+                '/usr/libexec/andromeda/andromeda-wifi-direct-access'
+            assert access.findtext("./annotate[@key='org.freedesktop.policykit.exec.argv1']") == verb
+            assert access.findtext('message').lower().startswith({'grant': 'allow fast quick share', 'revoke': 'revoke permission'}[verb])
+    command(helper, 'remove', *flags)
+    assert not destination.exists() and not live.exists()
+    clean_staging(temporary)
+    print('PASS: saved defaults, enabled-extensions merge, polkit policy and temporary uninstall')
+
+    # Plymouth's only executable mutations use a fake on PATH. All themes,
+    # state and plugin files live alongside --dest in the isolated test mode.
+    boot = temporary / 'boot'
+    themes = temporary / 'boot-plymouth-themes'
+    previous = temporary / 'boot-plymouth-state/plymouth-previous-theme'
+    boot_flags = ['--dest', boot, '--no-dconf', '--no-greeter']
+    boot_source = temporary / 'boot-source'
+    copy_tree(source, boot_source)
+    default = temporary / 'default-theme'
+    calls = temporary / 'plymouth-calls'
+    plugins = temporary / 'plugins'
+    fake_theme = temporary / 'plymouth-bin/plymouth-set-default-theme'
+    write(fake_theme, '''#!/usr/bin/python3 -I
+import json, os, sys
+from pathlib import Path
+state = Path(os.environ['ANDROMEDA_TEST_PLYMOUTH_DEFAULT'])
+args = sys.argv[1:]
+if not args:
+    if os.environ.get('ANDROMEDA_TEST_PLYMOUTH_QUERY_FAIL'):
+        sys.exit(1)
+    print(state.read_text().strip())
+    sys.exit(0)
+with Path(os.environ['ANDROMEDA_TEST_PLYMOUTH_CALLS']).open('a') as output:
+    output.write(json.dumps(args) + '\\n')
+assert len(args) == 1 or (len(args) == 2 and args[0] == '-R'), args
+state.write_text(args[-1] + '\\n')
+if args[0] == '-R' and os.environ.get('ANDROMEDA_TEST_PLYMOUTH_FAIL'):
+    print('simulated initramfs rebuild failure', file=sys.stderr)
+    sys.exit(1)
+if len(args) == 1 and os.environ.get('ANDROMEDA_TEST_PLYMOUTH_RESTORE_FAIL'):
+    print('simulated selection restore failure', file=sys.stderr)
+    sys.exit(1)
+''')
+    fake_theme.chmod(0o755)
+    write(fake_theme.with_name('plymouth'), '''#!/usr/bin/python3 -I
+import os, sys
+assert sys.argv[1:] == ['--get-splash-plugin-path']
+print(os.environ['ANDROMEDA_TEST_PLYMOUTH_PLUGINS'])
+''')
+    fake_theme.with_name('plymouth').chmod(0o755)
+    boot_env = {**os.environ, 'PATH': f'{fake_theme.parent}:{os.environ["PATH"]}',
+                'ANDROMEDA_TEST_PLYMOUTH_DEFAULT': str(default),
+                'ANDROMEDA_TEST_PLYMOUTH_CALLS': str(calls),
+                'ANDROMEDA_TEST_PLYMOUTH_PLUGINS': str(plugins)}
+    write(default, 'original-theme\n')
+    write(plugins / 'two-step.so', 'fake plugin')
+    for name in ('original-theme', 'bgrt', 'spinner'):
+        write(themes / name / f'{name}.plymouth', 'theme')
+    # Leftovers without a theme file can't be selected.
+    (themes / 'leftover-assets').mkdir()
+    spinner_names = ['bullet.png', 'entry.png', 'lock.png', 'keyboard.png',
+                     'keymap-render.png', 'capslock.png', 'animation-0001.png', 'animation-0002.png']
+    for name in spinner_names + ['throbber-0001.png', 'startup-animation-0001.png',
+                                  'spinner.plymouth', 'unrelated.png']:
+        write(themes / 'spinner' / name, f'distribution {name}')
+    # A missing optional watermark and symlinked optional animation are skipped.
+    (themes / 'spinner/animation-link.png').symlink_to(themes / 'spinner/bullet.png')
+    write(boot_source / 'plymouth/unexpected.png', 'do not copy')
+    write(boot_source / 'plymouth/throbber-0061.png', 'do not copy')
+
+    def boot_command(action, *extra, success=True, env=boot_env):
+        return command(helper, action, *boot_flags, '--source', boot_source, *extra,
+                       success=success, env=env)
+
+    def boot_status():
+        return json.loads(boot_command('status', '--json').stdout)['plymouth']
+
+    def mutations():
+        return [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
+
+    assert boot_status() == {'available': True, 'active': False}
+    text_status = boot_command('status').stdout
+    assert 'Plymouth available: True, active: False' in text_status, text_status
+    with patch.dict(os.environ, boot_env), patch.object(admin, 'PLYMOUTH_PLUGINS', []):
+        assert admin.plymouth_status(themes) == {'available': True, 'active': False}
+        (plugins / 'two-step.so').unlink()
+        assert not admin.plymouth_status(themes)['available']
+        write(plugins / 'two-step.so', 'fake plugin')
+        with patch.object(admin, 'command_output', return_value=''), \
+                patch.object(admin, 'PLYMOUTH_PLUGINS', [plugins]):
+            assert admin.plymouth_status(themes) == {'available': True, 'active': False}
+        with patch.object(admin.shutil, 'which', return_value=None):
+            assert not admin.plymouth_status(themes)['available']
+        with patch.object(admin.subprocess, 'run', side_effect=OSError('not installed')):
+            assert not admin.plymouth_status(themes)['active']
+    failed_query = {**boot_env, 'ANDROMEDA_TEST_PLYMOUTH_QUERY_FAIL': '1'}
+    assert not json.loads(boot_command('status', '--json', env=failed_query).stdout)['plymouth']['active']
+    for action in ('plymouth-enable', 'plymouth-disable', 'purge'):
+        result = boot_command(action, 'hide-volume=true', success=False)
+        assert 'does not accept settings' in result.stderr, result.stderr
+        # A root invocation cannot accidentally redirect only some system paths.
+        with patch.object(admin.os, 'geteuid', return_value=0):
+            for partial in (['--dest', str(boot)], ['--no-dconf'], ['--no-greeter'],
+                            ['--dest', str(boot), '--no-dconf']):
+                with patch('sys.stderr', io.StringIO()), patch.object(admin, 'run_command') as run:
+                    try:
+                        admin.main([action, *partial])
+                        raise AssertionError('partial test flags accepted')
+                    except SystemExit as error:
+                        assert error.code == 2
+                    run.assert_not_called()
+    print('PASS: Plymouth JSON/text status, plugin query/fallback, missing commands, privileges and test-mode/settings guards')
+
+    # Preflight rejects missing files, links and special files before even
+    # creating state/staging directories or invoking a theme mutation.
+    required = boot_source / 'plymouth/throbber-0060.png'
+    original = required.read_bytes()
+    required.unlink()
+    for kind in ('missing', 'symlink', 'fifo'):
+        if kind == 'symlink':
+            required.symlink_to(source / 'plymouth/throbber-0060.png')
+        elif kind == 'fifo':
+            os.mkfifo(required)
+        result = boot_command('plymouth-enable', success=False)
+        assert 'throbber-0060.png' in result.stderr and 'regular file' in result.stderr, result.stderr
+        assert not previous.parent.exists() and not (themes / 'andromeda').exists()
+        assert mutations() == []
+        clean_staging(themes)
+        required.unlink(missing_ok=True)
+    required.write_bytes(original)
+
+    descriptor = boot_source / 'plymouth/andromeda.plymouth'
+    original = descriptor.read_text()
+    for key, invalid in (('ModuleName', 'script'), ('ImageDir', '/tmp/andromeda-test-assets')):
+        write(descriptor, original + f'\n{key}={invalid}\n')
+        result = boot_command('plymouth-enable', success=False)
+        assert f'Invalid {key}' in result.stderr and mutations() == []
+    write(descriptor, original)
+
+    result = boot_command('plymouth-enable')
+    assert 'next boot' in result.stdout and 'log out' not in result.stdout
+    assert boot_status() == {'available': True, 'active': True}
+    assert default.read_text().strip() == 'andromeda' and previous.read_text() == 'original-theme\n'
+    installed_theme = themes / 'andromeda'
+    assert {file.name for file in installed_theme.iterdir()} == set(admin.PLYMOUTH_FILES + spinner_names)
+    for file in installed_theme.iterdir():
+        assert file.is_file() and not file.is_symlink() and stat.S_IMODE(file.stat().st_mode) == 0o644
+        origin = boot_source / 'plymouth' / file.name if file.name in admin.PLYMOUTH_FILES else themes / 'spinner' / file.name
+        assert file.read_bytes() == origin.read_bytes()
+    assert stat.S_IMODE(installed_theme.stat().st_mode) == 0o755
+    assert stat.S_IMODE(previous.parent.stat().st_mode) == 0o755
+    assert stat.S_IMODE(previous.stat().st_mode) == 0o644
+    assert mutations() == [['-R', 'andromeda']]
+    write(installed_theme / 'stale', 'old files are replaced')
+    write(themes / 'spinner/watermark.png', 'distribution watermark')
+    saved_inode = previous.stat().st_ino
+    boot_command('plymouth-enable')
+    assert not (installed_theme / 'stale').exists() and previous.stat().st_ino == saved_inode
+    assert (installed_theme / 'watermark.png').read_text() == 'distribution watermark'
+    assert previous.read_text() == 'original-theme\n'
+    clean_staging(themes)
+    clean_staging(previous.parent)
+    print('PASS: Plymouth preflight, exact original frames/distribution allowlist, normalized modes and active reinstall preserve saved theme')
+
+    # A failed -R restores both the old directory and the selection without -R.
+    fail_env = {**boot_env, 'ANDROMEDA_TEST_PLYMOUTH_FAIL': '1'}
+    for saved in (None, 'older-theme\n'):
+        write(default, 'original-theme\n')
+        previous.unlink(missing_ok=True)
+        if saved is not None:
+            write(previous, saved)
+        write(installed_theme / 'keep', 'old theme')
+        inode = installed_theme.stat().st_ino
+        result = boot_command('plymouth-enable', success=False, env=fail_env)
+        assert 'simulated initramfs rebuild failure' in result.stderr, result.stderr
+        assert mutations()[-2:] == [['-R', 'andromeda'], ['original-theme']]
+        assert default.read_text().strip() == 'original-theme'
+        assert installed_theme.stat().st_ino == inode and (installed_theme / 'keep').read_text() == 'old theme'
+        assert (previous.read_text() == saved) if saved is not None else not previous.exists()
+        clean_staging(themes)
+        clean_staging(previous.parent)
+    admin.remove(installed_theme)
+    previous.unlink()
+    result = boot_command('plymouth-enable', success=False,
+                          env={**fail_env, 'ANDROMEDA_TEST_PLYMOUTH_RESTORE_FAIL': '1'})
+    assert 'simulated initramfs rebuild failure' in result.stderr
+    assert 'Cannot restore Plymouth default' in result.stderr
+    assert not installed_theme.exists() and not previous.exists()
+    # When already active the saved file is neither overwritten nor removed.
+    write(default, 'andromeda\n')
+    write(previous, 'original-theme\n')
+    result = boot_command('plymouth-enable', success=False, env=fail_env)
+    assert mutations()[-2:] == [['-R', 'andromeda'], ['andromeda']]
+    assert previous.read_text() == 'original-theme\n' and not installed_theme.exists()
+    previous.unlink()
+    boot_command('plymouth-enable')
+    assert not previous.exists() and default.read_text().strip() == 'andromeda'
+    print('PASS: failed Plymouth rebuild restores directory/selection and created or existing saved state, preserving the original error')
+
+    for saved, expected in (('original-theme', 'original-theme'), ('missing-theme', 'bgrt'),
+                            ('leftover-assets', 'bgrt'), (None, 'bgrt'), ('andromeda', 'bgrt')):
+        write(default, 'andromeda\n')
+        write(installed_theme / 'theme', 'installed')
+        previous.unlink(missing_ok=True)
+        if saved:
+            write(previous, saved + '\n')
+        result = boot_command('plymouth-disable')
+        assert mutations()[-1] == ['-R', expected]
+        assert default.read_text().strip() == expected
+        assert not installed_theme.exists() and not previous.exists()
+        assert 'next boot' in result.stdout and 'log out' not in result.stdout
+    admin.remove(themes / 'bgrt')
+    write(default, 'andromeda\n')
+    write(previous, 'missing-theme\n')
+    write(installed_theme / 'keep', 'old theme')
+    result = boot_command('plymouth-disable', success=False, env=fail_env)
+    assert mutations()[-2:] == [['-R', 'spinner'], ['andromeda']]
+    assert previous.read_text() == 'missing-theme\n' and (installed_theme / 'keep').exists()
+    boot_command('plymouth-disable')
+    assert mutations()[-1] == ['-R', 'spinner']
+    admin.remove(themes / 'spinner')
+    write(default, 'andromeda\n')
+    before = mutations()
+    result = boot_command('plymouth-disable', success=False)
+    assert 'No saved Plymouth theme' in result.stderr and mutations() == before
+    for invalid in ('../outside', '-R other', '', '.', '..'):
+        write(previous, invalid + '\n')
+        result = boot_command('plymouth-disable', success=False)
+        assert 'Invalid Plymouth theme name' in result.stderr and mutations() == before
+    # A changed default is left alone; only leftover Andromeda files go away.
+    write(default, 'other-theme\n')
+    write(installed_theme / 'leftover', 'installed')
+    boot_command('plymouth-disable')
+    boot_command('plymouth-disable')
+    assert default.read_text() == 'other-theme\n' and mutations() == before
+    assert not installed_theme.exists() and not previous.exists()
+    print('PASS: disable uses saved theme, bgrt then spinner; failed rebuild/invalid names preserve state; inactive disable never changes default')
+
+    # Normalize only the shared parent, leaving greeter ownership untouched.
+    (themes / 'spinner').mkdir()
+    write(default, 'original-theme\n')
+    greeter = previous.parent / 'greeter'
+    write(greeter / 'export', 'keep')
+    greeter_stat = greeter.stat()
+    with patch.dict(os.environ, boot_env), patch.object(admin.os, 'chown') as chown, \
+            patch.object(admin, 'run_command') as run:
+        admin.plymouth_enable(boot_source, themes, previous, False)
+        chown.assert_any_call(previous.parent, 0, 0)
+        chown.assert_any_call(previous, 0, 0)
+        assert all(call.args[1:] == (0, 0) and call.args[0] != greeter for call in chown.call_args_list)
+        assert len(chown.call_args_list) == len(admin.PLYMOUTH_FILES) + 3
+        run.assert_any_call(['plymouth-set-default-theme', '-R', 'andromeda'])
+    assert greeter.stat().st_uid == greeter_stat.st_uid and greeter.stat().st_gid == greeter_stat.st_gid
+    before = mutations()
+    theme_hash = tree_hash(installed_theme)
+    boot_command('uninstall')
+    assert tree_hash(installed_theme) == theme_hash and previous.read_text() == 'original-theme\n'
+    assert mutations() == before
+    clean_staging(themes)
+    clean_staging(previous.parent)
+    print('PASS: Plymouth root ownership is scoped to its files and parent; GDM uninstall leaves Plymouth untouched')
+
+    # Purge always uses all test-mode flags and fake Plymouth executables. A
+    # rebuild failure must precede every GDM copy/live/state deletion.
+    write(themes / 'bgrt/bgrt.plymouth', 'stock theme')
+    boot_command('plymouth-enable')
+    boot_live = boot.with_name(f'{boot.name}-greeter-live')
+    write(boot / admin.COPY_MARKER, 'helper-owned copy')
+    write(boot / 'keep', 'installed extension')
+    write(boot_live / 'wallpaper', 'live wallpaper')
+    write(previous.parent / 'greeter/palette', 'saved palette')
+    original_paths = [boot / admin.COPY_MARKER, boot / 'keep', boot_live / 'wallpaper',
+                      previous, previous.parent / 'greeter/palette']
+    originals = {path: path.read_bytes() for path in original_paths}
+    before_hash = tree_hash(installed_theme)
+    result = boot_command('purge', success=False, env=fail_env)
+    assert 'simulated initramfs rebuild failure' in result.stderr
+    assert all(path.read_bytes() == contents for path, contents in originals.items())
+    assert tree_hash(installed_theme) == before_hash and default.read_text().strip() == 'andromeda'
+    assert mutations()[-2:] == [['-R', 'bgrt'], ['andromeda']]
+    print('PASS: purge Plymouth failure preserves the copy, live greeter, saved state and selected theme')
+
+    protected = temporary / 'purge-protected'
+    write(protected / 'keep', 'external user data')
+    (boot_live / 'linked-data').symlink_to(protected, target_is_directory=True)
+    (previous.parent / 'linked-data').symlink_to(protected, target_is_directory=True)
+    boot_command('purge')
+    assert default.read_text().strip() == 'bgrt'
+    assert mutations()[-1] == ['-R', 'bgrt']
+    assert not any(path.exists() for path in [boot, boot_live, previous.parent, installed_theme])
+    assert (protected / 'keep').read_text() == 'external user data'
+    before = mutations()
+    boot_command('purge')
+    assert mutations() == before
+    clean_staging(temporary)
+    clean_staging(themes)
+    assert (themes / 'original-theme/original-theme.plymouth').read_text() == 'theme'
+    print('PASS: purge selects stock bgrt despite a different saved theme and removes marked copy/live/state without following links; repeat skips rebuild')
+
+    # Purge also replaces a custom active theme; the Boot animation switch above
+    # continues restoring the saved theme. Neither removes other themes' files.
+    write(themes / 'bgrt-pixel/bgrt-pixel.plymouth', 'custom theme')
+    write(default, 'bgrt-pixel\n')
+    write(previous, 'original-theme\n')
+    boot_command('purge')
+    assert default.read_text().strip() == 'bgrt' and mutations()[-1] == ['-R', 'bgrt']
+    assert (themes / 'bgrt-pixel/bgrt-pixel.plymouth').read_text() == 'custom theme'
+    assert not previous.parent.exists()
+    # Already stock: ignore even unusable saved state and perform no rebuild.
+    write(previous, '../invalid-saved-theme\n')
+    write(installed_theme / 'leftover', 'unused Andromeda files')
+    before = mutations()
+    boot_command('purge')
+    assert mutations() == before and not previous.parent.exists() and not installed_theme.exists()
+    print('PASS: purge replaces a custom active theme, keeps its files, and skips rebuilding an already selected bgrt')
+
+    admin.remove(themes / 'bgrt')
+    write(default, 'andromeda\n')
+    write(previous, 'original-theme\n')
+    write(installed_theme / 'leftover', 'old theme')
+    boot_command('purge')
+    assert default.read_text().strip() == 'original-theme'
+    assert mutations()[-1] == ['-R', 'original-theme']
+    assert not previous.parent.exists() and not installed_theme.exists()
+    write(default, 'bgrt-pixel\n')
+    write(previous, 'original-theme\n')
+    before = mutations()
+    boot_command('purge')
+    assert default.read_text().strip() == 'bgrt-pixel' and mutations() == before
+    assert not previous.parent.exists()
+    print('PASS: without bgrt, purge falls back to normal Plymouth disable and preserves an unrelated active theme')
+    write(themes / 'bgrt/bgrt.plymouth', 'stock theme')
+
+    write(boot / 'package-owned', 'keep package contents')
+    package_hash = tree_hash(boot)
+    boot_command('plymouth-enable')
+    write(boot_live / 'wallpaper', 'live wallpaper')
+    boot_command('purge')
+    assert tree_hash(boot) == package_hash
+    assert not boot_live.exists() and not previous.parent.exists() and not installed_theme.exists()
+    assert default.read_text().strip() == 'bgrt'
+    # Reject a linked state root before restoring Plymouth or deleting anything.
+    previous.parent.symlink_to(protected, target_is_directory=True)
+    write(boot_live / 'wallpaper', 'keep live wallpaper')
+    before = mutations()
+    result = boot_command('purge', success=False)
+    assert 'state directory must not be a symlink' in result.stderr
+    assert previous.parent.is_symlink() and (protected / 'keep').read_text() == 'external user data'
+    assert (boot_live / 'wallpaper').read_text() == 'keep live wallpaper'
+    assert tree_hash(boot) == package_hash and mutations() == before
+    previous.parent.unlink()
+    boot_command('purge')
+    print('PASS: purge preserves package-owned files and rejects a symlinked state root before any mutation')
+
+    admin.remove(themes / 'bgrt')
+    write(boot_live / 'wallpaper', 'GDM state without Plymouth')
+    write(previous.parent / 'greeter/palette', 'live palette')
+    boot_command('purge', env={**boot_env, 'PATH': str(temporary / 'no-executables')})
+    assert tree_hash(boot) == package_hash and not boot_live.exists() and not previous.parent.exists()
+    print('PASS: purge can remove GDM state on a machine without Plymouth')
+
+    # Setup uses the same isolated destination and fake Plymouth commands, and
+    # never invokes a real package manager, including in its failure cases.
+    setup_dest = temporary / 'setup'
+    setup_themes = temporary / 'setup-plymouth-themes'
+    write(setup_themes / 'spinner/spinner.plymouth', 'stock spinner')
+    setup_flags = ['--dest', str(setup_dest), '--no-dconf', '--no-greeter', '--source', str(boot_source)]
+
+    def run_setup(*options, fail_plymouth=False, fail_packages=False):
+        output = io.StringIO()
+        environment = {**boot_env, **({'ANDROMEDA_TEST_PLYMOUTH_FAIL': '1'} if fail_plymouth else {})}
+        with patch.dict(os.environ, environment), patch('sys.stdout', output):
+            if fail_packages:
+                with patch.object(admin, 'packages_install', side_effect=RuntimeError('package download failed')):
+                    result = admin.main(['setup', *setup_flags, *options])
+            else:
+                with patch.object(admin, 'package_present', return_value=False):
+                    result = admin.main(['setup', *setup_flags, *options])
+        protocol = [line for line in output.getvalue().splitlines()
+                    if line.startswith(('STEP ', 'OK ', 'FAIL ', 'WARN '))]
+        return result, protocol
+
+    write(default, 'original-theme\n')
+    result, protocol = run_setup('--login', '--packages=tesseract,nautilus-python,sshfs,chromium',
+                                 '--plymouth', 'hide-volume=false', 'clock-left=true')
+    assert result == 0 and protocol == ['STEP login', 'OK login', 'STEP packages', 'OK packages',
+                                        'STEP plymouth', 'OK plymouth'], protocol
+    assert (setup_dest / admin.COPY_MARKER).is_file()
+    system_data, local_data = admin.sound_data_roots(setup_dest, True)
+    system_sound = system_data / admin.SOUND_THEME
+    local_sound = local_data / admin.SOUND_THEME
+    bundled_sound = source / admin.SOUND_THEME
+    assert not local_sound.exists() and (system_sound / admin.SOUND_MARKER).is_file()
+    for relative, directory in tree_entries(bundled_sound):
+        copied = system_sound / relative
+        assert stat.S_IMODE(copied.stat().st_mode) == (0o755 if directory else 0o644)
+        if not directory:
+            assert copied.read_bytes() == (bundled_sound / relative).read_bytes()
+
+    def sound_contents(theme):
+        return {path.relative_to(theme): path.read_bytes() for path in theme.rglob('*') if path.is_file()}
+
+    def write_old_sound_theme(theme):
+        admin.remove(theme)
+        write(theme / 'index.theme', 'old theme')
+        write(theme / 'stereo/desktop-logout.oga', 'old logout sound')
+        write(theme / 'stereo/old-sound.oga', 'removed sound')
+        write(theme / admin.SOUND_MARKER, 'old helper marker')
+
+    def assert_refreshed_sound_theme(theme):
+        assert admin.regular_file(theme / admin.SOUND_MARKER)
+        contents = sound_contents(theme)
+        del contents[Path(admin.SOUND_MARKER)]
+        assert contents == {relative: (bundled_sound / relative).read_bytes()
+                            for relative in tree_files(bundled_sound)}
+        clean_staging(theme.parent)
+
+    for action in (['configure'], ['setup', '--login']):
+        write_old_sound_theme(system_sound)
+        assert admin.main([*action, *setup_flags]) == 0
+        assert_refreshed_sound_theme(system_sound)
+    print('PASS: configure and setup --login refresh the marked theme and remove obsolete sounds')
+
+    write_old_sound_theme(system_sound)
+    marker = system_sound / admin.SOUND_MARKER
+    marker.unlink()
+    for linked_marker in (False, True):
+        if linked_marker:
+            marker.symlink_to('index.theme')
+        old_contents = sound_contents(system_sound)
+        assert admin.main(['configure', *setup_flags]) == 0
+        assert sound_contents(system_sound) == old_contents
+        assert marker.is_symlink() == linked_marker
+        clean_staging(system_sound.parent)
+    print('PASS: configure preserves the existing sound theme with an absent or symlinked marker')
+
+    write_old_sound_theme(system_sound)
+    old_contents = sound_contents(system_sound)
+    copy_sound_file = admin.copy_sound_file
+
+    def fail_second_sound_file(directory, name, target, test_mode):
+        if name == 'index.theme.license':
+            assert (target.parent / 'index.theme').is_file()
+            raise OSError('simulated sound copy failure')
+        copy_sound_file(directory, name, target, test_mode)
+
+    with patch.object(admin, 'copy_sound_file', side_effect=fail_second_sound_file):
+        assert run_setup('--login') == (0, ['STEP login', 'WARN login sound theme: simulated sound copy failure'])
+    assert sound_contents(system_sound) == old_contents
+    clean_staging(system_sound.parent)
+    print('PASS: a failed sound copy warns and preserves the entire old marked theme')
+
+    recorded = json.loads((temporary / 'setup-packages-command.json').read_text())
+    assert recorded[-1][0] in ('dnf', 'pacman', 'apt-get') and any('tesseract' in name for name in recorded[-1])
+    assert ('python3-nautilus' if recorded[-1][0] == 'apt-get' else 'nautilus-python') in recorded[-1]
+    admin.main(['uninstall', *setup_flags])
+    assert not system_sound.exists()
+    # An unsupported file and a linked sound in the checkout never reach the
+    # published theme. An unusable existing destination is nonfatal to setup.
+    source_sound = boot_source / admin.SOUND_THEME
+    write(source_sound / 'stereo/unexpected.txt', 'skip')
+    (source_sound / 'stereo/linked.oga').symlink_to('desktop-logout.oga')
+    system_sound.mkdir(parents=True)
+    result, protocol = run_setup('--login', '--plymouth')
+    assert result == 0 and protocol[:2] == ['STEP login',
+        f'WARN login sound theme: Cannot install over an existing sound theme directory: {system_sound}']
+    assert protocol[2:] == ['STEP plymouth', 'OK plymouth']
+    admin.main(['uninstall', *setup_flags])
+    assert system_sound.is_dir(), 'uninstall must keep an unmanaged directory'
+    system_sound.rmdir()
+    write_old_sound_theme(local_sound)
+    with patch.object(admin.os, 'chown') as chown, \
+            patch.object(admin.os, 'statvfs', return_value=SimpleNamespace(f_flag=os.ST_RDONLY)), \
+            patch.object(admin, 'greeter_data_dirs', return_value=[local_data, system_data]) as detect, \
+            patch.object(admin.shutil, 'which', return_value='/sbin/restorecon'), \
+            patch.object(admin, 'run_command') as run:
+        assert admin.install_greeter_sound_theme(boot_source, (system_data, local_data), False) == local_data
+        detect.assert_called_once_with()
+        run.assert_called_once_with(['restorecon', '-R', str(local_sound)])
+        assert chown.call_count == sum(1 for _ in local_sound.rglob('*')) + 1
+        assert all(call.args[1:] == (0, 0) for call in chown.call_args_list)
+        assert not system_sound.exists()
+        assert not any((local_sound / 'stereo' / name).exists() for name in ('unexpected.txt', 'linked.oga'))
+        assert_refreshed_sound_theme(local_sound)
+
+        write_old_sound_theme(local_sound)
+        old_contents = sound_contents(local_sound)
+        run.side_effect = RuntimeError('simulated restorecon failure')
+        try:
+            admin.install_greeter_sound_theme(boot_source, (system_data, local_data), False)
+            raise AssertionError('restorecon failure was ignored')
+        except RuntimeError as error:
+            assert str(error) == 'simulated restorecon failure'
+        assert sound_contents(local_sound) == old_contents
+        clean_staging(local_sound.parent)
+    admin.main(['uninstall', *setup_flags])
+    assert not local_sound.exists()
+    print('PASS: read-only /usr refreshes the marked theme in /usr/local/share and rolls back if restorecon fails')
+    write(default, 'original-theme\n')
+    result, protocol = run_setup('--login', '--plymouth', fail_plymouth=True)
+    assert result == 0 and protocol[:3] == ['STEP login', 'OK login', 'STEP plymouth']
+    assert protocol[-1].startswith('FAIL plymouth ') and 'simulated initramfs rebuild failure' in protocol[-1]
+    assert (setup_dest / admin.COPY_MARKER).is_file() and (temporary / 'setup-greeter-live').is_dir()
+    assert (system_sound / admin.SOUND_MARKER).is_file()
+    assert default.read_text().strip() == 'original-theme'
+
+    with patch.object(admin, 'wifi_direct_install', side_effect=RuntimeError('Wi-Fi Direct failed')):
+        result, protocol = run_setup('--wifi-direct', '--login', '--packages=tesseract', '--plymouth')
+    assert result == 0 and protocol == [
+        'STEP wifi-direct', 'FAIL wifi-direct Wi-Fi Direct failed', 'STEP login', 'OK login',
+        'STEP packages', 'OK packages', 'STEP plymouth', 'OK plymouth'], protocol
+
+    with patch.object(admin, 'copy_extension_tree_as_user', side_effect=OSError('Copy failed')):
+        result, protocol = run_setup('--login', '--packages=tesseract', '--plymouth')
+    assert result == 0 and protocol == ['STEP login', 'FAIL login Cannot copy extension tree: Copy failed',
+                                       'STEP packages', 'OK packages', 'STEP plymouth', 'OK plymouth'], protocol
+    assert (setup_dest / admin.COPY_MARKER).is_file()
+    result, protocol = run_setup('--packages=tesseract,sshfs,chromium', fail_packages=True)
+    assert result == 0 and protocol == ['STEP packages', 'WARN packages tesseract,sshfs,chromium: package download failed']
+    result, protocol = run_setup('--packages=tesseract,sshfs,chromium', '--plymouth', fail_packages=True)
+    assert result == 0 and protocol == ['STEP packages', 'WARN packages tesseract,sshfs,chromium: package download failed',
+                                        'STEP plymouth', 'OK plymouth']
+    print('PASS: setup reports independent Wi-Fi Direct, login, packages and Plymouth outcomes and exits zero')
+
+    for manager, options, names in [
+        ('dnf', ['install', '-y'], ['tesseract', 'tesseract-langpack-eng', 'nautilus-python', 'fuse-sshfs', 'chromium']),
+        ('pacman', ['-S', '--noconfirm', '--needed'], ['tesseract', 'tesseract-data-eng', 'nautilus-python', 'sshfs', 'chromium']),
+        ('apt-get', ['install', '-y'], ['tesseract-ocr', 'tesseract-ocr-eng', 'python3-nautilus', 'sshfs', 'chromium']),
+    ]:
+        with patch.object(admin, 'package_present', return_value=False), \
+                patch.object(admin.shutil, 'which', side_effect=lambda name: name if name == manager else None), \
+                patch.object(admin, 'run_command') as run:
+            assert admin.packages_install(list(admin.PACKAGES), True, setup_dest) == ([], '')
+            run.assert_not_called()
+            expected = ([['apt-get', 'update']] if manager == 'apt-get' else []) + [[manager, *options, *names]]
+            assert json.loads((temporary / 'setup-packages-command.json').read_text()) == expected
+    with patch.object(admin, 'package_present', return_value=True), patch.object(admin, 'run_command') as run:
+        assert admin.packages_install(list(admin.PACKAGES), True, setup_dest) == ([], '')
+        assert json.loads((temporary / 'setup-packages-command.json').read_text()) == []
+        run.assert_not_called()
+    with patch.object(admin, 'package_present', side_effect=lambda package_id: package_id != 'sshfs'), \
+            patch.object(admin.shutil, 'which', side_effect=lambda name: name if name in ('dnf', 'pacman', 'apt-get') else None):
+        admin.packages_install(list(admin.PACKAGES), True, setup_dest)
+        assert json.loads((temporary / 'setup-packages-command.json').read_text()) == [['dnf', 'install', '-y', 'fuse-sshfs']]
+    print('PASS: per-manager allowlisted names, manager priority, installed ids skipped and test-mode argv recording')
+
+    for arguments in [('setup', '--packages=not-allowed'), ('packages-install', 'tesseract,--assumeyes'),
+                      ('packages-install', 'tesseract-ocr'), ('packages-install', 'python3-nautilus'),
+                      ('setup', '--packages=tesseract,'), ('setup', '--packages=ocean')]:
+        result = command(helper, *arguments, *setup_flags, success=False)
+        assert result.returncode == 2 and 'Unknown package id:' in result.stderr
+    print('PASS: unknown package ids and caller-supplied package names/options rejected by argparse')
+
+    native_browser = temporary / 'native-browser'
+    snap_browser = temporary / 'chromium-browser'
+    write(native_browser, '#!/bin/sh\nexec /usr/lib/chromium/chromium "$@"\n')
+    write(snap_browser, '#!/bin/sh\nexec /snap/bin/chromium "$@"\n')
+    for executable, expected in [(native_browser, True), (snap_browser, False)]:
+        with patch.object(admin.shutil, 'which', side_effect=lambda name: str(executable) if name == 'chromium-browser' else None):
+            assert admin.package_present('chromium') == expected
+    with patch.object(admin.shutil, 'which', side_effect=lambda name: '/bin/tesseract' if name == 'tesseract' else None):
+        assert admin.package_present('tesseract') and not admin.package_present('sshfs')
+    library_root = temporary / 'usr'
+    with patch.object(admin, 'Path', return_value=library_root):
+        assert not admin.package_present('nautilus-python')
+        for library in ('lib64', 'lib', 'lib/x86_64-linux-gnu'):
+            module = library_root / library / 'nautilus/extensions-4/libnautilus-python.so'
+            write(module, 'fixture')
+            assert admin.package_present('nautilus-python')
+            module.unlink()
+            assert not admin.package_present('nautilus-python')
+    print('PASS: presence detection checks Nautilus library paths, uses PATH and rejects Chromium Snap shims')
+
+    present = {'sshfs', 'nautilus-python'}
+    called = []
+
+    def install_packages(argv):
+        called.append(argv)
+        if argv == ['apt-get', 'update']:
+            raise RuntimeError('update unavailable')
+        if 'chromium' in argv:
+            raise RuntimeError('package unavailable\nrepository error')
+        if 'tesseract-ocr' in argv:
+            present.add('tesseract')
+
+    with patch.object(admin, 'package_present', side_effect=lambda package_id: package_id in present), \
+            patch.object(admin.shutil, 'which', side_effect=lambda name: name if name == 'apt-get' else None), \
+            patch.object(admin, 'run_command', side_effect=install_packages):
+        output = io.StringIO()
+        with patch('sys.stdout', output):
+            admin.packages_result(list(admin.PACKAGES), False, setup_dest)
+        assert output.getvalue().strip() == 'WARN packages chromium: package unavailable repository error'
+    assert called == [['apt-get', 'update'],
+                      ['apt-get', 'install', '-y', 'tesseract-ocr', 'tesseract-ocr-eng', 'chromium'],
+                      ['apt-get', 'install', '-y', 'tesseract-ocr', 'tesseract-ocr-eng'],
+                      ['apt-get', 'install', '-y', 'chromium']], called
+    print('PASS: failed transaction retries remaining ids, ignores apt update failure and WARN names only failed ids')
+
+    result, protocol = run_setup('--login', '--packages=tesseract', '--plymouth', fail_packages=True)
+    assert result == 0 and protocol == ['STEP login', 'OK login', 'STEP packages',
+                                       'WARN packages tesseract: package download failed', 'STEP plymouth', 'OK plymouth']
+    assert setup_dest.is_dir() and (temporary / 'setup-greeter-live').is_dir()
+    print('PASS: packages failure preserves login and never blocks Plymouth')
+
+print('All helper tests passed (no system writes).')
+PY

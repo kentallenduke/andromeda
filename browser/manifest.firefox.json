@@ -1,0 +1,16 @@
+{
+  "manifest_version": 2,
+  "name": "Andromeda Stash",
+  "description": "Shows this browser's downloads in Andromeda's Stash while they are in progress.",
+  "version": "1.0.3",
+  "permissions": ["downloads", "nativeMessaging", "alarms"],
+  "background": {"scripts": ["background.js"], "persistent": true},
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "andromeda-stash@kentallenduke.github.io",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {"required": ["none"]}
+    }
+  },
+  "icons": {"48": "icon-48.png", "96": "icon-96.png", "128": "icon-128.png"}
+}

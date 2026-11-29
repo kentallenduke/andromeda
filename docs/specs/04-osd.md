@@ -1,0 +1,175 @@
+# 04 On-screen displays
+
+Board: "OSDs — Googlebook style". Files: new `features/osd.js`, `extension.js` (register
+it), `stylesheet.css`, `features/dynamicColor.js` (only if a color role is missing), schema
+key + prefs row, probe steps. Also `lib/slider.js` (below) and `features/quickSettings.js`
+(import it from there). `features/osdPosition.js` is the banner alignment (spec 03 territory)
+and stays as it is.
+
+## Mechanism
+GNOME 51's `ui/osdWindow.js`: `Main.osdWindowManager` (an `OsdWindowManager`) keeps one
+non-reactive `OsdWindow` per monitor in `Main.uiGroup`. Every caller goes through three
+public methods: `show(icon, label, levels)` (`showOne` calls it), `showAll(icon, label,
+level, maxLevel)` and `hideAll()`. Callers: `status/volume.js` `showOSD()` (scroll on the
+volume indicator; level = volume / max_norm, maxLevel > 1 when amplified),
+`shellDBus.js` `ShowOSDAsync` (gsd media keys: volume, brightness, keyboard backlight, mic
+mute, airplane, touchpad…), `windowManager.js` `show-osd` (icon + label, no level) and
+`switcherPopup.js` (`hideAll`).
+
+- Override those three methods **on the `Main.osdWindowManager` instance** to drive Andromeda's
+  own per-monitor OSD actors; the stock windows are never shown. `disable()` deletes the
+  overrides (falling back to the prototype), destroys Andromeda's actors and removes every
+  timeout. `hideAll` and the "cancel" branch of `show` hide Andromeda's OSD on those monitors.
+- Suppress level OSD requests while Quick Settings is open or its menu actor is still visible during closing; hide visible level OSDs when it opens, while icon-and-label-only OSDs remain available.
+- Rebuild the per-monitor actors on `Main.layoutManager` `monitors-changed`.
+- Each OSD actor lives in `Main.uiGroup` like the stock one, raised to the top on show,
+  `reactive: true`. Keep stock timing: visible 1500 ms after the last `show`, fade in/out
+  100 ms EASE_OUT_QUAD, level changes ease 100 ms while visible. Call
+  `global.compositor.disable_unredirect()` on show / `enable_unredirect()` after hide, paired
+  exactly as stock does.
+- **Hover holds it:** while the pointer is over an OSD (or a drag is in progress) the hide
+  timeout is removed; leaving restarts the full 1500 ms.
+- A new `show` while visible updates it in place (kind, icon, label, level) without a fade.
+  If the kind changes (e.g. volume → brightness), swap content and position without fading.
+- Classify by the icon's name (`Gio.ThemedIcon` names; anything else → generic):
+  - `audio-volume-*`, `audio-output-*` with a level → **volume**
+  - `display-brightness-*` with a level → **brightness**
+  - `keyboard-brightness-*` with a level → **keyboard backlight**
+  - anything with a level that isn't one of the above → generic, label = the given label or
+    nothing, plus a percentage `Math.round(100 * level / maxLevel) + '%'` as the label when no
+    label was given
+  - no level → **generic**
+  If no `icon` is given, do nothing (stock behavior).
+- New GSettings key `osd-enabled` (bool, default true) + a prefs row "Googlebook-style
+  on-screen displays". Register as `['osd', OsdFeature, ['user', 'unlock-dialog', 'gdm']]`.
+
+## Shared slider
+Move `SliderFill` and `SliderOverlayLayout` (and the four `SLIDER_*` constants) unchanged
+from `features/quickSettings.js` to a new `lib/slider.js` and import them in both files.
+Read `_restyleSlider` in quickSettings.js for how the overlay is assembled around a stock
+`Slider` (`ui/slider.js`); the OSD builds its own `Slider` the same way with its own
+`chromeos-osd-slider*` style classes (same values as `chromeos-qs-slider*`: track 32,
+radius 12 outer / 2 at the thumb, thumb 3×40 accent, 6 gaps, empty track = tile color,
+24px icon placed as the QS slider places it: inside the end of the empty track while it
+fits there (QS's rest-icon color), else at the fill's end in onPrimary). The slider's `maximum_value` = maxLevel, so the
+amplified range works. The volume slider's icon is the requested speaker icon (`audio-volume-*` as
+showOSD passes it), not a music note (amended 2026-10-31).
+
+**Alignment (amended 2026-10-30):** volume and brightness share one box: 364 wide, 56 tall,
+top 8 below the top bar, 24 from the edge, so switching between them doesn't jump. The Googlebook's
+brightness dialog sits 8 from the top and is 364 wide expanded; the volume dialog's pill is
+slider 296 + 12 before it + 4 + 48 button + 4 after = 364, 56 tall. St's CSS `width` is the
+content box (padding is added), so set the CSS width to 364 minus the horizontal padding.
+
+## Interaction (user decided: fully interactive)
+- **Volume slider** writes through the Quick Settings output slider:
+  `Main.panel.statusArea.quickSettings._volumeOutput.quickSettingsItems[0].slider.value`
+  (same units: 0…maximum_value). While shown, mirror that slider's `notify::value` back so
+  the OSD follows keys and other changes. If the item is missing, the slider is read-only.
+- **Brightness slider**: same, through `_brightness.quickSettingsItems[0].slider`. Hidden
+  brightness item → read-only.
+- **Night Light button** toggles the stock `NightLightToggle`
+  (`_nightLight.quickSettingsItems[0]`: call its `clicked`/`checked` path so its GSettings
+  binding does the write); its `checked` state shows as the accent fill. Hidden when that
+  toggle is hidden.
+- **Sound settings button** (user session only; not created in unlock-dialog/gdm): hides the
+  OSD, opens the Quick Settings menu, then — after the menu has opened (defer, don't do it
+  inside the open) — opens the output slider item's `menu` (the Audio details page of spec
+  02 when that feature is on, the stock menu otherwise).
+- **Keyboard backlight segments** are buttons: clicking segment *n* sets the level to *n*
+  through a `org.gnome.SettingsDaemon.Power.Keyboard` proxy (same interface, path and
+  value mapping as stock `status/backlight.js` `DiscreteItem`; read it). Segment count =
+  the proxy's `Steps` − 1 (level 0 = off); if `Steps` is unknown or > 10, draw the volume-
+  style slider pill at the keyboard-backlight position instead. Filled segments = the
+  OSD's level mapped to that count.
+- Generic pills take no clicks except hover-hold.
+- Every signal on a stock item is connected with `connectObject(…, this)` and disconnected
+  on hide and in `disable()`; tolerate stock items being destroyed (`destroy` handler).
+
+## Layout (all dp; mirror left/right in RTL)
+All OSDs: panel color, shadow `0 10px 50px rgba(0,0,0,0.25)`, text onSurface.
+Top offsets count from the monitor's top plus `Main.panel.height` on the primary monitor
+(just the monitor top elsewhere). Bottom ones are 12 above the taskbar's full-height top
+edge in the user session when the taskbar is enabled on that monitor (currently every
+monitor), calculated from monitor geometry regardless of auto-hide. Otherwise they are
+48 above the monitor's bottom edge, including on the lock and login screens; centered
+horizontally on the monitor (amended 2026-11-08).
+
+| OSD | Position | Content |
+|---|---|---|
+| Volume | top right, 24 from the right edge, 8 below the top bar (same top as brightness) | pill 56 tall, width 364, radius 28, padding 0 4 0 12, spacing 4: slider (x_expand) + "Sound settings" button: 32 circle (surfaceContainerHighest) with the 18px `icons/tune-symbolic.svg` (as the QS audio button loads it), centered in a 48×48 transparent target, 8% hover layer on the circle |
+| Brightness | top right, 24 from the right edge, 8 below the top bar | 364 wide, padding 8 12, radius 24, spacing 12: same slider + Night Light button: 40 circle, tile fill (off) / accent fill + onPrimary icon (on), `night-light-symbolic` 20px |
+| Keyboard backlight | bottom center | pill radius 48, padding 8 6; icon 22px with padding 0 10 then one segment per level: 52×40, margin 0 2, radius 4, first segment 28 on its outer corners, last segment 28 on its outer corners; filled = accent, empty = tile |
+| Generic | bottom center | 56 tall pill, radius 28, padding 0 24 0 8, spacing 12: 40 accent circle with the 20px icon in onPrimary, then the label 14px weight 600. No label → just the circle with padding 0 8 |
+
+Muted volume (icon `audio-volume-muted-*` or level 0): fill and thumb keep the accent; the
+24px icon shows the muted glyph (it's the given icon).
+
+## Probe
+In `tools/probe/probe-ext/extension.js` add an OSD step: call
+`Main.osdWindowManager.showAll` with a volume icon (level 0.5, max 1), then a brightness
+icon, `keyboard-brightness-symbolic` (level 0.66), and `airplane-mode-symbolic` with label
+"Airplane mode"; after each, check the visible Andromeda OSD's kind, its position against the
+table, and that no stock `OsdWindow` is visible. Check hover-hold by calling the enter/leave
+handlers, `hideAll()`, then disable → `showAll` shows the stock OSD again → re-enable. Don't
+click Night Light or set backlight/volume in the probe (they write real settings).
+`PROBE_MODE=shots` saves `osd-volume.png`, `osd-brightness.png`, `osd-keyboard.png`,
+`osd-generic.png`. Also run it with `SESSION_MODE=gdm` once (no Sound settings button). No
+JS ERROR / CRITICAL.
+
+## Rev 1 — inset slider icons and opaque OSDs (user, 2026-11-11)
+
+Brightness and volume use the Material 3 Expressive inset-icon placement. This supersedes
+the original shared-slider paragraph's icon position for OSDs only; Quick Settings keeps
+its existing end-of-track placement (`iconAtStart: false`).
+
+- With `iconAtStart: true`, keep the icon at the active track's start, inset by 6 dp, in
+  onPrimary while `activeEnd >= iconWidth + 2 * padding`. Otherwise place it at
+  `restStart + padding` in the inactive track's rest color. It follows the thumb immediately
+  while on that side, including at 0%, without intersecting the thumb. If the inactive track
+  also cannot contain the icon plus both insets, keep it in the active track. Mirror in RTL.
+- Switching sides keeps the existing 75 ms fade out, move, fade in. Keep opacity at zero
+  until allocation places the icon on its new side, so it cannot flash at the old position.
+  Place the icon in `SliderOverlayLayout.vfunc_allocate` alongside the fill, thumb and rest;
+  defer class changes and animations through `onIconPlaced`, with no relayout from allocation.
+- Apply this to the slider's glyph, including the volume speaker glyph, rather than any
+  separate OSD button. Both brightness and volume use the same `iconAtStart: true`
+  constructor. Keyboard brightness currently uses segments; generic OSDs use an icon and
+  optional label. Neither uses this slider layout.
+
+Per spec 30 Revs 8/9, every OSD stays opaque and unblurred with `popup-blur-enabled` on or
+off, dynamic color on or off, and in light or dark. This includes third-party calls through
+`Main.osdWindowManager.show` / `showAll` (Caffeine-style icon-only displays), and stock
+`.osd-window` actors when the OSD feature is off. No blur effect or `chromeos-blur` class.
+The Googlebook fill is the opaque secondary tone 80 in light / 20 in dark; `panel` already
+resolves to this solid color and does not depend on overview or blur state. The no-palette
+fallbacks are `#c8cba6` / `#30331d` for both Andromeda and stock OSDs.
+
+**Audit:** OSDs already had no blur callers, and the dynamic panel plus Andromeda's fallback
+fills were opaque. Stock's no-palette fill was also opaque, but used GNOME gray in both
+schemes; it now shares the Googlebook fallback. The dynamic stock selector also matches the
+light fallback selector so the generated palette wins at equal specificity.
+
+**Probe:** the OSD step checks brightness and volume at 0, 0.05, 0.1, 0.5 and 1 in LTR and
+RTL: no icon/thumb intersection, correct track and inset, matching color class, and no
+fade-in at the old position. The appearance matrix checks all OSD kinds, a Caffeine-style
+icon-only `show` call, and the stock fallback for both blur values, both schemes and both
+dynamic-colour values (the greeter uses its forced exported scheme). Shots mode adds
+`osd-brightness-low.png` and `osd-volume-low.png`. These checks never change volume,
+brightness, Night Light or keyboard backlight. Runtime and screenshot checks await a host
+probe run; only static checks can run in this worktree's sandbox.
+## Rev 2 — Direct dragging and deferred backend levels (user, 2026-11-11)
+
+Volume and brightness keep the initial 250 ms press jump, then set fill progress directly on
+every pointer motion. While dragging, target slider notifications and `show()` level updates
+retain only the latest backend value without moving the OSD slider. Ignore the direct echo
+of our own target write; on release apply the queued level with the normal ease and without
+writing it back to the target. Keep volume's `_inDrag` and release feedback behavior.
+Check GObject signal metadata before watching optional targets: `stream-updated` belongs to
+volume's StreamSlider subclass and is absent on a plain QuickSlider.
+
+The `qsSliderDrags` probe (also in `PROBE_MODE=qs-note`) drives both kinds in ten steps with stub
+targets, checks thumb/fill geometry and injects late levels during every step. Brightness uses
+a plain QuickSlider; the volume fixture supplies the stream signal, icon and release feedback
+interface. Both must enable OSD interaction without forcing reactivity in the probe. No backlight
+or audio hardware is required. Runtime validation is pending outside the sandbox.

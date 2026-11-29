@@ -1,0 +1,376 @@
+// No display, Shell, D-Bus or settings writes: node tools/overview-transition-test.js
+/* global require, __dirname */
+const fs = require('fs');
+const path = require('path');
+const assert = require('assert/strict');
+const source = fs.readFileSync(path.join(__dirname, '../features/desksOverview.js'), 'utf8');
+const plain = source.replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
+const noop = () => {};
+
+class Signals {
+    constructor() { this.signals = new Map(); this.nextId = 1; }
+    connect(name, callback, owner = null) {
+        const id = this.nextId++;
+        this.signals.set(id, {name, callback, owner});
+        return id;
+    }
+    disconnect(id) { assert(this.signals.delete(id), 'disconnect a live signal'); }
+    connectObject(...args) {
+        const owner = args.pop();
+        for (let i = 0; i < args.length; i += 2)
+            this.connect(args[i], args[i + 1], owner);
+    }
+    disconnectObject(owner) {
+        for (const [id, signal] of this.signals) {
+            if (signal.owner === owner)
+                this.signals.delete(id);
+        }
+    }
+    emit(name) {
+        for (const signal of [...this.signals.values()]) {
+            if (signal.name === name)
+                signal.callback(this);
+        }
+    }
+}
+
+function fixture() {
+    const timers = new Map(), laters = new Map();
+    let nextId = 1;
+    const stage = Object.assign(new Signals(), {queue_redraw: noop});
+    const world = {stage, compositor: {get_laters: () => ({
+        add(_type, callback) { const id = nextId++; laters.set(id, callback); return id; },
+        remove(id) { assert(laters.delete(id), 'remove a live later'); },
+    })}, workspace_manager: Object.assign(new Signals(), {get_active_workspace_index: () => 0}), display: new Signals()};
+    const glib = {SOURCE_REMOVE: false, PRIORITY_DEFAULT: 0,
+        timeout_add(_priority, delay, callback) {
+            const id = nextId++;
+            timers.set(id, {delay, callback});
+            return id;
+        },
+        source_remove(id) { assert(timers.delete(id), 'remove a live timeout'); }};
+    const state = Object.assign(new Signals(), {value: 0, gestureInProgress: false, transition: null,
+        get_transition: () => state.transition,
+        getStateTransitionParams() {
+            return {currentState: this.value, transitioning: this.get_transition('value') !== null || this.gestureInProgress};
+        },
+        remove_transition() {
+            const transition = this.transition;
+            this.transition = null;
+            transition?.stop();
+        },
+        ease(target, params) {
+            state.transition = {starts: 0, playing: true,
+                get_interval: () => ({peek_final_value: () => target}),
+                pause() { this.playing = false; }, rewind: noop,
+                is_playing() { return this.playing; },
+                start() { this.playing = true; this.starts++; },
+                stop() { params.onStopped?.(false); },
+                complete() {
+                    assert(this.playing, 'only a running transition can complete');
+                    state.value = target;
+                    state.transition = null;
+                    params.onStopped?.(true);
+                }};
+        }});
+    const controls = Object.assign(new Signals(), {
+        _stateAdjustment: state, _workspacesDisplay: {_workspacesViews: [], _swipeTracker: new Signals(),
+            allocate(box) {
+                assert(box, 'workspace allocation must receive a cached box');
+                this.lastAllocation = box;
+            }},
+        _searchEntry: {}, _searchEntryBin: {},
+        _searchController: Object.assign(new Signals(), {_text: {set_input_interceptor: noop}}), dash: {},
+        _updateThumbnailsBox() { assert(!controls.destroyed, 'never update disposed controls'); },
+        queue_relayout: noop,
+        prepareToEnterOverview: noop,
+        // Stock captures both progress values before stopping the hide ease,
+        // whose onStopped runs before gestureInProgress becomes true.
+        gestureBegin(tracker) {
+            const progress = state.value;
+            const transition = state.get_transition('value');
+            const cancelProgress = transition ? transition.get_interval().peek_final_value() : Math.round(progress);
+            state.remove_transition('value');
+            tracker.confirmSwipe(1000, [0, 1, 2], progress, cancelProgress);
+            this.prepareToEnterOverview();
+            state.gestureInProgress = true;
+        },
+    });
+    // Model stock's completion contract: hide during SHOWING waits for _showDone.
+    class Overview extends Signals {
+        constructor() {
+            super();
+            this.visible = this.visibleTarget = this.animationInProgress = this._shown = false;
+            this._shownState = 'HIDDEN';
+            this.modalCount = 0;
+        }
+        show() {
+            if (this._shown)
+                return;
+            this._shown = true;
+            if (this.visible || this.animationInProgress)
+                return;
+            this.visible = this.visibleTarget = this.animationInProgress = true;
+            this.modalCount = 1;
+            this._changeShownState('SHOWING');
+            state.ease(1, {onStopped: () => this._showDone()});
+        }
+        hide() {
+            this._shown = false;
+            if (!this.visible || this.animationInProgress)
+                return;
+            this.visibleTarget = false;
+            this.animationInProgress = true;
+            this._changeShownState('HIDING');
+            state.ease(0, {onStopped: () => this._hideDone()});
+        }
+        _changeShownState(value) {
+            this._shownState = value;
+            this.emit({SHOWING: 'showing', SHOWN: 'shown', HIDING: 'hiding', HIDDEN: 'hidden'}[value]);
+        }
+        _showDone() {
+            this.animationInProgress = false;
+            this._changeShownState('SHOWN');
+            if (!this._shown)
+                this.hide();
+        }
+        _hideDone() {
+            this.visible = this.animationInProgress = false;
+            this.modalCount = 0;
+            Main.layoutManager.hideOverview();
+            this._changeShownState('HIDDEN');
+        }
+    }
+    const overview = new Overview();
+    const workspaceBoxes = new Map([0, 1, 2].map(value => [value, {state: value}]));
+    const Main = {overview, panel: {}, layoutManager: Object.assign(new Signals(), {
+        monitors: [{}], overviewGroup: new Signals(), removeChrome: noop,
+        hideOverview() {
+            // Unmapping can synchronously allocate. Stock only interpolates
+            // while transitioning; otherwise it looks up an integer cache key.
+            const {currentState, transitioning} = state.getStateTransitionParams();
+            controls._workspacesDisplay.allocate(transitioning ? {state: currentState} : workspaceBoxes.get(currentState));
+        },
+    })};
+    const dependencies = {Main, global: world, GLib: glib, Meta: {LaterType: {BEFORE_REDRAW: 0}},
+        GObject: {registerClass: klass => klass}, St: {Widget: class {},
+            Settings: {get: () => ({enable_animations: true, slow_down_factor: 1})}, ReducedMotion: {REDUCE: 1}},
+        motionTime: ms => ms, setTimelineBezier: noop, easeAdjustment: noop, STANDARD_ACCELERATE: []};
+    const UI = new Function(...Object.keys(dependencies), `${plain}\nreturn DesksOverview;`)(...Object.values(dependencies));
+    const ui = new UI({_windows: {}, _mutterSettings: new Signals(), _wmSettings: new Signals()},
+        {_features: new Map()}, new Signals());
+    const restores = [];
+    Object.assign(ui, {_enabled: true, _windowParents: {destroy() {}}, _adjustment: state, _controls: controls, _patches: [],
+        _injections: {
+            overrideMethod(target, name, create) {
+                const descriptor = Object.getOwnPropertyDescriptor(target, name);
+                restores.push(() => descriptor ? Object.defineProperty(target, name, descriptor) : delete target[name]);
+                target[name] = create(target[name]);
+            }, clear() { restores.reverse().forEach(restore => restore()); },
+        },
+        _chrome: Object.assign(new Signals(), {remove_transition: noop}),
+        _fill: Object.assign(new Signals(), {remove_transition: noop}),
+        _halfOpacity: Object.assign(new Signals(), {remove_transition: noop}),
+        _scroll: Object.assign(new Signals(), {remove_transition: noop}), _theme: new Signals(), _powerSaver: {destroy: noop},
+        _tooltip: {hide: noop, destroy: noop}, _backgrounds: [],
+    });
+    for (const name of ['_cards', '_names', '_strips', '_thumbnails', '_thumbnailMembership', '_thumbnailAdds',
+        '_geometry', '_workAreas', '_thumbnailHeights', '_thumbnailScales', '_clips', '_windowDrags'])
+        ui[name] = new Map();
+    for (const name of ['_cardViews', '_hoverCards', '_pendingCards', '_thumbnailClips'])
+        ui[name] = new Set();
+    for (const name of ['_ensureThumbnails', '_stopClips', '_syncClips', '_syncSearch', '_settleChrome', '_hideChrome',
+        '_cancelDeskDrag', '_stopRemovalGlides', '_stopDeskEntries', '_hideTooltip', '_removeDeskDragFilter',
+        'stopRemovalAnimations', '_removeSwipeFilter', '_restoreWindowDrags', '_unsubscribe'])
+        ui[name] = noop;
+    const wire = (start, end) => {
+        const a = source.indexOf(start), b = source.indexOf(end, a);
+        assert(a >= 0 && b > a, start);
+        new Function(...Object.keys(dependencies), 'feature', 'display', source.slice(a, b))
+            .call(ui, ...Object.values(dependencies), ui, controls._workspacesDisplay);
+    };
+    wire("        for (const name of ['show', 'hide'])", '        // ControlsManager.prepareToEnterOverview');
+    wire("        this._patch(this._controls, 'gestureBegin'", "        this._patch(this._controls, 'gestureProgress'");
+    wire("        Main.overview.connectObject('showing', () => {", "        Main.layoutManager.overviewGroup.connectObject('button-release-event'");
+    wire("        this._controls.connectObject('destroy', () => {", '        // Keep the entry out');
+    ui._wrapStateEase('ease');
+    const paint = () => stage.emit('after-paint');
+    const redraw = () => {
+        for (const [id, callback] of [...laters]) {
+            laters.delete(id);
+            callback();
+        }
+    };
+    // The opening hold's safety net is 500 ms; the existing hide hand-off is 100 ms.
+    const expire = (expected = 500) => {
+        assert.equal(timers.size, 1, 'exactly one bounded hand-off');
+        for (const [id, {delay, callback}] of [...timers]) {
+            assert.equal(delay, expected, 'deadline is independent of animation speed');
+            timers.delete(id);
+            callback();
+        }
+    };
+    const released = () => {
+        assert.equal(stage.signals.size + laters.size + timers.size, 0, 'all hold resources released');
+        assert(!ui._heldTransition && !ui._pendingHideDone);
+    };
+    const finishHide = () => {
+        state.transition.complete();
+        expire(100);
+        assert(!overview.visible && !overview.animationInProgress && overview.modalCount === 0);
+        released();
+    };
+    return {ui, overview, state, controls, stage, timers, laters, paint, redraw, expire, released, finishHide};
+}
+
+{
+    const f = fixture();
+    f.overview.show();
+    const opening = f.state.transition;
+    assert(!opening.playing && f.overview.animationInProgress);
+    f.paint();
+    assert(!opening.playing, 'leave the paint stack before starting the clock');
+    f.redraw();
+    assert.equal(opening.starts, 1);
+    f.released();
+    opening.complete();
+    assert(f.overview.visible && !f.overview.animationInProgress);
+    f.overview.hide();
+    f.state.transition.complete();
+    assert(f.overview.visible && f.overview.animationInProgress, 'hide owns one final painted frame');
+    f.paint(); f.redraw();
+    assert(!f.overview.visible && !f.overview.animationInProgress && f.overview.modalCount === 0);
+    f.released();
+}
+
+for (const taskbar of [false, true]) {
+    const f = fixture();
+    f.ui._taskbarEnabled = taskbar;
+    f.overview.show();
+    f.expire();
+    f.state.transition.complete();
+    f.overview.hide();
+    f.state.value = 0.37;
+    let confirmed = false, prepared = false;
+    f.controls.prepareToEnterOverview = () => {
+        assert.equal(f.overview._shownState, 'HIDDEN', 'hide completes before rebuilding views');
+        assert.equal(f.state.value, 0, 'unmap sees HIDDEN before the new gesture starts');
+        assert(!f.state.gestureInProgress);
+        prepared = true;
+    };
+    f.controls.gestureBegin({confirmSwipe(distance, points, progress, cancelProgress) {
+        assert.equal(distance, 1000);
+        assert.deepEqual(points, taskbar ? [0, 1] : [0, 1, 2]);
+        assert.equal(progress, 0.37, 'stock retains the progress captured before cancellation');
+        assert.equal(cancelProgress, 0, 'stock retains the interrupted hide target');
+        assert.equal(f.controls._workspacesDisplay.lastAllocation.state, 0);
+        confirmed = true;
+    }});
+    assert(confirmed && prepared && f.state.gestureInProgress);
+    assert.equal(f.state.get_transition('value'), null);
+    assert(!f.ui._preparingGesture && f.ui._workspaceScrollLocked, 'new gesture keeps its scroll ownership');
+    f.released();
+}
+
+for (const dirty of ['overview later', 'windows later', 'opacity', 'thumbnail state', 'no paint', 'no later']) {
+    const f = fixture();
+    if (dirty === 'overview later') f.ui._later = 73;
+    if (dirty === 'windows later') f.ui._feature._windows._later = 73;
+    if (dirty === 'opacity') f.ui._feature._windows._opacityDirty = true;
+    if (dirty === 'thumbnail state') f.ui._thumbnails.set({_updateStateId: 73}, 1);
+    f.overview.show();
+    const opening = f.state.transition;
+    if (dirty !== 'no paint') {
+        for (let i = 0; i < 5; i++) f.paint();
+    }
+    assert(!opening.playing, `${dirty} reproduces the paused opening`);
+    f.expire();
+    assert.equal(opening.starts, 1, `${dirty} cannot prevent overview completion`);
+    f.paint(); f.redraw();
+    assert.equal(opening.starts, 1, 'late paint cannot restart the transition');
+    opening.complete();
+    assert(!f.overview.animationInProgress);
+    f.overview.hide();
+    f.finishHide();
+}
+
+for (const phase of ['paint', 'later']) {
+    const f = fixture();
+    f.overview.show();
+    const opening = f.state.transition;
+    if (phase === 'later') f.paint();
+    f.overview.hide();
+    assert(opening.playing, 'hide releases the open that stock is waiting to complete');
+    f.released();
+    opening.complete();
+    assert.equal(f.overview._shownState, 'HIDING');
+    f.finishHide();
+}
+
+for (const phase of ['paint', 'later']) {
+    for (const action of ['disable', 'destroy', 'hiding', 'hidden']) {
+        const f = fixture();
+        f.overview.show();
+        const opening = f.state.transition;
+        const oldTimeout = [...f.timers.values()][0].callback;
+        if (phase === 'later') f.paint();
+        if (action === 'disable') f.ui.disable();
+        else if (action === 'destroy') {
+            f.controls.emit('destroy');
+            f.controls.destroyed = true;
+        } else f.overview.emit(action);
+        f.released();
+        assert.equal(opening.starts, action === 'disable' ? 1 : 0, `${action} releases ownership correctly`);
+        oldTimeout();
+        f.released();
+    }
+}
+
+{
+    const f = fixture();
+    f.overview.show();
+    const previous = f.state.transition;
+    f.paint();
+    const oldLater = [...f.laters.values()][0];
+    const oldTimeout = [...f.timers.values()][0].callback;
+    f.state.ease(1, {});
+    assert.equal(previous.starts, 0, 'replacement cancels without restarting the retired transition');
+    // Install a fresh hold; callbacks already queued by the former owner cannot release it.
+    f.state.value = 0;
+    f.state.ease(1, {});
+    const current = f.state.transition;
+    oldLater(); oldTimeout();
+    assert(!current.playing && f.ui._heldTransition === current);
+    f.expire();
+    assert.equal(current.starts, 1);
+    f.released();
+}
+
+{
+    const f = fixture();
+    f.overview.show();
+    const opening = f.state.transition;
+    f.controls._updateThumbnailsBox = () => { throw new Error('layout failure'); };
+    assert.throws(() => f.ui._releaseFirstFrame(), /layout failure/);
+    assert(opening.playing, 'a layout exception cannot strand stock completion');
+    f.released();
+}
+
+for (const phase of ['primary', 'secondary']) {
+    const f = fixture();
+    const cancel = () => f.ui._releaseFirstFrame();
+    if (phase === 'primary') {
+        let updates = 0;
+        f.controls._updateThumbnailsBox = () => {
+            if (++updates === 1) cancel();
+        };
+    } else {
+        f.controls._workspacesDisplay._workspacesViews.push({_updateThumbnailParams: cancel});
+    }
+    f.overview.show();
+    assert(f.state.transition.playing, 'a synchronous setup callback can release the hold');
+    f.released();
+    assert.equal(f.state.transition.starts, 1, `${phase} setup cannot install orphan paint handlers after release`);
+}
+
+console.log('overview-transition: PASS (bounded opens/hides, dirty setup, no paint/later, hide during open, swipe interruption, replacement and teardown)');

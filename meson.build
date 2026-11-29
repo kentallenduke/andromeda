@@ -1,0 +1,191 @@
+project('andromeda', version: '1', meson_version: '>= 1.3.0',
+  license: 'GPL-3.0-only')
+
+if get_option('prefix') != '/usr'
+  error('Andromeda installs into /usr only; configure with --prefix=/usr')
+endif
+
+fs = import('fs')
+connect_option = get_option('connect')
+if not connect_option.disabled()
+  cargo = find_program('cargo', required: connect_option.enabled())
+  have_vendor = fs.is_dir('connect/vendor')
+  if not have_vendor and connect_option.enabled()
+    error('Andromeda Connect needs its vendored crates. Run tools/vendor-connect.sh first (it needs a network connection and cargo), or configure with -Dconnect=disabled to build without Swoop Share and Phone Link.')
+  endif
+endif
+
+if not find_program('gdm', '/usr/sbin/gdm', required: false).found()
+  warning('GDM is not installed. Andromeda needs GDM as the login manager and turns itself off without it.')
+endif
+
+python = find_program('python3')
+glib_compile_schemas = find_program('glib-compile-schemas')
+datadir = get_option('prefix') / get_option('datadir')
+libexecdir = get_option('prefix') / get_option('libexecdir')
+extension_dir = datadir / 'gnome-shell/extensions/andromeda@kent'
+helper_dir = libexecdir / 'andromeda'
+wifi_direct_dir = '/usr/libexec/andromeda'
+
+# Use the helper's traversal and exclusions, including symlink checks, verbatim.
+manifest = run_command(python, '-I', files('packaging/extension-files.py'),
+  meson.project_source_root(), check: true).stdout().strip().split('\n')
+foreach entry : manifest
+  fields = entry.split('\t')
+  if fields[0] == 'directory'
+    install_emptydir(extension_dir / fields[1], install_mode: 'rwxr-xr-x')
+  else
+    install_data(fields[1], install_dir: extension_dir / fs.parent(fields[1]),
+      install_mode: fields[0], follow_symlinks: true)
+    if fields[2] == 'sound'
+      install_data(fields[1], install_dir: datadir / fs.parent(fields[1]),
+        install_mode: fields[0], follow_symlinks: true)
+    endif
+  endif
+endforeach
+meson.add_install_script(python, '-I', files('packaging/compile-schemas.py'),
+  glib_compile_schemas, extension_dir, datadir / 'sounds/andromeda-os')
+
+paths = configuration_data()
+paths.set('ADMIN_HELPER', libexecdir / 'andromeda-admin')
+paths.set('EXTENSION_DIR', extension_dir)
+# lib/greeterTheme.js reads this fixed system path, regardless of the install
+# prefix. The helper creates the assets only when GDM is configured.
+paths.set('GREETER_ASSETS_DIR', '/usr/share/andromeda/greeter')
+install_emptydir('/usr/share/andromeda', install_mode: 'rwxr-xr-x')
+install_emptydir('/var/lib/andromeda', install_mode: 'rwxr-xr-x')
+configure_file(input: 'packaging/gdm-helper-path.in', output: 'gdm-helper-path',
+  configuration: paths, install_dir: extension_dir, install_mode: 'rw-r--r--')
+paths_file = configure_file(input: 'packaging/paths.json.in', output: 'paths.json',
+  configuration: paths)
+install_data(paths_file, install_dir: extension_dir, install_mode: 'rw-r--r--')
+install_data(paths_file, install_dir: helper_dir, install_mode: 'rw-r--r--')
+configure_file(input: 'helper/io.github.kentallenduke.Andromeda.policy',
+  output: 'io.github.kentallenduke.Andromeda.policy',
+  command: [python, '-I', files('packaging/policy.py'), '@INPUT@', '@OUTPUT@',
+    libexecdir / 'andromeda-admin'],
+  install_dir: datadir / 'polkit-1/actions', install_mode: 'rw-r--r--')
+
+# Browser native messaging and external extension discovery use fixed Linux paths.
+stash_host_name = 'io.github.kentallenduke.andromeda_stash.json'
+stash_chromium_id = 'capgaddkbamplhgooopknikmbilgjdgd'
+stash_firefox_id = 'andromeda-stash@kentallenduke.github.io'
+configure_file(input: 'packaging/stash-host.in', output: 'andromeda-stash-host',
+  configuration: paths, install_dir: '/usr/libexec/andromeda', install_mode: 'rwxr-xr-x')
+chromium_host = configure_file(input: 'packaging/stash-host.json.in', output: 'stash-chromium-host.json',
+  configuration: {'ALLOW_KEY': 'allowed_origins', 'ALLOW_VALUE': 'chrome-extension://' + stash_chromium_id + '/'})
+foreach dir : ['/etc/chromium/native-messaging-hosts', '/etc/opt/chrome/native-messaging-hosts']
+  install_data(chromium_host, rename: stash_host_name, install_dir: dir, install_mode: 'rw-r--r--')
+endforeach
+firefox_host = configure_file(input: 'packaging/stash-host.json.in', output: 'stash-firefox-host.json',
+  configuration: {'ALLOW_KEY': 'allowed_extensions', 'ALLOW_VALUE': stash_firefox_id})
+install_data(firefox_host, rename: stash_host_name,
+  install_dir: get_option('prefix') / get_option('libdir') / 'mozilla/native-messaging-hosts',
+  install_mode: 'rw-r--r--')
+run_command(python, '-I', files('tools/check-browser-packages.py'), check: true)
+if fs.is_file('browser/andromeda-stash.crx')
+  chrome_version = run_command(python, '-I', '-c',
+    'import json, sys; print(json.load(open(sys.argv[1]))["version"])',
+    files('browser/manifest.chromium.json'), check: true).stdout().strip()
+  external = configure_file(input: 'packaging/stash-external.json.in', output: stash_chromium_id + '.json',
+    configuration: {'VERSION': chrome_version})
+  install_data('browser/andromeda-stash.crx', install_dir: '/usr/share/andromeda/browser', install_mode: 'rw-r--r--')
+  foreach dir : ['/usr/share/chromium/extensions', '/usr/share/google-chrome/extensions']
+    install_data(external, install_dir: dir, install_mode: 'rw-r--r--')
+  endforeach
+endif
+if fs.is_file('browser/andromeda-stash.xpi')
+  install_data('browser/andromeda-stash.xpi', rename: stash_firefox_id + '.xpi',
+    install_dir: '/usr/share/mozilla/extensions/{ec8030f7-c20a-464f-9b0e-13a3a9e97384}',
+    install_mode: 'rw-r--r--')
+endif
+
+install_data('helper/andromeda-admin', install_dir: helper_dir,
+  install_mode: 'rwxr-xr-x')
+install_data('helper/andromeda-wifi-direct', 'helper/andromeda-wifi-direct-access',
+  install_dir: wifi_direct_dir, install_mode: 'rwxr-xr-x')
+install_data('helper/49-andromeda-wifi-direct.rules', install_dir: wifi_direct_dir,
+  install_mode: 'rw-r--r--')
+install_data('helper/treehash.py', 'helper/verify.py', 'helper/browser_packages.py',
+  'tools/install-greeter-assets.js', 'lib/greeterTheme.js',
+  install_dir: helper_dir, install_mode: 'rw-r--r--')
+install_symlink('andromeda-admin', install_dir: libexecdir,
+  pointing_to: 'andromeda/andromeda-admin')
+meson.add_install_script(python, '-I', libexecdir / 'andromeda-admin', 'migrate-wifi-direct',
+  skip_if_destdir: true)
+
+if not connect_option.disabled()
+  if cargo.found() and have_vendor
+    # Cargo discovers .cargo/config.toml relative to cwd, even with --manifest-path.
+    # The wrapper also copies the binary to the declared Meson target output.
+    custom_target('andromeda-connectd',
+      output: 'andromeda-connectd',
+      command: [python, files('tools/build-connect.py'), cargo,
+        meson.project_source_root() / 'connect', meson.current_build_dir(), '@OUTPUT@'],
+      build_always_stale: true,
+      build_by_default: true,
+      install: true, install_dir: libexecdir, install_mode: 'rwxr-xr-x')
+    connect_paths = configuration_data()
+    connect_paths.set('LIBEXECDIR', libexecdir)
+    configure_file(input: 'data/dbus-1/services/org.gnome.Andromeda.Connect.service.in',
+      output: 'org.gnome.Andromeda.Connect.service', configuration: connect_paths,
+      install_dir: datadir / 'dbus-1/services')
+    systemd = dependency('systemd', required: false)
+    systemd_user_dir = get_option('prefix') / 'lib/systemd/user'
+    if systemd.found()
+      systemd_user_dir = systemd.get_variable(pkgconfig: 'systemduserunitdir',
+        default_value: systemd_user_dir)
+    endif
+    configure_file(input: 'data/systemd/user/andromeda-connectd.service.in',
+      output: 'andromeda-connectd.service', configuration: connect_paths,
+      install_dir: systemd_user_dir, install_mode: 'rw-r--r--')
+    install_data('data/systemd/user/andromeda-wifi-direct-add.service',
+      'data/systemd/user/andromeda-wifi-direct-del.service',
+      install_dir: systemd_user_dir, install_mode: 'rw-r--r--')
+    install_data('data/firewalld/andromeda-quickshare.xml',
+      install_dir: get_option('prefix') / 'lib' / 'firewalld' / 'zones')
+    install_data('data/NetworkManager/50-andromeda-quickshare.conf',
+      install_dir: '/etc/NetworkManager/conf.d', install_mode: 'rw-r--r--')
+    meson.add_install_script('sh', '-c', '''
+      if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+        firewall-cmd --reload >/dev/null 2>&1 ||
+          echo 'Warning: could not reload the Swoop Share firewall zone.' >&2
+      fi
+    ''', skip_if_destdir: true)
+  else
+    warning('Skipping Andromeda Connect: cargo or connect/vendor is missing (connect=auto). Swoop Share, Phone Link and Wi-Fi Direct will be unavailable.')
+  endif
+endif
+
+cursors_option = get_option('cursors')
+if not cursors_option.disabled()
+  cursor_manifest = files('cursors/cursors.json')
+  cursor_sources = run_command(python, '-I', '-c', '''
+import cairo, gi, numpy, PIL
+from pathlib import Path
+import sys
+
+gi.require_version('Rsvg', '2.0')
+gi.require_foreign('cairo')
+from gi.repository import Rsvg
+
+svg_dir = Path(sys.argv[1]).with_name('svg')
+print('\n'.join(str(path) for path in sorted(svg_dir.glob('*.svg'))))
+''', cursor_manifest, check: false)
+  if cursor_sources.returncode() == 0
+    cursor_builder = files('cursors/build.py')
+    cursor_theme = custom_target('andromeda-cursors',
+      input: [cursor_manifest, files(cursor_sources.stdout().strip().split('\n'))],
+      output: 'Andromeda',
+      command: [python, '-I', cursor_builder, '--out', '@OUTPUT@'],
+      build_by_default: true)
+    meson.add_install_script(python, '-I', files('packaging/install-cursors.py'),
+      cursor_theme, datadir / 'icons/Andromeda')
+  else
+    cursor_error = 'The Andromeda cursor theme needs python3-cairo python3-gobject librsvg2 python3-numpy python3-pillow.'
+    if cursors_option.enabled()
+      error(cursor_error)
+    endif
+    warning('Skipping the cursor theme. ' + cursor_error)
+  endif
+endif

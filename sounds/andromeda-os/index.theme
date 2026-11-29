@@ -1,0 +1,8 @@
+[Sound Theme]
+Name=Andromeda OS
+Comment=Original sounds of Andromeda OS
+Inherits=freedesktop
+Directories=stereo
+
+[stereo]
+OutputProfile=stereo

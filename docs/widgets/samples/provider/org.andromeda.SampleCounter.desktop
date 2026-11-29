@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Sample Counter
+Comment=A sample Andromeda widget provider
+Icon=accessories-calculator
+Exec=gjs -m @APP@
+DBusActivatable=true
+X-Andromeda-Widgets=counter;
+
+[X-Andromeda-Widget counter]
+Name=Counter
+Description=A counter with a configurable step size
+Spans=2x2
+MinSpans=2x1
+MaxSpans=4x4
+Preview=widgets/counter-preview.json

@@ -1,0 +1,466 @@
+.andromeda-test-panel-pill {
+    spacing: 6px;
+    padding: 0 10px;
+    height: 24px;
+    border-radius: 12px;
+    background-color: -st-accent-color;
+    color: -st-accent-fg-color;
+    font-size: 9.75pt;
+    font-weight: 500;
+}
+
+/* St sizes describe the content box: 480×440 plus 40px padding is 560×520. */
+.modal-dialog.andromeda-test-dialog.andromeda-test-dialog {
+    width: 480px;
+    min-width: 480px;
+    max-width: 480px;
+    height: 440px;
+    min-height: 440px;
+    max-height: 440px;
+    padding: 40px;
+    border: none;
+    border-radius: 28px;
+    spacing: 0;
+    background-color: #f7f7f8;
+    color: #1b1b1f;
+    font-family: inherit;
+    font-size: 11.25pt;
+    box-shadow: none;
+}
+
+.modal-dialog.andromeda-test-dialog.andromeda-test-dialog.andromeda-test-dark {
+    background-color: #1e1e22;
+    color: #e5e5ea;
+}
+
+.modal-dialog.andromeda-test-dialog.andromeda-test-dialog .modal-dialog-content-box {
+    padding: 0;
+    margin: 0;
+    spacing: 16px;
+    max-width: 480px;
+    color: #1b1b1f;
+}
+
+.modal-dialog.andromeda-test-dialog.andromeda-test-dialog.andromeda-test-dark .modal-dialog-content-box {
+    color: #e5e5ea;
+}
+
+.andromeda-test-dialog .andromeda-test-scroll {
+    min-height: 0;
+    padding: 0;
+    background-color: transparent;
+    color: #1b1b1f;
+}
+
+.andromeda-test-dialog.andromeda-test-dark .andromeda-test-scroll {
+    background-color: transparent;
+    color: #e5e5ea;
+}
+
+.andromeda-test-dialog.andromeda-test-dialog .andromeda-test-scroll StScrollBar {
+    min-width: 6px;
+    padding: 0 0 0 8px;
+    margin: 0;
+    background-color: transparent;
+}
+
+.andromeda-test-dialog.andromeda-test-dialog .andromeda-test-scroll StScrollBar StBin#trough {
+    background-color: rgba(128, 128, 128, 0.24);
+    border-radius: 3px;
+}
+
+.andromeda-test-dialog.andromeda-test-dialog .andromeda-test-scroll StScrollBar > .vhandle {
+    background-color: -st-accent-color;
+    border-radius: 3px;
+    min-height: 48px;
+    box-shadow: none;
+}
+
+.andromeda-test-dialog .andromeda-test-body-box {
+    spacing: 16px;
+    color: #1b1b1f;
+}
+
+.andromeda-test-dialog.andromeda-test-dark .andromeda-test-body-box {
+    color: #e5e5ea;
+}
+
+.andromeda-test-dialog .andromeda-test-title {
+    font-size: 22.5pt;
+    -andromeda-line-height: 1.2em;
+    font-weight: 400;
+    color: #1b1b1f;
+}
+
+.andromeda-test-dialog.andromeda-test-dark .andromeda-test-title {
+    color: #e5e5ea;
+}
+
+.andromeda-test-dialog .andromeda-test-count {
+    font-size: 9pt;
+    font-weight: 600;
+    color: #55555c;
+}
+
+.andromeda-test-dialog .andromeda-test-body {
+    font-size: 11.25pt;
+    -andromeda-line-height: 1.5em;
+    color: #55555c;
+}
+
+.andromeda-test-dialog .andromeda-test-small,
+.andromeda-test-dialog .andromeda-test-note {
+    font-size: 9.75pt;
+    -andromeda-line-height: 1.45em;
+    color: #55555c;
+}
+
+.andromeda-test-dialog.andromeda-test-dark .andromeda-test-count,
+.andromeda-test-dialog.andromeda-test-dark .andromeda-test-body,
+.andromeda-test-dialog.andromeda-test-dark .andromeda-test-small,
+.andromeda-test-dialog.andromeda-test-dark .andromeda-test-note {
+    color: #b0b0b8;
+}
+
+.andromeda-test-dialog .andromeda-test-actions {
+    spacing: 8px;
+    color: #1b1b1f;
+}
+
+.andromeda-test-dialog.andromeda-test-dark .andromeda-test-actions {
+    color: #e5e5ea;
+}
+
+.andromeda-test-dialog .andromeda-test-restart-button {
+    spacing: 8px;
+    color: -st-accent-fg-color;
+}
+
+.andromeda-test-dialog .andromeda-test-button {
+    height: 44px;
+    padding: 0 24px;
+    border: none;
+    border-radius: 22px;
+    background-color: #e9e9ec;
+    background-image: none;
+    color: #1b1b1f;
+    font-size: 11.25pt;
+    box-shadow: none;
+}
+
+.andromeda-test-dialog.andromeda-test-dark .andromeda-test-button {
+    background-color: #2c2c31;
+    color: #e5e5ea;
+}
+
+.andromeda-test-dialog .andromeda-test-button.andromeda-test-primary {
+    padding: 0 28px;
+    background-color: -st-accent-color;
+    color: -st-accent-fg-color;
+    font-weight: 500;
+}
+
+.andromeda-test-dialog .andromeda-test-button:focus,
+.andromeda-test-dialog .andromeda-test-button:hover,
+.andromeda-test-dialog .andromeda-test-choice:focus,
+.andromeda-test-dialog .andromeda-test-choice:hover,
+.andromeda-test-dialog .andromeda-test-row:focus,
+.andromeda-test-dialog .andromeda-test-row:hover {
+    box-shadow: inset 0 0 0 2px -st-accent-color;
+}
+
+.andromeda-test-dialog .andromeda-test-button.andromeda-test-primary:focus,
+.andromeda-test-dialog .andromeda-test-button.andromeda-test-primary:hover,
+.andromeda-test-dialog .andromeda-test-choice.andromeda-test-selected:focus,
+.andromeda-test-dialog .andromeda-test-choice.andromeda-test-selected:hover {
+    box-shadow: inset 0 0 0 2px -st-accent-fg-color;
+}
+
+.andromeda-test-dialog .andromeda-test-logo {
+    width: 72px;
+    height: 72px;
+    border-radius: 24px;
+    background-color: -st-accent-color;
+    color: -st-accent-fg-color;
+}
+
+.andromeda-test-dialog .andromeda-test-choice {
+    padding: 20px;
+    border: none;
+    border-radius: 20px;
+    background-color: #e9e9ec;
+    color: #1b1b1f;
+}
+
+.andromeda-test-dialog.andromeda-test-dark .andromeda-test-choice {
+    background-color: #2c2c31;
+    color: #e5e5ea;
+}
+
+.andromeda-test-dialog .andromeda-test-choice.andromeda-test-selected {
+    background-color: -st-accent-color;
+    color: -st-accent-fg-color;
+}
+
+.andromeda-test-dialog .andromeda-test-choice-box {
+    spacing: 16px;
+    color: #1b1b1f;
+}
+
+.andromeda-test-dialog.andromeda-test-dark .andromeda-test-choice-box {
+    color: #e5e5ea;
+}
+
+.andromeda-test-dialog .andromeda-test-choice-icon {
+    width: 48px;
+    height: 48px;
+    border-radius: 16px;
+    background-color: #f7f7f8;
+    color: #1b1b1f;
+}
+
+.andromeda-test-dialog.andromeda-test-dark .andromeda-test-choice-icon {
+    background-color: #1e1e22;
+    color: #e5e5ea;
+}
+
+.andromeda-test-dialog .andromeda-test-selected .andromeda-test-choice-icon {
+    background-color: #ffffff;
+    color: -st-accent-color;
+}
+
+.andromeda-test-dialog .andromeda-test-choice-text {
+    spacing: 4px;
+    color: #1b1b1f;
+}
+
+.andromeda-test-dialog .andromeda-test-choice-heading {
+    spacing: 8px;
+    color: #1b1b1f;
+}
+
+.andromeda-test-dialog .andromeda-test-choice-title {
+    font-size: 12.75pt;
+    font-weight: 600;
+    color: #1b1b1f;
+}
+
+.andromeda-test-dialog .andromeda-test-choice-sub {
+    font-size: 9.75pt;
+    -andromeda-line-height: 1.4em;
+    color: #55555c;
+}
+
+.andromeda-test-dialog.andromeda-test-dark .andromeda-test-choice-text,
+.andromeda-test-dialog.andromeda-test-dark .andromeda-test-choice-heading,
+.andromeda-test-dialog.andromeda-test-dark .andromeda-test-choice-title {
+    color: #e5e5ea;
+}
+
+.andromeda-test-dialog.andromeda-test-dark .andromeda-test-choice-sub {
+    color: #b0b0b8;
+}
+
+.andromeda-test-dialog .andromeda-test-choice.andromeda-test-selected .andromeda-test-choice-text,
+.andromeda-test-dialog .andromeda-test-choice.andromeda-test-selected .andromeda-test-choice-heading,
+.andromeda-test-dialog .andromeda-test-choice.andromeda-test-selected .andromeda-test-choice-title,
+.andromeda-test-dialog .andromeda-test-choice.andromeda-test-selected .andromeda-test-choice-sub {
+    color: -st-accent-fg-color;
+}
+
+.andromeda-test-dialog .andromeda-test-badge {
+    spacing: 4px;
+    padding: 2px 8px;
+    border-radius: 10px;
+    background-color: #ffffff;
+    color: -st-accent-color;
+    font-size: 8.25pt;
+    font-weight: 600;
+}
+
+.andromeda-test-dialog .andromeda-test-rows {
+    spacing: 2px;
+    border-radius: 20px;
+    color: #1b1b1f;
+}
+
+.andromeda-test-dialog.andromeda-test-dark .andromeda-test-rows {
+    color: #e5e5ea;
+}
+
+.andromeda-test-dialog .andromeda-test-row {
+    /* The 40px content minimum plus padding makes a 56px row. */
+    -andromeda-row-min-height: 40px;
+    padding: 8px 20px;
+    border: none;
+    border-radius: 0;
+    background-color: #e9e9ec;
+    color: #1b1b1f;
+    font-size: 10.5pt;
+}
+
+.andromeda-test-dialog .andromeda-test-row.andromeda-test-row-compact {
+    -andromeda-row-min-height: 24px;
+    padding: 8px 20px;
+}
+
+.andromeda-test-dialog.andromeda-test-dark .andromeda-test-row {
+    background-color: #2c2c31;
+    color: #e5e5ea;
+}
+
+.andromeda-test-dialog .andromeda-test-row.andromeda-test-first {
+    border-radius: 20px 20px 0 0;
+}
+
+.andromeda-test-dialog .andromeda-test-row.andromeda-test-last {
+    border-radius: 0 0 20px 20px;
+}
+
+.andromeda-test-dialog .andromeda-test-row.andromeda-test-first.andromeda-test-last {
+    border-radius: 20px;
+}
+
+.andromeda-test-dialog .andromeda-test-row-box {
+    spacing: 14px;
+    color: #1b1b1f;
+}
+
+.andromeda-test-dialog .andromeda-test-row-text {
+    spacing: 2px;
+    color: #1b1b1f;
+}
+
+.andromeda-test-dialog .andromeda-test-row-title {
+    font-size: 10.5pt;
+    color: #1b1b1f;
+}
+
+.andromeda-test-dialog .andromeda-test-row-sub {
+    font-size: 9pt;
+    color: #55555c;
+}
+
+.andromeda-test-dialog .andromeda-test-value {
+    font-size: 9.75pt;
+    color: #55555c;
+}
+
+.andromeda-test-dialog.andromeda-test-dark .andromeda-test-row-box,
+.andromeda-test-dialog.andromeda-test-dark .andromeda-test-row-text,
+.andromeda-test-dialog.andromeda-test-dark .andromeda-test-row-title {
+    color: #e5e5ea;
+}
+
+.andromeda-test-dialog.andromeda-test-dark .andromeda-test-row-sub,
+.andromeda-test-dialog.andromeda-test-dark .andromeda-test-value {
+    color: #b0b0b8;
+}
+
+.andromeda-test-dialog .andromeda-test-status {
+    width: 28px;
+    height: 28px;
+    border-radius: 14px;
+}
+
+.andromeda-test-dialog .andromeda-test-status.andromeda-test-status-ok {
+    background-color: #d7e8c0;
+    color: #1f3d0a;
+}
+
+.andromeda-test-dialog .andromeda-test-status.andromeda-test-status-warn {
+    background-color: #ffe2a8;
+    color: #5c3d00;
+}
+
+.andromeda-test-dialog .andromeda-test-status.andromeda-test-status-error {
+    background-color: #ffdad6;
+    color: #6e0b0b;
+}
+
+.andromeda-test-dialog.andromeda-test-dark .andromeda-test-status.andromeda-test-status-ok {
+    background-color: #27401a;
+    color: #d7e8c0;
+}
+
+.andromeda-test-dialog.andromeda-test-dark .andromeda-test-status.andromeda-test-status-warn {
+    background-color: #4a3600;
+    color: #ffe2a8;
+}
+
+.andromeda-test-dialog.andromeda-test-dark .andromeda-test-status.andromeda-test-status-error {
+    background-color: #5c1a16;
+    color: #ffdad6;
+}
+
+.andromeda-test-dialog .andromeda-test-row .toggle-switch {
+    width: 40px;
+    height: 25px;
+    border-radius: 13px;
+    background-color: #55555c;
+    color: #f7f7f8;
+}
+
+.andromeda-test-dialog.andromeda-test-dark .andromeda-test-row .toggle-switch {
+    background-color: #b0b0b8;
+    color: #1e1e22;
+}
+
+.andromeda-test-dialog .andromeda-test-row .toggle-switch .handle {
+    background-color: #f7f7f8;
+    color: #55555c;
+}
+
+.andromeda-test-dialog.andromeda-test-dark .andromeda-test-row .toggle-switch .handle {
+    background-color: #1e1e22;
+    color: #b0b0b8;
+}
+
+.andromeda-test-dialog .andromeda-test-row .toggle-switch:checked {
+    background-color: -st-accent-color;
+    color: -st-accent-fg-color;
+}
+
+.andromeda-test-dialog .andromeda-test-row .toggle-switch:checked .handle {
+    background-color: -st-accent-fg-color;
+    color: -st-accent-color;
+}
+
+.andromeda-test-dialog .andromeda-test-note.andromeda-test-note-bad {
+    padding: 12px 16px;
+    border-radius: 16px;
+    background-color: #ffdad6;
+    color: #6e0b0b;
+}
+
+.andromeda-test-dialog.andromeda-test-dark .andromeda-test-note.andromeda-test-note-bad {
+    background-color: #5c1a16;
+    color: #ffdad6;
+}
+
+.andromeda-test-dialog .andromeda-test-meter {
+    width: 480px;
+    height: 16px;
+    color: -st-accent-color;
+}
+
+.andromeda-test-dialog.andromeda-test-dark .andromeda-test-meter {
+    color: -st-accent-color;
+}
+
+.andromeda-test-dialog .andromeda-test-dry-run {
+    spacing: 6px;
+    color: #55555c;
+}
+
+.andromeda-test-dialog .andromeda-test-command {
+    font-family: monospace;
+    font-size: 9pt;
+    -andromeda-line-height: 1.4em;
+    color: #55555c;
+}
+
+.andromeda-test-dialog.andromeda-test-dark .andromeda-test-dry-run,
+.andromeda-test-dialog.andromeda-test-dark .andromeda-test-command {
+    color: #b0b0b8;
+}

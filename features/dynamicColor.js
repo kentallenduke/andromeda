@@ -1,0 +1,3669 @@
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import St from 'gi://St';
+
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as Config from 'resource:///org/gnome/shell/misc/config.js';
+import * as LoginManager from 'resource:///org/gnome/shell/misc/loginManager.js';
+import {setDynamicShell, setShellVariant, wantsLightShell} from '../lib/shellStyle.js';
+import {GREETER_ROLES, readGreeterTheme} from '../lib/greeterTheme.js';
+import {exportGreeterBlur, LiveGreeterExport} from '../lib/greeterExport.js';
+import {resolveWallpaper, wallpaperSlideTimeout} from '../lib/wallpaper.js';
+import {cancelImage, decodeImage} from '../lib/widgets/imageData.js';
+import {pixbufFromImage, samplePixbufFallback, withImageFallback} from '../lib/widgets/imagePixbuf.js';
+import {GTK_FILE, GTK_BLOCK_START, GTK_BLOCK_END, LEGACY_GTK_FILES, RELOAD_ICON_THEME,
+    io, identity, identitySync, deleteFile, readTextWithEtag, readText, writeText,
+    syncAppReach, stripAppBlocks, isChromiumWindowClass, readReloadIconTheme,
+    writeReloadIconTheme, restoreReloadIconTheme, removeReloadIconTheme} from '../lib/appColors.js';
+import {WINDOW_FILE, RESTORE_FILE, gtk4WindowCss, gtk3WindowCss, restoreGlyphSvg} from '../lib/appWindowShape.js';
+
+import {Contrast} from '../lib/material-color-utilities/contrast/contrast.js';
+import {MaterialDynamicColors} from '../lib/material-color-utilities/dynamiccolor/material_dynamic_colors.js';
+import {Hct} from '../lib/material-color-utilities/hct/hct.js';
+import {TonalPalette} from '../lib/material-color-utilities/palettes/tonal_palette.js';
+import {QuantizerCelebi} from '../lib/material-color-utilities/quantize/quantizer_celebi.js';
+import {SchemeNeutral} from '../lib/material-color-utilities/scheme/scheme_neutral.js';
+import {SchemeTonalSpot} from '../lib/material-color-utilities/scheme/scheme_tonal_spot.js';
+import {SchemeVibrant} from '../lib/material-color-utilities/scheme/scheme_vibrant.js';
+import {argbFromRgb, lstarFromArgb} from '../lib/material-color-utilities/utils/color_utils.js';
+import {hexFromArgb} from '../lib/material-color-utilities/utils/string_utils.js';
+
+// Android 17 (AOSP frameworks/libs/systemui/monet and external/libmonet) themes the system
+// from the wallpaper: WallpaperColors quantizes it, ColorScheme.getSeedColors() scores the
+// clusters and picks a seed, and a libmonet DynamicScheme (2025 spec, phone platform) turns
+// the seed into palettes and roles. The theme picker's styles map to schemes, and the contrast
+// setting (UiModeManager.getContrast()) to the scheme's contrast level.
+const SCHEMES = {
+    standard: SchemeTonalSpot,
+    vivid: SchemeVibrant,
+    neutral: SchemeNeutral,
+};
+const CONTRAST_LEVELS = {standard: 0, medium: 0.5, high: 1};
+
+// ColorScheme.java
+const GOOGLE_BLUE = 0xff1b6ef3;
+const MIN_CHROMA = 5;
+const ACCENT1_CHROMA = 48;
+// WallpaperColors.java: wallpapers are scaled to 112x112's area, then quantized into
+// between 5 and 128 clusters.
+const EXTRACTION_SIZE = 112;
+
+const ROLES = [
+    'primary', 'onPrimary', 'primaryContainer', 'onPrimaryContainer',
+    'secondary', 'onSecondary', 'secondaryContainer', 'onSecondaryContainer',
+    'tertiary', 'onTertiary', 'tertiaryContainer', 'onTertiaryContainer',
+    'tertiaryFixed', 'onTertiaryFixed',
+    'error', 'onError', 'errorContainer', 'onErrorContainer',
+    'surface', 'surfaceDim', 'surfaceBright', 'onSurface', 'surfaceVariant', 'onSurfaceVariant',
+    'surfaceContainerLowest', 'surfaceContainerLow', 'surfaceContainer',
+    'surfaceContainerHigh', 'surfaceContainerHighest',
+    'outline', 'outlineVariant', 'inverseSurface', 'inverseOnSurface', 'inversePrimary',
+];
+
+// Generated stylesheets are cached by inputs and only written when their bytes change.
+const RUNTIME_DIR = GLib.build_filenamev([GLib.get_user_runtime_dir(), 'andromeda']);
+const SNAPSHOT_DIR = GLib.build_filenamev([GLib.get_user_cache_dir(), 'andromeda', 'dynamic-color']);
+const SHELL_SNAPSHOT_VERSION = 3;
+// Shell theme resources are compiled into the running Shell and shared across session modes.
+const STOCK_THEME_URI = 'resource:///org/gnome/shell/theme/';
+const stockVariantSheets = new Map();
+const stockIdentities = new Map();
+const EVENT_DOT_PREFIX = 'calendar-dot-';
+const EVENT_DOT_NAME = /^calendar-dot-[a-fA-F0-9]{6}\.svg$/;
+const GENERATED_SHEET_NAME = /^dynamic-color-(?:shell|extension)(?:-(?:light|dark)-[a-f0-9]{64})?\.css$/;
+const SHELL_SETTINGS = [
+    'dynamic-color-enabled', 'dynamic-color-style', 'dynamic-color-shell-style',
+    'dynamic-color-apps-style', 'dynamic-color-apps', 'dynamic-color-contrast',
+    'dynamic-color-light-overview',
+];
+
+// Kept in sync with the local import graph by tools/performance-test.js.
+const GENERATOR_FILES = [
+    'features/dynamicColor.js', 'lib/appColors.js', 'lib/appWindowShape.js', 'lib/greeterExport.js',
+    'lib/desktopActions.js', 'lib/desktopStore.js', 'lib/noteColors.js', 'lib/notesFormatting.js', 'lib/notesModel.js',
+    'lib/greeterTheme.js', 'lib/shellStyle.js', 'lib/wallpaper.js', 'lib/wallpaperSlides.js',
+    'lib/widgets/imageData.js', 'lib/widgets/imageDecode.js', 'lib/widgets/imagePixbuf.js', 'lib/widgets/imageSizing.js',
+    ...[
+        'contrast/contrast.js', 'dislike/dislike_analyzer.js',
+        'dynamiccolor/color_spec_2021.js', 'dynamiccolor/color_spec_2025.js',
+        'dynamiccolor/contrast_curve.js', 'dynamiccolor/dynamic_color.js',
+        'dynamiccolor/dynamic_scheme.js', 'dynamiccolor/material_dynamic_colors.js',
+        'dynamiccolor/tone_delta_pair.js', 'dynamiccolor/variant.js',
+        'hct/cam16.js', 'hct/hct.js', 'hct/hct_solver.js', 'hct/viewing_conditions.js',
+        'palettes/tonal_palette.js', 'quantize/lab_point_provider.js',
+        'quantize/quantizer_celebi.js', 'quantize/quantizer_map.js',
+        'quantize/quantizer_wsmeans.js', 'quantize/quantizer_wu.js',
+        'scheme/scheme_neutral.js', 'scheme/scheme_tonal_spot.js', 'scheme/scheme_vibrant.js',
+        'temperature/temperature_cache.js', 'utils/color_utils.js', 'utils/math_utils.js',
+        'utils/string_utils.js',
+    ].map(path => `lib/material-color-utilities/${path}`),
+];
+
+function generatorIdentity({path, metadata}) {
+    try {
+        const root = Gio.File.new_for_path(path);
+        const files = GENERATOR_FILES.map(name => identitySync(root.resolve_relative_path(name)));
+        return GLib.compute_checksum_for_string(GLib.ChecksumType.SHA256,
+            JSON.stringify([metadata.version, files]), -1);
+    } catch (e) {
+        console.warn(`andromeda: can't identify the dynamic color generator: ${e.message}`);
+        return null;
+    }
+}
+
+function shellManifest(variant) {
+    return Gio.File.new_for_path(`${SNAPSHOT_DIR}/dynamic-color-${variant}.json`);
+}
+
+function shellSet(data, directory = RUNTIME_DIR) {
+    const file = name => Gio.File.new_for_path(
+        `${directory}/dynamic-color-${name}-${data.variant}-${data.id}.css`);
+    return {data, shell: file('shell'), extension: file('extension'),
+        dots: data.dots.map(name => Gio.File.new_for_path(`${directory}/${name}`))};
+}
+
+function shellFiles(set) {
+    return [set.shell, set.extension, ...set.dots];
+}
+
+function readShellSet(variant) {
+    try {
+        const [, bytes] = shellManifest(variant).load_contents(null);
+        const data = JSON.parse(new TextDecoder().decode(bytes));
+        if (data.version === SHELL_SNAPSHOT_VERSION && data.variant === variant &&
+            typeof data.config?.generator === 'string' && /^[a-f0-9]{64}$/.test(data.config.generator) &&
+            Number.isInteger(data.seed) && data.seed >= 0 && data.seed <= 0xffffffff &&
+            typeof data.id === 'string' && /^[a-f0-9]{64}$/.test(data.id) &&
+            Array.isArray(data.dots) && data.dots.every(name => typeof name === 'string' && EVENT_DOT_NAME.test(name)))
+            return shellSet(data, SNAPSHOT_DIR);
+    } catch {
+        // A missing or unreadable cache is rebuilt by the normal apply.
+    }
+    return null;
+}
+
+function stockIdentity(file, css) {
+    if (!file)
+        return null;
+    const uri = file.get_uri();
+    const compiled = uri.startsWith(STOCK_THEME_URI);
+    if (compiled && stockIdentities.has(uri))
+        return stockIdentities.get(uri);
+    if (css === undefined) {
+        try {
+            const [, bytes] = file.load_contents(null);
+            css = new TextDecoder('utf-8', {fatal: true}).decode(bytes);
+        } catch (e) {
+            if (!e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
+                throw e;
+            css = null;
+        }
+    }
+    const id = css === null ? null : [uri, GLib.compute_checksum_for_string(GLib.ChecksumType.SHA256, css, -1)];
+    if (compiled)
+        stockIdentities.set(uri, id);
+    return id;
+}
+
+async function pruneShellFiles(path, keep, priority) {
+    const dir = Gio.File.new_for_path(path);
+    let enumerator;
+    try {
+        enumerator = await io(dir, 'enumerate_children_async', 'enumerate_children_finish',
+            'standard::name', Gio.FileQueryInfoFlags.NONE, priority, null);
+        let infos;
+        do {
+            infos = await io(enumerator, 'next_files_async', 'next_files_finish', 64, priority, null);
+            for (const info of infos) {
+                const name = info.get_name();
+                if (!keep.has(name) && (EVENT_DOT_NAME.test(name) || GENERATED_SHEET_NAME.test(name) ||
+                    path === SNAPSHOT_DIR && name.startsWith('.snapshot-')))
+                    await deleteFile(dir.get_child(name), null, priority);
+            }
+        } while (infos.length);
+    } catch (e) {
+        if (!e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
+            throw e;
+    } finally {
+        if (enumerator)
+            await io(enumerator, 'close_async', 'close_finish', priority, null);
+    }
+}
+
+// GNOME 47's named accents, compared in CAM16 (HCT's hue and chroma).
+const DESKTOP_ACCENTS = Object.entries({
+    blue: 0xff3584e4, teal: 0xff2190a4, green: 0xff3a944a, yellow: 0xffc88800,
+    orange: 0xffed5b00, red: 0xffe62d42, pink: 0xffd56199, purple: 0xff9141ac, slate: 0xff6f8396,
+}).map(([name, color]) => [name, Hct.fromInt(color).hue]);
+// An old instance's undo must finish before a re-enabled instance applies its theme.
+let appReachWrites = Promise.resolve();
+let colorWrites = Promise.resolve();
+let snapshotWrites = Promise.resolve();
+const seedCache = new Map();
+const schemeCache = new Map();
+const cssCache = new Map();
+const dotFiles = new Map();
+export const dynamicColorStats = {quantizations: 0, schemeBuilds: 0, cssBuilds: 0, themeSwaps: 0};
+
+function remember(cache, key, value, limit = 16) {
+    cache.delete(key);
+    cache.set(key, value);
+    while (cache.size > limit)
+        cache.delete(cache.keys().next().value);
+    return value;
+}
+
+function hueDiff(a, b) {
+    const diff = Math.abs(a - b);
+    return diff > 180 ? 360 - diff : diff;
+}
+
+function nearestAccent(primary) {
+    const {hue, chroma} = Hct.fromInt(primary);
+    if (chroma < 16)
+        return 'slate';
+    return DESKTOP_ACCENTS.reduce((best, accent) =>
+        hueDiff(hue, accent[1]) < hueDiff(hue, best[1]) ? accent : best)[0];
+}
+
+function wrapDegrees(degrees) {
+    return ((degrees % 360) + 360) % 360;
+}
+
+// ColorScheme.getSeedColors(): weigh every cluster by how much of the wallpaper shares its
+// hue (±15°) and by its chroma, drop grays and rare hues, then keep up to four seeds that are
+// as far apart in hue as possible. The first one themes the system.
+export function seedColors(populationByColor) {
+    const total = [...populationByColor.values()].reduce((sum, n) => sum + n, 0);
+    if (total === 0)
+        return [GOOGLE_BLUE];
+    const hcts = new Map();
+    const huePopulation = new Array(360).fill(0);
+    for (const [color, population] of populationByColor) {
+        const hct = Hct.fromInt(color);
+        hcts.set(color, hct);
+        if (hct.chroma > MIN_CHROMA)
+            huePopulation[Math.round(hct.hue) % 360] += population / total;
+    }
+    const scored = [];
+    for (const [color, hct] of hcts) {
+        const hue = Math.round(hct.hue);
+        let proportion = 0;
+        for (let i = hue - 15; i <= hue + 15; i++)
+            proportion += huePopulation[wrapDegrees(i)];
+        if (hct.chroma < MIN_CHROMA || proportion <= 0.01)
+            continue;
+        const chromaScore = hct.chroma < ACCENT1_CHROMA
+            ? 0.1 * (hct.chroma - ACCENT1_CHROMA)
+            : 0.3 * (hct.chroma - ACCENT1_CHROMA);
+        scored.push({color, hue: hct.hue, score: chromaScore + 0.7 * 100 * proportion});
+    }
+    scored.sort((a, b) => b.score - a.score);
+    const seeds = [];
+    for (let distance = 90; distance >= 15; distance--) {
+        seeds.length = 0;
+        for (const candidate of scored) {
+            if (seeds.some(seed => hueDiff(seed.hue, candidate.hue) < distance))
+                continue;
+            seeds.push(candidate);
+            if (seeds.length >= 4)
+                break;
+        }
+        if (seeds.length)
+            break;
+    }
+    return seeds.length ? seeds.map(seed => seed.color) : [GOOGLE_BLUE];
+}
+
+export function quantizePixbuf(pixbuf) {
+    const {width, height, rowstride} = pixbuf;
+    const channels = pixbuf.get_n_channels();
+    const alpha = pixbuf.get_has_alpha();
+    const bytes = pixbuf.get_pixels();
+    const pixels = [];
+    for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+            const i = y * rowstride + x * channels;
+            if (alpha && bytes[i + 3] < 255)
+                continue;
+            pixels.push(argbFromRgb(bytes[i], bytes[i + 1], bytes[i + 2]));
+        }
+    }
+    const clusters = Math.max(5, Math.min(128, Math.floor(pixels.length / 16)));
+    return QuantizerCelebi.quantize(pixels, clusters);
+}
+
+async function wallpaperSeed(file, cancellable, priority) {
+    if (!file)
+        return GOOGLE_BLUE;
+    const small = await withImageFallback('wallpaper seed decode', cancellable, async () => {
+        const image = await decodeImage(file, EXTRACTION_SIZE, cancellable, {mode: 'sample', orient: false});
+        return image && pixbufFromImage(image);
+    }, () => samplePixbufFallback(file, EXTRACTION_SIZE, cancellable, priority));
+    if (cancellable.is_cancelled())
+        return null;
+    if (!small)
+        return GOOGLE_BLUE;
+    dynamicColorStats.quantizations++;
+    return seedColors(quantizePixbuf(small))[0];
+}
+
+function buildScheme(seed, isDark, style, contrast, wallpaper = '') {
+    const key = JSON.stringify([wallpaper, seed, isDark, style, contrast]);
+    if (schemeCache.has(key))
+        return schemeCache.get(key);
+    dynamicColorStats.schemeBuilds++;
+    const hct = Hct.fromInt(seed);
+    // ColorScheme falls back to Google Blue for a gray seed (except for the Content style).
+    const source = hct.chroma < MIN_CHROMA ? Hct.fromInt(GOOGLE_BLUE) : hct;
+    const Scheme = SCHEMES[style] ?? SchemeTonalSpot;
+    const scheme = new Scheme(source, isDark, CONTRAST_LEVELS[contrast] ?? 0, '2025', 'phone');
+    const dynamicColors = new MaterialDynamicColors();
+    const roles = {};
+    for (const role of ROLES)
+        roles[role] = dynamicColors[role]().getArgb(scheme);
+    roles.paletteKeyColorNeutral = scheme.neutralPalette.keyColor.toInt();
+    return remember(schemeCache, key, {scheme, roles});
+}
+
+// Takes an ARGB number, or passes through a '#rrggbb' string that layer() returned.
+const hex = argb => typeof argb === 'string' ? argb : hexFromArgb(argb);
+
+// Paints `overlay` over `base` at `opacity`, like a Material state layer.
+function layer(base, overlay, opacity) {
+    [base, overlay] = [argbOf(base), argbOf(overlay)];
+    const channel = shift => Math.round(((base >> shift) & 0xff) * (1 - opacity) +
+        ((overlay >> shift) & 0xff) * opacity);
+    return hex(argbFromRgb(channel(16), channel(8), channel(0)));
+}
+
+// On a dark tile, the regular hover layer brings its tone back up to the panel.
+const tileStateOpacity = (scheme, opacity) => scheme.isDark ? opacity + 0.04 : opacity;
+const tileLayer = (tile, fg, scheme, opacity) => layer(tile, fg, tileStateOpacity(scheme, opacity));
+
+const hover = (bg, fg) => layer(bg, fg, 0.08);
+const pressed = (bg, fg) => layer(bg, fg, 0.12);
+
+function rgba(argb, alpha) {
+    return `rgba(${(argb >> 16) & 0xff}, ${(argb >> 8) & 0xff}, ${argb & 0xff}, ${alpha})`;
+}
+
+// Takes an ARGB number or a '#rrggbb' string, as hex() and layer() return.
+const argbOf = color => typeof color === 'string' ? parseInt(color.slice(1), 16) : color;
+
+// The dock isn't blurred, since it shows over the whole overview; it lets just a little of
+// the workspaces behind it through.
+const DASH_ALPHA = 0.9;
+
+const NAMED_COLORS = {white: [255, 255, 255], black: [0, 0, 0], whitesmoke: [245, 245, 245]};
+const COLOR_TOKEN = /#[0-9a-fA-F]{3,8}\b|rgba?\([^)]*\)|\b(?:white|black|whitesmoke)\b/g;
+
+function parseColor(token) {
+    if (token in NAMED_COLORS)
+        return [...NAMED_COLORS[token], 1];
+    if (token.startsWith('#')) {
+        let digits = token.slice(1);
+        if (digits.length <= 4)
+            digits = [...digits].map(d => d + d).join('');
+        const values = digits.match(/../g).map(pair => parseInt(pair, 16));
+        return [values[0], values[1], values[2], values.length > 3 ? values[3] / 255 : 1];
+    }
+    const values = token.replace(/rgba?\(|\)/g, '').split(',').map(v => parseFloat(v));
+    return [values[0], values[1], values[2], values[3] ?? 1];
+}
+
+// GNOME's stylesheet is built from grays. Swap each gray for the neutral palette's tone of
+// the same lightness, the way Android derives its surfaces, and leave real colors alone.
+function recolorValue(value, palette, accent, accentFg) {
+    return value
+        .replaceAll('-st-accent-fg-color', accentFg)
+        .replaceAll('-st-accent-color', accent)
+        .replace(COLOR_TOKEN, token => {
+            const [r, g, b, a] = parseColor(token);
+            if (Math.max(r, g, b) - Math.min(r, g, b) > 12)
+                return token;
+            const tinted = palette.tone(lstarFromArgb(argbFromRgb(r, g, b)));
+            return a < 1 ? rgba(tinted, a) : hex(tinted);
+        });
+}
+
+function parseRules(css) {
+    const rules = [];
+    const stripped = css.replace(/\/\*[\s\S]*?\*\//g, '');
+    for (const [, selector, body] of stripped.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+        const declarations = body.split(';').map(d => d.trim()).filter(d => d.includes(':'))
+            .map(d => {
+                const colon = d.indexOf(':');
+                return [d.slice(0, colon).trim(), d.slice(colon + 1).trim()];
+            });
+        rules.push({selector: selector.trim().replace(/\s+/g, ' '), declarations});
+    }
+    return rules;
+}
+
+// Copies each rule's color declarations, recolored. Declarations that don't change are left
+// out so the copy only overrides colors.
+function recolorRules(css, transform) {
+    let out = '';
+    for (const {selector, declarations} of parseRules(css)) {
+        // First-run setup uses GNOME's accent before wallpaper colors are applied
+        // (spec 29), including previews opened while dynamic color is already on.
+        if (selector.includes('andromeda-setup'))
+            continue;
+        const changed = [];
+        for (const [property, value] of declarations) {
+            const recolored = transform(value);
+            if (recolored !== value)
+                changed.push(`${property}: ${recolored}`);
+        }
+        if (changed.length)
+            out += `${selector} { ${changed.join('; ')}; }\n`;
+    }
+    return out;
+}
+
+// GNOME's stylesheets don't change while the shell runs, so what's derived from them alone is
+// kept between rebuilds instead of parsing 200 KB of CSS again each time.
+function lastResult(compute) {
+    let inputs = null;
+    let result;
+    return (...args) => {
+        if (!inputs || args.some((arg, i) => arg !== inputs[i])) {
+            inputs = args;
+            result = compute(...args);
+        }
+        return result;
+    };
+}
+
+// Splits a stylesheet into [text, value, text, value, ..., text], each value a declaration's.
+const splitValues = lastResult(css => {
+    const parts = [];
+    let depth = 0;
+    let valueStart = -1;
+    let quote = null;
+    let parens = 0;
+    let start = 0;
+    for (let i = 0; i < css.length; i++) {
+        const ch = css[i];
+        if (quote) {
+            if (ch === '\\')
+                i++;
+            else if (ch === quote)
+                quote = null;
+            continue;
+        }
+        if (ch === '/' && css[i + 1] === '*') {
+            const end = css.indexOf('*/', i + 2);
+            i = end < 0 ? css.length : end + 1;
+            continue;
+        }
+        if (ch === '"' || ch === "'") {
+            quote = ch;
+            continue;
+        }
+        if (ch === '(')
+            parens++;
+        else if (ch === ')')
+            parens--;
+        if (parens)
+            continue;
+        if (ch === '{') {
+            depth++;
+            valueStart = -1;
+        } else if (ch === ':' && depth && valueStart < 0) {
+            valueStart = i + 1;
+        } else if (ch === ';' || ch === '}') {
+            if (valueStart >= 0) {
+                parts.push(css.slice(start, valueStart), css.slice(valueStart, i));
+                start = i;
+                valueStart = -1;
+            }
+            if (ch === '}')
+                depth--;
+        }
+    }
+    parts.push(css.slice(start));
+    return parts;
+});
+
+// Keep comments, selectors, duplicate declarations and non-color values intact. Many values
+// repeat, so each is recolored once.
+function recolorStylesheet(css, transform) {
+    const recolored = new Map();
+    return splitValues(css).map((part, index) => {
+        if (index % 2 === 0)
+            return part;
+        let out = recolored.get(part);
+        if (out === undefined) {
+            out = part.split(/(\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/g)
+                .map((piece, i) => i % 2 ? piece : transform(piece)).join('');
+            recolored.set(part, out);
+        }
+        return out;
+    }).join('');
+}
+
+// St parses the whole generated theme on every rebuild; without comments and indentation it
+// parses about a fifth faster. GNOME's sheet has no strings with significant whitespace.
+function minify(css) {
+    return css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s+/g, ' ').replace(/ ?([{};]) ?/g, '$1');
+}
+
+function rule(selector, declarations) {
+    const body = Object.entries(declarations).map(([property, value]) => `${property}: ${value}`);
+    return `${selector} { ${body.join('; ')}; }\n`;
+}
+
+// Android 17's shade overlay (SystemUI qs/panels/ui/compose/infinitegrid/Tile.kt;
+// monet's CustomDynamicColors.java in frameworks/libs/systemui): the panel is surfaceEffect0's
+// solid fallback, secondary 80 (20 in dark); tiles are surfaceEffect1, neutral 98 (6) at 54%
+// over it, and a dual-target tile's idle icon sits on surfaceEffect2, primary 100 at 32%
+// (primary 90 at 15%).
+const TILE_ALPHA = 0.54;
+const ICON_CONTAINER_ALPHA = {light: 0.32, dark: 0.15};
+function bubbleColors(c, scheme) {
+    const panel = hex(scheme.secondaryPalette.tone(scheme.isDark ? 20 : 80));
+    // Composite against the opaque panel so tiles stay readable when its outer fill blurs.
+    const tile = layer(panel, scheme.neutralPalette.tone(scheme.isDark ? 6 : 98), TILE_ALPHA);
+    const iconContainer = scheme.isDark
+        ? layer(tile, scheme.primaryPalette.tone(90), ICON_CONTAINER_ALPHA.dark)
+        : layer(tile, scheme.primaryPalette.tone(100), ICON_CONTAINER_ALPHA.light);
+    return {panel, tile, iconContainer};
+}
+
+// Material 3 baseline ink stays achromatic at every wallpaper and contrast level.
+// Surfaces, accents and state layers still use the dynamic roles. Dividers are white or
+// black at low alpha rather than a solid gray: a gray line looks dirty on a tinted, blurred
+// panel (and vanished on light ones), while a translucent one keeps the panel's tone.
+function popupInk(scheme) {
+    return scheme.isDark
+        ? {text: '#E3E3E3', textVariant: '#C4C4C4', divider: 'rgba(255, 255, 255, 0.16)', outline: '#8F8F8F'}
+        : {text: '#1F1F1F', textVariant: '#474747', divider: 'rgba(0, 0, 0, 0.14)', outline: '#757575'};
+}
+
+// GNOME marks days with events with a fixed white or gray dot image, which can't follow
+// the day's text color, so the stock dot is redrawn in the given role. Each color gets its
+// own file, since St caches images by path.
+function eventDot(argb) {
+    const name = `${EVENT_DOT_PREFIX}${hex(argb).slice(1)}.svg`;
+    dotFiles.set(name, '<svg width="32" height="32" xmlns="http://www.w3.org/2000/svg">' +
+        `<circle fill="${hex(argb)}" cx="16" cy="28" r="2"/></svg>`);
+    return `url("${name}")`;
+}
+
+function shellRoleRules(c, scheme, style) {
+    const {panel, tile, iconContainer} = bubbleColors(c, scheme);
+    const ink = popupInk(scheme);
+    let css = '';
+    // Only stock/Andromeda popups opt in. Foreign menus keep the recolored stock
+    // sheet and their extension's CSS, including stock buttons/sliders/switches.
+    const menuRule = (selectors, declarations) => rule(selectors.split(',').map(selector => {
+        selector = selector.trim();
+        if (selector === '.popup-menu')
+            return '.popup-menu.andromeda-owned-menu';
+        const scoped = `.andromeda-owned-menu ${selector}`;
+        // These controls also occur outside popups in Shell's dialogs and OSDs.
+        if (selector.startsWith('.slider'))
+            return `${scoped}, .osd-window ${selector}, .modal-dialog ${selector}`;
+        if (selector.startsWith('.toggle-switch'))
+            return `${scoped}, .modal-dialog ${selector}`;
+        return scoped;
+    }).join(', '), declarations);
+    // Stock rules set their own foregrounds after inheriting the popup's, including
+    // hover/disabled states and calendar days. Keep these overrides together so the
+    // generic stylesheet recoloring cannot tint popup ink. Scope shared controls to
+    // the panel: notification rows on the lock screen and modal buttons stay dynamic.
+    const popupStates = (selectors, states) => selectors.flatMap(selector =>
+        states.map(state => selector + state)).join(', ');
+    const itemStates = ['', ':hover', ':focus', ':selected', ':checked', ':active',
+        ':active:hover', ':active:focus'];
+    const items = ['.popup-menu-item', '.popup-sub-menu .popup-menu-item', '.popup-inactive-menu-item'];
+    css += menuRule(popupStates(items, itemStates), {'color': ink.text});
+    css += menuRule(popupStates(items, itemStates.map(state => `:insensitive${state}`)), {'color': ink.textVariant});
+    css += menuRule('.popup-menu', {'color': ink.text});
+    css += rule('.candidate-popup-content', {
+        'color': ink.text, 'background-color': panel, 'border-color': ink.divider,
+    });
+    css += rule('.candidate-index', {'color': ink.textVariant});
+    css += rule('.candidate-box:hover', {'color': ink.text});
+    const controls = ['.popup-menu-content .icon-button', '.popup-menu-content .button',
+        '.popup-menu-content .message', '.popup-menu-content .message .message-header .message-expand-button',
+        '.popup-menu-content .message .message-header .message-close-button',
+        '.popup-menu-content .message-notification-group .message-collapse-button',
+        '.popup-menu-content .message-media-control', '.popup-menu-content .notification-button',
+        '.quick-toggle-menu', '.events-button', '.world-clocks-button', '.weather-button',
+        '.calendar', '.datemenu-today-button', '.calendar .calendar-day',
+        '.calendar .calendar-day-heading', '.calendar .calendar-month-header .pager-button',
+        '.calendar .calendar-month-header .calendar-month-label'];
+    css += menuRule(popupStates(controls, itemStates), {'color': ink.text});
+    css += menuRule(popupStates(controls, [':insensitive']), {'color': ink.textVariant});
+    css += menuRule(popupStates(['.popup-menu-content .icon-button.default',
+        '.popup-menu-content .button.default', '.popup-menu-content .notification-button.default'],
+    [...itemStates, ':insensitive']),
+    {'color': hex(c.onPrimary)});
+    css += rule('.login-dialog-auth-menu-button-popup .login-dialog-auth-menu-item-section-label, ' +
+        '.login-dialog-auth-menu-button-popup .login-dialog-auth-menu-item-icon, ' +
+        '.login-dialog-auth-menu-button-popup .login-dialog-auth-menu-item-box-name', {'color': ink.text});
+    css += rule('.login-dialog-auth-menu-button-popup .login-dialog-auth-menu-item-box-description',
+        {'color': ink.textVariant});
+    css += menuRule('.popup-menu-content .message .message-header, ' +
+        '.popup-menu-content .message .message-header .message-header-content .event-time, ' +
+        '.message-list .message-list-placeholder, .events-button .events-box .events-list .event-placeholder, ' +
+        '.calendar .calendar-day.calendar-weekend, .calendar .calendar-day.calendar-other-month, ' +
+        '.calendar .calendar-day.calendar-other-month.calendar-weekend, .calendar .calendar-week-number',
+    {'color': ink.textVariant});
+    css += menuRule('.world-clocks-button .world-clocks-header.no-world-clocks, ' +
+        '.weather-button .weather-box .weather-header-box .weather-header.no-location', {'color': ink.text});
+    css += menuRule('.message-list', {'border-color': ink.divider});
+    css += menuRule('.popup-sub-menu .popup-separator-menu-item .popup-separator-menu-item-separator',
+        {'background-color': ink.divider});
+    css += menuRule('.popup-menu-content StEntry, .popup-menu-content StEntry:hover, ' +
+        '.popup-menu-content StEntry:focus', {'color': ink.text});
+    css += menuRule('.popup-menu-content StEntry .hint-text, .popup-menu-content StEntry:insensitive, ' +
+        '.popup-menu-content .device-subtitle', {'color': ink.textVariant});
+    css += menuRule('.popup-menu-content .toggle-switch', {'color': ink.textVariant});
+    css += menuRule('.popup-menu-content .toggle-switch:checked, .popup-menu-content .toggle-switch:checked:hover',
+        {'color': hex(c.onPrimary)});
+    // Every popup shares the quick settings panel's color. The box pointer is left alone:
+    // it fills its outline with -arrow-background-color, and without an arrow radius that
+    // outline is a square behind the rounded menu.
+    css += menuRule('.popup-menu-content, .popup-menu-content.quick-settings', {
+        'color': ink.text,
+        'background-color': panel,
+        'border-color': ink.divider,
+    });
+    css += menuRule('.popup-sub-menu', {'background-color': hex(tile)});
+    // The screenshot, settings, lock and power buttons, and the battery pill beside them:
+    // flat icons on the panel, like Android's toolbar (qs/panels/ui/compose/toolbar).
+    const systemButtons = ['.icon-button', '.button'].map(b => `.quick-settings-system-item ${b}`);
+    const states = (...pseudo) => systemButtons.flatMap(b => pseudo.map(p => b + p)).join(', ');
+    css += menuRule(states('', ':insensitive'), {
+        'color': ink.text,
+        'background-color': 'transparent',
+    });
+    css += menuRule(states(':hover', ':focus'), {
+        'color': ink.text,
+        'background-color': rgba(c.onSurface, 0.08),
+    });
+    css += menuRule(states(':active', ':active:hover', ':checked'), {
+        'color': ink.text,
+        'background-color': rgba(c.onSurface, 0.12),
+    });
+    css += menuRule('.popup-separator-menu-item .popup-separator-menu-item-separator', {
+        'background-color': ink.divider,
+    });
+
+    css += menuRule('.quick-toggle, .quick-toggle-has-menu .quick-toggle-menu-button', {
+        'color': ink.text,
+        'background-color': hex(tile),
+    });
+    css += menuRule('.quick-toggle:hover, .quick-toggle-has-menu .quick-toggle-menu-button:hover', {
+        'color': ink.text,
+        'background-color': tileLayer(tile, c.onSurface, scheme, 0.08),
+    });
+    css += menuRule('.quick-toggle:active, .quick-toggle-has-menu .quick-toggle-menu-button:active', {
+        'color': ink.text,
+        'background-color': tileLayer(tile, c.onSurface, scheme, 0.12),
+    });
+    css += menuRule('.quick-toggle:focus, .quick-toggle:focus:hover, .quick-toggle:active:hover, ' +
+        '.quick-toggle:active:focus, .quick-toggle-has-menu .quick-toggle-menu-button:focus, ' +
+        '.quick-toggle-has-menu .quick-toggle-menu-button:focus:hover, ' +
+        '.quick-toggle-has-menu .quick-toggle-menu-button:active:hover, ' +
+        '.quick-toggle-has-menu .quick-toggle-menu-button:active:focus', {'color': ink.text});
+    css += menuRule('.quick-toggle .quick-toggle-subtitle', {'color': ink.textVariant});
+    css += menuRule('.quick-toggle:checked .quick-toggle-subtitle', {'color': hex(c.onPrimary)});
+    // A checked tile made insensitive (Dark theme in Power Saver) loses its fill; keep its subtitle readable.
+    css += menuRule('.quick-toggle:checked:insensitive .quick-toggle-subtitle', {'color': ink.textVariant});
+    css += menuRule('.quick-toggle:checked, .quick-toggle:focus:checked, ' +
+        '.quick-toggle-has-menu .quick-toggle-menu-button:checked, ' +
+        '.quick-toggle-has-menu .quick-toggle-menu-button:checked:focus', {
+        'color': hex(c.onPrimary),
+        'background-color': hex(c.primary),
+    });
+    css += menuRule('.quick-toggle:hover:checked, .quick-toggle:focus:hover:checked, ' +
+        '.quick-toggle-has-menu .quick-toggle-menu-button:checked:hover, ' +
+        '.quick-toggle-has-menu .quick-toggle-menu-button:checked:focus:hover', {
+        'color': hex(c.onPrimary),
+        'background-color': hover(c.primary, c.onPrimary),
+    });
+    css += menuRule('.quick-toggle:active:checked, .quick-toggle:active:hover:checked, ' +
+        '.quick-toggle-has-menu .quick-toggle-menu-button:checked:active, ' +
+        '.quick-toggle-has-menu .quick-toggle-menu-button:checked:active:hover', {
+        'color': hex(c.onPrimary),
+        'background-color': pressed(c.primary, c.onPrimary),
+    });
+    const checkedStates = itemStates.filter(state => state !== ':checked');
+    css += menuRule(popupStates(['.quick-toggle.button:checked',
+        '.quick-toggle-has-menu .quick-toggle-menu-button:checked'], checkedStates), {'color': hex(c.onPrimary)});
+    // Android's dual-target tiles (Wi-Fi, Bluetooth): the tile stays light when on and only the
+    // icon's square fills with primary; off, the icon sits in a lighter circle. Prefixed with
+    // the class quickSettings.js adds, every state outranks the plain tile's.
+    const dual = (...pseudo) => pseudo.map(p => `.chromeos-qs-dual .quick-toggle${p}`).join(', ');
+    css += menuRule(dual(':checked', ':focus:checked'), {
+        'color': ink.text,
+        'background-color': hex(tile),
+    });
+    css += menuRule(dual(':hover:checked', ':focus:hover:checked'), {
+        'color': ink.text,
+        'background-color': tileLayer(tile, c.onSurface, scheme, 0.08),
+    });
+    css += menuRule(dual(':active:checked', ':active:hover:checked'), {
+        'color': ink.text,
+        'background-color': tileLayer(tile, c.onSurface, scheme, 0.12),
+    });
+    css += menuRule(popupStates(['.chromeos-qs-dual .quick-toggle:checked'], checkedStates), {'color': ink.text});
+    css += menuRule('.chromeos-qs-dual .quick-toggle:checked .quick-toggle-subtitle', {'color': ink.textVariant});
+    css += menuRule('.chromeos-qs-dual .quick-toggle .quick-toggle-icon, ' +
+        '.andromeda-qs-active-apps .quick-toggle-icon', {
+        'color': ink.text,
+        'background-color': hex(iconContainer),
+    });
+    css += menuRule('.chromeos-qs-dual .quick-toggle:checked .quick-toggle-icon', {
+        'color': hex(c.onPrimary),
+        'background-color': hex(c.primary),
+    });
+    css += menuRule('.quick-toggle-has-menu .quick-toggle-separator', {
+        'background-color': ink.divider,
+    });
+    css += menuRule('.quick-toggle-has-menu:checked .quick-toggle-separator', {
+        'background-color': rgba(c.onPrimary, 0.3),
+    });
+    css += menuRule('.chromeos-qs-dual:checked .quick-toggle-separator', {'background-color': ink.divider});
+    css += menuRule('.quick-toggle-menu', {
+        'color': ink.text,
+        'background-color': hex(c.surfaceContainerHigh),
+    });
+    css += menuRule('.quick-toggle-menu .header .icon', {
+        'color': ink.textVariant,
+        'background-color': hex(c.surfaceContainerHighest),
+    });
+    css += menuRule('.quick-toggle-menu .header .subtitle, .quick-slider .slider-bin:focus', {'color': ink.textVariant});
+    css += menuRule('.quick-toggle-menu .header .icon.active', {
+        'color': hex(c.onPrimary),
+        'background-color': hex(c.primary),
+    });
+
+    // Material sliders and switches.
+    css += menuRule('.slider', {
+        'color': hex(c.primary),
+        '-barlevel-background-color': hex(tile),
+        '-barlevel-active-background-color': hex(c.primary),
+        '-barlevel-overdrive-color': hex(c.error),
+    });
+    // M3's off track carries a 2 dp outline: surfaceContainerHighest alone vanishes on the panel.
+    css += menuRule('.toggle-switch', {
+        'background': hex(c.surfaceContainerHighest),
+        'color': hex(c.onSurfaceVariant),
+        'box-shadow': `inset 0 0 0 2px ${hex(c.outline)}`,
+    });
+    css += menuRule('.toggle-switch .handle', {'background': hex(c.outline)});
+    css += menuRule('.toggle-switch:checked', {
+        'background': hex(c.primary),
+        'color': hex(c.onPrimary),
+        'box-shadow': 'none',
+    });
+    css += menuRule('.toggle-switch:checked:hover', {
+        'background-color': hover(c.primary, c.onPrimary),
+        'color': hex(c.onPrimary),
+    });
+    css += menuRule('.toggle-switch:checked .handle', {'background': hex(c.onPrimary)});
+
+    // Notifications and the stock date menu sections.
+    css += rule('.message', {'color': hex(c.onSurface)});
+    css += rule('.events-button, .world-clocks-button, .weather-button', {'color': ink.text});
+    css += rule('.message, .events-button, .world-clocks-button, .weather-button', {
+        'background-color': hex(tile),
+    });
+    css += rule('.message:hover, .events-button:hover, .world-clocks-button:hover, .weather-button:hover', {
+        'background-color': tileLayer(tile, c.onSurface, scheme, 0.08),
+    });
+    css += rule('.message:active, .events-button:active, .world-clocks-button:active, .weather-button:active', {
+        'background-color': tileLayer(tile, c.onSurface, scheme, 0.12),
+    });
+    css += rule('.message:second-in-stack, .message:lower-in-stack', {'background-color': hex(tile)});
+    css += rule('.message .message-header, .message .message-header .message-header-content .event-time',
+        {'color': hex(c.onSurfaceVariant)});
+    css += rule(
+        '.events-button .events-box .events-title, .events-button .events-box .events-list .event-box .event-time, ' +
+        '.world-clocks-button .world-clocks-header, .world-clocks-button .world-clocks-grid .world-clocks-timezone, ' +
+        '.weather-button .weather-box .weather-header-box .weather-header', {
+        'color': ink.textVariant,
+    });
+    css += rule('.chromeos-calendar-menu .calendar, .chromeos-calendar-menu .calendar:hover, ' +
+        '.chromeos-calendar-menu .calendar:active, .chromeos-calendar-menu .calendar:focus', {
+        'background-color': 'transparent',
+    });
+    css += rule('.calendar .calendar-month-header .calendar-month-label', {
+        'color': `${ink.text} !important`,
+    });
+    css += rule('.calendar .calendar-day.calendar-today', {
+        'color': `${hex(c.onPrimary)} !important`,
+        'background-color': hex(c.primary),
+    });
+    css += rule('.calendar .calendar-day.calendar-day-with-events', {
+        'background-image': eventDot(ink.text),
+    });
+    css += rule('.calendar .calendar-day.calendar-today.calendar-day-with-events', {
+        'background-image': `${eventDot(c.onPrimary)} !important`,
+    });
+
+    css += rule('.osd-window', {
+        'color': ink.text,
+        'background-color': panel,
+        'border-color': ink.divider,
+    });
+    css += rule('.osd-window .level', {
+        '-barlevel-background-color': hex(c.secondaryContainer),
+        '-barlevel-active-background-color': hex(c.primary),
+        '-barlevel-overdrive-color': hex(c.error),
+    });
+    css += rule('.modal-dialog', {
+        'color': hex(c.onSurface),
+        'background-color': panel,
+    });
+    // The overview's backdrop sits at surfaceDim's tone, a step darker than the surfaces cards
+    // sit on, like Launcher3's allAppsScrimColor. Its neutral palette barely shows the wallpaper,
+    // so the vivid and medium backdrops take the primary hue at a stronger chroma, as ChromeOS's
+    // overview does.
+    css += rule('#overviewGroup', {'background-color': hex(overviewBackdrop(scheme, style))});
+    // GNOME fills each dock icon with the dock's own color, which shows as a square on every
+    // icon once the dock is translucent. Hover and press keep their fills.
+    css += rule(['.show-apps', '.overview-tile', '.grid-search-result']
+        .map(tile => `#dash .dash-item-container ${tile} .overview-icon`).join(', '),
+    {'background-color': 'transparent'});
+    // While the app grid is open, its button is filled with primary, like a checked quick
+    // toggle and the top bar's pressed pill. GNOME's slightly lighter fill, and even a tonal
+    // container, barely shows against the dock.
+    const showApps = '#dash .dash-item-container .show-apps:checked .overview-icon';
+    css += rule(showApps, {
+        'color': hex(c.onPrimary),
+        'background-color': hex(c.primary),
+    });
+    css += rule(`${showApps}:hover`, {'background-color': hover(c.primary, c.onPrimary)});
+    css += rule(`${showApps}:active`, {'background-color': pressed(c.primary, c.onPrimary)});
+    return css;
+}
+
+// The neutral style keeps the overview gray like its other surfaces; the others tint it.
+const BACKDROP_CHROMA = 28;
+function overviewBackdrop(scheme, style) {
+    const tone = scheme.isDark ? 12 : 85;
+    if (style === 'neutral')
+        return scheme.neutralPalette.tone(tone);
+    const primary = scheme.primaryPalette;
+    return TonalPalette.fromHueAndChroma(primary.hue, Math.min(primary.chroma, BACKDROP_CHROMA))
+        .tone(tone);
+}
+
+// The dock's color, slightly translucent, from the rule GNOME's sheet gives it,
+// recolored the way the rest of the overview is: to a light role with the light overview,
+// otherwise to the neutral palette's matching tone.
+const dashColor = lastResult(shellCss => {
+    const dash = parseRules(shellCss).findLast(r => r.selector === '#dash .dash-background');
+    return new Map(dash?.declarations ?? []).get('background-color')?.match(COLOR_TOKEN)?.[0];
+});
+
+function dashRule(shellCss, scheme, c, lightOverview) {
+    const token = dashColor(shellCss);
+    if (!token)
+        return '';
+    const [r, g, b] = parseColor(token);
+    const lightness = lstarFromArgb(argbFromRgb(r, g, b));
+    const color = !lightOverview ? scheme.neutralPalette.tone(lightness)
+        : lightness < 20 ? c.surfaceContainer : c.surfaceBright;
+    return rule('.andromeda-runtime #dash .dash-background', {'background-color': rgba(argbOf(color), DASH_ALPHA)});
+}
+
+// The overview's parts and the screenshot toolbar, which GNOME draws dark in both of its
+// stylesheets. The screenshot area selector and tooltips stay dark over the screen.
+const KEPT_DARK_SELECTOR = new RegExp(['#overviewGroup', '#dash\\b', '\\.search-(?:entry|section|statustext|provider)',
+    '\\.list-search', '\\.grid-search', '\\.overview-tile', '\\.app-folder', '\\.app-grid', '\\.page-indicator',
+    '\\.page-navigation', '\\.system-action-icon', '\\.workspace-thumbnail',
+    '\\.screenshot-ui-(?:panel|type-button|show-pointer-button|capture-button|shot-cast|close-button)'].join('|'));
+
+// Accent and authentication controls share rules with the toolbar's. The static bouncer
+// styles also override their generic entry selection and !important accent focus rings.
+const SHARED_SELECTOR = /\.default\b|\.(?:unlock|login)-dialog\b/;
+
+const isLightToken = token => {
+    const [r, g, b] = parseColor(token);
+    return lstarFromArgb(argbFromRgb(r, g, b)) >= 50;
+};
+
+// Each rule keyed by its selector (numbered when repeated), with its colors reduced to light
+// or dark, to tell whether GNOME varies it by style.
+function keyedRules(css) {
+    const rules = new Map();
+    for (const rule of parseRules(css)) {
+        let key = rule.selector;
+        for (let i = 1; rules.has(key); i++)
+            key = `${rule.selector} #${i}`;
+        rules.set(key, {...rule, tones: rule.declarations.map(([property, value]) =>
+            `${property}:${(value.match(COLOR_TOKEN) ?? []).map(isLightToken).join()}`).join(';')});
+    }
+    return rules;
+}
+
+// The light stylesheet's kept-dark rules: those GNOME colors the same way in its dark one,
+// such as the overview's. Rules it colors differently, such as the shared button and entry
+// rules, already suit the light style and are left out.
+const keptDarkRules = lastResult((css, darkCss) => {
+    const dark = keyedRules(darkCss);
+    const rules = [];
+    for (const [key, {selector, declarations, tones}] of keyedRules(css)) {
+        const selectors = selector.split(',').map(s => s.trim())
+            .filter(s => KEPT_DARK_SELECTOR.test(s) && !SHARED_SELECTOR.test(s));
+        if (!selectors.length || dark.get(key)?.tones !== tones)
+            continue;
+        // Only a property's last value counts: .overview-tile sets a dark background, then
+        // transparent, and recoloring the first alone would put a tile behind every app icon.
+        rules.push({selector: selectors.join(', '), declarations: [...new Map(declarations)]});
+    }
+    return rules;
+});
+
+// Copies the kept-dark rules onto the light scheme: each gray goes to a role by its lightness
+// (the backdrop, cards, secondary text, text). Dark shadows stay. GNOME lightens dark surfaces
+// for hover and press; light ones mix in onSurface instead, like a Material state layer.
+// (Darkening in HSL saturates a tinted near-white: #f8f8ff darkened 8% is #d0d0ff, a lavender
+// that vanishes into the overview's tinted backdrop.)
+function lightSurfaceRules(css, darkCss, c, accent, accentFg) {
+    const role = lightness => lightness < 20 ? c.surfaceContainer
+        : lightness < 50 ? c.surfaceBright
+            : lightness < 80 ? c.onSurfaceVariant : c.onSurface;
+    let out = '';
+    for (const {selector, declarations} of keptDarkRules(css, darkCss)) {
+        const changed = [];
+        for (const [property, value] of declarations) {
+            const recolored = value
+                .replaceAll('-st-accent-fg-color', accentFg)
+                .replaceAll('-st-accent-color', accent)
+                .replaceAll('st-lighten(', 'st-mix(chromeos-state-layer, ')
+                .replace(COLOR_TOKEN, token => {
+                    const [r, g, b, a] = parseColor(token);
+                    const lightness = lstarFromArgb(argbFromRgb(r, g, b));
+                    if (Math.max(r, g, b) - Math.min(r, g, b) > 12 ||
+                        (property === 'box-shadow' && lightness < 50))
+                        return token;
+                    return a < 1 ? rgba(role(lightness), a) : hex(role(lightness));
+                })
+                .replaceAll('chromeos-state-layer', hex(c.onSurface));
+            if (recolored !== value)
+                changed.push(`${property}: ${recolored}`);
+        }
+        if (changed.length)
+            out += `${selector} { ${changed.join('; ')}; }\n`;
+    }
+    // GNOME's folder tile mixes a little white into the dark backdrop. Mixing onSurface into
+    // surfaceContainer instead makes a flat slate gray on the tinted backdrop, so the tile is
+    // a translucent bright surface, which lifts it the same way and keeps the wallpaper's tint.
+    const folder = alpha => ({'color': hex(c.onSurface), 'background-color': alpha});
+    const folderStates = (...pseudo) => pseudo.map(p => `.app-folder${p}`).join(', ');
+    out += rule(folderStates('', ':focus'), folder(rgba(c.surfaceBright, 0.55)));
+    out += rule(folderStates(':hover', ':focus:hover'),
+        folder(rgba(argbOf(layer(c.surfaceBright, c.onSurface, 0.08)), 0.6)));
+    out += rule(folderStates(':active', ':active:hover', ':active:focus', ':highlighted', ':selected',
+        ':checked', ':highlighted:hover', ':selected:hover', ':checked:hover', ':highlighted:active',
+        ':selected:active', ':checked:active'),
+    folder(rgba(argbOf(layer(c.surfaceBright, c.onSurface, 0.12)), 0.65)));
+    out += rule('.app-folder:insensitive', {'background-color': rgba(c.surfaceBright, 0.3)});
+    // GNOME's dark sheet lightens the accent in the focused entry's rule, so it doesn't match
+    // above and would stay dark, flickering as focus moves while searching.
+    out += rule('.app-folder-dialog .folder-name-container .folder-name-entry:focus, .search-entry:focus', {
+        'background-color': layer(c.surfaceBright, c.primary, 0.05),
+        'color': hex(c.onSurface),
+    });
+    // GNOME's white shutter button becomes onSurface, so its lighter hover and pressed
+    // grays need state layers instead. The photo/video switch selects with primary.
+    const shutter = '.screenshot-ui-capture-button';
+    const circle = '.screenshot-ui-capture-button-circle';
+    out += rule(`${shutter} ${circle}:hover, ${shutter} ${circle}:focus, ` +
+        `${shutter}:hover ${circle}, ${shutter}:focus ${circle}`, {
+        'background-color': layer(c.onSurface, c.surfaceContainer, 0.25),
+    });
+    out += rule(`${shutter}:active ${circle}`, {
+        'background-color': layer(c.onSurface, c.surfaceContainer, 0.45),
+    });
+    out += rule('.screenshot-ui-shot-cast-button:checked', {
+        'color': hex(c.onPrimary),
+        'background-color': hex(c.primary),
+    });
+    return out;
+}
+
+function desktopIconRules(c, scheme) {
+    const menu = '.andromeda-desktop-rev2.andromeda-desktop-rev2';
+    const appMenu = '.andromeda-desktop-menu.andromeda-taskbar-app-menu.andromeda-taskbar-app-menu';
+    const appRow = `${appMenu} .andromeda-desktop-menu-card.andromeda-desktop-menu-card`;
+    const appGroup = `${appMenu} .andromeda-app-menu-group`;
+    // Popup text stays achromatic like every other menu (popupInk); surfaces keep the roles.
+    const ink = popupInk(scheme);
+    const windowMenu = '.andromeda-window-menu.andromeda-window-menu.andromeda-window-menu';
+    const windowPill = `${windowMenu} .andromeda-window-pill`;
+    const windowControls = ['.andromeda-window-row', '.andromeda-window-button']
+        .map(selector => `${windowMenu} ${selector}`);
+    const windowFocus = ['.andromeda-window-row', '.andromeda-window-button']
+        .map(selector => `${windowMenu}.andromeda-window-keyfocus ${selector}:focus`);
+    let css = rule('.andromeda-desktop-item.andromeda-desktop-item:focus .andromeda-desktop-focus-ring',
+        {'border-color': hex(c.primary)});
+    if (!scheme.isDark) {
+        // Global selectors also reach a frame detached into the resize layer.
+        const frame = '.andromeda-desktop-widget-frame.andromeda-desktop-widget-frame';
+        const halo = '.andromeda-desktop-widget-frame-halo.andromeda-desktop-widget-frame-halo';
+        const handle = '.andromeda-desktop-resize-handle.andromeda-desktop-resize-handle';
+        // St shadows fill transparent actors with a solid silhouette; use a border-only halo.
+        css += rule(frame, {'border-color': hex(c.onSurface)});
+        css += rule(halo, {'border': '1px solid white'});
+        css += rule(handle, {'background-color': hex(c.onSurface), 'box-shadow': '0 0 0 1px white'});
+    }
+    css += rule(`${windowMenu} .popup-menu-content`, {'background-color': 'transparent', 'color': ink.text});
+    css += rule(windowPill, {'background-color': hex(c.surfaceBright), 'color': ink.text});
+    css += rule(windowControls.join(', '), {'color': ink.text});
+    css += rule(`${windowMenu} .popup-menu-item.andromeda-window-app:insensitive`, {'color': ink.text});
+    css += rule(windowControls.map(selector => `${selector}:insensitive`).join(', '), {'color': ink.textVariant});
+    css += rule(windowControls.flatMap(selector => [':focus', ':selected'].map(state => selector + state)).join(', '),
+        {'background-color': 'transparent', 'box-shadow': 'none'});
+    css += rule([...windowControls.map(selector => `${selector}:hover`), ...windowFocus].join(', '),
+        {'background-color': hex(c.surfaceVariant)});
+    css += rule(windowFocus.join(', '),
+        {'box-shadow': `inset 0 0 0 3px ${hex(c.secondary)}`});
+    css += rule([...windowControls.flatMap(selector => [':active', ':active:hover', ':active:focus']
+        .map(state => selector + state)), ...windowFocus.map(selector => `${selector}:active`)].join(', '),
+    {'background-color': hex(layer(c.surfaceVariant, c.onSurface, 0.08))});
+    css += rule(`${windowMenu} .andromeda-window-button.selected StIcon`, {'color': hex(c.primary)});
+    // These use the active scheme directly, independent of the kept-dark overview rules.
+    css += rule('.andromeda-desktop-band.andromeda-desktop-band, .tile-preview.tile-preview',
+        {'border-color': hex(c.primary),
+            'background-color': scheme.isDark ? rgba(c.primary, 0.24) : 'rgba(255, 255, 255, 0.35)'});
+    css += rule(`${menu} .popup-menu-content, ${appMenu} .popup-menu-content`,
+        {'background-color': 'transparent', 'color': ink.text});
+    css += rule(`${menu} .andromeda-desktop-menu-section, ${menu} .andromeda-desktop-item-menu, ${appGroup}`,
+        {'background-color': hex(c.surfaceContainer)});
+    css += rule([appRow, ...[':focus', ':selected', '.selected'].map(state => appRow + state)].join(', '),
+        {'background-color': 'transparent', 'box-shadow': 'none'});
+    // Outrank the later unified-menu states in light mode as well.
+    const row = `${menu} .andromeda-desktop-rev2-row.andromeda-desktop-rev2-row`;
+    const rows = [row, appRow];
+    css += rule(rows.join(', '), {'color': ink.text, 'font-weight': '500'});
+    css += rule(rows.map(selector => `${selector}:insensitive`).join(', '), {'color': ink.textVariant});
+    css += rule([':focus', ':selected', '.selected'].map(state => row + state).join(', '),
+        {'background-color': 'transparent', 'box-shadow': 'none'});
+    css += rule(rows.map(selector => `${selector}:hover`).join(', '),
+        {'background-color': hex(c.surfaceVariant), 'box-shadow': 'none'});
+    css += rule(`${menu}.andromeda-desktop-keyfocus .andromeda-desktop-rev2-row:focus, ` +
+        `${appMenu}.andromeda-desktop-keyfocus .andromeda-desktop-menu-card:focus`,
+        {'background-color': hex(c.surfaceVariant), 'box-shadow': `inset 0 0 0 3px ${hex(c.secondary)}`});
+    css += rule(rows.flatMap(selector => [':active', ':active:hover', ':active:focus']
+        .map(state => selector + state)).join(', '),
+        {'background-color': hex(layer(c.surfaceVariant, c.onSurface, 0.08))});
+    const emptyTrash = `${appMenu} .andromeda-files-empty-trash.andromeda-files-empty-trash.andromeda-files-empty-trash`;
+    css += rule([emptyTrash, ...[':hover', ':focus', ':active', ':active:hover', ':active:focus']
+        .map(state => emptyTrash + state)].join(', '),
+    {'background-color': hex(c.secondaryContainer), 'color': hex(c.onSecondaryContainer)});
+    css += rule(`${menu} .andromeda-desktop-expand, ${appMenu} .andromeda-desktop-expand`,
+        {'background-color': hex(c.surfaceContainerHighest), 'color': ink.textVariant});
+    css += rule(`${appMenu} .andromeda-app-menu-check`, {'color': hex(c.primary)});
+    const appSwitch = `${appMenu} .toggle-switch.andromeda-app-menu-switch`;
+    css += rule(appSwitch, {'background': hex(c.surfaceContainerHighest), 'border-color': hex(c.outline)});
+    css += rule(`${appSwitch} .handle`, {'background': hex(c.outline)});
+    css += rule(`${appSwitch}:checked, ${appSwitch}:checked:hover`,
+        {'background': hex(c.primary), 'border-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    css += rule(`${appSwitch}:checked .handle`, {'background': hex(c.onPrimary)});
+    css += rule(`${menu} .andromeda-note-swatch.selected`, {'border-color': ink.text});
+    css += rule(`${menu} .andromeda-note-swatch:hover, ${menu} .andromeda-note-swatch:focus`,
+        {'background-color': hex(c.surfaceVariant)});
+    css += rule(`${menu} .andromeda-desktop-wallpaper, ${menu} .andromeda-desktop-wallpaper-placeholder`,
+        {'background-color': hex(c.surfaceVariant)});
+    css += rule(`${menu} .andromeda-desktop-wallpaper-check`,
+        {'background-color': hex(c.primaryContainer), 'color': hex(c.onPrimaryContainer)});
+    css += rule(`${menu} .andromeda-desktop-wallpaper:hover .andromeda-desktop-wallpaper-ring, ` +
+        `${menu}.andromeda-desktop-keyfocus .andromeda-desktop-wallpaper:focus .andromeda-desktop-wallpaper-ring`,
+    {'border-color': hex(c.onSurface)});
+    // The desktop snackbar uses neutral tone 95 in light mode and #212121 in dark mode.
+    // The label uses onSurface and the Undo action uses primary.
+    css += rule('.andromeda-desktop-snackbar.andromeda-desktop-snackbar',
+        {'background-color': scheme.isDark ? '#212121' : hex(scheme.neutralPalette.tone(95)), 'color': hex(c.onSurface)});
+    css += rule('.andromeda-desktop-snackbar .andromeda-desktop-snackbar-action', {'color': hex(c.primary)});
+    css += rule('.andromeda-desktop-snackbar .andromeda-desktop-snackbar-action:hover, ' +
+        '.andromeda-desktop-snackbar .andromeda-desktop-snackbar-action:focus', {'background-color': rgba(c.primary, 0.12)});
+    css += rule('.andromeda-desktop-snackbar.andromeda-snap-setup-gear:hover, ' +
+        '.andromeda-desktop-snackbar.andromeda-snap-setup-gear:focus', {'background-color': hex(c.surfaceVariant)});
+    css += rule('.andromeda-desktop-rename.andromeda-desktop-rename',
+        {'background-color': hex(c.surfaceContainerHigh), 'color': hex(c.onSurface)});
+    css += rule('.andromeda-desktop-rename .andromeda-desktop-rename-accept',
+        {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    css += rule('.andromeda-desktop-rename .andromeda-desktop-rename-cancel', {'border-color': hex(c.outline)});
+    // M3 disabled filled button (beats the shared .andromeda-dialog button rules), and the
+    // scheme's error ink (readable on the light card too).
+    css += rule('.modal-dialog.andromeda-dialog.andromeda-desktop-rename .modal-dialog-button-box .modal-dialog-button.andromeda-desktop-rename-disabled',
+        {'background-color': rgba(c.onSurface, 0.12), 'color': rgba(c.onSurface, 0.38)});
+    css += rule('.andromeda-desktop-rename .andromeda-desktop-rename-error', {'color': hex(c.error)});
+    css += rule('.andromeda-desktop-rename .andromeda-desktop-rename-clear', {'color': hex(c.onSurfaceVariant)});
+    css += rule('.andromeda-desktop-folder-icon.andromeda-desktop-folder-icon',
+        {'background-color': scheme.isDark ? '#1e1f20' : hex(scheme.secondaryPalette.tone(80))});
+    const folderFill = scheme.isDark ? '#1f2020' : hex(scheme.neutralPalette.tone(94));
+    css += rule('.andromeda-desktop-app-folder.andromeda-desktop-app-folder',
+        {'background-color': folderFill, 'color': hex(c.onSurface)});
+    const folder = '.andromeda-desktop-app-folder.andromeda-desktop-app-folder';
+    // The static white hover layer vanished on the light panel: an onSurface state layer.
+    css += rule(`${folder} .andromeda-desktop-folder-app:hover, ${folder} .andromeda-desktop-folder-app:focus`,
+        {'background-color': hex(layer(folderFill, c.onSurface, scheme.isDark ? 0.12 : 0.08))});
+    css += rule(`${folder} .andromeda-desktop-label.andromeda-desktop-label, ` +
+        `${folder} .andromeda-desktop-folder-name`, {'color': hex(c.onSurface)});
+    css += rule(`${folder} .andromeda-desktop-folder-name StLabel`,
+        {'color': hex(c.onSurfaceVariant)});
+    return css;
+}
+
+function widgetRules(c, scheme) {
+    const {panel, tile, iconContainer} = bubbleColors(c, scheme);
+    const widget = '.andromeda-widget.andromeda-widget.andromeda-widget';
+    const colors = {};
+    const roles = ['primary', 'onPrimary', 'primaryContainer', 'onPrimaryContainer',
+        'secondary', 'onSecondary', 'secondaryContainer', 'onSecondaryContainer',
+        'tertiary', 'onTertiary', 'tertiaryContainer', 'onTertiaryContainer',
+        'error', 'onError', 'errorContainer', 'onErrorContainer',
+        'surface', 'surfaceDim', 'surfaceBright', 'surfaceVariant', 'onSurface', 'onSurfaceVariant',
+        'surfaceContainerLowest', 'surfaceContainerLow', 'surfaceContainer', 'surfaceContainerHigh',
+        'surfaceContainerHighest', 'outline', 'outlineVariant'];
+    for (const role of roles)
+        colors[`-widget-${role}`] = hex(c[role]);
+    // DeskClock values-v31 and values-night-v31 resolve Android accent tones,
+    // rather than container roles (primaryContainer is illegible on this dial).
+    const tone = (palette, light, dark) => hex(palette.tone(scheme.isDark ? dark : light));
+    Object.assign(colors, {
+        '-widget-face': tone(scheme.secondaryPalette, 95, 20),
+        '-widget-numeral': tone(scheme.primaryPalette, 30, 80),
+        '-widget-dayText': tone(scheme.primaryPalette, 95, 30),
+        '-widget-hourHand': tone(scheme.secondaryPalette, 30, 60),
+        '-widget-minuteHand': tone(scheme.primaryPalette, 50, 90),
+        '-widget-secondHand': tone(scheme.tertiaryPalette, 50, 90),
+        '-widget-digital': tone(scheme.primaryPalette, 40, 90),
+        '-widget-digitalHour': tone(scheme.secondaryPalette, 40, 90),
+        '-widget-label': tone(scheme.neutralPalette, 10, 95),
+        '-widget-dateText': hex(c.onSurface),
+        '-widget-cityDay': hex(scheme.isDark ? scheme.neutralVariantPalette.tone(40) : scheme.secondaryPalette.tone(95)),
+        '-widget-cityNight': tone(scheme.primaryPalette, 80, 20),
+        '-widget-cityTime': tone(scheme.primaryPalette, 30, 95),
+        '-widget-onSurfaceVariant': hex(c.onSurfaceVariant),
+        '-widget-weatherFill': tone(scheme.secondaryPalette, 95, 20),
+        '-widget-weatherText': tone(scheme.primaryPalette, 40, 90),
+        '-widget-weatherSecondary': tone(scheme.neutralVariantPalette, 50, 60),
+        '-widget-weatherForecast': tone(scheme.secondaryPalette, 90, 40),
+    });
+    let css = rule(widget, {...colors, 'color': hex(c.onSurface)});
+    const strong = name => `.andromeda-widget-${name}.andromeda-widget-${name}.andromeda-widget-${name}`;
+    css += rule(strong('surface'), {'background-color': hex(c.surfaceContainer), 'color': hex(c.onSurface)});
+    for (const role of roles) {
+        css += rule(`.andromeda-declarative-ink-${role}`, {'color': hex(c[role])});
+        css += rule(`.andromeda-declarative-fill-${role}`, {'background-color': hex(c[role])});
+        css += rule(`.andromeda-widget.andromeda-declarative.andromeda-declarative-fill-${role}.andromeda-declarative-fill-${role}`,
+            {'background-color': hex(c[role])});
+    }
+    css += rule('.andromeda-widget.andromeda-declarative', {'color': hex(c.onSurface)});
+    css += rule('.andromeda-declarative-button-filled', {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    css += rule('.andromeda-declarative-button-tonal', {'background-color': hex(c.secondaryContainer), 'color': hex(c.onSecondaryContainer)});
+    css += rule('.andromeda-declarative-button-text', {'color': hex(c.primary)});
+    css += rule(strong('install-card'), {'background-color': hex(c.surfaceContainer), 'color': hex(c.onSurface)});
+    css += rule(strong('local'), {'background-color': hex(c.surfaceContainer), 'color': hex(c.onSurface)});
+    css += rule(`${strong('local-detail')}, ${strong('media-artist')}`, {'color': hex(c.onSurfaceVariant)});
+    css += rule(strong('media-cover'), {'background-color': hex(c.primaryContainer), 'color': hex(c.onPrimaryContainer)});
+    css += rule(strong('capture-tile'), {'background-color': hex(c.primaryContainer), 'color': hex(c.onPrimaryContainer)});
+    css += rule(strong('capture-badge'), {'background-color': hex(c.surfaceContainerHigh), 'color': hex(c.onSurface)});
+    css += rule(strong('media-scrim'), {'background-gradient-start': 'transparent',
+        'background-gradient-end': hex(c.surfaceContainer), 'color': hex(c.onSurface)});
+    css += rule('.andromeda-widget-media-progress', {'color': hex(c.primary),
+        '-barlevel-active-background-color': hex(c.primary), '-barlevel-background-color': hex(tile)});
+    css += rule('.andromeda-widget-mixer-slider .chromeos-qs-slider-fill, .andromeda-widget-mixer-slider .chromeos-qs-slider-thumb',
+        {'background-color': hex(c.primary)});
+    css += rule('.andromeda-widget-mixer-slider .chromeos-qs-slider-rest', {'background-color': hex(tile)});
+    css += rule(strong('mixer-more'), {'background-color': hex(c.surfaceContainerHigh), 'color': hex(c.onSurface)});
+    css += rule(`${strong('photo-caption')}, ${strong('photo-caption')} .andromeda-widget-local-detail`, {'color': '#ffffff'});
+    css += rule(`${strong('local-action')}, ${strong('file-thumbnail')}, ${strong('contact-avatar')}`,
+        {'background-color': hex(c.surfaceVariant), 'color': hex(c.onSurface)});
+    css += rule(`${strong('local-action')}.primary`, {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    css += rule(strong('toggle-circle'),
+        {'background-color': hex(c.surfaceContainerHigh), 'color': hex(c.onSurfaceVariant)});
+    css += rule(`${strong('toggle-circle')}.primary`, {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    css += rule(strong('toggle-title'), {'color': hex(c.onSurfaceVariant)});
+    css += rule(`${strong('up-next-heading')}, ${strong('up-next-refresh')}`, {'color': hex(c.onSurfaceVariant)});
+    css += rule(`${strong('up-next-pill')}, ${strong('up-next-action')}`,
+        {'background-color': hex(c.secondaryContainer), 'color': hex(c.onSecondaryContainer)});
+    css += rule(`${strong('up-next-pill')} .andromeda-widget-local-text`, {'color': hex(c.onSurface)});
+    css += rule(strong('up-next-circle'), {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    css += rule(strong('up-next-empty'), {'color': hex(c.onPrimary)});
+    css += rule(`${strong('up-next-pill')}:hover, ${strong('up-next-pill')}:focus, ` +
+        `${strong('up-next-action')}:hover, ${strong('up-next-action')}:focus, ` +
+        `${strong('up-next-refresh')}:hover, ${strong('up-next-refresh')}:focus`,
+    {'background-color': hex(layer(c.secondaryContainer, c.onSurface, 0.12))});
+    css += rule(strong('individual'), {'background-color': hex(c.primaryContainer), 'color': hex(c.onPrimaryContainer)});
+    css += rule(`${strong('individual')}.has-photo`, {'background-color': 'transparent', 'color': '#ffffff'});
+    css += rule(`${strong('contact-action')}, ${strong('contact-chip')}`, {
+        'background-color': tone(scheme.primaryPalette, 90, 30), 'color': tone(scheme.primaryPalette, 30, 90),
+    });
+    css += rule(`${strong('contact-action')}:hover, ${strong('contact-action')}:focus`, {
+        'background-color': tone(scheme.primaryPalette, 80, 40), 'color': tone(scheme.primaryPalette, 20, 95),
+    });
+    // Without a photo the card is primaryContainer, the tonal fill's own tone: use primary.
+    const bare = name => `${strong('individual')} ${strong(name)}`;
+    const photo = name => `${strong('individual')}.has-photo ${strong(name)}`;
+    css += rule(`${bare('contact-action')}, ${bare('contact-chip')}`, {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    css += rule(`${bare('contact-action')}:hover, ${bare('contact-action')}:focus`, {
+        'background-color': tone(scheme.primaryPalette, 30, 90), 'color': hex(c.onPrimary)});
+    css += rule(`${photo('contact-action')}, ${photo('contact-chip')}`, {
+        'background-color': tone(scheme.primaryPalette, 90, 30), 'color': tone(scheme.primaryPalette, 30, 90)});
+    css += rule(`${photo('contact-action')}:hover, ${photo('contact-action')}:focus`, {
+        'background-color': tone(scheme.primaryPalette, 80, 40), 'color': tone(scheme.primaryPalette, 20, 95)});
+    css += rule(`${strong('local-button')}:hover, ${strong('local-button')}:focus, ${strong('clipboard-item')}:active, ${strong('local-action')}:focus`,
+        {'background-color': hex(layer(c.surfaceContainer, c.onSurface, 0.12))});
+    css += rule(strong('picker-card'), {'background-color': panel, 'color': hex(c.onSurface)});
+    css += rule(strong('face-card'), {'background-color': hex(c.surfaceContainer), 'color': hex(c.onSurface)});
+    css += rule(strong('search'), {'background-color': hex(tile), 'color': hex(c.onSurface)});
+    // Unselected app rows are transparent (widget_picker_primary_surface_color), with a hover layer.
+    css += rule(strong('app-row'), {'background-color': 'transparent', 'color': hex(c.onSurface)});
+    css += rule(`${strong('app-row')}:hover, ${strong('app-row')}:focus`,
+        {'background-color': hex(layer(panel, c.onSurface, 0.08))});
+    // In light mode the lighter icon-container layer is the widgets' own surface tone, so the
+    // previews vanished into it; a panel tint keeps the pane lighter than the card but under them.
+    const pickerPane = scheme.isDark ? iconContainer : layer(panel, scheme.neutralPalette.tone(98), 0.3);
+    css += rule(strong('picker-right'), {'background-color': hex(pickerPane)});
+    // Neutral tone 27 keeps at least 1.2:1 against the tone 20 dial, including in vivid dark.
+    css += rule(strong('face-backdrop'), {'background-color': hex(scheme.isDark ? scheme.neutralPalette.tone(27) : pickerPane)});
+    // Bouncy ball's "Reset ball" label sits on the wallpaper, so it gets a tonal chip (48 Rev 5).
+    css += rule(strong('toy-chip'),
+        {'background-color': hex(c.secondaryContainer), 'color': hex(c.onSecondaryContainer)});
+    css += rule(`${strong('app-row')}:checked`,
+        {'background-color': hex(c.secondaryContainer), 'color': hex(c.onSecondaryContainer)});
+    css += rule(`${strong('add')}, ${strong('add')}:hover, ${strong('add')}:focus`,
+        {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    css += rule(`${strong('app-icon')}, ${strong('create')}`,
+        {'background-color': hex(c.secondaryContainer), 'color': hex(c.onSecondaryContainer)});
+    css += rule(`${strong('app-icon')}.battery`, {'background-color': '#4a90e2', 'color': '#ffffff'});
+    css += rule(`${strong('app-icon')}.note`, {'background-color': '#0b57d0', 'color': '#ffffff'});
+    css += rule(strong('note-entry'), {'color': hex(c.onSurface)});
+    css += rule(`${strong('note-entry')} .hint-text, ${strong('note-title-entry')} .hint-text`, {'color': hex(c.onSurfaceVariant)});
+    css += rule(`${strong('note-action')}, ${strong('note-list-row')}`, {
+        'background-color': hex(c.surfaceVariant), 'color': hex(c.onSurface),
+    });
+    css += rule(strong('note-excerpt'), {'color': hex(c.onSurfaceVariant)});
+    css += rule(`${strong('note-action')}.primary`, {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    css += rule(strong('event-chip'), {'background-color': hex(c.primaryContainer), 'color': hex(c.onPrimaryContainer)});
+    css += rule(strong('calendar-control'), {'color': hex(c.onSurface)});
+    css += rule(`${strong('calendar-cell')}:focus, ${strong('calendar-control')}:focus, ${strong('checklist-item')}:focus`,
+        {'background-color': hex(layer(c.surfaceContainer, c.onSurface, 0.12))});
+
+    css += rule(strong('featured-icon'), {'background-color': hex(c.onPrimary), 'color': hex(c.primary)});
+    css += rule(strong('weekday'), {'color': hex(c.primary)});
+    for (const name of ['detail', 'description', 'app-subtitle', 'event-time'])
+        css += rule(strong(name), {'color': hex(c.onSurfaceVariant)});
+    for (const name of ['preview', 'face-choice', 'close']) {
+        css += rule(`${strong(name)}:hover, ${strong(name)}:focus`,
+            {'background-color': tileLayer(tile, c.onSurface, scheme, 0.08)});
+        css += rule(`${strong(name)}:focus, ${strong(name)}:checked`, {'border-color': hex(c.primary)});
+    }
+    css += rule(`${strong('control')}, ${strong('preset')}, ${strong('toolbar')}`, {
+        'background-color': tone(scheme.tertiaryPalette, 90, 90),
+        'color': tone(scheme.tertiaryPalette, 40, 40),
+    });
+    css += rule(`${strong('control')}.primary`, {
+        'background-color': tone(scheme.primaryPalette, 90, 90),
+        'color': tone(scheme.primaryPalette, 40, 40),
+    });
+    if (!scheme.isDark) {
+        css += rule(`${strong('control')}.stopwatch`, {
+            'background-color': hex(c.primary), 'color': hex(c.onPrimary),
+        });
+    }
+    css += rule(`${strong('control')}.reset, ${strong('toolbar')}`, {
+        'background-color': hex(c.secondaryContainer), 'color': hex(c.onSecondaryContainer),
+    });
+    css += rule(`${strong('toolbar')} .andromeda-widget-control`, {
+        'background-color': 'transparent', 'color': hex(c.onSecondaryContainer),
+    });
+    css += rule(`${strong('time-button')}:focus`, {'border-color': hex(c.primary)});
+    css += rule(`${strong('alarm-switch')} .toggle-switch`, {
+        'background-color': hex(c.surfaceVariant), 'color': hex(c.onSurfaceVariant),
+    });
+    css += rule(`${strong('alarm-switch')} .toggle-switch:checked`, {
+        'background-color': hex(c.primary), 'color': hex(c.onPrimary),
+    });
+    css += rule(`${strong('alarm-switch')} .toggle-switch .handle`, {'background-color': hex(c.onSurfaceVariant)});
+    css += rule(`${strong('alarm-switch')} .toggle-switch:checked .handle`, {'background-color': hex(c.onPrimary)});
+    return css;
+}
+
+function desksRules(c, scheme) {
+    const {tile} = bubbleColors(c, scheme);
+    const chip = c.surfaceBright;
+    // Outrank the fallback colors: this sheet loads before stylesheet.css.
+    const prefix = '.andromeda-desks';
+    let css = rule(`${prefix}-card${prefix}-card`, {'background-color': rgba(argbOf(tile), 0.7)});
+    // Like the desktop snackbar, overviewScrimColor is DeviceDefault colorPrimary:
+    // neutral 95 in light, LauncherTheme.Dark's explicit #212121 in dark.
+    const scrim = `${prefix}-backdrop-scrim${prefix}-backdrop-scrim`;
+    css += rule(`${scrim}, .andromeda-menus-light ${scrim}`,
+        {'background-color': scheme.isDark ? '#212121' : hex(scheme.neutralPalette.tone(95))});
+    css += rule(`.workspace-background${prefix}-card`, {'box-shadow': 'none'});
+    css += rule(`${prefix}-tooltip`, {
+        'background-color': hex(c.surfaceContainer), 'color': hex(c.onSurface),
+    });
+    for (const control of ['chip', 'name', 'strip-arrow']) {
+        const selector = `${prefix}-${control}${prefix}-${control}`;
+        css += rule(selector, {'background-color': hex(chip), 'color': hex(c.onSurface)});
+        css += rule(`${selector}:hover`, {'background-color': hex(layer(chip, c.onSurface, 0.08))});
+        css += rule(`${selector}:active`, {'background-color': hex(layer(chip, c.onSurface, 0.12))});
+    }
+    css += rule(`${prefix}-chip${prefix}-chip:checked`, {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    css += rule(`${prefix}-chip${prefix}-chip:checked:hover`, {'background-color': hex(layer(c.primary, c.onPrimary, 0.08))});
+    css += rule(`${prefix}-chip${prefix}-chip:checked:active`, {'background-color': hex(layer(c.primary, c.onPrimary, 0.12))});
+    css += rule(`${prefix}-name${prefix}-name:focus, ${prefix}-name-editing${prefix}-name-editing`,
+        {'box-shadow': `inset 0 0 0 1.5px ${hex(c.primary)}`});
+    css += rule(`${prefix}-add${prefix}-add`, {'background-color': hex(c.surfaceContainerHigh), 'color': hex(c.onSurface)});
+    const clearAll = `${prefix}-clear-all${prefix}-clear-all`;
+    css += rule(clearAll, {'background-color': hex(c.surfaceContainerHigh), 'color': hex(c.onSurface)});
+    css += rule(`${clearAll}:hover`, {'background-color': hex(layer(c.surfaceContainerHigh, c.onSurface, 0.08))});
+    css += rule(`${clearAll}:active`, {'background-color': hex(layer(c.surfaceContainerHigh, c.onSurface, 0.12))});
+    css += rule(`${clearAll}:focus`, {'box-shadow': `0 0 0 2px ${hex(c.outline)}`});
+    css += rule(`${prefix}-rename${prefix}-rename`, {'border-color': hex(c.primary)});
+    css += rule(`${prefix}-card-close${prefix}-card-close, ${prefix}-thumbnail-close${prefix}-thumbnail-close, ${prefix}-thumbnail-merge${prefix}-thumbnail-merge`,
+        {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    // ChromeOS's tall New desk pill uses the accent pair.
+    const add = `${prefix}-thumbnail-add${prefix}-thumbnail-add`;
+    css += rule(add, {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    css += rule(`${add}:hover`, {'background-color': hex(layer(c.primary, c.onPrimary, 0.08))});
+    css += rule(`${add}:active`, {'background-color': hex(layer(c.primary, c.onPrimary, 0.12))});
+    css += rule(`${add}:focus`, {'box-shadow': `0 0 0 2px ${hex(c.onSurface)}`});
+    css += rule(`${prefix}-strip-arrow${prefix}-strip-arrow:focus`, {'box-shadow': `inset 0 0 0 2px ${hex(c.primary)}`});
+    // Overview outlines match the New desk pill's primary fill.
+    css += rule(`${prefix}-card-ring${prefix}-card-ring:hover`, {'border-color': hex(c.primary)});
+    css += rule(`${prefix}-card-ring${prefix}-card-ring:focus`, {'border-color': hex(c.primary)});
+    // Same fill as the desk cards, so empty desks are dark in dark mode too.
+    css += rule(`${prefix}-thumbnails${prefix}-thumbnails .workspace-thumbnail`,
+        {'background-color': rgba(argbOf(tile), 0.7)});
+    css += rule(`${prefix}-thumbnails${prefix}-thumbnails .workspace-thumbnail-indicator`, {'border-color': hex(c.primary)});
+    css += rule(`${prefix}-header${prefix}-header`, {
+        'background-color': scheme.isDark ? hex(c.surfaceContainerHigh) : layer('#ffffff', c.primaryContainer, 0.6),
+        'color': hex(c.onSurface),
+    });
+    const close = `${prefix}-header-close${prefix}-header-close`;
+    const circle = `${prefix}-header-close-circle`;
+    css += rule(`${prefix}-header-icon${prefix}-header-icon, ${close} ${prefix}-header-close-icon`,
+        {'color': hex(c.onSurface)});
+    css += rule(`${close}:hover ${circle}`, {'background-color': rgba(c.onSurface, 0.08)});
+    css += rule(`${close}:active ${circle}`, {'background-color': rgba(c.onSurface, 0.12)});
+    css += rule(`${close}:focus ${circle}`, {'box-shadow': `inset 0 0 0 2px ${hex(c.primary)}`});
+    css += rule(`${prefix}-window-ring${prefix}-window-ring:hover`, {'border-color': hex(c.primary)});
+    css += rule(`${prefix}-window-ring${prefix}-window-ring:focus`, {'border-color': hex(c.primary)});
+    return css;
+}
+
+// This extension's own rules, which win ties over the generated shell sheet.
+// Every notification card, in the tray, as a banner and on the lock screen, is the popups'
+// tile color, with dark text and buttons in light mode and light ones in dark mode.
+// The selectors carry the extension's own classes so they outrank GNOME's card rules and the static
+// stylesheet's lock screen rows. Android 17's lock screen rows (ActivatableNotificationView)
+// are dark surfaceContainer; these follow the tray instead.
+function notificationCardRules(c, scheme) {
+    const {panel, tile: card} = bubbleColors(c, scheme);
+    const ink = popupInk(scheme);
+    const lockRows = ['.message', '.message.critical', '.unlock-dialog-notification-source',
+        '.unlock-dialog-notification-source.critical']
+        .map(selector => `.unlock-dialog.chromeos-lock .unlock-dialog-notifications-container ${selector}`);
+    const group = '.chromeos-notifications-menu .andromeda-notification-group';
+    const receiveCard = '.andromeda-quick-share-panel.andromeda-share-receive-panel .andromeda-share-receive-card';
+    const popupCards = ['.chromeos-notifications-tray .message.notification-banner', group,
+        '.andromeda-phone-notification-cards .message.andromeda-notification', receiveCard];
+    const cards = [...popupCards, ...lockRows];
+    const states = (selectors, suffix) => selectors.map(selector => `${selector}${suffix}`).join(', ');
+    const within = (selectors, children) => selectors.flatMap(selector =>
+        children.map(child => `${selector} ${child}`)).join(', ');
+    let css = '';
+    css += rule(states(lockRows, ''), {'color': hex(c.onSurface)});
+    css += rule(states(popupCards, ''), {'color': ink.text});
+    css += rule(states(cards, ''), {'background-color': hex(card)});
+    // The receive card is the panel's own surface, so it has no hover or press layer.
+    const pressable = cards.filter(selector => selector !== receiveCard);
+    css += rule(states(pressable, ':hover'), {'background-color': tileLayer(card, c.onSurface, scheme, 0.08)});
+    css += rule(states(pressable, ':active'), {'background-color': tileLayer(card, c.onSurface, scheme, 0.12)});
+    css += rule(`${group}:hover, ${group}.andromeda-notification-hover`, {'background-color': tileLayer(card, c.onSurface, scheme, 0.08)});
+    css += rule(`${group}:active, ${group}.andromeda-notification-active`, {'background-color': tileLayer(card, c.onSurface, scheme, 0.12)});
+    const messages = `${group} .message.andromeda-notification`;
+    css += rule(['', ':hover', ':active'].map(state => `${messages}${state}`).join(', '),
+        {'background-color': 'transparent', 'box-shadow': 'none'});
+    // Each expanded row owns its surface so it can leave the group independently.
+    const expanded = `${group}.andromeda-notification-group-expanded`;
+    css += rule(`${expanded}, ${expanded}.andromeda-notification-hover, ${expanded}.andromeda-notification-active`,
+        {'background-color': 'transparent'});
+    const surfaces = ['.message-group-header', '.message.andromeda-notification.andromeda-notification-row'];
+    css += rule(within([expanded], surfaces), {'background-color': hex(card)});
+    css += rule(within([`${expanded}.andromeda-notification-hover`], surfaces),
+        {'background-color': tileLayer(card, c.onSurface, scheme, 0.08)});
+    css += rule(within([`${expanded}.andromeda-notification-active`], surfaces),
+        {'background-color': tileLayer(card, c.onSurface, scheme, 0.12)});
+    for (const [selectors, text, textVariant] of [
+        [lockRows, hex(c.onSurface), hex(c.onSurfaceVariant)],
+        [popupCards, ink.text, ink.textVariant],
+    ]) {
+        css += rule(within(selectors, ['.message-title', '.message-body']), {'color': text});
+        css += rule(within(selectors, ['.message-header', '.message-header .event-time',
+            '.message-header .message-source-title', '.andromeda-notification-meta']), {'color': textVariant});
+        css += rule(within(selectors, ['.andromeda-notification-expand', '.message-collapse-button',
+            '.notification-button']), {'color': text});
+    }
+    // The static stylesheet paints the lock screen rows' buttons and icons light.
+    css += rule(lockRows.flatMap(selector => [`${selector} StButton`, `${selector} StIcon`]).join(', '),
+    {'color': hex(c.onSurface)});
+    const buttons = ['.andromeda-notification-expand', '.message-collapse-button', '.notification-button'];
+    css += rule(within(cards, buttons), {'background-color': hex(panel)});
+    css += rule(within(cards, buttons.flatMap(button => [`${button}:hover`, `${button}:focus`])),
+        {'background-color': layer(panel, c.onSurface, 0.08)});
+    css += rule(within(cards, buttons.map(button => `${button}:active`)),
+        {'background-color': layer(panel, c.onSurface, 0.12)});
+    const dismiss = '.andromeda-notification-dismiss';
+    css += rule(dismiss, {'background-color': hex(c.surfaceBright), 'color': hex(c.onSurface)});
+    css += rule(`${dismiss}:hover, ${dismiss}:focus`,
+        {'background-color': layer(c.surfaceBright, c.onSurface, 0.11)});
+    css += rule(`${dismiss}:active`, {'background-color': layer(c.surfaceBright, c.onSurface, 0.15)});
+    css += rule('.andromeda-notification-icon, .andromeda-notification-group-icon',
+        {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    css += rule(within(cards, ['.andromeda-notification-app-icon']), {'color': hex(c.onPrimary)});
+    css += rule(within(popupCards, ['.andromeda-notification-headlines .message-body', '.andromeda-notification-code-label',
+        '.andromeda-notification-code-hint', '.andromeda-notification-tile-glyph',
+        '.andromeda-notification-progress-label']), {'color': ink.textVariant});
+    css += rule(within(popupCards, ['.andromeda-notification-code-chip', '.andromeda-notification-file-tile']),
+        {'background-color': hex(panel)});
+    css += rule(within(popupCards, ['.andromeda-notification-progress']), {'color': hex(c.primary)});
+    css += rule(within(popupCards, ['.andromeda-notification-badge']), {'border-color': hex(card)});
+    css += rule(within(popupCards, ['.andromeda-notification-error-badge']),
+        {'background-color': hex(c.error), 'color': hex(c.onError)});
+    const primary = '.notification-button.andromeda-notification-primary';
+    css += rule(within(popupCards, [primary, '.andromeda-notification-count-badge']),
+        {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    for (const [state, opacity] of [['hover', 0.08], ['focus', 0.08], ['active', 0.12]]) {
+        css += rule(within(popupCards, [`${primary}:${state}`]),
+            {'background-color': layer(c.primary, c.onPrimary, opacity)});
+    }
+    css += rule(`${group} .message.andromeda-notification-row .andromeda-notification-content`, {'border-color': ink.divider});
+    css += rule('.andromeda-notification-group .message-group-title', {'color': ink.text});
+    css += rule('.andromeda-phone-notification-header', {'color': ink.text});
+    css += rule('.andromeda-phone-notification-circle', {'background-color': hex(card)});
+    css += rule('.andromeda-phone-notification-battery', {'color': ink.textVariant});
+    css += rule('.andromeda-phone-notification-banner', {'color': hex(c.primary)});
+    const plates = '.andromeda-phone-notification-plates';
+    for (const [part, opacity] of [['one', 0.72], ['two', 0.44]]) {
+        const plate = `.andromeda-phone-notification-plate-${part}`;
+        const fill = layer(panel, card, opacity);
+        css += rule(plate, {'background-color': fill});
+        css += rule(`${plates}:hover ${plate}, ${plates}:focus ${plate}`,
+            {'background-color': layer(fill, c.onSurface, 0.08)});
+    }
+    for (const part of ['name', 'clear', 'collapse']) {
+        const button = `.andromeda-phone-notification-${part}`;
+        css += rule(button, {'color': ink.text, 'background-color': 'transparent'});
+        css += rule(`${button}:hover, ${button}:focus`, {'background-color': rgba(c.onSurface, 0.08)});
+        css += rule(`${button}:active`, {'background-color': rgba(c.onSurface, 0.12)});
+    }
+    const footer = '.chromeos-notifications-controls';
+    for (const selector of ['.message-list-clear-button', '.chromeos-notifications-round']) {
+        const button = `${footer} ${selector}`;
+        css += rule(`${button} .andromeda-notification-footer-pill`,
+            {'background-color': hex(c.surfaceContainerHigh), 'color': ink.text});
+        for (const state of [':hover', ':focus', ':active']) {
+            css += rule(`${button}${state} .andromeda-notification-footer-pill`,
+                {'background-color': layer(c.surfaceContainerHigh, c.onSurface, state === ':active' ? 0.12 : 0.08)});
+        }
+        css += rule([':checked', ':checked:hover', ':checked:focus', ':checked:active']
+            .map(state => `${button}${state} .andromeda-notification-footer-pill`).join(', '),
+        {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    }
+    // Clear all with nothing to clear: M3's disabled tonal button, as stock dims it.
+    css += rule(`${footer} .message-list-clear-button:insensitive .andromeda-notification-footer-pill`,
+        {'background-color': rgba(c.onSurface, 0.12), 'color': rgba(c.onSurface, 0.38)});
+    return css;
+}
+
+function qsSmallRules(c, scheme) {
+    const {tile} = bubbleColors(c, scheme);
+    const ink = popupInk(scheme);
+    // Small tiles have one surface, including QuickMenuToggle's nested button.
+    const live = '.andromeda-runtime .quick-settings-grid .chromeos-qs-tile.andromeda-qs-small';
+    const preview = '.andromeda-runtime .andromeda-qs-edit-tile.andromeda-qs-edit-small';
+    let css = '';
+    for (const selector of [live, preview]) {
+        for (const [checked, base, color] of [['', tile, ink.text], [':checked', c.primary, hex(c.onPrimary)]]) {
+            const target = selector + checked;
+            css += rule(target, {'background-color': hex(base), color});
+            for (const [state, alpha] of [['hover', 0.08], ['focus', 0.08], ['active', 0.12]]) {
+                const fill = checked ? layer(base, c.onPrimary, alpha) : tileLayer(tile, c.onSurface, scheme, alpha);
+                css += rule(`${target}:${state}, ${target}:small-${state}`,
+                    {'background-color': fill, color});
+            }
+        }
+    }
+    css += rule(`${live} .quick-toggle.button`, {'background-color': 'transparent', 'color': 'inherit'});
+    css += rule(`${live} .quick-toggle-icon, ${preview} .andromeda-qs-edit-tile-icon`,
+        {'background-color': 'transparent', 'color': 'inherit'});
+    // Focus is non-reactive: its only small target fills the tile and paints the
+    // state layer. Outrank the wide Focus rules and the static small fallbacks.
+    const focus = `${live}.andromeda-focus-tile`;
+    const icon = '.andromeda-focus-tile-icon.andromeda-focus-tile-icon';
+    for (const [checked, base, color] of [['', tile, ink.text], [':checked', c.primary, hex(c.onPrimary)]]) {
+        const target = focus + checked;
+        css += rule(target, {'background-color': hex(base), color});
+        css += rule(`${target} ${icon}`, {'background-color': 'transparent', 'color': 'inherit'});
+        for (const [state, alpha] of [['hover', 0.08], ['focus', 0.08], ['active', 0.12]])
+            css += rule(`${target} ${icon}:${state}`, {
+                'background-color': checked ? rgba(c.onPrimary, alpha) : rgba(c.onSurface, tileStateOpacity(scheme, alpha)),
+            });
+        css += rule(`${target} ${icon}:focus`,
+            {'box-shadow': `inset 0 0 0 2px ${hex(checked ? c.onPrimary : c.primary)}`});
+    }
+    return css;
+}
+
+function qsUnavailableRules(c, scheme) {
+    const {tile} = bubbleColors(c, scheme);
+    let css = '';
+    // The editor keeps its input and selection ring; only the tile surface and
+    // content fade. Outrank checked, small and dual-target colors in both views.
+    for (const selector of ['.quick-settings-grid .chromeos-qs-tile', '.andromeda-qs-edit-tile']) {
+        const target = `.andromeda-runtime ${selector}.andromeda-qs-unavailable.andromeda-qs-unavailable.andromeda-qs-unavailable`;
+        css += rule(target, {'background-color': rgba(argbOf(tile), 0.38),
+            'color': rgba(c.onSurfaceVariant, 0.38)});
+        css += rule(['.quick-toggle', '.quick-toggle-icon', '.andromeda-qs-edit-tile-icon']
+            .map(child => `${target} ${child}`).join(', '), {'background-color': 'transparent', 'color': 'inherit'});
+        css += rule(`${target} .quick-toggle-subtitle`, {'color': 'inherit'});
+    }
+    return css;
+}
+
+function qsEditRules(c, scheme) {
+    const {panel, tile, iconContainer} = bubbleColors(c, scheme);
+    let css = rule('.andromeda-qs-edit', {'color': hex(c.onSurface)});
+    css += rule('.andromeda-qs-edit-current', {
+        'background-color': layer(panel, c.onSurface, 0.06), 'border-color': hex(c.outlineVariant),
+    });
+    css += rule('.andromeda-qs-edit-section', {'background-color': layer(panel, c.onSurface, 0.06)});
+    css += rule('.andromeda-qs-edit-dual .andromeda-qs-edit-tile-icon', {'background-color': hex(iconContainer)});
+    css += rule('.andromeda-qs-edit-entry-circle, .andromeda-qs-edit-tile',
+        {'background-color': hex(tile), 'color': hex(c.onSurface)});
+    css += rule('.andromeda-qs-edit-tile:checked',
+        {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    css += rule('.andromeda-qs-edit-tile.andromeda-qs-edit-dual:checked',
+        {'background-color': hex(tile), 'color': hex(c.onSurface)});
+    css += rule('.andromeda-qs-edit-dual:checked .andromeda-qs-edit-tile-icon',
+        {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    css += rule('.andromeda-qs-edit-tile.andromeda-qs-edit-selected', {'border-color': hex(c.secondary)});
+    css += rule('.andromeda-qs-edit-handle-bar', {'background-color': hex(c.onSurface)});
+    css += rule('.andromeda-qs-edit-entry-label', {'color': hex(c.onSurfaceVariant)});
+    css += rule('.andromeda-qs-edit-add',
+        {'background-color': hex(c.primaryContainer), 'color': hex(c.onPrimaryContainer)});
+    css += rule('.andromeda-qs-edit-pill',
+        {'background-color': hex(c.secondaryContainer), 'color': hex(c.onSecondaryContainer)});
+    css += rule('.andromeda-qs-edit-button', {'background-color': 'transparent', 'color': hex(c.onSurface)});
+    css += rule('.andromeda-qs-reset-card',
+        {'background-color': hex(c.surfaceContainerHigh), 'color': hex(c.onSurface)});
+    css += rule('.andromeda-qs-reset-body', {'color': hex(c.onSurfaceVariant)});
+    css += rule('.andromeda-qs-reset-cancel',
+        {'background-color': 'transparent', 'border-color': hex(c.outline), 'color': hex(c.primary)});
+    css += rule('.andromeda-qs-reset-confirm',
+        {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    for (const [state, alpha] of [[':hover', 0.08], [':focus', 0.08], [':active', 0.12]]) {
+        css += rule(`.andromeda-qs-edit-button${state}`, {'background-color': rgba(c.onSurface, alpha)});
+        css += rule(`.andromeda-qs-edit-pill${state}`,
+            {'background-color': layer(c.secondaryContainer, c.onSecondaryContainer, alpha)});
+        css += rule(`.andromeda-qs-edit-entry${state} .andromeda-qs-edit-entry-circle`,
+            {'background-color': tileLayer(tile, c.onSurface, scheme, alpha)});
+        css += rule(`.andromeda-qs-reset-cancel${state}`, {'background-color': rgba(c.primary, alpha)});
+        css += rule(`.andromeda-qs-reset-confirm${state}`,
+            {'background-color': layer(c.primary, c.onPrimary, alpha)});
+    }
+    return css + qsSmallRules(c, scheme) + qsUnavailableRules(c, scheme);
+}
+
+function screenCaptureRules(c, scheme) {
+    let css = '';
+    const states = [['hover', 0.08], ['active', 0.12]];
+    // Outrank the neutral light/dark fallbacks, including detached actors.
+    const paint = (selector, declarations) => {
+        const strong = selector.split(', ').map(item => item.replace(/(\.[a-z-]+)(?!.*\.[a-z-]+)/, '$1$1$1')).join(', ');
+        css += rule(strong, declarations);
+    };
+    const toggleLayer = (bg, fg) => {
+        const ink = lstarFromArgb(fg);
+        const legible = states.every(([, alpha]) =>
+            Contrast.ratioOfTones(ink, lstarFromArgb(argbOf(layer(bg, fg, alpha)))) >= 4.5);
+        // Move the surface away from the ink when the usual layer would obscure the label.
+        return legible ? fg : ink > lstarFromArgb(bg) ? 0xff000000 : 0xffffffff;
+    };
+    const surface = (selector, bg, fg, overlay = c[fg]) => {
+        paint(selector, {'background-color': hex(c[bg]), 'color': hex(c[fg]), 'background-image': 'none'});
+        for (const [state, alpha] of states)
+            paint(selector.split(', ').map(item => `${item}:${state}`).join(', '),
+                {'background-color': layer(c[bg], overlay, alpha), 'color': hex(c[fg]), 'background-image': 'none'});
+    };
+    surface('.andromeda-capture-toolbar, .andromeda-capture-dimensions, .andromeda-capture-preview-border, .andromeda-capture-actions, .andromeda-capture-share, .andromeda-capture-shelf-close, .andromeda-capture-share-close', 'surfaceBright', 'onSurface');
+    surface('.andromeda-capture-settings', 'surfaceContainer', 'onSurface');
+    surface('.andromeda-capture-toggle', 'secondaryContainer', 'onSecondaryContainer', toggleLayer(c.secondaryContainer, c.onSecondaryContainer));
+    surface('.andromeda-capture-toggle:checked', 'secondary', 'onSecondary', toggleLayer(c.secondary, c.onSecondary));
+    surface('.andromeda-capture-icon-button:checked, .andromeda-capture-chip', 'secondary', 'onSecondary');
+    surface('.andromeda-capture-action', 'secondary', 'onSecondary');
+    surface('.andromeda-capture-shutter', 'primary', 'onPrimary');
+    surface('.andromeda-capture-tooltip', 'tertiaryFixed', 'onTertiaryFixed');
+    surface('.andromeda-capture-stop', 'error', 'onError');
+    surface('.andromeda-capture-stop-popup .popup-menu-content', 'surfaceContainerHigh', 'onSurface');
+    paint('.andromeda-capture-share-target', {'color': hex(c.onSurface)});
+    paint('.andromeda-capture-icon-button', {'color': hex(c.onSurface)});
+    for (const [state, alpha] of states) {
+        paint(`.andromeda-capture-icon-button:${state}, .andromeda-capture-menu-row:${state}, .andromeda-capture-share-target:${state}`,
+            {'background-color': rgba(c.onSurface, alpha), 'background-image': 'none'});
+    }
+    paint('.andromeda-screen-capture .screenshot-ui-area-indicator-shade, .andromeda-capture-recording-shade, .andromeda-screen-capture .screenshot-ui-window-selector', {'background-color': rgba(c.surface, 0.54)});
+    paint('.andromeda-screen-capture .screenshot-ui-area-indicator-selection', {'border-color': hex(c.primary)});
+    paint('.andromeda-capture-recording-boundary', {'border-color': hex(c.primary)});
+    paint('.andromeda-capture-grip', {'color': hex(c.primary)});
+    paint('.andromeda-capture-text-word', {'background-color': scheme.isDark ? 'rgba(255,255,255,0.14)' : rgba(c.primary, 0.12)});
+    paint('.andromeda-capture-text-selection', {'background-color': rgba(c.primary, scheme.isDark ? 0.40 : 0.30)});
+    paint('.andromeda-capture-text-handle', {'background-color': hex(c.primary)});
+    paint('.andromeda-screen-capture .screenshot-ui-window-selector-window:hover .screenshot-ui-window-selector-window-border, .andromeda-screen-capture .screenshot-ui-window-selector-window:focus .screenshot-ui-window-selector-window-border, .andromeda-screen-capture .screenshot-ui-window-selector-window:checked .screenshot-ui-window-selector-window-border', {'background-color': rgba(c.primary, 0.32)});
+    for (const name of ['toggle', 'icon-button', 'shutter', 'menu-row', 'stop', 'action', 'preview', 'shelf-close', 'share-close'])
+        paint(`.andromeda-capture-${name}.andromeda-capture-${name}:focus`,
+            {'box-shadow': `inset 0 0 0 2px ${hex(c.primary)}`});
+    return css;
+}
+
+function extensionRoleRules(c, scheme, light, dark) {
+    const {panel, tile, iconContainer} = bubbleColors(c, scheme);
+    const ink = popupInk(scheme);
+    let css = screenCaptureRules(c, scheme);
+    // The view carries its scheme even while detached as a drag visual. Emit both
+    // variants so live scheme changes recolor symbolic icons and cached masks alike.
+    for (const isLight of [false, true]) {
+        // Use the current scheme's palettes: contrast/style must not change these tones.
+        const disc = isLight ? scheme.primaryPalette.tone(90) : scheme.secondaryPalette.tone(20);
+        const glyph = scheme.primaryPalette.tone(isLight ? 30 : 80);
+        const prefix = isLight ? '.andromeda-themed-icons-light ' : '';
+        css += rule(`${prefix}.andromeda-icon-plate.andromeda-themed-icon`, {'background-color': hex(disc)});
+        css += rule(`${prefix}.andromeda-themed-icon-glyph`, {'color': hex(glyph)});
+    }
+    // Outrank the light fallbacks even when the extension sheet loads first.
+    const phone = '.andromeda-phone-panel.andromeda-phone-panel.andromeda-phone-panel';
+    const share = '.andromeda-quick-share-panel.andromeda-quick-share-panel.andromeda-quick-share-panel';
+    const receive = `${share}.andromeda-share-receive-panel`;
+    css += rule(`${phone}, ${share}`, {'background-color': panel, 'color': ink.text});
+    css += rule(receive, {'background-color': hex(tile)});
+    css += rule(`${share} .andromeda-share-secondary`, {'color': ink.textVariant});
+    css += rule(`${share} .andromeda-share-device, ${share} .andromeda-share-hidden-phone`,
+        {'background-color': hex(tile), 'color': ink.text});
+    const send = `${share}.andromeda-share-send-panel`;
+    const end = `${send} .andromeda-share-end`;
+    css += rule(`${share} .andromeda-share-device-icon, ${send} .andromeda-notification-file-tile, ${end}`,
+        {'background-color': hex(iconContainer), 'color': ink.text});
+    css += rule(`${end}:hover, ${end}:focus`, {'background-color': layer(iconContainer, c.onSurface, 0.08)});
+    css += rule(`${end}:active`, {'background-color': layer(iconContainer, c.onSurface, 0.12)});
+    css += rule(`${send} .andromeda-notification-count-badge`,
+        {'background-color': hex(c.primary), 'color': hex(c.onPrimary), 'border-color': panel});
+    css += rule(`${send} .andromeda-notification-progress`, {'color': hex(c.primary)});
+    css += rule(`${share} .andromeda-share-done`, {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    for (const [state, alpha] of [['hover', 0.08], ['active', 0.12]]) {
+        css += rule(`${share} .andromeda-share-device:${state}`, {'background-color': tileLayer(tile, c.onSurface, scheme, alpha)});
+        css += rule(`${share} .andromeda-share-close:${state}`, {'background-color': rgba(c.onSurface, alpha)});
+        css += rule(`${share} .andromeda-share-done:${state}`, {'background-color': hex(layer(c.primary, c.onPrimary, alpha))});
+    }
+    for (const [prefix, colors] of [['#panel', dark], ['#panel.chromeos-status-bar-light', light]]) {
+        const chip = `${prefix} .andromeda-share-chip .andromeda-share-chip-pill`;
+        css += rule(chip, {'background-color': hex(colors.primary), 'color': hex(colors.onPrimary)});
+    }
+    css += rule(['card', 'avatar', 'tile', 'group-row', 'key'].map(part =>
+        `${phone} .andromeda-phone-${part}`).join(', '),
+        {'background-color': tile, 'color': ink.text});
+    css += rule(['subline', 'status', 'searching', 'waiting', 'note'].map(part =>
+        `${phone} .andromeda-phone-${part}`).join(', '), {'color': ink.textVariant});
+    css += rule(`${phone} .andromeda-phone-section-row .andromeda-phone-spinner`, {'color': ink.textVariant});
+    css += rule(`${phone} .andromeda-phone-button, ${phone} .andromeda-phone-icon-button`,
+        {'background-color': hex(c.surfaceContainerHigh), 'color': ink.text});
+    css += rule(`${phone} .andromeda-phone-settings`, {'background-color': 'transparent', 'color': ink.text});
+    css += rule(['primary', 'number'].map(part =>
+        `${phone} .andromeda-phone-${part}`).join(', '),
+        {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    css += rule(`${phone}.keyboard StButton:focus`,
+        {'box-shadow': `inset 0 0 0 2px ${hex(c.primary)}`});
+    css += rule(`${phone} .andromeda-phone-tile:hover`, {'background-color': tileLayer(tile, ink.text, scheme, 0.08)});
+    css += rule(`${phone} .andromeda-phone-tile:active`, {'background-color': tileLayer(tile, ink.text, scheme, 0.12)});
+    for (const [part, base, foreground] of [
+        ['button', hex(c.surfaceContainerHigh), ink.text], ['icon-button', hex(c.surfaceContainerHigh), ink.text],
+        ['primary', hex(c.primary), hex(c.onPrimary)]]) {
+        css += rule(`${phone} .andromeda-phone-${part}:hover`,
+            {'background-color': hover(base, foreground)});
+        css += rule(`${phone} .andromeda-phone-${part}:active`,
+            {'background-color': pressed(base, foreground)});
+    }
+    for (const part of ['settings', 'chooser']) {
+        css += rule(`${phone} .andromeda-phone-${part}:hover`,
+            {'background-color': rgba(c.onSurface, 0.08)});
+        css += rule(`${phone} .andromeda-phone-${part}:active`,
+            {'background-color': rgba(c.onSurface, 0.12)});
+    }
+    const quickSwitch = '.andromeda-quick-switch.andromeda-quick-switch';
+    css += rule(`${quickSwitch}, ${quickSwitch}.andromeda-quick-switch-light`,
+        {'background-color': panel, 'color': ink.text, 'border-color': ink.divider});
+    css += rule(`${quickSwitch} .andromeda-quick-switch-thumbnail`, {'background-color': hex(tile)});
+    css += rule(`${quickSwitch} .andromeda-quick-switch-title`,
+        {'color': ink.text, 'background-color': rgba(argbOf(panel), 0.9)});
+    css += rule(`${quickSwitch} .andromeda-quick-switch-ring:focus`, {'border-color': hex(c.secondary)});
+    css += rule(`${quickSwitch} .andromeda-quick-switch-ring:hover`, {'border-color': hex(c.primary)});
+    css += rule(`${quickSwitch} .andromeda-quick-switch-scroll`,
+        {'color': ink.text, 'background-color': rgba(argbOf(ink.text), 0.08)});
+    css += rule(`${quickSwitch} .andromeda-quick-switch-scroll:hover, ` +
+        `${quickSwitch} .andromeda-quick-switch-scroll:focus`, {'background-color': rgba(argbOf(ink.text), 0.12)});
+    const drawer = selector => ['.andromeda-app-drawer', '.andromeda-app-drawer.andromeda-drawer-light']
+        .map(root => selector ? `${root} ${selector}` : root).join(', ');
+    const drawerLayerAlpha = scheme.isDark ? 0.4 : 0.48;
+    const drawerAlpha = 1 - (1 - drawerLayerAlpha) ** 2;
+    // Normalize the foreground's weight in the two translucent shade layers.
+    const drawerPanel = layer(scheme.neutralPalette.tone(scheme.isDark ? 4 : 98),
+        scheme.primaryPalette.tone(scheme.isDark ? 20 : 90), drawerLayerAlpha / drawerAlpha);
+    css += rule(drawer(''), {'background-color': hex(drawerPanel), 'color': hex(c.onSurface)});
+    css += rule(drawer('.andromeda-drawer-search') + ', ' + drawer('.andromeda-drawer-result'),
+        {'background-color': rgba(scheme.neutralPalette.tone(scheme.isDark ? 6 : 98), TILE_ALPHA), 'color': hex(c.onSurface)});
+    css += rule(drawer('.andromeda-drawer-handle'), {'background-color': hex(c.onSurface)});
+    css += rule(drawer('.andromeda-drawer-app-label') + ', ' + drawer('.andromeda-drawer-section-title'),
+        {'color': hex(c.onSurface)});
+    css += rule(drawer('.andromeda-drawer-scroll-track'), {'background-color': rgba(c.onSurface, 30 / 255)});
+    css += rule('.andromeda-runtime .andromeda-card-scroll StScrollBar > StBin#trough, ' +
+        '.andromeda-runtime.andromeda-menus-light .andromeda-card-scroll StScrollBar > StBin#trough',
+    {'background-color': rgba(c.onSurface, 30 / 255)});
+    css += rule(drawer('.andromeda-drawer-scroll-thumb') + ', ' + drawer('.andromeda-drawer-scroll-letter'),
+        {'background-color': hex(c.primary)});
+    css += rule(drawer('.andromeda-drawer-scroll-letter'), {'color': hex(c.onPrimary)});
+    for (const selector of ['.andromeda-drawer-search StIcon', '.andromeda-drawer-search .hint-text',
+        '.andromeda-drawer-fill-in', '.andromeda-drawer-prompt-button', '.andromeda-drawer-setting-choice',
+        '.andromeda-drawer-subtitle', '.andromeda-drawer-symbolic-icon StIcon', '.andromeda-drawer-section-next'])
+        css += rule(drawer(selector), {'color': hex(c.onSurfaceVariant)});
+    css += rule(drawer('.andromeda-drawer-symbolic-icon'), {'background-color': rgba(c.onSurface, 0.08)});
+    css += rule(drawer('.andromeda-drawer-result:hover') + ', ' + drawer('.andromeda-drawer-result:focus'),
+        {'background-color': tileLayer(tile, c.onSurface, scheme, 0.08)});
+    css += rule(drawer('.andromeda-drawer-result:active'), {'background-color': tileLayer(tile, c.onSurface, scheme, 0.12)});
+    css += rule(drawer('.andromeda-drawer-prompt-button') + ', ' + drawer('.andromeda-drawer-setting-choice'),
+        {'background-color': rgba(c.onSurface, 0.08)});
+    for (const [state, alpha] of [['hover', 0.12], ['active', 0.16]])
+        css += rule(drawer(`.andromeda-drawer-fill-in:${state}`) + ', ' + drawer(`.andromeda-drawer-prompt-button:${state}`) +
+            ', ' + drawer(`.andromeda-drawer-setting-choice:${state}`),
+            {'background-color': rgba(c.onSurface, alpha)});
+    for (const [state, alpha] of [['hover', 0.08], ['active', 0.12], ['focus', 0.12]])
+        css += rule(drawer(`.andromeda-drawer-app:${state}`), {'background-color': rgba(c.onSurface, alpha)});
+    css += rule(drawer('.andromeda-drawer-search:focus'), {'box-shadow': 'none'});
+    for (const selector of ['.andromeda-drawer-app:focus', '.andromeda-drawer-result:focus',
+        '.andromeda-drawer-prompt-button:focus',
+        '.andromeda-drawer-section-header:focus'])
+        css += rule(drawer(selector), {'box-shadow': `inset 0 0 0 2px ${hex(c.primary)}`});
+    css += rule('.andromeda-magic-prompt-card, .andromeda-magic-hint, .andromeda-magic-remove',
+        {'background-color': hex(c.surfaceContainerHighest), 'color': hex(c.onSurface)});
+    css += rule('.andromeda-magic-thumbnail, .andromeda-magic-chip', {'border-color': hex(c.outlineVariant)});
+    css += rule('.andromeda-magic-chip', {'background-color': hex(c.surface), 'color': hex(c.onSurface)});
+    css += rule('.andromeda-magic-chip:hover', {'background-color': hex(layer(c.surface, c.onSurface, 0.08))});
+    css += rule('.andromeda-magic-chip:active', {'background-color': hex(layer(c.surface, c.onSurface, 0.12))});
+    css += rule('.andromeda-magic-actions, .andromeda-magic-add-tile', {'color': hex(c.onSurfaceVariant)});
+    css += rule('.andromeda-magic-add-tile', {'-mp-outlineVariant': hex(c.outlineVariant)});
+    // Match the specificity of the static dark fallback before replacing its roles.
+    const setupRoot = '.andromeda-magic-setup.andromeda-magic-setup';
+    const setup = selector => `${setupRoot} .andromeda-magic-setup-${selector}`;
+    const setupRoles = {'background-color': hex(c.surfaceContainerHigh), 'color': hex(c.onSurface)};
+    for (const role of ['primary', 'onPrimary', 'surface', 'onSurface', 'surfaceContainerHigh',
+        'surfaceContainerHighest', 'secondaryContainer', 'onSecondaryContainer', 'outline',
+        'surfaceVariant', 'onSurfaceVariant', 'tertiary'])
+        setupRoles[`-mp-${role}`] = hex(c[role]);
+    css += rule(setupRoot, setupRoles);
+    css += rule(setup('body') + ', ' + setup('note'), {'color': hex(c.onSurfaceVariant)});
+    css += rule(setup('icon') + ', ' + setup('settings'), {'color': hex(c.primary)});
+    css += rule(setup('settings .andromeda-magic-setup-body'), {'color': 'inherit'});
+    css += rule(setup('keycap') + ', ' + setup('detected'),
+        {'background-color': hex(c.surfaceContainerHighest), 'color': hex(c.onSurface)});
+    css += rule(setup('button'), {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    for (const [state, alpha] of [['hover', 0.08], ['active', 0.12]]) {
+        css += rule(setup(`button:${state}`), {'background-color': hex(layer(c.primary, c.onPrimary, alpha))});
+        css += rule(setup(`adjust:${state}`), {'background-color': rgba(c.onSurface, alpha)});
+    }
+    css += rule(setup('provider'), {'background-color': hex(c.surface), 'color': hex(c.onSurface)});
+    css += rule(setup('provider:checked'),
+        {'background-color': hex(c.secondaryContainer), 'color': hex(c.onSecondaryContainer)});
+    css += rule(setup('radio'), {'border-color': hex(c.onSurfaceVariant)});
+    css += rule(setup('provider:checked .andromeda-magic-setup-radio'), {'border-color': hex(c.primary)});
+    css += rule(setup('radio-dot'), {'background-color': hex(c.primary)});
+    css += rule(setup('adjust'), {'color': hex(c.onSurfaceVariant)});
+    css += rule(['button', 'provider', 'settings', 'adjust', 'slider'].map(part =>
+        `${setupRoot}.keyboard .andromeda-magic-setup-${part}:focus`).join(', '),
+    {'box-shadow': `inset 0 0 0 2px ${hex(c.primary)}`});
+    css += rule('.andromeda-magic-entry', {'color': hex(c.onSurface)});
+    css += rule('.andromeda-magic-entry .hint-text', {'color': hex(c.onSurfaceVariant)});
+    const taskbar = (selector, state = '') =>
+        `.andromeda-taskbar${state} ${selector}, .andromeda-taskbar-overflow-menu${state} ${selector}`;
+    const launcherPill = c.surfaceContainerHighest;
+    const taskbarSurface = argbOf(layer(c.surface, c.primary, 0.08));
+    css += rule(taskbar('.andromeda-taskbar-surface'),
+        {'background-color': hex(taskbarSurface)});
+    css += rule(taskbar('.andromeda-taskbar-launcher-pill'),
+        {'background-color': hex(launcherPill), 'box-shadow': 'none'});
+    css += rule(taskbar('.andromeda-taskbar-launcher:checked .andromeda-taskbar-launcher-pill'),
+        {'background-color': hex(c.primary), 'box-shadow': 'none'});
+    for (const [state, base, fg] of [['', launcherPill, c.onSurfaceVariant], [':checked', c.primary, c.onPrimary]]) {
+        css += rule(taskbar(`.andromeda-taskbar-launcher${state}:hover .andromeda-taskbar-launcher-pill`),
+            {'background-color': hover(base, fg)});
+        css += rule(taskbar(`.andromeda-taskbar-launcher${state}:active .andromeda-taskbar-launcher-pill`),
+            {'background-color': pressed(base, fg)});
+    }
+    css += rule(taskbar('.andromeda-taskbar-launcher-glyph'), {'color': hex(c.onSurfaceVariant)});
+    css += rule(taskbar('.andromeda-taskbar-launcher:checked .andromeda-taskbar-launcher-glyph'),
+        {'color': hex(c.onPrimary)});
+    css += rule(taskbar('.andromeda-taskbar-divider'), {'background-color': hex(c.outline)});
+    css += rule(taskbar('.andromeda-taskbar-drop-ghost'), {'color': hex(c.outline)});
+    // The Googlebook rings each mini icon in paletteKeyColorNeutral; a mid-grey ring read as a
+    // muddy outline here (user, 2026-11-12), so the ring takes the bar's own color and acts as
+    // a cut-out between stacked icons.
+    css += rule(taskbar('.andromeda-taskbar-overflow'), {
+        '-overflow-ring-color': hex(taskbarSurface), '-overflow-dot-color': hex(c.outline),
+    });
+    // Rings sit on the button's hover/pressed fill (stylesheet.css, 8% / 12%), so they follow it.
+    const buttonInk = scheme.isDark ? 0xe5e1e6 : 0x222226;
+    css += rule(taskbar('.andromeda-taskbar-overflow:hover'), {'-overflow-ring-color': hover(taskbarSurface, buttonInk)});
+    css += rule(taskbar('.andromeda-taskbar-overflow:active'), {'-overflow-ring-color': pressed(taskbarSurface, buttonInk)});
+    css += rule('.andromeda-taskbar-menu .andromeda-taskbar-overflow-content',
+        {'background-color': 'transparent', 'color': ink.text});
+    const previews = '.andromeda-taskbar-previews.andromeda-taskbar-previews';
+    const previewPart = selector => `${previews} ${selector}, ${previews}.andromeda-taskbar-light ${selector}`;
+    css += rule(`${previews}, ${previews}.andromeda-taskbar-light`, {'background-color': panel, 'color': ink.text});
+    css += rule(previewPart('.andromeda-taskbar-window-preview'), {'background-color': hex(tile)});
+    css += rule('.andromeda-taskbar-window-card:focus .andromeda-taskbar-window-focus',
+        {'box-shadow': `inset 0 0 0 2px ${hex(c.primary)}`});
+    css += rule(previewPart('.andromeda-taskbar-previews-name') + ', ' + previewPart('.andromeda-taskbar-window-title'),
+        {'color': ink.text});
+    css += rule(previewPart('.andromeda-taskbar-window-close'), {'background-color': panel, 'color': ink.text});
+    css += rule(previewPart('.andromeda-taskbar-window-close:hover') + ', ' +
+        previewPart('.andromeda-taskbar-window-close:focus'),
+        {'background-color': hex(c.error), 'color': hex(c.onError)});
+    css += rule(taskbar('.andromeda-taskbar-indicator'), {'background-color': hex(c.tertiary)});
+    css += rule(taskbar('.andromeda-taskbar-indicator.andromeda-taskbar-minimized'),
+        {'background-color': hex(c.outline)});
+    for (const [state, tone] of [['', 90], ['.andromeda-taskbar-light', 80]]) {
+        css += rule(taskbar('.andromeda-taskbar-notification-dot', state),
+            {'background-color': hex(scheme.tertiaryPalette.tone(tone)), 'border-color': '#ffffff'});
+        css += rule(taskbar('.andromeda-taskbar-notification-glow', state),
+            {'-glow-color': hex(scheme.tertiaryPalette.tone(tone - 10))});
+    }
+    css += rule('.andromeda-taskbar-tooltip .andromeda-taskbar-tooltip-body, ' +
+        '.andromeda-taskbar-tooltip.andromeda-taskbar-light .andromeda-taskbar-tooltip-body', {
+        'background-color': hex(c.surfaceContainer), 'color': ink.text,
+    });
+    for (const [state, alpha] of [['hover', 0.08], ['active', 0.12]]) {
+        css += rule(taskbar(`.andromeda-taskbar-app:${state}`),
+            {'background-color': rgba(c.onSurface, alpha)});
+        for (const checked of [false, true]) {
+            css += rule(taskbar(`.andromeda-taskbar-launcher${checked ? ':checked' : ''}:${state} .andromeda-taskbar-launcher-pill`),
+                {'background-color': hex(layer(checked ? c.primary : launcherPill, c.onSurface, alpha))});
+        }
+    }
+    css += rule(['.andromeda-taskbar-app:focus', '.andromeda-taskbar-app:drop',
+        '.andromeda-taskbar-launcher:focus', '.andromeda-taskbar-launcher:drop'].map(selector => taskbar(selector)).join(', '),
+    {'box-shadow': `inset 0 0 0 1.5px ${hex(c.primary)}`});
+    css += desksRules(c, scheme);
+    css += desktopIconRules(c, scheme);
+    css += widgetRules(c, scheme);
+    // Calendar fallbacks live in the custom stylesheet too; outrank their light/dark states.
+    const calendarPanel = '.chromeos-calendar-menu .chromeos-calendar-panel';
+    css += rule(`${calendarPanel}, ${calendarPanel} .chromeos-calendar-row`, {
+        'color': ink.text,
+        'background-color': 'transparent',
+    });
+    css += rule(`${calendarPanel} .chromeos-calendar-row:hover, ${calendarPanel} .chromeos-calendar-row:focus, ` +
+        `${calendarPanel} .chromeos-calendar-row:focus:hover`, {
+        'background-color': rgba(c.onSurface, 0.08),
+    });
+    css += rule(`${calendarPanel} .chromeos-calendar-row:active, ${calendarPanel} .chromeos-calendar-row:active:hover, ` +
+        `${calendarPanel} .chromeos-calendar-row:active:focus`, {
+        'background-color': rgba(c.onSurface, 0.12),
+    });
+    css += rule(`${calendarPanel} .chromeos-calendar-secondary, ${calendarPanel} .calendar .calendar-day-heading`, {
+        'color': ink.textVariant,
+    });
+    css += rule(`${calendarPanel} .chromeos-calendar-divider, ${calendarPanel} .chromeos-calendar-column-divider`,
+        {'background-color': ink.divider});
+    css += rule(`${calendarPanel} .chromeos-calendar-open`, {'color': hex(c.primary)});
+    css += rule(`${calendarPanel} .chromeos-calendar-event-accent`, {'background-color': hex(c.primary)});
+    const calendarDay = `${calendarPanel} .calendar .calendar-day`;
+    css += rule(`${calendarDay}:selected`, {
+        'color': `${hex(c.onSecondaryContainer)} !important`,
+        'background-color': hex(c.secondaryContainer),
+    });
+    css += rule(`${calendarDay}:selected.calendar-day-with-events`, {
+        'background-image': `${eventDot(c.onSecondaryContainer)} !important`,
+    });
+    css += rule(['', ':selected', ':hover', ':focus', ':active'].map(state =>
+        `${calendarDay}.calendar-today${state}`).join(', '), {
+        'color': `${hex(c.onPrimary)} !important`,
+        'background-color': hex(c.primary),
+    });
+    css += rule(`${calendarDay}.calendar-today.calendar-day-with-events, ` +
+        `${calendarDay}.calendar-today:selected.calendar-day-with-events`, {
+        'background-image': `${eventDot(c.onPrimary)} !important`,
+    });
+    const auth = '.modal-dialog.prompt-dialog.andromeda-auth-dialog';
+    const dialog = '.modal-dialog.andromeda-dialog';
+    for (const end of ['.modal-dialog.end-session-dialog.andromeda-end-session', auth, dialog,
+        '.modal-dialog.andromeda-wifi-dialog']) {
+        css += rule(end, {'background-color': hex(c.surfaceContainerHigh), 'color': hex(c.onSurface)});
+        css += rule(`${end} .message-dialog-title, ${end} .dialog-list-item-title, ` +
+            `${end} .polkit-dialog-user-layout .polkit-dialog-user-label, ${end} .polkit-dialog-user-layout .polkit-dialog-user-root-label`,
+        {'color': hex(c.onSurface)});
+        css += rule(`${end} .message-dialog-description, ${end} .dialog-list-title, ${end} .dialog-list-item-title-description`,
+            {'color': hex(c.onSurfaceVariant)});
+        css += rule(`${end} .andromeda-end-session-icon, ${end} .check-box:checked`, {'color': hex(c.primary)});
+        css += rule(`${end} .dialog-list-item, ${end} .check-box`,
+            {'background-color': hex(tile)});
+        css += rule(`${end} .end-session-dialog-battery-warning, ${end} .prompt-dialog-error-label, ${end} .caps-lock-warning-label`,
+            {'color': hex(c.error)});
+        css += rule(['', ':hover', ':active'].map(state => `${end} .check-box:checked${state} StIcon`).join(', '),
+            {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+        const pill = `${end} .modal-dialog-button-box .modal-dialog-button`;
+        for (const suffix of ['', ':first-child', ':first-child:last-child']) {
+            const cancel = suffix === ':first-child';
+            const selector = pill + suffix;
+            const text = cancel ? c.primary : c.onPrimary;
+            css += rule(selector, {'background-color': cancel ? 'transparent' : hex(c.primary),
+                'color': hex(text), 'border-color': cancel ? hex(c.outline) : 'transparent'});
+            for (const [state, alpha] of [[':hover', 0.08], [':focus', 0.08], [':focus:hover', 0.08],
+                [':active', 0.12], [':active:hover', 0.12], [':active:focus', 0.12], [':active:focus:hover', 0.12]]) {
+                css += rule(selector + state, {'color': hex(text),
+                    'background-color': cancel ? hex(layer(c.surfaceContainerHigh, text, alpha)) : hex(layer(c.primary, text, alpha))});
+            }
+        }
+        css += rule(`${pill}:focus`, {'box-shadow': `0 0 0 2px ${hex(c.primary)} !important`});
+    }
+    const uninstallDialog = `${dialog}.andromeda-app-uninstall`;
+    const uninstallCheck = `${uninstallDialog} .check-box`;
+    css += rule(`${uninstallCheck} StIcon`, {'border-color': hex(c.outline)});
+    css += rule(`${uninstallCheck}:focus`, {'box-shadow': `inset 0 0 0 2px ${hex(c.primary)}`});
+    const uninstallPlan = `${uninstallDialog} .andromeda-app-uninstall-plan`;
+    css += rule(uninstallPlan, {border: '2px solid transparent'});
+    css += rule(`${uninstallPlan}:focus`, {'border-color': hex(c.primary)});
+    const uninstall = `${uninstallDialog} .modal-dialog-button-box .modal-dialog-button.destructive-action`;
+    css += rule(uninstall, {'background-color': hex(c.error), 'color': hex(c.onError)});
+    for (const [state, alpha] of [[':hover', 0.08], [':focus', 0.08], [':focus:hover', 0.08],
+        [':active', 0.12], [':active:hover', 0.12], [':active:focus', 0.12], [':active:focus:hover', 0.12]])
+        css += rule(uninstall + state, {'background-color': hex(layer(c.error, c.onError, alpha)), 'color': hex(c.onError)});
+    css += rule(`${uninstall}:focus`, {'box-shadow': `0 0 0 2px ${hex(c.error)} !important`});
+    for (const entry of [`${auth} .prompt-dialog-password-entry`, `${dialog} .prompt-dialog-password-entry`, `${dialog} StEntry`]) {
+        css += rule(entry, {'background-color': hex(tile), 'color': hex(c.onSurface)});
+        css += rule(`${entry} .hint-text`, {'color': hex(c.onSurfaceVariant)});
+        css += rule(`${entry}:focus`, {'box-shadow': `inset 0 0 0 2px ${hex(c.primary)} !important`});
+    }
+    css += rule(`${auth} .prompt-dialog-info-label, ${dialog} .prompt-dialog-info-label`, {'color': hex(c.onSurfaceVariant)});
+    css += rule('.andromeda-wifi-dialog .andromeda-wifi-icon', {'color': hex(c.primary)});
+    css += rule('.andromeda-wifi-dialog .prompt-dialog-password-entry', {'background-color': hex(tile), 'color': hex(c.onSurface)});
+    css += rule('.andromeda-wifi-dialog .prompt-dialog-password-entry:focus', {'box-shadow': `inset 0 0 0 2px ${hex(c.primary)}`});
+    css += rule('.andromeda-wifi-dialog .caps-lock-warning-label', {'color': hex(c.error)});
+    css += rule('.chromeos-details-qr', {'color': popupInk({isDark: false}).text});
+    css += rule('.quick-toggle-menu.chromeos-details', {'background-color': 'transparent'});
+    css += rule('.chromeos-details-apps-empty', {'color': hex(c.onSurfaceVariant)});
+    css += rule('.andromeda-qs-apps-badge', {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    css += rule('.andromeda-qs-toolbar-button.andromeda-qs-battery',
+        {'background-color': hex(tile), 'color': ink.text});
+    for (const [state, alpha] of [['hover', 0.08], ['focus', 0.08], ['active', 0.12]]) {
+        css += rule(`.quick-settings-system-item .andromeda-qs-toolbar-button:${state}`,
+            {'background-color': rgba(c.onSurface, alpha)});
+        css += rule(`.quick-settings-system-item .andromeda-qs-toolbar-button.andromeda-qs-battery:${state}`,
+            {'background-color': tileLayer(tile, c.onSurface, scheme, alpha)});
+    }
+    css += rule('.quick-settings-system-item .andromeda-qs-toolbar-button.andromeda-qs-battery:insensitive',
+        {'background-color': hex(tile), 'color': ink.text});
+    const menuSurfaces = ['.andromeda-qs-power-menu .popup-menu-content',
+        '.andromeda-desktop-menu .popup-menu-content'];
+    css += rule(menuSurfaces.flatMap(selector => [selector, `.andromeda-menus-light ${selector}`]).join(', '),
+        {'background-color': panel, 'color': ink.text});
+    const menuItems = ['.andromeda-unified-menu .popup-menu-item',
+        '.andromeda-menus-light .andromeda-unified-menu .popup-menu-item',
+        '.andromeda-qs-power-menu .popup-menu-item',
+        '.andromeda-desktop-menu .andromeda-desktop-menu-card',
+        '.andromeda-menus-light .andromeda-qs-power-menu .popup-menu-item',
+        '.andromeda-menus-light .andromeda-desktop-menu .andromeda-desktop-menu-card'];
+    for (const item of menuItems) {
+        css += rule(item, {'background-color': 'transparent', 'color': ink.text});
+        css += rule([':hover', ':focus', ':selected', '.selected'].map(state => item + state).join(', '),
+            {'background-color': rgba(c.onSurface, 0.08)});
+        // Match GNOME's combined active states with higher specificity than its theme.
+        css += rule([':active', ':active:hover', ':active:focus'].map(state => item + state).join(', '),
+            {'background-color': rgba(c.onSurface, 0.12)});
+    }
+    css += rule('.andromeda-unified-menu .popup-separator-menu-item .popup-separator-menu-item-separator, ' +
+        '.andromeda-menus-light .andromeda-unified-menu .popup-separator-menu-item .popup-separator-menu-item-separator',
+        {'background-color': ink.divider});
+    css += rule('.quick-settings-system-item .andromeda-qs-toolbar-button.andromeda-qs-power:checked',
+        {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    css += rule('.quick-settings-system-item .andromeda-qs-toolbar-button.andromeda-qs-power:checked:hover, ' +
+        '.quick-settings-system-item .andromeda-qs-toolbar-button.andromeda-qs-power:checked:focus',
+    {'background-color': hex(layer(c.primary, c.onPrimary, 0.08))});
+    css += rule('.quick-settings-grid .quick-toggle.chromeos-qs-tile:insensitive, .quick-settings-grid .chromeos-qs-tile .quick-toggle:insensitive',
+        {'background-color': rgba(argbOf(tile), 0.38), 'color': ink.textVariant});
+
+    css += rule('.chromeos-details-button, .chromeos-details-entry, .chromeos-details-scan, .chromeos-details-stop, .chromeos-details-audio-card, .chromeos-details-app-volume-row',
+        {'background-color': hex(tile), 'color': ink.text});
+    const pressStates = [':active', ':active:hover', ':active:focus'];
+    const detailsButton = '.chromeos-details .chromeos-details-button';
+    // Menu-item footers use :selected; plain buttons need their own focus fill.
+    css += rule(`${detailsButton}:hover, .chromeos-details StButton.chromeos-details-button:focus`,
+        {'background-color': tileLayer(tile, c.onSurface, scheme, 0.08)});
+    css += rule(pressStates.map(state => detailsButton + state).join(', '),
+        {'background-color': tileLayer(tile, c.onSurface, scheme, 0.12)});
+    css += rule('.chromeos-details-divider', {'background-color': ink.divider});
+    css += rule('.chromeos-details .chromeos-details-stop:stopped', {'border-color': ink.outline});
+    css += rule('.chromeos-details .chromeos-details-subtitle, .chromeos-details .chromeos-details-context, ' +
+        '.chromeos-details .bt-menu-placeholder, .chromeos-details .device-subtitle, .chromeos-details .subtitle, ' +
+        '.chromeos-details .chromeos-details-password-title', {'color': ink.textVariant});
+    css += rule('.chromeos-details-entry:checked, .chromeos-details-entry.chromeos-details-connected, .chromeos-details-scan-segment',
+        {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    css += rule('.chromeos-details .chromeos-details-entry:checked, ' +
+        '.chromeos-details .chromeos-details-entry.chromeos-details-connected', {'color': hex(c.onPrimary)});
+    css += rule([':checked', '.chromeos-details-connected'].flatMap(state =>
+        ['.device-subtitle', '.subtitle', '.chromeos-details-context'].map(child =>
+            `.chromeos-details .chromeos-details-entry${state} ${child}`)).join(', '), {'color': hex(c.onPrimary)});
+    // Network and device rows: the same state layers as the power menu, over
+    // the tile color or, for the connected card, over primary. Use :selected for
+    // keyboard focus: menu items keep :focus after the pointer leaves.
+    const entry = '.chromeos-details .chromeos-details-entry';
+    const entryStates = (suffix, states) => states.map(state =>
+        `${entry}${suffix}${state}`).join(', ');
+    for (const [states, alpha] of [[[':hover', ':selected', '.selected'], 0.08],
+        [[':active', ':active:hover'], 0.12]]) {
+        css += rule(entryStates('', states),
+            {'background-color': tileLayer(tile, c.onSurface, scheme, alpha)});
+        css += rule(`${entryStates(':checked', states)}, ${entryStates('.chromeos-details-connected', states)}`,
+            {'background-color': hex(layer(c.primary, c.onPrimary, alpha))});
+    }
+    // Quick Share page: card and tiles on the tile color, M3 outlined segmented buttons.
+    // Tone 90 is too close to the near-white card in light mode. Tone 80 keeps both fills visible.
+    const avatarFill = scheme.isDark ? c.primaryContainer : scheme.primaryPalette.tone(80);
+    const checkedSegmentFill = scheme.isDark ? c.secondaryContainer : scheme.secondaryPalette.tone(80);
+    css += rule('.andromeda-quick-share-card, .andromeda-quick-share-tile', {'background-color': hex(tile), 'color': ink.text});
+    css += rule('.andromeda-quick-share-avatar', {'background-color': hex(avatarFill), 'color': hex(c.onPrimaryContainer)});
+    css += rule('.andromeda-quick-share-status, .andromeda-quick-share-helper', {'color': ink.textVariant});
+    css += rule('.andromeda-quick-share-segment', {'border-color': ink.outline, 'color': ink.text});
+    css += rule('.andromeda-quick-share-segment:checked',
+        {'background-color': hex(checkedSegmentFill), 'color': hex(c.onSecondaryContainer)});
+    for (const [states, alpha] of [[[':hover', ':focus'], 0.08], [[':active'], 0.12]]) {
+        css += rule(states.flatMap(state => [`.andromeda-quick-share-tile${state}`, `.andromeda-quick-share-rename${state}`,
+            `.andromeda-quick-share-segment${state}`]).join(', '), {'background-color': tileLayer(tile, c.onSurface, scheme, alpha)});
+        css += rule(states.map(state => `.andromeda-quick-share-segment:checked${state}`).join(', '),
+            {'background-color': hex(layer(checkedSegmentFill, c.onSecondaryContainer, alpha))});
+    }
+    // Override both OSD fallbacks in this custom sheet, including their light selectors.
+    css += rule('.chromeos-osd, .andromeda-menus-light .chromeos-osd, .osd-window, .andromeda-menus-light .osd-window',
+        {'background-color': panel, 'color': ink.text});
+    if (scheme.isDark) {
+        // The checked rules below still win over the state fill on the inactive buttons.
+        for (const button of ['.chromeos-osd-segment', '.chromeos-osd-night-light']) {
+            css += rule(`${button}:hover, ${button}:focus`, {'background-color': tileLayer(tile, c.onSurface, scheme, 0.08)});
+            css += rule(`${button}:active`, {'background-color': tileLayer(tile, c.onSurface, scheme, 0.12)});
+        }
+    }
+    css += rule('.chromeos-osd-slider-fill, .chromeos-osd-slider-thumb, .chromeos-osd-generic-icon, .chromeos-osd-segment:checked, .chromeos-osd-night-light:checked',
+        {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    css += rule('.chromeos-osd-slider-rest, .chromeos-osd-segment, .chromeos-osd-night-light',
+        {'background-color': hex(tile), 'color': ink.text});
+    css += rule('.andromeda-desk-switcher-ring', {'border-color': hex(c.primary)});
+    css += rule('.andromeda-desk-switcher-pill', {'background-color': hex(tile)});
+    for (const [suffix, colors] of [['', dark], ['.chromeos-status-bar-light', light]]) {
+        const checked = '.andromeda-desk-label .andromeda-desk-label-name:checked';
+        css += rule(`#panel${suffix} ${checked}, .andromeda-secondary-bar-surface${suffix} .panel-button${checked}`,
+            {'background-color': hex(colors.primaryContainer), 'color': hex(colors.onPrimaryContainer)});
+    }
+    const deskMenu = '.popup-menu-content.andromeda-desk-label-menu.andromeda-desk-label-menu.andromeda-desk-label-menu';
+    const deskSwitcher = '.workspace-switcher.andromeda-desk-switcher.andromeda-desk-switcher.andromeda-desk-switcher';
+    const deskSurfaces = [deskMenu, deskSwitcher];
+    css += rule(deskSurfaces.flatMap(selector => [selector, `.andromeda-menus-light ${selector}`]).join(', '),
+        {'background-color': panel, 'color': ink.text});
+    const scrollArrow = `${deskMenu} .andromeda-desk-label-scroll-arrow`;
+    css += rule(scrollArrow, {'color': ink.text});
+    for (const [state, alpha] of [['hover', 0.08], ['active', 0.12]]) {
+        css += rule(`${scrollArrow}:${state} .andromeda-desk-label-scroll-circle`,
+            {'background-color': rgba(argbOf(ink.text), alpha)});
+    }
+    // The light tile stands out on the panel. In dark, secondary tone 35 (~1.7:1 on the tone-20 panel) does, whatever
+    // tone the color spec gives secondaryContainer (2025 put it close to the panel).
+    css += rule(deskSurfaces.map(selector => `${selector} .andromeda-desk-switcher-pill`).join(', '),
+        {'background-color': hex(scheme.isDark ? scheme.secondaryPalette.tone(35) : tile)});
+    css += rule(deskSurfaces.map(selector => `${selector} .andromeda-desk-switcher-name:active`).join(', '),
+        {'color': scheme.isDark ? hex(scheme.secondaryPalette.tone(90)) : ink.text});
+    // Repeat the component class so these roles win in either stylesheet order,
+    // including state layers and focus borders in both popup schemes.
+    for (const name of ['new', 'merge', 'close']) {
+        const target = `.andromeda-desk-label-${name}.andromeda-desk-label-${name}`;
+        css += rule(target, {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+        css += rule(`${target}:hover`, {'background-color': hex(layer(c.primary, c.onPrimary, 0.08))});
+        css += rule(`${target}:active`, {'background-color': hex(layer(c.primary, c.onPrimary, 0.12))});
+    }
+    css += rule('.andromeda-desk-label-menu .andromeda-desk-label-card:focus .andromeda-desk-switcher-card, ' +
+        '.andromeda-desk-label-menu .andromeda-desk-label-new:focus, ' +
+        '.andromeda-desk-label-menu .andromeda-desk-label-entry', {'border-color': hex(c.primary)});
+    const picker = '.andromeda-layout-picker.andromeda-layout-picker.andromeda-layout-picker';
+    css += rule(picker, {'background-color': hex(c.surfaceContainer)});
+    css += rule(`${picker} .andromeda-layout-picker-target`,
+        {'background-color': hex(c.surfaceContainerHigh)});
+    css += rule(`${picker} .andromeda-layout-picker-target.andromeda-layout-picker-hover`,
+        {'background-color': hex(c.surfaceContainerHighest)});
+    css += rule(`${picker} .andromeda-layout-picker-pane`, {'border-color': hex(c.onSurfaceVariant)});
+    css += rule(`${picker} .andromeda-layout-picker-pane.andromeda-layout-picker-selected`,
+        {'background-color': hex(c.primary), 'border-color': hex(c.primary)});
+    const divider = '.andromeda-split-divider.andromeda-split-divider';
+    css += rule(`${divider} .andromeda-split-divider-bar`, {'background-color': hex(c.outlineVariant)});
+    css += rule(`${divider} .andromeda-split-divider-handle`, {
+        'background-color': scheme.isDark ? 'rgba(255,255,255,0.9)' : 'rgba(0,0,0,0.9)',
+    });
+    css += rule(`${divider} .andromeda-split-divider-veil`,
+        {'background-color': hex(c.surfaceContainer), 'border-radius': '15px'});
+    css += rule('.chromeos-osd-slider-icon', {'color': hex(c.onPrimary)});
+    css += rule('.chromeos-osd-slider-icon.chromeos-qs-slider-icon-rest', {'color': ink.text});
+    css += rule('.chromeos-osd-sound-circle', {'background-color': hex(c.surfaceContainerHighest)});
+    css += rule('.chromeos-osd-sound:hover .chromeos-osd-sound-circle, .chromeos-osd-sound:focus .chromeos-osd-sound-circle',
+        {'background-color': hex(layer(c.surfaceContainerHighest, c.onSurface, 0.08))});
+    // Android's slider: the active track and thumb are primary, the inactive track and the
+    // round menu button are the tiles' surface. The icon is onPrimary inside the active track.
+    css += rule('.chromeos-qs-slider-fill, .chromeos-qs-slider-thumb', {'background-color': hex(c.primary)});
+    css += rule('.chromeos-qs-slider-rest', {'background-color': hex(tile)});
+    css += rule('.chromeos-qs-slider-fill:muted, .chromeos-qs-slider-thumb:muted',
+        {'background-color': hex(c.primary)});
+    css += rule('.quick-slider .chromeos-qs-slider .icon-button.flat', {'color': hex(c.onPrimary)});
+    css += rule('.quick-slider .chromeos-qs-slider .icon-button.flat:hover, ' +
+        '.quick-slider .chromeos-qs-slider .icon-button.flat:focus',
+    {'background-color': rgba(c.onPrimary, 0.12)});
+    const sliderRestIcon = '.quick-slider .chromeos-qs-slider .icon-button.flat.chromeos-qs-slider-icon-rest';
+    css += rule(sliderRestIcon, {'color': ink.textVariant});
+    css += rule(`${sliderRestIcon}:hover, ${sliderRestIcon}:focus`,
+        {'background-color': scheme.isDark ? rgba(c.onSurface, tileStateOpacity(scheme, 0.08)) : rgba(c.onSurfaceVariant, 0.12)});
+    if (scheme.isDark)
+        css += rule(pressStates.map(state => sliderRestIcon + state).join(', '),
+            {'background-color': rgba(c.onSurface, tileStateOpacity(scheme, 0.12))});
+    const roundButtons = ['menu', 'side'].map(kind =>
+        `.quick-slider .chromeos-qs-slider .icon-button.flat.chromeos-qs-slider-${kind}`);
+    const roundStates = (...pseudo) => roundButtons.flatMap(b => pseudo.map(p => b + p)).join(', ');
+    css += rule(roundStates(''), {
+        'color': ink.text,
+        'background-color': hex(tile),
+    });
+    css += rule(roundStates(':hover', ':focus'), {'background-color': tileLayer(tile, c.onSurface, scheme, 0.08)});
+    css += rule(roundStates(...pressStates), {'background-color': tileLayer(tile, c.onSurface, scheme, 0.12)});
+    css += rule(roundStates(':insensitive'),
+        {'background-color': hex(tile), 'color': ink.text});
+    css += rule(roundStates(':checked', ':checked:focus'), {
+        'color': hex(c.onPrimary),
+        'background-color': hex(c.primary),
+    });
+    css += rule(roundStates(':checked:hover', ':checked:focus:hover'),
+        {'background-color': layer(c.primary, c.onPrimary, 0.08)});
+    css += rule(roundStates(...pressStates.map(state => `:checked${state}`)),
+        {'background-color': layer(c.primary, c.onPrimary, 0.12)});
+    // Android's lock screen clock (ThemeConfig.getDefaultColor): system_accent1_100 over a dark
+    // wallpaper, system_accent2_600 over a light one.
+    css += rule('.chromeos-lock-clock', {'color': hex(scheme.primaryPalette.tone(90))});
+    css += rule('.chromeos-lock-light .chromeos-lock-clock', {'color': hex(scheme.secondaryPalette.tone(40))});
+    css += notificationCardRules(c, scheme);
+    css += qsEditRules(c, scheme);
+    for (const name of ['andromeda-system-tray', 'andromeda-panel-overflow']) {
+        const tray = `.popup-menu-content.${name}.${name}.${name}`;
+        css += rule(`${tray}, .andromeda-menus-light ${tray}`,
+            {'background-color': panel, 'color': ink.text});
+    }
+    const trayTargets = ['.andromeda-tray-item.andromeda-tray-item', '.andromeda-overflow-item.andromeda-overflow-item',
+        '.andromeda-system-tray.andromeda-system-tray .popup-menu-item'];
+    for (const target of trayTargets) {
+        css += rule(`${target}:hover, ${target}:focus`, {'background-color': rgba(c.onSurface, 0.08)});
+        css += rule(`${target}:active`, {'background-color': rgba(c.onSurface, 0.12)});
+    }
+    if (scheme.isDark) {
+        const submenu = '.andromeda-owned-menu .popup-sub-menu';
+        css += rule('.andromeda-owned-menu .andromeda-unified-menu .popup-sub-menu, ' +
+            '.andromeda-owned-menu .andromeda-system-tray .popup-sub-menu',
+        {'background-color': tile});
+        const item = `${submenu} .popup-menu-item`;
+        css += rule([':hover', ':focus', ':selected', '.selected'].map(state => item + state).join(', '),
+            {'background-color': tileLayer(tile, c.onSurface, scheme, 0.08)});
+        css += rule([':active', ':active:hover', ':active:focus'].map(state => item + state).join(', '),
+            {'background-color': tileLayer(tile, c.onSurface, scheme, 0.12)});
+    }
+    css += rule('.andromeda-tray-item.andromeda-tray-item:focus', {'box-shadow': `inset 0 0 0 2px ${hex(c.primary)}`});
+    css += rule('.andromeda-tray-tooltip.andromeda-tray-tooltip',
+        {'background-color': hex(c.inverseSurface), 'color': hex(c.inverseOnSurface)});
+    // The chips look the same in both modes, so they use fixed primary tones. The charging
+    // chip keeps its stylesheet's neutral pill instead of a wallpaper tone. The clipboard and
+    // notification chips use the bright active tones, a tone 80 pill behind a tone 20 icon,
+    // like the stock #8ab4f8 and #062e6f.
+    css += rule('.chromeos-icon-chip', {'color': hex(scheme.primaryPalette.tone(80))});
+    css += rule('.chromeos-icon-chip-icon', {'color': hex(scheme.primaryPalette.tone(20))});
+    for (const [prefix, colors] of [
+        ['#panel.chromeos-pressed-pill', dark],
+        ['#panel.chromeos-pressed-pill.chromeos-status-bar-light', light],
+    ]) {
+        const states = [':active', ':checked', ':active:hover', ':checked:hover'];
+        const secondary = prefix.replace('#panel', '.andromeda-secondary-bar-surface');
+        css += rule(states.flatMap(state => [`${prefix} .panel-button${state}`,
+            `${secondary} .andromeda-secondary-status${state}`]).join(', '), {
+            'color': hex(colors.onPrimary),
+            'box-shadow': `inset 0 0 0 100px ${hex(colors.primary)}`,
+        });
+        css += rule(states.map(state => `${prefix} .panel-button#panelActivities${state} .workspace-dot`).join(', '), {
+            'background-color': hex(colors.onPrimary),
+        });
+        css += rule(states.map(state => `${prefix} .panel-button.clock-display${state}`).join(', '), {
+            'color': prefix.includes('status-bar-light') ? '#000' : '#fff', 'box-shadow': 'none',
+        });
+    }
+    // PanelMenu supplies the same active/checked state as the other top-bar chips.
+    for (const [prefix, colors] of [['#panel', dark],
+        ['#panel.chromeos-status-bar-light', light]]) {
+        const bell = `${prefix} .panel-button.chromeos-notifications-button`;
+        const clocks = [prefix, prefix.replace('#panel', '.andromeda-secondary-bar-surface')]
+            .map(bar => `.andromeda-runtime ${bar} .panel-button.clock-display`);
+        const states = [':active', ':checked', ':active:hover', ':checked:hover'];
+        // Repeat .clock to outrank the status bar and pressed-pill fallbacks.
+        // stylesheet.css sets the clock margins for every state.
+        css += rule(clocks.flatMap(clock => states.map(state => `${clock}${state} .clock.clock`)).join(', '), {
+            'color': hex(colors.onSecondary),
+            'background-color': hex(colors.secondary),
+            'box-shadow': 'none',
+        });
+        css += rule(states.map(state => `${bell}${state}`).join(', '), {
+            'color': hex(colors.onSecondary),
+            'box-shadow': `inset 0 0 0 100px ${hex(colors.secondary)}`,
+        });
+        css += rule(states.map(state => `${bell}${state} .system-status-icon`).join(', '),
+            {'color': hex(colors.onSecondary), 'warning-color': hex(colors.onSecondary)});
+    }
+    // A dark closed media chip on either bar, with the bar's primary while open.
+    const pillStates = [
+        [[''], '.chromeos-media-pill', () => ({
+            'color': hex(dark.onSurface),
+            'background-color': hex(dark.surfaceDim),
+            'border-color': hex(dark.outlineVariant),
+        })],
+        [[''], '.chromeos-media-pill-play', () => ({
+            'color': hex(dark.surfaceDim),
+            'background-color': hex(dark.onSurface),
+        })],
+        [[''], '.chromeos-media-pill-play:hover', () => ({
+            'background-color': hover(dark.onSurface, dark.surfaceDim),
+        })],
+        [[''], '.chromeos-media-pill-play:active', () => ({
+            'background-color': pressed(dark.onSurface, dark.surfaceDim),
+        })],
+        [[':active', ':checked'], '.chromeos-media-pill', p => ({
+            'color': hex(p.onPrimary),
+            'background-color': hex(p.primary),
+            'border-color': hex(dark.outlineVariant),
+        })],
+        [[':active', ':checked'], '.chromeos-media-pill-play', p => ({
+            'color': hex(p.primary),
+            'background-color': hex(p.onPrimary),
+        })],
+        [[':active', ':checked'], '.chromeos-media-pill-play:hover', p => ({
+            'background-color': hover(p.onPrimary, p.primary),
+        })],
+        [[':active', ':checked'], '.chromeos-media-pill-play:active', p => ({
+            'background-color': pressed(p.onPrimary, p.primary),
+        })],
+    ];
+    for (const [pseudo, child, declarations] of pillStates) {
+        for (const [prefix, colors] of [['#panel', dark], ['#panel.chromeos-status-bar-light', light]]) {
+            const button = `${prefix} .panel-button.chromeos-media-pill-button`;
+            css += rule(pseudo.map(state => `${button}${state} ${child}`).join(', '), declarations(colors));
+        }
+    }
+    css += rule('.popup-menu-content.chromeos-media-pill-menu', {'background-color': 'transparent'});
+    // Per-card art schemes override these roles in JS. Keep the no-art fallback fixed
+    // across shell light/dark mode, especially the background under white metadata.
+    css += rule('.chromeos-media-card', {
+        '-media-primary': hex(scheme.primaryFixed),
+        '-media-onPrimary': hex(scheme.onPrimaryFixed),
+        '-media-background': hex(light.onSurface),
+        'background-color': hex(light.onSurface), 'color': '#ffffff',
+    });
+    css += rule('.chromeos-media-progress', {'color': '#ffffff'});
+    css += rule('.popup-menu-content.chromeos-clipboard-card, .popup-menu-content.chromeos-tote-menu', {
+        'background-color': panel, 'color': ink.text,
+    });
+    for (const selector of ['.chromeos-clipboard-row', '.chromeos-clipboard-clear', '.chromeos-tote-row']) {
+        css += rule(selector, {'color': ink.text, 'background-color': hex(tile)});
+        const dragHover = selector === '.chromeos-tote-row' ? `, ${selector}:drag-hover` : '';
+        css += rule(`${selector}:hover, ${selector}:focus${dragHover}`, {'background-color': tileLayer(tile, c.onSurface, scheme, 0.08)});
+        css += rule(`${selector}:active`, {'background-color': tileLayer(tile, c.onSurface, scheme, 0.12)});
+    }
+    const newest = '.chromeos-clipboard-row.chromeos-clipboard-newest';
+    css += rule(newest, {'color': hex(c.onPrimary), 'background-color': hex(c.primary)});
+    css += rule(`${newest}:hover, ${newest}:focus`, {'background-color': hover(c.primary, c.onPrimary)});
+    css += rule(`${newest}:active`, {'background-color': pressed(c.primary, c.onPrimary)});
+    css += rule('.chromeos-clipboard-hint', {'background-color': rgba(c.onPrimary, 0.22)});
+    css += rule('.chromeos-clipboard-subtitle, .chromeos-clipboard-empty, .chromeos-tote-prompt, .chromeos-tote-download-status',
+        {'color': ink.textVariant});
+    css += rule('.chromeos-tote-download-status.chromeos-tote-download-error', {'color': hex(c.error)});
+    css += rule('.chromeos-tote-download-track', {'background-color': rgba(argbOf(ink.text), 0.16)});
+    css += rule('.chromeos-tote-download-tile', {'background-color': hex(tile), 'color': ink.text});
+    for (const [selector, foreground] of [
+        ['.chromeos-popup-header-button', c.onSurface],
+        ['.chromeos-details-header .chromeos-details-icon', c.onSurface],
+        ['.chromeos-clipboard-action', c.onSurface],
+        ['.chromeos-tote-download-action', c.onSurface],
+        ['.chromeos-clipboard-newest .chromeos-clipboard-action', c.onPrimary],
+    ]) {
+        css += rule(selector, {'color': foreground === c.onSurface ? ink.text : hex(foreground), 'background-color': 'transparent'});
+        css += rule(`${selector}:hover, ${selector}:focus`, {'background-color': rgba(foreground, 0.08)});
+        css += rule(`${selector}:active`, {'background-color': rgba(foreground, 0.12)});
+    }
+    const capturePin = '.chromeos-tote-pin.chromeos-tote-capture-pin';
+    for (const [selector, background, foreground] of [
+        ['.chromeos-tote-pin', iconContainer, c.onSurface],
+        ['.chromeos-tote-pin.chromeos-tote-pinned', c.primary, c.onPrimary],
+        [capturePin, tile, c.onSurface],
+        [`${capturePin}.chromeos-tote-pinned`, c.primary, c.onPrimary],
+    ]) {
+        css += rule(selector, {'color': foreground === c.onSurface ? ink.text : hex(foreground), 'background-color': hex(background)});
+        const tileBased = selector === capturePin;
+        css += rule(`${selector}:hover, ${selector}:focus`,
+            {'background-color': tileBased ? tileLayer(tile, foreground, scheme, 0.08) : hover(background, foreground)});
+        css += rule(`${selector}:active`,
+            {'background-color': tileBased ? tileLayer(tile, foreground, scheme, 0.12) : pressed(background, foreground)});
+    }
+    css += rule('.chromeos-clipboard-newest .chromeos-tote-pin', {
+        'color': hex(c.onPrimary), 'background-color': rgba(c.onPrimary, 0.22),
+    });
+    css += rule('.quick-insert-sheet', {'background-color': hex(panel), 'color': ink.text});
+    css += rule('.quick-insert-more-menu.quick-insert-more-menu .popup-menu-content.popup-menu-content',
+        {'background-color': hex(c.surfaceContainer), 'color': ink.text});
+    css += rule('.quick-insert-field, .quick-insert-badge', {'background-color': rgba(argbOf(tile), 0.72)});
+    css += rule('.quick-insert-tones, .quick-insert-tooltip', {'background-color': hex(tile), 'color': ink.text});
+    css += rule('.quick-insert-section, .quick-insert-subtitle, .quick-insert-entry StLabel, ' +
+        '.quick-insert-search-icon, .quick-insert-category-tab, .quick-insert-tab, .quick-insert-footer, .quick-insert-badge',
+    {'color': ink.textVariant});
+    css += rule('.quick-insert-field .quick-insert-entry, .quick-insert-field .quick-insert-entry:hover, ' +
+        '.quick-insert-field .quick-insert-entry:focus', {'color': ink.text});
+    css += rule('.quick-insert-hairline', {'background-color': ink.divider});
+    for (const selector of ['.quick-insert-end', '.quick-insert-category-tab', '.quick-insert-tab',
+        '.quick-insert-row', '.quick-insert-cell', '.quick-insert-open']) {
+        css += rule(selector, {'background-color': 'transparent'});
+        css += rule(`${selector}:hover`, {'background-color': rgba(c.onSurface, 0.08)});
+        css += rule(`${selector}:active`, {'background-color': rgba(c.onSurface, 0.12)});
+        css += rule(`${selector}:focus`, {'box-shadow': `inset 0 0 0 2px ${rgba(c.primary, 0.5)}`});
+    }
+    for (const selector of ['.quick-insert-category-tab.selected', '.quick-insert-category-tab:checked',
+        '.quick-insert-row.selected', '.quick-insert-cell.selected']) {
+        css += rule(selector, {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+        css += rule(`${selector}:hover`, {'background-color': hover(c.primary, c.onPrimary)});
+        css += rule(`${selector}:active`, {'background-color': pressed(c.primary, c.onPrimary)});
+        css += rule(`${selector}:focus`, {'box-shadow': `inset 0 0 0 2px ${rgba(c.onPrimary, 0.8)}`});
+    }
+    css += rule('.quick-insert-tab.selected, .quick-insert-tab.selected:hover, .quick-insert-tab.selected:active',
+        {'background-color': rgba(c.primary, 0.18), 'color': hex(c.primary)});
+    css += rule('.quick-insert-row.selected .quick-insert-title', {'color': hex(c.onPrimary)});
+    css += rule('.quick-insert-row.selected .quick-insert-subtitle', {'color': rgba(c.onPrimary, 0.8)});
+    // Focus (spec 54): one shared palette for the QS page, bubble and chip.
+    const focusRule = (selectors, declarations) => rule(selectors.split(',').flatMap(selector => {
+        const strong = selector.trim().replace(/(\.[\w-]+)(?!.*\.[\w-]+)/, '$1$1');
+        return [strong, `.andromeda-menus-light ${strong}`];
+    }).join(', '), declarations);
+    css += focusRule('.quick-settings-grid .andromeda-focus-tile', {'background-color': tile, 'color': ink.text});
+    css += focusRule('.quick-settings-grid .andromeda-focus-tile-icon', {'background-color': iconContainer, 'color': ink.text});
+    css += focusRule('.quick-settings-grid .andromeda-focus-tile:checked .andromeda-focus-tile-icon',
+        {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    css += focusRule('.quick-settings-grid .andromeda-focus-tile-icon:focus',
+        {'box-shadow': `inset 0 0 0 2px ${hex(c.primary)}`});
+    css += focusRule('.quick-settings-grid .andromeda-focus-tile:checked .andromeda-focus-tile-icon:focus',
+        {'box-shadow': `inset 0 0 0 2px ${hex(c.onPrimary)}`});
+    css += focusRule('.quick-settings-grid .andromeda-focus-tile .quick-toggle-menu-button',
+        {'background-color': 'transparent', 'color': ink.text});
+    css += focusRule('.andromeda-focus-tooltip', {'background-color': hex(c.inverseSurface), 'color': hex(c.inverseOnSurface)});
+    css += focusRule('.andromeda-focus-page, .andromeda-focus-bubble', {'color': ink.text});
+    css += focusRule('.andromeda-focus-toggle, .andromeda-focus-timer, .andromeda-focus-switch-row, .andromeda-focus-break-row',
+        {'background-color': tile});
+    css += focusRule('.andromeda-focus-secondary', {'color': ink.textVariant});
+    css += focusRule('.andromeda-focus-entry',
+        {'border-color': hex(c.outline), 'background-color': 'transparent', 'color': hex(c.onSurface)});
+    css += focusRule('.andromeda-focus-entry:focus',
+        {'border-color': hex(c.primary), 'box-shadow': `inset 0 0 0 1px ${hex(c.primary)}`});
+    css += focusRule('.andromeda-focus-step',
+        {'border-color': hex(c.outline), 'background-color': 'transparent', 'color': hex(c.onSurfaceVariant)});
+    css += focusRule('.andromeda-focus-step:hover, .andromeda-focus-step:focus',
+        {'background-color': rgba(c.onSurface, 0.08)});
+    css += focusRule('.andromeda-focus-step:active', {'background-color': rgba(c.onSurface, 0.12)});
+    css += focusRule('.andromeda-focus-step:focus',
+        {'border-color': hex(c.primary), 'box-shadow': `inset 0 0 0 1px ${hex(c.primary)}`});
+    css += focusRule('.andromeda-focus-filled', {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    css += focusRule('.andromeda-focus-filled:hover, .andromeda-focus-filled:focus',
+        {'background-color': hover(c.primary, c.onPrimary)});
+    css += focusRule('.andromeda-focus-filled:active', {'background-color': pressed(c.primary, c.onPrimary)});
+    css += focusRule('.andromeda-focus-tonal', {'background-color': hex(c.secondaryContainer), 'color': hex(c.onSecondaryContainer)});
+    css += focusRule('.andromeda-focus-tonal:hover, .andromeda-focus-tonal:focus',
+        {'background-color': hover(c.secondaryContainer, c.onSecondaryContainer)});
+    css += focusRule('.andromeda-focus-tonal:active', {'background-color': pressed(c.secondaryContainer, c.onSecondaryContainer)});
+    const focusTileTargets = ['.quick-settings-grid .andromeda-focus-tile .andromeda-focus-tile-settings',
+        '.andromeda-focus-switch-row'];
+    for (const [states, alpha] of [[[':hover', ':focus'], 0.08], [pressStates, 0.12]]) {
+        css += focusRule(focusTileTargets.flatMap(target => states.map(state => target + state)).join(', '),
+            {'background-color': tileLayer(tile, c.onSurface, scheme, alpha)});
+    }
+    css += focusRule('.andromeda-focus-progress, .andromeda-focus-ring',
+        {'color': hex(c.primary), '-focus-track': hex(c.secondaryContainer)});
+    css += focusRule('.andromeda-focus-progress.andromeda-focus-break, .andromeda-focus-ring.andromeda-focus-break',
+        {'color': hex(c.tertiary)});
+    for (const [prefix, colors] of [['#panel', dark], ['#panel.chromeos-status-bar-light', light]]) {
+        css += focusRule(`${prefix} .andromeda-focus-ring.andromeda-focus-break`, {'color': hex(colors.tertiary)});
+        const chip = `${prefix} .panel-button.andromeda-focus-chip`;
+        css += focusRule([':active', ':checked', ':active:hover', ':checked:hover'].map(state => `${chip}${state}`).join(', '),
+            {'color': hex(colors.onSecondary), 'box-shadow': `inset 0 0 0 100px ${hex(colors.secondary)}`});
+    }
+    return css;
+}
+
+// libadwaita (1.6+) reads its palette from CSS variables, and GTK 4.20+ understands
+// prefers-color-scheme, so one file covers light and dark apps. Dark drops the page to
+// surfaceContainerHigh and the rail to surfaceContainerLow for stock Adwaita dark lightness.
+// Light keeps Googlebook's surfaceContainer rail and surfaceBright page.
+function adwaitaVariables(c, isDark) {
+    const page = isDark ? c.surfaceContainerHigh : c.surfaceBright;
+    const sidebar = isDark ? c.surfaceContainerLow : c.surfaceContainer;
+    const secondarySidebar = isDark ? c.surfaceContainer : c.surfaceContainerLow;
+    const dialog = isDark ? c.surfaceContainerHighest : c.surfaceContainerHigh;
+    const vars = {
+        'accent-bg-color': hex(c.primary),
+        'accent-fg-color': hex(c.onPrimary),
+        'accent-color': hex(c.primary),
+        'destructive-bg-color': hex(c.error),
+        'destructive-fg-color': hex(c.onError),
+        'destructive-color': hex(c.error),
+        'error-bg-color': hex(c.error),
+        'error-fg-color': hex(c.onError),
+        'error-color': hex(c.error),
+        'window-bg-color': hex(page),
+        'window-fg-color': hex(c.onSurface),
+        'view-bg-color': hex(page),
+        'view-fg-color': hex(c.onSurface),
+        'headerbar-bg-color': hex(page),
+        'headerbar-fg-color': hex(c.onSurface),
+        'headerbar-backdrop-color': hex(page),
+        'sidebar-bg-color': hex(sidebar),
+        'sidebar-fg-color': hex(c.onSurface),
+        'sidebar-backdrop-color': hex(sidebar),
+        'secondary-sidebar-bg-color': hex(secondarySidebar),
+        'secondary-sidebar-fg-color': hex(c.onSurface),
+        'secondary-sidebar-backdrop-color': hex(secondarySidebar),
+        'card-bg-color': hex(isDark ? c.surfaceBright : c.surfaceContainerLowest),
+        'card-fg-color': hex(c.onSurface),
+        'dialog-bg-color': hex(dialog),
+        'dialog-fg-color': hex(c.onSurface),
+        'popover-bg-color': hex(isDark ? dialog : c.surfaceContainer),
+        'popover-fg-color': hex(c.onSurface),
+        'thumbnail-bg-color': hex(dialog),
+        'thumbnail-fg-color': hex(c.onSurface),
+        'overview-bg-color': hex(c.surfaceContainer),
+        'overview-fg-color': hex(c.onSurface),
+    };
+    return Object.entries(vars).map(([name, value]) => `  --${name}: ${value};`).join('\n');
+}
+
+function gtk4Css(light, dark) {
+    return `/* Generated by Andromeda from the wallpaper; rewritten on every change. */
+:root {
+${adwaitaVariables(light, false)}
+}
+
+.background.chromium textview.view { background-color: ${hex(light.surfaceContainerHigh)}; }
+
+@media (prefers-color-scheme: dark) {
+  :root {
+${adwaitaVariables(dark, true)}
+  }
+
+  .background.chromium textview.view { background-color: ${hex(dark.surfaceContainerLow)}; }
+}
+`;
+}
+
+// GTK 3 has no media queries, so it gets the variant the desktop asks for. Adwaita only
+// reads a few of these; adw-gtk3 reads them all.
+function gtk3Css(c, isDark) {
+    const page = isDark ? c.surfaceContainerHigh : c.surfaceBright;
+    const sidebar = isDark ? c.surfaceContainerLow : c.surfaceContainer;
+    const secondarySidebar = isDark ? c.surfaceContainer : c.surfaceContainerLow;
+    const dialog = isDark ? c.surfaceContainerHighest : c.surfaceContainerHigh;
+    const colors = {
+        accent_bg_color: c.primary, accent_fg_color: c.onPrimary, accent_color: c.primary,
+        destructive_bg_color: c.error, destructive_fg_color: c.onError, destructive_color: c.error,
+        error_bg_color: c.error, error_fg_color: c.onError, error_color: c.error,
+        window_bg_color: page, window_fg_color: c.onSurface,
+        view_bg_color: page, view_fg_color: c.onSurface,
+        headerbar_bg_color: page, headerbar_fg_color: c.onSurface,
+        headerbar_backdrop_color: page,
+        sidebar_bg_color: sidebar, sidebar_fg_color: c.onSurface,
+        sidebar_backdrop_color: sidebar,
+        secondary_sidebar_bg_color: secondarySidebar, secondary_sidebar_backdrop_color: secondarySidebar,
+        card_bg_color: isDark ? c.surfaceBright : c.surfaceContainerLowest,
+        card_fg_color: c.onSurface,
+        dialog_bg_color: dialog, dialog_fg_color: c.onSurface,
+        popover_bg_color: isDark ? dialog : c.surfaceContainer, popover_fg_color: c.onSurface,
+        thumbnail_bg_color: dialog,
+        theme_bg_color: page, theme_fg_color: c.onSurface,
+        theme_base_color: page, theme_text_color: c.onSurface,
+        theme_selected_bg_color: c.primary, theme_selected_fg_color: c.onPrimary,
+        theme_unfocused_bg_color: page, theme_unfocused_fg_color: c.onSurface,
+        theme_unfocused_base_color: page, theme_unfocused_text_color: c.onSurface,
+        theme_unfocused_selected_bg_color: c.primary, theme_unfocused_selected_fg_color: c.onPrimary,
+        borders: c.outlineVariant, unfocused_borders: c.outlineVariant,
+    };
+    const lines = Object.entries(colors).map(([name, value]) => `@define-color ${name} ${hex(value)};`);
+    return `/* Generated by Andromeda from the wallpaper; rewritten on every change. */\n${lines.join('\n')}\n`;
+}
+
+export class DynamicColorFeature {
+    constructor(extension, settings) {
+        this._extension = extension;
+        this._settings = settings;
+        this._preparedSets = new Map();
+        this._snapshotSets = new Set();
+    }
+
+    enable() {
+        this._enabled = true;
+        this._greeter = Main.sessionMode.currentMode === 'gdm';
+        const highContrast = St.Settings.get().high_contrast;
+        setDynamicShell(!this._greeter && !highContrast);
+        this._shellTheme = this._greeter ? readGreeterTheme().shellTheme : null;
+        if (this._shellTheme && (!Object.hasOwn(SCHEMES, this._shellTheme.style) ||
+            !Object.hasOwn(CONTRAST_LEVELS, this._shellTheme.contrast)))
+            this._shellTheme = null;
+        this._greeterThemePending = !!this._shellTheme && !highContrast;
+        if (this._greeter && !this._shellTheme)
+            return;
+        if (!this._greeter) {
+            this._liveGreeter = new LiveGreeterExport();
+            this._exportMode = Main.sessionMode.currentMode;
+            this._background = new Gio.Settings({schema_id: 'org.gnome.desktop.background'});
+            this._interface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+            if (this._exportMode === 'user')
+                this._prepareReloadIconTheme();
+        }
+        this._installedTheme = null;
+        this._installedSet = null;
+        this._stockThemeChanged = false;
+        this._seed = null;
+        this._generatorIdentity = generatorIdentity(this._extension);
+        this._themeContext = St.ThemeContext.get_for_stage(global.stage);
+        this._stockSheet = this._themeContext.get_theme().default_stylesheet;
+        this._highContrastSheet = highContrast ? this._stockSheet : null;
+        this._highContrastLight = highContrast && this._isLight();
+        this._themeContext.connectObject('changed', () => this._onThemeChanged(), this);
+        if (!this._greeter) {
+            this._restoreShell(this._themeContext.get_theme());
+            this._extract();
+        }
+        this._queueApply();
+        if (!this._greeter) {
+            const extract = () => this._extract();
+            this._background.connectObject('changed::picture-uri', extract,
+                'changed::picture-uri-dark', extract, 'changed::picture-options', extract,
+                'changed::primary-color', extract, this);
+            this._loginManager = LoginManager.getLoginManager();
+            this._loginManager.connectObject('prepare-for-sleep', (_manager, suspending) => {
+                if (!suspending && this._slideSource)
+                    this._extract();
+            }, this);
+            this._interface.connectObject('changed::color-scheme', () => {
+                this._extract();
+                this._queueApply();
+                this._queueChromiumReload();
+            }, 'changed::gtk-theme', () => this._queueApply(), this);
+            this._settings.connectObject(
+                'changed::dynamic-color-style', () => this._queueApply(),
+                'changed::dynamic-color-shell-style', () => this._queueApply(),
+                'changed::dynamic-color-apps-style', () => this._queueApply(),
+                'changed::dynamic-color-contrast', () => this._queueApply(),
+                'changed::dynamic-color-apps', () => this._queueApply(),
+                'changed::app-window-shape', () => this._queueApply(),
+                'changed::dynamic-color-light-overview', () => this._queueApply(), this);
+            Main.layoutManager.connectObject('monitors-changed', () => this._queueApply(), this);
+        }
+        // Switching light and dark, high contrast or the session stylesheet rebuilds the
+        // shell theme. Main reacts first, so ours is generated for the theme that just loaded.
+        St.Settings.get().connectObject(
+            'notify::color-scheme', () => {
+                this._colorScheme = Main.sessionMode.colorScheme;
+                this._queueApply();
+            },
+            'notify::high-contrast', () => this._onThemeChanged(), this);
+        this._stylesheetName = Main.sessionMode.stylesheetName;
+        this._colorScheme = Main.sessionMode.colorScheme;
+        Main.sessionMode.connectObject('updated', () => {
+            if (!this._greeter && this._exportMode !== Main.sessionMode.currentMode) {
+                this._exportMode = Main.sessionMode.currentMode;
+                this._liveGreeter.disable();
+                this._liveGreeter = new LiveGreeterExport();
+                if (this._exportMode === 'user') {
+                    this._prepareReloadIconTheme();
+                    this._resumeAppReload();
+                    this._queueApply();
+                }
+            }
+            const {stylesheetName, colorScheme} = Main.sessionMode;
+            if (stylesheetName === this._stylesheetName && colorScheme === this._colorScheme)
+                return;
+            this._stylesheetName = stylesheetName;
+            this._colorScheme = colorScheme;
+            this._queueApply();
+        }, this);
+    }
+
+    get greeterThemePending() {
+        return this._greeterThemePending;
+    }
+
+    _wallpaperUri(dark = this._interface?.get_string('color-scheme') === 'prefer-dark') {
+        if (this._greeter)
+            return '';
+        return this._background.get_string(dark ? 'picture-uri-dark' : 'picture-uri') ||
+            this._background.get_string('picture-uri');
+    }
+
+    _extract() {
+        if (this._greeter)
+            return;
+        this._applyGeneration = {};
+        this._cancelPrepare();
+        const uri = this._wallpaperUri();
+        this._wallpaperKey = uri;
+        this._wallpaper = null;
+        this._seed = null;
+        if (this._slideSource)
+            GLib.source_remove(this._slideSource);
+        this._slideSource = 0;
+        cancelImage(this._cancellable);
+        const cancellable = this._cancellable = new Gio.Cancellable();
+        this._trackWork(this._extractSeed(uri, cancellable, true).catch(e => {
+            if (!e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                console.warn(`andromeda: can't read wallpaper colors from ${uri}: ${e.message}`);
+            return {seed: GOOGLE_BLUE, wallpaper: null};
+        }).then(({seed, wallpaper}) => {
+            if (!this._enabled || seed === null || cancellable.is_cancelled())
+                return;
+            this._cancellable = null;
+            this._seed = seed;
+            this._wallpaper = wallpaper;
+            if (wallpaper)
+                this._wallpaperKey = wallpaper.map(([, key]) => key).join('|');
+            this._queueApply();
+        }));
+    }
+
+    async _extractSeed(uri, cancellable, watch = false) {
+        const original = Gio.File.new_for_uri(uri);
+        const file = await resolveWallpaper(original, cancellable, watch ? boundary => {
+            this._slideSource = wallpaperSlideTimeout(boundary, () => {
+                this._slideSource = 0;
+                this._extract();
+            });
+        } : null);
+        const files = !file || original.equal(file) ? [original] : [original, file];
+        const priority = watch ? GLib.PRIORITY_DEFAULT : GLib.PRIORITY_LOW;
+        const wallpaper = await Promise.all(files.map(async input =>
+            [input.get_uri(), await identity(input, cancellable, priority)]));
+        if (cancellable.is_cancelled())
+            return {seed: null, wallpaper: null};
+        if (watch)
+            this._watchWallpaper(files, cancellable);
+        const key = JSON.stringify([this._generatorIdentity, wallpaper]);
+        if (seedCache.has(key))
+            return {seed: seedCache.get(key), wallpaper};
+        for (const variant of ['light', 'dark']) {
+            const cached = readShellSet(variant)?.data;
+            if (cached && cached.config.generator === this._generatorIdentity &&
+                JSON.stringify(cached.wallpaper) === JSON.stringify(wallpaper))
+                return {seed: remember(seedCache, key, cached.seed), wallpaper};
+        }
+        const seed = await wallpaperSeed(file, cancellable, priority);
+        if (!cancellable.is_cancelled())
+            remember(seedCache, key, seed);
+        return {seed, wallpaper};
+    }
+
+    _watchWallpaper(files, cancellable) {
+        for (const {monitor, id} of this._wallpaperMonitors ?? []) {
+            monitor.disconnect(id);
+            monitor.cancel();
+        }
+        this._wallpaperMonitors = [];
+        for (const file of files) {
+            const monitor = file.monitor_file(Gio.FileMonitorFlags.NONE, cancellable);
+            const id = monitor.connect('changed', () => {
+                if (this._enabled)
+                    this._extract();
+            });
+            this._wallpaperMonitors.push({monitor, id});
+        }
+    }
+
+    // Switching light and dark alone reports through three signals (the interface setting,
+    // St.Settings and Main's own theme reload), and each rebuild parses the whole shell theme,
+    // so they're gathered into one. The theme context handler covers the async rebuild.
+    _queueApply() {
+        if (!this._enabled || this._greeter && !this._shellTheme)
+            return;
+        this._applyGeneration = {};
+        this._cancelPrepare();
+        if (this._applyId || this._applyRetryId)
+            return;
+        this._scheduleApply();
+    }
+
+    _scheduleApply(retry = false) {
+        const id = retry ? '_applyRetryId' : '_applyId';
+        const done = retry ? '_resolveApplyRetry' : '_resolveApply';
+        // Track the idle from scheduling, including any apply/reach writes it starts.
+        this._applyWrite = this._trackWork(new Promise(resolve => {
+            this[done] = resolve;
+            this[id] = GLib.idle_add(GLib.PRIORITY_HIGH_IDLE, () => {
+                this[id] = 0;
+                this[done] = null;
+                if (!retry)
+                    this._applyRetried = false;
+                colorWrites = colorWrites.then(() => this._enabled && this._apply())
+                    .catch(e => console.error(`andromeda: can't apply dynamic color: ${e.message}`));
+                resolve(colorWrites);
+                return GLib.SOURCE_REMOVE;
+            });
+        }));
+    }
+
+    _trackWork(promise) {
+        this._pendingWork ??= new Set();
+        const pending = promise.finally(() => this._pendingWork.delete(pending));
+        this._pendingWork.add(pending);
+        return pending;
+    }
+
+    // Extraction can invalidate an apply and queue its replacement after that apply
+    // resolves. Follow the producers and cross-instance write queues to idle.
+    async whenIdle() {
+        for (;;) {
+            const colors = colorWrites;
+            const reach = appReachWrites;
+            await Promise.all([colors, reach, ...(this._pendingWork ?? [])]);
+            if (!this._pendingWork?.size && colors === colorWrites && reach === appReachWrites)
+                return;
+        }
+    }
+
+    _current(inputs) {
+        return this._enabled && this._applyGeneration === inputs.generation;
+    }
+
+    _shellInputs() {
+        const {stylesheetName} = Main.sessionMode;
+        const highContrast = St.Settings.get().high_contrast;
+        const ownSheet = Main.extensionManager.lookup(this._extension.uuid)?.stylesheet;
+        const isLight = this._isLight();
+        const variant = isLight ? 'light' : 'dark';
+        const wallpaperUri = this._wallpaperUri();
+        const lightOverview = !this._greeter && this._settings.get_boolean('dynamic-color-light-overview');
+        const settings = this._greeter ? [] : SHELL_SETTINGS.map(key => this._settings.get_value(key).deep_unpack());
+        const config = {stylesheetName, variant, highContrast, wallpaperUri, settings,
+            shellVersion: Config.PACKAGE_VERSION, generator: this._generatorIdentity};
+        return {stylesheetName, highContrast, ownSheet, variant, config, isLight, lightOverview, wallpaperUri};
+    }
+
+    async _apply() {
+        if (this._greeter && !this._shellTheme)
+            return;
+        // Every palette, cache key and stylesheet must describe the same inputs,
+        // even when settings or wallpaper extraction change during file I/O.
+        const inputs = {
+            generation: this._applyGeneration = {},
+            ...this._shellInputs(),
+            apps: !this._greeter && this._settings.get_boolean('dynamic-color-apps'),
+            seed: this._greeter ? this._shellTheme.seed : this._seed,
+            wallpaperKey: this._greeter ? 'greeter' : this._wallpaperKey,
+            wallpaper: this._wallpaper,
+            shellStyle: this._style('shell'),
+            appsStyle: this._style('apps'),
+            contrast: this._greeter ? this._shellTheme.contrast : this._settings.get_string('dynamic-color-contrast'),
+            gtk3Dark: !this._greeter && (this._interface.get_string('color-scheme') === 'prefer-dark' ||
+                this._interface.get_string('gtk-theme').toLowerCase().includes('dark')),
+        };
+        inputs.windowShape = inputs.apps && this._settings.get_boolean('app-window-shape');
+        if (!this._greeter && !inputs.apps)
+            await this._removeApps();
+        if (!this._current(inputs) || inputs.seed === null)
+            return;
+        const {seed, shellStyle, appsStyle, contrast, wallpaperKey} = inputs;
+        const light = buildScheme(seed, false, shellStyle, contrast, wallpaperKey);
+        const dark = buildScheme(seed, true, shellStyle, contrast, wallpaperKey);
+        if (!inputs.highContrast) {
+            inputs.ownIdentity = await this._ownIdentity(inputs);
+            if (!this._current(inputs))
+                return;
+            const shellKey = JSON.stringify([inputs.config.generator, wallpaperKey, seed, shellStyle, contrast,
+                inputs.isLight, inputs.lightOverview, inputs.stylesheetName, inputs.ownIdentity]);
+            const applied = await this._applyShell(inputs.isLight ? light : dark, light.roles, dark.roles,
+                inputs, shellKey);
+            if (applied && this._current(inputs)) {
+                this._shellKey = shellKey;
+                if (!this._greeter)
+                    this._queuePrepare(inputs);
+            }
+        } else if (!this._greeter) {
+            this._queuePrepare(inputs);
+        }
+        if (!this._current(inputs))
+            return;
+        if (inputs.apps) {
+            const same = appsStyle === shellStyle;
+            const appsLight = same ? light : buildScheme(seed, false, appsStyle, contrast, wallpaperKey);
+            const appsDark = same ? dark : buildScheme(seed, true, appsStyle, contrast, wallpaperKey);
+            await this._applyApps(appsLight.roles, appsDark.roles, inputs);
+        }
+        if (this._current(inputs))
+            await this._exportGreeterPalette(dark, light, inputs);
+    }
+
+    async _exportGreeterPalette({scheme, roles}, light, inputs) {
+        if (this._greeter || Main.sessionMode.currentMode !== 'user')
+            return;
+        // Persist dark roles plus light roles for the pill, card and footer buttons.
+        const palette = {version: 1,
+            blur: this._settings.get_boolean('popup-blur-enabled'),
+            theme: {seed: inputs.seed, style: inputs.shellStyle, contrast: inputs.contrast, light: inputs.isLight},
+            clock: hexFromArgb(scheme.primaryPalette.tone(90)),
+            clockLight: hexFromArgb(scheme.secondaryPalette.tone(40)),
+            secondaryContainer: hexFromArgb(roles.secondaryContainer),
+            onSecondaryContainer: hexFromArgb(roles.onSecondaryContainer),
+            surfaceContainer: hexFromArgb(roles.surfaceContainer),
+            surfaceContainerHighest: hexFromArgb(roles.surfaceContainerHighest),
+            lightSurfaceContainer: hexFromArgb(light.roles.surfaceContainer),
+            lightSurfaceContainerHigh: hexFromArgb(light.roles.surfaceContainerHigh),
+            lightSurfaceContainerHighest: hexFromArgb(light.roles.surfaceContainerHighest),
+            lightOnSurface: hexFromArgb(light.roles.onSurface),
+            lightOnSurfaceVariant: hexFromArgb(light.roles.onSurfaceVariant),
+            lightError: hexFromArgb(light.roles.error),
+            lightBackFill: hexFromArgb(light.scheme.secondaryPalette.tone(80)),
+            lightOnBackFill: hexFromArgb(light.roles.onSecondaryContainer),
+            lightPrimary: hexFromArgb(light.roles.primary),
+            lightOnPrimary: hexFromArgb(light.roles.onPrimary),
+            ...Object.fromEntries(GREETER_ROLES.map(role => [role, hexFromArgb(roles[role])]))};
+        // Slideshow identities list the XML followed by the image sampled for the palette.
+        const wallpaperUri = inputs.wallpaper?.[1]?.[0] ?? inputs.wallpaperUri;
+        const json = `${JSON.stringify({...palette, wallpaperUri}, null, 2)}\n`;
+        try {
+            const directory = GLib.build_filenamev([GLib.get_user_cache_dir(), 'andromeda']);
+            const file = Gio.File.new_for_path(`${directory}/greeter-palette.json`);
+            if (json !== this._greeterExport)
+                await writeText(file, json);
+            if (this._current(inputs))
+                this._greeterExport = json;
+        } catch (e) {
+            console.warn(`andromeda: can't export the greeter palette: ${e.message}`);
+        }
+        if (!this._current(inputs) || Main.sessionMode.currentMode !== 'user')
+            return;
+        // Resolve slideshows after theming, at idle priority along with the image
+        // export. Coalesce palette changes while a previous export is in flight.
+        const monitor = Main.layoutManager.primaryMonitor;
+        if (!monitor || !inputs.wallpaperUri)
+            return;
+        const scale = global.display.get_monitor_scale(Main.layoutManager.primaryIndex);
+        this._trackWork(this._liveGreeter.queue(palette, Gio.File.new_for_uri(inputs.wallpaperUri),
+            {width: Math.ceil(monitor.width * scale), height: Math.ceil(monitor.height * scale)}));
+        const blur = this._settings.get_boolean('popup-blur-enabled');
+        if (palette.blur !== blur)
+            this._trackWork(exportGreeterBlur(blur));
+    }
+
+    // Custom gives the shell and apps their own styles; the others apply to both.
+    _style(target) {
+        if (this._greeter)
+            return this._shellTheme?.style;
+        const style = this._settings.get_string('dynamic-color-style');
+        return style === 'custom' ? this._settings.get_string(`dynamic-color-${target}-style`) : style;
+    }
+
+    _isLight() {
+        if (this._greeter)
+            return this._shellTheme?.light ?? false;
+        return wantsLightShell();
+    }
+
+    _onThemeChanged() {
+        if (!this._enabled || this._installing)
+            return;
+        const highContrast = St.Settings.get().high_contrast;
+        setDynamicShell(!this._greeter && !highContrast);
+        const ctx = this._themeContext;
+        const theme = ctx.get_theme();
+        if (highContrast) {
+            this._installing = true;
+            try {
+                if (this._installedSet) {
+                    if (theme === this._installedTheme)
+                        Main.loadTheme();
+                    ctx.get_theme().unload_stylesheet(this._installedSet.extension);
+                }
+                this._stockSheet = ctx.get_theme().default_stylesheet;
+                this._highContrastSheet = this._stockSheet;
+                this._highContrastLight = this._isLight();
+                this._stockThemeChanged = false;
+                this._setLightOverview(false);
+                this._greeterThemePending = false;
+            } finally {
+                this._installing = false;
+            }
+        } else if (theme === this._installedTheme) {
+            return;
+        } else {
+            this._stockSheet = theme.default_stylesheet;
+            this._stockThemeChanged = true;
+            if (!this._restoreShell(theme)) {
+                const set = this._installedSet;
+                const fallback = set?.shell ?? this._highContrastSheet;
+                if (fallback) {
+                    // Keep the last appearance until generation finishes, with the
+                    // application and extension sheets from GNOME's live reload.
+                    const ownSheet = Main.extensionManager.lookup(this._extension.uuid)?.stylesheet;
+                    this._setTheme(this._createShellTheme(theme, fallback, set?.extension, ownSheet), set);
+                }
+            }
+        }
+        this._queueApply();
+    }
+
+    _restoreShell(theme) {
+        try {
+            if (this._greeter || St.Settings.get().high_contrast)
+                return false;
+            const inputs = this._shellInputs();
+            const set = this._findShellSet(inputs);
+            if (!set)
+                return false;
+            this._installShell(theme, set, inputs.ownSheet);
+            return true;
+        } catch (e) {
+            console.warn(`andromeda: can't restore the cached dynamic color theme: ${e.message}`);
+            return false;
+        }
+    }
+
+    _findShellSet(inputs) {
+        const matches = set => {
+            try {
+                const data = set?.data;
+                if (!data || JSON.stringify(data.config) !== JSON.stringify(inputs.config) ||
+                    data.lightOverview !== (inputs.isLight && inputs.lightOverview) ||
+                    !Array.isArray(data.wallpaper) ||
+                    data.wallpaper[0]?.[0] !== Gio.File.new_for_uri(inputs.wallpaperUri).get_uri())
+                    return false;
+                return data.ownIdentity === (inputs.ownSheet ? identitySync(inputs.ownSheet) : null) &&
+                    data.wallpaper.every(([uri, id]) => {
+                        const file = Gio.File.new_for_uri(uri);
+                        return (file.is_native() || file.has_uri_scheme('resource')) && identitySync(file) === id;
+                    }) && this._matchesStock(set, inputs) && shellFiles(set).every(file => {
+                        const info = file.query_info('standard::type,access::can-read',
+                            Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+                        return info.get_file_type() === Gio.FileType.REGULAR && info.get_attribute_boolean('access::can-read');
+                    });
+            } catch {
+                return false;
+            }
+        };
+        // A cached set can be superseded by a snapshot of the same variant.
+        // Always consult the manifest before installing a set from disk cache.
+        const prepared = [this._installedSet, this._preparedSets.get(inputs.variant)]
+            .find(set => set?.shell.get_parent().get_path() === RUNTIME_DIR && matches(set));
+        if (prepared)
+            return prepared;
+        const cached = readShellSet(inputs.variant);
+        return matches(cached) ? cached : null;
+    }
+
+    async _ownIdentity(inputs) {
+        if (!inputs.ownSheet)
+            return null;
+        try {
+            return await identity(inputs.ownSheet, inputs.cancellable, inputs.cancellable
+                ? GLib.PRIORITY_LOW : GLib.PRIORITY_DEFAULT);
+        } catch {
+            // The async apply can still attempt to read the stylesheet.
+            return undefined;
+        }
+    }
+
+    async _applyShell(palette, light, dark, inputs, shellKey) {
+        const prev = this._themeContext.get_theme();
+        try {
+            let set = this._installedSet;
+            const data = set?.data;
+            const sameStock = data && (!this._stockThemeChanged || this._greeter || this._matchesStock(set, inputs));
+            const sameInputs = sameStock && JSON.stringify(data.config) === JSON.stringify(inputs.config) &&
+                JSON.stringify(data.wallpaper) === JSON.stringify(inputs.wallpaper) &&
+                data.seed === inputs.seed && data.ownIdentity === inputs.ownIdentity;
+            if (!sameInputs) {
+                if (sameStock && this._shellKey === shellKey) {
+                    set = {...set, data: {...data, config: inputs.config, wallpaper: inputs.wallpaper}};
+                } else {
+                    const generated = await this._buildShell(palette, light, dark, inputs);
+                    if (!generated || !this._current(inputs))
+                        return false;
+                    set = await this._writeShellSet(generated, inputs);
+                }
+            }
+            if (!set || !this._current(inputs))
+                return false;
+            if (this._themeContext.get_theme() !== prev) {
+                this._queueApply();
+                return false;
+            }
+            if (prev !== this._installedTheme || !this._installedSet?.shell.equal(set.shell))
+                this._installShell(prev, set, inputs.ownSheet);
+            else
+                this._installedSet = set;
+            this._stockThemeChanged = false;
+            this._queueShellSnapshot(set, inputs);
+            this._queueRuntimePrune();
+            this._applyRetried = false;
+            return true;
+        } catch (e) {
+            console.error(`andromeda: can't install the dynamic color theme: ${e.message}\n${e.stack}`);
+            if (!this._applyRetried && !this._applyId &&
+                (e instanceof InternalError || e.message === 'too much recursion')) {
+                // Unwind the failing stack before trying once more for this queued apply.
+                this._applyRetried = true;
+                this._scheduleApply(true);
+            }
+        } finally {
+            this._greeterThemePending = false;
+        }
+        return false;
+    }
+
+    _stockSources(inputs) {
+        const name = inputs.stylesheetName.replace('.css', `-${inputs.variant}.css`);
+        const resource = name => Gio.File.new_for_uri(`${STOCK_THEME_URI}${name}`);
+        if (!stockVariantSheets.has(name)) {
+            const sheet = resource(name);
+            stockVariantSheets.set(name, sheet.query_exists(null) ? sheet : null);
+        }
+        const source = stockVariantSheets.get(name) ??
+            (inputs.cancellable ? resource(inputs.stylesheetName) : this._stockSheet);
+        const darkName = inputs.stylesheetName.replace('.css', '-dark.css');
+        const darkSource = inputs.isLight && inputs.lightOverview ? resource(darkName) : null;
+        return [source, darkSource];
+    }
+
+    _matchesStock(set, inputs) {
+        try {
+            const identities = this._stockSources(inputs).map(file => stockIdentity(file));
+            return identities[0] !== null && JSON.stringify(set.data.stock) === JSON.stringify(identities);
+        } catch {
+            return false;
+        }
+    }
+
+    async _buildShell({scheme, roles}, light, dark, inputs) {
+        const [source, darkSource] = this._stockSources(inputs);
+        const shellCss = source && await readText(source);
+        if (shellCss == null)
+            return null;
+        const accent = hex(roles.primary);
+        const accentFg = hex(roles.onPrimary);
+        const ownCss = inputs.ownSheet ? await readText(inputs.ownSheet) ?? '' : '';
+        const lightOverview = !scheme.isDark && inputs.lightOverview;
+        // Comparing with the dark sheet tells which rules GNOME keeps dark in both.
+        const darkCss = darkSource ? await readText(darkSource) : null;
+        if (!this._current(inputs))
+            return null;
+        const key = JSON.stringify([inputs.wallpaperKey, inputs.seed, inputs.shellStyle,
+            inputs.contrast, scheme.isDark, lightOverview,
+            shellCss, ownCss, darkCss, inputs.config.generator]);
+        let generated = cssCache.get(key);
+        if (!generated) {
+            dotFiles.clear();
+            dynamicColorStats.cssBuilds++;
+            generated = remember(cssCache, key, {
+                shell: minify(recolorStylesheet(shellCss,
+                    value => recolorValue(value, scheme.neutralPalette, accent, accentFg)) +
+                    (darkCss ? lightSurfaceRules(shellCss, darkCss, roles, accent, accentFg) : '') +
+                    shellRoleRules(roles, scheme, inputs.shellStyle)),
+                extension: recolorRules(ownCss, value => value
+                    .replaceAll('-st-accent-fg-color', accentFg)
+                    .replaceAll('-st-accent-color', accent)) + extensionRoleRules(roles, scheme, light, dark) +
+                    dashRule(shellCss, scheme, roles, lightOverview),
+                dots: [...dotFiles],
+            }, 8);
+            dotFiles.clear();
+        }
+        return {...generated, stock: this._greeter ? null :
+            [stockIdentity(source, shellCss), stockIdentity(darkSource, darkCss)]};
+    }
+
+    async _writeShellSet(generated, inputs) {
+        // A changed palette gets a new path even when it keeps the same variant.
+        const id = GLib.compute_checksum_for_string(GLib.ChecksumType.SHA256,
+            JSON.stringify([generated.shell, generated.extension]), -1);
+        const set = shellSet({version: SHELL_SNAPSHOT_VERSION, id, variant: inputs.variant, config: inputs.config,
+            ownIdentity: inputs.ownIdentity, wallpaper: inputs.wallpaper, seed: inputs.seed,
+            stock: generated.stock, lightOverview: inputs.isLight && inputs.lightOverview,
+            dots: generated.dots.map(([name]) => name)});
+        if (!this._installedSet?.shell.equal(set.shell)) {
+            for (const [name, text] of generated.dots) {
+                if (!this._current(inputs))
+                    return null;
+                await writeText(set.shell.get_parent().get_child(name), text);
+            }
+            if (!this._current(inputs))
+                return null;
+            await writeText(set.shell, generated.shell);
+            if (!this._current(inputs))
+                return null;
+            await writeText(set.extension, generated.extension);
+        }
+        return this._current(inputs) ? set : null;
+    }
+
+    _queueShellSnapshot(set, inputs) {
+        if (this._greeter || !set.data.config.generator || !set.data.wallpaper || set.data.ownIdentity === undefined)
+            return;
+        this._snapshotSources ??= new Map();
+        const pending = {set};
+        this._snapshotSets.add(pending);
+        this._trackWork(new Promise(resolve => {
+            const finish = () => {
+                this._snapshotSets.delete(pending);
+                this._queueRuntimePrune();
+                resolve();
+            };
+            const id = GLib.idle_add(GLib.PRIORITY_LOW, () => {
+                this._snapshotSources.delete(id);
+                snapshotWrites = snapshotWrites.then(() => this._current(inputs) && this._saveShellSet(set, inputs))
+                    .catch(e => console.warn(`andromeda: can't save the dynamic color snapshot: ${e.message}`))
+                    .finally(finish);
+                return GLib.SOURCE_REMOVE;
+            });
+            this._snapshotSources.set(id, finish);
+        }));
+    }
+
+    _queueRuntimePrune() {
+        if (!this._enabled || this._runtimePruneQueued)
+            return;
+        this._runtimePruneQueued = true;
+        // Serialize pruning with runtime writes. Synchronous theme swaps can
+        // only select a set already protected here or one from the disk cache.
+        colorWrites = colorWrites.then(async () => {
+            this._runtimePruneQueued = false;
+            if (!this._enabled)
+                return;
+            const keep = new Set();
+            const sets = [this._installedSet, ...this._preparedSets.values(),
+                ...Array.from(this._snapshotSets, ({set}) => set)];
+            for (const set of sets) {
+                if (set?.shell.get_parent().get_path() === RUNTIME_DIR) {
+                    for (const file of shellFiles(set))
+                        keep.add(file.get_basename());
+                }
+            }
+            await pruneShellFiles(RUNTIME_DIR, keep, GLib.PRIORITY_LOW);
+        }).catch(e => console.warn(`andromeda: can't prune dynamic color files: ${e.message}`));
+    }
+
+    async _saveShellSet(set, inputs) {
+        const priority = GLib.PRIORITY_LOW;
+        const directory = Gio.File.new_for_path(SNAPSHOT_DIR);
+        if (GLib.mkdir_with_parents(SNAPSHOT_DIR, 0o700) !== 0)
+            throw new Error('Could not create the dynamic color cache directory');
+        const snapshot = shellSet(set.data, SNAPSHOT_DIR);
+        const flags = Gio.FileCopyFlags.OVERWRITE | Gio.FileCopyFlags.NO_FALLBACK_FOR_MOVE;
+        const temporary = directory.get_child(`.snapshot-${GLib.uuid_string_random()}`);
+        const sources = shellFiles(set);
+        try {
+            for (const [i, file] of shellFiles(snapshot).entries()) {
+                if (!this._current(inputs))
+                    return;
+                if (file.query_file_type(Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null) === Gio.FileType.REGULAR)
+                    continue;
+                await io(sources[i], 'copy_async', 'copy_finish', temporary,
+                    Gio.FileCopyFlags.NONE, priority, null, null);
+                await io(temporary, 'move_async', 'move_finish', file, flags, priority, null, null);
+            }
+            const {variant} = set.data;
+            const installed = this._installedSet;
+            // Commit and check the live theme in the same main-loop turn. A
+            // restore during the copies can still be using the old manifest.
+            if (!this._current(inputs) || installed?.data.variant === variant &&
+                installed.shell.get_parent().equal(directory) && !installed.shell.equal(snapshot.shell))
+                return;
+            const manifest = shellManifest(variant);
+            const json = JSON.stringify(set.data);
+            if (json !== JSON.stringify(readShellSet(variant)?.data)) {
+                GLib.file_set_contents(temporary.get_path(), json);
+                temporary.move(manifest, flags, null, null);
+            }
+        } finally {
+            const keep = new Set();
+            const installed = this._installedSet;
+            if (installed?.shell.get_parent().equal(directory)) {
+                for (const file of shellFiles(installed))
+                    keep.add(file.get_basename());
+            }
+            for (const variant of ['light', 'dark']) {
+                const current = readShellSet(variant);
+                if (current) {
+                    for (const file of shellFiles(current))
+                        keep.add(file.get_basename());
+                }
+            }
+            await pruneShellFiles(SNAPSHOT_DIR, keep, priority);
+        }
+    }
+
+    _createShellTheme(prev, defaultSheet, extensionSheet, ownSheet) {
+        const theme = new St.Theme({
+            application_stylesheet: prev.application_stylesheet,
+            default_stylesheet: defaultSheet,
+        });
+        for (const sheet of prev.get_custom_stylesheets()) {
+            if (!this._installedSet?.extension.equal(sheet) && !extensionSheet?.equal(sheet))
+                theme.load_stylesheet(sheet);
+        }
+        if (extensionSheet) {
+            // St gives the first custom stylesheet precedence on equal specificity.
+            if (ownSheet)
+                theme.unload_stylesheet(ownSheet);
+            theme.load_stylesheet(extensionSheet);
+            if (ownSheet)
+                theme.load_stylesheet(ownSheet);
+        }
+        return theme;
+    }
+
+    _installShell(prev, set, ownSheet) {
+        const previous = this._installedSet;
+        this._setTheme(this._createShellTheme(prev, set.shell, set.extension, ownSheet), set);
+        this._installedSet = set;
+        this._stockThemeChanged = false;
+        this._preparedSets.delete(set.data.variant);
+        if (previous && previous.data.variant !== set.data.variant &&
+            !this._preparedSets.has(previous.data.variant))
+            this._preparedSets.set(previous.data.variant, previous);
+        if (previous?.shell.equal(set.shell) !== true)
+            this._shellKey = null;
+    }
+
+    _setTheme(theme, set) {
+        this._installing = true;
+        try {
+            setShellVariant(set ? set.data.variant === 'light' : this._highContrastLight);
+            this._themeContext.set_theme(theme);
+            dynamicColorStats.themeSwaps++;
+            this._setLightOverview(set?.data.lightOverview ?? false);
+            this._installedTheme = theme;
+        } finally {
+            this._installing = false;
+        }
+    }
+
+    _queuePrepare(inputs) {
+        this._applyWrite = this._trackWork(new Promise(resolve => {
+            this._resolvePrepare = resolve;
+            this._prepareId = GLib.idle_add(GLib.PRIORITY_LOW, () => {
+                this._prepareId = 0;
+                this._resolvePrepare = null;
+                const cancellable = this._prepareCancellable = new Gio.Cancellable();
+                colorWrites = colorWrites.then(async () => {
+                    const variants = inputs.highContrast ? [inputs.isLight, !inputs.isLight] : [!inputs.isLight];
+                    for (const isLight of variants) {
+                        try {
+                            await this._prepareShell(inputs, isLight, cancellable);
+                        } catch (e) {
+                            if (!cancellable.is_cancelled())
+                                console.warn(`andromeda: can't prepare the dynamic color theme: ${e.message}`);
+                        }
+                    }
+                }).finally(() => {
+                    if (this._prepareCancellable === cancellable)
+                        this._prepareCancellable = null;
+                });
+                resolve(colorWrites);
+                return GLib.SOURCE_REMOVE;
+            });
+        }));
+    }
+
+    _cancelPrepare() {
+        if (this._prepareId)
+            GLib.source_remove(this._prepareId);
+        this._prepareId = 0;
+        this._resolvePrepare?.();
+        this._resolvePrepare = null;
+        cancelImage(this._prepareCancellable);
+    }
+
+    async _prepareShell(inputs, isLight, cancellable) {
+        if (!this._current(inputs))
+            return;
+        const variant = isLight ? 'light' : 'dark';
+        const wallpaperUri = this._wallpaperUri(!isLight);
+        const prepared = {...inputs, isLight, variant, wallpaperUri, cancellable,
+            highContrast: false, config: {...inputs.config, variant, wallpaperUri, highContrast: false}};
+        let set = this._findShellSet(prepared);
+        if (!set) {
+            const {seed, wallpaper} = wallpaperUri === inputs.wallpaperUri && inputs.wallpaper
+                ? inputs : await this._extractSeed(wallpaperUri, cancellable);
+            if (!this._current(inputs) || seed === null)
+                return;
+            const wallpaperKey = wallpaper.map(([, id]) => id).join('|');
+            Object.assign(prepared, {seed, wallpaper, wallpaperKey});
+            prepared.ownIdentity = await this._ownIdentity(prepared);
+            if (!this._current(inputs))
+                return;
+            const light = buildScheme(seed, false, prepared.shellStyle, prepared.contrast, wallpaperKey);
+            const dark = buildScheme(seed, true, prepared.shellStyle, prepared.contrast, wallpaperKey);
+            const generated = await this._buildShell(isLight ? light : dark, light.roles, dark.roles, prepared);
+            if (!generated || !this._current(inputs))
+                return;
+            set = await this._writeShellSet(generated, prepared);
+        }
+        if (!set || !this._current(inputs))
+            return;
+        if (set === this._installedSet)
+            this._preparedSets.delete(variant);
+        else
+            this._preparedSets.set(variant, set);
+        this._queueShellSnapshot(set, prepared);
+        this._queueRuntimePrune();
+    }
+
+    // The status bar reads this class to give the overview's top bar dark text.
+    _setLightOverview(light) {
+        const group = Main.layoutManager.overviewGroup;
+        if (light)
+            group.add_style_class_name('chromeos-light-overview');
+        else
+            group.remove_style_class_name('chromeos-light-overview');
+    }
+
+    _gtkDirs() {
+        return ['gtk-4.0', 'gtk-3.0'].map(name =>
+            Gio.File.new_for_path(GLib.build_filenamev([GLib.get_user_config_dir(), name])));
+    }
+
+    async _applyApps(light, dark, inputs) {
+        if (this._greeter)
+            return;
+        const {gtk3Dark, windowShape} = inputs;
+        await this._queueAppReach(nearestAccent((gtk3Dark ? dark : light).primary));
+        const [gtk4, gtk3] = this._gtkDirs();
+        const styles = [
+            [gtk4, gtk4Css(light, dark), gtk4WindowCss],
+            [gtk3, gtk3Css(gtk3Dark ? dark : light, gtk3Dark), gtk3WindowCss],
+        ];
+        let gtk4Changed = false;
+        try {
+            for (const [dir, css, windowCss] of styles) {
+                if (!this._current(inputs))
+                    return;
+                if (await writeText(dir.get_child(GTK_FILE), css) && dir === gtk4)
+                    gtk4Changed = true;
+                const restoreFile = dir.get_child(RESTORE_FILE);
+                const windowFile = dir.get_child(WINDOW_FILE);
+                if (windowShape && await writeText(restoreFile, restoreGlyphSvg()) && dir === gtk4)
+                    gtk4Changed = true;
+                if (windowShape && await writeText(windowFile, windowCss()) && dir === gtk4)
+                    gtk4Changed = true;
+                const gtkCss = dir.get_child('gtk.css');
+                const {text, etag} = await readTextWithEtag(gtkCss);
+                if (!this._current(inputs))
+                    return;
+                const current = stripAppBlocks(text ?? '');
+                const windowImport = windowShape ? `@import url("${WINDOW_FILE}");\n` : '';
+                const block = `${GTK_BLOCK_START}\n@import url("${GTK_FILE}");\n${windowImport}${GTK_BLOCK_END}\n`;
+                // @import must come before any other rule.
+                const wanted = current ? `${block}\n${current}` : block;
+                if (wanted !== text && await writeText(gtkCss, wanted, etag) && dir === gtk4)
+                    gtk4Changed = true;
+                if (!windowShape && await deleteFile(windowFile) && dir === gtk4)
+                    gtk4Changed = true;
+                if (!windowShape && await deleteFile(restoreFile) && dir === gtk4)
+                    gtk4Changed = true;
+                for (const name of LEGACY_GTK_FILES) {
+                    const legacy = dir.get_child(name);
+                    await deleteFile(legacy);
+                }
+            }
+        } catch (e) {
+            console.error(`andromeda: can't write the app color theme: ${e.message}`);
+        } finally {
+            if (gtk4Changed)
+                this._reloadRunningApps();
+        }
+    }
+
+    _prepareReloadIconTheme() {
+        const settings = this._interface;
+        const canPrepare = () => this._enabled && this._interface === settings &&
+            Main.sessionMode.currentMode === 'user' && !this._appReload?.restoreIconTheme;
+        if (!canPrepare())
+            return;
+        // Serialize with the previous instance's alias write and cleanup.
+        this._trackWork(colorWrites = colorWrites.then(async () => {
+            if (!canPrepare())
+                return;
+            if (settings.get_string('icon-theme') === RELOAD_ICON_THEME) {
+                const theme = await readReloadIconTheme();
+                if (!canPrepare())
+                    return;
+                restoreReloadIconTheme(settings, theme);
+            }
+            // Flatpaks pick up the user's icons directory when the sandbox starts.
+            const theme = settings.get_string('icon-theme');
+            if (canPrepare() && theme !== RELOAD_ICON_THEME)
+                await writeReloadIconTheme(theme);
+        }).catch(e => console.warn(`andromeda: can't prepare the reload icon theme: ${e.message}`)));
+    }
+
+    // GTK4's maybe_rerender_style_sheet() re-reads @imports when reduced motion
+    // changes, including via the portal in Flatpaks. GTK3 has no such reload path.
+    _reloadRunningApps() {
+        if (!this._enabled || Main.sessionMode.currentMode !== 'user')
+            return;
+        // Coalesce without saving our temporary value as the user's preference.
+        if (this._appReload) {
+            this._appReloadPending = true;
+            return;
+        }
+        if (!this._motionSettings) {
+            const schema = Gio.SettingsSchemaSource.get_default()?.lookup('org.gnome.desktop.a11y.interface', true);
+            if (!schema?.has_key('reduced-motion'))
+                return;
+            this._motionSettings = new Gio.Settings({settings_schema: schema});
+        }
+        const reducedMotion = this._motionSettings.get_string('reduced-motion');
+        const reload = this._appReload = {reducedMotion};
+        const opposite = reducedMotion === 'reduce' ? 'no-preference' : 'reduce';
+        if (!this._motionSettings.set_string('reduced-motion', opposite)) {
+            this._finishAppReload(reload);
+            return;
+        }
+        if (this._appReload !== reload)
+            return;
+        this._appReloadId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 150, () => {
+            this._appReloadId = 0;
+            reload.reducedMotion = null;
+            this._motionSettings.set_string('reduced-motion', reducedMotion);
+            this._reloadChromium(reload);
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _queueChromiumReload() {
+        if (!this._enabled || !this._settings.get_boolean('dynamic-color-apps'))
+            return;
+        if (this._chromiumReloadDelayId)
+            GLib.source_remove(this._chromiumReloadDelayId);
+        // Let Chromium's GTK receive the color scheme from the portal first.
+        this._chromiumReloadDelayId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 300, () => {
+            this._chromiumReloadDelayId = 0;
+            if (this._settings.get_boolean('dynamic-color-apps'))
+                this._chromiumReloadOwed = true;
+            this._resumeAppReload();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _reloadChromium(reload) {
+        const canFlip = () => {
+            if (this._appReload !== reload)
+                return false;
+            if (Main.sessionMode.currentMode !== 'user') {
+                this._chromiumReloadOwed = true;
+                return false;
+            }
+            return global.get_window_actors().some(actor => isChromiumWindowClass(actor.meta_window?.get_wm_class()));
+        };
+        if (!canFlip()) {
+            this._finishAppReload(reload);
+            return;
+        }
+        // Chromium clears its cached GTK colors on an icon theme change. Do this
+        // after GTK has reread the palette, and keep the alias on disk while in use.
+        this._trackWork(colorWrites = colorWrites.then(async () => {
+            if (!canFlip())
+                return;
+            const settings = this._interface;
+            const iconTheme = settings.get_string('icon-theme');
+            if (iconTheme === RELOAD_ICON_THEME)
+                return;
+            await writeReloadIconTheme(iconTheme);
+            if (!canFlip() || settings.get_string('icon-theme') !== iconTheme)
+                return;
+            const userTheme = settings.get_user_value('icon-theme')?.deep_unpack() ?? null;
+            reload.restoreIconTheme = () => restoreReloadIconTheme(settings, userTheme);
+            if (!settings.set_string('icon-theme', RELOAD_ICON_THEME)) {
+                reload.restoreIconTheme = null;
+                return;
+            }
+            if (this._appReload !== reload)
+                return;
+            this._appReloadId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 150, () => {
+                this._appReloadId = 0;
+                reload.restoreIconTheme();
+                this._finishAppReload(reload);
+                return GLib.SOURCE_REMOVE;
+            });
+        }).catch(e => console.warn(`andromeda: can't reload the Chromium theme: ${e.message}`)).finally(() => {
+            if (!this._appReloadId)
+                this._finishAppReload(reload);
+        }));
+    }
+
+    _resumeAppReload() {
+        if (!this._enabled || this._appReload || Main.sessionMode.currentMode !== 'user')
+            return;
+        if (this._appReloadPending) {
+            this._appReloadPending = false;
+            this._chromiumReloadOwed = false;
+            this._reloadRunningApps();
+        } else if (this._chromiumReloadOwed && !this._chromiumReloadDelayId) {
+            // A newer request can arrive while the alias is being written.
+            this._chromiumReloadOwed = false;
+            this._reloadChromium(this._appReload = {reducedMotion: null});
+        }
+    }
+
+    _finishAppReload(reload) {
+        if (this._appReload !== reload)
+            return;
+        this._appReload = null;
+        this._resumeAppReload();
+    }
+
+    async _removeApps() {
+        if (this._greeter)
+            return;
+        await this._queueAppReach(null);
+        const [gtk4, gtk3] = this._gtkDirs();
+        let gtk4Changed = false;
+        for (const dir of [gtk4, gtk3]) {
+            try {
+                const gtkCss = dir.get_child('gtk.css');
+                const {text: current, etag} = await readTextWithEtag(gtkCss);
+                const rest = stripAppBlocks(current ?? '');
+                if (current !== null && rest !== current) {
+                    const changed = rest.trim() ?
+                        await writeText(gtkCss, rest, etag) : await deleteFile(gtkCss, etag);
+                    if (changed && dir === gtk4)
+                        gtk4Changed = true;
+                }
+                for (const name of [GTK_FILE, WINDOW_FILE, RESTORE_FILE, ...LEGACY_GTK_FILES]) {
+                    if (await deleteFile(dir.get_child(name)) && dir === gtk4 &&
+                        (name === GTK_FILE || name === WINDOW_FILE || name === RESTORE_FILE))
+                        gtk4Changed = true;
+                }
+            } catch (e) {
+                console.error(`andromeda: can't remove the app color theme: ${e.message}`);
+            }
+        }
+        if (gtk4Changed)
+            this._reloadRunningApps();
+    }
+
+    _queueAppReach(accent) {
+        if (this._greeter)
+            return Promise.resolve();
+        const settings = this._interface;
+        this._appReachWrite = this._trackWork(appReachWrites = appReachWrites
+            .then(() => syncAppReach(settings, accent))
+            .catch(e => console.error(`andromeda: can't update app theme reach: ${e.message}`)));
+        return this._appReachWrite;
+    }
+
+    disable() {
+        this._enabled = false;
+        setDynamicShell(false);
+        setShellVariant(null);
+        const reload = this._appReload;
+        this._appReload = null;
+        this._appReloadPending = false;
+        this._chromiumReloadOwed = false;
+        if (this._chromiumReloadDelayId)
+            GLib.source_remove(this._chromiumReloadDelayId);
+        this._chromiumReloadDelayId = 0;
+        if (this._appReloadId)
+            GLib.source_remove(this._appReloadId);
+        this._appReloadId = 0;
+        if (reload && reload.reducedMotion !== null)
+            this._motionSettings.set_string('reduced-motion', reload.reducedMotion);
+        reload?.restoreIconTheme?.();
+        this._motionSettings = null;
+        this._greeterThemePending = false;
+        this._liveGreeter?.disable();
+        this._applyGeneration = null;
+        this._cancelPrepare();
+        for (const [id, finish] of this._snapshotSources ?? []) {
+            GLib.source_remove(id);
+            finish();
+        }
+        this._snapshotSources?.clear();
+        if (this._slideSource)
+            GLib.source_remove(this._slideSource);
+        this._slideSource = 0;
+        cancelImage(this._cancellable);
+        for (const {monitor, id} of this._wallpaperMonitors ?? []) {
+            monitor.disconnect(id);
+            monitor.cancel();
+        }
+        this._wallpaperMonitors = [];
+        if (this._applyId)
+            GLib.source_remove(this._applyId);
+        if (this._applyRetryId)
+            GLib.source_remove(this._applyRetryId);
+        this._applyId = this._applyRetryId = 0;
+        this._resolveApply?.();
+        this._resolveApplyRetry?.();
+        this._resolveApply = this._resolveApplyRetry = null;
+        this._background?.disconnectObject(this);
+        this._loginManager?.disconnectObject(this);
+        this._loginManager = null;
+        this._interface?.disconnectObject(this);
+        this._settings?.disconnectObject(this);
+        St.Settings.get().disconnectObject(this);
+        Main.sessionMode.disconnectObject(this);
+        Main.layoutManager.disconnectObject(this);
+        this._themeContext?.disconnectObject(this);
+        if (!this._themeContext)
+            return;
+        if (this._installedSet)
+            this._themeContext.get_theme().unload_stylesheet(this._installedSet.extension);
+        this._setLightOverview(false);
+        // At logout nothing paints again: skip the full St restyle of the stock theme.
+        if (!this._extension._shuttingDown)
+            Main.loadTheme();
+        this._installedTheme = this._installedSet = this._highContrastSheet = null;
+        this._preparedSets.clear();
+        // Serialize teardown with in-flight writes and the next instance's enable.
+        const interfaceSettings = this._interface;
+        this._applyWrite = this._trackWork(colorWrites = colorWrites.then(async () => {
+            if (!this._extension._shuttingDown) {
+                await snapshotWrites;
+                try {
+                    await pruneShellFiles(RUNTIME_DIR, new Set(), GLib.PRIORITY_DEFAULT);
+                } catch (e) {
+                    console.warn(`andromeda: can't prune dynamic color files: ${e.message}`);
+                }
+            }
+            if (!this._greeter) {
+                await this._removeApps();
+                await removeReloadIconTheme(interfaceSettings);
+            }
+        }).catch(e => console.warn(`andromeda: can't remove dynamic color files: ${e.message}`)));
+    }
+}

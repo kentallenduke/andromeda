@@ -1,0 +1,458 @@
+#!/usr/bin/python3 -I
+"""Create or remove the fixed Quick Share Wi-Fi station."""
+
+import configparser
+from contextlib import contextmanager
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+
+IFACE = 'aqsd0'
+VRF = 'aqsvrf0'
+VRF_TABLE = 30561
+TABLE = 'andromeda_qs'
+RULE = Path('/etc/polkit-1/rules.d/49-andromeda-wifi-direct.rules')
+DROP_IN = Path('/etc/NetworkManager/conf.d/50-andromeda-quickshare.conf')
+DEVICE_SECTION = 'device-andromeda-qs'
+DEVICE_POLICY = {'match-device': f'interface-name:{IFACE};interface-name:{VRF}',
+                 'allowed-connections': 'origin:andromeda-quickshare'}
+DROP_IN_CONTENTS = (f'[{DEVICE_SECTION}]\n' +
+                    ''.join(f'{key}={value}\n' for key, value in DEVICE_POLICY.items())).encode('ascii')
+IPV4 = {'arp_ignore': 1, 'arp_announce': 2, 'rp_filter': 1, 'forwarding': 0,
+        'accept_redirects': 0, 'send_redirects': 0, 'accept_source_route': 0, 'proxy_arp': 0}
+ENV = {'LC_ALL': 'C', 'PATH': '/usr/bin:/usr/sbin'}
+FAILURE = 'Andromeda Wi-Fi Direct interface operation failed'
+LOCK_TIMEOUT = 2
+
+
+class HelperUnavailable(Exception):
+    pass
+
+
+class UnsupportedBackend(Exception):
+    pass
+
+
+class FirewallCleanupFailed(Exception):
+    """The owned station is gone, but its filter could not be removed."""
+
+
+def lock_timed_out(_signum, _frame):
+    raise TimeoutError('Wi-Fi Direct station lock is busy')
+
+
+def nft_rules(uid):
+    devices = f'{{ "{IFACE}", "{VRF}" }}'
+    return f"""table inet {TABLE} {{
+    chain qs_input {{
+        type filter hook input priority -10; policy accept;
+        iifname != {devices} accept
+        ct state established,related accept
+        udp sport 67 udp dport 68 accept
+        counter drop
+    }}
+    chain qs_forward {{
+        type filter hook forward priority -10; policy accept;
+        iifname {devices} counter drop
+        oifname {devices} counter drop
+    }}
+    chain qs_output {{
+        type filter hook output priority -10; policy accept;
+        oifname != {devices} accept
+        udp sport 68 udp dport 67 accept
+        meta l4proto tcp meta skuid {uid} accept
+        counter drop
+    }}
+}}
+"""
+
+
+def supplicant_config(text):
+    device = False
+    for line in text.split('\n'):
+        line = line.strip()
+        if line.startswith('[') and line.endswith(']'):
+            name = line[1:-1]
+            device = name == 'device' or name.startswith(('device-', 'device.'))
+        elif device:
+            key, equals, value = line.partition('=')
+            if equals and key.strip() == 'wifi.backend' and value.strip() != 'wpa_supplicant':
+                return False
+    return True
+
+
+def private_file(info):
+    return stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o600
+
+
+def system_file(path):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise ValueError
+        return stream.read()
+
+
+class Station:
+    # Tests import this module and inject paths. The privileged entry point
+    # always uses the installed paths and a fixed subprocess environment.
+    def __init__(self, *, net=Path('/sys/class/net'), runtime=Path('/run/andromeda-wifi-direct'),
+                 sysctl=Path('/proc/sys/net'), rule=RULE, template=Path(__file__).with_name(RULE.name),
+                 drop_in=DROP_IN, iw='/usr/bin/iw', nft='/usr/bin/nft', ip='/usr/bin/ip',
+                 nmcli='/usr/bin/nmcli', network_manager='/usr/sbin/NetworkManager', gdbus='/usr/bin/gdbus'):
+        self.net = net
+        self.runtime = runtime
+        self.sysctl = sysctl
+        self.rule = rule
+        self.template = template
+        self.drop_in = drop_in
+        self.iw = iw
+        self.nft = nft
+        self.ip = ip
+        self.nmcli = nmcli
+        self.network_manager = network_manager
+        self.gdbus = gdbus
+
+    def run(self, argv, *, capture=False, batch=None, lock=None):
+        # Tools such as nmcli install their own SIGINT handlers.
+        return subprocess.run(argv, stdin=subprocess.DEVNULL if batch is None else None, input=batch,
+                              stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, env=ENV, cwd='/', timeout=2, check=True, text=True,
+                              start_new_session=True, pass_fds=() if lock is None else (lock,)).stdout
+
+    def granted_uid(self, caller_uid):
+        template = system_file(self.template)
+        prefix, marker, suffix = template.partition(b'@INSTALL_UID@')
+        if not marker or marker in suffix:
+            raise ValueError
+        rule = system_file(self.rule)
+        if not rule.startswith(prefix) or not rule.endswith(suffix):
+            raise ValueError
+        uid = rule.removeprefix(prefix).removesuffix(suffix)
+        if (not re.fullmatch(rb'[1-9][0-9]{0,9}', uid) or int(uid) >= 2**32 - 1
+                or (caller_uid is not None and uid.decode('ascii') != caller_uid)):
+            raise ValueError
+        return int(uid)
+
+    def check_nm_policy(self):
+        config = configparser.RawConfigParser(delimiters=('=',), default_section='', empty_lines_in_values=False)
+        config.optionxform = str
+        try:
+            text = self.run([self.network_manager, '--print-config'], capture=True)
+            config.read_string(text)
+        except (OSError, ValueError, subprocess.SubprocessError, configparser.Error) as error:
+            raise HelperUnavailable from error
+        self.check_backend(text)
+        for name in config.sections():
+            # NetworkManager also matches device prefixes without a hyphen
+            # and its internal device sections.
+            if not name.startswith(('device', '.intern.device')):
+                continue
+            section = config[name]
+            if name != DEVICE_SECTION and ('allowed-connections' in section or
+                    section.get('stop-match', 'no').lower() not in ('no', 'false', 'off', '0')):
+                raise HelperUnavailable
+        if DEVICE_SECTION not in config:
+            raise HelperUnavailable
+        policy = dict(config[DEVICE_SECTION])
+        policy.pop('wifi.backend', None)
+        if policy != DEVICE_POLICY:
+            raise HelperUnavailable
+
+    def check_backend(self, text):
+        try:
+            if not supplicant_config(text) or self.run([
+                    self.gdbus, 'call', '--system', '--dest', 'org.freedesktop.DBus',
+                    '--object-path', '/org/freedesktop/DBus', '--method', 'org.freedesktop.DBus.NameHasOwner',
+                    'fi.w1.wpa_supplicant1'], capture=True).strip() != '(true,)':
+                raise UnsupportedBackend
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            raise UnsupportedBackend from error
+
+    def availability(self):
+        if not all(os.access(program, os.X_OK) for program in (self.iw, self.nft, self.ip, self.nmcli)):
+            return 'Wi-Fi Direct needs NetworkManager, iw, ip and nftables'
+        try:
+            modes = self.run([self.iw, 'phy'], capture=True)
+        except (OSError, subprocess.SubprocessError):
+            modes = ''
+        if not re.search(r'^\s*\* (?:AP|P2P-(?:client|GO|device))\s*$', modes, re.MULTILINE):
+            return 'No Wi-Fi device supports AP or Wi-Fi Direct mode'
+        try:
+            self.check_backend(self.run([self.network_manager, '--print-config'], capture=True))
+        except (OSError, ValueError, subprocess.SubprocessError, UnsupportedBackend):
+            return 'Wi-Fi Direct needs NetworkManager with wpa_supplicant'
+        return None
+
+    def connected_phy(self):
+        devices = self.run([self.nmcli, '--terse', '--escape', 'no', '--fields', 'DEVICE,TYPE,STATE',
+                            'device', 'status'], capture=True)
+        for line in devices.splitlines():
+            iface, separator, state = line.partition(':wifi:')
+            if (separator and state == 'connected' and iface != IFACE
+                    and re.fullmatch(r'[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,14}', iface)):
+                try:
+                    phy = (self.net / iface / 'phy80211/name').read_text(encoding='ascii').strip()
+                except FileNotFoundError:
+                    continue
+                if re.fullmatch(r'phy[0-9]+', phy):
+                    return int(phy[3:])
+        raise ValueError
+
+    def interfaces(self):
+        # One nl80211 dump supplies names and identities, including wdev IDs
+        # for non-netdev interfaces, which also belong in the intent snapshot.
+        listing = self.run([self.iw, 'dev'], capture=True)
+        devices = []
+        groups = re.split(r'^phy#([0-9]+)$', listing, flags=re.MULTILINE)
+        if groups[0].strip():
+            raise ValueError
+        for phy, group in zip(groups[1::2], groups[2::2]):
+            blocks = re.split(r'^\t(?:Interface (.+)|Unnamed/non-netdev interface)$', group, flags=re.MULTILINE)
+            if blocks[0].strip():
+                raise ValueError
+            for name, block in zip(blocks[1::2], blocks[2::2]):
+                wdev = re.search(r'^\s+wdev (0x[0-9a-f]+)$', block, re.MULTILINE)
+                if wdev is None:
+                    raise ValueError
+                ifindex = re.search(r'^\s+ifindex ([1-9][0-9]*)$', block, re.MULTILINE)
+                if name and not ifindex:
+                    raise ValueError
+                devices.append((name, int(phy), int(wdev[1], 16), int(ifindex[1]) if ifindex else 0))
+        return devices
+
+    @contextmanager
+    def runtime_lock(self):
+        self.runtime.mkdir(mode=0o700, exist_ok=True)
+        info = self.runtime.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise ValueError
+        descriptor = os.open(self.runtime / 'lock', os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        try:
+            if not private_file(os.fstat(descriptor)):
+                raise ValueError
+            # Leave time for cleanup inside the revoke helper's 8-second attempt.
+            previous = signal.signal(signal.SIGALRM, lock_timed_out)
+            mask = signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
+            try:
+                signal.setitimer(signal.ITIMER_REAL, LOCK_TIMEOUT)
+                fcntl.flock(descriptor, fcntl.LOCK_EX)
+            finally:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+                signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+                signal.signal(signal.SIGALRM, previous)
+            yield descriptor
+        finally:
+            os.close(descriptor)
+
+    def read_record(self, name):
+        try:
+            descriptor = os.open(self.runtime / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            return None
+        with os.fdopen(descriptor, encoding='ascii') as record:
+            if not private_file(os.fstat(record.fileno())):
+                raise ValueError
+            fields = record.read().split()
+        if name == 'created' and len(fields) == 3 and fields[0] == IFACE and (
+                re.fullmatch(r'[1-9][0-9]*', fields[1]) and re.fullmatch(r'phy[0-9]+', fields[2])):
+            # Rev 3 recorded only the interface name, ifindex and phy.
+            return int(fields[2][3:]), None, int(fields[1])
+        if name == 'nft':
+            if fields == ['1']:
+                # The old marker cannot identify a table by its comment.
+                return (1,)
+            if (len(fields) >= 2 and fields[0] in ('pending', 'owned')
+                    and re.fullmatch(r'[0-9a-f]{32}', fields[1]) and fields[2:] in ([], ['adopted'])):
+                return tuple(fields)
+            raise ValueError
+        if not fields or not all(re.fullmatch(r'[0-9]+', field) for field in fields):
+            raise ValueError
+        return tuple(map(int, fields))
+
+    def write_record(self, name, fields):
+        descriptor, staged = tempfile.mkstemp(prefix=f'.{name}-', dir=self.runtime)
+        try:
+            with os.fdopen(descriptor, 'w', encoding='ascii') as output:
+                output.write(' '.join(map(str, fields)) + '\n')
+            os.replace(staged, self.runtime / name)
+        finally:
+            Path(staged).unlink(missing_ok=True)
+
+    def intended_station(self, devices, phy, wdevs):
+        return next((device[1:] for device in devices
+                     if device[0] == IFACE and device[1] == phy and device[2] not in wdevs and device[3]), None)
+
+    def empty_vrf(self):
+        if not (self.net / VRF).exists():
+            return False
+        links = json.loads(self.run([self.ip, '-json', '-details', 'link', 'show', 'dev', VRF], capture=True))
+        if not isinstance(links, list) or len(links) != 1 or not isinstance(links[0], dict):
+            return False
+        link, = links
+        info = link.get('linkinfo')
+        data = info.get('info_data') if isinstance(info, dict) else None
+        if (link.get('ifname') != VRF or not link.get('ifindex') or not isinstance(data, dict)
+                or info.get('info_kind') != 'vrf' or data.get('table') != VRF_TABLE):
+            return False
+        ports = json.loads(self.run([self.ip, '-json', 'link', 'show', 'master', VRF], capture=True))
+        return ports == [] and (self.net / VRF).exists()
+
+    def remove_vrf(self, lock):
+        # By now any recorded station port has been deleted. Never detach a foreign port.
+        if self.empty_vrf():
+            self.run([self.ip, 'link', 'delete', 'dev', VRF], lock=lock)
+
+    def remove_filter(self, lock, ownership_id):
+        tables = self.run([self.nft, 'list', 'tables', 'inet'], capture=True)
+        if f'table inet {TABLE}' not in tables.splitlines():
+            return
+        listing = self.run([self.nft, '-a', '-t', 'list', 'table', 'inet', TABLE], capture=True)
+        header, _, body = listing.partition('\n')
+        handle = re.fullmatch(rf'table inet {TABLE} \{{ # handle ([0-9]+)', header)
+        if not handle:
+            raise FirewallCleanupFailed
+        option, _, rest = body.partition('\n')
+        if option.lstrip().startswith('flags '):
+            option = rest.partition('\n')[0]
+        if option.strip() == f'comment "{ownership_id}"':
+            self.run([self.nft, '-f', '-'], batch=f'destroy table inet handle {handle[1]}\n', lock=lock)
+
+    def reconcile(self, lock, *, preserve_station=False, preserve_vrf=False):
+        created = self.read_record('created')
+        intent = self.read_record('intent')
+        owned = None
+        if created is not None:
+            if len(created) != 3 or not created[2]:
+                raise ValueError
+            devices = self.interfaces()
+            if created[1] is None:
+                owned = next(((phy, wdev, ifindex) for name, phy, wdev, ifindex in devices
+                              if name == IFACE and (phy, ifindex) == (created[0], created[2])), None)
+            elif any(device[1:] == created for device in devices):
+                # A completed add may be in use. Only del tears it down.
+                if preserve_station:
+                    raise ValueError
+                owned = created
+        elif intent is not None and (self.net / IFACE).exists():
+            phy, *wdevs = intent
+            owned = self.intended_station(self.interfaces(), phy, wdevs)
+
+        if owned is not None:
+            phy, wdev, _ifindex = owned
+            self.run([self.iw, 'wdev', hex(wdev), 'del'], lock=lock)
+            if any(device[1:3] == (phy, wdev) for device in self.interfaces()):
+                raise ValueError
+
+        nft = self.read_record('nft')
+        try:
+            if nft is not None and nft[-1] != 'adopted' and not preserve_vrf:
+                self.remove_vrf(lock)
+        except subprocess.CalledProcessError:
+            # NetworkManager can remove the VRF while ip is looking it up.
+            if (self.net / VRF).exists():
+                raise
+        finally:
+            try:
+                if nft is not None:
+                    if len(nft) >= 2:
+                        self.remove_filter(lock, nft[1])
+                    (self.runtime / 'nft').unlink()
+                for name in ('intent', 'created'):
+                    (self.runtime / name).unlink(missing_ok=True)
+            except (OSError, subprocess.SubprocessError) as error:
+                raise FirewallCleanupFailed from error
+
+    def configure_link(self, lock):
+        for name, value in IPV4.items():
+            (self.sysctl / 'ipv4/conf' / IFACE / name).write_text(f'{value}\n', encoding='ascii')
+        (self.sysctl / 'ipv6/conf' / IFACE / 'disable_ipv6').write_text('1\n', encoding='ascii')
+        self.run([self.ip, 'link', 'set', IFACE, 'multicast', 'off'], lock=lock)
+
+    def operate(self, verb, caller_uid=None):
+        with self.runtime_lock() as lock:
+            # Revoke can remove the rule after pkexec authorizes a queued operation.
+            uid = self.granted_uid(caller_uid) if verb == 'add' or caller_uid is not None else None
+            self.reconcile(lock, preserve_station=verb == 'add', preserve_vrf=verb == 'add')
+            if verb == 'del':
+                return
+            adopted_vrf = (self.net / VRF).exists()
+            if (self.net / IFACE).exists() or (adopted_vrf and not self.empty_vrf()):
+                raise ValueError
+            try:
+                if system_file(self.drop_in) != DROP_IN_CONTENTS:
+                    raise HelperUnavailable
+            except (OSError, ValueError) as error:
+                raise HelperUnavailable from error
+            self.run([self.nmcli, 'general', 'reload', 'conf'], lock=lock)
+            self.check_nm_policy()
+            phy = self.connected_phy()
+            wdevs = [device[2] for device in self.interfaces() if device[1] == phy]
+            if not wdevs:
+                raise ValueError
+            self.write_record('intent', (phy, *wdevs))
+            try:
+                ownership_id = secrets.token_hex(16)
+                # Reconcile must know who owns the VRF even if add is interrupted.
+                adoption = ('adopted',) if adopted_vrf else ()
+                self.write_record('nft', ('pending', ownership_id, *adoption))
+                self.run([self.nft, '-f', '-'],
+                         batch=f'create table inet {TABLE} {{ comment "{ownership_id}"; }}\n', lock=lock)
+                self.write_record('nft', ('owned', ownership_id, *adoption))
+                self.run([self.nft, '-f', '-'], batch=nft_rules(uid), lock=lock)
+                self.run([self.iw, 'phy', f'phy{phy}', 'interface', 'add', IFACE, 'type', 'managed'], lock=lock)
+                if adopted_vrf:
+                    self.run([self.ip, 'link', 'set', IFACE, 'master', VRF], lock=lock)
+                identity = self.intended_station(self.interfaces(), phy, wdevs)
+                if identity is None:
+                    raise ValueError
+                # The NM drop-in blocks saved profiles while we configure the link.
+                self.configure_link(lock)
+                self.write_record('created', identity)
+                (self.runtime / 'intent').unlink()
+            except (OSError, ValueError, subprocess.SubprocessError):
+                self.reconcile(lock)
+                raise
+
+
+def main():
+    if sys.argv[1:] == ['version']:
+        print(7)
+        return
+    if os.geteuid() != 0 or sys.argv[1:] not in (['add'], ['del']):
+        sys.exit(FAILURE)
+    os.umask(0o077)
+    # The helper stays in the terminal's process group while children detach.
+    terminal_signals = (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT,
+                        signal.SIGTSTP, signal.SIGTTIN, signal.SIGTTOU)
+    dispositions = {signum: signal.signal(signum, signal.SIG_IGN) for signum in terminal_signals}
+    # Honor termination after publishing or reconciling the link's identity.
+    # Kernel-mutating children inherit the lock if the helper is killed.
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+    try:
+        Station().operate(sys.argv[1], os.environ.get('PKEXEC_UID'))
+    except HelperUnavailable:
+        sys.exit('wifi-direct: helper unavailable')
+    except UnsupportedBackend:
+        sys.exit('wifi-direct: backend')
+    except FirewallCleanupFailed:
+        print(FAILURE, file=sys.stderr)
+        sys.exit(2 if sys.argv[1] == 'del' else 1)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        sys.exit(FAILURE)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+        for signum, disposition in dispositions.items():
+            signal.signal(signum, disposition)
+
+
+if __name__ == '__main__':
+    main()

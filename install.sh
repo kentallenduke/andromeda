@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+
+usage() {
+    cat <<'EOF'
+Usage: bash install.sh [--dry-run] [--skip-deps] [--help]
+
+  --dry-run    Print the install commands without running them.
+  --skip-deps  Use build dependencies you installed yourself.
+  --help       Show this message.
+
+ANDROMEDA_REF selects a branch or tag (default: stable).
+Updates discard local edits in ${XDG_DATA_HOME:-$HOME/.local/share}/andromeda-source.
+
+curl -fsSL https://raw.githubusercontent.com/kentallenduke/andromeda/stable/install.sh | bash -s -- --dry-run
+EOF
+}
+
+run() {
+    if [[ $dry_run == true ]]; then
+        printf '%q' "$1"
+        shift
+        if (( $# )); then
+            printf ' %q' "$@"
+        fi
+        printf '\n'
+    else
+        "$@"
+    fi
+}
+
+install_dependencies() {
+    local packages=(meson glib2-devel python3 gjs cargo rust gcc
+        python3-cairo python3-gobject librsvg2 python3-numpy python3-pillow git curl)
+    if ! command -v dnf >/dev/null; then
+        printf 'Install these packages, then rerun with --skip-deps.\n%s\n' "${packages[*]}" >&2
+        return 1
+    fi
+
+    echo 'Installing build packages'
+    run sudo dnf install -y "${packages[@]}"
+}
+
+checkout_source() {
+    local source=$1 ref=$2 repo=kentallenduke/andromeda
+    if [[ -e $source/.git ]]; then
+        echo "Updating Andromeda ($ref)"
+        run git -C "$source" fetch --prune --tags origin
+        local target="refs/remotes/origin/$ref"
+        if [[ $dry_run == false ]] && ! git -C "$source" show-ref --verify --quiet "$target"; then
+            target="refs/tags/$ref"
+        fi
+        run git -C "$source" reset --hard "$target"
+    else
+        echo "Cloning Andromeda ($ref)"
+        run mkdir -p -- "${source%/*}"
+        if ! run env GIT_TERMINAL_PROMPT=0 git clone --branch "$ref" "https://github.com/$repo.git" "$source"; then
+            if ! gh auth status >/dev/null 2>&1; then
+                echo 'Could not clone Andromeda. For a private repository, sign in with gh auth login and try again.' >&2
+                return 1
+            fi
+            run env GIT_TERMINAL_PROMPT=0 gh repo clone "$repo" "$source" -- --branch "$ref"
+        fi
+    fi
+}
+
+main() {
+    set -euo pipefail
+    local dry_run=false skip_deps=false
+    local option
+    for option in "$@"; do
+        case $option in
+            --dry-run) dry_run=true ;;
+            --skip-deps) skip_deps=true ;;
+            --help) usage; return 0 ;;
+            *) echo "Unknown option $option" >&2; usage >&2; return 2 ;;
+        esac
+    done
+
+    if (( EUID == 0 )); then
+        echo 'Run the installer as your regular desktop user.' >&2
+        return 1
+    fi
+
+    local mount_options
+    if command -v rpm-ostree >/dev/null ||
+        { mount_options=$(findmnt -n -o OPTIONS -T /usr 2>/dev/null) && [[ ,$mount_options, == *,ro,* ]]; }; then
+        echo 'This installer writes to /usr, which is read-only on atomic systems such as Silverblue and Bazzite.' >&2
+        return 1
+    fi
+
+    if [[ $skip_deps == false ]]; then
+        install_dependencies
+    fi
+
+    local source=${XDG_DATA_HOME:-$HOME/.local/share}/andromeda-source
+    checkout_source "$source" "${ANDROMEDA_REF:-stable}"
+
+    local setup=(meson setup build --prefix=/usr)
+    if [[ -d $source/build ]]; then
+        # Not --wipe: that deletes the install log uninstall needs before the new build has succeeded.
+        setup+=(--reconfigure)
+    fi
+    run cd -- "$source"
+    echo 'Vendoring Andromeda Connect dependencies'
+    run tools/vendor-connect.sh
+    echo 'Building Andromeda'
+    run "${setup[@]}"
+    run meson compile -C build
+
+    echo 'Installing Andromeda'
+    local install_status=0
+    run sudo meson install -C build || install_status=$?
+    run sudo chown -R -- "$EUID:" build
+    if (( install_status != 0 )); then
+        return "$install_status"
+    fi
+
+    echo 'Enabling Andromeda'
+    if ! run gnome-extensions enable andromeda@kent; then
+        echo 'Log out and back in, then enable Andromeda in the Extensions app.'
+    fi
+    run python3 -c 'import json; print("Installed Andromeda " + json.load(open("metadata.json"))["version-name"])'
+    run git log -1 --format='Commit %H'
+    echo 'Log out and back in'
+}
+
+# Braces: a download cut off after "main" must not run it.
+{ main "$@"; }

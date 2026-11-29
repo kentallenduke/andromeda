@@ -1,0 +1,39 @@
+{
+  "format": 1,
+  "id": "com.andromeda.sample.Uptime",
+  "name": "Uptime",
+  "description": "Time since this computer started",
+  "author": "Andromeda",
+  "version": "1.0",
+  "group": "Andromeda samples",
+  "icon": "application-x-addon-symbolic",
+  "spans": [
+    2,
+    1
+  ],
+  "minSpans": [
+    2,
+    1
+  ],
+  "maxSpans": [
+    4,
+    2
+  ],
+  "keepAspect": false,
+  "layout": "layout.json",
+  "preview": "preview.json",
+  "commands": {
+    "refresh": {
+      "argv": [
+        "./uptime.sh"
+      ],
+      "timeout": 10,
+      "output": "layout"
+    }
+  },
+  "refreshOn": [
+    "add",
+    "unlock",
+    "resume"
+  ]
+}

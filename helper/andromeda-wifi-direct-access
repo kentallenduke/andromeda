@@ -1,0 +1,142 @@
+#!/usr/bin/python3 -I
+"""Grant or revoke the Quick Share Wi-Fi Direct permission."""
+
+import fcntl
+import os
+from pathlib import Path
+import pwd
+import re
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+HELPER = Path('/usr/libexec/andromeda/andromeda-wifi-direct')
+RULE = Path('/etc/polkit-1/rules.d/49-andromeda-wifi-direct.rules')
+TEMPLATE = HELPER.with_name(RULE.name)
+CLEANUP_PENDING = Path('/run/andromeda-wifi-direct-cleanup-pending')
+
+
+def trusted(path, file_type, owner=0, *, parents=True):
+    directories = [(parent, stat.S_ISDIR) for parent in reversed(path.parents)] if parents else []
+    for component, check in directories + [(path, file_type)]:
+        info = component.lstat()
+        if not check(info.st_mode) or info.st_uid != owner or info.st_mode & 0o022:
+            raise ValueError(f'Untrusted system path: {component}')
+    return info
+
+
+def requesting_uid():
+    caller = os.environ.get('PKEXEC_UID', '')
+    if not re.fullmatch(r'[1-9][0-9]{0,9}', caller) or int(caller) >= 2**32 - 1:
+        raise ValueError('Cannot resolve the requesting account')
+    try:
+        pwd.getpwuid(int(caller))
+    except KeyError as error:
+        raise ValueError('Cannot resolve the requesting account') from error
+    return int(caller)
+
+
+def grant_contents(uid, rule, helper, template, *, owner=0, test_mode=False):
+    def check(path):
+        return trusted(path, stat.S_ISREG, owner, parents=not test_mode)
+
+    if not check(helper).st_mode & 0o111:
+        raise ValueError('The Quick Share Wi-Fi Direct helper is not executable')
+    check(template)
+    template = template.read_text(encoding='utf-8')
+    contents = template.replace('@INSTALL_UID@', str(uid))
+    if os.path.lexists(rule):
+        check(rule)
+        if rule.read_text(encoding='utf-8') == contents:
+            return None
+        raise ValueError('An administrator must revoke the existing Quick Share permission first')
+    return contents
+
+
+def grant(uid, rule):
+    contents = grant_contents(uid, rule, HELPER, TEMPLATE)
+    if contents is None:
+        return
+    descriptor, staged = tempfile.mkstemp(prefix='.andromeda-wifi-direct-', dir=rule.parent)
+    try:
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as output:
+            output.write(contents)
+            os.fchown(output.fileno(), 0, 0)
+            os.fchmod(output.fileno(), 0o644)
+        os.replace(staged, rule)
+    finally:
+        Path(staged).unlink(missing_ok=True)
+
+
+def report(message, file=None):
+    # An unbuffered write leaves nothing to flush on exit if Preferences closed.
+    try:
+        os.write((sys.stdout if file is None else file).fileno(), f'{message}\n'.encode('utf-8'))
+    except OSError:
+        pass
+
+
+def revoke(rule, helper):
+    # Publish the pending cleanup before removing the grant so a new Preferences
+    # window can recover the status even if this subprocess is interrupted.
+    trusted(CLEANUP_PENDING.parent, stat.S_ISDIR)
+    descriptor = os.open(CLEANUP_PENDING, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    os.close(descriptor)
+    rule.unlink(missing_ok=True)
+    report('grant-removed')
+    link_removed = False
+    try:
+        trusted(helper, stat.S_ISREG)
+        # Run directly as root. A user unit could lose authorization as the rule disappears.
+        for attempt in range(3):
+            try:
+                result = subprocess.run([str(helper), 'del'], stdin=subprocess.DEVNULL,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                        env={'LC_ALL': 'C'}, cwd='/', timeout=8, check=False)
+                if result.returncode == 0:
+                    CLEANUP_PENDING.unlink(missing_ok=True)
+                    report('link-removed')
+                    return 0
+                # The station helper confirms link removal before cleaning up nftables.
+                link_removed |= result.returncode == 2
+            except (OSError, subprocess.SubprocessError):
+                pass
+            if attempt < 2:
+                time.sleep(0.2)
+    except (OSError, ValueError):
+        pass
+    if link_removed:
+        report('link-removed')
+        report('Quick Share permission was revoked and the Wi-Fi link was removed. '
+               'Firewall cleanup failed.', file=sys.stderr)
+        return 3
+    report('link-unconfirmed')
+    report('Quick Share permission was revoked. Wi-Fi link removal could not be confirmed.', file=sys.stderr)
+    return 2
+
+
+def main():
+    signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+    if os.geteuid() != 0 or sys.argv[1:] not in (['grant'], ['revoke']):
+        raise ValueError('Expected an administrator to request grant or revoke')
+    verb = sys.argv[1]
+    trusted(RULE.parent, stat.S_ISDIR)
+    descriptor = os.open(RULE.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        if verb == 'revoke':
+            return revoke(RULE, HELPER)
+        grant(requesting_uid(), RULE)
+    finally:
+        os.close(descriptor)
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, KeyError, OverflowError, subprocess.SubprocessError) as error:
+        report(str(error), file=sys.stderr)
+        sys.exit(1)

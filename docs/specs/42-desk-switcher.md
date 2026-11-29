@@ -1,0 +1,100 @@
+# 42 Desk switcher popup (Googlebook style)
+
+User, 2026-11-12: "Can we redesign the workspace switcher popup to match the Googlebook
+aesthetics?" Three directions went on the mockups canvas; the user chose **B** ("do B").
+Board: `WsRedesignB` (row "Desk switcher popup — Googlebook style"; `WsNow` shows today's popup).
+
+Googlebook animates the desk change without showing a desk switcher indicator. Andromeda's
+indicator looks like its own OSDs (`.chromeos-osd`) and the overview's desk cards.
+
+## Today
+GNOME 51's `ui/workspaceSwitcherPopup.js`: `WindowManager._showWorkspaceSwitcher` creates a
+`WorkspaceSwitcherPopup` (one `MonitorWorkspaceSwitcherPopup` per monitor, or the primary only
+with workspaces-only-on-primary) and calls `display(index)` on every switch outside the overview.
+`redisplay(index)` rebuilds `this._list` (`St.BoxLayout.workspace-switcher`) with one
+`St.Bin.ws-switcher-indicator` dot per workspace, the active one `:active`. `display()` fades in
+over `ANIMATION_TIME` (100 ms) and arms a 600 ms timeout that fades out and destroys the popup.
+Spec 24 Rev 12 only lifts it: `.andromeda-taskbar-bottom .workspace-switcher { margin-bottom: 68px; }`.
+
+## Design (board WsRedesignB, sizes in px = dp)
+- **Sheet:** one rounded sheet, bottom-centre where the stock pill is now (keep the class
+  `workspace-switcher` on `_list` so the spec 24 margin still applies; add
+  `andromeda-desk-switcher` for our look). Radius 28, padding 12 (sides and top) and 10 (bottom),
+  spacing 12 between desks. Fill, ink and blur/shadow treatment exactly as `.chromeos-osd`
+  (same palette roles from `features/dynamicColor.js`, same soft shadow helper and blur path the
+  OSDs use, so Blur UI off and power saver behave the same). Override the stock theme's
+  `.workspace-switcher` fill, border, radius and padding.
+- **One item per workspace**, left to right in workspace order, each a column with 6 px gap:
+  - **Card:** 136 × (136 / monitor aspect) (85 at 16:10), radius 16, clipped. Shows that desk:
+    the desktop wallpaper scaled to fill, and its windows as live `Clutter.Clone`s of their
+    window actors at their scaled positions and stacking order (skip minimized, skip-taskbar
+    and sticky/on-all-workspaces windows the overview also leaves out). No texture snapshots,
+    no per-frame work while hidden; reuse whatever the overview's desk cards (spec 12) already
+    use for wallpaper and window clones if it fits, rather than a second implementation.
+  - **Current desk:** a 3 px ring in the palette's `primary` (the OSD segment's checked color)
+    drawn outside the card (a bordered ring actor, not a blurred `box-shadow`).
+  - **Name** under the card: the desk's name from `org.gnome.desktop.wm.preferences
+    workspace-names`, falling back to `Desk N` (same rule as `features/desks.js` `getName`;
+    share one helper). 12 px, weight 500; the current desk's name is weight 600 on a 22 px
+    pill (radius 11, padding 0 10) in the OSD segment's rest color. Ellipsize to the card width.
+- **Which workspaces:** the same set the overview's desk strip shows (if it hides GNOME's
+  trailing empty dynamic workspace, hide it here too).
+- **Many desks:** cards shrink uniformly so the sheet fits the monitor's work area minus 24 px
+  on each side, down to 72 px wide. If that still doesn't fit, the row is clipped by the sheet
+  and translated so the current desk is fully visible (centered when possible).
+- **Motion** (durations through `lib/motion.js`, so the animation-speed setting and
+  `enable-animations` apply): first show fades in as stock (100 ms). Switching again while it is
+  visible moves the ring and the name pill from the old card to the new one (200 ms, the
+  `EMPHASIZED_DECELERATE` from `lib/motion.js`, times `motionTime`) instead of rebuilding with a jump.
+  Hide stays stock: 600 ms after the last switch, fade out 100 ms, destroy.
+- **Light and dark:** both from the palette, like the OSDs. The mockup is the olive light theme.
+
+## Implementation
+- New `features/deskSwitcher.js`, registered in `extension.js` for `['user']`, key
+  `desk-switcher-enabled` (bool, default true) in the schema with **no prefs row** (add it to the
+  always-on list under "Simpler preferences" in `docs/specs/README.md`).
+- Patch the stock classes' prototypes with `InjectionManager`: `MonitorWorkspaceSwitcherPopup.
+  prototype.redisplay` builds our content (or updates it in place for the ring move) and
+  `WorkspaceSwitcherPopup.prototype.display`/`_onTimeout` only if timing needs it. Every override
+  falls back to the original once the feature is off (stock binds nothing here, but a popup can
+  outlive disable). `disable()` destroys a live popup (`Main.wm._workspaceSwitcherPopup`) so the
+  next switch builds a stock one.
+- Window clones and signals are owned by the popup and released on its `destroy`; nothing stays
+  connected between popups. Don't size actors from `notify::width`/allocation.
+- Leave `workspaceWall.js` (edge bump calls `_showWorkspaceSwitcher`) and the switch animation
+  (spec 12 Revs 28–32) alone.
+
+## Checks
+- Unit test (node, like `tools/desks-animation-test.js`): item count and order, names with the
+  fallback, current index, card size from the monitor aspect, the shrink/clip rule (2, 4, 9,
+  20 desks at 1536 px), ring move without rebuild, fallback after disable.
+- Probe step `desk-switcher` in `tools/probe/probe-ext/extension.js`: switch with the keybinding
+  path; the popup has `andromeda-desk-switcher`, one card per shown workspace, ring on the
+  active one, sheet inside the monitor and its bottom at least 12 px above the bottom taskbar's
+  top; switch again while visible and check the ring moved and no card was rebuilt; after the
+  timeout the popup is gone and no clones remain; key off: next switch shows the stock dots.
+
+## Rev — Name centered in its pill (user, 2026-11-13)
+Each name label is sized to its measured text height (after the active style is applied) and
+centered in the 22 px pill slot at whole pixels; a 22 px St.Label drew its text at the top,
+about 3 px high.
+
+## Rev 2 — Same look as the desk label menu (user, 2026-11-21)
+User: the Ctrl+Alt+Arrow switcher sheet should look like the top bar desk label's drop-down
+(spec 69). Geometry, ring, soft shadow, motion and layout stay as they are; only color roles move
+from the OSD's to the desk menu's, in light and dark and in both stylesheet orders:
+- **Sheet:** fill `surfaceContainer` and neutral menu ink (`ink.text`), like
+  `.andromeda-desk-label-menu`, instead of the OSD `panel` fill. Static fallback `#211f26` /
+  `#e6e1e5`, light (`.andromeda-menus-light`) `#f3edf7` / `#1f1f1f`.
+- **Current name pill:** `secondaryContainer` in dark, secondary tone 80 in light (as the menu),
+  fallback `#45472f` / light `#c8cba6`. Current name ink `onSecondaryContainer`, fallback
+  `#e4e7c9` / light `#45472f`, weight 600. Other names keep inherited ink and weight 500.
+- The sheet keeps the `chromeos-osd` class (fullscreen guard and shared OSD code), so the
+  switcher rules must outrank every `.chromeos-osd` / `.osd-window` rule, static and generated.
+
+## Rev 3 — Shade panel like every top-bar popup (user, 2026-11-26)
+Spec 69's 2026-11-26 Rev moves the desk label menu to the shade `panel` fill; the switcher sheet follows it so the
+two still match. Sheet: `panel` + `ink.text` (static fallback `#30331d` / `#E3E3E3`, light `#c8cba6` / `#1F1F1F`).
+Current name pill: light `tile` with `ink.text`, dark `secondaryContainer` with `onSecondaryContainer`, weight 600
+(static light `#e4e7c9` / `#1F1F1F`, dark unchanged). Rev 2's rule that the switcher outranks every `.chromeos-osd`
+/ `.osd-window` rule still holds. Geometry, ring, shadow and motion are unchanged.

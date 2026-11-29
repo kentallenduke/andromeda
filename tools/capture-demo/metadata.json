@@ -1,0 +1,7 @@
+{
+  "uuid": "capture-demo@kent",
+  "name": "Andromeda capture demo",
+  "description": "Isolated nested-shell screen capture walkthrough",
+  "shell-version": ["51"],
+  "session-modes": ["user"]
+}

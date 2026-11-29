@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<zone>
+  <short>Andromeda Quick Share hotspot</short>
+  <description>Allow DHCP, DNS, ICMP, and TCP ports 1025-65535 to the laptop for the hotspot client.</description>
+
+  <protocol value="icmp"/>
+  <protocol value="ipv6-icmp"/>
+  <service name="dhcp"/>
+  <service name="dns"/>
+  <port protocol="tcp" port="1025-65535"/>
+</zone>

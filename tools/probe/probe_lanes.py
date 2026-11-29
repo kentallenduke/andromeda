@@ -1,0 +1,417 @@
+"""Run targeted probe lanes and full sweeps with the shared heavy-job lock."""
+
+import argparse
+from collections import defaultdict
+from contextlib import suppress
+import ctypes
+import fcntl
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+from tempfile import mkdtemp
+import time
+
+from probe_logs import results, timings
+from probe_plan import (COVERAGE, LANES, OVERVIEW_ONLY, ROOT, git, plan, probe_metadata,
+                        step_closure, step_supported, write_coverage)
+
+HERE = ROOT / 'tools/probe'
+LOCK = '/run/user/1000/andromeda-heavy.lock'
+CACHE = Path.home() / '.cache/andromeda-probe'
+
+
+class ProbeInterrupted(Exception):
+    pass
+
+
+class Interrupt:
+    signum = None
+    deferred = False
+
+    def handle(self, signum, _frame):
+        if self.signum is None:
+            self.signum = signum
+            self.check()
+
+    def check(self):
+        if self.signum is not None and not self.deferred:
+            raise ProbeInterrupted(self.signum)
+
+
+interrupt = Interrupt()
+
+
+def parse_scales(value):
+    aliases = {'1': 's1', '1.667': 's1667', '1.6666667': 's1667', '2': 's2'}
+    lanes = [aliases.get(part, part) for part in value.replace(',', ' ').split()]
+    if not lanes or any(lane not in LANES for lane in lanes):
+        raise argparse.ArgumentTypeError('use a comma-separated list of s1, s1667, s2, lt')
+    return list(dict.fromkeys(lanes))
+
+
+def environment(lane, mode, steps):
+    scale, monitor, text = LANES[lane]
+    env = dict(PROBE_CONTINUE='1', PROBE_SCALE=scale, MONITOR=monitor, PROBE_TEXT_SCALE=text,
+               PROBE_STEPS=','.join(steps), PROBE_MODE=mode if mode != 'gdm' else '',
+               SESSION_MODE='gdm' if mode == 'gdm' else 'user')
+    if {'secondaryTopBar', 'secondaryDesks'}.intersection(steps) or mode == 'secondary-top-bar':
+        env.update(MONITOR=os.getenv('MONITOR') or '2560x1600', MONITOR2='1920x1080')
+    return env
+
+
+def print_plan(names, broad, new, lanes):
+    print('Areas: ' + (', '.join(sorted(names)) or 'none') + (' (broad)' if broad else ''))
+    if new:
+        print('New steps: ' + ', '.join(sorted(new)))
+    for lane, runs, deferred in lanes:
+        for mode, steps, secs in runs:
+            env = ' '.join(f'{name}={value}' for name, value in environment(lane, mode, steps).items())
+            inline = 0 if mode or set(steps) <= OVERVIEW_ONLY else 50
+            print(f'{lane}  ~{secs + 16 + inline}s ({secs}s steps)  {env}')
+        if deferred:
+            print(f'{lane}  deferred to sweep: {", ".join(deferred)}')
+    sys.stdout.flush()
+
+
+def output_root(path):
+    path = path.expanduser().resolve()
+    if any(path.is_relative_to(Path(ram)) for ram in ('/tmp', '/dev/shm', '/run')):
+        raise ValueError('Output must be on disk. Choose a directory outside /tmp, /dev/shm, and /run.')
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def wait_for_memory():
+    while True:
+        with open('/proc/meminfo') as meminfo:
+            available = next(int(line.split()[1]) for line in meminfo if line.startswith('MemAvailable:'))
+        if available >= 3 * 1024 * 1024:
+            return
+        print(f'Waiting for 3 GiB available memory ({available // 1024} MiB now)', flush=True)
+        time.sleep(20)
+
+
+def finish_process(process):
+    if process.returncode is None:
+        # Let the runner signal the Shell before terminating its private bus.
+        with suppress(ProcessLookupError):
+            process.terminate()
+        # Let runprobe.sh stop the Shell and clean up the runtime directory.
+        with suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=20)
+    with suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGKILL)
+    process.wait()
+
+    # The private bus can launch services that create their own sessions. As a
+    # subreaper we adopt them and can wait for them before releasing the flock.
+    children = Path(f'/proc/self/task/{os.getpid()}/children')
+    while True:
+        try:
+            pid, _ = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            break
+        if pid == 0:
+            for child in children.read_text().split():
+                with suppress(ProcessLookupError):
+                    os.kill(int(child), signal.SIGKILL)
+            time.sleep(0.05)
+
+
+def run_process(command, **kwargs):
+    # PR_SET_CHILD_SUBREAPER. This runner owns one subprocess tree at a time.
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(36, 1, 0, 0, 0) != 0:
+        errno = ctypes.get_errno()
+        raise OSError(errno, os.strerror(errno))
+    process = None
+    interrupt.deferred = True
+    try:
+        process = subprocess.Popen(command, start_new_session=True, **kwargs)
+        while interrupt.signum is None:
+            try:
+                return process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                continue
+    finally:
+        try:
+            if process is not None:
+                finish_process(process)
+        finally:
+            interrupt.deferred = False
+            interrupt.check()
+
+
+def run_probe(lane, mode, steps, path, *, sweep=False, skip=(), expected=None):
+    if sweep:
+        wait_for_memory()
+    env = os.environ | environment(lane, mode, steps) | {
+        'PROBE_SKIP': ','.join(sorted(skip)), 'PROBE_LATE_ENABLE': '', 'PROBE_SETUP_SWEEP': '',
+    }
+    if sweep:
+        env.setdefault('PROBE_LIMIT', '2400')
+    # The runner empties its output directory on launch. Keep its own stdout alongside it.
+    runner_log = path.with_name(path.name + '.runner.log')
+    with runner_log.open('w') as log:
+        status = run_process([HERE / 'runprobe.sh', path], cwd=ROOT, env=env,
+                             stdout=log, stderr=subprocess.STDOUT)
+
+    plain_log = path / 'log.txt'
+    areas = json.loads(COVERAGE.read_text())['areas']
+    requested = set(steps if expected is None else expected)
+    required_checks = {name for area in areas.values() if 'text_scale' in area and step_supported(area, lane)
+                       for name in area['steps'] if name in requested}
+    complete, failed, skipped = results(plain_log, required_checks)
+    if not complete:
+        failed.add('[incomplete run]')
+    if status != 0:
+        # runprobe.sh greps for ERROR even in labels such as "no JS ERROR: PASS".
+        # On its normal check-failure exit, keep using the shared Shell error allowlist.
+        grep_failure = complete and status == 1 and 'ERROR' in plain_log.read_text(errors='replace')
+        shell_ok = False
+        if grep_failure and (path / 'shell.log').is_file():
+            with runner_log.open('a') as log:
+                shell_ok = run_process(['gjs', '-m', HERE / 'check-shell-log.js', path / 'shell.log'],
+                                       cwd=ROOT, stdout=log, stderr=subprocess.STDOUT) == 0
+        if not shell_ok:
+            failed.add('[runner]')
+    return complete, failed, skipped
+
+
+def report(lane, failed, skipped, flakes=()):
+    extra = (' — ' + ', '.join(sorted(failed))) if failed else ''
+    if skipped:
+        extra += f' (SKIPPED: {", ".join(sorted(skipped))})' if failed else ' — ' + ', '.join(sorted(skipped))
+    if flakes:
+        extra += ' (known flakes: ' + ', '.join(sorted(flakes)) + ')'
+    status = 'FAIL' if failed else 'SKIPPED' if skipped else 'PASS'
+    print(f'{status} {lane}{extra}', flush=True)
+
+
+def run_selected(lanes, root):
+    passed = True
+    for lane, runs, _ in lanes:
+        if not runs:
+            continue
+        failures, skips = set(), set()
+        lane_dir = root / lane
+        lane_dir.mkdir()
+        with open(LOCK, 'a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            for mode, steps, _ in runs:
+                _, failed, skipped = run_probe(lane, mode, steps, lane_dir / (mode or 'steps'))
+                for index, name in enumerate(sorted(failed.intersection(steps)), start=1):
+                    retry = lane_dir / f'{mode or "steps"}-retry-{index}'
+                    print(f'{lane} retrying {name}', flush=True)
+                    _, retry_failures, retry_skips = run_probe(lane, mode, [name], retry)
+                    if not (retry_failures or retry_skips):
+                        failed.remove(name)
+                failures.update(failed)
+                skips.update(skipped)
+        report(lane, failures, skips)
+        if failures or skips:
+            passed = False
+        else:
+            shutil.rmtree(lane_dir)
+    if passed:
+        root.rmdir()
+    else:
+        print(f'Failure logs: {root}')
+    return 0 if passed else 1
+
+
+def refresh_times(logs):
+    data = json.loads(COVERAGE.read_text())
+    measured = {}
+    for path in logs:
+        for name, secs in timings(path)['steps'].items():
+            measured[name] = max(measured.get(name, 0), secs)
+    for area in data['areas'].values():
+        for name in area['steps']:
+            if name in measured:
+                area['secs'][name] = measured[name]
+    write_coverage(COVERAGE, data)
+
+
+def run_sweep_probe(lane, mode, steps, path, **kwargs):
+    with open(LOCK, 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return run_probe(lane, mode, steps, path, sweep=True, **kwargs)
+
+
+def hardware_failure(path, status):
+    detail = ['timed out (exit 124)' if status == 124 else f'exit {status}']
+    errors = path / 'errors.txt'
+    lines = []
+    if errors.is_file():
+        lines = [line.strip() for line in errors.read_text(errors='replace').splitlines() if line.strip()]
+    if not lines:
+        log = (path / 'runner.log').read_text(errors='replace').splitlines()
+        lines = [line for line in log if line.startswith('FAIL ')] or log[-3:]
+    return ' | '.join(detail + lines[:3])
+
+
+def run_hardware_sweep(root):
+    tools = ROOT / 'tools'
+    profiles = subprocess.check_output([sys.executable, '-B', tools / 'hw_profiles.py'], text=True).splitlines()
+    failed = 0
+    total = len(LANES) * len(profiles)
+    index = 0
+    print(f'Hardware sweep output: {root}', flush=True)
+    with (root / 'summary.txt').open('w') as summary:
+        for lane, (scale, monitor, text_scale) in LANES.items():
+            config = f'{lane} {monitor} scale={scale} text={text_scale}'
+            env = os.environ | dict(NESTED_HEADLESS=monitor, NESTED_SCALE=scale, NESTED_TEXT_SCALE=text_scale)
+            config_dir = root / lane
+            config_dir.mkdir(exist_ok=True)
+            for profile in profiles:
+                path = config_dir / profile
+                try:
+                    path.mkdir()
+                except FileExistsError:
+                    path = Path(mkdtemp(prefix=f'{profile}-', dir=config_dir))
+                index += 1
+                print(f'RUN {index}/{total} {config} {profile} — {path}', flush=True)
+                with open(LOCK, 'a') as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    wait_for_memory()
+                    start = time.monotonic()
+                    with (path / 'runner.log').open('w') as log:
+                        status = run_process(['timeout', '--kill-after=10s', '8m', tools / 'hw-nested.sh', profile, path],
+                                             cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
+                    seconds = time.monotonic() - start
+                line = f'{config} {profile} {"FAIL" if status else "PASS"} {seconds:.1f}s'
+                if status:
+                    failed += 1
+                    line += f' | {hardware_failure(path, status)}'
+                print(line, file=summary, flush=True)
+                print(line, flush=True)
+    print(f'Hardware sweep: {total - failed}/{total} passed — {root / "summary.txt"}', flush=True)
+    return int(failed != 0)
+
+
+def run_sweep(out, update_times, no_hw):
+    with (out / '.sweep.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        head = git('rev-parse', 'HEAD').strip()
+        stamp = out / 'last-sweep-sha'
+        if stamp.exists() and stamp.read_text().strip() == head:
+            print(f'Sweep already completed for {head}')
+            return 0
+
+        root = Path(mkdtemp(prefix='sweep-', dir=out))
+        print(f'Sweep {head} output: {root}', flush=True)
+        data = json.loads(COVERAGE.read_text())
+        order, _, _ = probe_metadata()
+        # Full lanes use the ordinary unfiltered path. Also exercise steps
+        # guarded by a mode or an explicit PROBE_STEPS selection.
+        supplements = defaultdict(set)
+        supplements[''].update({'pixelShift'} & order.keys())
+        for area in data['areas'].values():
+            if area['modes']:
+                supplements[area['modes'][0]].update(area['steps'])
+        by_step = {name: area for area in data['areas'].values() for name in area['steps']}
+        flakes = {line.split('#', 1)[0].strip()
+                  for line in (HERE / 'known-flakes.txt').read_text().splitlines()} - {''}
+        mode_steps = set().union(*supplements.values())
+        logs, all_complete, passed = [], True, True
+        for lane in LANES:
+            full = root / lane
+            unsupported = {name for name, area in by_step.items() if name in order and not step_supported(area, lane)}
+            supported = order.keys() - unsupported
+            complete, failed, skipped = run_sweep_probe(lane, '', [], full, skip=unsupported,
+                                                       expected=supported - mode_steps)
+            if complete:
+                logs.append(full / 'shell.log')
+            for mode, requested in sorted(supplements.items()):
+                if lane == 's1':
+                    break  # Mode fixtures can require the larger monitor.
+                if lane in ('s2', 'lt'):
+                    requested = {step for step in requested if by_step[step]['scaled']}
+                requested = {step for step in requested if step_closure({step}, by_step) <= supported}
+                if not requested:
+                    continue
+                path = root / f'{lane}-{mode or "steps"}'
+                steps = sorted(step_closure(requested, by_step), key=order.get)
+                finished, extra, extra_skipped = run_sweep_probe(lane, mode, steps, path)
+                complete &= finished
+                failed.update(extra)
+                skipped.update(extra_skipped)
+                if finished:
+                    logs.append(path / 'shell.log')
+            report(lane, failed - flakes, skipped, failed & flakes)
+            all_complete &= complete
+            passed &= not ((failed - flakes) or skipped)
+        if no_hw:
+            print('SKIPPED hw (--no-hw)', flush=True)
+        else:
+            hw = root / 'hw'
+            status = run_process([ROOT / 'tools/hw-sweep.sh', hw], cwd=ROOT)
+            print(f'{"FAIL" if status else "PASS"} hw — {hw / "summary.txt"}', flush=True)
+            passed &= status == 0
+        if git('rev-parse', 'HEAD').strip() != head:
+            print('HEAD changed during the sweep. Completion and timings were not recorded.', file=sys.stderr)
+            return 1
+        if update_times and logs:
+            refresh_times(logs)
+        if all_complete and passed and not no_hw:
+            temporary = root / 'sweep-sha'
+            temporary.write_text(head + '\n')
+            temporary.replace(stamp)
+        return 0 if all_complete and passed else 1
+
+
+def main():
+    action, *args = sys.argv[1:]
+    parser = argparse.ArgumentParser(prog=f'{action}.sh')
+    if action == 'hw-sweep':
+        parser.add_argument('outdir', nargs='?', type=Path,
+                            default=Path.home() / '.cache/andromeda-hwtest' / time.strftime('sweep-%Y%m%d-%H%M'),
+                            help='output root (default ~/.cache/andromeda-hwtest/sweep-YYYYmmdd-HHMM)')
+    else:
+        parser.add_argument('--out', metavar='DIR', type=Path, default=CACHE,
+                            help='output root (default ~/.cache/andromeda-probe)')
+    if action == 'select':
+        parser.add_argument('base', help='base commit or explicit revision range')
+        parser.add_argument('--run', action='store_true', help='execute the planned lanes')
+        parser.add_argument('--scales', metavar='LIST', type=parse_scales,
+                            help='override automatic lanes with s1,s1667,s2,lt or a subset')
+    elif action == 'sweep':
+        parser.add_argument('--update-times', action='store_true', help='update coverage.json from this sweep')
+        parser.add_argument('--no-hw', action='store_true',
+                            help='skip the hardware sweep and leave the completion stamp unchanged')
+    options = parser.parse_args(args)
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, interrupt.handle)
+    try:
+        if action == 'sweep':
+            return run_sweep(output_root(options.out), options.update_times, options.no_hw)
+        if action == 'hw-sweep':
+            return run_hardware_sweep(output_root(options.outdir))
+        selected = plan(options.base, options.scales)
+        if selected is None:
+            print('no probe needed')
+            return 0
+        names, broad, new, lanes = selected
+        print_plan(names, broad, new, lanes)
+        status = 0
+        if options.run:
+            root = Path(mkdtemp(prefix='select-', dir=output_root(options.out)))
+            status = run_selected(lanes, root)
+        if broad:
+            print('SWEEP DUE')
+        return status
+    except ProbeInterrupted as error:
+        signum, = error.args
+        print(f'{parser.prog}: interrupted ({signal.Signals(signum).name})', file=sys.stderr)
+        return 128 + signum
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f'{parser.prog}: {error}\n')
+
+
+if __name__ == '__main__':
+    sys.exit(main())

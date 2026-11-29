@@ -1,0 +1,18 @@
+# Test-only Quick Share peer built on the reference rqs_lib (the revision Packet pins).
+# NETWORK REQUIRED to build; never part of the connect workspace or its vendor tree.
+# Build: tools/quickshare-peer.sh build   (needs PROTOC; see the script)
+[package]
+name = "quickshare-peer"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+[workspace]
+
+[dependencies]
+andromeda-connect-quickshare = { path = "../../connect/quickshare" }
+prost = "0.14"
+rqs_lib = { git = "https://github.com/nozwock/rquickshare.git", rev = "c9ac93f5584a4265e8da679ad689df5be1e80c6b", default-features = false }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "io-util", "net"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

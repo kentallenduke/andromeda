@@ -1,0 +1,1035 @@
+import Atk from 'gi://Atk';
+import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
+import Pango from 'gi://Pango';
+import Shell from 'gi://Shell';
+import St from 'gi://St';
+
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import {Switch} from 'resource:///org/gnome/shell/ui/popupMenu.js';
+
+import {isLightShell, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
+import {CLOCK_FACES, clockFace, allWidgets} from '../lib/desktopWidgets.js';
+import {parseManifest, parseLayout, installLabel} from '../lib/widgets/declarativeModel.js';
+import {DeclarativeWidget} from '../lib/widgets/declarative.js';
+import {thirdPartyWidgets} from '../lib/widgets/thirdParty.js';
+import {packageProcess, userWidgetRoot, widgetCache} from '../lib/widgets/thirdPartyIO.js';
+import {ClockWidget} from '../lib/widgets/clock.js';
+import {weatherClient} from '../lib/widgets/weather.js';
+import {contactsSource} from '../lib/widgets/contactsData.js';
+import {singleLineText} from '../lib/widgets/text.js';
+import {deleteTree} from '../lib/desktopActions.js';
+import {addSoftShadow} from '../lib/softShadow.js';
+import {IconPlate} from '../lib/iconPlate.js';
+import {widgetLongPress} from '../lib/widgetDrag.js';
+import {setTimelineBezier} from '../lib/easing.js';
+import {motionTime, easeActor, STANDARD_DECELERATE} from '../lib/motion.js';
+
+const positive = (value, fallback) => Number.isFinite(value) && value > 0 ? value : fallback;
+const finite = (value, fallback) => Number.isFinite(value) ? value : fallback;
+const unit = () => Math.max(1, positive(St.ThemeContext.get_for_stage(global.stage).scale_factor, 1));
+const FEATURED = ['clock-analog', 'battery', 'calendar', 'weather', 'note', 'up-next'];
+
+// Large enough for every app row and two rows of three previews; clamped to the work area.
+// Source TwoPaneLayout uses .37/.63 weights; TitledFloatingSheet caps the sheet at 1040 × 800 dp.
+const PICKER_SIZE = [900, 720];
+const motion = duration => St.Settings.get().enable_animations ? duration : 0;
+const faceNames = {scallop: 'Scallop', numbers: 'Numeral', minimal: 'Day', clover: 'Clover'};
+// Keep unavailable Weather discoverable without changing the registry's availability contract.
+const groupOf = widget => widget.groupKey ?? widget.app;
+const listed = widget => widget.thirdParty || widget.app === 'Weather' || !widget.available || widget.available();
+// Only construction/metadata inputs belong here; live widget data has its own subscriptions.
+const definitionKey = widget => JSON.stringify([widget.kind, widget.app, widget.title, widget.description,
+    widget.groupKey, widget.appId, widget.icon, widget.fallbackIcon, widget.spans, widget.previewSize,
+    widget.minSpans, widget.maxSpans, widget.keepAspect, widget.opens, widget.reason,
+    widget.thirdParty, widget.user, widget.provider, widget.folder, widget.signature,
+    widget.manifest, widget.document, widget.previewDocument, !widget.available || widget.available()]);
+const vertical = props => new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL, ...props});
+const accessible = actor => {
+    actor.add_accessible_state(Atk.StateType.HORIZONTAL);
+    return actor;
+};
+const originOf = actor => {
+    const [x, y] = actor.get_transformed_position();
+    const [width, height] = actor.get_transformed_size();
+    // A newly selected preview may not have an allocation yet.
+    return [x, y, width, height].every(Number.isFinite) && width > 0 && height > 0
+        ? {x, y, width, height} : null;
+};
+const label = (text, style, props = {}) => new St.Label({text, style_class: style, min_width: 0, ...props});
+
+// No ModalDialog: the root owns the modal grab and all of its actor/source lifetime.
+const WidgetSurface = GObject.registerClass(
+class WidgetSurface extends St.Widget {
+    _init(feature, title, width, height, faceChooser = false) {
+        super._init({name: faceChooser ? 'andromeda-widget-faces' : 'andromeda-widget-picker',
+            reactive: true, can_focus: true, layout_manager: new Clutter.FixedLayout()});
+        this.add_accessible_state(Atk.StateType.HORIZONTAL);
+        this.feature = feature;
+        this._alive = true;
+        this.add_constraint(new Clutter.BindConstraint({source: global.stage, coordinate: Clutter.BindCoordinate.SIZE}));
+        const monitor = Main.layoutManager.primaryMonitor;
+        const area = Number.isInteger(monitor?.index) && monitor.index >= 0
+            ? Main.layoutManager.getWorkAreaForMonitor(monitor.index) : null;
+        const s = this._scale = unit();
+        // Work areas and stage size can still be unset while monitors are changing.
+        const areaWidth = positive(area?.width, positive(monitor?.width, positive(global.stage.width, (width + 96) * s)));
+        const areaHeight = positive(area?.height, positive(monitor?.height, positive(global.stage.height, (height + 96) * s)));
+        const areaX = finite(area?.x, finite(monitor?.x, 0));
+        const areaY = finite(area?.y, finite(monitor?.y, 0));
+        this.cardWidth = Math.min(width * s, Math.max(1, areaWidth - 96 * s));
+        this.cardHeight = Math.min(height * s, Math.max(1, areaHeight - 96 * s));
+        this.card = accessible(vertical({reactive: true,
+            style_class: faceChooser ? 'andromeda-widget-face-card' : 'andromeda-widget-picker-card',
+            accessible_role: Atk.Role.DIALOG, accessible_name: title,
+            width: this.cardWidth, height: this.cardHeight}));
+        this.card.set_position(areaX + (areaWidth - this.cardWidth) / 2,
+            areaY + (areaHeight - this.cardHeight) / 2);
+        this.card.set_pivot_point(0.5, 0.5);
+        addSoftShadow(this.card, {radius: 28});
+        this.add_child(this.card);
+        global.focus_manager.add_group(this.card);
+        const header = accessible(new St.Widget({style_class: 'andromeda-widget-picker-header',
+            layout_manager: new Clutter.BinLayout(), x_expand: true}));
+        header.add_child(label(title, 'andromeda-widget-picker-title', {
+            x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER}));
+        this.closeButton = new St.Button({style_class: 'andromeda-widget-close',
+            child: new St.Icon({icon_name: 'window-close-symbolic', icon_size: 20}),
+            accessible_name: 'Close', can_focus: true, x_align: Clutter.ActorAlign.END,
+            // BinLayout centers children that don't expand, whatever their align.
+            x_expand: true, y_align: Clutter.ActorAlign.CENTER});
+        this.closeButton.connectObject('clicked', () => this.close(), this);
+        header.add_child(this.closeButton);
+        this.card.add_child(header);
+        // A press beside the card closes the surface. GNOME 51 events under this modal grab
+        // carry no source actor, so test the press point against the card's drawn box.
+        const outsideCard = event => {
+            const [x, y] = event.get_coords();
+            const [cardX, cardY] = this.card.get_transformed_position();
+            const [cardWidth, cardHeight] = this.card.get_transformed_size();
+            return [x, y, cardX, cardY, cardWidth, cardHeight].every(Number.isFinite) &&
+                (x < cardX || x >= cardX + cardWidth || y < cardY || y >= cardY + cardHeight);
+        };
+        const pressOutside = (_actor, event) => {
+            if (event.type() === Clutter.EventType.TOUCH_BEGIN || event.type() === Clutter.EventType.BUTTON_PRESS) {
+                if (outsideCard(event)) {
+                    this.close();
+                    return Clutter.EVENT_STOP;
+                }
+            }
+            return Clutter.EVENT_PROPAGATE;
+        };
+        this.connect('button-press-event', pressOutside);
+        this.connect('touch-event', pressOutside);
+        this.connect('captured-event', (_actor, event) => {
+            if (event.type() === Clutter.EventType.KEY_PRESS && event.get_key_symbol() === Clutter.KEY_Escape) {
+                this.close();
+                return Clutter.EVENT_STOP;
+            }
+            return Clutter.EVENT_PROPAGATE;
+        });
+        Main.layoutManager.connectObject('monitors-changed', () => this.close(), this);
+        global.display.connectObject('workareas-changed', () => this.close(), this);
+        const theme = St.ThemeContext.get_for_stage(global.stage);
+        theme.connectObject('notify::scale-factor', () => this.close(), this);
+        const syncStyle = () => {
+            if (this._alive)
+                this[isLightShell() ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-widget-light');
+        };
+        connectShellStyle(syncStyle, this);
+        syncStyle();
+        this.connect('destroy', () => {
+            this._alive = false;
+            this._afterClose = null;
+            global.focus_manager.remove_group(this.card);
+            if (this._idle)
+                GLib.source_remove(this._idle);
+            this._idle = 0;
+            this._client?.disconnectObject(this);
+            Main.layoutManager.disconnectObject(this);
+            global.display.disconnectObject(this);
+            theme.disconnectObject(this);
+            disconnectShellStyle(this);
+            if (this._grab) {
+                const grab = this._grab;
+                this._grab = null;
+                grab.disconnectObject(this);
+                Main.popModal(grab);
+            }
+            feature._dialogs.delete(this);
+        });
+        feature._dialogs.add(this);
+        Main.layoutManager.uiGroup.add_child(this);
+        this.hide();
+    }
+
+    open() {
+        // Let the desktop menu finish releasing its own popup grab first.
+        this._idle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._idle = 0;
+            if (!this._alive || !this.feature._enabled)
+                return GLib.SOURCE_REMOVE;
+            this.show();
+            this._grab = Main.pushModal(this, {actionMode: Shell.ActionMode.POPUP});
+            if (this._grab.is_revoked()) {
+                this.close();
+                return GLib.SOURCE_REMOVE;
+            }
+            this._grab.connectObject('notify::revoked', () => {
+                // A preview drag stacks its own modal grab on ours, which revokes it; the drag
+                // closes the picker itself once the lift has played.
+                if (!this._alive || this._dragging || !this._grab?.is_revoked() || this._idle)
+                    return;
+                this._idle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                    this._idle = 0;
+                    if (this._alive)
+                        this.close();
+                    return GLib.SOURCE_REMOVE;
+                });
+            }, this);
+            (this.entry ?? this.closeButton).grab_key_focus();
+            this.card.opacity = 0;
+            this.card.translation_y = 20 * this._scale;
+            easeActor(this.card, {opacity: 255, duration: motion(100)}, STANDARD_DECELERATE);
+            this.card.ease({translation_y: 0, duration: motionTime(motion(300)), mode: Clutter.AnimationMode.LINEAR});
+            const transition = this.card.get_transition('translation-y');
+            if (transition)
+                setTimelineBezier(transition, 0.05, 0.7, 0.1, 1);
+            return GLib.SOURCE_REMOVE;
+        });
+        return this;
+    }
+
+    close(afterClose = null) {
+        if (!this._alive || this._closing)
+            return;
+        this._closing = true;
+        this._afterClose = afterClose;
+        if (this._idle)
+            GLib.source_remove(this._idle);
+        this._idle = 0;
+        const finish = () => {
+            if (!this._alive)
+                return;
+            const next = this._afterClose;
+            const feature = this.feature;
+            this._accepting = !!next;
+            this.destroy();
+            if (feature._enabled)
+                next?.();
+        };
+        if (!this.visible || !motion(150)) {
+            finish();
+            return;
+        }
+        this.card.remove_all_transitions();
+        this.card.ease({opacity: 0, duration: motionTime(50), mode: Clutter.AnimationMode.LINEAR});
+        this.card.ease({translation_y: -20 * this._scale, duration: motionTime(150),
+            mode: Clutter.AnimationMode.LINEAR, onComplete: finish});
+        const transition = this.card.get_transition('translation-y');
+        if (transition)
+            setTimelineBezier(transition, 0.3, 0, 1, 1);
+    }
+});
+
+export const ClockFaceChooser = GObject.registerClass(
+class ClockFaceChooser extends WidgetSurface {
+    _init(feature, config, accept) {
+        super._init(feature, 'Select a clock face', 760, 290, true);
+        this.faces = new Map();
+        const choices = accessible(new St.BoxLayout({style_class: 'andromeda-widget-face-choices',
+            x_align: Clutter.ActorAlign.CENTER, y_expand: true}));
+        const s = this._scale;
+        const size = Math.min(160, Math.max(32, (this.cardWidth / s - 104) / 4));
+        for (const face of CLOCK_FACES) {
+            const content = accessible(vertical({x_align: Clutter.ActorAlign.CENTER}));
+            const sample = new ClockWidget({kind: 'clock-analog', face});
+            sample.add_style_class_name('andromeda-widget-face-sample');
+            sample.set_size((size - 16) * s, (size - 16) * s);
+            content.add_child(accessible(new St.Bin({style_class: 'andromeda-widget-face-backdrop', child: sample})));
+            const name = faceNames[face];
+            content.add_child(label(name, 'andromeda-widget-face-name', {x_align: Clutter.ActorAlign.CENTER}));
+            const button = new St.Button({style_class: 'andromeda-widget-face-choice',
+                can_focus: true, accessible_name: name, child: content});
+            if (face === clockFace(config))
+                button.add_style_pseudo_class('checked');
+            button.connectObject('clicked', () => {
+                if (!this._alive)
+                    return;
+                const feature = this.feature;
+                const origin = originOf(sample);
+                this.close(() => {
+                    if (feature._enabled)
+                        accept({...(config ?? {}), face}, origin);
+                });
+            }, this);
+            choices.add_child(button);
+            this.faces.set(face, button);
+        }
+        this.card.add_child(choices);
+    }
+});
+
+export function showClockFaces(feature, config, accept) {
+    return new ClockFaceChooser(feature, config, accept).open();
+}
+
+// FixedLayout otherwise reports the unscaled live widget's preferred size to BoxLayout.
+const PreviewViewport = GObject.registerClass(
+class PreviewViewport extends St.Widget {
+    _init(picker, definition, size) {
+        const s = picker._scale;
+        const available = !definition.available || definition.available();
+        // Cities paints square cards; its wide desktop default leaves empty space
+        // with only local time configured. Show that card at the other clocks' size.
+        const [pw, ph] = definition.kind === 'clock-cities' ? [2, 2] : definition.spans;
+        const [previewWidth, previewHeight] = (definition.previewSize ?? [pw * 96, ph * 96]).map(value => value * s);
+        const scale = Math.min(1, size * s / Math.max(previewWidth, previewHeight));
+        const width = size * s, height = previewHeight * scale;
+        super._init({layout_manager: new Clutter.FixedLayout(), width, height,
+            clip_to_allocation: true, x_align: Clutter.ActorAlign.CENTER});
+        this.add_accessible_state(Atk.StateType.HORIZONTAL);
+        this._previewWidth = width;
+        this._previewHeight = height;
+        if (available || ['weather', 'weather-freeform'].includes(definition.kind)) {
+            const widget = definition.create({settings: picker.feature._settings, scale: s,
+                monitor: Main.layoutManager.primaryMonitor, config: {}, preview: true,
+                noteStore: picker.feature._store, noteItem: picker.feature._store?._noteItem});
+            // The desktop's 8 dp cell inset would shift the scaled widget out of its frame.
+            widget.add_style_class_name('andromeda-widget-in-preview');
+            widget.set_size(previewWidth, previewHeight);
+            widget.set_scale(scale, scale);
+            widget.set_position((width - previewWidth * scale) / 2, 0);
+            this.add_child(widget);
+        } else {
+            this.add_child(new St.Bin({style_class: 'andromeda-widget-unavailable', width, height,
+                child: new St.Icon({gicon: picker._icon(definition.fallbackIcon), icon_size: 32})}));
+        }
+    }
+
+    vfunc_get_preferred_width() {
+        return [this._previewWidth, this._previewWidth];
+    }
+
+    vfunc_get_preferred_height() {
+        return [this._previewHeight, this._previewHeight];
+    }
+});
+
+const WidgetPreview = GObject.registerClass(
+class WidgetPreview extends St.Button {
+    _init(picker, definition, size) {
+        const s = picker._scale;
+        size = Math.max(100, Math.min(240, positive(size, 100)));
+        const available = !definition.available || definition.available();
+        super._init({style_class: 'andromeda-widget-preview', can_focus: true, track_hover: true,
+            accessible_name: available ? `Add ${definition.app} ${definition.title}` : `${definition.app}: ${definition.reason ?? 'Set a location'}`,
+            reactive: available, width: (size + 14) * s});
+        this.definition = definition;
+        this._available = available;
+        this._alive = true;
+        this.connect('destroy', () => { this._alive = false; });
+        const content = accessible(vertical({x_expand: true, y_expand: true, y_align: Clutter.ActorAlign.START,
+            style_class: 'andromeda-widget-preview-content'}));
+        const [w, h] = definition.spans;
+        const frame = new PreviewViewport(picker, definition, size);
+        this.viewport = frame;
+        content.add_child(frame);
+        const details = accessible(vertical({style_class: 'andromeda-widget-preview-details', width: size * s}));
+        details.add_child(label(singleLineText(definition.title), 'andromeda-widget-preview-title', {x_align: Clutter.ActorAlign.CENTER}));
+        this._sizeLabel = label(`${w} × ${h}`, 'andromeda-widget-detail', {x_align: Clutter.ActorAlign.CENTER});
+        details.add_child(this._sizeLabel);
+        const description = label(definition.description ?? '', 'andromeda-widget-description', {
+            width: Math.max(1, size - 8) * s, x_align: Clutter.ActorAlign.CENTER});
+        // No ellipsis: the scrolled grid allocates minimum heights, and an ellipsizing label's
+        // minimum is one line.
+        description.clutter_text.set({line_wrap: true, ellipsize: Pango.EllipsizeMode.NONE});
+        details.add_child(description);
+        content.add_child(details);
+        this.details = details;
+        const addContent = accessible(new St.BoxLayout({style_class: 'andromeda-widget-add-content'}));
+        addContent.add_child(new St.Icon({icon_name: 'list-add-symbolic', icon_size: 18}));
+        addContent.add_child(label(available ? 'Add' : definition.reason ? 'Unavailable' : 'Set a location', 'andromeda-widget-add-label'));
+        this.addButton = new St.Button({style_class: 'andromeda-widget-add', child: addContent,
+            can_focus: available, reactive: available, x_align: Clutter.ActorAlign.CENTER, opacity: available ? 0 : 255});
+        const sync = () => this._syncAddButton();
+        this.addButton.track_hover = true;
+        this.connectObject('notify::hover', sync, 'key-focus-in', sync, 'key-focus-out', sync, this);
+        this.addButton.connectObject('notify::hover', sync, 'key-focus-in', sync, 'key-focus-out', sync, this);
+        this.addButton.connectObject('clicked', () => picker.add(definition), picker);
+        this.connectObject('clicked', () => picker.add(definition), picker);
+        content.add_child(this.addButton);
+        if (definition.reason) this.addButton.hide();
+        this.set_child(content);
+        this.syncLimit(picker);
+        widgetLongPress(this, (_gesture, event) => {
+            this._press = event;
+            return this.reactive && !picker._closing;
+        }, hold => picker.drag(this, hold));
+    }
+
+    syncLimit(picker) {
+        const limit = this.definition.maxCopies ?? picker.feature.constructor.MAX_WIDGET_COPIES;
+        const limited = picker.feature.widgetCount(this.definition.kind) >= limit;
+        if (this._limited === limited)
+            return;
+        this._limited = limited;
+        this.opacity = limited ? 97 : 255;
+        this.reactive = this.can_focus = this.addButton.reactive = this.addButton.can_focus = this._available && !limited;
+        const [w, h] = this.definition.spans;
+        this._sizeLabel.text = limited ? limit === 1 ? '1 of 1' : `${limit} on desktop` : `${w} × ${h}`;
+        this.accessible_name = limited ? `${this.definition.app} ${this.definition.title}: ${limit} already on the desktop`
+            : this._available ? `Add ${this.definition.app} ${this.definition.title}`
+            : `${this.definition.app}: ${this.definition.reason ?? 'Set a location'}`;
+        this._syncAddButton();
+    }
+
+    _syncAddButton() {
+        if (!this._alive)
+            return;
+        const active = this.hover || this.has_key_focus() || this.addButton.has_key_focus() || this.addButton.hover;
+        this.addButton.opacity = this._limited ? 0 : !this._available || active ? 255 : 0;
+    }
+});
+
+export const WidgetPicker = GObject.registerClass(
+class WidgetPicker extends WidgetSurface {
+    _init(feature) {
+        super._init(feature, 'Widgets', ...PICKER_SIZE);
+        this.selectedApp = 'Featured';
+        this._rows = new Map();
+        this._rowCache = new Map();
+        this._appActors = [];
+        this._previewRows = [];
+        this.previews = new Map();
+        this._body = new St.BoxLayout({style_class: 'andromeda-widget-picker-panes', x_expand: true, y_expand: true});
+        const s = this._scale;
+        const leftWidth = Math.max(1, (this.cardWidth / s - 28) * 0.37 - 16);
+        const rightWidth = Math.max(1, this.cardWidth / s - 28 - 16 - leftWidth);
+        // Expanding children otherwise make the left pane share spare width with the previews.
+        this.left = accessible(vertical({style_class: 'andromeda-widget-picker-left', width: leftWidth * s,
+            x_expand: false}));
+        this.entry = new St.Entry({style_class: 'andromeda-widget-search', hint_text: 'Search', can_focus: true,
+            x_expand: true});
+        this.entry.set_primary_icon(new St.Icon({icon_name: 'edit-find-symbolic', icon_size: 20}));
+        this.entry.clutter_text.connectObject('text-changed', () => this._queueRefresh(), this);
+        this.left.add_child(this.entry);
+        const appsScroll = accessible(new St.ScrollView({style_class: 'vfade', x_expand: true, y_expand: true,
+            hscrollbar_policy: St.PolicyType.NEVER, vscrollbar_policy: St.PolicyType.AUTOMATIC}));
+        this._apps = accessible(vertical({style_class: 'andromeda-widget-apps'}));
+        appsScroll.set_child(this._apps);
+        this.left.add_child(appsScroll);
+        // The pane color sits on a wrapper: the fade effect would also fade the ScrollView's own background.
+        this.right = accessible(new St.ScrollView({style_class: 'andromeda-widget-picker-scroll vfade', x_expand: true, y_expand: true,
+            hscrollbar_policy: St.PolicyType.NEVER, vscrollbar_policy: St.PolicyType.AUTOMATIC}));
+        // Three columns when they fit at the source's 100 dp minimum preview plus room for text, else two.
+        // The vertical scrollbar is not an overlay: it takes about 12 dp from the grid.
+        const inner = rightWidth - 32 - 12;
+        const sizeFor = columns => (inner - 8 * (columns - 1)) / columns - 14;
+        this._columns = sizeFor(3) >= 140 ? 3 : sizeFor(2) >= 100 ? 2 : 1;
+        this._previewSize = Math.max(100, Math.min(240, sizeFor(this._columns)));
+        // Rows of boxes rather than a FlowLayout: St.Viewport scrolls to its child's minimum height,
+        // and FlowLayout's minimum is a single row, so later previews could not be reached.
+        this.grid = accessible(vertical({style_class: 'andromeda-widget-grid', x_expand: true}));
+        this.right.set_child(this.grid);
+        this._body.add_child(this.left);
+        // NEVER horizontal scrolling still requests the grid's width, which varies by category.
+        this._rightPane = accessible(new St.Bin({style_class: 'andromeda-widget-picker-right',
+            width: rightWidth * s, x_expand: false, y_expand: true, child: this.right}));
+        this._body.add_child(this._rightPane);
+        this.card.add_child(this._body);
+        this._client = weatherClient();
+        this._client?.connectObject('changed', () => {
+            const available = allWidgets().map(widget => `${widget.kind}:${!widget.available || widget.available()}`).join();
+            if (this._alive && !this._closing && available !== this._availableKinds)
+                this._queueRefresh();
+        }, this);
+        this.connect('destroy', () => {
+            this._cancelRefresh();
+            this._definitions = null;
+            this._refreshKey = null;
+            this._rows.clear();
+            this._rowCache.clear();
+            this._appActors = [];
+            this._previewRows = [];
+            this._previewOrder = [];
+            this._installRow = null;
+            this._emptyPreview = null;
+            this.previews.clear();
+            this._cancelContacts();
+            if (this._dragging && !this._accepting)
+                feature.endWidgetPreviewDrag(true, true);
+        });
+        thirdPartyWidgets.connectObject('changed', () => {
+            if (this._alive && !this._closing) {
+                this._queueRefresh();
+            }
+        }, this);
+        this.connect('destroy', () => {
+            thirdPartyWidgets.disconnectObject(this);
+            this._installerCancel?.cancel();
+            this._disconnectChooserWindow();
+            this._chooser?.force_exit(); this._chooser = null;
+            this._cleanInstall();
+        });
+        this._refresh();
+    }
+
+    open() {
+        this.ready = this._rescan();
+        this._deferContacts();
+        return super.open();
+    }
+
+    _deferContacts() {
+        if (!this._alive || this._closing || this._contactsPaint || this._contactsIdle || this._releaseContacts)
+            return;
+        this._contactsPaint = global.stage.connect('after-paint', () => {
+            if (!this._alive || this._closing || !this.mapped || !this.card.mapped || !this.card.opacity)
+                return;
+            global.stage.disconnect(this._contactsPaint);
+            this._contactsPaint = 0;
+            // Leave the paint stack before source initialization or actor reconciliation.
+            this._contactsIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                this._contactsIdle = 0;
+                if (this._alive && !this._closing && this.feature._enabled && Main.sessionMode.currentMode === 'user')
+                    this._releaseContacts = contactsSource.ref(() => this._queueRefresh());
+                return GLib.SOURCE_REMOVE;
+            });
+        });
+    }
+
+    _cancelContacts() {
+        if (this._contactsPaint)
+            global.stage.disconnect(this._contactsPaint);
+        this._contactsPaint = 0;
+        if (this._contactsIdle)
+            GLib.source_remove(this._contactsIdle);
+        this._contactsIdle = 0;
+        this._releaseContacts?.();
+        this._releaseContacts = null;
+    }
+
+    async _rescan() {
+        try {
+            await thirdPartyWidgets.rescan();
+        } catch (error) { console.warn(`Andromeda widget scan: ${error.message}`); }
+    }
+
+    _cancelRefresh() {
+        if (this._refreshIdle)
+            GLib.source_remove(this._refreshIdle);
+        this._refreshIdle = 0;
+        this._refreshPending = false;
+    }
+
+    _queueRefresh() {
+        if (!this._alive || this._closing)
+            return;
+        this._refreshPending = true;
+        if (this._refreshIdle || this._dragging)
+            return;
+        this._refreshIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._refreshIdle = 0;
+            if (this._alive && !this._closing)
+                this._refresh();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    close(afterClose = null) {
+        this._cancelRefresh();
+        this._cancelContacts();
+        super.close(afterClose);
+    }
+
+    // The extension's own icons live in icons/, outside the icon theme's search path.
+    _icon(name) {
+        const path = this.feature._extension?.path;
+        return name?.startsWith('andromeda-') && path
+            ? new Gio.FileIcon({file: Gio.File.new_for_path(`${path}/icons/${name}.svg`)})
+            // Theme icons come and go between themes; the add-on glyph is in every one.
+            : new Gio.ThemedIcon({names: [name ?? 'application-x-addon-symbolic', 'application-x-addon-symbolic']});
+    }
+
+    _available() {
+        const query = this.entry.text.trim().toLocaleLowerCase();
+        return allWidgets().filter(widget => listed(widget) &&
+            `${widget.app} ${widget.title} ${widget.description ?? ''} ${widget.manifest?.group ?? ''}`.toLocaleLowerCase().includes(query));
+    }
+
+    _refresh() {
+        if (!this._alive || this._closing)
+            return;
+        if (this._dragging) {
+            this._refreshPending = true;
+            return;
+        }
+        this._cancelRefresh();
+        for (const preview of this.previews.values())
+            preview.syncLimit(this);
+        const definitions = allWidgets().map(definition => ({definition, key: definitionKey(definition), create: definition.create}));
+        const input = JSON.stringify([this.entry.text.trim().toLocaleLowerCase(), this.selectedApp, this._installing === true,
+            definitions.map(entry => entry.key)]);
+        if (input === this._refreshKey && definitions.every((entry, index) =>
+            entry.definition === this._definitions?.[index]?.definition && entry.create === this._definitions[index].create))
+            return;
+        this._definitions = definitions;
+        this._availableKinds = allWidgets().map(widget => `${widget.kind}:${!widget.available || widget.available()}`).join();
+        const available = this._available();
+        // The registry's app names are also the row keys and selectApp() arguments.
+        const builtinApps = [...new Set(available.filter(widget => !widget.thirdParty).map(groupOf))].sort();
+        const externalApps = [...new Set(available.filter(widget => widget.thirdParty).map(groupOf))]
+            .filter(app => !builtinApps.includes(app)).sort((a, b) =>
+                available.find(widget => groupOf(widget) === a).app.localeCompare(available.find(widget => groupOf(widget) === b).app));
+        const apps = ['Featured', ...builtinApps, ...externalApps];
+        if (!available.some(w => this.selectedApp === 'Featured' ? FEATURED.includes(w.kind) : groupOf(w) === this.selectedApp))
+            this.selectedApp = available.some(w => FEATURED.includes(w.kind)) ? 'Featured' : (available[0] ? groupOf(available[0]) : 'Featured');
+        const appActors = [];
+        for (const [app, cached] of this._rowCache) {
+            if (!apps.includes(app)) {
+                this._apps.remove_child(cached.actor);
+                cached.actor.destroy();
+                this._rowCache.delete(app);
+            }
+        }
+        this._rows.clear();
+        apps.forEach(app => {
+            const widgets = available.filter(w => app === 'Featured' ? FEATURED.includes(w.kind) : groupOf(w) === app);
+            const key = JSON.stringify(widgets.map(definitionKey));
+            const cached = this._rowCache.get(app);
+            if (cached?.key === key && cached.widgets.every((widget, index) => widget === widgets[index])) {
+                cached.row[this.selectedApp === app ? 'add_style_pseudo_class' : 'remove_style_pseudo_class']('checked');
+                this._rows.set(app, cached.row);
+                appActors.push(cached.actor);
+                return;
+            }
+            if (cached) {
+                this._apps.remove_child(cached.actor);
+                cached.actor.destroy();
+            }
+            // Icon and names start at the row's edge, as the launcher's list header.
+            const content = accessible(new St.BoxLayout({style_class: 'andromeda-widget-app-content',
+                x_expand: true, x_align: Clutter.ActorAlign.START}));
+            const definition = widgets[0];
+            const appIcon = definition && Shell.AppSystem.get_default().lookup_app(definition.appId ?? `${definition.icon}.desktop`);
+            if (app !== 'Featured' && appIcon) {
+                content.add_child(new IconPlate(appIcon, 48));
+            } else {
+                const category = app === 'Battery' ? 'battery' : app === 'Notes' ? 'note' : null;
+                content.add_child(new St.Bin({style_class: app === 'Featured'
+                    ? 'andromeda-widget-featured-icon' : `andromeda-widget-app-icon${category ? ` ${category}` : ''}`,
+                child: new St.Icon({gicon: definition?.thirdParty && /\.(svg|png)$/i.test(definition.icon ?? '')
+                    ? new Gio.FileIcon({file: Gio.File.new_for_path(`${definition.folder}/${definition.icon}`)})
+                    : this._icon(app === 'Featured' ? 'andromeda-widgets-symbolic'
+                    : category ? `andromeda-${category}-category-symbolic` : definition?.thirdParty ? definition.icon || definition.fallbackIcon : definition.fallbackIcon),
+                icon_size: category ? 48 : app === 'Featured' ? 32 : 28})}));
+            }
+            const names = accessible(vertical({y_align: Clutter.ActorAlign.CENTER}));
+            names.add_child(label(app === 'Featured' ? app : singleLineText(definition.app), 'andromeda-widget-app-title'));
+            names.add_child(label(`${widgets.length} ${widgets.length === 1 ? 'widget' : 'widgets'}`, 'andromeda-widget-app-subtitle'));
+            content.add_child(names);
+            const row = new St.Button({style_class: 'andromeda-widget-app-row', child: content,
+                can_focus: true, x_expand: true});
+            if (this.selectedApp === app)
+                row.add_style_pseudo_class('checked');
+            row.connectObject('clicked', () => this.selectApp(app), this);
+            let actor = row;
+            const removable = widgets.filter(widget => widget.thirdParty && !widget.provider && widget.user);
+            if (app !== 'Featured' && removable.length) {
+                const group = accessible(new St.BoxLayout({x_expand: true}));
+                group.add_child(row);
+                const more = new St.Button({style_class: 'andromeda-widget-close', can_focus: true,
+                    accessible_name: `Manage ${app} widgets`, child: new St.Icon({icon_name: 'view-more-symbolic', icon_size: 20})});
+                more.connectObject('clicked', () => this._removeOptions(removable), this);
+                row.connectObject('button-press-event', (_actor, event) => {
+                    if (event.get_button() !== 3) return Clutter.EVENT_PROPAGATE;
+                    this._removeOptions(removable); return Clutter.EVENT_STOP;
+                }, 'key-press-event', (_actor, event) => {
+                    if (event.get_key_symbol() !== Clutter.KEY_Menu &&
+                        !(event.get_key_symbol() === Clutter.KEY_F10 && event.get_state() & Clutter.ModifierType.SHIFT_MASK))
+                        return Clutter.EVENT_PROPAGATE;
+                    this._removeOptions(removable); return Clutter.EVENT_STOP;
+                }, this);
+                group.add_child(more); actor = group;
+            }
+            this._rowCache.set(app, {key, row, actor, widgets});
+            appActors.push(actor);
+            this._rows.set(app, row);
+        });
+        if (!this._installRow) {
+            const installContent = accessible(new St.BoxLayout({style_class: 'andromeda-widget-app-content', x_expand: true}));
+            installContent.add_child(new St.Bin({style_class: 'andromeda-widget-app-icon',
+                child: new St.Icon({icon_name: 'list-add-symbolic', icon_size: 28})}));
+            const installNames = accessible(vertical({y_align: Clutter.ActorAlign.CENTER}));
+            installNames.add_child(label('Install widget', 'andromeda-widget-app-title'));
+            installNames.add_child(label('From a file or folder', 'andromeda-widget-app-subtitle'));
+            installContent.add_child(installNames);
+            const install = new St.Button({style_class: 'andromeda-widget-app-row', child: installContent, can_focus: true});
+            install.connectObject('clicked', () => this._chooseInstall(), this);
+            this._installRow = install;
+        }
+        appActors.push(this._installRow);
+        appActors.forEach((actor, index) => {
+            if (!this._appActors.includes(actor))
+                this._apps.insert_child_at_index(actor, index);
+            else if (this._apps.get_child_at_index(index) !== actor)
+                this._apps.set_child_at_index(actor, index);
+        });
+        this._appActors = appActors;
+        if (!this._installing) this._showPreviews(available);
+        // Selection can fall back when a query or availability removes its last entry.
+        this._refreshKey = JSON.stringify([this.entry.text.trim().toLocaleLowerCase(), this.selectedApp, this._installing === true,
+            definitions.map(entry => entry.key)]);
+    }
+
+    selectApp(app) {
+        if (!this._alive || this._dragging || this._installBusy || !this._rows.has(app))
+            return;
+        this.selectedApp = app;
+        this._installing = false;
+        this._cleanInstall();
+        for (const [name, row] of this._rows)
+            row[name === app ? 'add_style_pseudo_class' : 'remove_style_pseudo_class']('checked');
+        this._showPreviews(this._available());
+        this.right.vadjustment.value = 0;
+    }
+
+    _showPreviews(available) {
+        const widgets = available.filter(w => this.selectedApp === 'Featured' ? FEATURED.includes(w.kind) : groupOf(w) === this.selectedApp);
+        const entries = widgets.map(definition => ({definition, key: definitionKey(definition)}));
+        if (entries.length === this.previews.size && entries.every((entry, index) => {
+            const preview = [...this.previews.values()][index];
+            return preview?.definition === entry.definition && preview._pickerKey === entry.key &&
+                preview._pickerCreate === entry.definition.create;
+        }) && (entries.length || this._emptyPreview))
+            return;
+        if (this._gridIsInline) {
+            this.grid.destroy_all_children();
+            this._gridIsInline = false;
+        }
+        if (this._emptyPreview) {
+            this.grid.remove_child(this._emptyPreview);
+            this._emptyPreview.destroy();
+            this._emptyPreview = null;
+        }
+        for (const [kind, preview] of this.previews) {
+            const entry = entries.find(item => item.definition.kind === kind);
+            if (!entry || preview.definition !== entry.definition || preview._pickerKey !== entry.key ||
+                preview._pickerCreate !== entry.definition.create) {
+                preview._pickerRow.remove_child(preview);
+                preview.destroy();
+                this.previews.delete(kind);
+            }
+        }
+        const previews = new Map();
+        entries.forEach(({definition, key}, index) => {
+            const rowIndex = Math.floor(index / this._columns);
+            let row = this._previewRows[rowIndex];
+            if (!row) {
+                row = accessible(new St.BoxLayout({style_class: 'andromeda-widget-grid-row', x_expand: true}));
+                this._previewRows.push(row);
+                this.grid.add_child(row);
+            }
+            const preview = this.previews.get(definition.kind) ?? new WidgetPreview(this, definition, this._previewSize);
+            preview._pickerKey = key;
+            preview._pickerCreate = definition.create;
+            if (preview._pickerRow !== row) {
+                preview._pickerRow?.remove_child(preview);
+                row.insert_child_at_index(preview, index % this._columns);
+            } else if (row.get_child_at_index(index % this._columns) !== preview) {
+                row.set_child_at_index(preview, index % this._columns);
+            }
+            preview._pickerRow = row;
+            previews.set(definition.kind, preview);
+        });
+        this.previews = previews;
+        this._previewOrder = [...previews.values()];
+        for (const row of this._previewRows.splice(Math.ceil(entries.length / this._columns))) {
+            this.grid.remove_child(row);
+            row.destroy();
+        }
+        // Previews in a row share a bottom edge, so their titles line up (video 1:01).
+        for (let index = 0; index < entries.length; index += this._columns) {
+            const frames = this._previewOrder.slice(index, index + this._columns).map(preview => preview.viewport);
+            const tallest = Math.max(0, ...frames.map(frame => frame._previewHeight));
+            for (const frame of frames) {
+                const style = `margin-top: ${(tallest - frame._previewHeight) / this._scale}px;`;
+                if (frame._pickerMargin !== style) {
+                    frame.set_style(style);
+                    frame._pickerMargin = style;
+                }
+            }
+        }
+        if (!widgets.length) {
+            this._emptyPreview = label('No widgets found', 'andromeda-widget-detail');
+            this.grid.add_child(this._emptyPreview);
+        }
+        this.right.vadjustment.value = 0;
+    }
+
+    _inlineCard(title) {
+        this._installing = true;
+        this._refreshKey = null;
+        this.grid.destroy_all_children(); this.previews.clear();
+        this._previewRows = [];
+        this._previewOrder = [];
+        this._emptyPreview = null;
+        this._gridIsInline = true;
+        const card = accessible(vertical({style_class: 'andromeda-widget-install-card', x_expand: true}));
+        const heading = label(title, 'andromeda-widget-local-title');
+        heading.clutter_text.set({line_wrap: true, ellipsize: Pango.EllipsizeMode.NONE});
+        card.add_child(heading); this.grid.add_child(card);
+        this.right.vadjustment.value = 0;
+        return card;
+    }
+
+    _cardText(card, text) {
+        const line = label(text, 'andromeda-widget-local-text');
+        line.clutter_text.set({line_wrap: true, ellipsize: Pango.EllipsizeMode.NONE});
+        card.add_child(line);
+    }
+
+    _cardButton(card, text, action, primary = false) {
+        const button = new St.Button({label: text, can_focus: true, y_align: Clutter.ActorAlign.CENTER,
+            style_class: primary ? 'andromeda-widget-add primary' : 'andromeda-widget-create'});
+        button.connectObject('clicked', action, this); card.add_child(button);
+        return button;
+    }
+
+    _installError(error) {
+        if (!this._alive || this._closing) return;
+        this._inlineCard(`Can't install: ${error.message}`);
+    }
+
+    _chooseInstall() {
+        if (this._chooser || this._closing || this._installBusy) return;
+        this._cleanInstall();
+        this._installerCancel?.cancel();
+        this._installerCancel = new Gio.Cancellable();
+        try {
+            const chooser = this._chooser = Gio.Subprocess.new(['gjs', '-m',
+                `${this.feature._extension.path}/widget-installer.js`],
+            Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE);
+            // The native chooser needs its own application's input grab.
+            if (this._grab) {
+                this._grab.disconnectObject(this); Main.popModal(this._grab); this._grab = null;
+            }
+            this.hide();
+            const pid = Number(chooser.get_identifier());
+            // The helper has no activation token, so Mutter may stack it below the focused
+            // window; raise it once it is shown (a new window has no stack position yet).
+            this._chooserWindowId = global.display.connect('window-created', (_display, window) => {
+                if (!this._alive || this._closing || this._chooser !== chooser || window.get_pid() !== pid)
+                    return;
+                this._chooserWindow?.disconnectObject(this);
+                this._chooserWindow = window;
+                window.connectObject('shown', () => {
+                    window.disconnectObject(this);
+                    if (this._chooserWindow === window) this._chooserWindow = null;
+                    if (this._alive && !this._closing) Main.activateWindow(window);
+                }, this);
+            });
+            chooser.communicate_utf8_async(null, null, (child, result) => {
+                if (this._chooser === child) this._chooser = null;
+                this._disconnectChooserWindow();
+                try {
+                    let output;
+                    try { output = child.communicate_utf8_finish(result); }
+                    finally { this._restoreInstallPicker(); }
+                    if (!this._alive || this._closing) return;
+                    const [, stdout, stderr] = output;
+                    if (!child.get_successful()) throw new Error(stderr.trim() || 'File chooser failed');
+                    const uri = JSON.parse(stdout);
+                    if (uri) this._prepareInstall(uri);
+                } catch (error) { this._installError(error); }
+            });
+        } catch (error) {
+            this._disconnectChooserWindow();
+            this._chooser?.force_exit(); this._chooser = null;
+            this._restoreInstallPicker();
+            this._installError(error);
+        }
+    }
+
+    _disconnectChooserWindow() {
+        this._chooserWindow?.disconnectObject(this);
+        this._chooserWindow = null;
+        if (!this._chooserWindowId) return;
+        global.display.disconnect(this._chooserWindowId);
+        this._chooserWindowId = 0;
+    }
+
+    _restoreInstallPicker() {
+        if (!this._alive || this._closing) return;
+        this.show();
+        if (!this._grab)
+            this._grab = Main.pushModal(this, {actionMode: Shell.ActionMode.POPUP});
+        if (this._grab.is_revoked()) { this.close(); return; }
+        (this.entry ?? this.closeButton).grab_key_focus();
+    }
+
+    async _prepareInstall(uri) {
+        const cancellable = this._installerCancel ??= new Gio.Cancellable();
+        try {
+            const source = Gio.File.new_for_uri(uri);
+            if (!source.is_native()) throw new Error('Choose a local file or folder');
+            this._inlineCard('Checking widget…');
+            const data = await packageProcess('prepare', [source.get_path(), widgetCache], cancellable);
+            if (!this._alive || this._closing || cancellable.is_cancelled() || this._installerCancel !== cancellable) {
+                deleteTree(Gio.File.new_for_path(data.temporary), null).catch(error => console.warn(error.message));
+                return;
+            }
+            this._staged = data;
+            const manifest = parseManifest(data.manifest, data.folder);
+            if (data.layoutError || data.previewError || data.iconError)
+                throw new Error(data.layoutError || data.previewError || data.iconError);
+            const document = parseLayout(data.layout), previewDocument = parseLayout(data.preview);
+            if (document.warnings.length || previewDocument.warnings.length)
+                throw new Error([...document.warnings, ...previewDocument.warnings].join('; '));
+            const definition = {kind: `x:${manifest.id}`, thirdParty: true, manifest, folder: data.folder,
+                title: manifest.name, app: manifest.group, description: manifest.description, ...manifest,
+                document, previewDocument};
+            definition.create = context => new DeclarativeWidget({...context, definition});
+            const card = this._inlineCard(manifest.name);
+            this._cardText(card, [manifest.author, manifest.version && `Version ${manifest.version}`].filter(Boolean).join(' · '));
+            // Leave room for the pane, card padding and vertical scrollbar.
+            const size = Math.max(1, Math.min(240, this._rightPane.width / this._scale - 84));
+            card.add_child(new PreviewViewport(this, definition, size));
+            if (Object.keys(manifest.commands).length) {
+                this._cardText(card, 'This widget runs programs on your computer:');
+                for (const command of Object.values(manifest.commands)) this._cardText(card, command.argv.join(' '));
+            }
+            let developerMode = false;
+            let developerRow;
+            if (data.sourceFolder) {
+                const contents = accessible(new St.BoxLayout({x_expand: true, style: 'spacing: 16px;'}));
+                const title = label('Developer mode', 'andromeda-widget-local-text');
+                title.x_expand = true; contents.add_child(title);
+                const toggle = new Switch(false);
+                toggle.reactive = false;
+                toggle.y_align = Clutter.ActorAlign.CENTER;
+                contents.add_child(toggle);
+                developerRow = new St.Button({child: contents, can_focus: true, x_expand: true,
+                    accessible_role: Atk.Role.SWITCH, accessible_name: 'Developer mode'});
+                developerRow.connectObject('clicked', () => {
+                    developerMode = !developerMode;
+                    toggle.state = developerMode;
+                    if (developerMode) developerRow.add_accessible_state(Atk.StateType.CHECKED);
+                    else developerRow.remove_accessible_state(Atk.StateType.CHECKED);
+                }, this);
+                card.add_child(developerRow);
+                this._cardText(card, 'Link to this folder so saved edits appear on your desktop.');
+            }
+            const actions = accessible(new St.BoxLayout({style_class: 'andromeda-widget-install-actions',
+                orientation: Clutter.Orientation.HORIZONTAL, x_expand: true, y_align: Clutter.ActorAlign.CENTER}));
+            card.add_child(actions);
+            const cancel = this._cardButton(actions, 'Cancel', () => { this._cleanInstall(); this._installing = false; this._refresh(); });
+            actions.add_child(accessible(new St.Widget({x_expand: true})));
+            const installed = allWidgets().find(entry => entry.kind === definition.kind)?.manifest;
+            const install = this._cardButton(actions, installLabel(installed), async () => {
+                install.reactive = install.can_focus = false;
+                cancel.reactive = cancel.can_focus = false;
+                if (developerRow) developerRow.reactive = developerRow.can_focus = false;
+                this._installBusy = true;
+                try {
+                    await packageProcess('install', [developerMode ? data.sourceFolder : data.folder,
+                        userWidgetRoot, manifest.id, ...(developerMode ? ['--link'] : [])], cancellable);
+                    await thirdPartyWidgets.rescan();
+                    if (!this._alive || this._closing) return;
+                    const installed = allWidgets().find(entry => entry.kind === definition.kind);
+                    if (installed) this.selectedApp = groupOf(installed);
+                    this._installing = false; this._cleanInstall();
+                    this._refresh();
+                } catch (error) { this._installError(error); }
+                finally { this._installBusy = false; }
+            }, true);
+        } catch (error) {
+            try {
+                if (this._installerCancel !== cancellable || cancellable.is_cancelled()) return;
+                this._cleanInstall(); this._installError(error);
+            } catch (failure) { console.warn(`Andromeda widget install: ${failure.message}`); }
+        }
+    }
+
+    _cleanInstall() {
+        const staged = this._staged; this._staged = null;
+        if (staged) deleteTree(Gio.File.new_for_path(staged.temporary), null).catch(error => console.warn(error.message));
+    }
+
+    _removeOptions(definitions) {
+        if (this._installBusy) return;
+        this._cleanInstall();
+        const card = this._inlineCard('Manage widgets');
+        for (const definition of definitions)
+            this._cardButton(card, definitions.length === 1 ? 'Remove widget' : `Remove ${definition.title}`, () => {
+                const confirm = this._inlineCard(`Remove ${definition.title}? It will disappear from your desktop.`);
+                this._cardButton(confirm, 'Cancel', () => { this._installing = false; this._refresh(); });
+                this._cardButton(confirm, 'Remove widget', async () => {
+                    try {
+                        await thirdPartyWidgets.remove(definition);
+                        await thirdPartyWidgets.rescan();
+                        if (this._alive && !this._closing) { this._installing = false; this._refresh(); }
+                    } catch (error) {
+                        if (this._alive && !this._closing) this._inlineCard(`Can't remove: ${error.message}`);
+                    }
+                }, true);
+            });
+        this._cardButton(card, 'Back', () => { this._installing = false; this._refresh(); });
+    }
+
+    add(definition) {
+        if (!this._alive || this._closing || this._dragging || definition.available && !definition.available() ||
+            this.feature.widgetCount(definition.kind) >= (definition.maxCopies ?? this.feature.constructor.MAX_WIDGET_COPIES))
+            return;
+        const feature = this.feature;
+        const preview = this.previews.get(definition.kind);
+        const origin = preview ? originOf(preview.viewport) : null;
+        this.close(() => {
+            if (definition.kind === 'clock-analog')
+                showClockFaces(feature, {}, (config, faceOrigin) => feature.addWidget(definition, config, faceOrigin));
+            else
+                feature.addWidget(definition, {}, origin);
+        });
+    }
+
+    drag(preview, hold) {
+        const definition = preview.definition;
+        if (!this._alive || this._closing || this._dragging || definition.available && !definition.available() ||
+            this.feature.widgetCount(definition.kind) >= (definition.maxCopies ?? this.feature.constructor.MAX_WIDGET_COPIES))
+            return;
+        const origin = originOf(preview.viewport);
+        if (!origin)
+            return;
+        this._dragging = true;
+        const activate = this.feature.beginWidgetPreviewDrag(definition, {}, origin,
+            preview._press ?? hold.get_point_event(-1), () => {
+                if (this._alive) {
+                    preview.remove_all_transitions();
+                    this.close();
+                }
+            });
+        if (!activate) {
+            this._dragging = false;
+            if (this._refreshPending)
+                this._queueRefresh();
+            return;
+        }
+        preview.set_pivot_point(0.5, 0.5);
+        easeActor(preview, {scale_x: 1.05, scale_y: 1.05, duration: motion(100),
+            onComplete: () => {
+                const lifted = originOf(preview.viewport);
+                this.close(() => activate(lifted));
+            }});
+    }
+});
+
+export function showWidgetPicker(feature) {
+    for (const dialog of feature._dialogs) {
+        if (dialog instanceof WidgetSurface)
+            dialog.destroy();
+    }
+    return new WidgetPicker(feature).open();
+}

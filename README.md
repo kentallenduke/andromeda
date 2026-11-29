@@ -1,0 +1,261 @@
+<p align="center">
+  <img src="docs/branding/banner.svg" alt="Andromeda: an Android-style desktop for GNOME, with colors taken from your wallpaper" width="880">
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/GNOME_Shell-51-4a86cf?logo=gnome&logoColor=white" alt="GNOME Shell 51">
+  <img src="https://img.shields.io/badge/tested_on-Fedora_45-51a2da?logo=fedora&logoColor=white" alt="Tested on Fedora 45">
+  <img src="https://img.shields.io/badge/license-GPL--3.0-3186ff" alt="License: GPL-3.0">
+  <img src="https://img.shields.io/badge/status-beta-7473fe" alt="Status: beta">
+</p>
+
+Andromeda is a GNOME Shell extension that gives GNOME an Android-style desktop. It restyles the top
+bar, Quick Settings, notifications, lock screen and overview, colors them from your wallpaper, and
+adds a taskbar, an app drawer and a few new tools. Almost everything can be turned off in its
+preferences.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/desktop-dark.webp">
+  <img src="docs/screenshots/desktop-light.webp" alt="The default Andromeda desktop: the Up next widget on the left, Computer, Home, Documents and Andromeda Settings on the right, the top bar above and the taskbar below, all tinted violet to match the Prism &amp; Ember wallpaper">
+</picture>
+
+> [!NOTE]
+> **Early release (v1.0 beta).** Andromeda has been developed and tested mostly on one laptop running
+> Fedora 45 and GNOME 51. It patches GNOME Shell internals, so expect rough edges, and expect each
+> new GNOME release to need a new version.
+
+**Contents:** [Features](#features) · [Requirements](#requirements) · [Install](#install) ·
+[Uninstall](#uninstall) · [Privacy](#privacy) · [Development](#development) · [License](#license)
+
+## Features
+
+### Tools
+
+| Tool | What it does |
+|---|---|
+| **Glint** | Point at or drag across anything on screen, then ask Gemini, ChatGPT or Claude about it. You can also wiggle the cursor to start it. |
+| **Drop-in** | Insert emoji, symbols and files into what you're typing. |
+| **Clipboard history** | Open recent copies at the pointer. |
+| **Stash** | Recent screenshots, downloads and pinned files in the top bar. Can add Pin and Unpin to the Files menu. |
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/tool-glint.webp" alt="Animation: Glint starts with Super+G, a drag selects the Up next widget, and the question What should I prepare for this meeting is typed for Claude"></td>
+    <td width="50%"><img src="docs/screenshots/tool-dropin.webp" alt="Animation: in Text Editor, Drop-in opens with Super+Q while typing a packing list and inserts a sun and a camera emoji found by search"></td>
+  </tr>
+  <tr>
+    <td align="center">Glint</td>
+    <td align="center">Drop-in</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/tool-clipboard.webp" alt="Animation: clipboard history opens at the pointer with Super+C and pastes a hotel name, then a booking reference, into a note"></td>
+    <td><img src="docs/screenshots/tool-stash.webp" alt="Animation: a photo arrives in Downloads, Stash opens from the top bar and the photo is pinned"></td>
+  </tr>
+  <tr>
+    <td align="center">Clipboard history</td>
+    <td align="center">Stash</td>
+  </tr>
+</table>
+
+### Desktop
+
+- Colors for the shell and apps generated from your wallpaper
+- Taskbar and app drawer
+- Named desks, with a redesigned overview
+- Quarter tiling by dragging windows to the screen corners
+- Redesigned Quick Settings, calendar and weather, notifications, on-screen displays and shell dialogs
+- Lock screen with a large clock, and an optional matching login screen and boot animation
+- Touchpad and touchscreen gestures
+
+<table>
+  <tr>
+    <td width="33%"><img src="docs/screenshots/quick-settings.webp" alt="Quick Settings open over the desktop, with large tiles for Wi-Fi, dark theme, Focus, Swoop Share and a quick note"></td>
+    <td width="33%"><img src="docs/screenshots/calendar.webp" alt="The calendar open from the top bar over the bare wallpaper, with the month, the weather and today's events side by side"></td>
+    <td width="33%"><img src="docs/screenshots/app-drawer.webp" alt="The app drawer, with a search field above a grid of apps"></td>
+  </tr>
+  <tr>
+    <td align="center">Quick Settings</td>
+    <td align="center">Calendar</td>
+    <td align="center">App drawer</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/overview.webp" alt="The desks overview: desk thumbnails along the top and the open windows of Desk 1 laid out below"></td>
+    <td><img src="docs/screenshots/lock-screen.webp" alt="The lock screen with a large two-line clock"></td>
+    <td><img src="docs/screenshots/desktop-dark.webp" alt="The same desktop in the dark theme"></td>
+  </tr>
+  <tr>
+    <td align="center">Desks</td>
+    <td align="center">Lock screen</td>
+    <td align="center">Dark theme</td>
+  </tr>
+</table>
+
+Change the wallpaper and the shell's colors follow:
+
+<table>
+  <tr>
+    <td width="33%"><img src="docs/screenshots/colors-m31.webp" alt="Quick Settings and the Up next widget in warm amber over a photo of the Andromeda galaxy"></td>
+    <td width="33%"><img src="docs/screenshots/colors-palouse.webp" alt="Quick Settings and the Up next widget in soft teal over a photo of rolling green hills"></td>
+    <td width="33%"><img src="docs/screenshots/colors-earth.webp" alt="Quick Settings and the Up next widget in deep blue over a photo of Earth from space"></td>
+  </tr>
+</table>
+
+<sub>Screenshots show the default desktop with Prism &amp; Ember, the time-of-day wallpaper from Andromeda OS (afternoon, and night for the dark theme). Photos: Palouse hills by
+<a href="https://commons.wikimedia.org/wiki/File:PalouseHillsFromSteptoeButteMay2017-10.jpg">Caleb Riston</a> (CC BY 4.0),
+the Andromeda galaxy by <a href="https://commons.wikimedia.org/wiki/File:Andromeda_Galaxy_2025.png">Brody Wesner</a> (CC0),
+Earth by <a href="https://images.nasa.gov/details/art002e023506">NASA / Artemis II</a>.</sub>
+
+<p align="center">
+  <img src="docs/screenshots/quick-settings-edit.webp" width="420" alt="Animation: in Quick Settings, Edit tiles opens; Dark theme and Do Not Disturb are made small with their resize handles, Screenshot is added from the available tiles, and Back shows the panel with the new layout">
+  <br><sub>Quick Settings tiles can be made small or wide, added, removed and reordered.</sub>
+</p>
+
+### Phone Link and Swoop Share
+
+**Phone Link** shows your Android phone's battery and notifications and can make its files available
+in Files. It needs the KDE Connect app on the phone. **Swoop Share** sends and receives files with
+nearby devices. It works with Quick Share on Android phones and Windows PCs, and with LocalSend on iPhone.
+See the [Andromeda Connect guide](connect/README.md).
+
+On Android 15 or later, your phone hides sign-in codes from KDE Connect. To let KDE Connect and
+this computer read those codes, enable USB debugging once and run
+`adb shell appops set org.kde.kdeconnect_tp RECEIVE_SENSITIVE_NOTIFICATIONS allow`.
+Run the same command with `ignore` in place of `allow` to hide the codes again.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/phone-link.webp" alt="Phone Link open from the taskbar: the phone at 78% and charging, connected, with Locate and Files buttons, and a message from the phone shown as a notification"></td>
+    <td width="50%"><img src="docs/screenshots/swoop-share.webp" alt="Swoop Share sending two photos, with a phone, a tablet and two computers listed as nearby devices"></td>
+  </tr>
+  <tr>
+    <td align="center">Phone Link</td>
+    <td align="center">Swoop Share</td>
+  </tr>
+</table>
+
+### Widgets
+
+Right-click the desktop and choose **Browse widgets** to add clocks, weather, Focus, files and more.
+You can also install widgets from a file or folder, or make your own from JSON, with no JavaScript:
+
+- [Install a widget](docs/widgets/INSTALL.md): install, share and remove widgets, and a five-minute
+  first widget
+- [Build an Andromeda widget](docs/widgets/README.md): the full reference, including app widgets over
+  D-Bus
+
+### Keyboard shortcuts
+
+| Action | Shortcut |
+|---|---|
+| Glint | `Super` + `G` |
+| Drop-in | `Super` + `Q` |
+| Clipboard history | `Super` + `C` |
+| Switch to the previous or next desk | `Super` + `Ctrl` + `[` or `]` |
+| Move the focused window to the previous or next desk | `Super` + `Shift` + `[` or `]` |
+
+## Requirements
+
+| | |
+|---|---|
+| **GNOME Shell** | 51. Version 50 loads, but it's untested and some things may not work. |
+| **Login manager** | GDM. Andromeda turns itself off under another login manager. |
+| **Distribution** | Fedora 45 is what it's tested on. Others may work, and setup tells you what isn't available. |
+| **Runtime packages** | `gjs`, `gtk4`, `libadwaita`, `python3`, `polkit`, `dconf`, and `webkitgtk6.0` for Glint's fallback window |
+| **To build** | `meson` 1.3 or later, `glib2-devel`, `python3`, `gjs`, `cargo`, `rust`, `gcc`, `python3-cairo`, `python3-gobject`, `librsvg2`, `python3-numpy`, `python3-pillow` |
+
+Glint works best with a Chromium-based browser installed as a normal system package, such as
+Chromium, Google Chrome, Brave, Microsoft Edge or Vivaldi. Flatpak and Snap versions can't be used,
+and neither can Firefox. Without one, Glint falls back to a basic WebKit window, and some assistant
+sites may not work well in it.
+
+On atomic systems such as Silverblue and Bazzite, the login screen, boot animation and sound theme
+options aren't available, because `/usr` is read-only. Ubuntu isn't fully supported.
+
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/kentallenduke/andromeda/stable/install.sh | bash
+```
+
+The installer uses `dnf` to install the build packages, checks out the `stable` branch in
+`~/.local/share/andromeda-source`, builds Andromeda and installs it to `/usr` with `sudo`.
+Run the same command again to update. It stops on atomic systems, where `/usr` is read-only.
+
+### From a checkout
+
+```sh
+sudo dnf install meson glib2-devel python3 gjs cargo rust gcc \
+    python3-cairo python3-gobject librsvg2 python3-numpy python3-pillow
+tools/vendor-connect.sh
+meson setup build --prefix=/usr
+sudo meson install -C build
+```
+
+Log out and back in, because GNOME on Wayland can't load a new extension in place. Then enable
+**Andromeda** in the Extensions app, or run:
+
+```sh
+gnome-extensions enable andromeda@kent
+```
+
+A first-run setup walks you through the main choices. Everything can be changed later in
+Andromeda's preferences, opened from the Extensions app.
+
+An RPM spec is in `packaging/andromeda.spec`.
+
+## Uninstall
+
+Open Andromeda's preferences and use **Uninstall**. This restores stock GNOME, including the login
+screen and boot animation, and removes the extension. It also deletes your clipboard history, Stash
+pins, Glint sign-ins and downloaded models, and desk names. The files you pinned aren't touched.
+
+Use **Uninstall** in every account first. The button goes away when you delete the installed files.
+For the RPM package, run `sudo dnf remove andromeda`. For a Meson install, run
+`sudo ninja -C build uninstall` in the folder you installed from. The one-line install uses
+`~/.local/share/andromeda-source/build` as its Meson build folder. Then remove the rest of
+`/usr/share/gnome-shell/extensions/andromeda@kent` and `/usr/share/icons/Andromeda`. Meson leaves
+these files behind because the install scripts created them.
+
+If you delete the installed files without using **Uninstall**, each account keeps its Andromeda
+settings and files. RPM removal also restores the login screen and boot animation. Reinstalling
+Andromeda brings back the **Uninstall** button.
+
+## Privacy
+
+- **Glint** sends what you select to the assistant you chose, on that assistant's website and under
+  your account there. You sign in to it in a separate window.
+- **Glint's on-device vision** downloads its models on first use, from the addresses and hashes
+  pinned in `magic-pointer-vision.py`. No model weights ship with Andromeda.
+- **Web suggestions** in the app drawer send what you type to your search engine. They're off by
+  default.
+- **Clipboard history and Stash** are kept on your computer.
+
+## Development
+
+```sh
+tools/run-unit-tests.sh && tools/lint.sh   # display-free unit tests, then ESLint, import and public-tree checks
+tools/probe/runprobe.sh /tmp/out          # run the extension in a throwaway headless shell
+PROBE_STEPS=systemWidgets tools/probe/runprobe.sh /tmp/system-widgets   # one probe step
+```
+
+The probe needs a session D-Bus. `PROBE_MODE=shots` saves screenshots, and `SESSION_MODE=gdm` runs
+it as the login screen. The header of `tools/probe/runprobe.sh` lists the other modes. Runtime errors
+appear in `journalctl -f -o cat /usr/bin/gnome-shell`.
+
+- [`AGENTS.md`](AGENTS.md): engineering rules, including the GNOME Shell pitfalls this project has hit
+- [`docs/specs/`](docs/specs/README.md): one spec per feature, and the workflow for changing them
+- [`docs/branding/`](docs/branding): the logo and README art, built by `tools/branding/make.py` from
+  the galaxy on the About page
+
+Some internal names, such as settings keys, file names and CSS classes, still use older names for
+features (`magic-pointer`, `tote`, `quick-insert`, `chromeos-`).
+
+## License
+
+Andromeda's own code is GPL-3.0-or-later. The combined distribution with the Quick Share protocol
+port is GPL-3.0-only, as required by the port's license. See [`LICENSE`](LICENSE) and
+[`NOTICE.md`](NOTICE.md) for the license text and third-party terms.
+
+Andromeda is an independent project. It is not affiliated with or endorsed by Google, OpenAI,
+Anthropic, or the GNOME Foundation. Android, ChromeOS, Gemini, ChatGPT, Claude and GNOME are
+trademarks of their respective owners.

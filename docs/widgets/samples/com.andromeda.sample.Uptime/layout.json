@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "background": "surfaceContainer",
+  "layouts": {
+    "2x1": {
+      "type": "column",
+      "padding": 8,
+      "spacing": 4,
+      "children": [
+        {
+          "type": "text",
+          "text": "Up 3 days",
+          "style": "body",
+          "color": "onSurface",
+          "maxLines": 1
+        },
+        {
+          "type": "button",
+          "label": "Refresh",
+          "icon": "view-refresh-symbolic",
+          "style": "tonal",
+          "action": {
+            "type": "refresh"
+          }
+        }
+      ]
+    }
+  }
+}

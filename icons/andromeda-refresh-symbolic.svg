@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <!-- Refresh: an open ring (radius 8, stroke 2) running clockwise from 20 deg into a
+       square corner bracket at 330 deg, the 2 px weight of the New event / task / document
+       glyphs. The ring is centered on (12, 12), so it spins in place; only the bracket travels.
+       Built from filled pieces (band, round caps, bracket legs) because symbolic recoloring
+       fills paths and leaves strokes gray. -->
+  <path fill="#bebebe" d="M20.457 15.078A9.0 9.0 0 1 1 19.794 7.500L18.062 8.500A7.0 7.0 0 1 0 18.578 14.394Z"/>
+  <path fill="#bebebe" d="M18.518 14.736a1.0 1.0 0 1 0 2.0 0a1.0 1.0 0 1 0 -2.0 0Z"/>
+  <path fill="#bebebe" d="M17.928 8.000a1.0 1.0 0 1 0 2.0 0a1.0 1.0 0 1 0 -2.0 0Z"/>
+  <path fill="#bebebe" d="M18.928 7.000L14.428 7.000L14.428 9.000L18.928 9.000Z"/>
+  <path fill="#bebebe" d="M17.928 8.000a1.0 1.0 0 1 0 2.0 0a1.0 1.0 0 1 0 -2.0 0Z"/>
+  <path fill="#bebebe" d="M13.428 8.000a1.0 1.0 0 1 0 2.0 0a1.0 1.0 0 1 0 -2.0 0Z"/>
+  <path fill="#bebebe" d="M19.928 8.000L19.928 3.500L17.928 3.500L17.928 8.000Z"/>
+  <path fill="#bebebe" d="M17.928 8.000a1.0 1.0 0 1 0 2.0 0a1.0 1.0 0 1 0 -2.0 0Z"/>
+  <path fill="#bebebe" d="M17.928 3.500a1.0 1.0 0 1 0 2.0 0a1.0 1.0 0 1 0 -2.0 0Z"/>
+</svg>

@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<!--
+SPDX-FileCopyrightText: GSConnect Developers https://github.com/GSConnect
+
+SPDX-License-Identifier: GPL-2.0-or-later
+-->
+
+<schemalist gettext-domain="org.gnome.shell.extensions.andromeda.phone">
+  <schema id="org.gnome.shell.extensions.andromeda.phone" path="/org/gnome/shell/extensions/andromeda/phone/">
+    <key name="name" type="s">
+      <default>""</default>
+    </key>
+    <key name="devices" type="as">
+      <default>[]</default>
+    </key>
+  </schema>
+
+  <!-- Device Settings -->
+  <schema id="org.gnome.shell.extensions.andromeda.phone.Device">
+    <key name="certificate-pem" type="s">
+      <default>""</default>
+    </key>
+    <key name="name" type="s">
+      <default>""</default>
+    </key>
+    <key name="paired" type="b">
+      <default>false</default>
+    </key>
+    <key name="type" type="s">
+      <default>"smartphone"</default>
+    </key>
+  </schema>
+</schemalist>

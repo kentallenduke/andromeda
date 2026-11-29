@@ -1,0 +1,390 @@
+# 82 Googlebook windows for GTK apps
+
+User request (2026-11-22): restyle libadwaita apps like Googlebook windows, and legacy GTK 3 apps as well.
+Mockups: https://claude.ai/artifact/Lb5zkR2bXxDZjxGiqNknud (boards **Main** = this spec in light, **SplitDark** = a
+split-view app in dark, **CaptionSpec** = measurements; **Stock** is today, **Target** is the real Googlebook
+header, which is out of reach and not part of this spec).
+
+Scope: **GTK 4** (libadwaita and plain GTK 4) **and GTK 3** apps, through the user `gtk.css` blocks, Flatpak
+override and GTK 4 live reload that spec 20 built for app colors. One switch covers both toolkits.
+Out of scope: Chromium/Electron, Qt and Firefox frames. Not reachable from CSS and not attempted: Googlebook's
+app-name chip and its handle menu, removing the centered title, and merging a split view's two header bars.
+**No app icon** (user decision 2026-11-22, after testing showed most GTK 4 apps set none): Andromeda never changes
+`org.gnome.desktop.wm.preferences button-layout`, and the stylesheets don't size the title-bar icon. Ignore the icon
+on board Main.
+
+## Window and caption dimensions
+| Measurement | dp |
+|---|---|
+| Window corner radius | 16 |
+| Caption height | 42 |
+| Window control slot width | 48 |
+| Window control radius / inset | 16 / 8 (a 32 dp circle) |
+| Margin after the last control slot | 8 |
+| Reference app icon size | 24 |
+| Reference app icon offset from the window edge | 12 + 4 = 16 |
+
+AOSP WM Shell defines the same 16 dp freeform corner radius
+(`desktop_windowing_freeform_rounded_corner_radius`) and 42 dp freeform caption height
+(`freeform_decor_caption_height`). [AOSP WM Shell `dimen.xml`](https://android.googlesource.com/platform/frameworks/base/+/master/libs/WindowManager/Shell/res/values/dimen.xml)
+
+Target in logical px: 16 px window corners, 42 px caption, 32 px header buttons (pills; icon-only ones circles),
+window buttons as a 32 px circle in a 48 px slot with no fill at rest (8% `currentColor` on hover, 16% pressed),
+16 px from the window edge to the last circle. Square corners whenever Adwaita has them
+(maximized, fullscreen, tiled, solid-csd).
+
+**Cascade rule that shapes all the CSS below:** GTK (3 and 4) picks each property from the highest-priority
+provider that matches, *before* comparing specificity. The user `gtk.css` (priority USER) therefore beats every
+Adwaita rule, including Adwaita's more specific "0 px when maximized/tiled" rules. So each file must restate every
+square-corner case itself, after the rounded rule.
+
+Reading Adwaita's built-in stylesheets: GTK 4/libadwaita: a `gjs -m` script with `Adw.init()` and
+`Gio.resources_lookup_data('/org/gnome/Adwaita/styles/gtk.css', 0)`. GTK 3: a legacy `gjs` script with
+`imports.gi.versions.Gtk = '3.0'`, `Gtk.init(null)` and `/org/gtk/libgtk/theme/Adwaita/gtk-contained.css`
+(needs a display; the manager has copies if you can't run it).
+
+## Settings
+- New key `app-window-shape` (b, default **true**), summary "Give GTK apps Googlebook window corners, title bar
+  and window buttons (needs dynamic-color-apps)". The shape is **active** when the feature's own enable key,
+  `dynamic-color-apps` and `app-window-shape` are all on, outside the greeter.
+- One prefs row, a switch right after **Color apps** in the Wallpaper colors group (`prefsPages.js`):
+  title **Googlebook windows**, subtitle "Rounder corners, a slimmer title bar and round window buttons in apps.
+  Reopen apps to see changes". Sensitive only while both `dynamic-color-enabled` and `dynamic-color-apps` are on
+  (sync from `changed::` on both; disconnect on destroy like the existing `syncCustom`). Add the row to the drawer
+  settings search (spec 65) the same way Color apps is.
+
+## GTK 4 stylesheet
+New module `lib/appWindowShape.js` exports `WINDOW_FILE = 'andromeda-window.css'` and `gtk4WindowCss()`, which
+returns exactly this text (static, no palette input). Tested 2026-11-22 in a GTK 4 `CssProvider` at USER priority:
+0 parse errors; an `Adw.HeaderBar` with a text button, an icon button, a linked pair and a search entry measures
+42 px tall, all of them 32 px, window-button slots 48 px with 32 px circles.
+
+libadwaita 1.10 today, for reference: `:root { --window-radius: 15px }`, `window.csd { border-radius:
+var(--window-radius) }` (its only use), and `window.csd.maximized/.fullscreen/.tiled*`, `window.solid-csd` set
+`--window-radius: 0px`; `headerbar { min-height: 47px }`, `headerbar > windowhandle > box { padding: 6px 7px 7px 7px }`,
+start/end boxes `border-spacing: 6px`; `windowcontrols > button { min-width: 24px; padding: 5px }`,
+`windowcontrols > button > image { background-color: color-mix(in srgb, currentColor 10%, transparent);
+border-radius: 100%; padding: 4px }` (15% hover, 30% active), `windowcontrols > .icon { margin: 9px }`;
+`headerbar.default-decoration` is a 37 px variant with 22 px buttons. In GTK 4 `:root` is the window node, so the
+radius must not be set on `:root` (it would round maximized windows).
+
+```css
+/* Generated by Andromeda (Googlebook windows); rewritten when the setting changes. */
+window.csd { --window-radius: 16px; }
+window.csd.maximized, window.csd.fullscreen, window.csd.tiled, window.csd.tiled-top,
+window.csd.tiled-left, window.csd.tiled-right, window.csd.tiled-bottom,
+window.solid-csd { --window-radius: 0px; }
+
+headerbar, headerbar.default-decoration { min-height: 42px; }
+headerbar > windowhandle > box,
+headerbar.default-decoration > windowhandle > box { padding: 5px 8px; }
+headerbar > windowhandle > box > box.start, headerbar > windowhandle > box > box.end,
+headerbar > windowhandle > box > widget > box.start,
+headerbar > windowhandle > box > widget > box.end { border-spacing: 4px; }
+headerbar .title, windowtitle .title { font-weight: 600; }
+
+/* Every header button and entry is 32 px tall (one 34 px linked group or entry would hold the row at 34).
+   Only buttons placed directly in the header become pills, icon-only ones circles; buttons inside linked
+   groups, split buttons and title widgets keep Adwaita's corners. */
+headerbar button { min-height: 22px; }
+headerbar entry, headerbar spinbutton { min-height: 32px; }
+headerbar > windowhandle > box > box.start > button,
+headerbar > windowhandle > box > box.end > button,
+headerbar > windowhandle > box > widget > box.start > button,
+headerbar > windowhandle > box > widget > box.end > button,
+headerbar > windowhandle > box > box.start > menubutton > button,
+headerbar > windowhandle > box > box.end > menubutton > button,
+headerbar > windowhandle > box > widget > box.start > menubutton > button,
+headerbar > windowhandle > box > widget > box.end > menubutton > button { border-radius: 999px; }
+headerbar > windowhandle > box > box.start > button.image-button,
+headerbar > windowhandle > box > box.end > button.image-button,
+headerbar > windowhandle > box > widget > box.start > button.image-button,
+headerbar > windowhandle > box > widget > box.end > button.image-button,
+headerbar > windowhandle > box > box.start > menubutton > button.image-button,
+headerbar > windowhandle > box > box.end > menubutton > button.image-button,
+headerbar > windowhandle > box > widget > box.start > menubutton > button.image-button,
+headerbar > windowhandle > box > widget > box.end > menubutton > button.image-button {
+  min-width: 22px; }
+
+/* Window buttons: a 32 px circle in a 48 px slot, no fill at rest. */
+windowcontrols { border-spacing: 0; }
+windowcontrols > button,
+headerbar.default-decoration windowcontrols > button { min-width: 32px; min-height: 32px; padding: 0 8px; }
+windowcontrols > button > image,
+headerbar.default-decoration windowcontrols > button > image {
+  -gtk-icon-size: 20px; padding: 6px; background-color: transparent; }
+windowcontrols > button:hover > image,
+headerbar.default-decoration windowcontrols > button:hover > image {
+  background-color: color-mix(in srgb, currentColor 8%, transparent); }
+windowcontrols > button:active > image,
+headerbar.default-decoration windowcontrols > button:active > image {
+  background-color: color-mix(in srgb, currentColor 16%, transparent); }
+```
+
+Why these numbers: 32 px children + 5 px padding top and bottom = the 42 px caption; Adwaita buttons are
+`min-height` + 5 px vertical padding, so `min-height: 22px` gives 32. Window button: 20 px glyph (Googlebook 20 dp; Adwaita's 16 px glyphs look lost in the circle) + 6 px padding = the
+32 px circle, + 8 px side padding = the 48 px slot; the 8 px box padding puts the close circle 16 px from the edge.
+
+## GTK 3 stylesheet
+`gtk3WindowCss()` in the same module returns the GTK 3 file (same name, `WINDOW_FILE`, in `gtk-3.0`). GTK 3 has no
+CSS variables and no `color-mix()`: use `alpha(currentColor, x)`. GTK 3 can't clip a window's content to its frame,
+which is why its themes round only the **top** corners; we keep that model, so GTK 3 bottom corners stay square.
+
+**Two base themes.** The user runs **adw-gtk3** (`gtk-theme` `'adw-gtk3'`, `/usr/share/themes/adw-gtk3`); others run
+GTK's built-in Adwaita. The file must give the same result over both, so it sets every box-model and background
+property it relies on instead of assuming the theme's. Measured (gtk 3.24.52, adw-gtk3 6.5): both use the same
+header-corner selector lists (Adwaita 8 px / header 7 px, adw-gtk3 15 / 15 px); stock title buttons have a 1 px
+border, 6 px padding, `margin: 0 2px`; adw-gtk3 title buttons have no border or padding, a 24 px minimum, `margin: 0
+4px` and a 10% fill at rest and in backdrop. Both: header `min-height: 46px` plus a 1 px bottom border (47 total),
+children `margin-top/bottom: 6px`, buttons `min-height: 24px; padding: 4px 9px; border: 1px`, entries 34 px.
+A bare `decoration` rule at USER priority would also hit menus' and tooltips' CSD popups (`.csd.popup decoration`,
+`tooltip.csd decoration`), so ours is scoped to non-popup CSD windows.
+
+The file (tested: parses with 0 errors in a GTK 3 `CssProvider`; over both themes a header bar measures 42 px, its
+buttons and entries 32 px, title buttons a 32 px circle in a 48 px slot):
+1. The header comment as in GTK 4.
+2. Window corners:
+```css
+window.csd:not(.popup) > decoration { border-radius: 16px 16px 0 0; }
+window.csd.maximized > decoration, window.csd.fullscreen > decoration, window.csd.tiled > decoration,
+window.csd.tiled-top > decoration, window.csd.tiled-right > decoration, window.csd.tiled-bottom > decoration,
+window.csd.tiled-left > decoration, window.solid-csd > decoration { border-radius: 0; }
+```
+3. Header bar corners: Adwaita GTK 3's seven rules, in this order, with their **selector lists copied verbatim**
+   from GTK's built-in `gtk-contained.css` and only the corner declarations, values mapped 8px → 16px, 7px → 15px,
+   0 → 0: (a) `.tiled .titlebar:not(headerbar), … .fullscreen headerbar` (14 selectors) → `border-radius: 0`;
+   (b) `.background .titlebar:backdrop, .background .titlebar` → top-left/right 16px; (c) `.background.tiled
+   .titlebar:backdrop, … .background.solid-csd .titlebar` (14) → top 0; (d) `window separator:first-child +
+   headerbar:backdrop, … window headerbar:first-child` (4) → top-left 15px; (e) `window headerbar:last-child:backdrop,
+   window headerbar:last-child` → top-right 15px; (f) `window stack headerbar:first-child:backdrop, …` (4) → both
+   15px; (g) `window.tiled headerbar, …` (64 selectors) → both 0. Copying the lists keeps the theme's own
+   first/last-child, stack and tiled logic intact inside our provider (adw-gtk3 uses the same lists).
+4. Header and buttons:
+```css
+.titlebar:not(headerbar), headerbar,
+.default-decoration.titlebar:not(headerbar), headerbar.default-decoration { min-height: 41px; padding: 0 8px; }
+headerbar entry, headerbar spinbutton, headerbar separator:not(.sidebar), headerbar button {
+  margin-top: 5px; margin-bottom: 4px; }
+headerbar button { min-height: 22px; }
+headerbar entry, headerbar spinbutton { min-height: 30px; }
+.titlebar:not(headerbar) .title, headerbar .title { font-weight: 600; }
+headerbar > button:not(.titlebutton) { border-radius: 9999px; }
+headerbar > button.image-button:not(.titlebutton) { min-width: 22px; padding-left: 4px; padding-right: 4px; }
+button.titlebutton:not(.appmenu),
+.default-decoration.titlebar:not(headerbar) button.titlebutton,
+headerbar.default-decoration button.titlebutton {
+  min-width: 0; min-height: 0; padding: 8px; margin: 5px 5px 4px 5px; border-width: 0; border-radius: 9999px;
+  background-color: transparent; background-image: none; box-shadow: none; }
+/* GTK 3 boxes add 6 px between title buttons: 5 + 6 + 5 keeps neighbors 48 px apart, 8 at the window edge. */
+button.titlebutton:not(.appmenu):first-child { margin-left: 8px; }
+button.titlebutton:not(.appmenu):last-child { margin-right: 8px; }
+button.titlebutton:hover:not(.appmenu), button.titlebutton:backdrop:hover:not(.appmenu) {
+  background-color: alpha(currentColor, 0.08); background-image: none; box-shadow: none; }
+button.titlebutton:active:not(.appmenu), button.titlebutton:hover:active:not(.appmenu) {
+  background-color: alpha(currentColor, 0.16); background-image: none; box-shadow: none; }
+button.titlebutton:backdrop:not(.appmenu) { background-color: transparent; background-image: none; }
+/* 20 px glyphs like GTK 4 (GTK 3 sizes the pixbuf itself; the transform scales its painting only). */
+button.titlebutton:not(.appmenu) > image { -gtk-icon-transform: scale(1.25); }
+```
+Numbers: the header's 1 px bottom border sits outside `min-height`, so 41 + 1 = 42, and the 32 px children + 5 px
+above + 4 px below fill the 41. GTK 3 buttons are `min-height` + 4 + 4 padding + 1 + 1 border, so 22 → 32; entries
+30 + 2 border = 32. Title button: 16 px glyph + 8 + 8 padding (border 0) = 32 circle, + 8 + 8 margin = 48 slot.
+Every header button and entry gets the 32 px height (one 34 px linked group or search entry would hold the row at
+34), but only `headerbar > button` (packed children; a GTK 3 menu button is a `button` node; title buttons sit in an
+inner box) becomes a pill. Its 16 px glyphs are scaled 1.25× with `-gtk-icon-transform` to match GTK 4's 20 px.
+
+## Restore glyph when maximized (user request 2026-11-22, photo of the Googlebook)
+On a maximized window the middle window button shows Googlebook's restore glyph, two overlapping rounded squares
+(the back one up and to the right), instead of the icon theme's `window-restore-symbolic`. Our own drawing, never
+Google's drawable. CSS can't replace a theme icon, so the theme glyph is hidden and ours painted in its place:
+
+- New file `RESTORE_FILE = 'andromeda-window-restore-symbolic.svg'` (exported from `lib/appWindowShape.js` with
+  `restoreGlyphSvg()` returning exactly this text), written next to `WINDOW_FILE` in both `gtk-4.0` and `gtk-3.0`
+  while the shape is active, deleted with it. It is filled paths only (GTK's symbolic recoloring rewrites fills),
+  and the `-symbolic` name is required: without it `-gtk-recolor()` leaves the glyph #2e3436 (tested).
+```svg
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <path fill="#2e3436" fill-rule="evenodd" d="M4 5h5a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zm0.25 1.5a0.75 0.75 0 0 0-0.75 0.75v4.5a0.75 0.75 0 0 0 0.75 0.75h4.5a0.75 0.75 0 0 0 0.75-0.75v-4.5a0.75 0.75 0 0 0-0.75-0.75z"/>
+  <path fill="#2e3436" d="M5 4a2 2 0 0 1 2-2h5a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-1V9.5h1a0.5 0.5 0 0 0 0.5-0.5V4a0.5 0.5 0 0 0-0.5-0.5H7a0.5 0.5 0 0 0-0.5 0.5v1H5z"/>
+</svg>
+```
+- Appended to the GTK 4 CSS (after the window-button rules):
+```css
+/* Maximized: Googlebook's restore glyph (two overlapping squares) instead of the theme's. */
+window.maximized windowcontrols > button.maximize > image {
+  -gtk-icon-size: 0; min-width: 20px; min-height: 20px;
+  background-image: -gtk-recolor(url("andromeda-window-restore-symbolic.svg"));
+  background-size: 20px 20px; background-position: center; background-repeat: no-repeat; }
+```
+- Appended to the GTK 3 CSS (after the title-button rules):
+```css
+/* Maximized: Googlebook's restore glyph (two overlapping squares) instead of the theme's. */
+.maximized button.titlebutton.maximize > image { -gtk-icon-transform: scale(0); }
+.maximized button.titlebutton.maximize {
+  background-image: -gtk-recolor(url("andromeda-window-restore-symbolic.svg"));
+  background-size: 20px 20px; background-position: center; background-repeat: no-repeat; }
+```
+- `url()` resolves against the stylesheet's own folder, which Flatpak apps see through the same mirror as the CSS.
+  Tested 2026-11-22: parses with 0 errors in GTK 4 and GTK 3; a maximized GTK 4 window and a GTK 3 window tagged
+  `.maximized` (adw-gtk3) draw the two squares in the button's text color (a red `color` turns the glyph red), and the
+  hover circle still paints behind it. Unmaximized and tiled windows keep the theme's maximize glyph.
+
+## Writing it (`features/dynamicColor.js`)
+- Add `windowShape` to the apply inputs: `inputs.apps && this._settings.get_boolean('app-window-shape')`; connect
+  `changed::app-window-shape` to `_queueApply()` next to `dynamic-color-apps`.
+- `_applyApps()`, for each of gtk-4.0 and gtk-3.0: when `windowShape`, write `WINDOW_FILE` with that toolkit's CSS
+  (`writeText` skips unchanged content); otherwise delete it. Each block becomes
+  `GTK_BLOCK_START\n@import url("andromeda-colors.css");\n@import url("andromeda-window.css");\nGTK_BLOCK_END\n`
+  (the window line only while `windowShape`; colors always first). `stripAppBlocks()` already removes the whole
+  block by its markers.
+- Call `_reloadRunningApps()` when the gtk-4.0 colors file, the gtk-4.0 window file or the gtk-4.0 `gtk.css`
+  changed (today only the colors file). GTK 3 has no reload path: apps pick it up when reopened.
+- `_removeApps()` also deletes `WINDOW_FILE` from both directories.
+- The Flatpak override from spec 20 already exposes `xdg-config/gtk-3.0` and `gtk-4.0`; no change.
+
+- Side effect to expect: Xwayland apps without client decorations get frames from `mutter-x11-frames`, a GTK 4
+  program that reads the same `gtk-4.0/gtk.css`, so those frames get the GTK 4 header and button sizes (not the
+  radius; see Known limits).
+
+## Known limits (review 2026-11-22, accepted)
+- **Plain GTK 4 apps** (no libadwaita) and `mutter-x11-frames` use GTK's built-in theme, which hard-codes
+  `window.csd { border-radius: 8px 8px 0 0 }` with no variable: they get every size here but keep 8 px top corners.
+  Overriding `border-radius` on `window.csd` would also reshape libadwaita's own rule and GTK's popup/message windows;
+  revisit only if the user asks.
+- Turning off **Wallpaper colors** itself (the feature's enable key) removes the files but doesn't live-reload open
+  GTK 4 apps (the reload needs the feature enabled); they change when reopened, as their colors already did (spec 20).
+  Turning off Googlebook windows or Color apps does reload live.
+- **No app icon.** GTK 4 draws the `icon` layout token from `gtk_window_get_icon_name()` or the process default icon
+  name, and `GtkApplication` sets neither (tested 2026-11-22: an `Adw.ApplicationWindow` without `icon-name` gets no
+  icon; the empty start `windowcontrols` is hidden, so CSS can't reserve room; GTK 4 has no `menu` token). A Shell-drawn
+  chip was offered and declined; then the user dropped the icon entirely, so `button-layout` stays the user's.
+
+## Rev 2 (2026-11-23): window buttons no wider than Adwaita's
+User report: resizing Nautilus (and other apps) crops the window buttons at some widths. Cause: libadwaita apps
+pick their wide/narrow layout with `AdwBreakpoint` widths tuned for stock header sizes, and `AdwBreakpointBin` clips
+a child that needs more than the window gives it. The 48 px slots made the three window buttons 144 px wide against
+Adwaita's 108 (measured in a GTK 4 `CssProvider`), so Nautilus 51.1's wide header asked for 783 px instead of 737
+and its narrow one 387 px in a 360 px window (journal: "NautilusShortcutManager … exceeds NautilusWindow width").
+Rule from now on: **no header part may be wider than Adwaita's**; Googlebook spacing gives way to that.
+
+- GTK 4 (review round 2: every button count and the default decoration must match stock, not only three buttons):
+  `windowcontrols { border-spacing: 3px; }` (Adwaita's), `windowcontrols > button` side padding **1 px** (slot
+  32 + 1 + 1 = 34, Adwaita's). Header box side padding back to Adwaita's: `headerbar > windowhandle > box` →
+  `padding: 5px 7px`, `headerbar.default-decoration > windowhandle > box` → `padding: 5px 4px` (stock 4 px). The
+  default decoration keeps Adwaita's 30 px slot: `headerbar.default-decoration windowcontrols > button
+  { min-width: 28px; min-height: 32px; padding: 0 1px; }` and its image `padding: 4px` (20 px glyph, a 28 px circle).
+  Comment becomes "a 32 px circle in Adwaita's 34 px slot (28 in 30 for the default decoration), no fill at rest".
+  Measured in a GTK 4 `CssProvider` against stock (empty config): one, two and three buttons 34 / 71 / 108 px,
+  a default-decoration header with three buttons 188 px, an `Adw.HeaderBar` with three buttons 126 px, all equal
+  to stock. The last circle sits 7 + 1 = 8 px from the window edge.
+  Review round 3: GTK's built-in theme (plain GTK 4 apps, `GTK_THEME=Default`/`Adwaita`) gives the window-button image
+  a 30 px minimum, so the shared image rule also sets `min-width: 20px; min-height: 20px;` (the glyph size). Measured
+  plain GTK 4 under the built-in theme: three-button header 232 stock → 251 without it → 221 with it; default
+  decoration 203 → 229 → 199. adw-gtk3 and libadwaita widths unchanged by it.
+- GTK 3 (no breakpoints, so no clipping, but the same look): title buttons `margin: 5px 0 4px 0`, and the
+  first-child/last-child edge-margin rules are removed (the header's 8 px padding puts the last circle 8 px from the
+  edge like GTK 4; neighbors 32 + 6 box spacing = 38 px apart). The comment above the title-button rule says so.
+- **Chromium/Brave in GTK mode** (session 04, from Chromium's `ui/gtk/nav_button_provider_gtk.cc`): Chromium builds
+  its own node chain `window.background.csd[.maximized].chromium > headerbar.header-bar.titlebar > windowcontrols >
+  button.titlebutton.{minimize|maximize|close} > image`, paints the button node's background and frame over the
+  whole button, then the image node's background at the image's own min size, then a 16 px theme icon (it ignores
+  `-gtk-icon-size`), with a fixed 6 px between buttons. adw-gtk3's `libadwaita-tweaks.css` gives
+  `.background.chromium windowcontrols > button` a 10% fill and 100% radius, so our padding made gray oval pills, and
+  maximized windows would get our restore glyph under Chromium's own. Appended to the GTK 4 sheet, after the
+  restore-glyph rule:
+```css
+/* Chromium/Brave in GTK mode: it paints the button node itself and draws its own 16 px icons. */
+.background.chromium windowcontrols > button {
+  min-width: 0; min-height: 0; padding: 0; margin: 0; background: none; box-shadow: none; }
+.background.chromium windowcontrols > button > image { min-width: 0; min-height: 0; padding: 8px; }
+.background.chromium.maximized windowcontrols > button.maximize > image {
+  background-image: none; min-width: 0; min-height: 0; }
+```
+  16 px icon + 8 + 8 = a 32 px circle (the general hover/active image rules give the 8%/16% fill); three buttons =
+  3 × 32 + 2 × 6 = 108 px, Adwaita's footprint.
+- Known limit: Nautilus 51.1 already asked for 737 px in windows down to ~687 px before spec 82 (journal 11-21, stock
+  font), so its own breakpoint can still crop its end buttons in that range; that is upstream and not ours.
+
+## Rev 3 (2026-11-23): Googlebook restore glyph in maximized Chromium/Brave
+User report (screenshot): Brave in GTK mode, maximized, shows Adwaita's own `window-restore-symbolic` (a small thick
+square) instead of the two overlapping squares every other app gets. Rev 2 switched our glyph off for Chromium because
+Chromium always paints its theme icon on top. From `ui/gtk/nav_button_provider_gtk.cc` (main): GTK 4 Chromium looks
+the 16 px icon up by name in the icon theme, then masks it (`CAIRO_OPERATOR_IN`) with
+`GtkStyleContextGetColor(image_context)`, the **image** node's `color`. The button node's background, the image node's
+background and the icon are painted in that order, each centered. So:
+- the image node gets `color: transparent`: Chromium's mask then erases the theme icon;
+- the button node (which keeps the real header foreground) paints our glyph and the hover/active circle, since
+  anything `currentColor`-based on the image is now transparent. With the Rev 2 Chromium rules the button box equals
+  the image box (0 padding, 16 + 8 + 8 = 32 px), so a 9999px radius on the button gives the same 32 px circle.
+
+Replaces the last Chromium rule of the GTK 4 sheet (`.background.chromium.maximized … > image { background-image:
+none; … }`) with:
+```css
+/* Maximized Chromium: it masks its theme restore icon with the image's color, so the image goes transparent and the
+   button, which keeps the header's color, draws Googlebook's glyph and the hover/active circle. */
+.background.chromium.maximized windowcontrols > button.maximize > image {
+  color: transparent; background-image: none; min-width: 0; min-height: 0; }
+.background.chromium.maximized windowcontrols > button.maximize {
+  border-radius: 9999px;
+  background-image: -gtk-recolor(url("andromeda-window-restore-symbolic.svg"));
+  background-size: 16px 16px; background-position: center; background-repeat: no-repeat; }
+.background.chromium.maximized windowcontrols > button.maximize:hover {
+  background-color: color-mix(in srgb, currentColor 8%, transparent); }
+.background.chromium.maximized windowcontrols > button.maximize:active {
+  background-color: color-mix(in srgb, currentColor 16%, transparent); }
+```
+16 px matches Chromium's other three icons. GTK 3 is unchanged (no Chromium rules there). Tests: the restore-glyph
+selector list in `tools/app-window-shape-test.js` now has two entries (the general image rule and the Chromium
+button rule, in that order); the Chromium image rule has `color: transparent;` and `background-image: none;` and comes
+after the general rule; the Chromium button rule and its `:hover` (8%) / `:active` (16%) rules exist.
+Live check (manager): Brave in GTK mode in a nested shell at 1.667, maximized: overlapping-squares glyph, same color
+and size as the minimize/close glyphs, 8%/16% circle on hover/press, nothing of the stock square; restored window
+unchanged (Chromium's own `window-maximize-symbolic`).
+
+## Rev 4 (2026-11-23): Chromium/Brave window buttons off the window edge
+User report (screenshot): in Brave's GTK mode the close button sits against the window's right edge, in the 16 px
+corner curve. In `ui/gtk/nav_button_provider_gtk.cc` (main), `RedrawImages()` reads the padding of the node
+`window.background.csd[.maximized] > headerbar.header-bar.titlebar` (`headerbar.default-decoration.titlebar` for app
+frames) into `top_area_spacing_`, the inset Chromium keeps between its window buttons and the frame edges. Our sheet
+pads only `headerbar > windowhandle > box`, a node Chromium never builds, so its header padding is 0 and the 32 px
+close button touches the edge. Left and right padding only: top/bottom padding would count against the top-area
+height and make Chromium scale the buttons down.
+
+Add after the Rev 2 Chromium image rule (`.background.chromium windowcontrols > button > image { … }`) of the GTK 4 sheet:
+```css
+/* Chromium keeps its window buttons inside the header node's padding (7 px, like the other apps' headers). */
+.background.chromium headerbar.titlebar { padding-left: 7px; padding-right: 7px; }
+```
+The user picked 7 px from live previews of 7 and 12 px. GTK 3 is unchanged (no Chromium rules there). Tests
+(`tools/app-window-shape-test.js`): the GTK 4 sheet has exactly one `.background.chromium headerbar.titlebar` rule,
+with `padding-left: 7px` and `padding-right: 7px` and no `padding-top`/`padding-bottom`/`padding:` shorthand; GTK 3 still
+has no Chromium rules.
+Live check (manager): Brave in GTK mode, restored and maximized: the close button's glyph sits 7 px further from the
+right edge than before, all three buttons stay 32 px with the same spacing, the toolbar row isn't taller.
+
+## Window radius used by the Shell
+`lib/splitDivider.js` (`ADWAITA_WINDOW_RADIUS = 15`, spec 73 Rev 6) and `lib/windowFillets.js` cut their corner
+caps to the app windows' radius. Export `appWindowRadius(settings)` from `lib/appWindowShape.js`: 16 while the
+shape is active, else `ADWAITA_WINDOW_RADIUS` (keep that constant and its name). Both read it where they compute
+`_radius`/`radius` now (still × `scale_factor`), from the extension settings their callers already hold; pass the
+settings in if they don't. Reading it at construction is enough (apps must be reopened for the shape too).
+
+## Tests
+- `tools/app-window-shape-test.js` (joins `tools/run-unit-tests.sh` automatically): both CSS strings have balanced braces; GTK 4: `--window-radius: 16px` appears only in a `window.csd {` rule,
+  never on `:root`, and all seven 0 px selectors are listed; GTK 3: no `var(`, no `color-mix`, no `--`; no bare
+  `decoration {` rule (only `window.csd:not(.popup) > decoration` and the square list); the rules (a)–(g) have
+  14, 2, 14, 4, 2, 4 and 64 selectors with values only from {16px, 15px, 0}; `appWindowRadius`
+  with each of the three keys off → 15, all on → 16.
+- Probe step `appWindowShape` (its own file under `tools/probe/` if steps live in modules there, else in
+  `tools/probe/probe-ext/extension.js`; add it and `lib/appWindowShape.js` to the `color` entry of
+  `tools/probe/coverage.json`). The probe has a temporary HOME. With the defaults: `gtk-4.0/andromeda-window.css` equals
+  `gtk4WindowCss()` and `gtk-3.0/andromeda-window.css` equals `gtk3WindowCss()`; both blocks import colors then
+  window. `app-window-shape` off → both window files and their imports gone, colors imports kept; on again → back.
+  `dynamic-color-apps` off → window files gone. `button-layout` is the same before, while on, and after each toggle,
+  and no `andromeda/window-shape.json` is ever written.
+- The existing checks in the QS lock/disable block of `tools/probe/probe-ext/extension.js` ("disable keeps title bar
+  buttons", "reenable keeps title bar buttons", "rebase keeps title bar buttons") stay exactly as on master.
+- Live check (manager): both CSS files parse without errors in a real `Gtk.CssProvider` (GTK 4 and GTK 3); a
+  libadwaita window and a GTK 3 window with a header bar in a nested shell at scale 1, 1.667 and 2 and with Large
+  Text match board Main (GTK 3: top corners only); square corners when maximized or tiled; a split-view app keeps
+  working headers.

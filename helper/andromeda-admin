@@ -1,0 +1,2566 @@
+#!/usr/bin/python3 -I
+"""Configure Andromeda's login screen, boot animation and feature packages."""
+
+import argparse
+import ast
+from collections import deque
+from contextlib import contextmanager, ExitStack, nullcontext, suppress
+import fcntl
+import fnmatch
+import hashlib
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import runpy
+import secrets
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+from types import SimpleNamespace
+from urllib.parse import unquote_to_bytes, urlsplit
+from xml.parsers import expat
+
+HELPER = Path(__file__).resolve()
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(HELPER.parent))
+from treehash import excluded, tree_entries, tree_hash
+from verify import verify
+from browser_packages import CHROMIUM_ID, CRX_NAME, crx_digest, external_manifest, manifest_version, verify_package
+
+
+UUID = 'andromeda@kent'
+PATHS_FILE = HELPER.with_name('paths.json')
+PATHS = json.loads(PATHS_FILE.read_text(encoding='utf-8')) if PATHS_FILE.is_file() else {}
+DEST = Path(PATHS.get('extension', f'/usr/share/gnome-shell/extensions/{UUID}'))
+DCONF = Path('/etc/dconf/db/gdm.d/90-andromeda')
+DCONF_LOCKS = Path('/etc/dconf/db/gdm.d/locks/90-andromeda')
+DCONF_PROFILE_PATH = Path('/etc/dconf/profile/gdm')
+DCONF_PROFILE_PATHS = (DCONF_PROFILE_PATH, Path('/usr/share/dconf/profile/gdm'),
+                       Path('/usr/local/share/dconf/profile/gdm'))
+DCONF_PROFILE_MARKER = '# Created by Andromeda. Removed when Andromeda is uninstalled.'
+DCONF_PROFILE_CONTENTS = (f'{DCONF_PROFILE_MARKER}\nuser-db:user\nsystem-db:gdm\n'
+                          'file-db:/usr/share/gdm/greeter-dconf-defaults\n')
+GREETER_ASSETS = Path(PATHS.get('greeter-assets', '/usr/share/andromeda/greeter'))
+GREETER_LIVE = Path('/var/lib/andromeda/greeter')
+GREETER_MONITORS = Path('/var/lib/andromeda/greeter-monitors')
+GREETER_OPERATION_LOCK = Path('/run/andromeda-greeter.lock')
+GDM_STATE = Path('/var/lib/gdm')
+MONITORS = 'monitors.xml'
+MONITORS_BACKUP = MONITORS + '.andromeda-backup'
+MONITORS_MARKER = b'<!-- Copied by Andromeda from the session\'s displays. -->'
+MONITORS_RESTORING = b'Restoring the greeter monitors backup.\n'
+MONITORS_ELEMENTS = set('''
+    monitors configuration layoutmode logicalmonitor x y scale primary transform rotation flipped monitor
+    monitorspec connector vendor product serial mode width height rate ratemode flag underscanning
+    maxbpc rgbrange colormode presentation forlease disabled
+'''.split())
+MAX_MONITORS_BYTES = 256 * 1024
+CURSOR_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._ +-]{0,63}')
+CURSOR_MARKER = '.andromeda-managed'
+CURSOR_MARKER_CONTENTS = b'Andromeda greeter cursor theme\n'
+CURSOR_DROP_IN = '95-andromeda-cursor'
+CURSOR_DROP_IN_MARKER = b'# Andromeda OS cursor theme for the login screen'
+MAX_CURSOR_BYTES = 64 * 1024 * 1024
+MAX_CURSOR_MEMBERS = 2000
+PLYMOUTH_THEMES = Path('/usr/share/plymouth/themes')
+PLYMOUTH_PREVIOUS = Path('/var/lib/andromeda/plymouth-previous-theme')
+PLYMOUTH_PLUGINS = [Path('/usr/lib64/plymouth'), Path('/usr/lib/plymouth')]
+PLYMOUTH_FILES = ['andromeda.plymouth',
+                  *(f'throbber-{i:04d}.png' for i in range(1, 61)),
+                  *(f'startup-animation-{i:04d}.png' for i in range(1, 16))]
+PLYMOUTH_SPINNER = ['watermark.png', 'bullet.png', 'entry.png', 'lock.png',
+                    'keyboard.png', 'keymap-render.png', 'capslock.png', 'animation-*']
+COPY_MARKER = '.andromeda-admin-copy'
+BUNDLE_MARKER = '.andromeda-helper-installed'
+BROWSER_MARKER = '.andromeda-stash'
+BROWSER_DIR = Path('/var/lib/andromeda/browser')
+BROWSER_WRAPPER = Path('/usr/libexec/andromeda/andromeda-stash-host')
+PACKAGED_CRX = Path('/usr/share/andromeda/browser') / CRX_NAME
+EXTERNAL_EXTENSION_DIRS = ('usr/share/chromium/extensions', 'usr/share/google-chrome/extensions')
+BUNDLE_FILES = ('helper/andromeda-admin', 'helper/treehash.py', 'helper/verify.py', 'helper/browser_packages.py',
+                'tools/install-greeter-assets.js', 'lib/greeterTheme.js')
+POLICY_NAME = 'io.github.kentallenduke.Andromeda.policy'
+ADMIN_ENTRYPOINT = Path('/usr/libexec/andromeda-admin')
+WIFI_DIRECT_HELPER = 'andromeda-wifi-direct'
+WIFI_DIRECT_ACCESS = 'andromeda-wifi-direct-access'
+WIFI_DIRECT_RULE = '49-andromeda-wifi-direct.rules'
+WIFI_DIRECT_BUNDLE = {WIFI_DIRECT_HELPER: 0o755, WIFI_DIRECT_ACCESS: 0o755, WIFI_DIRECT_RULE: 0o644}
+WIFI_DIRECT_DROP_IN = Path('/etc/NetworkManager/conf.d/50-andromeda-quickshare.conf')
+WIFI_DIRECT_GRANT_VERSION = rb'// Andromeda Wi-Fi Direct grant version [0-9]+\n'
+WIFI_DIRECT_CLEANUP_PENDING = Path('/run/andromeda-wifi-direct-cleanup-pending')
+WIFI_DIRECT_GRANT_WARNING = 'Quick Share fast transfers need permission: allow them in Settings'
+WIFI_DIRECT_REPAIR = ("Update Andromeda's system package or run sudo tools/install-wifi-direct.sh "
+                      'in the Andromeda folder')
+BUNDLE_REPAIR = ('Login screen helper is damaged. Run sudo ./gdm-install.sh '
+                 'in the extension folder to repair it.')
+SOUND_THEME = Path('sounds/andromeda-os')
+SOUND_MARKER = '.andromeda-managed'
+SOUND_FILES = re.compile(r'[\w-]+\.(oga|disabled)', re.ASCII)
+# Keep these roles in sync with lib/greeterTheme.js.
+GREETER_ROLES = {'primary', 'onPrimary', 'onSurface', 'onSurfaceVariant', 'surfaceContainerHigh', 'error'}
+GREETER_OPTIONAL_ROLES = {
+    'clock', 'clockLight', 'secondaryContainer', 'onSecondaryContainer',
+    'surfaceContainer', 'surfaceContainerHighest',
+    'lightSurfaceContainer', 'lightSurfaceContainerHigh', 'lightSurfaceContainerHighest',
+    'lightOnSurface', 'lightOnSurfaceVariant', 'lightError',
+    'lightBackFill', 'lightOnBackFill', 'lightPrimary', 'lightOnPrimary',
+}
+GREETER_COLOR = re.compile(r'#[0-9a-f]{6}', re.IGNORECASE)
+MAX_VALIDATED_PALETTE_SIZE = 64 * 1024
+MAX_WALLPAPER_SIZE = 64 * 1024 * 1024
+MAX_EXTENSION_BYTES = 256 * 1024 * 1024
+MAX_EXTENSION_MEMBERS = 20_000
+HEIF_BRANDS = {b'avif', b'avis', b'heic', b'heix', b'mif1'}
+SVG_PROLOG = br'(?:(?:<\?xml\s+(?:(?!\?>).)*\?>|<!--(?:(?!-->).)*-->)\s*)*'
+SVG_START = re.compile(br'(?:\xef\xbb\xbf)?\s*' + SVG_PROLOG +
+                       br'(?:<!DOCTYPE\s[^<>\[]+>\s*' + SVG_PROLOG + br')?'
+                       br'<svg(?=[\s/>])', re.DOTALL)
+SYSTEM_DATA = Path('/usr/share')
+LOCAL_DATA = Path('/usr/local/share')
+# Caller input is an id, never a package name or package-manager option.
+PACKAGES = {
+    'tesseract': {'dnf': ['tesseract', 'tesseract-langpack-eng'],
+                  'pacman': ['tesseract', 'tesseract-data-eng'], 'apt-get': ['tesseract-ocr', 'tesseract-ocr-eng']},
+    'nautilus-python': {'dnf': ['nautilus-python'], 'pacman': ['nautilus-python'], 'apt-get': ['python3-nautilus']},
+    'sshfs': {'dnf': ['fuse-sshfs'], 'pacman': ['sshfs'], 'apt-get': ['sshfs']},
+    'chromium': {'dnf': ['chromium'], 'pacman': ['chromium'], 'apt-get': ['chromium']},
+}
+CHROMIUM_COMMANDS = ['google-chrome-stable', 'google-chrome', 'chromium-browser', 'chromium',
+                     'brave-origin-stable', 'brave-browser', 'brave', 'microsoft-edge-stable', 'vivaldi-stable']
+LEGACY_DESTS = [DEST.parent / name for name in ('tonal@kent', 'chromeos-gnome@kent')]
+LEGACY_DCONFS = [DCONF.parent / name for name in ('90-tonal', '90-chromeos-gnome')]
+
+
+def remove(path):
+    if path.is_symlink() or not path.is_dir():
+        path.unlink(missing_ok=True)
+    else:
+        shutil.rmtree(path)
+
+
+def reject_linked_parents(path):
+    for parent in reversed(path.parents):
+        if parent.is_symlink():
+            raise ValueError(f'Refusing to follow a symlink: {parent}')
+
+
+def run_command(command):
+    result = subprocess.run(command, stderr=subprocess.PIPE, text=True, check=False)
+    if result.returncode:
+        reason = result.stderr.strip() or f'exited with status {result.returncode}'
+        raise RuntimeError(f'{command[0]}: {reason}')
+
+
+class Transaction:
+    """Prepare siblings, then rename; retain old paths until all steps succeed."""
+
+    def __init__(self, update_dconf=False):
+        self.replacements = []
+        self.applied = []
+        self.update_dconf = update_dconf
+
+    def __enter__(self):
+        return self
+
+    def stage_directory(self, destination, populate=None):
+        destination.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        stage = Path(tempfile.mkdtemp(prefix=f'.{destination.name}.stage-', dir=destination.parent))
+        try:
+            stage.chmod(0o755)
+            if populate is not None:
+                populate(stage)
+        except BaseException:
+            self.cleanup(stage)
+            raise
+        self.replacements.append((destination, stage))
+        return stage
+
+    def stage_file(self, destination, contents):
+        destination.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        descriptor, name = tempfile.mkstemp(prefix=f'.{destination.name}.stage-', dir=destination.parent)
+        stage = Path(name)
+        self.replacements.append((destination, stage))
+        binary = isinstance(contents, bytes)
+        with os.fdopen(descriptor, 'wb' if binary else 'w', encoding=None if binary else 'utf-8') as output:
+            output.write(contents)
+        stage.chmod(0o644)
+        return stage
+
+    def delete(self, destination):
+        self.replacements.append((destination, None))
+
+    def apply(self):
+        for destination, stage in self.replacements:
+            backup = None
+            if destination.exists() or destination.is_symlink():
+                backup = Path(tempfile.mkdtemp(prefix=f'.{destination.name}.old-', dir=destination.parent))
+                backup.rmdir()
+                destination.rename(backup)
+            self.applied.append((destination, backup))
+            if stage is not None:
+                stage.rename(destination)
+
+    def __exit__(self, error_type, error, traceback):
+        if error_type is not None:
+            for destination, backup in reversed(self.applied):
+                try:
+                    remove(destination)
+                    if backup is not None:
+                        backup.rename(destination)
+                except OSError as rollback_error:
+                    print(f'Cannot restore {destination} (backup: {backup}): {rollback_error}', file=sys.stderr)
+            if self.applied and self.update_dconf:
+                try:
+                    run_command(['dconf', 'update'])
+                except (OSError, RuntimeError) as rollback_error:
+                    print(f'Cannot rebuild restored dconf settings: {rollback_error}', file=sys.stderr)
+        else:
+            for _, backup in self.applied:
+                if backup is not None:
+                    self.cleanup(backup)
+        for _, stage in self.replacements:
+            if stage is not None:
+                self.cleanup(stage)
+
+    @staticmethod
+    def cleanup(path):
+        try:
+            remove(path)
+        except OSError as error:
+            # The transaction has committed; a leftover backup must not turn a
+            # successful installation into a reported failure after deleting it.
+            print(f'Cannot remove temporary path {path}: {error}', file=sys.stderr)
+
+
+def greeter_data_dirs():
+    # pkexec/sudo's environment belongs to the caller. A readable greeter
+    # environment with no override uses the GLib/XDG defaults.
+    uids = set()
+    for user in ('gdm', 'Debian-gdm'):
+        try:
+            uids.add(pwd.getpwnam(user).pw_uid)
+        except KeyError:
+            pass
+    for process in Path('/proc').iterdir():
+        try:
+            if (process.name.isdecimal() and process.stat().st_uid in uids and
+                    (process / 'comm').read_text().strip() == 'gnome-shell'):
+                for entry in (process / 'environ').read_bytes().split(b'\0'):
+                    if entry.startswith(b'XDG_DATA_DIRS=') and entry[len(b'XDG_DATA_DIRS='):]:
+                        return [Path(path) for path in os.fsdecode(entry).partition('=')[2].split(':') if path]
+                return [LOCAL_DATA, SYSTEM_DATA]
+        except (OSError, UnicodeError):
+            continue
+    return []
+
+
+def sound_data_roots(destination, test_mode):
+    if test_mode:
+        root = destination.with_name(f'{destination.name}-sound-data')
+        return tuple(root / path.relative_to('/') for path in (SYSTEM_DATA, LOCAL_DATA))
+    return SYSTEM_DATA, LOCAL_DATA
+
+
+@contextmanager
+def open_directory(path, parent=None):
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    try:
+        yield descriptor
+    finally:
+        os.close(descriptor)
+
+
+@contextmanager
+def open_directory_path(path, *, trusted=False, test_mode=False):
+    # Walk from / since O_NOFOLLOW only applies to the last component of open().
+    if not path.is_absolute() or '..' in path.parts:
+        raise ValueError(f'Invalid directory path: {path}')
+    with ExitStack() as stack:
+        directory = None
+        for part in path.parts:
+            directory = stack.enter_context(open_directory(part, directory))
+            if trusted and not test_mode:
+                info = os.fstat(directory)
+                if info.st_uid != 0 or info.st_mode & 0o022:
+                    raise PermissionError(f'Untrusted system directory: {path}')
+        yield directory
+
+
+@contextmanager
+def open_regular_at(directory, name):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(name, flags, dir_fd=directory), 'rb') as contents:
+        info = os.fstat(contents.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f'{name!r} is not a regular file')
+        yield contents, info
+
+
+@contextmanager
+def greeter_operation_lock(path, test_mode):
+    # The lock file stays in place across install and removal.
+    if test_mode:
+        reject_linked_parents(path)
+        path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    with open_directory_path(path.parent, trusted=True, test_mode=test_mode) as directory:
+        flags = os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+        descriptor = os.open(path.name, flags, 0o600, dir_fd=directory)
+        try:
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+                raise PermissionError('unexpected greeter operation lock ownership or permissions')
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(descriptor)
+
+
+def copy_sound_file(directory, name, target, test_mode):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(name, flags, dir_fd=directory), 'rb') as contents:
+        if not stat.S_ISREG(os.fstat(contents.fileno()).st_mode):
+            raise ValueError(f'Invalid bundled sound theme file: {name}')
+        with target.open('xb') as output:
+            shutil.copyfileobj(contents, output)
+    target.chmod(0o644)
+    if not test_mode:
+        os.chown(target, 0, 0)
+
+
+def regular_file(path):
+    try:
+        return stat.S_ISREG(path.lstat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
+def safe_system_file(path, owner=0, file_type=stat.S_ISREG):
+    try:
+        info = path.lstat()
+        return file_type(info.st_mode) and info.st_uid == owner and not info.st_mode & 0o022
+    except FileNotFoundError:
+        return False
+
+
+def trusted_system_file(path):
+    return all(safe_system_file(parent, 0, stat.S_ISDIR) for parent in reversed(path.parents)) and safe_system_file(path)
+
+
+def bundle_paths(destination, test_mode):
+    # Test system paths live alongside the extension, which is replaced as a unit.
+    root = destination.with_name(f'{destination.name}-system') if test_mode else Path('/')
+    entrypoint = root / ADMIN_ENTRYPOINT.relative_to('/')
+    return entrypoint.with_name('andromeda'), entrypoint, root / 'usr/share/polkit-1/actions' / POLICY_NAME
+
+
+def wifi_direct_rule_path(destination, test_mode):
+    root = destination.with_name(f'{destination.name}-system') if test_mode else Path('/')
+    return root / 'etc/polkit-1/rules.d' / WIFI_DIRECT_RULE
+
+
+def browser_paths(destination, test_mode):
+    root = destination.with_name(f'{destination.name}-system') if test_mode else Path('/')
+    archive = root / BROWSER_DIR.relative_to('/') / CRX_NAME
+    return SimpleNamespace(
+        archive=archive, marker=archive.with_name(BROWSER_MARKER),
+        packaged=root / PACKAGED_CRX.relative_to('/'), wrapper=root / BROWSER_WRAPPER.relative_to('/'),
+        manifests=[root / directory / f'{CHROMIUM_ID}.json' for directory in EXTERNAL_EXTENSION_DIRS],
+    )
+
+
+def browser_file(path, test_mode):
+    reject_linked_parents(path)
+    if not os.path.lexists(path):
+        return None
+    if not (regular_file(path) if test_mode else trusted_system_file(path)):
+        raise ValueError(f'Unexpected file or permissions: {path}')
+    return path.read_bytes()
+
+
+def browser_ownership(paths, test_mode):
+    try:
+        state = json.loads(browser_file(paths.marker, test_mode) or 'null')
+    except (UnicodeError, ValueError):
+        return None
+    if (not isinstance(state, dict) or state.get('owner') != 'andromeda-admin' or
+            not isinstance(state.get('version'), str) or
+            not isinstance(state.get('sha256'), str) or not re.fullmatch(r'[a-f0-9]{64}', state['sha256'])):
+        return None
+    return state
+
+
+def browser_status(paths, test_mode, as_json):
+    result = {'installed': False, 'packageOwned': False, 'version': None}
+    for path, packaged in ((paths.packaged, True), (paths.archive, False)):
+        try:
+            archive = browser_file(path, test_mode)
+            manifests = [json.loads(browser_file(path, test_mode) or '{}') for path in paths.manifests]
+        except (UnicodeError, ValueError):
+            continue
+        if archive is None:
+            continue
+        state = None if packaged else browser_ownership(paths, test_mode)
+        if not packaged and (state is None or crx_digest(archive) != state['sha256']):
+            continue
+        if not isinstance(manifests[0], dict):
+            continue
+        version = manifests[0].get('external_version')
+        expected = external_manifest(PACKAGED_CRX if packaged else BROWSER_DIR / CRX_NAME, version)
+        if isinstance(version, str) and (packaged or version == state['version']) and all(
+                manifest == expected for manifest in manifests):
+            result = {'installed': True, 'packageOwned': packaged, 'version': version}
+            break
+    if as_json:
+        print(json.dumps(result))
+    else:
+        print(f'Andromeda Stash: installed (version {result["version"]})' if result['installed']
+              else 'Andromeda Stash: not installed')
+
+
+def stage_browser(transaction, paths, test_mode, source=None):
+    if source is not None and browser_file(paths.wrapper, test_mode) is not None:
+        return False
+    state = browser_ownership(paths, test_mode)
+    if source is None and state is None:
+        return False
+    data = version = None
+    if source is not None:
+        artifact = source / CRX_NAME
+        if not artifact.is_file():
+            return False
+        version = manifest_version(source, 'chromium')
+        data = verify_package(source, 'chromium', artifact)
+    if data is not None:
+        for file in (paths.archive, paths.marker, *paths.manifests):
+            reject_linked_parents(file)
+            if not test_mode:
+                for parent in file.parents:
+                    if os.path.lexists(parent) and not safe_system_file(parent, 0, stat.S_ISDIR):
+                        raise PermissionError(f'Untrusted browser install directory: {parent}')
+        if state is None and os.path.lexists(paths.marker):
+            raise ValueError(f'Refusing to replace an unmanaged browser ownership marker: {paths.marker}')
+    try:
+        current = browser_file(paths.archive, test_mode)
+    except ValueError:
+        if data is not None:
+            raise
+        current = None
+    owned = current is not None and state is not None and crx_digest(current) == state['sha256']
+    if current is not None and not owned and data is not None:
+        raise ValueError(f'Refusing to replace an unmanaged browser archive: {paths.archive}')
+    update = data is not None and (not owned or current != data or state['version'] != version)
+    manifests = []
+    for file in paths.manifests:
+        try:
+            existing = browser_file(file, test_mode)
+            matches = state is not None and existing is not None and json.loads(existing) == external_manifest(
+                BROWSER_DIR / CRX_NAME, state['version'])
+        except (UnicodeError, ValueError):
+            if data is not None:
+                raise
+            continue
+        if data is None:
+            if matches:
+                transaction.delete(file)
+        elif existing is not None and not matches:
+            raise ValueError(f'Refusing to replace an unmanaged browser manifest: {file}')
+        else:
+            wanted = json.dumps(external_manifest(BROWSER_DIR / CRX_NAME, version)) + '\n'
+            if existing != wanted.encode():
+                manifests.append((file, wanted))
+    if data is None:
+        if owned:
+            transaction.delete(paths.archive)
+        transaction.delete(paths.marker)
+    else:
+        if update:
+            transaction.stage_file(paths.archive, data)
+        for file, wanted in manifests:
+            transaction.stage_file(file, wanted)
+        if update:
+            transaction.stage_file(paths.marker, json.dumps(
+                {'owner': 'andromeda-admin', 'version': version, 'sha256': crx_digest(data)}) + '\n')
+    return True
+
+
+def browser_command(action, destination, source, test_mode):
+    paths = browser_paths(destination, test_mode)
+    lock = (destination.with_name(f'{destination.name}-greeter.lock') if test_mode else GREETER_OPERATION_LOCK)
+    with greeter_operation_lock(lock, test_mode), Transaction() as transaction:
+        if action == 'install':
+            if not os.path.lexists(source / 'browser' / CRX_NAME):
+                print(f'SKIP: {CRX_NAME} is absent')
+                return
+            with tempfile.TemporaryDirectory(prefix='andromeda-browser-') as scratch:
+                copy_extension_tree_as_user((source / 'browser').resolve(strict=True), Path(scratch), test_mode)
+                stage_browser(transaction, paths, test_mode, Path(scratch))
+        else:
+            removed = stage_browser(transaction, paths, test_mode)
+        transaction.apply()
+        if action == 'remove' and removed:
+            # The directory can contain an unrelated file.
+            with suppress(OSError):
+                paths.archive.parent.rmdir()
+
+
+@contextmanager
+def wifi_direct_rule_lock(rule, *, create=False):
+    reject_linked_parents(rule)
+    if create:
+        rule.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    try:
+        descriptor = os.open(rule.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        yield
+        return
+    try:
+        # Serialize with the explicit grant/revoke action.
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def migrate_wifi_direct_rule(rule, owner, cleanup_pending, *, test_mode, transaction=None):
+    with wifi_direct_rule_lock(rule) if transaction is None else nullcontext():
+        try:
+            info = rule.lstat()
+        except FileNotFoundError:
+            return
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != owner or info.st_mode & 0o022:
+            raise ValueError('Unexpected Quick Share rule ownership or permissions')
+        with rule.open('rb') as installed:
+            versioned = re.fullmatch(WIFI_DIRECT_GRANT_VERSION, installed.readline())
+        if not versioned:
+            if test_mode:
+                reject_linked_parents(cleanup_pending)
+                cleanup_pending.parent.mkdir(mode=0o700, exist_ok=True)
+            pending = os.open(cleanup_pending, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+            os.close(pending)
+            # Use the station helper shipped with this admin helper. During a
+            # checkout upgrade the installed bundle can still be from Rev 3.
+            station_helper = (Path('/usr/libexec/andromeda') / WIFI_DIRECT_HELPER
+                              if PATHS and not test_mode else HELPER.with_name(WIFI_DIRECT_HELPER))
+            try:
+                cleanup = subprocess.run([str(station_helper), 'del'],
+                                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                         stderr=subprocess.DEVNULL, env={'LC_ALL': 'C'}, cwd='/',
+                                         timeout=8, check=False)
+                cleaned = cleanup.returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                cleaned = False
+            if transaction is None:
+                rule.unlink()
+            else:
+                transaction.delete(rule)
+                transaction.apply()
+            if cleaned:
+                cleanup_pending.unlink()
+            print('Removed legacy Quick Share permission')
+            if not cleaned:
+                print('Legacy Quick Share Wi-Fi cleanup could not be confirmed', file=sys.stderr)
+
+
+def bundle_owned(bundle, test_mode):
+    try:
+        directory = bundle.lstat()
+        if not stat.S_ISDIR(directory.st_mode):
+            return False
+        if has_package_paths(bundle):
+            return False
+        marker = (bundle / BUNDLE_MARKER).lstat()
+    except FileNotFoundError:
+        return False
+    owner = os.geteuid() if test_mode else 0
+    return stat.S_ISREG(marker.st_mode) and all(
+        info.st_uid == owner and not (info.st_mode & 0o022) for info in (directory, marker))
+
+
+def has_package_paths(directory):
+    return not directory.is_symlink() and os.path.lexists(directory / 'paths.json')
+
+
+def check_bundle_bootstrap(bundle, entrypoint):
+    if 'PKEXEC_UID' not in os.environ:
+        return
+    # A present bundle directory also covers any marker it contains.
+    for path in (bundle, entrypoint):
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            raise PermissionError(BUNDLE_REPAIR) from error
+        raise PermissionError(BUNDLE_REPAIR)
+
+
+@contextmanager
+def bundle_update(paths, enabled, *, lock_existing=False):
+    if not enabled and not lock_existing:
+        yield
+        return
+    bundle, entrypoint, _ = paths
+    for path in paths:
+        reject_linked_parents(path)
+    parent = bundle.parent
+    if enabled:
+        mask = os.umask(0o022)
+        try:
+            parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        finally:
+            os.umask(mask)
+    try:
+        descriptor = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        if enabled:
+            raise
+        yield
+        return
+    # Hold the lock through activation so two first installs cannot both bootstrap.
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        if enabled:
+            check_bundle_bootstrap(bundle, entrypoint)
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def stage_bundle(transaction, paths, test_mode):
+    bundle, entrypoint, policy = paths
+    if has_package_paths(bundle):
+        return
+    # Use the invoking checkout to populate the bundle.
+    checkout = HELPER.parent.parent
+    mask = os.umask(0o022)
+    try:
+        stage = transaction.stage_directory(bundle)
+        link = transaction.stage_file(entrypoint, '')
+        staged_policy = transaction.stage_file(policy, '')
+    finally:
+        os.umask(mask)
+    for relative in BUNDLE_FILES:
+        original = checkout / relative
+        target = stage / original.name
+        shutil.copyfile(original, target)
+        target.chmod(0o755 if target.name == ADMIN_ENTRYPOINT.name else 0o644)
+    for name, mode in WIFI_DIRECT_BUNDLE.items():
+        shutil.copyfile(HELPER.with_name(name), stage / name)
+        (stage / name).chmod(mode)
+    marker = stage / BUNDLE_MARKER
+    marker.write_text('Installed by andromeda-admin.\n', encoding='utf-8')
+    marker.chmod(0o644)
+    link.unlink()
+    link.symlink_to((bundle / HELPER.name).relative_to(entrypoint.parent))
+    run_command([sys.executable, '-I', str(checkout / 'packaging/policy.py'),
+                 str(HELPER.with_name(POLICY_NAME)), str(staged_policy), str(ADMIN_ENTRYPOINT)])
+    if not test_mode:
+        for path in (stage, *stage.iterdir(), link, staged_policy):
+            os.chown(path, 0, 0, follow_symlinks=False)
+        stage.chmod(0o755)
+
+
+def wifi_direct_paths(destination, test_mode):
+    bundle, _, policy = bundle_paths(destination, test_mode)
+    if PATHS and not test_mode:
+        policy = DEST.parents[2] / 'polkit-1/actions' / POLICY_NAME
+    root = destination.with_name(f'{destination.name}-system') if test_mode else Path('/')
+    return (bundle, policy, wifi_direct_rule_path(destination, test_mode),
+            root / WIFI_DIRECT_DROP_IN.relative_to('/'),
+            root / WIFI_DIRECT_CLEANUP_PENDING.relative_to('/'))
+
+
+def reload_wifi_direct(test_mode):
+    if not test_mode:
+        run_command(['/usr/bin/nmcli', 'general', 'reload', 'conf'])
+
+
+def restore_wifi_direct_config(test_mode):
+    try:
+        reload_wifi_direct(test_mode)
+    except (OSError, RuntimeError) as error:
+        print(f'Cannot reload restored NetworkManager configuration: {error}', file=sys.stderr)
+
+
+@contextmanager
+def uninstall_wifi_direct(destination, test_mode):
+    _, _, rule, drop_in, _ = wifi_direct_paths(destination, test_mode)
+    changed = False
+    try:
+        with wifi_direct_rule_lock(rule), Transaction() as transaction:
+            try:
+                if test_mode:
+                    reject_linked_parents(drop_in)
+                else:
+                    for parent in reversed(drop_in.parents):
+                        info = parent.lstat()
+                        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+                            raise ValueError(f'Untrusted system path: {parent}')
+                info = drop_in.lstat()
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+                    raise ValueError(f'Untrusted NetworkManager drop-in: {drop_in}')
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError) as error:
+                print(f'Warning: leaving NetworkManager drop-in in place: {error}', file=sys.stderr)
+            else:
+                transaction.delete(drop_in)
+                transaction.apply()
+                changed = True
+                reload_wifi_direct(test_mode)
+            yield
+    except (OSError, ValueError, RuntimeError):
+        if changed:
+            restore_wifi_direct_config(test_mode)
+        raise
+
+
+@contextmanager
+def wifi_direct_permission(rule, station, template, pending, owner, test_mode, uid, grant_contents, setup):
+    with Transaction() as migration, Transaction() as permission:
+        # Recognize the exact pre-versioned grant shipped in spec 60 3C Rev 3.
+        # Setup only migrates it for its original account.
+        legacy = False
+        if setup and (safe_system_file(rule, owner) if test_mode else trusted_system_file(rule)):
+            contents = rule.read_bytes()
+            uid_check = f'=== "{uid}"'.encode('ascii')
+            legacy = uid_check in contents and hashlib.sha256(
+                contents.replace(uid_check, b'=== "@INSTALL_UID@"')).hexdigest() == (
+                '4039d29e847d18cb4230615e7357bfca39a2f1fd9dcd607fe4988fe2637b4a51')
+        if not setup or legacy:
+            migrate_wifi_direct_rule(rule, owner, pending, test_mode=test_mode, transaction=migration)
+        if uid is not None:
+            contents = grant_contents(uid, rule, station, template, owner=owner, test_mode=test_mode)
+            if contents is not None:
+                stage = permission.stage_file(rule, contents)
+                if not test_mode:
+                    os.chown(stage, 0, 0)
+                permission.apply()
+        yield
+
+
+def wifi_direct_sudo_uid():
+    caller = os.environ.get('SUDO_UID', '')
+    if not re.fullmatch(r'[1-9][0-9]{0,9}', caller) or int(caller) >= 2**32 - 1:
+        raise ValueError('Cannot resolve the requesting account')
+    uid = int(caller)
+    try:
+        pwd.getpwuid(uid)
+    except KeyError as error:
+        raise ValueError('Cannot resolve the requesting account') from error
+    return uid
+
+
+@contextmanager
+def wifi_direct_install(destination, test_mode, *, bootstrap, grant, setup=False):
+    paths = bundle_paths(destination, test_mode)
+    bundle, policy, rule, drop_in, pending = wifi_direct_paths(destination, test_mode)
+    owner = os.geteuid() if test_mode else 0
+    changed = False
+    try:
+        with bundle_update(paths, bootstrap, lock_existing=True), \
+                ExitStack() as locks, Transaction() as transaction, Transaction() as config, \
+                ExitStack() as permission:
+            warning = None
+            try:
+                locks.enter_context(wifi_direct_rule_lock(rule, create=grant))
+            except (OSError, ValueError):
+                if not setup:
+                    raise
+                warning = WIFI_DIRECT_GRANT_WARNING
+            for path in (bundle / WIFI_DIRECT_HELPER, policy, drop_in):
+                reject_linked_parents(path)
+            if bootstrap and not has_package_paths(bundle):
+                stage_bundle(transaction, paths, test_mode)
+                # A repeat install keeps the inodes when all bundle files match.
+                staged, link, staged_policy = (stage for _, stage in transaction.replacements)
+                if (bundle_owned(bundle, test_mode) and sorted(path.name for path in bundle.iterdir()) ==
+                        sorted(path.name for path in staged.iterdir()) and
+                        all(safe_system_file(bundle / file.name, owner) and
+                            (bundle / file.name).stat().st_mode == file.stat().st_mode and
+                            (bundle / file.name).read_bytes() == file.read_bytes() for file in staged.iterdir()) and
+                        paths[1].is_symlink() and paths[1].lstat().st_uid == owner and
+                        paths[1].readlink() == link.readlink() and safe_system_file(policy, owner) and
+                        stat.S_IMODE(policy.stat().st_mode) == 0o644 and
+                        policy.read_bytes() == staged_policy.read_bytes()):
+                    for _, stage in transaction.replacements:
+                        transaction.cleanup(stage)
+                    transaction.replacements.clear()
+            transaction.apply()
+            station = bundle / WIFI_DIRECT_HELPER
+            access = bundle / WIFI_DIRECT_ACCESS
+            template = bundle / WIFI_DIRECT_RULE
+            trusted = (lambda path: safe_system_file(path, owner)) if test_mode else trusted_system_file
+            if not all(trusted(path) for path in (station, access, template, policy)):
+                raise ValueError('The Quick Share Wi-Fi Direct helper bundle is incomplete')
+            uid = grant_contents = None
+            if grant:
+                access_module = runpy.run_path(str(access))
+                try:
+                    grant_contents = access_module['grant_contents']
+                    grant_uid = access_module['requesting_uid'] if setup else wifi_direct_sudo_uid
+                except KeyError as error:
+                    raise ValueError(WIFI_DIRECT_REPAIR) from error
+                if not warning:
+                    try:
+                        uid = grant_uid()
+                    except ValueError:
+                        if not setup:
+                            raise
+                        warning = WIFI_DIRECT_GRANT_WARNING
+            contents = runpy.run_path(str(station))['DROP_IN_CONTENTS']
+            existing = safe_system_file(drop_in, owner)
+            if os.path.lexists(drop_in) and not existing:
+                raise ValueError(f'Untrusted NetworkManager drop-in: {drop_in}')
+            if not existing or drop_in.read_bytes() != contents or stat.S_IMODE(drop_in.stat().st_mode) != 0o644:
+                stage = config.stage_file(drop_in, contents.decode('ascii'))
+                if not test_mode:
+                    os.chown(stage, 0, 0)
+                config.apply()
+                changed = True
+            reload_wifi_direct(test_mode)
+            if not warning:
+                try:
+                    permission.enter_context(wifi_direct_permission(
+                        rule, station, template, pending, owner, test_mode, uid, grant_contents, setup))
+                except (OSError, ValueError, RuntimeError):
+                    if not setup:
+                        raise
+                    warning = WIFI_DIRECT_GRANT_WARNING
+            yield warning
+    except (OSError, ValueError, RuntimeError):
+        if changed:
+            restore_wifi_direct_config(test_mode)
+        raise
+
+
+def install_greeter_sound_theme(source, data_roots, test_mode):
+    system, local = data_roots
+    system_theme = system / SOUND_THEME
+    if (not system_theme.is_symlink() and regular_file(system_theme / 'index.theme') and
+            not regular_file(system_theme / SOUND_MARKER)):
+        return
+    root = system
+    if not test_mode and os.statvfs(system).f_flag & os.ST_RDONLY:
+        if local not in greeter_data_dirs():
+            raise ValueError(f'Cannot confirm {local} is in the greeter data path')
+        root = local
+    target = root / SOUND_THEME
+    reject_linked_parents(target)
+    linked = target.is_symlink()
+    if linked or (target.exists() and not regular_file(target / SOUND_MARKER)):
+        if not linked and regular_file(target / 'index.theme'):
+            return
+        raise ValueError(f'Cannot install over an existing sound theme directory: {target}')
+
+    with Transaction() as transaction:
+        stage = transaction.stage_directory(target)
+        stereo = stage / 'stereo'
+        stereo.mkdir()
+        stereo.chmod(0o755)
+        if not test_mode:
+            os.chown(stage, 0, 0)
+            os.chown(stereo, 0, 0)
+        # Open each directory and file relative to a descriptor. The checkout
+        # can be user-writable, and a link must never supply system theme data.
+        with open_directory(source) as checkout, open_directory('sounds', checkout) as sounds, \
+                open_directory(SOUND_THEME.name, sounds) as theme, open_directory('stereo', theme) as files:
+            for name in ('index.theme', 'index.theme.license'):
+                copy_sound_file(theme, name, stage / name, test_mode)
+            for name in os.listdir(files):
+                if SOUND_FILES.fullmatch(name) and stat.S_ISREG(os.stat(name, dir_fd=files,
+                                                                        follow_symlinks=False).st_mode):
+                    copy_sound_file(files, name, stereo / name, test_mode)
+        marker = stage / SOUND_MARKER
+        marker.write_text('Andromeda bundled sound theme\n', encoding='utf-8')
+        marker.chmod(0o644)
+        if not test_mode:
+            os.chown(marker, 0, 0)
+        transaction.apply()
+        if not test_mode and shutil.which('restorecon'):
+            run_command(['restorecon', '-R', str(target)])
+    return root
+
+
+def remove_greeter_sound_theme(transaction, data_roots):
+    for root in data_roots:
+        theme = root / SOUND_THEME
+        if any(parent.is_symlink() for parent in (*theme.parents, theme)):
+            continue
+        if regular_file(theme / SOUND_MARKER):
+            transaction.delete(theme)
+
+
+def read_key(path, key):
+    try:
+        values = [line[len(key) + 1:] for line in path.read_text(encoding='utf-8').splitlines()
+                  if line.startswith(f'{key}=')]
+        return values[-1] if values else ''
+    except FileNotFoundError:
+        return ''
+
+
+def current(key):
+    file = next((path for path in [DCONF, *LEGACY_DCONFS] if path.exists()), DCONF)
+    return read_key(file, key) or 'true'
+
+
+def dconf_contents(hide_volume, cursor=(None, None), *, test_mode=False):
+    value = '[]'
+    if not test_mode:
+        result = subprocess.run(
+            ['dconf', 'read', '-d', '/org/gnome/shell/enabled-extensions'],
+            env={**os.environ, 'DCONF_PROFILE': 'gdm'}, capture_output=True, text=True, check=False)
+        value = result.stdout.strip() if result.returncode == 0 else ''
+        value = value or read_key(DCONF, 'enabled-extensions') or '[]'
+    if value.startswith('@as '):
+        value = value[4:]
+    try:
+        extensions = ast.literal_eval(value)
+    except (ValueError, SyntaxError) as error:
+        raise ValueError(f'Cannot parse the greeter enabled-extensions: {value}') from error
+    if not isinstance(extensions, list) or any(not isinstance(item, str) for item in extensions):
+        raise ValueError(f'Invalid greeter enabled-extensions: {value}')
+    if UUID not in extensions:
+        extensions.append(UUID)
+    contents = (f'[org/gnome/shell]\nenabled-extensions={extensions!r}\n\n'
+                '[org/gnome/shell/extensions/andromeda]\n'
+                f'status-icons-hide-volume={hide_volume}\nclock-left-enabled=true\n\n'
+                "[org/gnome/desktop/sound]\ntheme-name='andromeda-os'\n")
+    theme, size = cursor
+    if theme is not None or size is not None:
+        contents += '\n[org/gnome/desktop/interface]\n'
+        if theme is not None:
+            contents += f"cursor-theme='{theme}'\n"
+        if size is not None:
+            contents += f'cursor-size={size}\n'
+    return contents
+
+
+@contextmanager
+def open_regular_asset(path):
+    # NONBLOCK lets fstat reject a FIFO without waiting for a writer.
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), 'rb') as asset:
+        info = os.fstat(asset.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError('not a regular file')
+        yield asset, info.st_size
+
+
+def wallpaper_is_image(data):
+    if data.startswith((b'\x89PNG\r\n\x1a\n', b'\xff\xd8\xff', b'\xff\x0a', b'\0\0\0\x0cJXL \r\n\x87\n')):
+        return True
+    if data.startswith(b'RIFF') and data[8:12] == b'WEBP':
+        return True
+    if data[4:8] == b'ftyp':
+        size = int.from_bytes(data[:4], 'big')
+        header = 8
+        if size == 1:
+            size = int.from_bytes(data[8:16], 'big')
+            header = 16
+        elif size == 0:
+            size = len(data)
+        if header + 8 <= size <= len(data) and size % 4 == 0:
+            return data[header:header + 4] in HEIF_BRANDS or any(
+                data[offset:offset + 4] in HEIF_BRANDS for offset in range(header + 8, size, 4))
+    return bool(SVG_START.match(data, 0, 4096))
+
+
+def read_greeter_assets(export, user):
+    if os.getuid() == 0 or os.geteuid() == 0:
+        raise PermissionError('Greeter exports must be read as the installing user')
+    installer = HELPER.with_name('install-greeter-assets.js')
+    if HELPER.parent.name == 'helper':
+        installer = HELPER.parent.parent / 'tools/install-greeter-assets.js'
+    environment = {'HOME': user.pw_dir, 'USER': user.pw_name}
+    if 'PATH' in os.environ:
+        environment['PATH'] = os.environ['PATH']
+    try:
+        with open_regular_asset(export) as (asset, _):
+            result = subprocess.run(['gjs', '-m', str(installer), '--validate'],
+                                    env=environment, stdin=asset, capture_output=True, check=False)
+    except (FileNotFoundError, NotADirectoryError) as error:
+        if error.filename == os.fspath(export):
+            return b'', b''
+        raise
+    if result.returncode:
+        raise RuntimeError(result.stderr.decode(errors='replace').strip() or 'Greeter palette validation failed')
+    validated = json.loads(result.stdout)
+    if validated is None:
+        # Keep an invalid cache distinct from an absent export across the pipe.
+        return b'null\n', b''
+    palette, wallpaper_uri = validated
+    wallpaper = b''
+    try:
+        if re.search(r'[\x00-\x1f\x7f]', wallpaper_uri):
+            raise ValueError('unescaped control character in file URI')
+        uri = urlsplit(wallpaper_uri)
+        if uri.scheme != 'file' or uri.netloc.lower() not in ('', 'localhost') or not uri.path.startswith('/'):
+            raise ValueError('not a local file URI')
+        if re.search(r'%(?![0-9a-fA-F]{2})', uri.path):
+            raise ValueError('invalid percent escape in file URI')
+        with open_regular_asset(unquote_to_bytes(uri.path)) as (asset, size):
+            if size > MAX_WALLPAPER_SIZE:
+                raise ValueError('file exceeds 64 MiB')
+            data = asset.read(MAX_WALLPAPER_SIZE + 1)
+            if len(data) > MAX_WALLPAPER_SIZE:
+                raise ValueError('file exceeds 64 MiB')
+        if not wallpaper_is_image(data):
+            raise ValueError('unrecognized image format')
+        # Check the same bytes that will be copied, under the installing user's uid.
+        with tempfile.TemporaryDirectory(prefix='andromeda-greeter-') as directory:
+            image = Path(directory) / 'wallpaper'
+            image.write_bytes(data)
+            result = subprocess.run(['gjs', '-m', str(installer), '--check-image', str(image)],
+                                    env=environment, capture_output=True, timeout=5, check=False)
+        if result.returncode:
+            raise ValueError('invalid or oversized image')
+        wallpaper = data
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        print(f'Wallpaper unavailable; keeping the stock greeter background: {error}', file=sys.stderr, flush=True)
+    return json.dumps(palette, separators=(',', ':')).encode() + b'\n', wallpaper
+
+
+def drop_greeter_reader_privileges(uid, gid):
+    if os.getuid() != uid or os.geteuid() != uid:
+        os.setgroups([])
+        os.setgid(gid)
+        os.setuid(uid)
+    if os.getuid() != uid or os.geteuid() != uid:
+        raise PermissionError('Could not switch to the installing user')
+
+
+def read_greeter_assets_as_user(user):
+    read_fd, write_fd = os.pipe()
+    with os.fdopen(read_fd, 'rb') as reader, os.fdopen(write_fd, 'wb') as writer:
+        pid = os.fork()
+        if pid == 0:
+            status = 1
+            try:
+                reader.close()
+                drop_greeter_reader_privileges(user.pw_uid, user.pw_gid)
+                export = Path(user.pw_dir) / '.cache/andromeda/greeter-palette.json'
+                palette, wallpaper = read_greeter_assets(export, user)
+                writer.write(palette)
+                writer.write(wallpaper)
+                writer.close()
+                status = 0
+            except (OSError, ValueError, RuntimeError) as error:
+                print(f'Cannot read greeter assets: {error}', file=sys.stderr, flush=True)
+            finally:
+                os._exit(status)
+
+        writer.close()
+        try:
+            # The pipe contains one JSON line followed by the raw image bytes.
+            palette = reader.readline(MAX_VALIDATED_PALETTE_SIZE + 1)
+            wallpaper = reader.read(MAX_WALLPAPER_SIZE + 1)
+        finally:
+            reader.close()
+            _, status = os.waitpid(pid, 0)
+    if status or len(palette) > MAX_VALIDATED_PALETTE_SIZE or len(wallpaper) > MAX_WALLPAPER_SIZE:
+        raise RuntimeError('Could not receive greeter assets from the installing user')
+    return palette, wallpaper
+
+
+class ExtensionTreeError(RuntimeError):
+    pass
+
+
+class ExtensionTreeMember(tarfile.TarInfo):
+    def create_ustar_header(self, info, encoding, errors):
+        # Longer directories need room in the name field for the basename.
+        # The directory type flag makes the trailing slash optional.
+        if self.isdir() and len(self.name.encode(encoding, errors)) > tarfile.LENGTH_PREFIX:
+            info['name'] = self.name
+        try:
+            return super().create_ustar_header(info, encoding, errors)
+        except ValueError as error:
+            raise ValueError(f'{self.name!r}: cannot write USTAR header: {error}') from error
+
+
+def write_extension_tree(source, writer):
+    with tarfile.open(fileobj=writer, mode='w|', format=tarfile.USTAR_FORMAT) as archive:
+        for relative, directory in tree_entries(source):
+            member = ExtensionTreeMember(relative.as_posix())
+            if directory:
+                member.type = tarfile.DIRTYPE
+                archive.addfile(member)
+            else:
+                with os.fdopen(os.open(source / relative, os.O_RDONLY | os.O_NONBLOCK), 'rb') as contents:
+                    info = os.fstat(contents.fileno())
+                    if not stat.S_ISREG(info.st_mode):
+                        raise ValueError(f'{relative}: not a regular file')
+                    member.size = info.st_size
+                    member.mode = info.st_mode & 0o111
+                    archive.addfile(member, contents)
+
+
+def read_tree_archive(reader, *, label, types, max_members, max_bytes):
+    total = 0
+    end = bytes(tarfile.BLOCKSIZE)
+    for count in range(max_members + 1):
+        header = reader.read(tarfile.BLOCKSIZE)
+        if header == end:
+            if reader.read(tarfile.BLOCKSIZE) != end:
+                raise ValueError(f'Incomplete {label} archive terminator')
+            padding = reader.read(tarfile.RECORDSIZE)
+            if len(padding) == tarfile.RECORDSIZE or len(padding) % tarfile.BLOCKSIZE or any(padding):
+                raise ValueError(f'Invalid data after the {label} archive')
+            return
+        if len(header) != tarfile.BLOCKSIZE:
+            raise ValueError(f'Truncated {label} archive header')
+
+        # Inspect the physical header before tarfile can interpret extensions or normalize names.
+        kind = header[156:157]
+        if kind not in types:
+            raise ValueError(f'Unsupported member type in the {label} archive')
+        member = tarfile.TarInfo.frombuf(header, tarfile.ENCODING, 'surrogateescape')
+        prefix = header[345:500].rstrip(b'\0')
+        name = os.fsdecode(header[:100].rstrip(b'\0'))
+        if prefix:
+            name = os.fsdecode(prefix) + '/' + name
+        if kind == tarfile.DIRTYPE:
+            name = name.removesuffix('/')  # The split can leave the name field empty.
+        if '\0' in name or '\\' in name or any(part in ('', '.', '..') for part in name.split('/')):
+            raise ValueError(f'Invalid {label} archive path: {name!r}')
+        if count == max_members:
+            raise ValueError(f'{label.capitalize()} archive exceeds {max_members:,} members')
+        if member.size < 0 or member.mode < 0 or (kind != tarfile.REGTYPE and member.size):
+            raise ValueError(f'Invalid {label} archive member: {name!r}')
+        total += member.size
+        if total > max_bytes:
+            raise ValueError(f'{label.capitalize()} archive exceeds {max_bytes // (1024 * 1024)} MiB of file data')
+        yield name, member, header
+        padding = -member.size % tarfile.BLOCKSIZE
+        if reader.read(padding) != bytes(padding):
+            raise ValueError(f'Invalid {label} archive padding: {name!r}')
+
+
+def unpack_extension_tree(reader, destination):
+    entries = {}
+    for name, member, _ in read_tree_archive(
+            reader, label='extension', types=(tarfile.DIRTYPE, tarfile.REGTYPE),
+            max_members=MAX_EXTENSION_MEMBERS, max_bytes=MAX_EXTENSION_BYTES):
+        kind = member.type
+        if excluded(name):
+            raise ValueError(f'Invalid extension archive path: {name!r}')
+        parent, _, leaf = name.rpartition('/')
+        if name in entries:
+            raise ValueError(f'Duplicate extension archive path: {name!r}')
+        if parent and entries.get(parent) != tarfile.DIRTYPE:
+            raise ValueError(f'Missing parent directory for extension archive path: {name!r}')
+        with open_directory(destination / parent) as directory:
+            if kind == tarfile.DIRTYPE:
+                os.mkdir(leaf, mode=0o755, dir_fd=directory)
+                os.chmod(leaf, 0o755, dir_fd=directory)
+            else:
+                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+                with os.fdopen(os.open(leaf, flags, 0o644, dir_fd=directory), 'wb') as output:
+                    tarfile.copyfileobj(reader, output, member.size)
+                    os.fchmod(output.fileno(), 0o644 | (member.mode & 0o111))
+        entries[name] = kind
+
+
+def copy_extension_tree_as_user(source, destination, test_mode):
+    destination = destination.resolve()
+    if destination.is_relative_to(source) or source.is_relative_to(destination):
+        raise ValueError('Source and destination trees must not overlap')
+    try:
+        uid = 0 if test_mode else int(os.environ.get('PKEXEC_UID') or os.environ.get('SUDO_UID') or '0')
+        user = pwd.getpwuid(uid) if uid else None
+    except (KeyError, ValueError, OverflowError) as error:
+        raise ValueError('Cannot resolve the installing user') from error
+
+    read_fd, write_fd = os.pipe()
+    with os.fdopen(read_fd, 'rb') as reader, os.fdopen(write_fd, 'wb') as writer:
+        pid = os.fork()
+        if pid == 0:
+            status = 1
+            try:
+                reader.close()
+                if user is not None:
+                    drop_greeter_reader_privileges(user.pw_uid, user.pw_gid)
+                write_extension_tree(source, writer)
+                writer.close()
+                status = 0
+            except (OSError, ValueError, RuntimeError, tarfile.TarError) as error:
+                print(f'Cannot read extension tree: {error}', file=sys.stderr, flush=True)
+            finally:
+                os._exit(status)
+
+        writer.close()
+        try:
+            unpack_extension_tree(reader, destination)
+        except BaseException:
+            # Closing the pipe cannot interrupt a child blocked reading the source.
+            with suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+            raise
+        finally:
+            reader.close()
+            _, status = os.waitpid(pid, 0)
+    if status:
+        raise RuntimeError('Could not receive the extension tree from the installing user')
+
+
+def clear_greeter_assets(destination):
+    for name in ('palette.json', 'wallpaper'):
+        (destination / name).unlink(missing_ok=True)
+
+
+def validate_shell_theme(theme):
+    if not isinstance(theme, dict):
+        return None
+    seed, style, contrast, light = (theme.get(key) for key in ('seed', 'style', 'contrast', 'light'))
+    if (type(seed) not in (int, float) or not 0 <= seed <= 0xFFFFFFFF or seed != int(seed) or
+            any(not isinstance(name, str) or not re.fullmatch(r'[a-z-]{1,32}', name) for name in (style, contrast)) or
+            not isinstance(light, bool)):
+        return None
+    return {'seed': int(seed), 'style': style, 'contrast': contrast, 'light': light}
+
+
+def validate_greeter_palette(line):
+    try:
+        palette = json.loads(line.decode('utf-8'))
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(palette, dict) or not GREETER_ROLES <= palette.keys():
+        return None
+    if isinstance(palette.get('version'), bool) or palette.get('version') != 1:
+        return None
+    roles = palette.keys() - {'version', 'blur', 'theme'}
+    if not roles <= GREETER_ROLES | GREETER_OPTIONAL_ROLES or any(
+            not isinstance(palette[role], str) or not GREETER_COLOR.fullmatch(palette[role]) for role in roles):
+        return None
+    if 'blur' in palette and not isinstance(palette['blur'], bool):
+        return None
+    if 'theme' in palette:
+        theme = validate_shell_theme(palette['theme'])
+        if theme is None:
+            return None
+        palette['theme'] = theme
+    palette['version'] = 1
+    return palette
+
+
+def write_greeter_assets(destination, palette, wallpaper):
+    if not palette:
+        print('No session palette export; the greeter will use the stock background and neutral colors.')
+        return
+    # The reader can execute code writable by the installing user.
+    validated = validate_greeter_palette(palette)
+    if validated is None:
+        print('Invalid greeter palette export; the greeter will use the stock background and neutral colors.',
+              file=sys.stderr)
+        return
+    serialized = json.dumps(validated, separators=(',', ':')).encode('utf-8') + b'\n'
+    for name, contents in (('palette.json', serialized), ('wallpaper', wallpaper)):
+        if contents:
+            with (destination / name).open('xb') as output:
+                output.write(contents)
+                os.fchmod(output.fileno(), 0o644)
+    print('Copied greeter palette and available wallpaper. Log out to apply after the GDM hold is lifted.')
+
+
+def copy_greeter_assets(destination):
+    clear_greeter_assets(destination)
+    try:
+        uid = int(os.environ.get('PKEXEC_UID') or os.environ.get('SUDO_UID') or '0')
+        if uid == 0:
+            print('No installing user; the greeter will use the stock background and neutral colors.')
+            return
+        user = pwd.getpwuid(uid)
+    except (KeyError, ValueError, OverflowError) as error:
+        raise ValueError("Cannot resolve the installing user's home") from error
+    write_greeter_assets(destination, *read_greeter_assets_as_user(user))
+
+
+def read_as_installing_user(user, send, receive):
+    read_fd, write_fd = os.pipe()
+    with os.fdopen(read_fd, 'rb') as reader, os.fdopen(write_fd, 'wb') as writer:
+        pid = os.fork()
+        if pid == 0:
+            status = 1
+            try:
+                reader.close()
+                drop_greeter_reader_privileges(user.pw_uid, user.pw_gid)
+                send(writer)
+                writer.close()
+                status = 0
+            except (OSError, ValueError, RuntimeError, tarfile.TarError, subprocess.SubprocessError):
+                pass
+            finally:
+                os._exit(status)
+
+        writer.close()
+        try:
+            data = receive(reader)
+        except BaseException:
+            with suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+            raise
+        finally:
+            reader.close()
+            _, status = os.waitpid(pid, 0)
+    if status:
+        raise ValueError('could not read data as the installing user')
+    return data
+
+
+def greeter_config_home(user):
+    return Path(user.pw_dir) / '.config'
+
+
+def greeter_warning(item, error):
+    print(f'{item}: {" ".join(str(error).splitlines())}', file=sys.stderr, flush=True)
+
+
+def monitors_root_end(data, elements=MONITORS_ELEMENTS):
+    data.decode('utf-8')
+    parser = expat.ParserCreate('UTF-8')
+    root_end = None
+
+    def reject(*_):
+        raise ValueError('DOCTYPE, entity declarations and processing instructions are forbidden')
+
+    def declaration(_version, encoding, _standalone):
+        if encoding and encoding.lower() != 'utf-8':
+            raise ValueError('monitors.xml must use UTF-8')
+
+    def element(name, attributes):
+        nonlocal root_end
+        if elements is not None and name not in elements:
+            raise ValueError(f'unknown monitor element: {name!r}')
+        if root_end is None:
+            if name != 'monitors' or attributes.get('version') != '2':
+                raise ValueError('expected a monitors version 2 root')
+            offset = parser.CurrentByteIndex
+            tag = re.match(br"""<monitors(?:[^"'<>]|"[^"]*"|'[^']*')*>""", data[offset:])
+            if not tag:
+                raise ValueError('invalid monitors root tag')
+            root_end = offset + tag.end()
+
+    parser.StartDoctypeDeclHandler = parser.EntityDeclHandler = parser.ProcessingInstructionHandler = reject
+    parser.XmlDeclHandler = declaration
+    parser.StartElementHandler = element
+    try:
+        parser.Parse(data, True)
+    except expat.ExpatError as error:
+        raise ValueError(f'invalid monitor XML: {error}') from error
+    return root_end
+
+
+def read_session_monitors(user):
+    def send(writer):
+        with open_directory_path(greeter_config_home(user)) as directory, \
+                open_regular_at(directory, MONITORS) as (source, info):
+            if info.st_size > MAX_MONITORS_BYTES:
+                raise ValueError('monitors.xml exceeds 256 KiB')
+            data = source.read(MAX_MONITORS_BYTES + 1)
+            if len(data) > MAX_MONITORS_BYTES:
+                raise ValueError('monitors.xml exceeds 256 KiB')
+            monitors_root_end(data)
+            writer.write(data)
+
+    data = read_as_installing_user(user, send, lambda reader: reader.read(MAX_MONITORS_BYTES + 1))
+    if len(data) > MAX_MONITORS_BYTES:
+        raise ValueError('monitors.xml exceeds 256 KiB')
+    end = monitors_root_end(data)
+    if data[end - 2:end] == b'/>':
+        return data[:end - 2] + b'>' + MONITORS_MARKER + b'</monitors>' + data[end:]
+    return data if data.startswith(MONITORS_MARKER, end) else data[:end] + MONITORS_MARKER + data[end:]
+
+
+@contextmanager
+def open_gdm_config(state, test_mode):
+    with open_directory_path(state.parent, trusted=True, test_mode=test_mode) as parent, \
+            open_directory(state.name, parent) as gdm, ExitStack() as stack:
+        info = os.fstat(gdm)
+        marker = '.migrated-dyn-users'
+        try:
+            migrated = os.stat(marker, dir_fd=gdm, follow_symlinks=False)
+        except FileNotFoundError:
+            migrated = None
+        if migrated is not None and not stat.S_ISREG(migrated.st_mode):
+            raise ValueError('invalid GDM migration marker')
+        if not test_mode:
+            gdm_uids = set()
+            for name in ('gdm', 'Debian-gdm'):
+                with suppress(KeyError):
+                    gdm_uids.add(pwd.getpwnam(name).pw_uid)
+            allowed = gdm_uids | {0} if migrated is not None else gdm_uids
+            if info.st_uid not in allowed or info.st_mode & 0o022:
+                raise PermissionError('unexpected GDM state directory ownership or permissions')
+        if migrated is not None:
+            seat = stack.enter_context(open_directory('seat0', gdm))
+            directory = stack.enter_context(open_directory('config', seat))
+            if not test_mode and os.fstat(seat).st_mode & 0o022:
+                raise PermissionError('unexpected GDM seat directory permissions')
+        else:
+            directory = stack.enter_context(open_directory('.config', gdm))
+        config = os.fstat(directory)
+        if not test_mode and (config.st_mode & 0o022 or (migrated is None and config.st_uid != info.st_uid)):
+            raise PermissionError('unexpected GDM config directory ownership or permissions')
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        yield directory
+
+
+def monitor_file_exists(directory, name):
+    try:
+        info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f'{name} is not a regular file')
+    return True
+
+
+def marked_monitors(directory):
+    with open_regular_at(directory, MONITORS) as (contents, _):
+        limit = MAX_MONITORS_BYTES + len(MONITORS_MARKER) + len(b'</monitors>') - 1
+        data = contents.read(limit + 1)
+    try:
+        return len(data) <= limit and data.startswith(MONITORS_MARKER, monitors_root_end(data, elements=None))
+    except ValueError:
+        return False
+
+
+def write_monitors_record(directory, name, contents=b'', *, replace=False):
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    temporary = f'.{name}.stage-{secrets.token_hex(12)}' if replace else name
+    descriptor = os.open(temporary, flags, 0o600, dir_fd=directory)
+    try:
+        with os.fdopen(descriptor, 'wb') as output:
+            output.write(contents)
+        if replace:
+            os.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
+    except BaseException:
+        with suppress(FileNotFoundError):
+            os.unlink(temporary, dir_fd=directory)
+        raise
+
+
+def update_greeter_monitors(state, record, test_mode, data=None):
+    try:
+        with ExitStack() as stack:
+            records = None
+            recorded = False
+            restoring = False
+            with suppress(FileNotFoundError):
+                records = stack.enter_context(open_directory_path(record.parent, trusted=True, test_mode=test_mode))
+                with open_regular_at(records, record.name) as (contents, info):
+                    if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+                        raise PermissionError('unexpected greeter monitors record ownership or permissions')
+                    restoring = contents.read(len(MONITORS_RESTORING) + 1) == MONITORS_RESTORING
+                    recorded = True
+
+            try:
+                directory = stack.enter_context(open_gdm_config(state, test_mode))
+            except FileNotFoundError:
+                if data is not None:
+                    greeter_warning('Greeter displays',
+                                    'run the login screen once, then install again to apply the displays')
+                elif recorded:
+                    os.unlink(record.name, dir_fd=records)
+                return
+
+            exists = monitor_file_exists(directory, MONITORS)
+            backup_exists = monitor_file_exists(directory, MONITORS_BACKUP)
+            # A pending restore with no backup left has already put the original back.
+            restored = restoring and not backup_exists
+            owned = (recorded and not restored) or (exists and marked_monitors(directory))
+            if data is None:
+                if backup_exists:
+                    if exists and not owned:
+                        greeter_warning('Greeter displays', 'keeping unmanaged monitors.xml and its backup')
+                        return
+                    if recorded and not restoring:
+                        write_monitors_record(records, record.name, MONITORS_RESTORING, replace=True)
+                    os.replace(MONITORS_BACKUP, MONITORS, src_dir_fd=directory, dst_dir_fd=directory)
+                elif exists and owned:
+                    os.unlink(MONITORS, dir_fd=directory)
+                if recorded:
+                    os.unlink(record.name, dir_fd=records)
+                return
+
+            if records is None:
+                raise FileNotFoundError(f'missing greeter monitors record directory: {record.parent}')
+            if restored:
+                os.unlink(record.name, dir_fd=records)
+                recorded = False
+            elif restoring:
+                write_monitors_record(records, record.name, replace=True)
+            owner = os.fstat(directory)
+            temporary = f'.{MONITORS}.stage-{secrets.token_hex(12)}'
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+            descriptor = os.open(temporary, flags, 0o600, dir_fd=directory)
+            backed_up = False
+            created_record = False
+            try:
+                with os.fdopen(descriptor, 'wb') as output:
+                    output.write(data)
+                    os.fchown(output.fileno(), owner.st_uid, owner.st_gid)
+                    os.fchmod(output.fileno(), 0o644)
+                if exists and not owned and not backup_exists:
+                    # Reserve the backup name without clobbering an earlier backup.
+                    os.link(MONITORS, MONITORS_BACKUP, src_dir_fd=directory, dst_dir_fd=directory,
+                            follow_symlinks=False)
+                    backed_up = True
+                if not recorded:
+                    write_monitors_record(records, record.name)
+                    created_record = True
+                os.replace(temporary, MONITORS, src_dir_fd=directory, dst_dir_fd=directory)
+            except BaseException:
+                with suppress(FileNotFoundError):
+                    os.unlink(temporary, dir_fd=directory)
+                if created_record:
+                    os.unlink(record.name, dir_fd=records)
+                if backed_up:
+                    with suppress(FileNotFoundError):
+                        os.unlink(MONITORS_BACKUP, dir_fd=directory)
+                raise
+    except (OSError, ValueError) as error:
+        greeter_warning('Greeter displays', error)
+
+
+def read_cursor_settings(user, test_mode):
+    def send(writer):
+        values = []
+        environment = {'HOME': user.pw_dir, 'USER': user.pw_name,
+                       'XDG_CONFIG_HOME': str(greeter_config_home(user))}
+        for name in ('cursor-theme', 'cursor-size'):
+            result = subprocess.run(
+                ['/usr/bin/dconf', 'read', f'/org/gnome/desktop/interface/{name}'],
+                env=environment, capture_output=True, timeout=5, check=True)
+            # An oversized value is invalid, rather than an unset preference.
+            values.append(result.stdout.decode('utf-8').strip() if len(result.stdout) <= 256 else '\n')
+        writer.write(json.dumps(values, ensure_ascii=False).encode('utf-8'))
+
+    if test_mode:
+        return '', ''
+    data = read_as_installing_user(user, send, lambda reader: reader.read(4097))
+    values = json.loads(data)
+    if len(data) > 4096 or not isinstance(values, list) or len(values) != 2 or \
+            any(not isinstance(value, str) or len(value) > 256 for value in values):
+        raise ValueError('invalid cursor settings from the installing user')
+    return values
+
+
+def cursor_leaf(name):
+    return name not in ('', '.', '..') and not re.search(r'[/\\\x00-\x1f\x7f]', name)
+
+
+def write_cursor_archive(user, name, writer):
+    home = Path(user.pw_dir)
+    with ExitStack() as stack:
+        for icons in (home / '.local/share/icons', home / '.icons'):
+            try:
+                theme = stack.enter_context(open_directory_path(icons / name))
+                break
+            except FileNotFoundError:
+                continue
+        else:
+            return
+        cursors = stack.enter_context(open_directory('cursors', theme))
+        with tarfile.open(fileobj=writer, mode='w|', format=tarfile.USTAR_FORMAT) as archive:
+            directory = tarfile.TarInfo('cursors')
+            directory.type = tarfile.DIRTYPE
+            archive.addfile(directory)
+            total, count = 0, 1
+            for parent, prefix, entries in ((theme, '', ('index.theme', 'cursor.theme')),
+                                            (cursors, 'cursors/', os.listdir(cursors))):
+                for leaf in entries:
+                    if not cursor_leaf(leaf):
+                        raise ValueError('invalid cursor file name')
+                    try:
+                        info = os.stat(leaf, dir_fd=parent, follow_symlinks=False)
+                    except FileNotFoundError:
+                        if not prefix:
+                            continue
+                        raise
+                    count += 1
+                    if count > MAX_CURSOR_MEMBERS:
+                        raise ValueError('cursor theme has too many entries')
+                    member = ExtensionTreeMember(prefix + leaf)
+                    if prefix and stat.S_ISLNK(info.st_mode):
+                        member.type = tarfile.SYMTYPE
+                        member.linkname = os.readlink(leaf, dir_fd=parent)
+                        if not cursor_leaf(member.linkname):
+                            raise ValueError('invalid cursor alias')
+                        archive.addfile(member)
+                    else:
+                        with open_regular_at(parent, leaf) as (source, info):
+                            member.size = info.st_size
+                            total += member.size
+                            if total > MAX_CURSOR_BYTES or (prefix and not source.peek(4).startswith(b'Xcur')):
+                                raise ValueError('invalid or oversized cursor theme file')
+                            archive.addfile(member, source)
+
+
+def unpack_cursor_archive(reader, stage, test_mode):
+    types = (tarfile.DIRTYPE, tarfile.REGTYPE, tarfile.SYMTYPE)
+    seen = set()
+    regular = set()
+    aliases = {}
+    with open_directory(stage) as theme, ExitStack() as stack:
+        if not test_mode:
+            os.fchown(theme, 0, 0)
+        cursors = None
+        for path, member, header in read_tree_archive(
+                reader, label='cursor theme', types=types, max_members=MAX_CURSOR_MEMBERS, max_bytes=MAX_CURSOR_BYTES):
+            if path in seen:
+                raise ValueError(f'duplicate cursor theme entry: {path!r}')
+            seen.add(path)
+            parent, _, name = path.rpartition('/')
+            if path == 'cursors' and member.isdir():
+                os.mkdir(name, 0o700, dir_fd=theme)
+                cursors = stack.enter_context(open_directory(name, theme))
+                if not test_mode:
+                    os.fchown(cursors, 0, 0)
+                os.fchmod(cursors, 0o755)
+                continue
+            if not parent and name in ('index.theme', 'cursor.theme') and member.isfile():
+                directory = theme
+            elif parent == 'cursors' and cursors is not None and cursor_leaf(name) and not member.isdir():
+                directory = cursors
+            else:
+                raise ValueError(f'invalid cursor theme entry: {path!r}')
+
+            if member.issym():
+                target = os.fsdecode(header[157:257].rstrip(b'\0'))
+                if not cursor_leaf(target):
+                    raise ValueError(f'invalid cursor alias: {name!r}')
+                aliases[name] = target
+                continue
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+            with os.fdopen(os.open(name, flags, 0o600, dir_fd=directory), 'wb') as output:
+                length = member.size
+                if parent:
+                    if length < 4 or reader.read(4) != b'Xcur':
+                        raise ValueError(f'not an Xcursor file: {name!r}')
+                    output.write(b'Xcur')
+                    length -= 4
+                    regular.add(name)
+                tarfile.copyfileobj(reader, output, length)
+                if not test_mode:
+                    os.fchown(output.fileno(), 0, 0)
+                os.fchmod(output.fileno(), 0o644)
+        if not regular or any(target not in regular for target in aliases.values()):
+            raise ValueError('cursor theme has no cursors or contains unresolved aliases')
+        for name, target in aliases.items():
+            os.symlink(target, name, dir_fd=cursors)
+            if not test_mode:
+                os.chown(name, 0, 0, dir_fd=cursors, follow_symlinks=False)
+        with os.fdopen(os.open(CURSOR_MARKER, flags, 0o600, dir_fd=theme), 'wb') as marker:
+            marker.write(CURSOR_MARKER_CONTENTS)
+            if not test_mode:
+                os.fchown(marker.fileno(), 0, 0)
+            os.fchmod(marker.fileno(), 0o644)
+
+
+def managed_cursor_theme(directory, test_mode):
+    try:
+        with open_regular_at(directory, CURSOR_MARKER) as (marker, info):
+            return (info.st_uid == (os.geteuid() if test_mode else 0) and not info.st_mode & 0o022 and
+                    marker.read(len(CURSOR_MARKER_CONTENTS) + 1) == CURSOR_MARKER_CONTENTS)
+    except (OSError, ValueError):
+        return False
+
+
+@contextmanager
+def open_system_cursor_link(path, test_mode):
+    # Resolve package-managed aliases one component at a time. Every link must
+    # belong to root, and every directory traversed must be safe for root to read.
+    with ExitStack() as stack:
+        parents = [stack.enter_context(open_directory_path(Path('/'), trusted=True, test_mode=test_mode))]
+        pending = deque(path.parts[1:])
+        links = 0
+        while pending:
+            part = pending.popleft()
+            if part == '..':
+                if len(parents) > 1:
+                    parents.pop()
+                continue
+            parent = parents[-1]
+            try:
+                directory = stack.enter_context(open_directory(part, parent))
+            except NotADirectoryError:
+                info = os.stat(part, dir_fd=parent, follow_symlinks=False)
+                if not stat.S_ISLNK(info.st_mode) or info.st_uid != os.geteuid():
+                    raise PermissionError(f'untrusted system cursor path: {path}')
+                links += 1
+                if links > 40:
+                    raise ValueError(f'too many links in system cursor path: {path}')
+                target = Path(os.readlink(part, dir_fd=parent))
+                parts = target.parts
+                if target.is_absolute():
+                    parents = parents[:1]
+                    parts = parts[1:]
+                pending.extendleft(reversed(parts))
+            else:
+                info = os.fstat(directory)
+                if not test_mode and (info.st_uid != 0 or info.st_mode & 0o022):
+                    raise PermissionError(f'untrusted system cursor path: {path}')
+                parents.append(directory)
+        yield parents[-1]
+
+
+def has_system_cursors(theme, test_mode):
+    try:
+        with open_directory('cursors', theme) as cursors:
+            info = os.fstat(cursors)
+            return test_mode or (info.st_uid == 0 and not info.st_mode & 0o022)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
+def cursor_theme_state(system, icons, name, test_mode):
+    with ExitStack() as stack:
+        try:
+            theme = stack.enter_context(open_directory(name, icons))
+        except NotADirectoryError:
+            try:
+                with open_system_cursor_link(system / name, test_mode) as linked:
+                    return has_system_cursors(linked, test_mode), False
+            except FileNotFoundError:
+                return False, False
+        info = os.fstat(theme)
+        if not test_mode and (info.st_uid != 0 or info.st_mode & 0o022):
+            raise PermissionError(f'untrusted system cursor theme: {name!r}')
+        return has_system_cursors(theme, test_mode), managed_cursor_theme(theme, test_mode)
+
+
+class MissingCursorTheme(ValueError):
+    pass
+
+
+def use_cursor_theme(transaction, locks, system, user, name, test_mode):
+    try:
+        directory = locks.enter_context(open_directory_path(system, trusted=True, test_mode=test_mode))
+    except FileNotFoundError:
+        with open_directory_path(system.parent, trusted=True, test_mode=test_mode) as parent:
+            with suppress(FileExistsError):
+                os.mkdir(system.name, 0o755, dir_fd=parent)
+        directory = locks.enter_context(open_directory_path(system, trusted=True, test_mode=test_mode))
+    fcntl.flock(directory, fcntl.LOCK_EX)
+    try:
+        available, managed = cursor_theme_state(system, directory, name, test_mode)
+    except FileNotFoundError:
+        available = False
+    else:
+        if not managed:
+            if available:
+                return
+            raise ValueError(f'keeping the existing unmarked system theme {name!r}')
+
+    def populate(stage):
+        def receive(reader):
+            if not reader.peek(1):
+                return False
+            unpack_cursor_archive(reader, stage, test_mode)
+            return True
+
+        if not read_as_installing_user(user, lambda writer: write_cursor_archive(user, name, writer), receive):
+            raise MissingCursorTheme('cursor theme was not found in the user icons directories')
+
+    try:
+        transaction.stage_directory(system / name, populate)
+    except MissingCursorTheme:
+        if not available:
+            raise
+
+
+def fallback_cursor_theme(system, test_mode):
+    try:
+        with ExitStack() as stack:
+            path = system / 'Andromeda'
+            try:
+                theme = stack.enter_context(open_directory_path(path, trusted=True, test_mode=test_mode))
+            except NotADirectoryError:
+                stack.enter_context(open_directory_path(system, trusted=True, test_mode=test_mode))
+                theme = stack.enter_context(open_system_cursor_link(path, test_mode))
+            with open_regular_at(theme, 'cursor.theme'):
+                return 'Andromeda'
+    except (OSError, ValueError):
+        return None
+
+
+def prepare_greeter_cursor(transaction, locks, system, user, test_mode):
+    if user is None:
+        return fallback_cursor_theme(system, test_mode), None
+    try:
+        theme, size = read_cursor_settings(user, test_mode)
+    except (OSError, ValueError, RuntimeError) as error:
+        greeter_warning('Greeter cursor settings', error)
+        return fallback_cursor_theme(system, test_mode), None
+    theme = theme or "'Adwaita'"
+    size = size or '24'
+    name, pixels = None, None
+    try:
+        if theme[0] not in ('"', "'") or theme[-1] != theme[0] or not CURSOR_NAME.fullmatch(theme[1:-1]):
+            raise ValueError('invalid cursor theme name')
+        if theme[1:-1] != 'Adwaita':
+            use_cursor_theme(transaction, locks, system, user, theme[1:-1], test_mode)
+            name = theme[1:-1]
+    except (OSError, ValueError, RuntimeError, tarfile.TarError) as error:
+        greeter_warning('Greeter cursor theme', error)
+    if re.fullmatch(r'[0-9]{1,3}', size) and 8 <= int(size) <= 256:
+        pixels = int(size) if int(size) != 24 else None
+    else:
+        greeter_warning('Greeter cursor size', 'expected an integer from 8 to 256')
+    return name, pixels
+
+
+def remove_greeter_cursor_themes(transaction, locks, system, test_mode):
+    try:
+        root = locks.enter_context(open_directory_path(system, trusted=True, test_mode=test_mode))
+        fcntl.flock(root, fcntl.LOCK_EX)
+        for name in os.listdir(root):
+            if not CURSOR_NAME.fullmatch(name):
+                continue
+            try:
+                with open_directory(name, root) as theme:
+                    info = os.fstat(theme)
+                    trusted = test_mode or (info.st_uid == 0 and not info.st_mode & 0o022)
+                    if trusted and managed_cursor_theme(theme, test_mode):
+                        transaction.delete(system / name)
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError) as error:
+        greeter_warning('Greeter cursor cleanup', error)
+
+
+def remove_cursor_drop_in(transaction, dconf, test_mode):
+    path = dconf.with_name(CURSOR_DROP_IN)
+    try:
+        with open_directory_path(path.parent, trusted=True, test_mode=test_mode) as directory, \
+                open_regular_at(directory, path.name) as (contents, info):
+            if ((test_mode or (info.st_uid == 0 and not info.st_mode & 0o022)) and
+                    contents.readline(len(CURSOR_DROP_IN_MARKER) + 2).rstrip(b'\n') == CURSOR_DROP_IN_MARKER):
+                transaction.delete(path)
+    except (OSError, ValueError):
+        pass
+
+
+def display_cursor_user(destination, test_mode):
+    if test_mode:
+        home = destination.with_name(f'{destination.name}-greeter-home')
+        if not home.is_dir():
+            return None
+        user = pwd.getpwuid(os.getuid())
+        return SimpleNamespace(pw_uid=user.pw_uid, pw_gid=user.pw_gid, pw_name=user.pw_name, pw_dir=str(home))
+    uid = int(os.environ.get('PKEXEC_UID') or os.environ.get('SUDO_UID') or '0')
+    return pwd.getpwuid(uid) if uid else None
+
+
+def prepare_live_directory(transaction, directory, test_mode, *, reset=False):
+    # Later exports need no privilege: only this installing user's session can
+    # write here. Other users continue to see that user's wallpaper at login.
+    uid = os.getuid() if test_mode else int(os.environ.get('PKEXEC_UID') or
+                                           os.environ.get('SUDO_UID') or os.getuid())
+    user = pwd.getpwuid(uid)
+    directory.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    if not test_mode:
+        directory.parent.chmod(0o755)
+        os.chown(directory.parent, 0, 0)
+    if directory.is_symlink():
+        raise ValueError('The live greeter directory must not be a symlink')
+    target = transaction.stage_directory(directory) if reset or not directory.is_dir() else directory
+    target.chmod(0o755)
+    if not test_mode:
+        os.chown(target, uid, user.pw_gid)
+
+
+def command_output(command):
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        return result.stdout.strip() if result.returncode == 0 else ''
+    except (OSError, UnicodeError):
+        return ''
+
+
+def plymouth_status(themes):
+    plugin_path = command_output(['plymouth', '--get-splash-plugin-path'])
+    plugins = ([Path(plugin_path)] if plugin_path else []) + PLYMOUTH_PLUGINS
+    return {'available': shutil.which('plymouth-set-default-theme') is not None and
+            (themes / 'spinner').is_dir() and any((path / 'two-step.so').is_file() for path in plugins),
+            'active': command_output(['plymouth-set-default-theme']) == 'andromeda'}
+
+
+def theme_name(value):
+    if not re.fullmatch(r'[A-Za-z0-9._-]+', value) or value in ('.', '..'):
+        raise ValueError(f'Invalid Plymouth theme name: {value!r}')
+    return value
+
+
+def plymouth_files(source, themes):
+    # Read all required files before touching the system. Directory-relative,
+    # no-follow opens also reject links swapped in after the initial check.
+    contents = {}
+    sources = ((source / 'plymouth', PLYMOUTH_FILES, True),
+               (themes / 'spinner', PLYMOUTH_SPINNER, False))
+    for directory, patterns, required in sources:
+        descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            names = patterns if required else [name for name in sorted(os.listdir(descriptor))
+                                               if any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)]
+            for name in names:
+                if not required and not stat.S_ISREG(os.stat(name, dir_fd=descriptor, follow_symlinks=False).st_mode):
+                    continue
+                try:
+                    with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                                           dir_fd=descriptor), 'rb') as file:
+                        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                            raise ValueError('not a regular file')
+                        contents[name] = file.read()
+                except (OSError, ValueError) as error:
+                    raise ValueError(f'Plymouth file {directory / name} must exist and be a regular file (no symlinks)') from error
+        finally:
+            os.close(descriptor)
+    # Plymouth's root-run tools use these keys to locate a plugin and assets.
+    descriptor = contents['andromeda.plymouth']
+    for key, expected in ((b'ModuleName', b'two-step'),
+                          (b'ImageDir', b'/usr/share/plymouth/themes/andromeda')):
+        if re.findall(rb'(?m)^.*' + key + rb'[ \t]*=.*$', descriptor) != [key + b'=' + expected]:
+            raise ValueError(f'Invalid {key.decode()} in the Andromeda Plymouth theme')
+    return contents
+
+
+def restore_plymouth_theme(previous):
+    try:
+        # A failed rebuild leaves the old initramfs in place. Only restore the
+        # default selection; rebuilding again would hide the original error.
+        run_command(['plymouth-set-default-theme', previous])
+    except (OSError, RuntimeError) as error:
+        print(f'Cannot restore Plymouth default: {error}', file=sys.stderr)
+
+
+def plymouth_enable(source, themes, previous, test_mode):
+    if not plymouth_status(themes)['available']:
+        raise RuntimeError('Plymouth requires plymouth-set-default-theme, the spinner theme and the two-step plugin')
+    current_theme = theme_name(command_output(['plymouth-set-default-theme']))
+    contents = plymouth_files(source, themes)
+    if previous.parent.is_symlink():
+        raise ValueError('The Plymouth state directory must not be a symlink')
+    if previous.is_symlink() or (previous.exists() and not previous.is_file()):
+        raise ValueError('The saved Plymouth theme must be a regular file (no symlinks)')
+    previous.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    previous.parent.chmod(0o755)
+    if not test_mode:
+        os.chown(previous.parent, 0, 0)
+    with Transaction() as transaction:
+        stage = transaction.stage_directory(themes / 'andromeda')
+        if not test_mode:
+            os.chown(stage, 0, 0)
+        for name, data in contents.items():
+            target = stage / name
+            target.write_bytes(data)
+            target.chmod(0o644)
+            if not test_mode:
+                os.chown(target, 0, 0)
+        if current_theme != 'andromeda':
+            transaction.stage_file(previous, f'{current_theme}\n')
+        transaction.apply()
+        if previous.exists():
+            previous.chmod(0o644)
+            if not test_mode:
+                os.chown(previous, 0, 0)
+        if not test_mode and shutil.which('restorecon'):
+            run_command(['restorecon', '-R', str(themes / 'andromeda')])
+        try:
+            run_command(['plymouth-set-default-theme', '-R', 'andromeda'])
+        except (OSError, RuntimeError):
+            restore_plymouth_theme(current_theme)
+            raise
+
+
+def plymouth_disable(themes, previous):
+    current_theme = theme_name(command_output(['plymouth-set-default-theme']))
+    fallback = None
+    if current_theme == 'andromeda':
+        if previous.is_symlink() or (previous.exists() and not previous.is_file()):
+            raise ValueError('The saved Plymouth theme must be a regular file (no symlinks)')
+        saved = theme_name(previous.read_text(encoding='utf-8').strip()) if previous.exists() else None
+        fallback = next((name for name in [saved, 'bgrt', 'spinner']
+                         if name and name != 'andromeda' and (themes / name / f'{name}.plymouth').is_file()), None)
+        if fallback is None:
+            raise ValueError('No saved Plymouth theme, bgrt or spinner theme is available')
+    with Transaction() as transaction:
+        transaction.delete(themes / 'andromeda')
+        transaction.delete(previous)
+        try:
+            if fallback:
+                run_command(['plymouth-set-default-theme', '-R', fallback])
+            transaction.apply()
+        except (OSError, RuntimeError):
+            if fallback:
+                restore_plymouth_theme(current_theme)
+            raise
+
+
+def plymouth_purge(themes, previous):
+    if not (themes / 'bgrt/bgrt.plymouth').is_file():
+        # A machine with no Plymouth installation can still have GDM state.
+        if (shutil.which('plymouth-set-default-theme') or
+                (themes / 'andromeda').exists() or (themes / 'andromeda').is_symlink() or
+                previous.exists() or previous.is_symlink()):
+            plymouth_disable(themes, previous)
+        return
+    current_theme = theme_name(command_output(['plymouth-set-default-theme']))
+    with Transaction() as transaction:
+        transaction.delete(themes / 'andromeda')
+        transaction.delete(previous)
+        try:
+            if current_theme != 'bgrt':
+                run_command(['plymouth-set-default-theme', '-R', 'bgrt'])
+            transaction.apply()
+        except (OSError, RuntimeError):
+            if current_theme != 'bgrt':
+                restore_plymouth_theme(current_theme)
+            raise
+
+
+def wifi_direct_bundle_installable():
+    try:
+        return not Path('/run/ostree-booted').exists() and not os.statvfs('/usr').f_flag & os.ST_RDONLY
+    except OSError:
+        return False
+
+
+def wifi_direct_status(destination, test_mode):
+    bundle, policy, rule, drop_in, _ = wifi_direct_paths(destination, test_mode)
+    station = bundle / WIFI_DIRECT_HELPER
+    trusted = (lambda path: safe_system_file(path, os.geteuid())) if test_mode else trusted_system_file
+
+    def helper_version(path):
+        try:
+            output = subprocess.check_output([str(path), 'version'], stderr=subprocess.DEVNULL,
+                                             env={'LC_ALL': 'C'}, timeout=3)
+            return int(output) if re.fullmatch(rb'[0-9]+\n', output) else None
+        except (OSError, subprocess.SubprocessError):
+            return None
+
+    installed = trusted(station) and os.access(station, os.X_OK)
+    checkout = HELPER.with_name(WIFI_DIRECT_HELPER) if HELPER.parent.name == 'helper' else None
+    probe = checkout if checkout and checkout.is_file() else station if installed else None
+    helper_version_installed = helper_version(station) if installed else None
+    has_drop_in = False
+    granted = False
+    reason = 'The Quick Share Wi-Fi Direct status is unavailable'
+    shipped_version = helper_version(probe) if probe and probe != station else helper_version_installed
+    if probe:
+        try:
+            module = runpy.run_path(str(probe))
+            has_drop_in = trusted(drop_in) and drop_in.read_bytes() == module['DROP_IN_CONTENTS']
+            backend = module['Station']()
+            if hasattr(backend, 'availability') and not test_mode:
+                reason = backend.availability()
+            if test_mode:
+                backend.rule, backend.template = rule, bundle / WIFI_DIRECT_RULE
+                granted = backend.granted_uid(os.environ.get('PKEXEC_UID') or str(os.getuid())) is not None
+            else:
+                start_time = Path('/proc/self/stat').read_text().rsplit(')', 1)[1].split()[19]
+                subject = f'{os.getpid()},{start_time},{os.getuid()}'
+                granted = subprocess.run(
+                    ['/usr/bin/pkcheck', '--action-id', 'io.github.kentallenduke.Andromeda.wifi-direct',
+                     '--process', subject], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    env={'LC_ALL': 'C'}, timeout=2, check=False).returncode == 0
+        except (OSError, KeyError, ValueError, subprocess.SubprocessError):
+            pass
+    return {'helperVersion': helper_version_installed, 'dropIn': has_drop_in, 'granted': granted,
+            'installed': installed and all(trusted(path) for path in
+                                          (bundle / WIFI_DIRECT_ACCESS, bundle / WIFI_DIRECT_RULE, policy))
+            and os.access(bundle / WIFI_DIRECT_ACCESS, os.X_OK),
+            'bundleInstallable': test_mode or wifi_direct_bundle_installable(),
+            'optionalSetupGrant': True,
+            'shippedVersion': shipped_version, 'reason': reason}
+
+
+def status(destination, as_json, themes=PLYMOUTH_THEMES, test_mode=False):
+    installed = destination.is_dir()
+    helper_owned = installed and (destination / COPY_MARKER).is_file()
+    gdm_configured = DCONF.is_file() and DCONF_LOCKS.is_file() and GREETER_ASSETS.is_dir()
+    version = None
+    if installed:
+        try:
+            version = json.loads((destination / 'metadata.json').read_text(encoding='utf-8')).get('version')
+        except (OSError, ValueError, UnicodeError, AttributeError):
+            pass
+    result = {'installed': installed, 'gdmConfigured': gdm_configured, 'helperOwned': helper_owned,
+              'version': version,
+              'treeHash': tree_hash(destination) if installed else None, 'path': str(destination),
+              'plymouth': plymouth_status(themes)}
+    if as_json:
+        result['wifiDirect'] = wifi_direct_status(destination, test_mode)
+        print(json.dumps(result))
+    else:
+        print(f'{destination}: ' + (f'installed (version {version})' if installed else 'not installed') +
+              f'; GDM {"configured" if gdm_configured else "not configured"}; helper-owned: {helper_owned}; '
+              f'Plymouth available: {result["plymouth"]["available"]}, active: {result["plymouth"]["active"]}')
+
+
+def package_present(package_id):
+    if package_id == 'nautilus-python':
+        return any(path.is_file() for library in ('lib*', 'lib/*-linux-*')
+                   for path in Path('/usr').glob(f'{library}/nautilus/extensions-4/libnautilus-python.so'))
+    if package_id != 'chromium':
+        return bool(shutil.which(package_id))
+    for command in CHROMIUM_COMMANDS:
+        executable = shutil.which(command)
+        if not executable or re.search(r'/(snap|flatpak)/', executable):
+            continue
+        try:
+            with open(executable, 'rb') as stream:
+                header = stream.read(4096).decode('utf-8', errors='replace')
+            if header.startswith('#!') and re.search(
+                    r'(?:^|\n)\s*(?:exec\s+)?(?:[^\s]*/)?(?:snap|flatpak)(?:\s|/)', header):
+                continue
+            return True
+        except OSError:
+            continue
+    return False
+
+
+def packages_install(ids, test_mode, destination):
+    remaining = [package_id for package_id in ids if not package_present(package_id)]
+    commands = [('dnf', ['install', '-y']), ('pacman', ['-S', '--noconfirm', '--needed']),
+                ('apt-get', ['install', '-y'])]
+    manager, options = next(((program, options) for program, options in commands if shutil.which(program)),
+                            (None, None))
+    recorded = []
+    if remaining and manager:
+        if manager == 'apt-get':
+            recorded.append(['apt-get', 'update'])
+        names = [name for package_id in remaining for name in PACKAGES[package_id][manager]]
+        recorded.append([manager, *options, *names])
+    if test_mode:
+        record = destination.with_name(f'{destination.name}-packages-command.json')
+        reject_linked_parents(record)
+        if record.is_symlink():
+            raise ValueError('The packages test record must not be a symlink')
+        record.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        record.write_text(json.dumps(recorded) + '\n', encoding='utf-8')
+        for command in recorded:
+            print('Would run: ' + ' '.join(command), flush=True)
+        return (remaining, 'No supported package manager') if remaining and not manager else ([], '')
+    if not remaining:
+        return [], ''
+    if not manager:
+        return remaining, 'No supported package manager'
+    if manager == 'apt-get':
+        try:
+            run_command(recorded[0])
+        except (OSError, RuntimeError):
+            pass
+    message = 'Packages are still missing after installation'
+    try:
+        run_command(recorded[-1])
+    except (OSError, RuntimeError) as error:
+        message = str(error)
+        for package_id in remaining:
+            if package_present(package_id):
+                continue
+            try:
+                run_command([manager, *options, *PACKAGES[package_id][manager]])
+            except (OSError, RuntimeError) as retry_error:
+                message = str(retry_error)
+    return [package_id for package_id in remaining if not package_present(package_id)], ' '.join(message.splitlines())
+
+
+def packages_result(ids, test_mode, destination):
+    failed, message = packages_install(ids, test_mode, destination)
+    print(f'WARN packages {",".join(failed)}: {message}' if failed else 'OK packages', flush=True)
+
+
+def setup(args, destination, test_mode, bootstrap):
+    common = ['--source', str(args.source)]
+    if test_mode:
+        common += ['--dest', str(destination), '--no-dconf', '--no-greeter']
+    bundle_ready = False
+    for name, selected in [('wifi-direct', args.wifi_direct), ('login', args.login),
+                           ('packages', args.packages), ('plymouth', args.plymouth)]:
+        if not selected:
+            continue
+        print(f'STEP {name}', flush=True)
+        try:
+            warning = None
+            if name == 'wifi-direct':
+                with wifi_direct_install(destination, test_mode, bootstrap=bootstrap,
+                                         grant=True, setup=True) as warning:
+                    pass
+                bundle_ready = True
+            elif name == 'login':
+                login_result = {}
+                main(['install', *common, *args.settings], login_result=login_result,
+                     bundle_ready=bundle_ready, skip_wifi_migration=args.wifi_direct)
+                warning = login_result.get('sound_warning')
+            elif name == 'packages':
+                try:
+                    packages_result(args.packages, test_mode, destination)
+                except (OSError, ValueError, RuntimeError) as error:
+                    message = ' '.join(str(error).splitlines())
+                    print(f'WARN packages {",".join(args.packages)}: {message}', flush=True)
+                continue
+            else:
+                main(['plymouth-enable', *common])
+            print(f'WARN {name} {warning}' if warning else f'OK {name}', flush=True)
+        except (OSError, ValueError, RuntimeError) as error:
+            message = ' '.join(str(error).splitlines())
+            if isinstance(error, ExtensionTreeError):
+                print(f'andromeda-admin: {message}', file=sys.stderr)
+            print(f'FAIL {name} {message}', flush=True)
+    return 0
+
+
+def main(argv=None, *, login_result=None, bundle_ready=False, skip_wifi_migration=False):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', nargs='?', default='install',
+                        choices=('install', 'configure', 'uninstall', 'remove', 'purge', 'status',
+                                 'plymouth-enable', 'plymouth-disable', 'setup', 'packages-install',
+                                 'migrate-wifi-direct', 'wifi-direct-install', 'browser'))
+    parser.add_argument('settings', nargs='*', metavar='ARG',
+                        help='Package ids for packages-install, or KEY=true|false settings')
+    parser.add_argument('--source', type=Path,
+                        default=DEST if PATHS or HELPER.parent.name != 'helper' else HELPER.parent.parent)
+    parser.add_argument('--json', action='store_true', help='print status as JSON')
+    parser.add_argument('--dest', type=Path, help=argparse.SUPPRESS)
+    parser.add_argument('--no-dconf', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--no-greeter', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--package-erase', action='store_true', help=argparse.SUPPRESS)
+    for flag in ('login', 'plymouth', 'wifi-direct'):
+        parser.add_argument(f'--{flag}', action='store_true', help=f'Include {flag} in setup')
+    parser.add_argument('--grant', action='store_true', help='Grant Wi-Fi Direct to the requesting account')
+    parser.add_argument('--packages', help='Comma-separated package ids to include in setup')
+    args = parser.parse_intermixed_args(argv)
+    if args.package_erase and args.action != 'purge':
+        parser.error('--package-erase is only valid with purge')
+    is_root = os.geteuid() == 0
+    has_test_flags = args.dest is not None or args.no_dconf or args.no_greeter
+    if is_root and has_test_flags:
+        parser.error('test flags are for unprivileged tests only')
+    if PATHS:
+        packaged_source = DEST.resolve()
+        if args.source.resolve() != packaged_source:
+            parser.error(f'--source must resolve to the packaged extension directory: {packaged_source}')
+        args.source = packaged_source
+    if args.action != 'setup' and (args.login or args.packages is not None or args.plymouth or args.wifi_direct):
+        parser.error('--login, --packages, --plymouth and --wifi-direct are only valid with setup')
+    # The installed symlink uses the generic greeter policy. Setup uses the
+    # executable directly so its authentication message covers the grant.
+    if args.wifi_direct and 'PKEXEC_UID' in os.environ and Path(__file__).is_symlink():
+        parser.error('Use the Andromeda setup action to grant Wi-Fi Direct access')
+    if args.grant and args.action != 'wifi-direct-install':
+        parser.error('--grant is only valid with wifi-direct-install')
+    if args.grant and 'PKEXEC_UID' in os.environ:
+        parser.error('Allow Wi-Fi Direct through the Quick Share permission prompt')
+    package_ids = args.packages
+    if args.action == 'packages-install':
+        if len(args.settings) != 1:
+            parser.error('packages-install requires comma-separated package ids')
+        package_ids = args.settings.pop()
+    ids = package_ids.split(',') if package_ids is not None else []
+    for package_id in ids:
+        if package_id not in PACKAGES:
+            parser.error(f'Unknown package id: {package_id}')
+    args.packages = [package_id for package_id in PACKAGES if package_id in ids]
+    remove_wifi_direct = args.action in ('uninstall', 'purge') and not args.package_erase
+    remove_browser = args.action in ('uninstall', 'purge')
+    browser_action = None
+    if args.action == 'browser':
+        if len(args.settings) != 1 or args.settings[0] not in ('install', 'remove', 'status'):
+            parser.error('browser requires install, remove or status')
+        browser_action = args.settings.pop()
+    if args.action == 'remove':
+        args.action = 'uninstall'
+    if args.settings and args.action in ('status', 'purge', 'plymouth-enable', 'plymouth-disable',
+                                         'packages-install', 'migrate-wifi-direct', 'wifi-direct-install'):
+        parser.error(f'{args.action} does not accept settings')
+    settings = {}
+    for option in args.settings:
+        key, separator, value = option.partition('=')
+        # Older callers still pass this option. The greeter always uses a left clock.
+        if key == 'clock-left' and separator:
+            continue
+        if key != 'hide-volume' or value not in ('true', 'false'):
+            parser.error(f'Unknown option: {option}')
+        settings[key] = value
+    destination = args.dest.absolute() if args.dest is not None else DEST
+    test_mode = args.dest is not None and args.no_dconf and args.no_greeter
+    themes = destination.with_name(f'{destination.name}-plymouth-themes') if test_mode else PLYMOUTH_THEMES
+    previous = (destination.with_name(f'{destination.name}-plymouth-state') / 'plymouth-previous-theme'
+                if test_mode else PLYMOUTH_PREVIOUS)
+    if args.action == 'status' or browser_action == 'status':
+        if (args.no_dconf or args.no_greeter) and not test_mode:
+            parser.error('Test mode requires --dest DIR --no-dconf --no-greeter together')
+        if browser_action:
+            browser_status(browser_paths(destination, test_mode), test_mode, args.json)
+        else:
+            status(destination, args.json, themes, test_mode)
+        return 0
+    if args.json:
+        parser.error('--json is only valid with status')
+    live_directory = destination.with_name(f'{destination.name}-greeter-live') if test_mode else GREETER_LIVE
+    if not is_root and not test_mode:
+        raise PermissionError('Administrator privileges are required (run as root through pkexec or sudo)')
+    if has_test_flags and not test_mode:
+        parser.error('Test mode requires --dest DIR --no-dconf --no-greeter together')
+    if browser_action:
+        browser_command(browser_action, destination, args.source, test_mode)
+        return 0
+    helper_paths = bundle_paths(destination, test_mode)
+    wifi_direct_rule = wifi_direct_rule_path(destination, test_mode)
+    if not (args.wifi_direct or skip_wifi_migration) and (
+            args.action in ('migrate-wifi-direct', 'install', 'configure') or
+            (args.action == 'setup' and not (args.login or args.packages or args.plymouth))):
+        cleanup_pending = (destination.with_name(f'{destination.name}-system') /
+                           WIFI_DIRECT_CLEANUP_PENDING.relative_to('/') if test_mode else WIFI_DIRECT_CLEANUP_PENDING)
+        migrate_wifi_direct_rule(wifi_direct_rule, os.geteuid(), cleanup_pending, test_mode=test_mode)
+        if args.action == 'migrate-wifi-direct':
+            return 0
+    bundle = helper_paths[0]
+    from_bundle = HELPER == bundle / 'andromeda-admin'
+    if from_bundle and HELPER.stat().st_uid != (os.geteuid() if test_mode else 0):
+        raise PermissionError(f'Unexpected helper owner: {HELPER}')
+    bootstrap = not PATHS and not from_bundle and not bundle_ready
+    if bootstrap and not args.wifi_direct and args.action in ('setup', 'install', 'configure'):
+        check_bundle_bootstrap(bundle, helper_paths[1])
+    if args.action == 'wifi-direct-install':
+        with wifi_direct_install(destination, test_mode, bootstrap=bootstrap, grant=args.grant):
+            pass
+        return 0
+    if args.action == 'setup':
+        if not (args.login or args.wifi_direct):
+            with bundle_update(helper_paths, bootstrap), Transaction() as transaction:
+                if bootstrap:
+                    stage_bundle(transaction, helper_paths, test_mode)
+                transaction.apply()
+        return setup(args, destination, test_mode, bootstrap)
+    if args.action == 'packages-install':
+        print('STEP packages', flush=True)
+        try:
+            packages_result(args.packages, test_mode, destination)
+        except (OSError, ValueError, RuntimeError) as error:
+            print(f'WARN packages {",".join(args.packages)}: {" ".join(str(error).splitlines())}', flush=True)
+        return 0
+    purging = args.action == 'purge'
+    if purging:
+        purge_paths = [destination, live_directory, previous.parent, themes / 'andromeda']
+        if remove_wifi_direct:
+            purge_paths.append(wifi_direct_rule)
+        if not test_mode:
+            purge_paths += [GREETER_ASSETS, DCONF, DCONF_LOCKS, DCONF_PROFILE_PATH, *LEGACY_DESTS, *LEGACY_DCONFS,
+                            *(DCONF_LOCKS.parent / path.name for path in LEGACY_DCONFS)]
+        if not PATHS:
+            purge_paths.extend(helper_paths)
+        for path in purge_paths:
+            reject_linked_parents(path)
+        if previous.parent.is_symlink():
+            raise ValueError('The Plymouth state directory must not be a symlink')
+        # Rebuilding the initramfs is the slow, fallible part. Leave all GDM and
+        # user-owned live state in place if it fails or authentication is canceled.
+        plymouth_purge(themes, previous)
+        args.action = 'uninstall'
+    if args.action in ('plymouth-enable', 'plymouth-disable'):
+        if args.action == 'plymouth-enable':
+            plymouth_enable(args.source.resolve(strict=True), themes, previous, test_mode)
+        else:
+            plymouth_disable(themes, previous)
+        print('Done. The boot animation change applies on the next boot.')
+        return 0
+    sound_roots = sound_data_roots(destination, test_mode)
+    if test_mode:
+        gdm_state = destination.with_name(f'{destination.name}-gdm')
+        monitors_record = destination.with_name(f'{destination.name}-greeter-monitors')
+        operation_lock = destination.with_name(f'{destination.name}-greeter.lock')
+        icons = destination.with_name(f'{destination.name}-icons')
+        dconf = destination.with_name(f'{destination.name}-greeter-dconf') / DCONF.name
+    else:
+        gdm_state, icons, dconf = GDM_STATE, SYSTEM_DATA / 'icons', DCONF
+        monitors_record, operation_lock = GREETER_MONITORS, GREETER_OPERATION_LOCK
+    uninstalling = args.action == 'uninstall'
+    assets_parent = None
+    displays = None
+    browser_removed = False
+    with greeter_operation_lock(operation_lock, test_mode), ExitStack() as system:
+        if args.action == 'configure' and not any(path.is_dir() for path in
+                                                 ([destination] if test_mode else [destination, *LEGACY_DESTS])):
+            raise ValueError('Not installed for the login screen')
+        system.enter_context(bundle_update(helper_paths, bootstrap and not uninstalling,
+                                           lock_existing=remove_wifi_direct or (purging and not PATHS)))
+        if remove_wifi_direct:
+            system.enter_context(uninstall_wifi_direct(destination, test_mode))
+        cursor_locks = system.enter_context(ExitStack())
+        transaction = system.enter_context(Transaction(update_dconf=not args.no_dconf))
+        if test_mode:
+            # Only the simulated 90 and 95 files are used with --no-dconf.
+            # Verify the parent before Transaction uses pathname-based renames.
+            with open_directory_path(dconf.parent.parent) as parent:
+                if not uninstalling:
+                    with suppress(FileExistsError):
+                        os.mkdir(dconf.parent.name, 0o755, dir_fd=parent)
+                try:
+                    cursor_locks.enter_context(open_directory(dconf.parent.name, parent))
+                except FileNotFoundError:
+                    if not uninstalling:
+                        raise
+        if uninstalling:
+            if remove_browser:
+                browser = browser_paths(destination, test_mode)
+                browser_removed = stage_browser(transaction, browser, test_mode)
+            if purging and remove_wifi_direct and (PATHS or bundle_owned(bundle, test_mode)):
+                transaction.delete(wifi_direct_rule)
+            if purging and not PATHS and bundle_owned(bundle, test_mode):
+                for path in reversed(helper_paths):
+                    transaction.delete(path)
+            transaction.delete(live_directory)
+            remove_greeter_sound_theme(transaction, sound_roots)
+            remove_greeter_cursor_themes(transaction, cursor_locks, icons, test_mode)
+            if (destination / COPY_MARKER).is_file():
+                transaction.delete(destination)
+            if not args.no_greeter:
+                with suppress(ValueError):
+                    reject_linked_parents(GREETER_ASSETS)
+                    transaction.delete(GREETER_ASSETS)
+                    assets_parent = GREETER_ASSETS.parent
+            if test_mode:
+                transaction.delete(dconf)
+            if not args.no_dconf:
+                transaction.delete(DCONF)
+                transaction.delete(DCONF_LOCKS)
+                try:
+                    with os.fdopen(os.open(DCONF_PROFILE_PATH, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK),
+                                   'r', encoding='utf-8') as profile:
+                        owned_profile = stat.S_ISREG(os.fstat(profile.fileno()).st_mode) and (
+                            profile.readline().rstrip('\n') == DCONF_PROFILE_MARKER)
+                except (OSError, UnicodeError):
+                    owned_profile = False
+                if owned_profile:
+                    transaction.delete(DCONF_PROFILE_PATH)
+        else:
+            source = args.source.resolve(strict=True)
+            installed = destination.resolve()
+            if source == installed:
+                # RPM installs the shared user/GDM copy. Never replace its own
+                # files, including the package manager's compiled schemas.
+                prepared = source
+            else:
+                if has_package_paths(installed) and not regular_file(installed / COPY_MARKER):
+                    raise ValueError(f'Cannot replace the package-owned Andromeda extension at {destination}. '
+                                     'Use the Andromeda package to update it.')
+                prepared = transaction.stage_directory(destination)
+                try:
+                    copy_extension_tree_as_user(source, prepared, test_mode)
+                except (OSError, ValueError, RuntimeError, tarfile.TarError) as error:
+                    raise ExtensionTreeError(f'Cannot copy extension tree: {error}') from error
+                run_command(['glib-compile-schemas', '--strict', str(prepared / 'schemas')])
+                (prepared / 'schemas/gschemas.compiled').chmod(0o644)
+                marker = prepared / COPY_MARKER
+                marker.write_text('Created by andromeda-admin.\n', encoding='utf-8')
+                marker.chmod(0o644)
+            if not verify(prepared):
+                raise ValueError('Verification failed; the installed copy was not changed')
+            user = None
+            try:
+                user = display_cursor_user(destination, test_mode)
+                if user is not None:
+                    displays = read_session_monitors(user)
+                elif not test_mode:
+                    greeter_warning('Greeter displays', 'no installing user')
+            except (OSError, KeyError, ValueError, OverflowError) as error:
+                greeter_warning('Greeter displays', error)
+            cursor = prepare_greeter_cursor(transaction, cursor_locks, icons, user, test_mode)
+            reset_live = False
+            if not args.no_greeter:
+                assets = transaction.stage_directory(GREETER_ASSETS)
+                copy_greeter_assets(assets)
+                # A complete live export takes precedence over the installed assets.
+                reset_live = not (assets / 'wallpaper').is_file()
+            prepare_live_directory(transaction, live_directory, test_mode, reset=reset_live)
+            hide_volume = settings.get('hide-volume') or ('true' if test_mode else current('status-icons-hide-volume'))
+            transaction.stage_file(dconf, dconf_contents(hide_volume, cursor, test_mode=test_mode))
+            remove_cursor_drop_in(transaction, dconf, test_mode)
+            if not args.no_dconf:
+                transaction.stage_file(DCONF_LOCKS, '/org/gnome/shell/enabled-extensions\n'
+                                       '/org/gnome/shell/disable-user-extensions\n'
+                                       '/org/gnome/shell/disabled-extensions\n')
+                if not any(path.exists() or path.is_symlink() for path in DCONF_PROFILE_PATHS):
+                    transaction.stage_file(DCONF_PROFILE_PATH, DCONF_PROFILE_CONTENTS)
+            if bootstrap:
+                stage_bundle(transaction, helper_paths, test_mode)
+        if not test_mode:
+            for path in LEGACY_DESTS:
+                if args.action != 'uninstall' or (path / COPY_MARKER).is_file():
+                    transaction.delete(path)
+            for path in LEGACY_DCONFS:
+                transaction.delete(path)
+                transaction.delete(DCONF_LOCKS.parent / path.name)
+        transaction.apply()
+        if not args.no_dconf:
+            run_command(['dconf', 'update'])
+        # Commit the system transaction before touching the greeter-owned
+        # directory, but keep the operation lock across both updates.
+        system.close()
+        if assets_parent is not None and not PATHS:
+            with suppress(OSError):
+                assets_parent.rmdir()
+        if displays is not None or uninstalling:
+            update_greeter_monitors(gdm_state, monitors_record, test_mode, displays)
+        if args.action in ('install', 'configure') and not PATHS:
+            try:
+                with Transaction() as browser_transaction:
+                    stage_browser(browser_transaction, browser_paths(destination, test_mode), test_mode,
+                                  installed / 'browser')
+                    if browser_transaction.replacements:
+                        browser_transaction.apply()
+            except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
+                print(f'Warning: Andromeda Stash: {error}', file=sys.stderr)
+        if args.action in ('install', 'configure'):
+            try:
+                install_greeter_sound_theme(source, sound_roots, test_mode)
+            except (OSError, ValueError, RuntimeError) as error:
+                message = 'sound theme: ' + ' '.join(str(error).splitlines())
+                if login_result is None:
+                    print(f'Warning: {message}', file=sys.stderr)
+                else:
+                    login_result['sound_warning'] = message
+        if browser_removed:
+            with suppress(OSError):
+                browser.archive.parent.rmdir()
+        if purging:
+            if previous.parent.is_symlink():
+                raise ValueError('The Plymouth state directory must not be a symlink')
+            # The display cleanup may have kept its record for a retry.
+            if monitors_record.parent != previous.parent or not os.path.lexists(monitors_record):
+                if browser.archive.parent.parent == previous.parent and os.path.lexists(browser.archive.parent):
+                    # Keep foreign files inside the browser folder; its own cleanup checked ownership.
+                    for child in previous.parent.iterdir():
+                        if child != browser.archive.parent:
+                            remove(child)
+                else:
+                    remove(previous.parent)
+    print('Done. The login screen picks this up the next time GDM starts (log out to apply).')
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        if len(sys.argv) == 4 and sys.argv[1] == '--copy-greeter-assets':
+            if os.getuid() == 0 or os.geteuid() == 0:
+                raise PermissionError('Greeter exports must be copied as the installing user')
+            export, destination = map(Path, sys.argv[2:])
+            clear_greeter_assets(destination)
+            write_greeter_assets(destination, *read_greeter_assets(export, pwd.getpwuid(os.getuid())))
+            sys.exit(0)
+        sys.exit(main())
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
+        print(f'andromeda-admin: {error}', file=sys.stderr)
+        sys.exit(1)

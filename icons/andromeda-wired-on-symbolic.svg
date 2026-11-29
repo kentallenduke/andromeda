@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <path fill="#bebebe" d="M6 0H10a1 1 0 0 1 1 1V4a1 1 0 0 1 -1 1H6a1 1 0 0 1 -1 -1V1a1 1 0 0 1 1 -1ZM8 4.5H8a1 1 0 0 1 1 1V6.5a1 1 0 0 1 -1 1H8a1 1 0 0 1 -1 -1V5.5a1 1 0 0 1 1 -1Z"/>
+  <path fill="#bebebe" d="M3 8.5H3a1 1 0 0 1 1 1V10.5a1 1 0 0 1 -1 1H3a1 1 0 0 1 -1 -1V9.5a1 1 0 0 1 1 -1ZM1 11H5a1 1 0 0 1 1 1V15a1 1 0 0 1 -1 1H1a1 1 0 0 1 -1 -1V12a1 1 0 0 1 1 -1Z"/>
+  <path fill="#bebebe" d="M1 7H15a1 1 0 0 1 1 1V8a1 1 0 0 1 -1 1H1a1 1 0 0 1 -1 -1V8a1 1 0 0 1 1 -1Z"/>
+  <path fill="#bebebe" d="M13 8.5H13a1 1 0 0 1 1 1V10.5a1 1 0 0 1 -1 1H13a1 1 0 0 1 -1 -1V9.5a1 1 0 0 1 1 -1Z"/>
+  <path fill="#bebebe" d="M11 11H15a1 1 0 0 1 1 1V15a1 1 0 0 1 -1 1H11a1 1 0 0 1 -1 -1V12a1 1 0 0 1 1 -1Z"/>
+</svg>

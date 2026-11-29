@@ -1,0 +1,1991 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Andromeda widget layout (format 1)",
+  "$comment": "Strict authoring validation rejects invalid subtrees that the runtime may drop. Use the providerDocument definition for provider file URIs; runtime still checks app-specific containment. Aggregate node/image counts and encoded byte limits are checked by the model.",
+  "$ref": "#/$defs/document",
+  "$defs": {
+    "role": {
+      "enum": [
+        "primary",
+        "onPrimary",
+        "primaryContainer",
+        "onPrimaryContainer",
+        "secondary",
+        "onSecondary",
+        "secondaryContainer",
+        "onSecondaryContainer",
+        "tertiary",
+        "onTertiary",
+        "tertiaryContainer",
+        "onTertiaryContainer",
+        "error",
+        "onError",
+        "errorContainer",
+        "onErrorContainer",
+        "surface",
+        "surfaceDim",
+        "surfaceBright",
+        "surfaceContainerLowest",
+        "surfaceContainerLow",
+        "surfaceContainer",
+        "surfaceContainerHigh",
+        "surfaceContainerHighest",
+        "onSurface",
+        "onSurfaceVariant",
+        "outline",
+        "outlineVariant"
+      ]
+    },
+    "relativePath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "^(?!/)(?![\\s\\S]*[\\\\\\u0000])(?:(?!\\.\\.(?:/|$))[^/]+)(?:/(?!\\.\\.(?:/|$))[^/]+)*$"
+    },
+    "assetPath": {
+      "$ref": "#/$defs/relativePath"
+    },
+    "action": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "open-app",
+            "open-uri",
+            "command",
+            "refresh",
+            "activate"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "open-uri"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "uri": {
+                "allOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096,
+                    "pattern": "^[^\\u0000]*$"
+                  },
+                  {
+                    "pattern": "^[hH][tT][tT][pP][sS]?:|^[mM][aA][iI][lL][tT][oO]:|^[fF][iI][lL][eE]:"
+                  },
+                  {
+                    "not": {
+                      "pattern": "[\\r\\n]"
+                    }
+                  }
+                ]
+              }
+            },
+            "required": [
+              "uri"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "command"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "command": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+              }
+            },
+            "required": [
+              "command"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "activate"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "^[^\\u0000]*$"
+              }
+            },
+            "required": [
+              "id"
+            ]
+          }
+        }
+      ]
+    },
+    "node": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "column",
+            "row",
+            "stack",
+            "spacer",
+            "text",
+            "icon",
+            "image",
+            "progress",
+            "button",
+            "divider"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[^\\u0000]*$"
+        },
+        "visible": {
+          "type": "boolean"
+        },
+        "expand": {
+          "type": "boolean"
+        },
+        "align": {
+          "enum": [
+            "start",
+            "center",
+            "end",
+            "fill"
+          ]
+        },
+        "valign": {
+          "enum": [
+            "start",
+            "center",
+            "end",
+            "fill"
+          ]
+        },
+        "radius": {
+          "enum": [
+            "none",
+            "small",
+            "medium",
+            "large",
+            "full"
+          ]
+        },
+        "background": {
+          "$ref": "#/$defs/role"
+        },
+        "color": {
+          "$ref": "#/$defs/role"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "column",
+                  "row",
+                  "stack"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "padding": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 32
+              },
+              "spacing": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 32
+              },
+              "children": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "$ref": "#/$defs/node"
+                }
+              }
+            },
+            "required": [
+              "children"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "text"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "text": {
+                "type": "string",
+                "minLength": 0,
+                "maxLength": 500,
+                "pattern": "^[^\\u0000]*$"
+              },
+              "style": {
+                "enum": [
+                  "display",
+                  "headline",
+                  "title",
+                  "body",
+                  "label"
+                ]
+              },
+              "weight": {
+                "enum": [
+                  "regular",
+                  "medium",
+                  "bold"
+                ]
+              },
+              "maxLines": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 10
+              }
+            },
+            "required": [
+              "text"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "icon"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255,
+                "pattern": "^[A-Za-z0-9_.-]+$"
+              },
+              "file": {
+                "allOf": [
+                  {
+                    "$ref": "#/$defs/assetPath"
+                  },
+                  {
+                    "pattern": "\\.[sS][vV][gG]$|\\.[pP][nN][gG]$"
+                  }
+                ]
+              },
+              "size": {
+                "type": "number",
+                "minimum": 12,
+                "maximum": 96
+              }
+            },
+            "required": [],
+            "oneOf": [
+              {
+                "required": [
+                  "name"
+                ],
+                "not": {
+                  "required": [
+                    "file"
+                  ]
+                }
+              },
+              {
+                "required": [
+                  "file"
+                ],
+                "not": {
+                  "required": [
+                    "name"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "image"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "file": {
+                "$ref": "#/$defs/assetPath"
+              },
+              "fit": {
+                "enum": [
+                  "cover",
+                  "contain"
+                ]
+              },
+              "width": {
+                "type": "number",
+                "minimum": 1,
+                "maximum": 2048
+              },
+              "height": {
+                "type": "number",
+                "minimum": 1,
+                "maximum": 2048
+              }
+            },
+            "required": [
+              "file"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "progress"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "shape": {
+                "enum": [
+                  "linear",
+                  "circular"
+                ]
+              },
+              "track": {
+                "$ref": "#/$defs/role"
+              }
+            },
+            "required": [
+              "value"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "button"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500,
+                "pattern": "^[^\\u0000]*$"
+              },
+              "icon": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255,
+                "pattern": "^[A-Za-z0-9_.-]+$"
+              },
+              "action": {
+                "$ref": "#/$defs/action"
+              },
+              "style": {
+                "enum": [
+                  "filled",
+                  "tonal",
+                  "text"
+                ]
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "anyOf": [
+              {
+                "required": [
+                  "label"
+                ]
+              },
+              {
+                "required": [
+                  "icon"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "renderable": {
+      "type": "object",
+      "not": {
+        "properties": {
+          "visible": {
+            "const": false
+          }
+        },
+        "required": [
+          "visible"
+        ]
+      },
+      "anyOf": [
+        {
+          "properties": {
+            "type": {
+              "enum": [
+                "text",
+                "icon",
+                "image",
+                "progress",
+                "button"
+              ]
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "properties": {
+            "type": {
+              "enum": [
+                "column",
+                "row",
+                "stack"
+              ]
+            },
+            "children": {
+              "contains": {
+                "$ref": "#/$defs/renderable"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "children"
+          ]
+        }
+      ]
+    },
+    "document": {
+      "type": "object",
+      "required": [
+        "format",
+        "layouts"
+      ],
+      "properties": {
+        "format": {
+          "const": 1
+        },
+        "background": {
+          "enum": [
+            "surface",
+            "surfaceDim",
+            "surfaceBright",
+            "surfaceContainerLowest",
+            "surfaceContainerLow",
+            "surfaceContainer",
+            "surfaceContainerHigh",
+            "surfaceContainerHighest"
+          ]
+        },
+        "action": {
+          "$ref": "#/$defs/action"
+        },
+        "layouts": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "pattern": "^[1-8]x[1-8]$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/depth1"
+          },
+          "not": {
+            "additionalProperties": {
+              "not": {
+                "$ref": "#/$defs/renderable"
+              }
+            }
+          }
+        }
+      }
+    },
+    "depth1": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/node"
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "column",
+                  "row",
+                  "stack"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "children": {
+                "items": {
+                  "$ref": "#/$defs/depth2"
+                }
+              }
+            },
+            "required": []
+          }
+        }
+      ]
+    },
+    "depth2": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/node"
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "column",
+                  "row",
+                  "stack"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "children": {
+                "items": {
+                  "$ref": "#/$defs/depth3"
+                }
+              }
+            },
+            "required": []
+          }
+        }
+      ]
+    },
+    "depth3": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/node"
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "column",
+                  "row",
+                  "stack"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "children": {
+                "items": {
+                  "$ref": "#/$defs/depth4"
+                }
+              }
+            },
+            "required": []
+          }
+        }
+      ]
+    },
+    "depth4": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/node"
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "column",
+                  "row",
+                  "stack"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "children": {
+                "items": {
+                  "$ref": "#/$defs/depth5"
+                }
+              }
+            },
+            "required": []
+          }
+        }
+      ]
+    },
+    "depth5": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/node"
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "column",
+                  "row",
+                  "stack"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "children": {
+                "items": {
+                  "$ref": "#/$defs/depth6"
+                }
+              }
+            },
+            "required": []
+          }
+        }
+      ]
+    },
+    "depth6": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/node"
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "column",
+                  "row",
+                  "stack"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "children": {
+                "items": {
+                  "$ref": "#/$defs/depth7"
+                }
+              }
+            },
+            "required": []
+          }
+        }
+      ]
+    },
+    "depth7": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/node"
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "column",
+                  "row",
+                  "stack"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "children": {
+                "items": {
+                  "$ref": "#/$defs/depth8"
+                }
+              }
+            },
+            "required": []
+          }
+        }
+      ]
+    },
+    "depth8": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/node"
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "column",
+                  "row",
+                  "stack"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "children": {
+                "items": {
+                  "$ref": "#/$defs/depth9"
+                }
+              }
+            },
+            "required": []
+          }
+        }
+      ]
+    },
+    "depth9": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/node"
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "column",
+                  "row",
+                  "stack"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "children": {
+                "items": {
+                  "$ref": "#/$defs/depth10"
+                }
+              }
+            },
+            "required": []
+          }
+        }
+      ]
+    },
+    "depth10": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/node"
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "column",
+                  "row",
+                  "stack"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "children": {
+                "items": {
+                  "$ref": "#/$defs/depth11"
+                }
+              }
+            },
+            "required": []
+          }
+        }
+      ]
+    },
+    "depth11": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/node"
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "column",
+                  "row",
+                  "stack"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "children": {
+                "items": {
+                  "$ref": "#/$defs/depth12"
+                }
+              }
+            },
+            "required": []
+          }
+        }
+      ]
+    },
+    "depth12": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/node"
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "column",
+                  "row",
+                  "stack"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "children": {
+                "items": false
+              }
+            },
+            "required": []
+          }
+        }
+      ]
+    },
+    "providerDocument": {
+      "$id": "urn:andromeda:provider-layout",
+      "$ref": "#/$defs/document",
+      "$defs": {
+        "role": {
+          "enum": [
+            "primary",
+            "onPrimary",
+            "primaryContainer",
+            "onPrimaryContainer",
+            "secondary",
+            "onSecondary",
+            "secondaryContainer",
+            "onSecondaryContainer",
+            "tertiary",
+            "onTertiary",
+            "tertiaryContainer",
+            "onTertiaryContainer",
+            "error",
+            "onError",
+            "errorContainer",
+            "onErrorContainer",
+            "surface",
+            "surfaceDim",
+            "surfaceBright",
+            "surfaceContainerLowest",
+            "surfaceContainerLow",
+            "surfaceContainer",
+            "surfaceContainerHigh",
+            "surfaceContainerHighest",
+            "onSurface",
+            "onSurfaceVariant",
+            "outline",
+            "outlineVariant"
+          ]
+        },
+        "relativePath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "^(?!/)(?![\\s\\S]*[\\\\\\u0000])(?:(?!\\.\\.(?:/|$))[^/]+)(?:/(?!\\.\\.(?:/|$))[^/]+)*$"
+        },
+        "assetPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "^file:///[^?#\\u0000\\\\]+$"
+        },
+        "action": {
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "type": {
+              "enum": [
+                "open-app",
+                "open-uri",
+                "command",
+                "refresh",
+                "activate"
+              ]
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "open-uri"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "uri": {
+                    "allOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 4096,
+                        "pattern": "^[^\\u0000]*$"
+                      },
+                      {
+                        "pattern": "^[hH][tT][tT][pP][sS]?:|^[mM][aA][iI][lL][tT][oO]:|^[fF][iI][lL][eE]:"
+                      },
+                      {
+                        "not": {
+                          "pattern": "[\\r\\n]"
+                        }
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "uri"
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "command"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "command": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+                  }
+                },
+                "required": [
+                  "command"
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "activate"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "pattern": "^[^\\u0000]*$"
+                  }
+                },
+                "required": [
+                  "id"
+                ]
+              }
+            }
+          ]
+        },
+        "node": {
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "type": {
+              "enum": [
+                "column",
+                "row",
+                "stack",
+                "spacer",
+                "text",
+                "icon",
+                "image",
+                "progress",
+                "button",
+                "divider"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[^\\u0000]*$"
+            },
+            "visible": {
+              "type": "boolean"
+            },
+            "expand": {
+              "type": "boolean"
+            },
+            "align": {
+              "enum": [
+                "start",
+                "center",
+                "end",
+                "fill"
+              ]
+            },
+            "valign": {
+              "enum": [
+                "start",
+                "center",
+                "end",
+                "fill"
+              ]
+            },
+            "radius": {
+              "enum": [
+                "none",
+                "small",
+                "medium",
+                "large",
+                "full"
+              ]
+            },
+            "background": {
+              "$ref": "#/$defs/role"
+            },
+            "color": {
+              "$ref": "#/$defs/role"
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "column",
+                      "row",
+                      "stack"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "padding": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 32
+                  },
+                  "spacing": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 32
+                  },
+                  "children": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "$ref": "#/$defs/node"
+                    }
+                  }
+                },
+                "required": [
+                  "children"
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "text"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "text": {
+                    "type": "string",
+                    "minLength": 0,
+                    "maxLength": 500,
+                    "pattern": "^[^\\u0000]*$"
+                  },
+                  "style": {
+                    "enum": [
+                      "display",
+                      "headline",
+                      "title",
+                      "body",
+                      "label"
+                    ]
+                  },
+                  "weight": {
+                    "enum": [
+                      "regular",
+                      "medium",
+                      "bold"
+                    ]
+                  },
+                  "maxLines": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 10
+                  }
+                },
+                "required": [
+                  "text"
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "icon"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 255,
+                    "pattern": "^[A-Za-z0-9_.-]+$"
+                  },
+                  "file": {
+                    "allOf": [
+                      {
+                        "$ref": "#/$defs/assetPath"
+                      },
+                      {
+                        "pattern": "\\.[sS][vV][gG]$|\\.[pP][nN][gG]$"
+                      }
+                    ]
+                  },
+                  "size": {
+                    "type": "number",
+                    "minimum": 12,
+                    "maximum": 96
+                  }
+                },
+                "required": [],
+                "oneOf": [
+                  {
+                    "required": [
+                      "name"
+                    ],
+                    "not": {
+                      "required": [
+                        "file"
+                      ]
+                    }
+                  },
+                  {
+                    "required": [
+                      "file"
+                    ],
+                    "not": {
+                      "required": [
+                        "name"
+                      ]
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "image"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "file": {
+                    "$ref": "#/$defs/assetPath"
+                  },
+                  "fit": {
+                    "enum": [
+                      "cover",
+                      "contain"
+                    ]
+                  },
+                  "width": {
+                    "type": "number",
+                    "minimum": 1,
+                    "maximum": 2048
+                  },
+                  "height": {
+                    "type": "number",
+                    "minimum": 1,
+                    "maximum": 2048
+                  }
+                },
+                "required": [
+                  "file"
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "progress"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "value": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "shape": {
+                    "enum": [
+                      "linear",
+                      "circular"
+                    ]
+                  },
+                  "track": {
+                    "$ref": "#/$defs/role"
+                  }
+                },
+                "required": [
+                  "value"
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "button"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500,
+                    "pattern": "^[^\\u0000]*$"
+                  },
+                  "icon": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 255,
+                    "pattern": "^[A-Za-z0-9_.-]+$"
+                  },
+                  "action": {
+                    "$ref": "#/$defs/action"
+                  },
+                  "style": {
+                    "enum": [
+                      "filled",
+                      "tonal",
+                      "text"
+                    ]
+                  }
+                },
+                "required": [
+                  "action"
+                ],
+                "anyOf": [
+                  {
+                    "required": [
+                      "label"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "icon"
+                    ]
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "renderable": {
+          "type": "object",
+          "not": {
+            "properties": {
+              "visible": {
+                "const": false
+              }
+            },
+            "required": [
+              "visible"
+            ]
+          },
+          "anyOf": [
+            {
+              "properties": {
+                "type": {
+                  "enum": [
+                    "text",
+                    "icon",
+                    "image",
+                    "progress",
+                    "button"
+                  ]
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            {
+              "properties": {
+                "type": {
+                  "enum": [
+                    "column",
+                    "row",
+                    "stack"
+                  ]
+                },
+                "children": {
+                  "contains": {
+                    "$ref": "#/$defs/renderable"
+                  }
+                }
+              },
+              "required": [
+                "type",
+                "children"
+              ]
+            }
+          ]
+        },
+        "document": {
+          "type": "object",
+          "required": [
+            "format",
+            "layouts"
+          ],
+          "properties": {
+            "format": {
+              "const": 1
+            },
+            "background": {
+              "enum": [
+                "surface",
+                "surfaceDim",
+                "surfaceBright",
+                "surfaceContainerLowest",
+                "surfaceContainerLow",
+                "surfaceContainer",
+                "surfaceContainerHigh",
+                "surfaceContainerHighest"
+              ]
+            },
+            "action": {
+              "$ref": "#/$defs/action"
+            },
+            "layouts": {
+              "type": "object",
+              "minProperties": 1,
+              "propertyNames": {
+                "pattern": "^[1-8]x[1-8]$"
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/depth1"
+              },
+              "not": {
+                "additionalProperties": {
+                  "not": {
+                    "$ref": "#/$defs/renderable"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "depth1": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/node"
+            },
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "column",
+                      "row",
+                      "stack"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "children": {
+                    "items": {
+                      "$ref": "#/$defs/depth2"
+                    }
+                  }
+                },
+                "required": []
+              }
+            }
+          ]
+        },
+        "depth2": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/node"
+            },
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "column",
+                      "row",
+                      "stack"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "children": {
+                    "items": {
+                      "$ref": "#/$defs/depth3"
+                    }
+                  }
+                },
+                "required": []
+              }
+            }
+          ]
+        },
+        "depth3": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/node"
+            },
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "column",
+                      "row",
+                      "stack"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "children": {
+                    "items": {
+                      "$ref": "#/$defs/depth4"
+                    }
+                  }
+                },
+                "required": []
+              }
+            }
+          ]
+        },
+        "depth4": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/node"
+            },
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "column",
+                      "row",
+                      "stack"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "children": {
+                    "items": {
+                      "$ref": "#/$defs/depth5"
+                    }
+                  }
+                },
+                "required": []
+              }
+            }
+          ]
+        },
+        "depth5": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/node"
+            },
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "column",
+                      "row",
+                      "stack"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "children": {
+                    "items": {
+                      "$ref": "#/$defs/depth6"
+                    }
+                  }
+                },
+                "required": []
+              }
+            }
+          ]
+        },
+        "depth6": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/node"
+            },
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "column",
+                      "row",
+                      "stack"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "children": {
+                    "items": {
+                      "$ref": "#/$defs/depth7"
+                    }
+                  }
+                },
+                "required": []
+              }
+            }
+          ]
+        },
+        "depth7": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/node"
+            },
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "column",
+                      "row",
+                      "stack"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "children": {
+                    "items": {
+                      "$ref": "#/$defs/depth8"
+                    }
+                  }
+                },
+                "required": []
+              }
+            }
+          ]
+        },
+        "depth8": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/node"
+            },
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "column",
+                      "row",
+                      "stack"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "children": {
+                    "items": {
+                      "$ref": "#/$defs/depth9"
+                    }
+                  }
+                },
+                "required": []
+              }
+            }
+          ]
+        },
+        "depth9": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/node"
+            },
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "column",
+                      "row",
+                      "stack"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "children": {
+                    "items": {
+                      "$ref": "#/$defs/depth10"
+                    }
+                  }
+                },
+                "required": []
+              }
+            }
+          ]
+        },
+        "depth10": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/node"
+            },
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "column",
+                      "row",
+                      "stack"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "children": {
+                    "items": {
+                      "$ref": "#/$defs/depth11"
+                    }
+                  }
+                },
+                "required": []
+              }
+            }
+          ]
+        },
+        "depth11": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/node"
+            },
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "column",
+                      "row",
+                      "stack"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "children": {
+                    "items": {
+                      "$ref": "#/$defs/depth12"
+                    }
+                  }
+                },
+                "required": []
+              }
+            }
+          ]
+        },
+        "depth12": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/node"
+            },
+            {
+              "if": {
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "column",
+                      "row",
+                      "stack"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "children": {
+                    "items": false
+                  }
+                },
+                "required": []
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

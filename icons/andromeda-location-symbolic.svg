@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <path fill="#bebebe" fill-rule="evenodd" d="M13.908 8a5.92 5.92 0 1 0 -11.84 0a5.92 5.92 0 1 0 11.84 0Z M11.988 8a4 4 0 1 0 -8 0a4 4 0 1 0 8 0Z"/>
+  <path fill="#bebebe" d="M7.988 0H7.988a1 1 0 0 1 1 1V2a1 1 0 0 1 -1 1H7.988a1 1 0 0 1 -1 -1V1a1 1 0 0 1 1 -1Z"/>
+  <path fill="#bebebe" d="M7.988 13H7.988a1 1 0 0 1 1 1V15a1 1 0 0 1 -1 1H7.988a1 1 0 0 1 -1 -1V14a1 1 0 0 1 1 -1Z"/>
+  <path fill="#bebebe" d="M0.988 7H1.988a1 1 0 0 1 1 1V8a1 1 0 0 1 -1 1H0.988a1 1 0 0 1 -1 -1V8a1 1 0 0 1 1 -1Z"/>
+  <path fill="#bebebe" d="M13.988 7H14.988a1 1 0 0 1 1 1V8a1 1 0 0 1 -1 1H13.988a1 1 0 0 1 -1 -1V8a1 1 0 0 1 1 -1Z"/>
+  <circle fill="#bebebe" cx="7.988" cy="8" r="2"/>
+</svg>

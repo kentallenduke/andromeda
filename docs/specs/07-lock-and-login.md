@@ -1,0 +1,923 @@
+# 07 Lock screen and login screen (GDM)
+
+Boards: "Lock screen + password screen", "Login screen (GDM)".
+Files: `features/lockScreen.js`, `features/passwordShapes.js`, `features/clockPosition.js`,
+`stylesheet.css`, `gdm-install.sh`.
+
+## GDM copy (fixed in 8b04683)
+`gdm-install.sh` now copies `lib/` and `sounds/` too. Re-run it after changes that the login
+screen uses (`sudo ./gdm-install.sh configure`), then check the real login screen.
+
+## Lock screen (keep the existing clock, lock icon and transitions)
+- Top bar: status icons + a **"Sign out"** pill (24 tall, radius 12, white 18% fill, 12 600)
+  that ends the session (GNOME's logout).
+- Below the clock: **date and weather row**, 48 tall, 36 below the clock: "Thu, Oct 29 ·
+  [weather icon] 54°" (18px). Reuse the calendar feature's weather client.
+- Notifications in the right half, grouped style from spec 03, card background at 92%.
+  Content stays hidden until unlock (GNOME's existing policy).
+- **Expanding on the lock screen** (only rows GNOME shows in detail, `obj.detailed`; private
+  rows keep the count-only pill and don't expand): the pill is an expand button like the
+  tray's (count for groups + chevron 14, chevron alone for one notification). Tapping it
+  toggles the card with spec 03's expand motion and must not lift the curtain or open the
+  password prompt; a tap anywhere else on the card keeps stock behavior.
+  - One unseen notification: full wrapped body.
+  - Several unseen: header row 56 (app icon, app name, count pill with up chevron), then one
+    child row per unseen notification, newest first (title · time, full wrapped body),
+    separated by 2px lines, text at x 72, like the tray's expanded group.
+  - No action buttons and no reply field while locked.
+  - The expanded state survives row rebuilds (new notification, clock tick) but resets on
+    each lock and when the row stops being detailed. The column never grows past the space
+    below its top: the stock scroll view scrolls instead.
+
+## Password screen (layout "beside user switcher")
+- Background: wallpaper blurred + black 32%. No card around the content (decide with the
+  user if the current translucent card should stay; default: remove it).
+- Content area: 72% of the screen, clamped between 1280×720 and 1440×810, centered, two
+  columns: left = 190 avatar circle + name pill (48 tall, radius 24, padding 0 24, 20px,
+  white 18% fill, chevron opens user switching); right = "Enter password" (20px) over the
+  password pill (300×56, radius 28, white 18% fill, existing animated shapes).
+- Bottom row aligned to the content width, 48 from the bottom: **Back** (tonal) left,
+  **Sign in** (filled, light accent) right; both 48 tall, radius 24, padding 0 24.
+
+## Login screen (GDM greeter)
+- Same background treatment. Top bar: time + date left, status icons + power right.
+- **User list**: centered row, 48 apart, each a 190 avatar + name (20px) 16 below.
+- Bottom center: **"Other user"** pill (GDM's "Not listed?"). Bottom left: 48 round
+  **Accessibility** button opening GDM's accessibility menu. No guest / add-user.
+- After choosing a user: the password screen above, plus a **Session** button (36 tall,
+  transparent, monitor icon, "Session: [name] ▾") under the password field.
+- Wallpaper/colors: the greeter runs as `gdm` and can't read the user's wallpaper; the GDM
+  install step must copy the wallpaper and the computed palette (later: the admin helper,
+  spec 09). A logout is enough to apply changes (the greeter restarts on logout).
+
+## *Rev 2* Login screen build (2026-11-03, next in the build order)
+
+The lock screen parts are done (`features/lockScreen.js`: Googlebook bouncer, cards). The
+**login screen (GDM greeter) section above is not built**: no feature runs a login layout in
+`gdm` mode. Build it now. **The GDM hold still applies**: never run `gdm-install.sh` or touch
+`/usr/share/gnome-shell/extensions`; test only with `SESSION_MODE=gdm tools/probe/runprobe.sh`.
+
+Board: `project/GDM.dc.html`. Olive is a placeholder for the live palette. Left half
+shows user selection and right half shows the password step.
+
+- New feature `login-screen` in `features/loginScreen.js`, modes `['gdm']` only, restyling
+  stock `gdm/loginDialog.js` `LoginDialog` (read the stock 51 source first; patch the
+  instance/prototype minimally, restore on disable). No new schema toggle is needed if the
+  greeter has no prefs UI; if one is added for consistency, default on.
+- **Background**: the greeter's wallpaper (see "Wallpaper and palette" below) with black 32%
+  over it on the user list; on the password step, blurred like the lock screen's bouncer
+  (reuse its blur code/values) + black 32%.
+- **Top bar**: time + date at the left (`clock-left` already runs in gdm mode: check it
+  shows the date too, 13 px, time 600 weight), status icons + power on the right (stock).
+- **User list**: a centered horizontal row, 48 apart, top at 230 on an 800-tall board
+  (≈ 29% of the monitor height), each item a 190 avatar circle (stock `UserWidget` avatar
+  scaled, or a palette-coloured circle with the initial when the user has no picture) with
+  the name 20 px 16 below; the row scrolls horizontally if it doesn't fit. Hover/focus: 3 px
+  primary ring 2 outside the avatar. Stock keyboard navigation keeps working.
+- **Other user**: pill bottom center, 48 from the bottom, 48 tall, padding 0 24, radius 24,
+  white-tinted 18% fill (`rgba(228,231,201,0.18)` → use onSurface-of-dark 18%), 14 px 600;
+  it is stock "Not listed?". **Accessibility**: 48 round button at left 32, bottom 48,
+  opening stock's accessibility menu (the a11y status menu). No guest / add user.
+- **Password step**: the same layout as the lock screen's bouncer in `lockScreen.js`
+  (avatar + name pill left, "Enter password" + 300×56 password pill with the animated shapes
+  from `passwordShapes.js` right, Back / Sign in row at the bottom, 922 wide content box);
+  share code with lockScreen.js rather than copying it (move common builders into `lib/` if
+  needed). Plus a **Session** button under the password pill: 36 tall, padding 0 16, radius 18,
+  transparent, 13 px, monitor icon 16 + "Session: <name> ▾", opening stock's session menu
+  (the stock session-list button's menu). Back = stock cancel; Sign in = stock next/submit.
+- **Messages** (wrong password, fingerprint prompts, banners): stock text under the password
+  pill, styled 14 px; keep every stock auth path working (smartcard, fingerprint, the
+  "Not listed?" username prompt, which uses the same password-step layout with a username
+  pill).
+- **Wallpaper and palette**: the greeter runs as `gdm` and can't read the user's files. Read
+  them from `/usr/share/andromeda/greeter/` if present: `wallpaper` (image file, any format
+  GdkPixbuf reads) and `palette.json` (the colors dynamicColor.js computes; define the JSON
+  as the minimal set this screen needs). If missing, use the stock greeter background and a
+  built-in neutral dark palette. Extend `gdm-install.sh` (do not run it) with a step that
+  copies the current user's wallpaper and writes `palette.json` from the extension's current
+  palette (export it from the user session to `~/.cache/andromeda/greeter-palette.json`
+  whenever the palette changes, in dynamicColor.js; the script copies that file).
+- Probe (`SESSION_MODE=gdm`): the feature is enabled in gdm mode and not in user mode;
+  with 2 fake users (if the probe can't create users, test the layout code with stub user
+  objects): avatars 190, 48 apart, centered; Other user and Accessibility positions; selecting
+  a user shows the password step with the Session button; Back returns; no JS ERROR/CRITICAL;
+  disable restores the stock dialog. `PROBE_MODE=shots SESSION_MODE=gdm`: `gdm-users.png`,
+  `gdm-password.png`, and the palette fallback when `/usr/share/andromeda/greeter/` is absent
+  (it is absent in the probe; also test a fake dir by pointing the reader at a probe path
+  through an env var used only by the probe).
+
+## *Rev 3* Login looks like the lock screen; sign-in unblurs and jumps (2026-11-04)
+
+User feedback on the installed greeter: the login screen should look very similar to the lock
+screen; signing in must not fade to gray like stock GNOME; the session must not fade the
+wallpaper in from black. See the GNOME Shell [greeter](https://github.com/GNOME/gnome-shell/tree/main/js/gdm)
+and [Shell UI](https://github.com/GNOME/gnome-shell/tree/main/js/ui) for the stock login,
+authentication, background, lock dialog and screen shield.
+
+### Greeter = lock screen
+- The greeter opens on the **lock screen's curtain**: the greeter wallpaper with the lock
+  screen's dim, the lock screen's clock + date block (same font, size, weight, position and
+  colors as `lockScreen.js`; no weather, no notifications, no media), and the same top bar
+  (status icons and power at the right, no Sign out pill).
+- Any key, click, tap or swipe up raises the curtain with the lock screen's motion into the
+  **password step for the preselected user**, which is the lock screen's bouncer pixel for
+  pixel (blurred wallpaper with the same blur and dim values, avatar + name pill left,
+  "Enter password" + 300×56 password pill with the animated shapes right, Back / Sign in
+  row), plus the existing Session button under the password pill. Preselect the first user of
+  the stock user list (GDM sorts by last login). Escape / Back returns to the curtain, like
+  the lock screen.
+- **Switching users**: the name pill's chevron opens the existing user-list layout (rev 2: row
+  of 190 avatars, Other user pill, Accessibility button) over the blurred wallpaper; choosing
+  a user returns to the password step for that user. With GDM's `disable-user-list`, or no
+  users, the curtain leads to the stock username prompt in the same bouncer layout.
+- Share the clock/curtain/bouncer builders with `lockScreen.js` (move them into `lib/` where
+  they are not already shared); never copy-paste them.
+
+### Sign-in: unblur, then jump (greeter side)
+- Replace stock `LoginDialog._startSession` (the `_bindOpacity` fade of every uiGroup child
+  to 0, which shows the gray stage) while `login-screen` is enabled: on success, fade the
+  bouncer content (avatar, pills, buttons, top bar text) out over **150 ms**, then ease the
+  wallpaper blur radius to 0 and the dim to 0 over **400 ms** (emphasized decelerate,
+  `cubic-bezier(0.05, 0.7, 0.1, 1)`), so the last greeter frame is the plain wallpaper; then
+  call `call_start_session_when_ready(serviceName, true, null)`. No gray, black or opacity
+  fade of the background at any point. The conflicting-session path uses the same method.
+- `_loginScreenSessionActivated` (back to the greeter after user switching or logout of
+  another session) restores the curtain with blur/dim and full opacity.
+- Disabled feature or reduced motion: stock `_startSession` (reduced motion: skip the
+  animation but still no gray fade).
+- The greeter wallpaper is drawn the way the desktop draws it (`picture-options` 'zoom':
+  cover the monitor, centered crop) so the unblurred last frame lines up with the desktop.
+
+### Session start: no fade from black (user side)
+- Remove `SessionStartup` (lib/sessionExit.js; its black cover that fades out after
+  `startup-complete`) and its callers. Keep `SessionExit` (logout) unchanged.
+- The session's first Andromeda frame is the finished desktop: when Andromeda enables while
+  `Main.layoutManager._startingUp` in user mode, end the stock startup animation at once
+  (no overview zoom, no uiGroup scale/opacity ease, no secondary-background fade): the
+  overview is not shown at startup, uiGroup is at scale 1 / opacity 255, and
+  `startup-complete` is still emitted exactly once by stock code. Do not leave
+  `_coverPane` or `_systemBackground` behind. Check desks/taskbar startup paths
+  (`taskbar.js` `_startupPending`, `desksOverview.js` runStartupAnimation patch) still work.
+
+### Probe
+- `SESSION_MODE=gdm`: curtain on start (clock geometry equal to the lock screen's at the same
+  monitor size; compare with a user-mode lock probe's values), raise → bouncer for the first
+  stub user, chevron → user list → choose user 2 → bouncer for user 2, Back → curtain.
+  Simulated sign-in (stub `_greeter.call_start_session_when_ready` and drive `_startSession`):
+  uiGroup children keep opacity 255 throughout, blur radius reaches 0 and dim 0 before the
+  stub is called, the stub is called exactly once with the service name. No JS ERROR/CRITICAL.
+- `PROBE_LATE_ENABLE=1` / user mode: no `andromeda-wallpaper-cover` actor ever exists at
+  startup; overview not visible after startup-complete; uiGroup scale 1, opacity 255.
+- `PROBE_MODE=shots SESSION_MODE=gdm`: `gdm-curtain.png`, `gdm-password.png`,
+  `gdm-users.png`, `gdm-signin-unblurred.png` (frame just before the start-session call).
+
+**Rev 3 done (2026-11-04).** The greeter and lock screen now share the curtain clock,
+geometry, motion, backdrop and bouncer builders. The shared bouncer replaces the old lock
+card; optional lock keypad and stock authentication paths remain. GDM waits for stock's idle
+user-list load before preselecting its first user, supports the existing switcher and username
+prompt, and returns to the curtain on Back/Escape. Sign-in fades content for 150 ms, unblurs
+and undims for 400 ms with the specified bezier, paints the plain, centred-cover wallpaper,
+and calls GDM once. Reduced motion skips the animation; disabling restores stock methods.
+The dark palette export now includes optional clock colors, with backward-compatible defaults.
+
+`SessionStartup` and its callers are removed; `SessionExit` is unchanged. A temporary startup
+hook skips stock session animation and secondary-background fades, drains in-flight startup
+eases on late enable, and leaves stock's `finally` block to destroy its temporary actors and
+emit `startup-complete` once. Desks does not retime startup eases, and taskbar still receives
+stock completion.
+
+Probe coverage includes curtain → first user → chevron → second user → Back, disabled/empty
+user lists, sign-in opacity/unblur/call ordering, reduced motion, activation and disable/reenable,
+the four requested screenshots, and early/late startup completion/cleanup. User-mode probes
+write `lock-clock-geometry.json`; set `ANDROMEDA_PROBE_LOCK_GEOMETRY` to that file for the GDM
+probe to compare actual clock allocations at the same monitor size (fixed sample clock text).
+
+Validation: `tools/lint.sh` (offline npm cache), strict schema validation and the St 51 CSS parse
+check pass. Isolated transition checks also pass for timing, easing, cancellation, final-frame
+ordering, single session call, and early/late stock startup completion. Limitation: headless
+GDM/user/late-enable probes and screenshots cannot run inside this sandbox because they need
+D-Bus; live PAM, compositor visuals and cross-session clock geometry remain unverified. No
+GDM installation, system files, real dconf or commits were changed. No intended behavior was
+omitted; runtime validation remains outstanding.
+
+## *Rev 4* Bouncer polish on lock and login (user report 2026-11-05, screenshot of the bouncer)
+
+Shared code: `lib/bouncer.js`, `features/lockScreen.js`, `features/loginScreen.js`,
+`stylesheet.css`.
+
+1. **No Sign in button** on either screen. Remove it from `bouncerActions` users and from
+   `allocateBouncer`'s footer; Back stays at the bottom start. Everything that read
+   `signInButton` (fades, sign-in animation actor lists, reactive sync) is updated.
+2. **Submit arrow inside the password pill.** Restore the stock AuthPrompt `_nextButton` (we
+   hide it today; it already submits and tracks reactivity) and style it as the pill's last
+   trailing control, after the reveal (eye) icon: 40×40 circle, 8 from the pill's end,
+   vertically centered, fill `secondaryContainer`, arrow icon 20 `onSecondaryContainer`
+   (Googlebook's trailing filled IconButton colors), 38% opacity and not reactive while
+   stock marks it insensitive (empty entry). Use a forward-arrow symbolic icon that exists in
+   Adwaita (e.g. `go-next-symbolic`, mirrored in RTL). The entry text must not run under the
+   eye or the arrow. Lock and greeter, both palettes.
+3. **Name pill centered.** In the screenshot the name sits high and the chevron low inside the
+   pill. Center the label vertically (St label y_align + clutter_text y_align) and center the
+   name horizontally on the pill, with the chevron (16) pinned 16 from the pill's end,
+   vertically centered, not pushing the name off-center; ellipsize a long name before it
+   reaches the chevron. Pill keeps 48 tall, radius 24, the avatar column's width (190).
+4. **Alt cycles focus.** On the lock screen's bouncer and on the greeter (password step and
+   user list), tapping Alt alone (Alt_L/Alt_R pressed and released with no other key or
+   button in between) moves key focus to the next focusable control, wrapping:
+   password entry → reveal → submit arrow (when reactive) → name pill → Back → (greeter:
+   Session button, then on the user list each avatar, Other user, Accessibility). Tab /
+   Shift+Tab / arrows keep working. Focus is visible (the existing focus ring styles). Alt
+   combinations (Alt+Tab etc.) and typing are unaffected; on the curtain an Alt tap only
+   raises the curtain like any key does today.
+5. **Transition jank.** "The animation doesn't play right" on both screens: the curtain →
+   bouncer raise and Back/Escape → curtain (and the greeter's chevron → user list). Find
+   anything that runs during those transitions that can skip or stall frames: restyling or
+   re-allocating the bouncer on the first frame, `get_allocation_box`/preferred-size calls
+   from laters, wallpaper blur setup, palette/theme work on session-mode change, first paint
+   of the password shapes. Keep the transition's first frame cheap (warm up at opacity 1 and
+   start after `after-paint`, as lockScreen.js already does for the prompt). List each
+   suspect you changed and why in the commit message; Claude verifies with the motion probe.
+
+## *Rev 5* Live login wallpaper; no gray on logout (user report 2026-11-05)
+
+### Live wallpaper (root cause)
+`/usr/share/andromeda/greeter/wallpaper` is copied once by `gdm-install.sh` and goes stale: the
+installed copy matches neither of today's `tarka-l.jxl`/`tarka-d.jxl`, and `palette.json` is stale too.
+
+- `helper/andromeda-admin` (`configure`) creates `/var/lib/andromeda/greeter`, owned by the
+  installing user (`PKEXEC_UID`/`SUDO_UID`), mode
+  0755; `/var/lib/andromeda` stays root-owned 0755. `remove` deletes it. No new polkit action: no
+  root helper is involved in later updates. SELinux: `xdm_t` may read `var_lib_t` files (checked with
+  sesearch against the live policy); it can't list the directory, so read files by exact path only.
+- `features/dynamicColor.js`: in `_exportGreeterPalette`, in the `user` session only, after the
+  existing export, if that directory is writable: write `wallpaper` (a byte copy of the resolved image,
+  first image for slideshows), `cover.jpg` and `palette.json`, each to a temp name and renamed. Palette
+  format equals the `/usr/share` one, with no paths. `cover.jpg`: decode async at a scale that covers
+  the primary monitor in physical pixels, keeping aspect, JPEG quality 92, async save. Skip the image
+  work when a `state` file (sha256 of URI + mtime + size + monitor size) is unchanged. A failure logs
+  one warning and never blocks theming. Run at idle priority after the theme is applied
+  (see theme-rebuild cost). Never write while a previous write is running; coalesce to the latest.
+- `lib/greeterTheme.js` `greeterDirectory()`: the live directory when `wallpaper` and a valid
+  `palette.json` exist there (regular files, not symlinks, `wallpaper` ≤ 128 MB), else
+  `/usr/share/andromeda/greeter`, else the existing fallback. Decide once per shell. Probe overrides
+  follow the existing `ANDROMEDA_PROBE_GREETER_DIR` pattern (add `ANDROMEDA_PROBE_GREETER_LIVE_DIR`).
+- Second user on the machine: only the installing user's session writes. Documented, not solved here.
+
+### Gray on logout (root cause, measured)
+Stock paints `SystemBackground` (#282828, hard-coded in `ui/background.js`) from `stage.show()`, then
+fades `LoginDialog` from opacity 0 over 1000 ms. Extensions enable only after that: on this machine's
+last logout "Registering session with GDM" was 20.46, our first CSS load 21.25 and startup done 22.04,
+and in a headless greeter `enable()` starts ~110 ms after "Registering session" with the system
+background already visible, then blocks for ~650 ms. The gray stays on screen through that. No hook
+runs earlier without patching the shell, which was rejected, so the job is to replace the gray as
+early as an extension can and not block before doing so.
+
+- New `lib/greeterCover.js`. **First statement of `Andromeda.enable()`**, only when the session mode
+  is `gdm` and `Main.layoutManager._startingUp`: an `St.Widget` bound to the stage's size, inserted
+  directly above `_systemBackground`, below `uiGroup`, non-reactive, with a persistent accessible
+  state. Paint: `background-image: url(cover.jpg)` (`cover`, centered) from the chosen greeter
+  directory, plus a `rgba(0,0,0,0.32)` scrim child so it equals the curtain's backdrop. No `cover.jpg`
+  (`/usr/share` fallback): plain black. Never decode `wallpaper` here (JXL took 325 ms; the JPEG 38 ms).
+- `_syncFeatures()`'s first run in that case waits for the cover's first presented frame
+  (`after-paint` on the stage, then one idle), capped at 150 ms, so the cover reaches the screen before
+  the blocking feature work. `featureReady()` must wait on this too (add it to the pending set, so it
+  can't throw "Features failed to enable"), and `disable()` must cancel it. Every other mode is unchanged and synchronous.
+- Remove the cover once the login dialog's opacity transition finished and its own wallpaper is
+  showing, after 4 s at the latest, and on `disable()`. The dialog's fade over the identical cover
+  fades in only the clock and controls.
+- Login feature disabled or a failure before it enables: cover falls back to the same timeout.
+
+### Probe
+`SESSION_MODE=gdm`: cover exists before the first feature import and sits above `_systemBackground`;
+gone after startup without changing what's painted (screenshot before and after removal: mean channel
+difference ≤ 2); black with no assets; no CRITICAL; disable during the wait is safe; `featureReady()`
+resolves. Live dir precedence, symlink rejected, invalid palette falls back. User mode: export writes
+all files to a probe dir, second export with the same inputs does no image work, an unwritable
+directory is silent. `tools/helper-test.sh`: `configure` creates the directory with owner and mode;
+`remove` deletes it.
+
+## *Rev 6* Reveal button beside submit (user report 2026-11-05)
+On the live bouncer the eye sits about 48 logical px left of the submit arrow, measured from the user's
+2560×1600 @ 1.667 screenshot, though the entry's right padding (56) implies 8. Find the extra space (St's
+secondary-icon allocation, stock `StIcon.peek-password` padding or an invisible sibling) instead of adding a magic
+number. Target, LTR and mirrored for RTL: the eye's **painted glyph** ends **8 logical px** before the submit button's
+circle, at scale 1 and 1.667, and on lock and greeter (shared `lib/bouncer.js`). Its hit target stays at least 36 × 36.
+The text area still ends before the eye. Probe: measure both actors' transformed boxes on both modes and both scales.
+
+## *Rev 7* Nothing stock on screen at boot (user report 2026-11-06)
+
+Reported: on boot, stock gray and stock button placement show for a split second, and the user's avatar appears at the top left for a split second before it's centered.
+
+Facts: stock order in `main.js`: `extensionManager.init()` starts importing, then `stage.show()` paints `#282828`, `startup-prepared` runs `screenShield.showDialog()`. `lib/greeterCover.js` inserts the cover directly above `_systemBackground`, which is **below `uiGroup`**, so the stock dialog (and our half-dressed one) paints over it. Journal for this boot: stock UI finished by 16.695 s; the cover's first style resolve at 17.358 s (`Ignoring length property ... col 140` is `background-size: cover` in its inline style); features at 17.96 s; display registered at 18.51 s.
+
+1. **Cover on top of everything.** Add it last on `global.stage` and keep it above all stage children until the greeter is really ready. It stays non-reactive and keyboard focus still reaches the dialog. Remove the `background-size: cover` warning source if St has an equivalent that doesn't warn.
+2. **Readiness.** `_dialogReady()` also requires: login-screen feature enabled and dressed; the dialog allocated; if the user list is showing, every `_items` entry dressed and the first item's transformed center within 2 logical px of the monitor's center x; and one painted frame in that state. Then fade the cover out over 150 ms with `EASE_OUT_QUAD` (instantly with animations off) and destroy it. The 4 s timeout stays as the failsafe.
+3. **Earlier cover.** Importing the module graph on a cold disk is most of the gap. In `gdm` mode nothing but `lib/greeterCover.js` and what it needs may load before the cover has painted: move `extension.js`'s heavy static imports (wallpaperBlur, batteryModel, sessionExit, powerSaver, sessionCleanup, desktopStartup, windowMenuAnchor, wallpaper) behind a dynamic import. User-mode enable must stay synchronous as today (DesktopStartup patches `hasOverview` during startup; a top-level `await import()` conditional on the mode does this). gdm enable finishes after the import, guarded by `_loadGeneration` against disable. `featureReady` and everything the probe reads keep working. Add one `console.log('Andromeda: greeter cover up')` when the cover is created, so the next real boot's journal gives the timing.
+4. **Avatar at the top left.** Find the cause, don't only hide it behind the cover. Add a watcher to the gdm probe: on every stage `after-paint`, from before the login feature enables, through curtain → users → password → back, if `_userList` is mapped with paint opacity > 0 and any item's transformed center x is off the monitor center by more than 2 logical px (one user) log the frame and state as a failure. Run through the transitions. Fix what it finds: look at `_userSelectionBox`/`_selection` allocation before our layout is installed, `_dressItem` on late-added items, and `St.ScrollView` first allocation.
+
+Limits to state plainly: the stock gray between `stage.show()` and our first paint can't reach zero without patching the shell, which the project rules out. It gets as short as this can make it.
+
+Probe: `SESSION_MODE=gdm`, default and 1.667: watcher reports zero violations; cover is the stage's top child until ready, then gone; no stock dialog paint while it's up; keyboard works after; no JS ERROR/CRITICAL. User session unchanged.
+
+## *Rev 8* No dynamic color on the password screen (user request 2026-11-06)
+Text and controls on the lock and login password screens never follow the wallpaper. Fixed neutrals, in `NEUTRAL_GREETER_PALETTE`: onSurface `#ffffff`, onSurfaceVariant `#e0e0e0`, primary `#e0e0e0`, onPrimary `#2b2b2b`, secondaryContainer `#3c3c3c`, onSecondaryContainer `#ffffff`, surfaceContainerHigh `#2b2b2b`, error stays `#ffb4ab`. Covers prompt title, message, entry text, dots and border, reveal and submit buttons, spinner, user pill, Back, keypad, avatar fallback and user-list ring. The clock on the curtain keeps its exported color.
+
+## *Rev 9* Login screen shell theme and curtain ghost (user report 2026-11-06)
+The greeter's shell (Quick Settings, popups, panel surfaces) follows the session's dynamic theme, and its light or dark choice. The session adds `theme: {seed, style, contrast, light}` to the palette export. The greeter validates it (`lib/greeterTheme.js`, plus `Object.hasOwn` on the scheme and contrast tables) and rebuilds the CSS itself; it never loads CSS written by the session. Rev 8 stands: password-screen text and controls stay fixed neutrals. No export, or a failed write, leaves stock. The cover waits for the first theme attempt, bounded by its 4 s timeout. The power menu and desktop menu have opaque neutral fallbacks in `stylesheet.css` for when no generated theme exists.
+Raising the curtain no longer runs stock's `cloneAndFadeOutActor` on the hidden user list. Its clone allocated the never-allocated box at natural size at (0,0), which showed half an avatar and "Other user" at the top left, and painted a `UserWidgetLabel` with no allocation.
+A new export needs one login with this code, then `gdm-install.sh configure` for the system copy.
+
+## *Rev 10* Top bar and taskbar entrance (user request 2026-11-06)
+Rev 3's rule still holds for the wallpaper and windows: no startup zoom or fade. The two bars are held off screen from enable (`lib/startupChrome.js`) and slide in together, 400 ms EASE_OUT_CUBIC, translation only. Release needs `startup-complete`, all features settled, and a calm main loop: a 50 ms low-priority timer with 3 ticks in a row under 12 ms late, at least 300 ms after those two, at most 3 s, then one painted frame and an idle. `Main.panel` moves, not `panelBox`, and a stationary placeholder holds the taskbar's strut, so the work area never changes. Reduced motion, animations off or power saver: appears at release without the slide. Lock, overview, drawer or a modal during the hold: appears at once. These timings are our own, not from the Googlebook.
+
+## *Rev 11* Avatar and name centered against the password field (user report 2026-11-06)
+User report with a screenshot: "the profile picture and my name doesn't look centered when compared to the password field". Measured at scale 1.667: the avatar and name span y 286-722 (center 504, the prompt's center), the title and field span y 330-498 (center 414). Horizontally both columns are right. The cause: the input well also holds rows below the field that are mostly empty (lock's 48 px `_chromeosSessionSpace` or the login's session button, the `_message` label, the caps-lock placeholder and warning), so the well's center is not the visible group's center.
+
+Fix in `lib/bouncer.js`, for lock and login alike: the title and field together are centered on the same line as the avatar and name, which is the prompt's vertical center. Insert a balance spacer as the input well's first child. Its preferred height is the summed preferred height of every visible child after `_mainBox`, excluding `_chromeosKeypad`; it is 0 while the keypad is visible, so the well with the keypad keeps today's layout and can't overflow the 576 px prompt. Use a small registered `St.Widget` subclass with `vfunc_get_preferred_height`, and call its `queue_relayout()` when those rows change, because Clutter caches a sibling's preferred size: `notify::text` on `_message`, `notify::visible` on each row below the field. Connect them with `connectObject`. Rows added after dressing (`_chromeosSessionSpace`, the login's session button, the keypad) must be seen, so read the children at measure time and connect from a helper the two features call, or connect `child-added`.
+
+A message appearing or wrapping must not move the title and field. The caps lock warning stays out of the balance on purpose: stock eases its height with no signal to watch, and following it would relayout every frame on the lock screen. While Caps Lock is on, the title and field sit about 8 px high, as they did before this rev. Undress destroys the spacer **before** `prompt._inputWell.set_child_at_index(prompt._message, prompt._chromeosMessageIndex)`, since that index predates the spacer. Follow the AGENTS.md gotchas: nothing sizes from allocation, and the spacer gets `stable()`.
+
+## *Rev 12* The top bar clock matches the user session's (user report 2026-11-06)
+User report: "The left side clock and date is the wrong font on the login screen, it should match the left side clock on the user's session". Cause: `stylesheet.css` has `#panel.login-screen` rules from Rev 2 that set the time to 13 px weight 600 and the date to 13 px weight 400; the user session has no such rules. Both sessions already use Adwaita Sans. Supersedes "13 px, time 600 weight" under Top bar: remove both rules and the `andromeda-clock-time` and `andromeda-clock-date` classes, which nothing else uses. Needs `gdm-install.sh configure` for the system copy. Unverified on a real greeter.
+
+## *Rev 13* The clock can't vanish after a full swipe down (user report 2026-11-06)
+User report: "the login screen clock sometimes vanishes when swiping down during the password login". Cause: `showCurtain(true, duration)` warms the clock and lock icon at opacity 1, then eases progress to 0. A swipe that already reached 0 eases 0 to 0, `notify::value` never fires, `_syncProgress()` never runs, and the clock stays at opacity 1. That is why it is only sometimes: it takes a swipe that goes all the way.
+
+Fix in `features/loginScreen.js`: when progress is already 0 after the paint, run `done` at once instead of easing; `done` always ends with `_syncProgress()`. The lock screen doesn't have this: its swipes never go through `showClock()`.
+
+
+## *Rev 14* Choosing a user fades into the password step (user report 2026-11-06)
+User report: "when clicking other users on the login screen and then clicking my name, there is no animation when bringing up the view to show my account and password field. My profile also shows up on the top left very briefly".
+
+Two causes, both in `features/loginScreen.js`. Read from the code and stock source; not reproduced in a shell.
+- The ghost is Rev 9's bug on a path Rev 9 didn't cover. `_onUserListActivated` skips stock's `cloneAndFadeOutActor` only while the list is hidden, so choosing from the visible list still runs it. It hides the box first, then clones it, and the clone allocates the box at natural size at (0, 0) for 250 ms.
+- The pop: stock's `_showPrompt` starts a fade, and our patch removes it at once, then `_syncProgress()` sets full opacity. The Other user pill has the same pop, because stock's `_hideUserList` hides the list before the prompt exists.
+
+Fix: users page to password step is the mirror of `showUsers()`, a 150 ms EASE_OUT_QUAD cross-fade started after one painted frame. The prompt and Back fade in. The list and the Accessibility button fade out, then the list hides and both return to opacity 255. The fade starts at the click, without waiting for PAM's first prompt, as raising the curtain already does. Stock's clone never runs while the feature is on. A smartcard or remote prompt arriving on the users page takes the same fade.
+
+While it runs:
+- Avatar clicks are ignored and the Other user pill isn't reactive. A click on the list while it fades to the curtain is ignored too.
+- Back, Escape, the chevron, a swipe, sign-in, stock showing the list again, or disable jump it to its final state before doing their own work.
+- A prompt arriving mid-fade doesn't touch it.
+- The stock banner still fades in, as it did when `_showPrompt` found the prompt hidden.
+
+An avatar clicked inside the chevron's own 150 ms fade resets the old conversation first, then begins the new one. Choosing a user sets the title to "Enter password" before verification starts, because the prompt is now visible before PAM answers and could otherwise show a stale "Username" for a moment; the real question replaces it. The reverse direction keeps its behavior.
+
+Needs `gdm-install.sh configure` for the system copy. Unverified on a real greeter.
+
+## *Rev 15* Lock screen notifications lose their blur and its setting (user request 2026-11-06)
+User request: "Remove blurred lock screen notification, they are not being used". The user's own `blur-enabled` is already false. Notifications stay on the lock screen; only their blur and the switch go. The curtain scrim's blur when swiping up to unlock, the bouncer's, the login screen's and the overview's are untouched, and so is `lib/wallpaperBlur.js`.
+
+- `schemas/org.gnome.shell.extensions.andromeda.gschema.xml`: remove the `blur-enabled` key.
+- `prefsPages.js`: remove `_blurRow()` and its row. The group "Shapes and blur" is now "Shapes".
+- `features/lockScreen.js`: remove `_blurRows`, the row `addWallpaperBlur` call, the `hadBlur` state and its restore branch, the row brightness loop in `syncProgress`, and the row loop in `setPowerSaver`, which still stores the flag and calls `syncProgress`. Its comment no longer mentions rows. Remove imports this leaves unused. `syncBlur()` stays: it keeps stock's effect off.
+- `features/dynamicColor.js`: rows are opaque, the same tile color as the tray and banners, since 8 % see-through only made sense over a blur. Paint them like `popupCards`, drop the `.chromeos-blur` selector variants from `lockRows`, remove `blurred` and `BLURRED_SURFACE_ALPHA` and any helper only they used, and correct both comments. `lockRows` keeps its own text and icon rules.
+- `tools/probe/probe-ext/extension.js`: the checks near lines 3681 and 3858 stop requiring a blur effect on rows and keep testing the scrim. Rename the second to 'power saving disables scrim blur'.
+
+## *Rev 16* Boot animation switch (user request 2026-11-06)
+"We need to add settings (on by default) in the lock/login screen that enables the plymouth changes we did." Use an original animation with the alignment, bar size, timing and fade below.
+
+**Theme files** in the top-level `plymouth/` directory, shipped with the extension:
+- `plymouth/andromeda.plymouth`: `[Plymouth Theme]`; Name `Andromeda`, Description
+  `Boot progress bar with a fade to black`, ModuleName `two-step`,
+  `ImageDir=/usr/share/plymouth/themes/andromeda`. Use `HorizontalAlignment=.5`,
+  `VerticalAlignment=.7`, watermark `.5`/`.96`, `ShowAnimationPercent=2`,
+  `Transition=none`, Cantarell and the colors in the theme file. Keep
+  `[boot-up] UseEndAnimation=true UseFirmwareBackground=true`, `[shutdown]` and
+  `[reboot]` with `UseEndAnimation=false`, and the four update sections.
+  Public baseline: [Fedora's Plymouth BGRT package](https://packages.fedoraproject.org/pkgs/plymouth/plymouth-theme-spinner/).
+- `plymouth/throbber-0001.png` to `-0060.png` and `plymouth/startup-animation-0001.png`
+  to `-0015.png` are generated with `tools/build-boot-frames.py` (PIL + numpy).
+  The generator runs when building the artwork.
+
+**Bar frames**: 60 frames, 238x9 logical px, white RGB with the shape in alpha. Plymouth plays them over a fixed 2.0 s, and frame 60 joins frame 1. A pill track (radius 4.5) at alpha 0.22. A bright pill at alpha 1.0, 88 px wide, radius 4.5, with its left edge moving from -88 to 238 across the loop with smoothstep easing `t*t*(3-2*t)`, clipped by the track's rounded ends. Cut a 2 px gap out of the track on each side of the bright pill. Antialias by drawing at 4x and box-downsampling.
+
+**Fade frames**: 15 frames, 400x640 logical px, alpha ramps with `black = t*t*(3-2*t)` for `t = i/15`. Black over the last bar frame baked in at its screen position, written as one layer: `alpha = 1 - (1-black)*(1-bar_alpha)`, un-premultiplied RGB from `(1-black)*bar_alpha*bar_rgb`. The bar sits at `ox = int(.5*1280 - 119) - int(.5*1280 - 200)`, `oy = int(.7*800 - 4.5) - int(.7*800 - 320)`. The old 248x430 only fit this machine. 400x640 covers logo and watermark up to about 1080 logical px tall, at about 28 ms per frame at device scale 2 (full screen measured 115 ms, the budget is 33 ms). Taller screens keep the logo's edges until the greeter.
+
+**The bar keeps playing during the fade (user request 2026-11-06, replaces the baked last frame and the phase above):** "I'm not liking that the bar is empty every time before the screen fades." Two-step always finishes its cycle on frame 60 before the fade, and with the phase above that frame has the bright pill just leaving, so the track looked empty. Two changes:
+- Rotate the loop: bar frame `i` (1 to 60) uses `t = ((i-1)/60 + 0.40) mod 1`. Frame 60 joins frame 1, and the pill is whole on the track on frame 60, about 19 px from the left.
+- Fade frame `i` (1 to 15) bakes bar frame `i`, not the last one. The throbber and the fade both run at 30 fps, so the pill carries on moving at the same speed, from about 27 px to about 139 px, while the black ramps over it. Offsets, size and the alpha formula don't change.
+
+The build script asserts that the pill is fully inside the track on frame 60 and on every frame baked into the fade.
+
+**The bar keeps its speed during the fade (user request 2026-11-07):** "the progress bar slows down when the fade is happening. It should maintain the same speed." The throbber is time-based and skips frames; `ply-animation.c` plays the end animation one frame per tick and waits `max(1/30 - elapsed, 0.005)`, so a frame that takes longer than about 28 ms to draw slows it. Through Plymouth's own libply at device scale 2, a 400x640 frame costs 33 ms, before the flush to the screen. Fade frames become **248x540**, which costs 19 ms. That covers logo and watermark up to about 1030 logical px tall and logos up to 248 logical px wide (this machine's is 210x58, with the watermark 149x43). Larger ones keep their edges until the greeter. The bar sits at `ox = 5`, `oy = 265`. Everything else about the fade doesn't change.
+
+No logo or watermark in the repo: at install the helper takes everything else from the distribution's `/usr/share/plymouth/themes/spinner` (`watermark.png`, `bullet.png`, `entry.png`, `lock.png`, `keyboard.png`, `keymap-render.png`, `capslock.png`, `animation-*`), never its `throbber-*` or `startup-animation-*`.
+
+**Helper** (`helper/andromeda-admin`), new actions `plymouth-enable` and `plymouth-disable`, root only; `status` gains `plymouth: {available, active}` and works unprivileged, where `available` means `plymouth-set-default-theme` is on PATH and the spinner directory plus the two-step plugin exist, and `active` means the default theme is `andromeda`.
+- Enable: save the current default theme to `/var/lib/andromeda/plymouth-previous-theme` unless it is already `andromeda` (create the directory if needed); stage `/usr/share/plymouth/themes/andromeda` in a sibling temp directory; rename it into place; `restorecon -R` when available; `plymouth-set-default-theme -R andromeda`. On failure restore the previous theme and remove the directory.
+- Disable: `plymouth-set-default-theme -R <saved theme>`, falling back to `bgrt`, then `spinner`, if the saved one is missing; then remove the theme directory and the saved file.
+- `-R` rebuilds the initramfs, about a minute. Nothing else in the helper's existing transaction changes. `uninstall` (the login screen switch) does not touch Plymouth. Extend `tools/helper-test.sh` for what can run without root.
+
+**Preferences**: Lock & Login page, new group "Startup", last, with one row: "Boot animation", subtitle "A progress bar and fade to black while the computer starts". Hidden when `available` is false. The state is the system's, read from `status --json`, not a GSettings key, in the same way "Show on login screen" reflects `configured()`. Toggling runs the helper the way `_createGdmGroup`'s `run` does, as a pkexec subprocess, never blocking; while it runs the row is insensitive with the subtitle "Applying, this takes about a minute…". On failure the row snaps back to the real state and shows the error in the subtitle. Closing the window doesn't stop the helper.
+
+**Packaging**: `plymouth/` must reach the RPM, the extension tree and the GDM copy (`helper/treehash.py` exclusions and `packaging/extension-files.py` take everything not excluded; confirm). `helper/verify.py` shouldn't need changes.
+
+**On by default**: a schema default can't do this: it takes an administrator password and an initramfs rebuild. The first-time setup turns it on (spec 09).
+
+## *Rev 17* Submit button follows the theme (user request 2026-11-08)
+One exception to Rev 8: the submit button on the lock and login password screens uses the exported `secondaryContainer` fill and `onSecondaryContainer` arrow. The export already carries them. `readPalette` in `lib/greeterTheme.js` takes the two as a pair, only when both are valid `#rrggbb`; otherwise both stay at the neutrals. Everything else on the password screen stays neutral, including the submit button's focus ring and its 38% insensitive opacity. The login screen needs `gdm-install.sh configure` for the new code.
+
+## *Rev 18* Lock screen notification cards are blurred again (user request 2026-11-08)
+Reverses the row half of Rev 15. Lock screen notification rows get `addWallpaperBlur` again, always on with no setting (`blur-enabled` stays removed), off under power saver as before. Fill: the card tile at the menus' translucency, `blurAlpha` as for blurred banners (0.72 dark, 0.80 light), including its hover and active layers. Rev 15's 0.92 would hide the blur. The brightness follows the curtain progress as it did before Rev 15, and teardown restores the stock row's blur state.
+
+## *Rev 19* Sign in, Other user, pods and signing-in shape (user approval 2026-11-08)
+Boards in the mockups canvas: LockRev, PasswordRev, PasswordCard, LoginFew, LoginMany, LoginSigningIn, LoginOtherUser, LoginOtherPassword. Supersedes the in-field arrow of Rev 2 and Rev 17, and narrows Rev 8: these controls use the exported dark theme roles; title, message, field text, dots, border and eye stay neutral.
+
+**Palette.** Export `surfaceContainer` and `surfaceContainerHighest` as optional roles. Each pair falls back to its neutral value as a pair. `readPalette` adds `signIn`/`onSignIn` (exported primary/onPrimary), `pill` (surfaceContainer), `dropdown` (surfaceContainerHighest), `onPill` (onSurface). Neutrals: `#e0e0e0`/`#2b2b2b`, `#2b2b2b`, `#3c3c3c`, `#ffffff`. `primary`, `onPrimary`, `onSurface` used elsewhere stay neutral.
+
+**Footer (lock and login).** No arrow in the field. Back bottom left: `secondaryContainer` / `onSecondaryContainer`. Sign in bottom right: `signIn` / `onSignIn`, label "Sign in", or "Next" while the prompt asks a non-secret question (username). Both 52 tall, radius 26, padding 0 24, 14 px 600. Laptop-size screens: aligned to the content width, as Back is today, 48 from the bottom. Sign in acts as stock's next button, which stays in its well but invisible, and mirrors its sensitivity; insensitive it is onSurface-tinted: fill 12%, text 38%. Enter still submits. Focus order: entry, eye, name, Back, Sign in.
+
+**Field.** The eye's glyph ends 16 from the field's end. Stock's spinner shows while verifying, over the eye's spot, with the eye hidden.
+
+**Name.** When another user can be chosen: 248×60 button, radius 30, `dropdown` fill, `onPill` text 20 px, chevron 20. Otherwise a plain 56 tall pill, radius 28, padding 0 24, `pill` fill.
+
+**Large display.** When the monitor's logical size is at least 1600×900, the bouncer sits on a centered card: 72% of the monitor, clamped between 1280×720 and 1440×810, radius 28, fill surfaceContainerHigh at 72% over wallpaper blur, shadow as a soft ring from `lib/softShadow.js`, not a blurred box-shadow. The surrounding wallpaper is unblurred with black 40%. Back and Sign in are inset 24 from the card's bottom corners. Smaller monitors keep today's full-screen layout.
+
+**Login pods.** Up to 3 users: 190 avatars, 24 px names, 16 below, 48 between. From 4 users: 120 avatars, 20 px names, 10 below, 32 between. The row scrolls as it does today.
+Accessibility (52 round) and Other user (52 tall, radius 26, padding 0 24, 14 px 600), `dropdown` fill and `onPill` text, centered together, 12 apart, 48 from the bottom. On the password and username steps Accessibility is 48 round at left 32, bottom 48.
+
+**Other user.** Step 1, username prompt: generic person avatar (190, `dropdown` fill, 96 icon, `onPill`), no name pill, title "Enter username", username field 300×56, Back, Next. Step 2, password: same avatar, the typed username in the plain pill, "Enter password", Session button, Back, Sign in. Between steps: content cross-fades with a 24 px rise, 200 ms, as the persona screen does.
+
+**Signing in (login only).** After submitting the password: input column, Back, Sign in and Accessibility fade out and rise 24, 200 ms; avatar and name move to the screen's horizontal center in the same 200 ms; the name loses its pill and chevron; a 220 scalloped primary shape (center circle r 100, twelve r 17 circles at r 93, 220 box) fades in behind the avatar and turns once per 4 s, linear. A failure or a new prompt reverses it and shows the message. Success keeps it turning into the existing sign-in fade. Reduced motion: no turn and no movement, states swap at once. The shape is rendered once and only rotated.
+
+**Lock screen.** Notification cards and the media card are 480 wide, centered in the right half. A line under the lock icon, 14 px, 24 tall: "Charging · 82%", only while charging, lock screen only. No cost during the curtain slide.
+
+## *Rev 20* Light name pill and card (user request 2026-11-08)
+In light mode the name pill and the large-screen card use the light scheme (surfaceContainer or
+surfaceContainerHighest for the pill, surfaceContainerHigh at 86% for the card, onSurface text). Text on the card
+follows the card. Without a card, text stays light on the dimmed wallpaper. Filled Back and Sign in keep their
+dark roles. Dark mode is unchanged.
+
+## *Rev 21* No signing-in animation (user request 2026-11-08)
+The Rev 19 signing-in state is removed. After submitting the password, the prompt stays still
+with stock verification behavior until the existing session fade starts or verification fails.
+
+## *Rev 22* Wallpaper veil and light footer buttons (user request 2026-11-08)
+Supersedes the wallpaper dim and dark-only footer roles in earlier revisions. Light mode is `palette.light` from `lib/greeterTheme.js` (`this._palette`
+on lock, `this.theme.palette` on login).
+
+- **Curtain**, on lock and login before the password step: black 24% in light mode, 32% in dark
+  mode, replacing the old 20%. The startup greeter cover uses the same palette-dependent dim.
+- **Large-display card bouncer**, when `card._geometry` is set: a single veil over unblurred
+  wallpaper, black 32% in dark mode or white 24% in light mode, replacing black 40% in both.
+  At the bouncer endpoint the light curtain's black scrim is gone. No blur outside the card.
+- **Full-screen bouncer**, without a card: unchanged blurred wallpaper with black 32% at the
+  password step; its curtain endpoint uses the new 24%/32% dim.
+
+For existing bouncer progress `p` (0 curtain, 1 bouncer): dark card stays black 32% throughout;
+light card paints black `24% * (1-p)` beneath white `24% * p`; full-screen interpolates black
+from the curtain value to 32%, with today's blur. Notification-row blur brightness follows
+`1 - curtainDim(light) - (BOUNCER_DIM - curtainDim(light)) * p`.
+
+Keep the black surface fixed at 32% and add a plain white 24% `St.Widget` beside it, above the
+black scrim. Animate actor opacity only, with no St style writes per frame. The white actor
+is hidden unless light mode, card mode and `p > 0` all apply. Both features own and destroy it
+like the scrim, with the same constraints/allocation and persistent accessible state via
+`stable()` or `Atk.StateType.HORIZONTAL`. Login's session fade takes both surfaces to plain
+wallpaper; stopping sign-in restores both, and returning to the curtain hides the white veil.
+The greeter cover reuses its startup palette read; no extra file I/O on animation paths.
+
+**Footer buttons**, with and without the card: Back is Googlebook's FilledTonalButton,
+`secondaryContainer` / `onSecondaryContainer`; Sign in is Button, `primary` / `onPrimary`.
+In light mode Back fills with secondary tone 80 because the role's tone 90 is invisible on
+Andromeda's lighter card.
+Export `lightBackFill` from `light.scheme.secondaryPalette.tone(80)`, `lightOnBackFill` from
+`light.roles.onSecondaryContainer`, and `lightPrimary` / `lightOnPrimary` from `light.roles`,
+preserving them through the optional greeter-role list and asset/live exports.
+In light mode the reader maps those to `secondaryContainer`, `onSecondaryContainer`,
+`signIn`, `onSignIn`. Validate the four separately from the existing light pill/card roles:
+older exports keep their light palette and earlier button colors if the new group is missing
+or invalid. Dark mode keeps its current roles.
+
+Back and Sign in are outside the prompt. Give both a light action class when `palette.light`
+so their focus ring is dark `#1f1f1f`, with `!important` and higher specificity than the default
+`.andromeda-bouncer-action:focus` ring (`#e0e0e0`). The class applies independently of card size.
+
+Unit coverage checks both palette generations, invalid/incomplete button roles, dark mode,
+both veil opacities at `p=0`, `0.5`, `1` for card/full-screen and light/dark, power saving,
+return-to-curtain visibility, and sign-in fade/restoration. Run `gjs -m tools/lock-login-test.js`
+and `tools/lint.sh`; the greeter probes compare the cover with the curtain's new dim.
+
+## *Rev 23* Footer alignment and a stray password footer (user request 2026-11-09)
+The user photographed the login screen with Back, Other user and a disabled Sign in all showing over the user list, Accessibility at the far left and Other user visibly right of the avatar. Replaces the "centered together, 12 apart" footer of Rev 19.
+
+**The stray state.** Stock's `AuthPrompt.reset` with `PROVIDE_USERNAME` reaches `_onReset` and then `_showUserList`, including while our page is `'bouncer'`. That shows the user list and Other user while Back, Sign in and the 48 px Accessibility position stay. In the `_showUserList` patch, when `login.page === 'bouncer'` and not `_signingIn`: finish any `_toBouncer` fade, then do not call the original. With more than one user call `login.showUsers()`; otherwise `login.showCurtain()`. `page === 'users'` and the curtain/returning guards keep their current behavior.
+While returning to the curtain from the users page (`_returningUsers`), Back and Sign in stay hidden and Accessibility keeps the users-page position.
+
+**Layout (every login page).** All footer controls share one center line: 52 tall, top at `height - 100 * s`.
+- Other user: horizontally centered on the screen, `(width - w) / 2`, so it lines up with the avatar. No offset for Accessibility.
+- Accessibility: 52 round on every page (users, username, password), left 32 (right 32 in RTL). It no longer changes size or position between pages. Remove `andromeda-login-pods-footer`.
+- Back and Sign in are unchanged.
+
+**Accessibility fill.** Semi-transparent, all pages, CSS rather than an inline style so hover and press work. Dark palette: white 16%, hover 24%, active 32%. Light palette: black 12%, hover 18%, active 24%; the dialog gets `andromeda-login-light` when `palette.light`. Icon color stays `onPill`. No outer box-shadow (St fills a translucent actor's silhouette). Focus ring: inset 2 px, `#e0e0e0` on dark, `#1f1f1f` on light, for both Accessibility and Other user.
+
+## *Rev 26* Cap the curtain clock on tall monitors (user request 2026-11-11)
+
+The clock was too large on the 27-inch 3840×2160 display at 1.5 (2560×1440 logical).
+In shared `lib/lockCurtain.js`, size the large font from
+`Math.min(monitor.height / scale, 960) * LARGE_CLOCK_SIZE`, rounded as before. Both the
+lock curtain and greeter use this path. The 1536×960 logical laptop keeps its exact **158 px**
+font, and taller logical heights use the same **158 px** (manager chose 960 dp over 1000 so the
+27-inch clock matches the laptop's).
+
+Keep the ink-measured digits centered vertically and the complete clock/date block centered
+horizontally (or in the left half with notifications). The date/weather font and gap remain
+fixed, and the lock icon stays centered 96 dp above the bottom. Notifications use their existing
+independent column bounds; there is no separate height-derived small-clock font.
+
+`tools/lock-login-test.js` checks sizing and allocation at both monitor sizes and UI scales.
+Lock and GDM probes record the capped font and check centering, date and bottom-icon placement;
+Claude runs the shell probes. No probe was run in this worktree.
+## *Rev 24* Fingerprint on the lock screen (user request 2026-11-11)
+With a fingerprint reader, the user saw no fingerprint cue at all in a nested-shell simulation
+(`tools/nested.sh --with-ext tools/fake-fingerprint`, which fakes a PRESS reader and plays the stock
+gdm-fingerprint info/problem messages). Stock GNOME 51 only queues a HINT message
+"(or place finger on reader)" under the entry; Andromeda's bouncer drops it (nothing renders), and
+only the ERROR "Failed to match fingerprint" shows. The user chose Android-style (AOSP SystemUI
+keyguard, android-17.0.0_r1).
+
+When `FingerprintManager.getFingerprintManager().readerFound` and the fingerprint mechanism is
+enabled for the user (stock AuthServices `_enabledMechanisms` has role fingerprint), the bouncer
+(lock screen password page, lib/bouncer.js + features/lockScreen.js) shows:
+- A fingerprint glyph centered below the password field, in the message row's place
+  (icon `fingerprint-auth-symbolic`, our AOSP ic_kg_fingerprint outline), 32 dp, color onSurface
+  (light page: lightOnSurface), and under it the line "Touch the fingerprint sensor"
+  (AOSP `fingerprint_dialog_touch_sensor`) in the bouncer message style, onSurfaceVariant.
+  This replaces stock's "(or place finger on reader)" / "(or swipe finger across reader)" hint
+  (for a SWIPE reader say "Swipe your finger across the sensor").
+- A bad scan (gdm-fingerprint problem message): glyph and line turn the palette error color, the
+  line reads "Fingerprint not recognized" (AOSP `kg_fp_not_recognized`), the existing bouncer
+  wiggle runs once; after 1.5 s (motionTime) both return to the idle state. Password errors keep
+  their current behavior; a fingerprint error must not clear typed password text.
+- Success: verification-complete with the fingerprint service swaps the glyph to the lock-open
+  Material symbol (`lock_open` rounded) with a 150 ms cross-fade, then the normal unlock runs.
+- No reader / mechanism disabled / fingerprint setting off: nothing is added (no empty gap).
+- Typing a password keeps the fingerprint glyph and line; a password error message replaces the
+  line text only while it shows.
+Not on the login screen (gdm) in this revision, and not on the curtain.
+Colors from the greeter/lock palette like the other bouncer text; light page variants included.
+Animations through lib/motion.js. Teardown restores stock message handling.
+Probe: fake the reader as tools/fake-fingerprint does (FingerprintManager reader type PRESS,
+checkReaderType stubbed, then `_handleOnInfo('gdm-fingerprint', ...)` /
+`_handleOnProblem('gdm-fingerprint', ...)` on the auth service that has `_fingerprintManager`),
+check glyph + line visible with the right text and color in dark and light, the error state +
+wiggle, return to idle, no glyph without a reader, no CRITICAL; save lock-fingerprint-*.png in
+shots mode.
+
+## *Rev 25* Fingerprint morphs (user request 2026-11-11)
+After seeing Rev 24 in the nested simulation the user asked: "The fingerprint symbol should morph
+into an exclamation point before morphing back to the fingerprint. At the end of the demo, do a
+login successful on the fingerprint to see how that would look like."
+Android 17 draws these as Lottie animations in AOSP SystemUI (Apache-2.0), `packages/SystemUI/res/raw/`
+at android-17.0.0_r1: `fingerprint_dialogue_fingerprint_to_error_lottie.json` (21 frames @60 fps),
+`fingerprint_dialogue_error_to_fingerprint_lottie.json`, `fingerprint_dialogue_fingerprint_to_unlock_lottie.json`
+(31 frames), plus `..._fingerprint_to_success_`, `..._error_to_unlock_` (vendored, gitignored, in
+`tools/icons/vendor/aosp-android-17.0.0_r1-lottie/`). 80x80 canvas, shape layers only (ty 4), no
+parenting, mattes or masks; shapes used: gr, sh (static and animated path vertices), st, fl, tm
+(trim start/end/offset), tr (animated scale/opacity/position); keyframes with bezier in/out easing.
+Layer color tokens: layer `cl` = primary / onPrimary / red200 etc.
+- Ship the three used animations (fingerprint_to_error, error_to_fingerprint, fingerprint_to_unlock)
+  under `animations/` in the extension (copied verbatim, AOSP header noted in NOTICE.md + a
+  SOURCES line), loaded once with Gio (async), parsed lazily.
+- `lib/lottie.js`: a minimal player for exactly this subset: parse, sample a frame (keyframe
+  interpolation with Lottie's cubic-bezier easing, hold keyframes, path vertex interpolation),
+  draw with cairo (Clutter.Canvas/St.DrawingArea repaint per frame; 80 units scaled to the box),
+  trim paths applied by flattening and cutting the path by length (cairo copy_path_flat), stroke
+  caps/joins/width, fills, group transform stack, layer transform (anchor/position/scale/rotation/
+  opacity). Colors come from a caller map keyed by the layer `cl` token, so the lock palette
+  colors it: the "fingerprint" ink (onSurface, light page lightOnSurface) for primary/onPrimary
+  strokes, palette error for red* tokens. Unknown features: log once and draw what is supported.
+  Drive time with a Clutter.Timeline (motionTime(duration)), frame = elapsed * fr, clamp to op.
+  No Lottie dependency; no GdkPixbuf/glycin; cheap (the box is 56 px).
+- Bouncer (lib/bouncerFingerprint.js): idle draws the first frame of fingerprint_to_error (the
+  plain fingerprint) at the Rev 24 size (glyph ~25 px in the 56 px box; size the canvas so the
+  80-unit art matches). Bad scan: play fingerprint_to_error (glyph becomes "!", red, with the
+  existing wiggle and "Fingerprint not recognized"), hold the error ~1.5 s, then play
+  error_to_fingerprint back to idle and restore the hint. Success: play fingerprint_to_unlock,
+  then let the unlock proceed (hold verification completion up to the animation's length, capped
+  at 600 ms, never block it if animations are off). Reduced motion / animations off: jump to the
+  end frame. Replace the Rev 24 St.Icon glyph/lock cross-fade with this.
+- tools/fake-fingerprint: after two fail/hint cycles, simulate a successful fingerprint: make the
+  gdm-fingerprint service report success so the real stock path unlocks the nested session
+  (e.g. emit the auth service's verification-complete for the fingerprint service, the same way
+  the real conversation would), screenshot `6-unlocking.png` mid-animation and `7-unlocked.png`.
+- Probe lockFingerprint: play each animation and check painted frames (non-empty pixels, red for
+  error, the "!" present at the error end frame by sampling the center column), timing within
+  a frame of the expected duration, success holds unlock <= 600 ms, no CRITICAL; shots
+  lock-fingerprint-morph-*.png (idle, mid, error, back, unlock).
+
+## *Rev 26* Googlebook unlock animation (user request 2026-11-11)
+The user first asked for the stock curtain slide-up after a password unlock (seen in the nested
+fingerprint demo, where the helper called `deactivate(true)`), then: "Actually, let's use the
+Googlebook lock/unlock animation instead of the slide". Real unlocks (password and fingerprint)
+arrive as logind's `Unlock`, which stock handles with `ScreenShield.deactivate(false)`: today the
+session appears at once.
+
+The initial unlock choreography below is superseded by Revs 27–28.
+- On the home path, the reference starts the reveal after **25 ms** and animates it for
+  **633 ms**. In the resulting **658 ms** interval, use `s = 25/658` and start ring k
+  at `fA = s + (1 − s) × k × 0.08`. Interpolate alpha **0→1** linearly over
+  `[fA, fA + (1 − fA) × 0.25]`. From `fA` to the end, scale **0.65→1** and
+  translate from **(pivot − item center) × 0.35** to **0** with EMPHASIZED_DECELERATE.
+  The desktop page center is the pivot.
+- When a window is in front, reveal it with a **0→1** fade over **300 ms** after a
+  **67 ms** delay. Use TOUCH_RESPONSE, cubic Bézier **(0.3, 0, 0.1, 1)**, without
+  scale or translation.
+
+Andromeda mapping:
+- After a successful verification in the unlock dialog (AuthPrompt VERIFICATION_SUCCEEDED, any
+  service), the following `deactivate(false)` plays the Googlebook unlock instead of the instant
+  hide; other deactivate(false) callers (idle wake while unlocked, parental lock, disable while
+  locked, an Unlock with no verified prompt) stay stock. Patch through the existing injection
+  helper; overrides fall back to stock once off.
+- If no normal window is visible on the active desk (the desktop/home is in front): begin fading
+  the lock screen 25 ms after the start (no slide) and play the ring appear on the Andromeda desktop
+  layer: desktop icons, folders, widgets, mounted drives (features/desktop.js items) and the
+  taskbar's app icons as the hotseat. Pivot = center of the desktop grid's monitor work area.
+  Ring values stay exactly as above (scaled by lib/motion.js MOTION_SCALE like other Andromeda
+  motion). The curtain fades 255→0 over **200 ms**, STANDARD_ACCELERATE (0.3, 0, 1, 1), also
+  scaled by MOTION_SCALE. The **200 ms** curtain fade reveals the rings under Andromeda's blurred, dimmed wallpaper.
+- If windows are visible: the lock screen fades out (lockDialogGroup opacity 1→0) over 300 ms
+  after 67 ms, TOUCH_RESPONSE, revealing windows and wallpaper underneath (our equivalent of the
+  surfaces fading in under the keyguard).
+- On lock, replace the stock slide with the fade described in the implementation
+  notes below. Review the public AOSP lock transition for comparison.
+  [FromGoneTransitionInteractor](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/packages/SystemUI/src/com/android/systemui/keyguard/domain/interactor/FromGoneTransitionInteractor.kt)
+- The Rev 25 fingerprint unlock morph plays first (it already holds completion up to 600 ms).
+- Keep the unlock path cheap (memory: lock-transition jank; no restyles, blur rebuilds or
+  relayouts kicked off by the session-mode change during the animation; defer them until done).
+  Reduced motion / animations off: instant, like stock.
+- tools/fake-fingerprint: model the real flow (stock completion, then deactivate(false) like
+  logind) instead of deactivate(true). Add FAKE_FINGERPRINT_DEMO=password: lock, open the prompt,
+  type a password visibly, press Enter, deliver a successful gdm-password completion and
+  deactivate(false); screenshots p1-typed, p2-unlocking (mid ring appear), p3-unlocked. Also a
+  FAKE_FINGERPRINT_WINDOW=1 option that opens a plain test window first (e.g. gnome-text-editor or
+  a GJS Gtk window) so the windowed fade path can be seen.
+- Probe: verified unlock with no windows → lock group fades from ~25 ms through ~225 ms, desktop items' opacity/
+  scale follow the ring timings (corner ring + taskbar start ~25 ms, inner rings later, all at 1 by 658 ms
+  ×MOTION_SCALE), no frame > 40 ms informational; with a window → lock group fades over
+  300 ms after 67 ms; unverified Unlock stays instant; feature off → stock; no CRITICAL. Shots.
+
+**Implementation / research notes (2026-11-11).** `lib/unlockAnimation.js` hooks
+`ScreenShield._continueDeactivate`, after stock `UnlockDialog.finish` / `AuthPrompt.finish`.
+That preserves Rev 25's completion hold. It retains the modal and `unlock-dialog` mode until
+the visual interval ends, then lets stock release the modal, pop the mode and clear the shield.
+The desktop now survives `unlock-dialog`, with input and drops disabled; its pending renders
+wait for the reveal to finish. GNOME hides `global.window_group` (including the wallpaper)
+in that mode, so verified reveals temporarily show the session surfaces behind the shield.
+Cancellation restores their prior visibility. No icon-theme replacement is involved.
+
+Lock entry uses a **0→1** linear curtain fade over **250 ms** with no delay,
+scaled by `MOTION_SCALE`. It replaces GNOME's **250 ms** vertical slide and
+retains lock-screen-shown, pointer, blanking and activation bookkeeping.
+For comparison, the lock and always-on-display transitions use these timings:
+
+| Transition | Timing |
+|---|---|
+| Unlocked to lock screen | **500 ms** linear driver, lock screen alpha **0→1** over the first **250 ms**. |
+| Always-on display to lock screen | **500 ms** linear driver and **500 ms** notification fade, **167 ms** shortcut fade after **67 ms**, **250 ms** device-entry background fade. |
+| Unlocked to always-on display | **1300 ms** overall. The top-entry variant uses **1100 ms**, linear, with the range starting at **0.62**. |
+
+The desktop groups items outside-in. The **four** corner cells form the first ring,
+followed by each successive perimeter toward the center. A spanning widget joins the
+outermost ring it touches. In this revision the taskbar joins the first nonempty group.
+The **35%** inward offset, **25/658** start fraction, **0.08** stagger, alpha interval
+and transform curves above still apply.
+
+**Rev 26 follow-up (2026-11-11).** Real-GPU frame logs showed the lock fade's clock advancing
+through its expensive first paint (0 at 133 ms, 170 at 246 ms, 255 at 484 ms), making the fade
+look instant. Lock and unlock now hold their start values for one stage `after-paint`, then
+start their ease/timeline from an idle outside the paint stack. Zero-opacity surfaces use
+`set_opacity_override(1)` for warm-up and the first zero-time animation frame, then restore
+their previous overrides. This follows `DesktopMenuFeature._holdFirstPaint`; initial layout,
+texture upload and blur shader work happen before the clock starts. Stock's full-resolution
+wallpaper blur remains disabled by `LockScreen.syncBlur()` in favor of the prepared wallpaper.
+
+Stock `activate()` pushes `unlock-dialog` before resetting the curtain. During this lock fade,
+Andromeda defers its session-mode feature teardown, taskbar restyling and queued desktop grid
+renders until the fade ends. Input remains behind the shield's modal. Deferred work runs after
+completion, outside the paint/completion stack; ordinary unlock still retains the mode/modal
+until its reveal ends.
+
+All three visual paths have a **GLib watchdog of scaled total duration + 500 ms**, armed before
+the first-paint hold: home unlock 1290 ms, window unlock 940 ms, lock appearance 800 ms at the
+current MOTION_SCALE. If painting or the Clutter clock stalls, it jumps to the final state and
+calls stock completion exactly once. An unmapped stage, absent monitors, an already blanked
+shield or cached Mutter `DisplayConfig.PowerSaveMode > 0` skips the visual interval immediately.
+Lock completion always calls `_lockScreenShown`, retaining the requested fade-to-black
+bookkeeping; a forced completion skips further animated blanking. Cancellation/disable removes
+the watchdog, paint hook and pending idle and restores opacity overrides and item transforms.
+
+Checks: `gjs -m tools/unlock-anim-test.js` covers grouping, per-ring intervals, interpolators,
+visibility restoration, the Andromeda curtain fade, first-paint holds, lock appearance,
+completion, interruption, actor destruction, stock fallbacks and stalled-clock watchdogs
+(including stalls before paint and before the start idle). The live probe step is
+`unlockAnimation`, also available by itself:
+`PROBE_MODE=unlock-animation tools/probe/runprobe.sh /tmp/probe-unlock` (saves home/window
+midpoint shots and the unlocked home; frame gaps over 40 ms are informational).
+
+Nested demo: `FAKE_FINGERPRINT_DEMO=password FAKE_FINGERPRINT_OUT=/tmp/unlock-password
+tools/nested.sh --with-ext tools/fake-fingerprint` first creates three folders and three text
+files in the nested `GLib.get_home_dir()/Desktop`, adds an analog clock through the desktop
+host's widget API, and waits for all seven items to be shown and a desktop frame to paint
+before locking. The nested HOME is throwaway. It then types a fake password, submits Enter
+and saves `p1-typed`, `p2-unlocking`, `p3-unlocked`. Add `FAKE_FINGERPRINT_WINDOW=1` for the window
+fade. Without `FAKE_FINGERPRINT_DEMO`, the fingerprint demo retains its failure/hint cycles
+and finishes through stock completion followed by `deactivate(false)`.
+
+## *Rev 27* Lock and unlock polish (user request 2026-11-11)
+After watching Rev 26 in the nested shell (password demo, sample desktop items, ten pinned apps)
+the user said the unlock "could use some polish" and picked: the lock screen fade looks muddy
+(the password page dissolves over the desktop), it's too fast / too subtle, and the lock
+animation (going into the lock screen) needs work too.
+Unlock, home path (no windows):
+- Stage 1, the lock UI leaves first: the bouncer content (avatar + name pill, prompt column,
+  footer buttons, fingerprint cue; not the backdrop) scales 1 → 0.92 about the screen center and
+  fades 1 → 0 over 150 ms ×MOTION_SCALE, EMPHASIZED_ACCELERATE. Nothing of the page may ghost over
+  the desktop after this.
+- Stage 2, the backdrop (blurred wallpaper + dim/scrim: the rest of lockDialogGroup) fades
+  1 → 0 over 250 ms ×MOTION_SCALE, STANDARD (motion.js), starting when stage 1 ends.
+- The ring appear starts when stage 2 starts (not at 25 ms), over 658 ms with an 8% stagger,
+  a fade over the first quarter of each ring interval and EMPHASIZED_DECELERATE transforms, but slightly more
+  visible: scale from 0.5 (Googlebook 0.65) and translation factor 0.45 (Googlebook 0.35).
+  Document both as Andromeda adaptations.
+Unlock, windows path: stage 1 as above, then the backdrop fades over the windows (Rev 26's 300 ms
+TOUCH_RESPONSE, starting when stage 1 ends instead of after 67 ms).
+Lock (entering): replace the single 250 ms linear group fade with separate stages: backdrop (blurred wallpaper + dim) alpha 0 → 1 over 250 ms LINEAR; clock group scales
+1.08 → 1 and fades in over 500 ms EMPHASIZED_DECELERATE starting at 67 ms; notifications /
+media / bottom chips fade in over 500 ms starting 167 ms in. The Android 17
+shortcut reference used a 167 ms fade after 67 ms. All ×MOTION_SCALE, with the Rev 26 follow-up first-frame hold and watchdog kept for every
+stage. Reduced motion / animations off: instant.
+Keep everything cheap (no blur rebuilds or restyles during the stages).
+Demo: tools/fake-fingerprint password mode already pins ten apps and adds sample desktop items.
+
+**Rev 27 implementation notes (2026-11-11).** `LockScreen.animationActors()` separates the
+prompt (both columns and the fingerprint cue), footer buttons, clock and chips from the stock
+wallpaper group, scrim, veil and large-screen card. Unlock keeps those backdrop actors intact
+while the UI leaves; the UI stays transparent during the backdrop/ring stage. Late page
+transitions cannot repaint it over the desktop. Lock entry fades the individual backdrop
+actors so the clock and chips have independent alpha; entering the prompt interrupts that
+entry and retains stock's lock-screen-shown/blanking lifecycle.
+
+The **0.5 initial ring scale** and **0.45 inward translation factor** are Andromeda adaptations
+of Googlebook's 0.65 and 0.35. Stage 2 has a fresh **658 ms** ring clock, starting ring 0 at
+zero instead of waiting 25 ms, with an **8%** stagger, linear alpha over each ring's first
+quarter and EMPHASIZED_DECELERATE transforms. UI exit uses EMPHASIZED_ACCELERATE, the home
+backdrop STANDARD and the window backdrop TOUCH_RESPONSE, all from `lib/motion.js`.
+
+Every stage has its own first-paint hold, starts its timeline from idle, retains opacity
+overrides through its first zero-time frame, and has a GLib watchdog of its scaled duration
+(including any delay) + **500 ms**. At MOTION_SCALE 1.2 the unlock UI stage is **180 ms**, home
+backdrop/rings **790 ms**, window backdrop **360 ms**; lock backdrop **300 ms**, clock including
+delay **680 ms**, chips including delay **800 ms**. A stalled stage completes through stock
+once, removing all remaining clocks, holds, sources and actor transforms. No blur rebuild or
+restyle is driven by the stage frames. Reduced motion / animations off remain instant.
+
+Superseded by spec 83 B2 (2026-11-25).
+
+## *Rev 28* Taskbar unlock (user request 2026-11-11)
+User: "Maybe the taskbar should animate?" The taskbar icons fade in as a row from
+**0→1** over **300 ms** ×MOTION_SCALE (accelerate-decelerate) at the start of the
+backdrop stage, on both the home and window paths. Desktop items keep their
+Rev 27 ring timing. The reference gesture-navigation path completes its taskbar
+reveal immediately. [AOSP taskbar keyguard alpha](https://android.googlesource.com/platform/packages/apps/Launcher3/+/da53f62ba77819d20577e94c3f0d59bccaf57342/quickstep/src/com/android/launcher3/taskbar/NavbarButtonsViewController.java)
+
+## *Rev 29* Accessibility moves to the top bar (user request 2026-11-12)
+"For the login screen, lets move the accessibility button to the top right next to the quick settings." Supersedes the Accessibility position, size and fill of Rev 19 and Rev 23, and the footer fade of Rev 21/23 for that button. Login screen only; the lock screen has no such button.
+
+- Move stock's `dialog._a11yMenuButton` (keep the instance: its `QuickSettingsMenu`, toggles and signals) out of `_bottomButtonGroup` into the greeter top bar's right side, directly before the Quick Settings indicator (`Main.panel.statusArea.quickSettings.container` in `Main.panel._rightBox`; start side of it in RTL). Restore it to its stock parent and index in `destroy()` (not when `dying`), and never touch it during a map/unmap (AGENTS.md).
+- It looks like the other top bar status buttons: same height, padding and hover/active highlight as the Quick Settings button next to it (`top-bar-36`: 36 dp bar, 24 dp highlight), icon `org.gnome.Settings-accessibility-symbolic` at the size the other status icons use, top bar text color. Drop the round 52 fill, the inline `syncA11y` fills and the Rev 23 CSS for it; keep a visible keyboard focus ring.
+- Visible on every login page (curtain, users, username, password), whenever the top bar is. It no longer fades or rises with the footer and does not fade out at sign in (the top bar's own sign-in behavior applies).
+- Its menu opens downward from the button like the Quick Settings menu (arrow side `TOP`), aligned to the button's end, inside the monitor. Register it with `Main.panel.menuManager` so hover-switching between it and Quick Settings works and only one is open; remove it again on destroy.
+- `_bottomButtonGroup` keeps being hidden/faded by the existing code but is now empty (the session button already moved into the prompt), so stop allocating it at left 32. Remove `dialog._a11yMenuButton` from the users and bouncer focus lists in `BouncerFocus`; the top bar is reached with Ctrl+Alt+Tab as for the other status buttons.
+- Probe (`SESSION_MODE=gdm`): the button is a child of `Main.panel._rightBox` just before Quick Settings on the curtain, users and password pages; clicking it opens the a11y menu below the bar (menu top ≥ bar bottom); opening Quick Settings closes it; after disable it is back in `_bottomButtonGroup` at its stock index with its stock style. `PROBE_MODE=shots` greeter shots show it beside Quick Settings and nothing at bottom left.
+
+## *Rev 30* Unlock backdrop fades as one image (user report 2026-11-12)
+"The weird flicker animation on the overlay fade that happens when you log in from the lockscreen." Seen in a nested shell at slow_down_factor 10 (fake-fingerprint password demo, one test window): during the backdrop stage the lock picture first un-blurs (the sharp stock wallpaper shows through the fading blurred scrim), then the wallpaper-only area gets *darker* (mean luma 77 → 71.6) before it brightens to the desktop (107), with a doubled image (blurred and sharp copies) in between. At normal speed that is a ~100 ms dark pulse.
+
+Cause: `lib/unlockAnimation.js` fades `shield._lockDialogGroup.opacity`, and Clutter propagates a container's opacity to each child separately (no offscreen redirect by default). The backdrop's stacked layers (`_backgroundGroup`, blurred `_scrim`, `_veil`, `_card`) each become translucent over each other and over the desktop, so the composite is not a crossfade.
+
+Fix: for the whole backdrop stage (home and windows paths), set `_lockDialogGroup.set_offscreen_redirect(Clutter.OffscreenRedirect.ALWAYS)` so the group is flattened and its opacity is applied once. Save the previous value and restore it when the stage ends, in `_stop()`, and when the extension disables mid-unlock. Verified by hand in the nested shell: with the redirect the wallpaper area's luma rises monotonically 73 → 106 and the frames show one clean blurred-to-desktop dissolve.
+
+Lock entry (`_appear`, backdrop actors faded one by one with `_paintActors`) has the same structure. Check it at slow speed; if it shows the same un-blur/dip, fade the backdrop as one image there too while keeping the clock and chips on their own Rev 27 timing (for example redirect the group and fade it, compensating the clock/chips child alpha, or move the four backdrop actors' fade onto one flattened actor). Don't touch the timings.
+
+Probe: in the existing unlock probe step, sample the group's offscreen redirect during the backdrop stage (ALWAYS) and after completion (restored); a disable mid-stage restores it. Also sample the mean luma of a wallpaper-only region on each stage frame (stage screenshot or a recorded per-frame value) and check it never decreases by more than 1 between frames.
+
+## *Rev 31* Lock screen notification rows are opaque (user request 2026-11-13)
+"Since we're no longer using blur UI anymore, remove blur from the notification on the lock screen." Reverses Rev 18 and returns to Rev 15's rows: no `addWallpaperBlur` on lock screen notification rows, whatever `popup-blur-enabled` or power saver say. Rows use the opaque card fill with its hover and active layers, the same as the tray. The blurred-row and `andromeda-blur-disabled` rules in `dynamicColor.js` and `stylesheet.css` go, and the static stylesheet's fallback row fill is the opaque `#1d2024`, not the 0.92 one. Teardown still removes any `chromeos-blur` we left on a stock row and restores the stock state, so `disable()` while locked leaves nothing behind. Blur stays on the curtain scrim, the bouncer card, the login screen and the overview cards; `popup-blur-enabled` keeps controlling those.
+
+## *Rev 32* The screen stays on for 15 s after locking (user request 2026-11-19)
+
+User: "when locking the screen, GNOME turns off the display almost immediately. Lets change
+this so it turns off after 15 seconds. Fade the screen to black at the 15s, just like how
+GNOME does it".
+
+`lib/lockBlank.js` arms a 15 s core idle watch with `add_idle_watch_full` when a manual lock is
+shown. `START_NOW` starts the count at that point, and input restarts it. `UNINHIBITABLE` lets
+blanking proceed despite app idle inhibitors. The watch runs GNOME's 300 ms short-lightbox fade,
+scaled by stock motion settings. When the fade completes, the shield goes active and
+gnome-settings-daemon blanks the display.
+
+Input that cancels this fade while the shield is still locked and inactive starts a fresh 15 s
+watch. Once active, the shield follows stock wake and re-blank behavior. Unlock and a new lock
+clear the previous wait and fade tracking. Disable disconnects the lightbox handlers.
+
+Idle locks, failed unlocks and the greeter use stock. Session IDLE drops a pending watch. Suspend
+during the wait or a lock shown during suspend uses an immediate fade to release the logind delay
+inhibitor. Disable also fades immediately if a watch is pending. This behavior is always on with
+the lock screen feature.
+
+`tools/lock-blank-test.js` covers the flags, fade cancellation and teardown. `PROBE_MODE=lock-blank`
+checks the initial wait, stock fade and unlock cancellation. The dark-theme probe unlocks directly
+when Rev 32 is in use and checks that both lightboxes are hidden.
+
+## *Rev 33* The login screen copies the session's displays and cursor (user request 2026-11-22)
+"When installing the gdm configuration with andromeda, also apply monitor refresh rates to gdm, along with cursor
+theme (and fractional scaling)." Applies to the helper's `install` and `configure` (`helper/andromeda-admin`, run
+through `gdm-install.sh`, prefs and setup). No new subcommand and no change to the pkexec argument shapes. Supersedes
+the hard-coded `cursor-theme='Andromeda'` of spec 80 section 7's "Login screen" bullet.
+
+The helper runs as root, so everything below follows the wallpaper's rules (`read_greeter_assets_as_user`): the
+installing user's files are read only by a child that has dropped to that user (`PKEXEC_UID`/`SUDO_UID`), are
+validated in the root parent again, and a missing or invalid item prints one line and is skipped. It never fails the
+install. Root never follows a symlink into the user's home or into a directory an unprivileged account owns.
+
+**1. Displays (refresh rate, variable refresh, fractional scale, layout).**
+- Source: the user's `$XDG_CONFIG_HOME/monitors.xml` (`~/.config/monitors.xml`), a regular file of at most 256 KiB.
+- Validation: UTF-8 XML with no DOCTYPE, entity or processing instruction (other than the XML declaration). The root
+  is `<monitors version="2">`, and every element name is one mutter's v2 store reads: `monitors configuration
+  layoutmode logicalmonitor x y scale primary transform rotation flipped monitor monitorspec connector vendor product
+  serial mode width height rate ratemode flag underscanning maxbpc rgbrange colormode presentation forlease disabled`
+  (everything mutter 51's user-file serializer writes). Anything else
+  rejects the whole file. Keep the user's bytes; don't re-serialize.
+- Destination: GDM 49+ runs the greeter as a dynamic user whose config home is `/var/lib/gdm/seat0/config` (owned by
+  that user, 0700; `/var/lib/gdm/.migrated-dyn-users` marks the layout). Write `monitors.xml` there; open every path
+  component with `O_DIRECTORY|O_NOFOLLOW`, write a temp file in the directory, `fchown` it to the directory's owner and
+  group, 0644, and `renameat` it into place. If the directory doesn't exist yet (the greeter never ran), print that the
+  displays apply after the next install once the login screen has run, and skip. Install, configure and uninstall
+  hold one operation lock from the system transaction through the display update, so they can't interleave.
+- `XDG_CONFIG_HOME`: pkexec strips it; always read `~/.config` (no change to the argument shapes for this). Older GDM with a static `gdm` user
+  (no marker, `/var/lib/gdm` owned by `gdm`): `/var/lib/gdm/.config/monitors.xml` the same way.
+- Ownership: an XML comment `<!-- Copied by Andromeda from the session's displays. -->` right after the root start
+  tag marks the file, and a root-owned record `/var/lib/andromeda/greeter-monitors` says we installed one (mutter can
+  rewrite the file and drop the comment). The greeter file is ours when it is marked or the record exists. If an
+  unowned greeter `monitors.xml` is there and no backup exists, move it to `monitors.xml.andromeda-backup` first; if a
+  backup already exists, keep the backup (it is the pre-Andromeda original) and overwrite the file.
+- Fractional scale needs nothing else: GNOME 51's mutter has no `experimental-features` gate for it.
+- A later display change in the session reaches the login screen at the next `configure` (prefs' Login screen
+  switches and setup run it). No live export.
+
+**2. Cursor theme and size.**
+- The child reads the user's `org.gnome.desktop.interface` `cursor-theme` and `cursor-size` (dconf read as the user;
+  no `gsettings set`, no D-Bus needed). Theme names must match `[A-Za-z0-9][A-Za-z0-9._ +-]{0,63}`; sizes are integers
+  8..256. Default values (`'Adwaita'`, `24`) write nothing.
+- If `/usr/share/icons/<name>` is a theme we didn't copy (no marker; a real directory or a root-owned symlink with
+  `cursors/`), use it as is (this covers the packaged `Andromeda` theme from spec 80 section 7). Mutter 51's Xcursor
+  search path has no `/usr/local/share/icons`, so a theme found only there doesn't count.
+- Otherwise, if the theme is in the user's `~/.local/share/icons/<name>` or `~/.icons/<name>`, the child streams it to
+  root as the extension tree already is (`write_extension_tree`/`unpack_extension_tree` limits). Accept only
+  `index.theme`, `cursor.theme` and `cursors/*`; every regular file under `cursors/` starts with the Xcursor magic
+  `Xcur`; symlinks only as `cursors/<alias>` → a bare name of another file in `cursors/`; no other file types; 64 MiB
+  and 2,000 entries at most. Root installs it, or refreshes our earlier copy on every `configure`, to `/usr/share/icons/<name>` (dirs 0755, files 0644, root-owned) with a
+  `.andromeda-managed` marker, staged in the transaction. It replaces an existing `/usr/share/icons/<name>` only when
+  that one has the marker.
+- The greeter keyfile (`dconf_contents`) gets `cursor-theme='<name>'` and, if not default, `cursor-size=<n>` under
+  `[org/gnome/desktop/interface]`. Keep spec 80's fallback: when nothing came from the user (no installing user, or
+  the read failed) and `/usr/share/icons/Andromeda/cursor.theme` exists, still write `cursor-theme='Andromeda'`.
+- `/etc/dconf/db/gdm.d/95-andromeda-cursor`, the drop-in from the OS branding `install_theme.py --system`, outranks
+  our 90 file. Delete it in the same transaction when its first line is
+  `# Andromeda OS cursor theme for the login screen`; leave any other file alone.
+
+**3. Uninstall and purge.** Remove the greeter `monitors.xml` when it is ours (marked or recorded) and put the backup
+back if there is one, then delete the record; remove a
+`/usr/share/icons/<name>` that has our marker; the cursor keys go with `90-andromeda`. A file without our marker is
+never touched.
+
+**Testing.** `tools/helper-test.sh` in test mode (temp roots; no root, real dconf or `/var/lib/gdm`): a valid
+`monitors.xml` is copied with the marker and the directory's owner; DOCTYPE, an unknown element, an oversize file and
+a symlinked source are rejected with the install still succeeding; an unmarked existing file is backed up once and
+restored on uninstall; the dynamic and static GDM layouts; a theme found system-wide is only referenced; a user theme is
+copied with the marker and rejects a non-Xcursor file, an escaping symlink and an unmarked existing system theme;
+default cursor values write nothing; the 95 drop-in goes only with its known first line. Live check (owed): the user
+runs `sudo ./gdm-install.sh configure` and logs out; the login screen shows 120 Hz VRR at 1.667 on the laptop panel
+(and 144 Hz at 1.5 with the Dell attached) and the Andromeda cursor.
+
+## Security lows (2026-11-23)
+
+11-19 L16. Greeter images are limited to 8192 pixels per axis and 32 Mi pixels before decoding.
+The wallpaper, startup cover, and blur use private checked snapshots. The installer checks the
+image before copying it, and rejected images use the existing stock or solid-color fallback.
+
+Snapshot disposal is idempotent. A temporary-file cleaner can remove the file or directory
+before GDM tears down. Missing paths are ignored and other deletion errors are logged so the
+greeter can finish restoring stock actors and methods.
+
+The live export publishes the current palette even when artwork export fails, including when a
+source within the image limits exceeds them at the primary monitor's cover size. The live
+`palette.json` records the rejection in `artworkRejected`. GDM uses that palette with the
+solid fallbacks for the wallpaper, startup cover and blur. A successful artwork export clears
+the rejection, and the saved image identity is invalidated before replacing either image.
+
+An export interrupted between the wallpaper copy and cover.jpg (logout or power loss mid-write) can leave the greeter with the new wallpaper and the previous cover/palette until the next login re-exports; state stays 'pending' so the pair is always rewritten.
+A wallpaper file replaced on disk after the exporter's size check and before its copy can still reach the greeter; GDM's own byte limit then rejects it and the greeter falls back to the installed theme (fails closed) until the next export.

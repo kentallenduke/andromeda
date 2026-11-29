@@ -1,0 +1,144 @@
+# Fedora 45 / GNOME Shell 51
+Name:           andromeda
+Version:        1
+Release:        1%{?dist}
+Summary:        Andromeda desktop extension
+License:        GPL-3.0-only AND Apache-2.0 AND MIT AND BSD-3-Clause AND CC-BY-4.0 AND ISC AND LGPL-2.1-or-later AND Unicode-3.0
+Source0:        %{name}-%{version}.tar.gz
+Source1:        andromeda-connect-vendor-%{version}.tar.zst
+
+# Keep build outputs outside the helper's source/hash tree.
+%global _vpath_builddir ../%{name}-%{version}-meson
+
+BuildRequires:  meson >= 1.3.0
+BuildRequires:  glib2-devel
+BuildRequires:  python3
+BuildRequires:  cargo
+BuildRequires:  rust
+BuildRequires:  gcc
+BuildRequires:  zstd
+BuildRequires:  gjs
+BuildRequires:  dbus-daemon
+BuildRequires:  python3-gobject
+BuildRequires:  python3-cairo
+BuildRequires:  librsvg2
+BuildRequires:  python3-numpy
+BuildRequires:  python3-pillow
+BuildRequires:  firewalld-filesystem
+Requires:       gnome-shell >= 51
+Requires:       gdm
+Requires:       gjs
+Requires:       gtk4
+Requires:       libadwaita
+Recommends:     webkitgtk6.0
+Recommends:     fuse-sshfs
+Recommends:     nautilus-python
+Requires:       python3
+Requires:       python3-gobject
+Requires:       polkit
+Requires:       dconf
+Requires:       NetworkManager >= 1.58
+Requires:       iproute
+Requires:       iw
+Requires:       nftables
+Requires(post): firewalld-filesystem
+Requires(postun): firewalld-filesystem
+Recommends:     plymouth-plugin-two-step plymouth-scripts plymouth-theme-spinner
+Recommends:     python3-openvino
+Recommends:     tesseract tesseract-langpack-eng
+
+%description
+Andromeda brings an Android-style desktop to GNOME Shell. Its extension preferences
+configure the desktop and its administrator helper configures the login screen.
+The user session and GDM share the packaged system-wide extension.
+
+%prep
+%autosetup
+tar --zstd -xf %{SOURCE1} -C connect
+
+%build
+%meson -Dconnect=enabled
+%meson_build
+
+%install
+%meson_install
+# A source checkout can omit either signed browser artifact.
+: > browser-files.list
+if test -f browser/andromeda-stash.crx; then
+    cat >> browser-files.list <<'EOF'
+%dir /usr/share/andromeda/browser
+/usr/share/andromeda/browser/andromeda-stash.crx
+/usr/share/chromium/extensions/capgaddkbamplhgooopknikmbilgjdgd.json
+/usr/share/google-chrome/extensions/capgaddkbamplhgooopknikmbilgjdgd.json
+EOF
+fi
+if test -f browser/andromeda-stash.xpi; then
+    echo '/usr/share/mozilla/extensions/{ec8030f7-c20a-464f-9b0e-13a3a9e97384}/andromeda-stash@kentallenduke.github.io.xpi' >> browser-files.list
+fi
+tools/connect-licenses.sh --install %{buildroot}%{_licensedir}/%{name}/connect-vendor > /dev/null
+
+%check
+tools/helper-test.sh
+test -x "%{buildroot}%{_libexecdir}/andromeda-connectd"
+probe_dir=$(mktemp -d)
+trap 'rm -rf -- "$probe_dir"' EXIT
+dbus-run-session -- %{__python3} -I tools/package-wifi-direct-test.py \
+    "%{buildroot}%{_libexecdir}/andromeda-connectd" "$probe_dir"
+
+%post
+# Adopt an existing helper copy without retaining permission to delete RPM files.
+rm -f -- "%{_datadir}/gnome-shell/extensions/andromeda@kent/.andromeda-admin-copy"
+rm -f -- "%{_datadir}/sounds/andromeda-os/.andromeda-managed"
+rm -f -- "%{_libexecdir}/andromeda/.andromeda-helper-installed"
+"%{_libexecdir}/andromeda/andromeda-admin" migrate-wifi-direct
+/usr/bin/nmcli general reload conf || :
+%firewalld_reload
+
+%preun
+if [ "$1" -eq 0 ]; then
+    "%{_libexecdir}/andromeda/andromeda-admin" purge --package-erase || "%{_libexecdir}/andromeda/andromeda-admin" remove || :
+fi
+
+%postun
+if [ "$1" -eq 0 ]; then
+    %firewalld_reload
+    /usr/bin/nmcli general reload conf || :
+fi
+
+%files -f browser-files.list
+%license LICENSE NOTICE.md
+%license %{_licensedir}/%{name}/connect-vendor
+%{_datadir}/gnome-shell/extensions/andromeda@kent/
+%{_datadir}/sounds/andromeda-os/
+%{_datadir}/icons/Andromeda/
+%dir %{_datadir}/andromeda
+%dir %{_libexecdir}/andromeda
+%{_libexecdir}/andromeda/andromeda-admin
+%{_libexecdir}/andromeda/paths.json
+%{_libexecdir}/andromeda/treehash.py
+%{_libexecdir}/andromeda/verify.py
+%{_libexecdir}/andromeda/browser_packages.py
+%{_libexecdir}/andromeda/install-greeter-assets.js
+%{_libexecdir}/andromeda/greeterTheme.js
+%if "%{_libexecdir}" != "/usr/libexec"
+%dir /usr/libexec/andromeda
+%endif
+/usr/libexec/andromeda/andromeda-stash-host
+/etc/chromium/native-messaging-hosts/io.github.kentallenduke.andromeda_stash.json
+/etc/opt/chrome/native-messaging-hosts/io.github.kentallenduke.andromeda_stash.json
+%{_libdir}/mozilla/native-messaging-hosts/io.github.kentallenduke.andromeda_stash.json
+/usr/libexec/andromeda/andromeda-wifi-direct
+/usr/libexec/andromeda/andromeda-wifi-direct-access
+/usr/libexec/andromeda/49-andromeda-wifi-direct.rules
+%{_libexecdir}/andromeda-admin
+%{_libexecdir}/andromeda-connectd
+%{_datadir}/dbus-1/services/org.gnome.Andromeda.Connect.service
+%{_userunitdir}/andromeda-connectd.service
+%{_userunitdir}/andromeda-wifi-direct-add.service
+%{_userunitdir}/andromeda-wifi-direct-del.service
+%{_prefix}/lib/firewalld/zones/andromeda-quickshare.xml
+%config %{_sysconfdir}/NetworkManager/conf.d/50-andromeda-quickshare.conf
+%{_datadir}/polkit-1/actions/io.github.kentallenduke.Andromeda.policy
+%ghost %attr(0644,root,root) %{_sysconfdir}/polkit-1/rules.d/49-andromeda-wifi-direct.rules
+# The helper creates the greeter child with the installing user's ownership.
+%dir %attr(0755,root,root) %{_sharedstatedir}/andromeda

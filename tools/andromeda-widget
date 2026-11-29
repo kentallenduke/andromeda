@@ -1,0 +1,90 @@
+#!/bin/sh
+//bin/true; exec gjs -m "$0" -- "$@"
+// Standalone SDK: no Shell or renderer imports. Package IO stays in the worker.
+// The launcher shields --command from GJS's own option of the same name.
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import System from 'system';
+
+import {parseManifest, parseLayout, WIDGET_ID} from '../lib/widgets/declarativeModel.js';
+
+const helper = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent().get_child('widget-package.py').get_path();
+const usage = 'Usage: andromeda-widget validate <folder|file.andromeda-widget>\n' +
+    '       andromeda-widget pack <folder>\n       andromeda-widget new <id> [--command]';
+function worker(operation, ...args) {
+    const child = Gio.Subprocess.new(['python3', '-I', helper, operation, ...args],
+        Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE);
+    const [, stdout, stderr] = child.communicate_utf8(null, null);
+    if (!child.get_successful()) throw new Error(`$: ${stderr.trim() || 'Package operation failed'}`);
+    return JSON.parse(stdout);
+}
+function check(data) {
+    const errors = [];
+    let manifest;
+    try { manifest = parseManifest(data.manifest, data.folder); }
+    catch (error) { errors.push(`manifest.json: ${error.path ?? '$'}: ${error.message}`); }
+    for (const key of ['layout', 'preview']) {
+        const filename = manifest?.[key] ?? (key === 'preview' ? manifest?.layout : key) ?? key;
+        if (data[`${key}Error`]) { errors.push(`${filename}: $: ${data[`${key}Error`]}`); continue; }
+        const diagnostics = [];
+        try { parseLayout(data[key], {diagnostics}); }
+        catch (error) { errors.push(`${filename}: ${error.path ?? '$'}: ${error.message}`); }
+        for (const {path, message} of diagnostics) errors.push(`${filename}: ${path}: ${message}`);
+    }
+    if (data.iconError) errors.push(`manifest.json: $.icon: ${data.iconError}`);
+    if (errors.length) throw new Error([...new Set(errors)].join('\n'));
+    return manifest;
+}
+function scaffold(id, command) {
+    if (!WIDGET_ID.test(id) || id.length > 128) throw new Error('manifest.json: $.id: Expected a reverse-DNS id (at most 128 characters)');
+    const folder = Gio.File.new_for_path(GLib.get_current_dir()).get_child(id);
+    folder.make_directory(null); // Refuse to overwrite an existing project.
+    const manifest = {format: 1, id, name: id.split('.').at(-1).slice(0, 40), description: 'My desktop widget',
+        author: '', version: '1.0', group: 'Other widgets', icon: 'application-x-addon-symbolic',
+        spans: [2, 1], minSpans: [2, 1], maxSpans: [4, 2], layout: 'layout.json'};
+    const title = {type: 'text', text: manifest.name, style: 'title', color: 'onSurface'};
+    const button = command ? {type: 'button', label: 'Refresh', action: {type: 'refresh'}, style: 'tonal'} :
+        {type: 'button', label: 'Website', action: {type: 'open-uri', uri: 'https://example.com'}, style: 'tonal'};
+    const layout = {format: 1, background: 'surfaceContainer', layouts: {
+        '2x1': {type: 'row', padding: 12, spacing: 8, children: [title, button]},
+        '4x2': {type: 'column', padding: 16, spacing: 12, children: [title,
+            {type: 'text', text: 'Edit layout.json to make this widget yours.', style: 'body'}, button]},
+    }};
+    const write = (name, contents) => GLib.file_set_contents(folder.get_child(name).get_path(), contents);
+    if (command) {
+        manifest.commands = {refresh: {argv: ['./refresh.sh'], timeout: 10, output: 'layout'}};
+        manifest.refreshOn = ['add', 'unlock', 'resume'];
+        manifest.preview = 'layout.json';
+        write('refresh.sh', `#!/bin/sh\n# Replace this sample data with your own; print one complete layout.\ncat <<'LAYOUT'\n${JSON.stringify(layout, null, 2)}\nLAYOUT\n`);
+        folder.get_child('refresh.sh').set_attribute_uint32('unix::mode', 0o755, Gio.FileQueryInfoFlags.NONE, null);
+    }
+    write('manifest.json', `${JSON.stringify(manifest, null, 2)}\n`);
+    write('layout.json', `${JSON.stringify(layout, null, 2)}\n`);
+    print(`Created ${folder.get_path()}${command ? ' (with refresh.sh)' : ''}`);
+}
+function main() {
+    if (ARGV[0] === '--') ARGV.shift();
+    const [operation, target, ...options] = ARGV;
+    if (!target || !['validate', 'pack', 'new'].includes(operation) ||
+        (operation === 'new' ? options.length > 1 || options.some(value => value !== '--command') : options.length))
+        throw new Error(usage);
+    if (operation === 'new') { scaffold(target, options.includes('--command')); return; }
+    const source = Gio.File.new_for_commandline_arg(target);
+    if (!source.is_native()) throw new Error('$: Choose a local file or folder');
+    if (operation === 'pack' && source.query_file_type(Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null) !== Gio.FileType.DIRECTORY)
+        throw new Error('$: pack requires a widget folder');
+    const cache = GLib.dir_make_tmp('andromeda-widget-XXXXXX');
+    let data;
+    try {
+        data = worker('prepare', source.get_path(), cache);
+        const manifest = check(data);
+        if (operation === 'pack') {
+            const destination = Gio.File.new_for_path(GLib.get_current_dir()).get_child(`${manifest.id}.andromeda-widget`).get_path();
+            print(`Packed ${worker('pack', data.folder, destination).path}`);
+        } else print(`Valid: ${manifest.id} (manifest, layout, and preview)`);
+    } finally {
+        if (data) worker('cleanup', data.temporary, cache);
+        Gio.File.new_for_path(cache).delete(null);
+    }
+}
+try { main(); } catch (error) { printerr(error.message); System.exit(1); }

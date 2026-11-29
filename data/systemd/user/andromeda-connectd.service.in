@@ -1,0 +1,16 @@
+[Unit]
+Description=Andromeda Connect
+
+[Service]
+Type=dbus
+BusName=org.gnome.Andromeda.Connect
+# The writable mount point must exist before the service namespace is built.
+# '+' bypasses file-system namespacing for mkdir only; this is still a user unit.
+ExecStartPre=+/usr/bin/mkdir -p -m 0700 %h/.local/share/andromeda/connect
+ExecStart=@LIBEXECDIR@/andromeda-connectd
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=no
+ReadWritePaths=%h/.local/share/andromeda/connect
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_BLUETOOTH

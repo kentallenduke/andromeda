@@ -1,0 +1,7 @@
+{
+  "uuid": "debug-watermark@kent",
+  "name": "DEBUG wallpaper watermark (dev only)",
+  "description": "Development helper for nested shells only: draws subtle diagonal MDK-DEBUG text watermarks over the wallpaper. Must never be installed in a real session.",
+  "shell-version": ["51"],
+  "session-modes": ["user", "unlock-dialog", "gdm"]
+}

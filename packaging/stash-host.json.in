@@ -1,0 +1,7 @@
+{
+  "name": "io.github.kentallenduke.andromeda_stash",
+  "description": "Andromeda Stash native messaging host",
+  "path": "/usr/libexec/andromeda/andromeda-stash-host",
+  "type": "stdio",
+  "@ALLOW_KEY@": ["@ALLOW_VALUE@"]
+}

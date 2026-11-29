@@ -1,0 +1,11 @@
+schemas/gschemas.compiled
+*.zip
+/tools/icons/vendor/**
+!/tools/icons/vendor/material-symbols-svg-400-0.48.3/
+!/tools/icons/vendor/material-symbols-svg-400-0.48.3/outlined/
+!/tools/icons/vendor/material-symbols-svg-400-0.48.3/outlined/*-fill.svg
+
+# Andromeda Connect (spec 60): vendored crates are fetched by tools/vendor-connect.sh, never committed
+/connect/vendor
+/connect/target/
+__pycache__/

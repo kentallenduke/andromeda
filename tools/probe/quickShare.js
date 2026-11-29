@@ -1,0 +1,1054 @@
+import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
+import St from 'gi://St';
+
+import {adjustAnimationTime} from 'resource:///org/gnome/shell/misc/animationUtils.js';
+import {POPUP_ANIMATION_TIME} from 'resource:///org/gnome/shell/ui/boxpointer.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
+
+import {clearSoundThemeCache} from '../../lib/soundTheme.js';
+import {installBundledSoundTheme} from '../../setup/soundTheme.js';
+
+function bounds(actor) {
+    const rect = actor.get_transformed_extents();
+    const x = rect.get_x(), y = rect.get_y();
+    return {x, y, right: x + rect.get_width(), bottom: y + rect.get_height()};
+}
+
+function checkLabelFits(check, name, label) {
+    if (!label?.mapped || !label.has_allocation() || !label.get_paint_opacity()) {
+        check(name, false, {text: label?.text, ready: false});
+        return;
+    }
+    const width = label.allocation.get_width();
+    const [, naturalWidth] = label.get_preferred_width(-1);
+    // A tile marquee allocates its label at full width and clips it to the slot.
+    const parent = label.get_parent();
+    const clipWidth = parent.clip_to_allocation ? parent.allocation.get_width() : width;
+    const ellipsized = label.clutter_text.get_layout().is_ellipsized();
+    check(name, !ellipsized && Math.min(width, clipWidth) + 1 >= naturalWidth,
+        {text: label.text, width, clipWidth, naturalWidth, ellipsized});
+}
+
+function hasButtonFocus(actor) {
+    return actor instanceof St.Button && actor.has_style_pseudo_class('focus') ||
+        actor.get_children().some(hasButtonFocus);
+}
+
+function pointAt(pointer, actor) {
+    const {x, y, right, bottom} = bounds(actor);
+    pointer.notify_absolute_motion(GLib.get_monotonic_time(), Math.round((x + right) / 2), Math.round((y + bottom) / 2));
+}
+
+function openFromKeyboard(chip, keyboard) {
+    chip.grab_key_focus();
+    keyboard.notify_keyval(GLib.get_monotonic_time(), Clutter.KEY_Return, Clutter.KeyState.PRESSED);
+    keyboard.notify_keyval(GLib.get_monotonic_time(), Clutter.KEY_Return, Clutter.KeyState.RELEASED);
+}
+
+async function checkChipArrival(check, name, chip, poll, panel = null) {
+    if (!chip) {
+        check(`Quick Share: ${name} chip arrives`, false);
+        return;
+    }
+    const {container} = chip;
+    const [, natural] = chip.get_preferred_width(-1);
+    const widths = [];
+    const times = [];
+    const panelOpacities = [];
+    const start = GLib.get_monotonic_time();
+    const id = global.stage.connect('after-paint', (_stage, view) => {
+        if (container.has_allocation()) {
+            widths.push(container.allocation.get_width());
+            times.push(Math.round((GLib.get_monotonic_time() - start) / 1000));
+        }
+        if (panel?.mapped && panel.peek_stage_views().includes(view))
+            panelOpacities.push([Math.round((GLib.get_monotonic_time() - start) / 1000), panel.opacity, panel.get_paint_opacity()]);
+    });
+    try {
+        const finished = await poll(() => chip.opacity === 255 && chip.reactive && container.has_allocation(), 1500);
+        check(`Quick Share: ${name} chip grows through a partial width and fades in to 255`,
+            finished && widths.some(width => width > 0 && width < natural), {widths, times, natural, opacity: chip.opacity, panelOpacities});
+        if (panel)
+            check(`Quick Share: ${name} panel paints a partial opacity during its fade`,
+                panelOpacities.some(([, opacity]) => opacity > 0 && opacity < 255) ||
+                // The software renderer can spend longer than the whole fade on one frame.
+                panelOpacities.some(([time], i) => i > 0 && time - panelOpacities[i - 1][0] >= 0.75 * POPUP_ANIMATION_TIME), {panelOpacities});
+    } finally {
+        global.stage.disconnect(id);
+    }
+}
+
+async function checkPanelMotion(check, name, actor, change, {
+    opening = false, fadeOnly = false, destroyed = () => false, poll,
+} = {}) {
+    const properties = ['opacity', 'scale-x', 'scale-y'];
+    const transitions = {};
+    const record = transition => {
+        const interval = transition.get_interval();
+        transitions[transition.property_name] = {
+            from: interval.peek_initial_value(), to: interval.peek_final_value(), mid: interval.compute(0.5),
+            duration: transition.duration, mode: transition.get_progress_mode(),
+        };
+    };
+    // A busy headless frame can span the whole ease. Read Clutter's actual
+    // intervals, including any that finish while an asynchronous open is pending.
+    const id = actor.connect('transition-removed', (_actor, transition, finished) => {
+        if (finished && properties.includes(transition.property_name))
+            record(transition);
+    });
+    const duration = Math.floor(adjustAnimationTime(POPUP_ANIMATION_TIME));
+    try {
+        await change();
+        if (opening)
+            await poll(() => transitions.opacity || actor.get_transition('opacity'), 2000);
+        const state = destroyed() ? null : {mapped: actor.mapped, opacity: actor.opacity,
+            scaleX: actor.scale_x, scaleY: actor.scale_y, pivot: actor.get_pivot_point()};
+        if (state) {
+            for (const property of properties) {
+                const transition = actor.get_transition(property);
+                if (transition)
+                    record(transition);
+            }
+        }
+        const matches = (transition, from, to) => transition?.duration === duration && duration > 0 &&
+            transition.mode === Clutter.AnimationMode.EASE_OUT_QUAD &&
+            Math.abs(transition.from - from) < 0.0001 && Math.abs(transition.to - to) < 0.0001 &&
+            transition.mid > Math.min(from, to) && transition.mid < Math.max(from, to);
+        const scaleFrom = opening ? 0.96 : 1, scaleTo = opening ? 1 : 0.96;
+        const scale = fadeOnly ? state?.scaleX === 1 && state.scaleY === 1 &&
+            !transitions['scale-x'] && !transitions['scale-y'] :
+            matches(transitions['scale-x'], scaleFrom, scaleTo) && matches(transitions['scale-y'], scaleFrom, scaleTo);
+        check(`Quick Share: ${name} ${fadeOnly ? 'fades without scaling' : 'fades and scales from the top edge'}`,
+            matches(transitions.opacity, opening ? 0 : 255, opening ? 255 : 0) && scale &&
+            state?.pivot[0] === 0.5 && state.pivot[1] === 0, {state, transitions, duration});
+    } finally {
+        if (!destroyed())
+            actor.disconnect(id);
+    }
+}
+
+function checkReceiveCardIcon(check, name, block, scale) {
+    const {actor, circle, meta, title, body, content, buttons} = block;
+    const measure = child => child.mapped && child.has_allocation() ? bounds(child) : null;
+    const card = measure(actor), icon = measure(circle), source = measure(meta);
+    const titleBox = measure(title), bodyBox = measure(content.bodyParts ?? body);
+    const buttonBoxes = Object.fromEntries([...buttons].map(([action, button]) => [action, measure(button)]));
+    const rows = [content.chipRow, content.progressBar].filter(Boolean).map(measure);
+    const controls = [...rows, ...Object.values(buttonBoxes)];
+    const ready = [card, icon, source, titleBox, bodyBox, ...controls].every(Boolean);
+    const near = (actual, expected) => Math.abs(actual - expected) <= 1;
+    const leftOf = other => icon.right <= other.x + 1;
+    check(`Quick Share: ${name} icon occupies the left column without overlapping controls`, ready &&
+        near(icon.x - card.x, 16 * scale) && near(icon.right - icon.x, 40 * scale) &&
+        near(icon.bottom - icon.y, 40 * scale) && near(icon.y - card.y, 16 * scale) &&
+        near(icon.y, source.y + 2 * scale) && leftOf(titleBox) && leftOf(bodyBox) &&
+        controls.every(other => leftOf(other) || other.right <= icon.x + 1 ||
+            icon.bottom <= other.y + 1 || other.bottom <= icon.y + 1),
+    {stagePx: {card, icon, source, title: titleBox, body: bodyBox, buttons: buttonBoxes, rows}}, true);
+}
+
+async function quickSharePageProbe(ext, feature, check, {paintFrame, poll, shot}) {
+    const {_service: service, _tile: tile, _page: page} = feature;
+    const qs = Main.panel.statusArea.quickSettings.menu;
+    const details = ext.stateObj._features.get('quick-settings')._details;
+    const {actor: surface, helperLabel, noticeLabel} = page;
+    const card = surface.get_first_child();
+    const pageReady = () => qs.isOpen && tile.menu.isOpen && details._active?.item === tile &&
+        !details.transitioning && surface.mapped && surface.has_allocation() &&
+        surface.get_transformed_size().every(size => size > 0);
+    const state = {visibility: 'everyone', deviceName: 'Probe laptop'};
+    // Feed the live Quick Settings page a local snapshot without starting connectd.
+    Object.defineProperty(service, 'state', {configurable: true, value: state});
+    try {
+        service.emit('changed');
+        qs.open({animate: false});
+        await paintFrame();
+        const subtitle = tile._box.get_first_child()?._subtitle;
+        await poll(() => subtitle?.mapped && subtitle.has_allocation() && subtitle.get_paint_opacity() > 0);
+        checkLabelFits(check, 'Quick Share: tile subtitle fits', subtitle);
+        state.visibility = 'hidden';
+        service.emit('changed');
+        tile.menu.open();
+        await paintFrame();
+        const opened = await poll(pageReady, 3000);
+        check('Quick Share: details page opens and allocates', opened);
+        if (!opened)
+            return;
+        const baseHeight = card.height;
+        const gap = 8 * St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        check('Quick Share: missing BluetoothSupport hides the notice', !noticeLabel.visible && !noticeLabel.mapped);
+        await shot('quick-share-page-no-notice', surface, 8);
+        for (const [support, prefix] of [
+            ['no-le', "This computer's Bluetooth doesn't support Bluetooth Low Energy."],
+            ['no-extended', "This computer's Bluetooth is too old for Swoop Share."],
+            ['none', 'This computer has no Bluetooth.'],
+            ['off', 'Bluetooth is off.'],
+        ]) {
+            state.bluetoothSupport = support;
+            service.emit('changed');
+            await paintFrame();
+            const ready = await poll(pageReady, 3000);
+            check(`Quick Share: ${support} details page is ready to capture`, ready);
+            check(`Quick Share: ${support} notice appears inside the card`, card.contains(noticeLabel) &&
+                noticeLabel.visible && noticeLabel.mapped && noticeLabel.height > 0 &&
+                noticeLabel.text === `${prefix} Swoop Share works over Wi-Fi only.`);
+            const layout = noticeLabel.clutter_text.get_layout();
+            const [, height] = noticeLabel.get_preferred_height(noticeLabel.width);
+            check(`Quick Share: ${support} notice fits with 8 dp above it`, !layout.is_ellipsized() &&
+                (support !== 'no-le' || layout.get_line_count() > 1) &&
+                noticeLabel.height >= Math.floor(height) && card.height > baseHeight &&
+                Math.abs(noticeLabel.allocation.y1 - helperLabel.allocation.y2 - gap) <= 1);
+            if (ready)
+                await shot(`quick-share-page-${support}`, surface, 8);
+        }
+        for (const support of ['ok', '']) {
+            state.bluetoothSupport = support;
+            service.emit('changed');
+            await paintFrame();
+            check(`Quick Share: ${support || 'unevaluated BluetoothSupport'} removes the notice and its space`,
+                !noticeLabel.visible && !noticeLabel.mapped && card.height === baseHeight);
+        }
+    } finally {
+        qs.close({animate: false});
+        delete service.state;
+        service.emit('changed');
+        await paintFrame();
+    }
+}
+
+async function probeReceiveChipLeave(service, panel, cancel, check, {paintFrame, poll}) {
+    const role = 'andromeda-quick-share-receive';
+    const {container} = panel._chip;
+    const widths = [container.allocation.get_width()];
+    const start = GLib.get_monotonic_time();
+    let elapsed = null;
+    container.connect('destroy', () => { elapsed = (GLib.get_monotonic_time() - start) / 1000; });
+    const frameId = global.stage.connect('after-paint', () => {
+        widths.push(elapsed === null ? container.allocation.get_width() : 0);
+    });
+    Object.defineProperty(service, 'cancelTransfer', {configurable: true, value: id => {
+        service.emit('transfer', id, 'canceled', {});
+        return Promise.resolve(true);
+    }});
+    try {
+        cancel.emit('clicked', 1);
+        check('Quick Share: cancel releases the status-area role while the chip leaves',
+            !Main.panel.statusArea[role] && elapsed === null && container.get_parent() === Main.panel._rightBox);
+        const finished = await poll(() => elapsed !== null, 350);
+        await paintFrame();
+        check('Quick Share: the departing chip width falls monotonically to zero within 350 ms',
+            finished && elapsed <= 350 && widths.some(width => width > 0 && width < widths[0]) &&
+            widths.every((width, i) => !i || width <= widths[i - 1]) && widths.at(-1) === 0,
+            JSON.stringify({elapsed, widths}));
+    } finally {
+        delete service.cancelTransfer;
+        global.stage.disconnect(frameId);
+    }
+}
+
+async function checkResultDismiss(ext, check, panel, block, pointAt, capture, {paintFrame, poll}) {
+    const {dismiss} = block;
+    const settings = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+    const savedScheme = settings.get_value('color-scheme');
+    const colors = ext.stateObj._features.get('dynamic-color');
+    const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+    const monitorScale = global.display.get_monitor_scale(Main.layoutManager.primaryIndex);
+    try {
+        for (const scheme of ['light', 'dark']) {
+            settings.set_string('color-scheme', `prefer-${scheme}`);
+            await colors?.whenIdle();
+            pointAt(panel._chip);
+            await paintFrame();
+            check(`Quick Share: ${scheme} result dismiss is hidden without hover or focus`,
+                await poll(() => !block.actor.hover && !dismiss.visible));
+            pointAt(block.buttons.get('show'));
+            const shown = await poll(() => block.actor.hover && dismiss.mapped && dismiss.has_allocation());
+            check(`Quick Share: ${scheme} result dismiss shows over a card control`, shown);
+            if (!shown)
+                continue;
+            await paintFrame();
+            const card = bounds(block.actor), button = bounds(dismiss), viewport = bounds(panel._bodyScroll);
+            const stage = {x: 0, y: 0, right: global.stage.width, bottom: global.stage.height};
+            const near = (a, b) => Math.abs(a - b) <= 1;
+            const inside = outer => button.x >= outer.x - 1 && button.y >= outer.y - 1 &&
+                button.right <= outer.right + 1 && button.bottom <= outer.bottom + 1;
+            const x = (button.x + button.right) / 2, y = (button.y + button.bottom) / 2;
+            const hits = [[x, y], [x, button.y + scale], [button.right - scale, y]].every(([px, py]) => {
+                const picked = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, px, py);
+                return picked && dismiss.contains(picked);
+            });
+            check(`Quick Share: ${scheme} result dismiss straddles the rounded corner and is hit-testable`,
+                near(button.right, card.right) && near(button.y, card.y) &&
+                near(button.right - button.x, 18 * scale) && near(button.bottom - button.y, 18 * scale) &&
+                inside(viewport) && inside(stage) && hits, {card, button, viewport, stage, scale, monitorScale}, true);
+            await capture(`receive-panel-result-${scheme}`, panel.actor);
+        }
+    } finally {
+        settings.set_value('color-scheme', savedScheme);
+        await colors?.whenIdle();
+    }
+    pointAt(panel._chip);
+    block.buttons.get('show').grab_key_focus();
+    check('Quick Share: keyboard focus inside the result shows dismiss',
+        await poll(() => !block.actor.hover && dismiss.mapped));
+}
+
+const nearbyRole = 'andromeda-quick-share-nearby';
+
+async function checkNearbyChip(ext, feature, check, {
+    paintFrame, poll, pointer, window, setBanners, shellLogOffset, shellErrorsSince, windowMotionDone,
+}) {
+    const {QuickShareNearbyChip} = await import(`file://${ext.path}/features/quickShareNearbyChip.js`);
+    const {canAnimateChip} = await import(`file://${ext.path}/features/quickSharePanelBase.js`);
+    const service = feature._service;
+    const {statusArea, _rightBox} = Main.panel;
+    const {state} = service;
+    const savedVisibility = state.visibility;
+    const savedTimeout = QuickShareNearbyChip.timeout;
+    const showNearby = feature._nearbySharing;
+    const savedPointer = global.get_pointer().slice(0, 2);
+    const visibilityCalls = [];
+    const notificationCount = () => feature._notificationSource?.notifications.length ?? 0;
+    const beforeCount = notificationCount();
+    const logStart = shellLogOffset();
+    let now = Math.floor(GLib.get_monotonic_time() / 1000000) - 1200;
+    // Advance just the nearby cooldown. Clutter and GLib timers still run in real time.
+    feature._nearbySharing = () => showNearby.call(feature, now);
+    Object.defineProperty(service, 'setVisibility', {configurable: true, value: visibility => {
+        visibilityCalls.push(visibility);
+        state.visibility = visibility;
+        service.emit('changed');
+        return Promise.resolve(true);
+    }});
+    state.visibility = 'hidden';
+    try {
+        check('Quick Share: the bar is ready for the nearby chip', await poll(canAnimateChip, 3000));
+        setBanners(false);
+        service.emit('nearby');
+        check('Quick Share: DND suppresses a nearby sighting', !statusArea[nearbyRole] && notificationCount() === beforeCount);
+        setBanners(true);
+        service.emit('nearby');
+        const chip = statusArea[nearbyRole];
+        const siblings = _rightBox.get_children();
+        check('Quick Share: the DND sighting leaves the cooldown free and the nearby chip sits before Quick Settings',
+            chip && siblings.indexOf(chip.container) === siblings.indexOf(statusArea.quickSettings.container) - 1 &&
+            notificationCount() === beforeCount);
+        if (!chip)
+            return;
+        await checkChipArrival(check, 'nearby', chip, poll);
+        const label = feature._nearbyChip?._label;
+        check('Quick Share: the nearby chip says Device nearby', label?.text === 'Device nearby');
+        checkLabelFits(check, 'Quick Share: nearby label fits', label);
+        pointAt(pointer, chip);
+        await paintFrame();
+        const clicked = GLib.get_monotonic_time();
+        pointer.notify_button(clicked, Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
+        pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+        const confirmed = await poll(() => statusArea[nearbyRole] === chip && label.text === 'Visible for 10 min' &&
+            !chip.container.get_transition('width'));
+        check('Quick Share: the nearby press sets temporary visibility once and keeps the confirmation visible',
+            confirmed && visibilityCalls.length === 1 && visibilityCalls[0] === 'everyone-temporary' && !chip.reactive);
+        if (confirmed) {
+            await paintFrame();
+            checkLabelFits(check, 'Quick Share: nearby confirmation label fits', label);
+        }
+        const gone = await poll(() => !statusArea[nearbyRole], 2900);
+        const elapsed = (GLib.get_monotonic_time() - clicked) / 1000;
+        check('Quick Share: the nearby confirmation collapses after two seconds', gone && elapsed >= 2000, {elapsed});
+        state.visibility = 'hidden';
+        service.emit('changed');
+        now += 599;
+        service.emit('nearby');
+        check('Quick Share: a repeat sighting within ten minutes adds no chip or notification',
+            !statusArea[nearbyRole] && notificationCount() === beforeCount);
+
+        pointer.notify_absolute_motion(GLib.get_monotonic_time(), Math.round(global.stage.width / 2),
+            Math.round(global.stage.height / 2));
+        now += 1;
+        QuickShareNearbyChip.timeout = 400;
+        service.emit('nearby');
+        const expiring = statusArea[nearbyRole];
+        await checkChipArrival(check, 'short-lived nearby', expiring, poll);
+        const collapsing = await poll(() => statusArea[nearbyRole] === expiring && expiring && !expiring.reactive &&
+            expiring.container.get_transition('width'), 1500);
+        check('Quick Share: the short-lived nearby chip collapses and clears its role',
+            await poll(() => !statusArea[nearbyRole]) && collapsing);
+
+        QuickShareNearbyChip.timeout = savedTimeout;
+        now += 600;
+        service.emit('nearby');
+        const fullscreenChip = statusArea[nearbyRole];
+        const ready = await poll(() => fullscreenChip?.reactive && fullscreenChip.has_allocation());
+        check('Quick Share: a nearby chip is shown before entering fullscreen', ready);
+        if (!ready)
+            return;
+        let destroyed = false;
+        fullscreenChip.connect('destroy', () => { destroyed = true; });
+        let goneInSignal = false;
+        const fullscreenId = global.display.connect_after('in-fullscreen-changed', () => {
+            if (Main.layoutManager.primaryMonitor.inFullscreen)
+                goneInSignal = destroyed && !statusArea[nearbyRole];
+        });
+        try {
+            window.make_fullscreen();
+            check('Quick Share: entering fullscreen destroys the nearby chip immediately',
+                await poll(() => Main.layoutManager.primaryMonitor.inFullscreen) && goneInSignal);
+        } finally {
+            global.display.disconnect(fullscreenId);
+            window.unmake_fullscreen();
+            await poll(() => !Main.layoutManager.primaryMonitor.inFullscreen && canAnimateChip(), 3000);
+            // The client's unfullscreen resize stalls frames for ~400 ms; let it finish so the
+            // next motion check (the receive ask chip) samples steady frames.
+            await poll(() => windowMotionDone(window), 3000);
+            const settleStart = GLib.get_monotonic_time();
+            let steady = 0, last = settleStart;
+            while (steady < 8 && GLib.get_monotonic_time() - settleStart < 3000000) {
+                await paintFrame();
+                const time = GLib.get_monotonic_time();
+                steady = time - last < 40000 ? steady + 1 : 0;
+                last = time;
+            }
+        }
+        await paintFrame();
+        const errors = shellErrorsSince(logStart, /CRITICAL|JS ERROR/);
+        check('Quick Share: nearby chip lifecycle logs no criticals or JS errors', !errors.length, errors);
+    } finally {
+        feature._nearbyChip?.destroy(false);
+        QuickShareNearbyChip.timeout = savedTimeout;
+        delete feature._nearbySharing;
+        delete service.setVisibility;
+        state.visibility = savedVisibility;
+        service.emit('changed');
+        pointer.notify_absolute_motion(GLib.get_monotonic_time(), ...savedPointer);
+    }
+}
+
+export async function quickShareNearbyShots(ext, check, {paintFrame, poll, shot}) {
+    const feature = ext.stateObj._features.get('quick-share');
+    const scale = global.display.get_monitor_scale(Main.layoutManager.primaryIndex);
+    check('Quick Share: nearby screenshots use scale 1.667', Math.abs(scale - 1.667) < 0.01, {scale});
+    check('Quick Share: nearby screenshot fixture has the feature enabled', Boolean(feature));
+    if (!feature)
+        return;
+    const {QuickShareNearbyChip} = await import(`file://${ext.path}/features/quickShareNearbyChip.js`);
+    const {_service: service, _notificationSettings: notifications} = feature;
+    const getBoolean = notifications.get_boolean.bind(notifications);
+    const settings = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+    const savedScheme = settings.get_value('color-scheme');
+    const savedTimeout = QuickShareNearbyChip.timeout;
+    const colors = ext.stateObj._features.get('dynamic-color');
+    Object.defineProperty(service, 'state', {configurable: true, value: {...service.state, visibility: 'hidden'}});
+    notifications.get_boolean = key => key === 'show-banners' || getBoolean(key);
+    QuickShareNearbyChip.timeout = 30000;
+    try {
+        await paintFrame();
+        service.emit('nearby');
+        const chip = Main.panel.statusArea[nearbyRole];
+        const ready = await poll(() => chip?.mapped && chip.reactive && chip.has_allocation(), 2000);
+        check('Quick Share: nearby chip is ready for screenshots', ready);
+        if (!ready)
+            return;
+        for (const scheme of ['light', 'dark']) {
+            settings.set_string('color-scheme', `prefer-${scheme}`);
+            await colors?.whenIdle();
+            await paintFrame();
+            checkLabelFits(check, `Quick Share: the nearby label fits in ${scheme} mode`, feature._nearbyChip?._label);
+            if (Main.panel.statusArea[nearbyRole] === chip)
+                await shot(`quick-share-nearby-${scheme}`, chip, 8);
+        }
+    } finally {
+        feature._nearbyChip?.destroy(false);
+        QuickShareNearbyChip.timeout = savedTimeout;
+        delete notifications.get_boolean;
+        delete service.state;
+        settings.set_value('color-scheme', savedScheme);
+        await colors?.whenIdle();
+    }
+}
+
+async function quickShareReceiveProbe(ext, feature, check, {
+    paintFrame, poll, shot, windowMotionDone, keyboard, pointer, soundCalls, shellLogOffset, shellErrorsSince,
+}) {
+    const service = feature._service;
+    const role = 'andromeda-quick-share-receive';
+    const receiveChipGone = () => !feature._receivePanel && !Main.panel.statusArea[role];
+    const arrivalId = 'probe-receive-arrival';
+    const id = 'probe-receive-pixel';
+    const trusted = 'probe-receive-tablet';
+    const dismissIds = ['probe-dismiss-one', 'probe-dismiss-two'];
+    const dismissedHistory = [];
+    const textScale = Number(GLib.getenv('PROBE_TEXT_SCALE') || 1);
+    const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+    const capture = (name, actor) => shot(`quick-share-${name}${textScale > 1 ? '-large-text' : ''}`, actor, 8);
+    const history = ext.stateObj._features.get('notifications');
+    const count = () => feature._notificationSource?.notifications.length ?? 0;
+    const priorCount = count();
+    const savedPointer = global.get_pointer().slice(0, 2);
+    const moveTo = actor => pointAt(pointer, actor);
+    const pressPointer = state => pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, state);
+    const child = Gio.Subprocess.new(['gjs', '-m', `${ext.path}/tools/probe/taskbar-window.js`,
+        'org.gnome.AndromedaQuickShareProbe'], Gio.SubprocessFlags.NONE);
+    const pid = Number(child.get_identifier());
+    const settings = feature._notificationSettings;
+    const getBoolean = settings.get_boolean.bind(settings);
+    let allowBanners = false;
+    let answered = null;
+    let notification = null;
+    let window = null;
+    Object.defineProperty(service, 'state', {configurable: true, value: {...service.state, connected: true}});
+    Object.defineProperty(service, 'answer', {configurable: true, value: (transfer, accept) => {
+        answered = [transfer, accept];
+        return Promise.resolve(true);
+    }});
+    settings.get_boolean = key => key === 'show-banners' ? allowBanners : getBoolean(key);
+    try {
+        const ready = await poll(() => {
+            window = global.get_window_actors().find(actor => actor.mapped && actor.meta_window.get_pid() === pid)?.meta_window;
+            return window;
+        }, 5000);
+        check('Quick Share: test app is mapped', ready);
+        if (!ready)
+            return;
+        window.move_to_monitor(Main.layoutManager.primaryIndex);
+        Main.activateWindow(window);
+        check('Quick Share: test app has focus', await poll(() => global.display.focus_window === window));
+        const previousFocus = global.stage.get_key_focus();
+        const appKeepsFocus = () => global.display.focus_window === window &&
+            global.stage.get_key_focus() === previousFocus && !global.stage.get_grab_actor();
+
+        const offer = {kind: 'files', deviceName: 'Pixel phone', pin: '4729', totalSize: 10000000, files: [{
+            name: 'Mountain trail and the last light over the lake on the way back.mp4', size: 10000000,
+        }]};
+        allowBanners = true;
+        // Model the Shell-local event after the adapter receives the unicast offer.
+        service.emit('incoming', arrivalId, offer);
+        const arriving = feature._receivePanel;
+        await checkChipArrival(check, 'auto-open receive ask', arriving?._chip, poll, arriving?.actor);
+        check('Quick Share: a new ask auto-opens with the app still focused', arriving?._unfocused &&
+            !hasButtonFocus(arriving.actor) && appKeepsFocus());
+        if (arriving?._chip?.has_allocation()) {
+            arriving.hide(false);
+            moveTo(arriving._chip);
+            await paintFrame();
+            pressPointer(Clutter.ButtonState.PRESSED);
+            pressPointer(Clutter.ButtonState.RELEASED);
+            check('Quick Share: pointer opens the receive panel without a control focus ring',
+                await poll(() => global.stage.key_focus === arriving.actor && !hasButtonFocus(arriving.actor)));
+            arriving.hide(false);
+            const acceptButton = arriving._blocks.get(arrivalId).buttons.get('accept');
+            openFromKeyboard(arriving._chip, keyboard);
+            check('Quick Share: keyboard opens the receive panel with Accept focused',
+                await poll(() => global.stage.key_focus === acceptButton && acceptButton.has_style_pseudo_class('focus')));
+        }
+        service.emit('transfer', arrivalId, 'declined', {});
+        await poll(() => receiveChipGone() && !Main.modalCount);
+        global.stage.set_key_focus(previousFocus);
+
+        allowBanners = false;
+        service.emit('incoming', id, offer);
+        const panel = feature._receivePanel;
+        const chip = panel?._chip;
+        await paintFrame();
+        check('Quick Share: DND leaves only the ask chip', chip?.mapped && !panel.actor.visible &&
+            Main.panel.statusArea[role] === chip && panel._chipLabel.text === 'Swoop Share' &&
+            chip.accessible_name === 'Swoop Share, Pixel phone wants to share' && appKeepsFocus() && count() === priorCount);
+        if (!panel)
+            return;
+        const chipReady = await poll(() => chip.mapped && chip.has_allocation() && chip.opacity === 255);
+        const chipWidth = chipReady ? chip.width : 0;
+        checkLabelFits(check, 'Quick Share: receive chip label fits', panel._chipLabel);
+
+        window.make_fullscreen();
+        if (!await poll(() => Main.layoutManager.primaryMonitor.inFullscreen)) {
+            check('Quick Share: primary monitor enters fullscreen', false);
+            return;
+        }
+        allowBanners = true;
+        settings.emit('changed::show-banners', 'show-banners');
+        await paintFrame();
+        check('Quick Share: fullscreen keeps the chip in the hidden bar and the ask closed', !chip.mapped &&
+            chip.container.get_parent() === Main.panel._rightBox && !panel.actor.visible && appKeepsFocus());
+        let opened;
+        await checkPanelMotion(check, 'unfocused ask opens', panel.actor, async () => {
+            window.unmake_fullscreen();
+            opened = await poll(() => panel.actor.mapped && panel._unfocused);
+        }, {opening: true, poll});
+        check('Quick Share: clearing fullscreen opens the existing ask without taking keyboard focus',
+            opened && appKeepsFocus() && !panel._filter && count() === priorCount &&
+            chip.container.get_parent() === Main.panel._rightBox);
+        if (!opened)
+            return;
+        window.make_fullscreen();
+        const hidden = await poll(() => Main.layoutManager.primaryMonitor.inFullscreen && !panel.actor.mapped && !chip.mapped);
+        check('Quick Share: entering fullscreen hides an open unfocused ask', hidden && appKeepsFocus());
+        window.unmake_fullscreen();
+        const reopened = await poll(() => !Main.layoutManager.primaryMonitor.inFullscreen &&
+            panel.actor.mapped && panel._unfocused);
+        check('Quick Share: the pending ask reopens unfocused after fullscreen', reopened && appKeepsFocus());
+        if (!reopened)
+            return;
+        const block = panel._blocks.get(id);
+        const accept = block.buttons.get('accept');
+        // Shell paints the fullscreen resize clone above top chrome until motion ends.
+        await paintFrame();
+        const allocated = await poll(() => windowMotionDone(window) && panel.actor.get_paint_opacity() === 255 &&
+            [panel.actor, block.content.box, accept].every(actor => actor.mapped && actor.has_allocation()), 3000);
+        check('Quick Share: the ask shows the code and both actions', allocated &&
+            block.content.chipValue.text === '4729' && block.buttons.has('decline') && !block.dismiss);
+        if (!allocated)
+            return;
+        await paintFrame();
+        checkReceiveCardIcon(check, 'ask', block, scale);
+        await capture('receive-panel-ask', panel.actor);
+
+        // A real Wayland pointer press promotes the panel, then hits Accept.
+        moveTo(accept);
+        await paintFrame();
+        pressPointer(Clutter.ButtonState.PRESSED);
+        await paintFrame();
+        pressPointer(Clutter.ButtonState.RELEASED);
+        const accepted = await poll(() => answered !== null);
+        check('Quick Share: clicking Accept in the passive ask promotes it and answers', accepted &&
+            answered[0] === id && answered[1] && !panel._unfocused && panel._grab &&
+            block.buttons.has('cancel'));
+        if (!accepted)
+            return;
+        service.emit('transfer-medium', id, 'bluetooth');
+        service.emit('transfer', id, 'transferring', {done: 4500000, total: 10000000});
+        const squiggle = block.content.progressBar;
+        const waving = await poll(() => squiggle.mapped && squiggle._amplitude === 1);
+        check('Quick Share: receiving shows the squiggle, Bluetooth and no notification', waving &&
+            squiggle instanceof St.DrawingArea && squiggle._progress === 0.45 &&
+            block.content.progressLabel.text.endsWith('Bluetooth') && count() === priorCount && !block.dismiss);
+        check('Quick Share: ask and progress use the same chip width', chipReady && chip.width === chipWidth);
+        const summary = block.content.bodyParts;
+        check(`Quick Share: file size fits at text scale ${textScale}`, panel.actor.width === 376 * scale &&
+            summary.get_first_child().clutter_text.get_layout().is_ellipsized() &&
+            summary.get_last_child().text === ' · 10 MB' &&
+            !summary.get_last_child().clutter_text.get_layout().is_ellipsized());
+        await capture('receive-panel-bluetooth', panel.actor);
+
+        service.emit('transfer-medium', id, 'wifi-direct');
+        await paintFrame();
+        check('Quick Share: medium changes without new bytes', block.content.progressLabel.text.endsWith('Wi-Fi') &&
+            squiggle._progress === 0.45);
+        checkReceiveCardIcon(check, 'receiving', block, scale);
+        await capture('receive-panel-wifi', panel.actor);
+
+        service.emit('incoming', trusted, {trusted: true, kind: 'files', deviceName: 'Tablet', totalSize: 20000000,
+            files: [{name: 'Photo.jpg', size: 15000000}, {name: 'Notes.txt', size: 5000000}]});
+        service.emit('transfer', trusted, 'transferring', {done: 3000000, total: 20000000});
+        const other = panel._blocks.get(trusted);
+        const both = await poll(() => other.actor.mapped && other.actor.has_allocation());
+        check('Quick Share: newest receive leads and the chip uses the byte aggregate', both &&
+            panel._chipLabel.text === 'Receiving 25%' && panel._content.get_first_child() === other.actor &&
+            Math.abs(block.actor.allocation.y1 - other.actor.allocation.y2 - 12 * scale) <= 1);
+
+        service.emit('transfer', trusted, 'declined', {});
+        panel.actor.grab_key_focus();
+        moveTo(chip);
+        const soundStart = soundCalls.length;
+        service.emit('transfer', id, 'done', {paths: ['/tmp/probe-quick-share.mp4']});
+        const played = soundCalls.slice(soundStart);
+        check('Quick Share: finished receive sounds once', played.length === 1 &&
+            played[0].event === 'quick-share-received' && played[0].uncancellable, {played}, true);
+        notification = feature._transfers.get(id).notification;
+        const group = () => history?._view._notificationSourceToGroup.get(notification.source);
+        const message = () => group()?._notificationToMessage.get(notification);
+        const listed = await poll(() => Boolean(message()));
+        check('Quick Share: completion is acknowledged in the list with no banner', listed &&
+            notification.acknowledged && count() === priorCount + 1 &&
+            Main.messageTray._notification !== notification && !Main.messageTray._notificationQueue.includes(notification));
+        check('Quick Share: the open panel shows the result and stops the countdown', panel.actor.visible &&
+            !feature._receiveTimeout && panel._chipLabel.text === 'Received' && block.title.text === 'Video received' &&
+            block.buttons.has('show') && block.buttons.has('open') && !block.buttons.has('cancel') &&
+            block.dismiss?.accessible_name === 'Dismiss');
+        await paintFrame();
+        if (block.dismiss)
+            await checkResultDismiss(ext, check, panel, block, moveTo, capture, {paintFrame, poll});
+        checkReceiveCardIcon(check, 'result', block, scale);
+
+        const closed = GLib.get_monotonic_time();
+        await checkPanelMotion(check, 'Escape closes the receive panel', panel.actor, () =>
+            panel._keyPress({type: () => Clutter.EventType.KEY_PRESS, get_key_symbol: () => Clutter.KEY_Escape}));
+        check('Quick Share: Escape releases focus and starts the result countdown', !panel.isOpen &&
+            appKeepsFocus() && !!feature._receiveTimeout);
+        check('Quick Share: receive panel hides after the close', await poll(() => !panel.actor.visible));
+        if (listed) {
+            history._panel.menu.open({animate: false});
+            if (await poll(() => message()?.mapped && message().has_allocation())) {
+                await paintFrame();
+                await capture('receive-history-result', message());
+            }
+            history._panel.menu.close({animate: false});
+        }
+        const gone = await poll(receiveChipGone, 10800, 20);
+        check('Quick Share: the result chip leaves 10 s after the close and history stays', gone &&
+            GLib.get_monotonic_time() - closed >= 9990000 && notification.source.notifications.includes(notification));
+
+        for (const transfer of dismissIds) {
+            service.emit('incoming', transfer, {trusted: true, kind: 'files', deviceName: 'Tablet',
+                files: [{name: 'Notes.txt', size: 100}], totalSize: 100});
+            service.emit('transfer', transfer, 'failed', {});
+            dismissedHistory.push(feature._transfers.get(transfer).notification);
+        }
+        const resultPanel = feature._receivePanel;
+        resultPanel.show(true);
+        const [first, last] = dismissIds.map(transfer => resultPanel._blocks.get(transfer).dismiss);
+        if (first && last) {
+            await poll(() => resultPanel.actor.opacity === 255);
+            last.grab_key_focus();
+            last.emit('clicked', 1);
+            check('Quick Share: dismiss removes only its result and keeps the chip', !resultPanel._blocks.has(dismissIds[1]) &&
+                Main.panel.statusArea[role] === resultPanel._chip && first.has_key_focus());
+            let destroyed = false;
+            resultPanel.actor.connect('destroy', () => { destroyed = true; });
+            await checkPanelMotion(check, 'dismiss closes the receive panel', resultPanel.actor,
+                () => first.emit('clicked', 1), {destroyed: () => destroyed});
+            check('Quick Share: dismissing the last result immediately releases the chip and keeps quiet history',
+                receiveChipGone() && !feature._receiveTimeout && !resultPanel.isOpen &&
+                dismissedHistory.every(item => item.acknowledged && item.source.notifications.includes(item)));
+            check('Quick Share: dismissed result panel is destroyed after closing', await poll(() => destroyed));
+        } else {
+            check('Quick Share: failed result cards have dismiss buttons', false);
+        }
+
+        service.emit('incoming', trusted, {trusted: true, kind: 'files', deviceName: 'Tablet', totalSize: 100,
+            files: [{name: 'Notes.txt', size: 100}]});
+        const cancelPanel = feature._receivePanel;
+        check('Quick Share: a trusted offer opens no panel', cancelPanel && !cancelPanel.actor.visible);
+        if (cancelPanel && await poll(() => cancelPanel._chip.mapped && cancelPanel._chip.has_allocation() &&
+            cancelPanel._chip.opacity === 255)) {
+            cancelPanel.show();
+            await probeReceiveChipLeave(service, cancelPanel, cancelPanel._blocks.get(trusted).buttons.get('cancel'),
+                check, {paintFrame, poll});
+        }
+    } finally {
+        delete service.answer;
+        for (const transfer of [arrivalId, id, trusted, ...dismissIds]) {
+            if (!feature._transfers.get(transfer)?.finished)
+                service.emit('transfer', transfer, 'declined', {});
+        }
+        // An early exit can leave the result open, with its countdown paused.
+        feature._receivePanel?.hide();
+        notification?.destroy();
+        dismissedHistory.forEach(item => item.destroy());
+        pointer.notify_absolute_motion(GLib.get_monotonic_time(), ...savedPointer);
+        const gone = await poll(receiveChipGone, 10800, 20);
+        await paintFrame();
+        check('Quick Share: receive fixtures leave no chip', gone);
+        // After the receive motion checks: the nearby checks' fullscreen round trip
+        // stalls the next frames, which would skew a following arrival check.
+        if (gone && window) {
+            await checkNearbyChip(ext, feature, check, {paintFrame, poll, pointer, window, shellLogOffset,
+                shellErrorsSince, windowMotionDone, setBanners: value => { allowBanners = value; }});
+        }
+        delete settings.get_boolean;
+        delete service.state;
+        child.force_exit();
+    }
+}
+
+async function probeIconChipFollow(IconChip, gicon, check, paintFrame) {
+    const {_rightBox, statusArea} = Main.panel;
+    const follower = new PanelMenu.Button(0, 'Icon chip probe', true);
+    const neighbor = new PanelMenu.Button(0, 'Icon chip probe neighbor', true);
+    const icon = new St.Icon({gicon, icon_size: 32});
+    follower.add_child(icon);
+    neighbor.add_child(new St.Icon({gicon, icon_size: 16}));
+    const index = _rightBox.get_children().indexOf(statusArea.quickSettings.container);
+    Main.panel.addToStatusArea('andromeda-probe-icon-chip', follower, index, 'right');
+    Main.panel.addToStatusArea('andromeda-probe-icon-chip-neighbor', neighbor, index + 1, 'right');
+    const chip = new IconChip(follower, icon);
+    const x = actor => actor.get_transformed_extents().get_x();
+    try {
+        await paintFrame();
+        chip.play();
+        await paintFrame();
+        const before = x(follower);
+        check('Quick Share: IconChip starts over its button',
+            chip._state !== 'idle' && Math.abs(x(chip._actor) - before) <= 1);
+        neighbor.destroy();
+        await paintFrame(); // Allocate the button at its new position.
+        await paintFrame(); // Run the allocation-triggered BEFORE_REDRAW callback.
+        const after = x(follower);
+        check('Quick Share: IconChip follows its button after a status-area neighbor leaves',
+            after > before + 1 && chip._state !== 'idle' && Math.abs(x(chip._actor) - after) <= 1,
+            JSON.stringify({before, after, overlay: x(chip._actor)}));
+    } finally {
+        chip.destroy();
+        follower.destroy();
+        if (statusArea['andromeda-probe-icon-chip-neighbor'] === neighbor)
+            neighbor.destroy();
+    }
+}
+
+// Real Shell actors with an isolated adapter: no activation or LAN discovery.
+export async function quickShareProbe(ext, check, {
+    paintFrame, poll, shot, probeScale, windowMotionDone, motionPreferenceSettled, shellLogOffset, shellErrorsSince,
+}) {
+    const feature = ext.stateObj._features.get('quick-share');
+    check('Quick Share: feature enabled', Boolean(feature));
+    if (feature) {
+        const share = await new Promise((resolve, reject) => Gio.DBus.session.call('org.gnome.Shell',
+            '/org/gnome/Shell/Extensions/Andromeda/QuickShare', 'org.gnome.Shell.Extensions.Andromeda.QuickShare',
+            'Share', new GLib.Variant('(as)', [[]]), new GLib.VariantType('(b)'), Gio.DBusCallFlags.NONE,
+            5000, null, (bus, result) => {
+                try { resolve(bus.call_finish(result)); } catch (error) { reject(error); }
+            }));
+        check('Quick Share: Files D-Bus entry declines an empty selection', share.deep_unpack()[0] === false);
+    }
+    const {QuickSharePanel} = await import(`file://${ext.path}/features/quickSharePanel.js`);
+    const {IconChip} = await import(`file://${ext.path}/features/iconChip.js`);
+    const {updateQuickShareDevices, QUICK_SHARE_HINT} = await import(`file://${ext.path}/lib/quickShare.js`);
+    const Adapter = GObject.registerClass({
+        Signals: {changed: {}, 'devices-changed': {},
+            transfer: {param_types: [GObject.TYPE_STRING, GObject.TYPE_STRING, GObject.TYPE_JSOBJECT]}},
+    }, class QuickShareProbeAdapter extends GObject.Object {
+        _init() {
+            super._init();
+            this.state = {connected: true, discovering: false};
+            this.devices = [];
+            this.starts = this.stops = this.cancels = 0;
+        }
+        startDiscovery() { this.starts++; this.state.discovering = true; return Promise.resolve(true); }
+        stopDiscovery() { this.stops++; return Promise.resolve(); }
+        sendFiles() { return Promise.resolve('probe-send'); }
+        transferState() { return null; }
+        cancelTransfer() { this.cancels++; return Promise.resolve(true); }
+    });
+    const restoreScale = await probeScale(check);
+    const seat = global.stage.context.get_backend().get_default_seat();
+    const keyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+    const pointer = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+    const savedPointer = global.get_pointer().slice(0, 2);
+    const gicon = new Gio.FileIcon({file: Gio.File.new_for_path(`${ext.path}/icons/andromeda-quick-share-symbolic.svg`)});
+    const createPanel = (adapter, selection) => new QuickSharePanel(adapter, selection, gicon, {
+        gicon: Gio.ThemedIcon.new('text-x-generic-symbolic'), count: (selection.files ?? selection.paths).length,
+    }, () => {}, null, null, keys => feature?._syncTargets(keys));
+    const animations = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+    const a11y = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.interface'});
+    const motion = St.Settings.get();
+    await motionPreferenceSettled(ext);
+    const savedAnimations = animations.get_value('enable-animations');
+    const savedMotion = a11y.get_value('reduced-motion');
+    const sound = feature?._soundSettings;
+    const savedTheme = sound?.get_user_value('theme-name');
+    const savedEvents = sound?.get_value('event-sounds');
+    const savedNotifications = feature?._settings.get_value('notification-sounds-enabled');
+    const player = global.display.get_sound_player();
+    const soundDescriptor = Object.getOwnPropertyDescriptor(player, 'play_from_theme');
+    const soundCalls = [];
+    let panel = null;
+    try {
+        if (feature) {
+            installBundledSoundTheme(ext.path, {systemData: []});
+            sound.set_string('theme-name', 'andromeda-os');
+            clearSoundThemeCache();
+            sound.set_boolean('event-sounds', true);
+            feature._settings.set_boolean('notification-sounds-enabled', true);
+            player.play_from_theme = (event, _description, cancellable) =>
+                soundCalls.push({event, uncancellable: cancellable === null});
+        }
+        animations.set_boolean('enable-animations', true);
+        a11y.set_string('reduced-motion', 'no-preference');
+        await poll(() => motion.enable_animations && motion.reducedMotion !== St.ReducedMotion.REDUCE);
+        if (feature)
+            await quickSharePageProbe(ext, feature, check, {paintFrame, poll, shot});
+        const adapter = new Adapter();
+        let devices = [];
+        for (const [index, type] of ['phone', 'tablet', 'laptop', 'unknown'].entries())
+            devices = updateQuickShareDevices(devices, `/org/gnome/Andromeda/Connect/nearby/${index}`,
+                {id: String(index), name: ['Pixel phone', 'Tablet', 'Nearby laptop', '<Unknown device>'][index], type});
+        panel = createPanel(adapter, {paths: ['/tmp/Trip'], size: 2400000,
+            files: ['/tmp/Trip/photo.jpg', '/tmp/Trip/Notes.txt']});
+        const surface = panel.actor;
+        await Promise.all([
+            checkPanelMotion(check, 'send panel opens', surface, () => panel.start(), {opening: true, poll}),
+            checkChipArrival(check, 'send', panel._chip, poll),
+        ]);
+        check('Quick Share: send opens with panel focus and no control focus ring', global.stage.key_focus === surface &&
+            !hasButtonFocus(surface));
+        await poll(() => surface.opacity === 255);
+        await paintFrame();
+        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const monitorScale = global.display.get_monitor_scale(Main.layoutManager.primaryIndex);
+        const fileTile = bounds(panel._tileBin.child);
+        const close = bounds(panel._closeButton);
+        check('Quick Share: Close and the 40 dp file tile align at the top',
+            Math.abs(close.y - fileTile.y) <= 1 && Math.abs(fileTile.bottom - fileTile.y - 40 * scale) <= 1 &&
+            Math.abs(close.bottom - close.y - 40 * scale) <= 1,
+        {close, fileTile, scale, monitorScale}, true);
+
+        const hintBox = async hint => {
+            panel._hint.text = hint;
+            panel._queuePosition();
+            await poll(() => !panel._positionSource);
+            await paintFrame();
+            return bounds(surface);
+        };
+        const short = await hintBox('Nearby devices');
+        const long = await hintBox(QUICK_SHARE_HINT.repeat(3));
+        const minWidth = 288 * scale, maxWidth = 344 * scale;
+        const width = Math.round(short.right - short.x);
+        check('Quick Share: looking width is within bounds and independent of the hint',
+            width >= minWidth && width <= maxWidth && width === Math.round(long.right - long.x),
+        {short, long, minWidth, maxWidth, scale, monitorScale}, true);
+        await hintBox(QUICK_SHARE_HINT);
+        const looking = bounds(surface), end = bounds(panel._endButton), lookingViewport = bounds(panel._bodyScroll);
+        check('Quick Share: looking shows End Quick Share in place of Done', panel._spinner.mapped &&
+            panel._endButton.mapped && panel._endButton.label === 'End Swoop Share' && !panel._doneButton.visible &&
+            end.right > end.x && end.bottom > end.y && end.y >= lookingViewport.y && end.bottom <= lookingViewport.bottom &&
+            Math.abs(end.right - lookingViewport.right) <= 1,
+        {looking, end, viewport: lookingViewport, scale, monitorScale}, true);
+        const interfaceSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+        const savedScheme = interfaceSettings.get_value('color-scheme');
+        const colors = ext.stateObj._features.get('dynamic-color');
+        try {
+            for (const scheme of ['light', 'dark']) {
+                interfaceSettings.set_string('color-scheme', `prefer-${scheme}`);
+                await colors?.whenIdle();
+                await paintFrame();
+                await shot(`quick-share-looking-${scheme}`, surface, 8);
+            }
+        } finally {
+            interfaceSettings.set_value('color-scheme', savedScheme);
+            await colors?.whenIdle();
+        }
+
+        const soundStart = soundCalls.length;
+        adapter.devices = devices;
+        adapter.emit('devices-changed');
+        if (feature) {
+            const played = soundCalls.slice(soundStart);
+            check('Quick Share: newly listed devices sound once', played.length === 1 &&
+                played[0].event === 'quick-share-found' && played[0].uncancellable, {played}, true);
+        }
+        await paintFrame();
+        check('Quick Share: rows allocate', panel._deviceRows.size === 4);
+        check('Quick Share: panel and chip are visible', surface.mapped && panel._chip.mapped);
+        const computer = panel._deviceRows.get('/org/gnome/Andromeda/Connect/nearby/2');
+        check('Quick Share: Computer row and network hint', computer._typeLabel.text === 'Computer' &&
+            computer._typeIcon.icon_name === 'computer-symbolic' && panel._hint.text === QUICK_SHARE_HINT);
+        for (const row of panel._deviceRows.values()) {
+            const [, titleHeight] = row._titleLabel.get_preferred_height(row._titleLabel.width);
+            const [, typeHeight] = row._typeLabel.get_preferred_height(row._typeLabel.width);
+            check('Quick Share: natural device text height', row.height >= titleHeight + typeHeight);
+        }
+        await shot('quick-share-devices', surface, 8);
+        const first = panel._deviceRows.values().next().value;
+        first.grab_key_focus();
+        check('Quick Share: device accepts keyboard focus', global.stage.key_focus === first);
+        first.emit('clicked', 1);
+        check('Quick Share: clicking a device starts a send', await poll(() => panel._transferId === 'probe-send'));
+        adapter.emit('transfer', 'other-transfer', 'failed', {});
+        check('Quick Share: unrelated transfer ignored', panel._sendState === 'connecting');
+        adapter.emit('transfer', 'probe-send', 'waiting', {pin: '4729'});
+        await paintFrame();
+        check('Quick Share: confirmation code is visible', panel._pinLabel.mapped && panel._pinLabel.text === '4729');
+        await shot('quick-share-code', surface, 8);
+        adapter.emit('transfer', 'probe-send', 'transferring', {done: 45, total: 100});
+        const settings = St.Settings.get();
+        const animated = settings.enable_animations && settings.reducedMotion !== St.ReducedMotion.REDUCE;
+        check('Quick Share: mapped send progress starts the wave timeline', !animated ||
+            panel._progress.mapped && panel._progress._timeline?.is_playing());
+        const waving = await poll(() => panel._progress.mapped && panel._progress._amplitude === 1, 1500);
+        await paintFrame();
+        check('Quick Share: code replaced by progress', !panel._pinLabel.visible &&
+            panel._progress instanceof St.DrawingArea && waving &&
+            panel._progress._progress === 0.45 && panel._chipLabel.text === 'Sending 45%');
+        await shot('quick-share-progress', surface, 8);
+        await checkPanelMotion(check, 'send panel closes', surface, () => panel.hide());
+        await poll(() => !surface.visible);
+        pointAt(pointer, panel._chip);
+        await paintFrame();
+        for (const state of [Clutter.ButtonState.PRESSED, Clutter.ButtonState.RELEASED])
+            pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, state);
+        check('Quick Share: pointer opens the send panel without a control focus ring',
+            await poll(() => global.stage.key_focus === surface && !hasButtonFocus(surface)));
+        panel.hide();
+        await poll(() => !surface.visible);
+        openFromKeyboard(panel._chip, keyboard);
+        check('Quick Share: keyboard opens the send panel with Close focused', await poll(() =>
+            global.stage.key_focus === panel._closeButton && panel._closeButton.has_style_pseudo_class('focus')));
+        panel.hide();
+        await poll(() => !surface.visible);
+        a11y.set_string('reduced-motion', 'reduce');
+        await poll(() => motion.reducedMotion === St.ReducedMotion.REDUCE);
+        await checkPanelMotion(check, 'reduced-motion send opens', surface, () => panel.show(true),
+            {opening: true, fadeOnly: true, poll});
+        await poll(() => surface.opacity === 255);
+        await checkPanelMotion(check, 'reduced-motion send closes', surface, () => panel.hide(), {fadeOnly: true});
+        await poll(() => !surface.visible);
+        animations.set_boolean('enable-animations', false);
+        await poll(() => !motion.enable_animations);
+        panel.show(true);
+        check('Quick Share: animations off opens immediately', surface.visible && surface.opacity === 255 && surface.scale_x === 1);
+        panel.hide();
+        check('Quick Share: animations off closes immediately', !surface.visible);
+        animations.set_boolean('enable-animations', true);
+        a11y.set_string('reduced-motion', 'no-preference');
+        await poll(() => motion.enable_animations && motion.reducedMotion !== St.ReducedMotion.REDUCE);
+        panel.show(true);
+        await poll(() => surface.opacity === 255);
+        adapter.emit('transfer', 'probe-send', 'done', {});
+        const checkIcon = panel._resultIcon;
+        const checkReady = await poll(() => checkIcon.mapped && checkIcon.has_allocation() &&
+            checkIcon.get_children().some(child => child.mapped && child.has_allocation()), 1000);
+        await paintFrame();
+        check('Quick Share: terminal keeps Done focused', panel._doneButton.label === 'Done' &&
+            global.stage.key_focus === panel._doneButton);
+        const surfaceBox = bounds(surface);
+        const viewport = bounds(panel._bodyScroll);
+        const doneBox = bounds(panel._doneButton);
+        check('Quick Share: the finished send has a check icon and the entire Done button', checkReady &&
+            checkIcon.icon_name === 'object-select-symbolic' &&
+            panel._doneButton.mapped && panel._doneButton.has_allocation() && !panel._endButton.visible &&
+            doneBox.right > doneBox.x && doneBox.bottom > doneBox.y &&
+            doneBox.x >= surfaceBox.x && doneBox.y >= surfaceBox.y &&
+            doneBox.right <= surfaceBox.right && doneBox.bottom <= surfaceBox.bottom &&
+            doneBox.y >= viewport.y && doneBox.bottom <= viewport.bottom && Math.abs(doneBox.right - end.right) <= 1,
+        {surface: surfaceBox, done: doneBox, viewport, end, scale, monitorScale}, true);
+        await shot('quick-share-done', surface, 8);
+        panel.destroy(); panel = null;
+        check('Quick Share: done pairs discovery', adapter.starts === 1 && adapter.stops === 1 && !adapter.cancels);
+        const sending = new Adapter();
+        panel = createPanel(sending, {paths: ['/tmp/Notes.txt'], size: 0});
+        panel.start();
+        panel._send(adapter.devices[0]);
+        await poll(() => panel._transferId === 'probe-send');
+        sending.emit('transfer', 'probe-send', 'transferring', {done: 25, total: 100});
+        panel._endButton.emit('clicked', 1);
+        check('Quick Share: End Quick Share cancels active send', sending.starts === 1 && sending.stops === 1 && sending.cancels === 1);
+        panel = null;
+        if (feature) {
+            await quickShareReceiveProbe(ext, feature, check, {
+                paintFrame, poll, shot, windowMotionDone, keyboard, pointer, soundCalls, shellLogOffset, shellErrorsSince,
+            });
+        }
+        await probeIconChipFollow(IconChip, gicon, check, paintFrame);
+    } finally {
+        panel?.destroy();
+        if (feature) {
+            if (soundDescriptor)
+                Object.defineProperty(player, 'play_from_theme', soundDescriptor);
+            else
+                delete player.play_from_theme;
+            if (savedTheme)
+                sound.set_value('theme-name', savedTheme);
+            else
+                sound.reset('theme-name');
+            sound.set_value('event-sounds', savedEvents);
+            feature._settings.set_value('notification-sounds-enabled', savedNotifications);
+            clearSoundThemeCache();
+        }
+        pointer.notify_absolute_motion(GLib.get_monotonic_time(), ...savedPointer);
+        animations.set_value('enable-animations', savedAnimations);
+        a11y.set_value('reduced-motion', savedMotion);
+        await restoreScale?.();
+    }
+}

@@ -1,0 +1,298 @@
+{
+  "comment": "One entry per SVG master in svg/. hotspot is in the 32-unit grid of the SVG. aliases become symlinks to the shape's file (CSS names, X11 core names and the hash names GTK3/Qt/Chromium ask for). animate: rotate the <g id=\"orbit\"> one full turn. ship: false keeps the master for the extension but leaves it out of the theme.",
+  "shapes": {
+    "default": {
+      "hotspot": [
+        7,
+        4.5
+      ],
+      "aliases": [
+        "arrow",
+        "left_ptr",
+        "top_left_arrow"
+      ]
+    },
+    "pointer": {
+      "hotspot": [
+        12,
+        4.5
+      ],
+      "aliases": [
+        "hand",
+        "hand1",
+        "hand2",
+        "pointing_hand",
+        "9d800788f1b08800ae810202380a0822",
+        "e29285e634086352946a0e7090d73106"
+      ]
+    },
+    "text": {
+      "hotspot": [
+        16,
+        16
+      ],
+      "aliases": [
+        "xterm",
+        "ibeam"
+      ]
+    },
+    "vertical-text": {
+      "hotspot": [
+        16,
+        16
+      ],
+      "aliases": []
+    },
+    "wait": {
+      "hotspot": [
+        16,
+        16
+      ],
+      "animate": true,
+      "aliases": [
+        "watch"
+      ]
+    },
+    "progress": {
+      "hotspot": [
+        7,
+        4.5
+      ],
+      "animate": true,
+      "aliases": [
+        "left_ptr_watch",
+        "half-busy",
+        "00000000000000020006000e7e9ffc3f",
+        "08e8e1c95fe2fc01f976f1e063a24ccd",
+        "3ecb610c1bf2410f44200f48c40d3599"
+      ]
+    },
+    "magic-pointer": {
+      "hotspot": [
+        7,
+        4.5
+      ],
+      "ship": false,
+      "aliases": []
+    },
+    "grab": {
+      "hotspot": [
+        16,
+        14
+      ],
+      "aliases": [
+        "openhand",
+        "5aca4d189052212118709018842178c0"
+      ]
+    },
+    "grabbing": {
+      "hotspot": [
+        16,
+        16
+      ],
+      "aliases": [
+        "closedhand",
+        "dnd-move",
+        "dnd-none",
+        "fcf21c00b30f7e3f83fe0dfd12e71cff",
+        "208530c400c041818281048008011002"
+      ]
+    },
+    "move": {
+      "hotspot": [
+        16,
+        16
+      ],
+      "aliases": [
+        "fleur",
+        "all-scroll",
+        "all-resize",
+        "size_all",
+        "4498f0e0c1937ffe01fd06f973665830",
+        "9081237383d90e509aa00f00170e968f"
+      ]
+    },
+    "copy": {
+      "hotspot": [
+        7,
+        4.5
+      ],
+      "aliases": [
+        "dnd-copy",
+        "1081e37283d90000800003c07f3ef6bf",
+        "6407b0e94181790501fd1e167b474872",
+        "b66166c04f8c3109214a4fbd64a50fc8"
+      ]
+    },
+    "alias": {
+      "hotspot": [
+        7,
+        4.5
+      ],
+      "aliases": [
+        "link",
+        "dnd-link",
+        "3085a0e285430894940527032f8b26df",
+        "640fb0e74195791501fd1ed57b41487f",
+        "a2a266d0498c3104214a47bd64ab0fc8"
+      ]
+    },
+    "not-allowed": {
+      "hotspot": [
+        7,
+        4.5
+      ],
+      "aliases": [
+        "no-drop",
+        "dnd-no-drop",
+        "forbidden",
+        "crossed_circle",
+        "circle",
+        "X_cursor",
+        "03b6e0fcb3499374a867c041f52298f0"
+      ]
+    },
+    "help": {
+      "hotspot": [
+        7,
+        4.5
+      ],
+      "aliases": [
+        "question_arrow",
+        "whats_this",
+        "left_ptr_help",
+        "dnd-ask",
+        "5c6cd98b3f3ebcb1f9c7f1c204630408",
+        "d9ce0ab605698f320427677b8771aa20"
+      ]
+    },
+    "context-menu": {
+      "hotspot": [
+        7,
+        4.5
+      ],
+      "aliases": []
+    },
+    "ew-resize": {
+      "hotspot": [
+        16,
+        16
+      ],
+      "aliases": [
+        "e-resize",
+        "w-resize",
+        "h_double_arrow",
+        "sb_h_double_arrow",
+        "size_hor",
+        "left_side",
+        "right_side",
+        "028006030e0e7ebffc7f7070c0600140"
+      ]
+    },
+    "ns-resize": {
+      "hotspot": [
+        16,
+        16
+      ],
+      "aliases": [
+        "n-resize",
+        "s-resize",
+        "v_double_arrow",
+        "sb_v_double_arrow",
+        "size_ver",
+        "top_side",
+        "bottom_side",
+        "00008160000006810000408080010102"
+      ]
+    },
+    "nwse-resize": {
+      "hotspot": [
+        16,
+        16
+      ],
+      "aliases": [
+        "nw-resize",
+        "se-resize",
+        "bd_double_arrow",
+        "size_fdiag",
+        "top_left_corner",
+        "bottom_right_corner",
+        "c7088f0f3e6c8088236ef8e1e3e70000"
+      ]
+    },
+    "nesw-resize": {
+      "hotspot": [
+        16,
+        16
+      ],
+      "aliases": [
+        "ne-resize",
+        "sw-resize",
+        "fd_double_arrow",
+        "size_bdiag",
+        "top_right_corner",
+        "bottom_left_corner",
+        "fcf1c3c7cd4491d801f1e1c78f100000"
+      ]
+    },
+    "col-resize": {
+      "hotspot": [
+        16,
+        16
+      ],
+      "aliases": [
+        "split_h",
+        "14fef782d02440884392942c11205230"
+      ]
+    },
+    "row-resize": {
+      "hotspot": [
+        16,
+        16
+      ],
+      "aliases": [
+        "split_v",
+        "2870a09082c103050810ffdffffe0204"
+      ]
+    },
+    "crosshair": {
+      "hotspot": [
+        16,
+        16
+      ],
+      "aliases": [
+        "cross",
+        "tcross",
+        "cross_reverse",
+        "diamond_cross"
+      ]
+    },
+    "cell": {
+      "hotspot": [
+        16,
+        16
+      ],
+      "aliases": [
+        "plus"
+      ]
+    },
+    "zoom-in": {
+      "hotspot": [
+        14,
+        14
+      ],
+      "aliases": [
+        "zoom_in"
+      ]
+    },
+    "zoom-out": {
+      "hotspot": [
+        14,
+        14
+      ],
+      "aliases": [
+        "zoom_out"
+      ]
+    }
+  }
+}

@@ -1,0 +1,2174 @@
+// Shell-free checks for the setup runner; invoked by lifecycle-test.js.
+import './motion-test-utils.js';
+import Cairo from 'cairo';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import Pango from 'gi://Pango';
+import System from 'system';
+
+import {findChromiumBrowser} from '../lib/chromiumBrowser.js';
+import {hardRequirementsMet, parsePretend, runChecks} from '../lib/compatibility.js';
+import {installBundledSoundTheme, selectSoundTheme} from '../setup/soundTheme.js';
+import {phoneConflict} from '../lib/phoneConflict.js';
+import {notificationSoundsAllowed} from '../lib/alertSounds.js';
+import {AnimationScale} from '../lib/animationScale.js';
+import {AdminHelperError, makeAdminArgv} from '../lib/adminHelper.js';
+import {ILLUSTRATIONS, SIZE} from '../setup/illustrations.js';
+import {QR_SIZE, qrModule} from '../setup/kdeConnectQr.js';
+
+const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
+const assert = (condition, message) => {
+    if (!condition)
+        throw new Error(`Setup: ${message}`);
+};
+function source(path) {
+    return new TextDecoder().decode(root.resolve_relative_path(path).load_contents(null)[1]);
+}
+
+function checkIllustrations() {
+    assert(QR_SIZE === 29, 'KDE Connect QR is version 3');
+    for (const [left, top] of [[0, 0], [QR_SIZE - 7, 0], [0, QR_SIZE - 7]]) {
+        for (let y = 0; y < 7; y++) {
+            for (let x = 0; x < 7; x++) {
+                const edge = Math.max(Math.abs(x - 3), Math.abs(y - 3));
+                assert(qrModule(left + x, top + y) === (edge !== 2), 'QR finder pattern');
+            }
+        }
+    }
+    for (let i = 8; i < QR_SIZE - 8; i++)
+        assert(qrModule(i, 6) === (i % 2 === 0) && qrModule(6, i) === (i % 2 === 0), 'QR timing patterns');
+    let format = 0;
+    let copy = 0;
+    for (let i = 0; i < 15; i++) {
+        const [x, y] = i < 8 ? [8, i + Number(i >= 6)] : [i === 8 ? 7 : 14 - i, 8];
+        format |= Number(qrModule(x, y)) << i;
+        const [copyX, copyY] = i < 8 ? [QR_SIZE - 1 - i, 8] : [8, QR_SIZE - 15 + i];
+        copy |= Number(qrModule(copyX, copyY)) << i;
+    }
+    const eccM = [0x5412, 0x5125, 0x5e7c, 0x5b4b, 0x45f9, 0x40ce, 0x4f97, 0x4aa0];
+    assert(format === copy && eccM.includes(format), 'both QR format words have ECC M and a valid mask');
+
+    const temp = GLib.dir_make_tmp('setup-illustrations-XXXXXX');
+    const path = GLib.build_filenamev([temp, 'still.png']);
+    try {
+        for (const draw of Object.values(ILLUSTRATIONS)) {
+            for (const dark of [false, true]) {
+                const surface = new Cairo.ImageSurface(Cairo.Format.ARGB32, SIZE, SIZE);
+                const cr = new Cairo.Context(surface);
+                try {
+                    draw(cr, SIZE, SIZE, null, {dark});
+                    surface.writeToPNG(path);
+                } finally {
+                    cr.$dispose();
+                }
+            }
+        }
+    } finally {
+        GLib.unlink(path);
+        GLib.rmdir(temp);
+    }
+    print('Setup: illustration still frames and QR patterns PASS');
+}
+
+function checkLabelLineHeights(prefix, css, js) {
+    const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
+    const labelRule = kind => rules.find(([, selectors]) =>
+        selectors.split(',').some(selector => selector.trim() === `.${prefix}-dialog .${prefix}-${kind}`))?.[2];
+    const dialogRule = css.split(`.modal-dialog.${prefix}-dialog.${prefix}-dialog {`)[1].split('}')[0];
+    const labelSource = js.slice(js.indexOf('function label('), js.indexOf('const SetupRowLayout'));
+    const theme = {scale_factor: 1, get_resolution: () => 96 * theme.scale_factor * textScale};
+    let textScale = 1;
+    let resourceScale = 1;
+    let styledHeight = 0;
+    let pending;
+    const flush = () => pending?.();
+    const layoutSource = source('lib/textLayout.js').split('export function setLabelLayoutAttributes')[1]
+        .split('export function setLabelLineHeight')[0];
+    const setLabelLayoutAttributes = new Function('GLib', 'Pango', `return function ${layoutSource}`)({
+        idle_add(_priority, callback) {
+            pending = () => {
+                pending = null;
+                callback();
+            };
+            return 1;
+        },
+        source_remove() { pending = null; },
+    }, Pango);
+    const label = new Function('St', 'Pango', 'Atk', 'global', 'setLabelLayoutAttributes',
+        `${labelSource}\nreturn label;`)({
+        Label: class {
+            clutter_text = {
+                get_resource_scale: () => resourceScale,
+                connect_after(signal, callback) {
+                    assert(signal === 'resource-scale-changed', `unexpected text signal ${signal}`);
+                    this.rescale = callback;
+                },
+            };
+
+            add_accessible_state() {}
+            get_stage() { return {}; }
+            connect(_signal, callback) { this.destroy = callback; }
+            connect_after(signal, callback) {
+                assert(signal === 'style-changed', `unexpected label signal ${signal}`);
+                this.restyle = callback;
+            }
+
+            get_theme_node() {
+                return {get_length: property => property === '-andromeda-line-height' ? styledHeight : 0};
+            }
+        },
+        ThemeContext: {get_for_stage: () => theme},
+    }, Pango, {StateType: {HORIZONTAL: 0}}, {stage: {}}, setLabelLayoutAttributes);
+
+    const labels = [['body', 15, 22.5], ['small', 13, 18.85]];
+    if (prefix === 'andromeda-test')
+        labels.push(['title', 30, 36], ['note', 13, 18.85], ['choice-sub', 13, 18.2], ['command', 12, 16.8]);
+    else
+        labels.push(['title', 30, 38], ['note', 12.5, 18.125]);
+    for (const [kind, fontPx, heightPx] of labels) {
+        const rule = labelRule(kind) ?? '';
+        const fontPt = Number(`${rule}\n${dialogRule}`.match(/font-size: ([\d.]+)pt;/)?.[1]);
+        const lineHeightEm = Number(rule.match(/-andromeda-line-height: ([\d.]+)em;/)?.[1]);
+        assert(fontPt * 96 / 72 === fontPx, `${prefix}-${kind} must keep its original font size at text scale 1`);
+        const actor = label('Two lines\nof text', `${prefix}-${kind}`);
+        const text = actor.clutter_text;
+        for (const scale of [1, 2]) {
+            theme.scale_factor = scale;
+            for (textScale of [1, 1.25, 1.5, 1]) {
+                // St resolves em against its absolute font size and rebuilds CSS attributes on restyle.
+                const fontSize = Math.floor(fontPt * theme.get_resolution() / 72 * Pango.SCALE) / Pango.SCALE;
+                styledHeight = fontSize * lineHeightEm;
+                text.attributes = new Pango.AttrList();
+                text.attributes.insert(Pango.attr_foreground_new(1, 2, 3));
+                resourceScale = 1;
+                actor.restyle();
+                flush();
+                for (const scale of [1, 2, 1]) {
+                    if (resourceScale !== scale) {
+                        resourceScale = scale;
+                        const before = text.attributes;
+                        text.rescale();
+                        if (kind === 'title' && prefix === 'andromeda-setup')
+                            assert(pending && text.attributes === before, 'setup title defers attributes on a scale change');
+                        flush();
+                    }
+                    const attrs = text.attributes.get_iterator();
+                    const height = attrs.get(Pango.AttrType.ABSOLUTE_LINE_HEIGHT)?.as_int().value;
+                    const expected = textScale === 1 && !(kind === 'title' && prefix === 'andromeda-setup') ? undefined
+                        : Math.round(heightPx * theme.scale_factor * textScale * resourceScale * Pango.SCALE);
+                    assert(height === expected,
+                        `${prefix}-${kind} at text ${textScale}, UI ${theme.scale_factor}, resource ${resourceScale}: ` +
+                        `expected line height ${expected}, got ${height}`);
+                    assert(attrs.get(Pango.AttrType.FOREGROUND), `${prefix}-${kind} must keep St's CSS attributes`);
+                }
+            }
+        }
+        if (kind === 'title' && prefix === 'andromeda-setup') {
+            text.rescale();
+            assert(pending, 'setup title queues a line-height update');
+            actor.destroy();
+            assert(!pending, 'destroying the setup title removes the pending layout update');
+        }
+    }
+}
+
+export async function setupTests() {
+    checkIllustrations();
+    const colorsSource = source('features/dynamicColor.js');
+    const recolor = new Function(colorsSource.slice(colorsSource.indexOf('function parseRules('),
+        colorsSource.indexOf('// GNOME\'s stylesheets don\'t change')) + '\nreturn recolorRules;')();
+    const stylesheet = source('stylesheet.css');
+    const themed = recolor(stylesheet, value => value
+        .replaceAll('-st-accent-fg-color', '#221133').replaceAll('-st-accent-color', '#eeccff'));
+    assert(!themed.includes('andromeda-setup') && themed.includes('#eeccff'),
+        'wallpaper recoloring must leave every setup control on the same native GNOME accent');
+    assert(JSON.stringify(parsePretend('requirements, ubuntu,ignored, atomic, no-gdm')) ===
+        JSON.stringify({requirements: true, distro: 'atomic', noGdm: true}), 'pretend flags must share one parser');
+    assert(parsePretend('no-gdm').noGdm && !parsePretend().noGdm, 'no-gdm must be opt-in');
+    const checkGdm = () => true;
+    const unsupported = runChecks({shellVersion: '52.1', checkGdm});
+    assert(unsupported.blocked.gnome && !hardRequirementsMet(unsupported), 'unsupported shells must be blocked');
+    const ubuntu = runChecks({shellVersion: '51.0', pretend: parsePretend('ubuntu'), checkGdm});
+    assert(!ubuntu.blocked.gnome && ubuntu.magicAvailable === Boolean(findChromiumBrowser()) && !ubuntu.bootAvailable,
+        'Ubuntu needs Chromium for Glint and must block Plymouth');
+    const atomic = runChecks({shellVersion: '51.0', pretend: parsePretend('atomic'), checkGdm});
+    assert(!atomic.loginAvailable && !atomic.bootAvailable && !atomic.packagesAvailable,
+        'atomic systems must block system modifications');
+    const defaults = {'magic-pointer-enabled': true, 'quick-share-enabled': true, 'phone-enabled': true,
+        'phone-files-enabled': true, 'drawer-web-suggestions': false, 'drawer-web-suggestions-asked': false};
+    const settings = {settings_schema: {has_key: key => key in defaults},
+        get_default_value: key => ({deep_unpack: () => defaults[key]})};
+    const dialogSource = source('setup/setupDialog.js');
+    const fakeSource = source('tools/andromeda-test/setupDialog.js');
+    const cardLayout = dialogSource.slice(dialogSource.indexOf('const SetupCardLayout'), dialogSource.indexOf('const WAVE_SPEED'));
+    const CardLayout = new Function('GObject', 'Clutter', `${cardLayout}return SetupCardLayout;`)(
+        {registerClass: (_metadata, klass) => klass}, {BinLayout: class {}});
+    const layout = new CardLayout();
+    const container = {get_theme_node: () => ({get_length: () => 480}), get_first_child: () => ({
+        get_preferred_height: width => [64, width > 650 ? 360 : 560],
+    })};
+    assert(layout.vfunc_get_preferred_height(container, 720)[1] === 480 &&
+        layout.vfunc_get_preferred_height(container, 600)[1] === 560, 'card starts at its minimum and grows with wrapped content');
+    layout.heightLimit = 420;
+    assert(layout.vfunc_get_preferred_height(container, 600).join() === '64,420',
+        'work area limits the preferred height and leaves the body free to scroll');
+    for (const [prefix, css, js] of [
+        ['andromeda-setup', stylesheet, dialogSource],
+        ['andromeda-test', source('tools/andromeda-test/stylesheet.css'), fakeSource],
+    ]) {
+        checkLabelLineHeights(prefix, css, js);
+        const selector = `.${prefix}-dialog .${prefix}-row`;
+        for (const [rule, floor] of [[selector, 40], [`${selector}.${prefix}-row-compact`, 24]]) {
+            const style = css.split(`${rule} {`)[1]?.split('}')[0] ?? '';
+            assert(style.includes(`-andromeda-row-min-height: ${floor}px;`) && !/^\s*min-height:/m.test(style),
+                `${rule} must supply a ${floor}px floor and preserve the measured minimum height`);
+        }
+        const layoutSource = js.slice(js.indexOf('const SetupRowLayout ='), js.indexOf(prefix === 'andromeda-test' ? 'const WAVE_SPEED' : 'const SetupCardLayout'));
+        const Layout = new Function('GObject', 'Clutter', `${layoutSource}\nreturn SetupRowLayout;`)(
+            {registerClass: (_metadata, klass) => klass}, {BinLayout: class {
+                vfunc_get_preferred_height(container, width) {
+                    return container.child.get_preferred_height(width);
+                }
+            }});
+        const layout = new Layout();
+        for (const scale of [1, 2]) {
+            for (const textScale of [1, 1.25, 1.5]) {
+                const row = {
+                    get_theme_node: () => ({get_length: property =>
+                        property === '-andromeda-row-min-height' ? 40 * scale : 0}),
+                    child: {get_preferred_height: width => {
+                        const height = (width === 320 * scale ? 48 : 32) * scale * textScale;
+                        return [height, height];
+                    }},
+                };
+                const singleLine = Math.max(40, 32 * textScale) * scale;
+                assert(layout.vfunc_get_preferred_height(row, 480 * scale).every(height => height === singleLine),
+                    `${prefix} one-line subtitles keep at least the 40px content minimum before padding`);
+                assert(layout.vfunc_get_preferred_height(row, 320 * scale).every(height => height === 48 * scale * textScale),
+                    `${prefix} height requests fit the wrapped subtitle at the supplied width`);
+            }
+        }
+    }
+    const choicesSource = dialogSource.slice(dialogSource.indexOf('const CHOICE_KEYS ='), dialogSource.indexOf('function column('))
+        .replaceAll('export function', 'function');
+    const {defaultChoices, normalizeChoices, currentChoices, choiceSettings, OPT_PAGES, LOOKS} = new Function(
+        `${choicesSource}\nreturn {defaultChoices, normalizeChoices, currentChoices, choiceSettings, OPT_PAGES, LOOKS};`)();
+    const choices = defaultChoices();
+    assert(JSON.stringify(choices) === JSON.stringify({glint: true, quickShare: true, quickShareVisibility: 'hidden',
+        phone: true, webSuggestions: false, look: 'auto', wifiDirect: true, installChromium: true, phoneFiles: true,
+        toteScripts: true}), 'Rev 8 defaults apply to all five choice pages');
+    assert(JSON.stringify(normalizeChoices('broken JSON')) === JSON.stringify(choices), 'invalid JSON uses defaults');
+    const legacy = normalizeChoices('{"custom":true,"themed-icons":false,"loginScreen":false,"bootAnimation":false,' +
+        '"magic-pointer-enabled":false,"quick-share-enabled":false,"drawer-web-suggestions":true,' +
+        '"phone-files-enabled":false,"toteScripts":false}');
+    assert(!legacy.glint && !legacy.quickShare && !legacy.wifiDirect && !legacy.installChromium &&
+        legacy.phone && legacy.phoneFiles && legacy.webSuggestions && legacy.toteScripts &&
+        !('custom' in legacy) && !('themed-icons' in legacy) && !('loginScreen' in legacy) && !('bootAnimation' in legacy),
+    'old saves keep feature decisions, ignore obsolete options and derive the extra work');
+    const saved = normalizeChoices({quickShare: true, quickShareVisibility: 'everyone', phone: false,
+        look: 'dark', wifiDirect: false, installChromium: false});
+    assert(saved.quickShareVisibility === 'everyone' && saved.look === 'dark' && !saved.phoneFiles &&
+        !saved.wifiDirect && !saved.installChromium, 'new choices round trip with their derived state');
+    assert(normalizeChoices({look: ['dark'], quickShareVisibility: 'nobody', glint: 'yes'}).look === 'auto' &&
+        normalizeChoices({quickShareVisibility: 'nobody'}).quickShareVisibility === 'hidden', 'invalid enums fall back');
+    const current = currentChoices({get_boolean: key => key === 'drawer-web-suggestions',
+        get_string: () => 'none'}, 'prefer-dark', '{}', 'everyone');
+    assert(!current.glint && !current.quickShare && !current.phone && current.webSuggestions &&
+        current.look === 'dark' && current.quickShareVisibility === 'everyone', 'rerun reads current settings and visibility');
+    const fakeChoices = fakeSource.slice(fakeSource.indexOf('const LOOK ='), fakeSource.indexOf('function column('))
+        .replaceAll('export function', 'function');
+    const fakeMethods = fakeSource.slice(fakeSource.indexOf('    _rowVisible(key)'), fakeSource.indexOf('    _rows(rows')) +
+        fakeSource.slice(fakeSource.indexOf('    _finishedPage()'), fakeSource.lastIndexOf('});'));
+    const FakeDialog = new Function('GLib', 'label', 'column', `${fakeChoices}
+        return class { _choices = defaultChoices(); ${fakeMethods} };`)(
+        {find_program_in_path: () => false}, text => text, () => ({add_child: line => fakeLines.push(line)}));
+    const fakeDialog = new FakeDialog();
+    const fakeLines = [];
+    Object.assign(fakeDialog, {_body: {add_child() {}}, _actions() {},
+        _checks: {packagesAvailable: true, magicAvailable: true}});
+    fakeDialog._finishedPage();
+    const filesOff = 'Set phone-files-enabled to false';
+    assert(fakeLines.includes('Set phone-enabled to false') &&
+        !fakeLines.includes(filesOff) && !fakeLines.includes('Install sshfs'),
+        'Test finished reports the explicit Phone Link opt-out and keeps the default files choice');
+    fakeDialog._choices['phone-enabled'] = true;
+    fakeLines.length = 0;
+    fakeDialog._finishedPage();
+    assert(!fakeLines.some(line => line.startsWith('Set phone-enabled')) && fakeLines.includes('Install sshfs'),
+        'Test finished reports sshfs when phone files are enabled');
+    fakeDialog._choices['phone-files-enabled'] = false;
+    fakeDialog._choices['phone-enabled'] = false;
+    fakeLines.length = 0;
+    fakeDialog._finishedPage();
+    assert(!fakeDialog._rowVisible('phone-files-enabled') &&
+        fakeLines.includes(filesOff) && !fakeLines.includes('Install sshfs'),
+        'Test finished reports the saved files opt-out after Phone Link hides the row');
+
+    let browser = null;
+    let programs = new Set();
+    let nautilusPython = false;
+    const methods = dialogSource.slice(dialogSource.indexOf('    _choiceAvailable(page)'), dialogSource.indexOf('    _showPage(')) +
+        dialogSource.slice(dialogSource.indexOf('    _effectiveChoices()'), dialogSource.indexOf('    _readyPage()'));
+    const PackageDialog = new Function('GLib', 'findInstalledChromium', 'hasNautilusPython', 'normalizeChoices',
+        `return class {${methods}}`)({find_program_in_path: command => programs.has(command)}, () => browser,
+        () => nautilusPython, normalizeChoices);
+    const packageDialog = new PackageDialog();
+    Object.assign(packageDialog, {_choices: {...choices}, _settings: {get_boolean: () => true},
+        _checks: {packagesAvailable: true, chromiumAvailable: true, magicAvailable: true,
+            phone: {available: true}, loginAvailable: false, bootAvailable: false}});
+    const expectPending = ids => assert(packageDialog._pendingPackages().join(',') === ids, `pending packages: ${ids}`);
+    expectPending('tesseract,nautilus-python,sshfs,chromium');
+    assert(packageDialog._wifiDirectStep() && packageDialog._needsPassword(), 'Quick Share implies Wi-Fi Direct when supported');
+    packageDialog._wifiDirectReason = 'Unsupported Wi-Fi device';
+    assert(!packageDialog._wifiDirectStep() && !packageDialog._effectiveChoices().wifiDirect, 'Wi-Fi Direct skips silently');
+    packageDialog._wifiDirectReason = null;
+    packageDialog._checks.packagesAvailable = false;
+    expectPending('');
+    packageDialog._checks.packagesAvailable = true;
+    nautilusPython = true;
+    packageDialog._choices.glint = false;
+    expectPending('tesseract,sshfs');
+    packageDialog._choices.phone = false;
+    expectPending('tesseract');
+    packageDialog._choices.glint = true;
+    packageDialog._choices.phone = true;
+    packageDialog._checks.magicAvailable = false;
+    expectPending('tesseract,sshfs,chromium');
+    packageDialog._checks.chromiumAvailable = false;
+    packageDialog._checks.phone.available = false;
+    expectPending('tesseract');
+    const inaccessible = packageDialog._effectiveChoices();
+    assert(!inaccessible.glint && !inaccessible.phone && !inaccessible.phoneFiles && !inaccessible.quickShare,
+        'locked choices are saved off');
+    packageDialog._checks = {...packageDialog._checks, magicAvailable: true, chromiumAvailable: true,
+        loginAvailable: true, bootAvailable: true, phone: {available: true}};
+    browser = {name: 'Chromium'};
+    programs = new Set(['tesseract', 'sshfs', 'nautilus']);
+    expectPending('');
+    assert(packageDialog._effectiveChoices().toteScripts && packageDialog._loginScreen() && packageDialog._bootAnimation(),
+        'Files integration is core, and first run requests both available admin steps');
+    packageDialog._adminStatus = {installed: true, gdmConfigured: true, plymouth: {active: true}, wifiDirect: {granted: true}};
+    assert(!packageDialog._loginScreen() && !packageDialog._bootAnimation() && !packageDialog._wifiDirectStep() &&
+        !packageDialog._needsPassword(), 'rerun skips admin steps already completed');
+    browser = null;
+    packageDialog._adminStatus = null;
+    const compatibility = new Function('Gio', 'GLib', source('lib/compatibility.js').replace(/^import .*;\n/gm, '')
+        .replaceAll('export async function', 'async function').replaceAll('export function', 'function') +
+        '\nreturn {runChecks, readSetupPower, gdmRunning, andromedaSoundPath, andromedaSoundThemeInstalled};');
+    const fakeGLib = new Proxy(GLib, {get(target, key) {
+        return {find_program_in_path: command => programs.has(command) ? `/bin/${command}` : null,
+            file_test: path => path.endsWith('.typelib'),
+            get_user_data_dir: () => '/user', get_system_data_dirs: () => ['/system', '/other']}[key] ?? target[key];
+    }});
+    const previewChecks = new Function('GLib', 'Config', source('tools/andromeda-test/compatibility.js')
+        .replace(/^import .*;\n/gm, '').replace('export function runChecks', 'return function runChecks'))(
+        fakeGLib, {PACKAGE_VERSION: '51.0'});
+    const preview = previewChecks(parsePretend('atomic'));
+    assert(!preview.loginAvailable && !preview.bootAvailable && !preview.packagesAvailable &&
+        preview.rows[1].subtitle.includes('Login screen, boot animation and package changes are off. Sounds still install per user.'),
+    'the atomic preview describes the disabled system changes and available per-user sounds');
+    programs = new Set(['apt-get']);
+    const {runChecks: fixtureChecks} = compatibility(Gio, fakeGLib);
+    assert(fixtureChecks({shellVersion: '51', checkGdm}).packagesAvailable,
+        'a supported manager on a mutable system enables packages');
+    programs.clear();
+    assert(fixtureChecks({shellVersion: '51', checkGdm}).packagesReason === 'No supported package manager',
+        'no manager explains package unavailability');
+    programs = new Set(['python3', 'pkexec', 'dconf']);
+    for (const [options, passes] of [
+        [{checkGdm}, true],
+        [{checkGdm: () => false}, false],
+        [{checkGdm, pretend: parsePretend('no-gdm')}, false],
+        [{checkGdm: () => { throw new Error('Greeter must skip the GDM check'); }, sessionMode: 'gdm'}, true],
+        [{checkGdm: () => false, pretend: parsePretend('no-gdm'), sessionMode: 'gdm'}, true],
+    ]) {
+        const result = fixtureChecks({shellVersion: '51', sessionMode: 'user', ...options});
+        const row = result.rows.find(({title}) => title === 'Login manager');
+        assert(!result.blocked.gnome && !result.blocked.packages && result.blocked.displayManager === !passes &&
+            hardRequirementsMet(result) === passes, 'GDM must independently gate the hard requirements');
+        assert(row?.state === (passes ? 'ok' : 'error') && row.subtitle === (passes ? 'GDM' : "GDM isn't the login manager"),
+            'the login manager row must reflect whether GDM passes');
+    }
+    for (const [version, passes] of [['49.0', true], ['3.4.0', false], ['3.5.90', false], ['3.5.91', true], [null, false]]) {
+        let query;
+        const gio = {DBus: {system: {call_sync(...args) {
+            query = args;
+            if (version === null)
+                throw new Error('No owner');
+            return new GLib.Variant('(v)', [new GLib.Variant('s', version)]);
+        }}}, DBusCallFlags: Gio.DBusCallFlags};
+        assert(compatibility(gio, GLib).gdmRunning() === passes, `GDM Version ${version} must ${passes ? 'pass' : 'fail'}`);
+        const [name, path, iface, method, params, type, flags, timeout] = query;
+        assert(name === 'org.gnome.DisplayManager' && path === '/org/gnome/DisplayManager/Manager' &&
+            iface === 'org.freedesktop.DBus.Properties' && method === 'Get' &&
+            params.deep_unpack().join(',') === 'org.gnome.DisplayManager.Manager,Version' && type.dup_string() === '(v)' &&
+            flags === Gio.DBusCallFlags.NO_AUTO_START && timeout === 2000, 'the GDM query must check the running manager');
+    }
+
+    class CheckActor {
+        children = [];
+        constructor(params) { Object.assign(this, params); }
+        add_accessible_state() {}
+        add_style_class_name() {}
+        add_child(child) { this.children.push(child); }
+        get_child() { return this.child; }
+        set_child(child) { this.child = child; }
+        connect(_signal, callback) { this.activate = callback; }
+        destroy() { this.destroyed = true; }
+    }
+    const labelsIn = actor => [actor.text, ...((actor.children ?? []).flatMap(labelsIn)),
+        ...(actor.child ? labelsIn(actor.child) : [])].filter(Boolean);
+    const pick = (start, end) => dialogSource.slice(dialogSource.indexOf(start), dialogSource.indexOf(end));
+    let routeChecks;
+    const Pages = new Function('OPT_PAGES', 'LOOKS', 'hardRequirementsMet', 'column', 'label', 'St', 'defaultChoices', 'normalizeChoices',
+        'Atk', 'Clutter', 'SetupRowLayout', 'Gio', 'ModalDialog', 'runChecks', 'Config', 'Main', 'SetupIllustration', `
+        ${pick('export const RELEASE_TAG', 'const CHOICE_KEYS =').replace('export ', '')}
+        return class {
+        ${pick('    _choiceAvailable(page)', '    _showPage(')}
+        ${pick('    _dots(step)', '    _focus(')}
+        ${pick('    _button(', '    _openAccessibility(')}
+        ${pick('    _runChecks()', '    async _checkPhone(')}
+        ${pick('    _checkAgain()', '    _powerNote()')}
+        ${pick('    _powerNote()', '    _setChecked(')}
+        ${pick('    _optPage(page)', '    _lookPage()')}
+        ${pick('    _readyPage()', '    _syncReady(')}
+        ${pick('    _previewLook(value)', '    _effectiveChoices(')}
+        ${pick('    _donePage()', '    _failedPage()')}
+    }`)(OPT_PAGES, LOOKS, hardRequirementsMet, params => new CheckActor(params),
+        (text, styleClass) => ({text, styleClass}), {Bin: CheckActor, Button: CheckActor, BoxLayout: CheckActor, Icon: CheckActor,
+            Label: CheckActor, Widget: CheckActor}, defaultChoices, normalizeChoices, {StateType: {HORIZONTAL: 0}},
+        {ActorAlign: {START: 0, CENTER: 1, END: 2}},
+        class {}, {NetworkMonitor: {get_default: () => ({get_connectivity: () => 1})}, NetworkConnectivity: {FULL: 4}},
+        {State: {CLOSING: 3}}, () => routeChecks, {PACKAGE_VERSION: '51'}, {sessionMode: {currentMode: 'user'}}, class {});
+    const featurePages = Object.assign(new Pages(), {_body: new CheckActor(), dialogLayout: {},
+        _animationsEnabled: () => false, _chromiumInstallable: () => false, _actions() {}});
+    featurePages._welcomePage();
+    const [welcomeText] = featurePages._body.children[0].children;
+    const [icon, beta] = welcomeText.children[0].children;
+    assert(icon.style_class === 'andromeda-setup-feature-icon' &&
+        beta.style_class === 'andromeda-setup-beta' && beta.text === 'Beta',
+    'Welcome shows a Beta pill beside its feature icon');
+    featurePages._body = new CheckActor();
+    featurePages._optPage('glint');
+    const [glintText] = featurePages._body.children[0].children;
+    assert(glintText.children[0].style_class === 'andromeda-setup-feature-icon' &&
+        !labelsIn(featurePages._body).includes('Beta'), 'Glint keeps its bare icon and has no Beta pill');
+
+    const pages = new Pages();
+    const openPages = () => {
+        routeChecks = pages._checks;
+        pages._runChecks();
+    };
+    Object.assign(pages, {_checks: {blocked: {}, rows: [], magicAvailable: true, phone: {available: true}},
+        _phoneSubtitle: () => null, _showPage(page) { this._page = page; },
+        _actions(back, primary, secondary, enabled) { this.actions = {back, primary, secondary, enabled}; }});
+    openPages();
+    assert(pages._flow().join() === 'welcome,glint,quickShare,phone,webSuggestions,look,ready', 'full flow order');
+    pages._page = 'welcome';
+    await pages._start();
+    assert(pages._page === 'glint', 'an all-green check is skipped');
+    pages._checks.magicAvailable = pages._checks.phone.available = false;
+    pages._batteryLevel = 45;
+    pages._page = 'welcome';
+    openPages();
+    await pages._start();
+    assert(pages._page === 'check' && pages._dotPages.join() === 'welcome,webSuggestions,look' &&
+        pages._flow().join() === 'welcome,check,webSuggestions,look,ready', 'caution shows Check and locked pages have no dots');
+    pages._goNext();
+    assert(pages._page === 'webSuggestions', 'next skips unavailable choices');
+    pages._goBack();
+    assert(pages._page === 'check', 'back skips unavailable choices');
+    for (const [flags, note] of [
+        ['', null],
+        ['no-gdm', "Setup can't continue unless GDM is the login manager."],
+        ['requirements', "Setup can't continue unless GNOME 50 or 51 is running and the missing packages are installed."],
+        ['requirements,no-gdm', "Setup can't continue unless GNOME 50 or 51 is running, the missing packages are installed and GDM is the login manager."],
+    ]) {
+        pages._checks = fixtureChecks({shellVersion: '51', checkGdm, pretend: parsePretend(flags)});
+        pages._body = new CheckActor();
+        pages._resuming = true;
+        pages._checkPage();
+        const badNote = pages._body.children.find(({styleClass}) => styleClass?.includes('andromeda-setup-note-bad'));
+        assert((badNote?.text ?? null) === note && pages.actions.primary[0] === (note ? 'Next' : 'Continue anyway') &&
+            pages.actions.enabled === !note && pages.actions.secondary[0] === 'Check again' &&
+            labelsIn(pages._body).includes('Running on battery, 45%'),
+        'Check explains blockers, shows a power caution and disables forward only for hard failures');
+        if (!note) {
+            pages.actions.primary[1]();
+            assert(pages._page === 'ready', 'a blocked ready resume returns directly to Ready when unblocked');
+        }
+    }
+    Object.assign(pages, {_choices: {...choices, quickShareVisibility: 'everyone'}, _syncReady() {},
+        _pendingPackages: () => ['tesseract', 'chromium'], _needsPassword: () => true, _wifiDirectStep: () => true,
+        _body: new CheckActor(),
+        _checks: {magicAvailable: true, phone: {available: true}, packagesAvailable: true,
+            loginAvailable: false, loginReason: 'Not available on atomic systems',
+            bootAvailable: false, bootReason: 'Needs plymouth'}});
+    openPages();
+    pages._readyPage();
+    const ready = labelsIn(pages._body);
+    for (const text of ['Andromeda desktop', 'Lock screen', 'Sounds and cursors', 'On · Everyone', 'Phone Link',
+        'Web suggestions', 'Off', 'Auto', 'Not available on this computer: Login screen (Not available on atomic systems), Boot animation (Needs plymouth).',
+        "You'll enter your password once to set up Andromeda and grant Swoop Share Wi-Fi Direct access. Nothing restarts.",
+        'Connect to the internet to install tesseract, chromium.', 'Running on battery, 45%. Plug in your computer. Setup takes about a minute.'])
+        assert(ready.includes(text), `Ready includes ${text}`);
+    const choiceRows = pages._body.children[1].children[1].children;
+    choiceRows.find(row => row.accessible_name === 'Swoop Share. On · Everyone').activate();
+    assert(pages._page === 'quickShare', 'a Ready choice links to its page');
+    pages._wifiDirectStep = () => false;
+    pages._refreshChecks = () => {};
+    for (const available of [false, true]) {
+        routeChecks = {...pages._checks, phone: {available, reason: 'Connect daemon is missing'}};
+        const before = pages._dotPages;
+        pages._checkAgain();
+        assert(pages._page === 'check' && pages._dotPages !== before &&
+            pages._dots(1).accessible_name === `Step 2 of ${available ? 6 : 4}` &&
+            pages._flow().includes('quickShare') === available && pages._flow().includes('phone') === available,
+        'Check again rebuilds the route and progress dots when the Connect daemon changes');
+        pages._body = new CheckActor();
+        pages._readyPage();
+        const refreshed = labelsIn(pages._body);
+        assert(refreshed.includes('Swoop Share') === available && refreshed.includes('Phone Link') === available,
+            'Ready rows follow the refreshed choice route');
+        assert(!refreshed.some(label => label.includes('grant Swoop Share Wi-Fi Direct access')),
+            'Ready announces the grant only when setup will request it');
+    }
+    const writes = [];
+    let savedLook = JSON.stringify({look: 'dark', phone: false});
+    Object.assign(pages, {_originalScheme: 'prefer-dark',
+        _settings: {get_string: () => savedLook, set_string(key, value) {
+            if (key === 'setup-choices')
+                savedLook = value;
+            else
+                writes.push([key, value]);
+        }}, _desktopSettings: {set_string: (...args) => writes.push(args)}});
+    for (const look of ['light', 'dark', 'auto']) {
+        pages._previewLook(look);
+        const reopened = normalizeChoices(savedLook);
+        assert(reopened.look === look && !reopened.phone, 'reopening setup shows the live Look and preserves saved choices');
+    }
+    assert(writes.flat().join() === 'dark-theme-schedule,none,color-scheme,prefer-light,dark-theme-schedule,none,color-scheme,prefer-dark,' +
+        'dark-theme-schedule,sunset,color-scheme,prefer-dark' && pages._choices.look === 'auto', 'Look previews all three choices immediately');
+    const Accessibility = new Function('St', 'Clutter', 'Atk', 'PopupMenu', 'column', 'label', 'easeActor', `return class {
+        ${pick('    _openAccessibility(button)', '    _runChecks()')}
+    }`)({Widget: CheckActor}, {ActorAlign: {END: 1}, OffscreenRedirect: {AUTOMATIC_FOR_OPACITY: 1}},
+        {StateType: {HORIZONTAL: 0}, Role: {CHECK_BOX: 1, PANEL: 2}},
+        {Switch: class extends CheckActor { constructor(state) { super({state}); } }},
+        params => new CheckActor(params), text => ({text}), () => { throw new Error('Reduce motion should not slide'); });
+    const a11y = new Accessibility();
+    let textScale = 1.5;
+    let animations = false;
+    let bold = false;
+    const welcomeButton = new CheckActor();
+    Object.assign(a11y, {_stack: new CheckActor(), _animationsEnabled: () => animations,
+        _button: (text, activate) => ({text, activate}), _focus(actor) { this.focus = actor; },
+        _row(group, _count, _index, title) {
+            const row = new CheckActor({title, child: new CheckActor()});
+            group.add_child(row);
+            return row;
+        },
+        _scroll: group => group, _setChecked(row, checked) { row.checked = checked; },
+        _settings: {get_boolean: () => bold, set_boolean: (_key, value) => { bold = value; }},
+        _desktopSettings: {get_double: () => textScale, set_double: (_key, value) => { textScale = value; },
+            reset: () => { textScale = 1; }, get_boolean: () => animations,
+            set_boolean: (_key, value) => { animations = value; }}});
+    a11y._openAccessibility(welcomeButton);
+    const [largeText, boldText, reduceMotion] = a11y._sheet.children[1].children;
+    assert(largeText.checked && !boldText.checked && reduceMotion.checked, 'switches reflect existing access preferences');
+    largeText.activate();
+    assert(textScale === 1 && !largeText.checked, 'turning off a custom text scale resets the desktop key');
+    largeText.activate();
+    boldText.activate();
+    reduceMotion.activate();
+    a11y.focus.activate();
+    assert(!a11y._sheet && a11y.focus === welcomeButton && textScale === 1.25 && bold && animations,
+        'settings apply immediately and closing the sheet restores Welcome focus');
+    for (const [present, onBattery, expected] of [[true, true, 72], [true, false, null], [false, true, null]]) {
+        const GioDouble = {DBusCallFlags: Gio.DBusCallFlags, DBus: {system: {
+            call(_name, path, _iface, method, _params, _type, _flags, _timeout, _cancellable, callback) {
+                assert(method !== 'GetAll' || path.endsWith('/devices/DisplayDevice'), 'power checks use the UPower display device');
+                const value = method === 'Get' ? new GLib.Variant('(v)', [new GLib.Variant('b', onBattery)])
+                    : new GLib.Variant('(a{sv})', [{IsPresent: new GLib.Variant('b', present), Percentage: new GLib.Variant('d', 71.76)}]);
+                callback({call_finish: () => value}, null);
+            },
+        }}};
+        assert(await compatibility(GioDouble, GLib).readSetupPower(new Gio.Cancellable()) === expected,
+            'only a present discharging battery adds a rounded power warning');
+    }
+    print('Setup: Rev 8 defaults, flow and skips, Check, Ready, Look and rerun choices PASS');
+    for (const selected of ['/user', '/system', null]) {
+        const glib = new Proxy(fakeGLib, {get(target, key) {
+            return key === 'file_test' ? path => selected && path.startsWith(selected) : target[key];
+        }});
+        assert(compatibility(Gio, glib).andromedaSoundPath() === (selected ? `${selected}/sounds/andromeda-os/stereo/desktop-logout.oga` : null),
+            'Andromeda OS lookup searches user data before system data and handles missing themes');
+    }
+    const original = {'charging-sound-theme-original': 'freedesktop'};
+    for (const [theme, userValue, base, selected] of [
+        ['oxygen', null, '', true], ['freedesktop', {}, '', true], ['', {}, '', true],
+        ['andromeda', {}, 'freedesktop', true], ['tonal', {}, 'freedesktop', true],
+        ['ocean', {}, '', true], ['andromeda', {}, 'ocean', true],
+        ['andromeda', {}, 'oxygen', false], ['oxygen', {}, '', false], ['andromeda-os', {}, '', false],
+    ]) {
+        original['charging-sound-theme-original'] = base;
+        let written = null;
+        selectSoundTheme({get_string: key => original[key]}, {get_string: () => theme, get_user_value: () => userValue,
+            set_string(_key, value) { written = value; return true; }});
+        assert((written === 'andromeda-os') === selected, `Andromeda OS selection with theme ${theme}, original ${base}`);
+    }
+    const soundData = GLib.dir_make_tmp('andromeda-sound-theme-test-XXXXXX');
+    try {
+        let data = `${soundData}/user`;
+        const systemData = [`${soundData}/system`];
+        const systemTheme = `${systemData[0]}/sounds/andromeda-os`;
+        const offPathIndex = '/usr/local/share/sounds/andromeda-os/index.theme';
+        const glib = new Proxy(GLib, {get(target, key) {
+            return {get_user_data_dir: () => data, get_system_data_dirs: () => systemData,
+                file_test: (path, flags) => path === offPathIndex || GLib.file_test(path, flags)}[key] ?? target[key];
+        }});
+        const installed = compatibility(Gio, glib).andromedaSoundThemeInstalled;
+        let selected;
+        const soundSource = source('setup/soundTheme.js');
+        const setupSound = new Function('Gio', 'GLib', 'installBundledSoundTheme', 'andromedaSoundThemeInstalled',
+            'selectSoundTheme', soundSource.slice(soundSource.indexOf('export function setupSoundTheme'))
+                .replace('export function', 'return function'))(
+            {Settings: class {
+                get_string() { return 'freedesktop'; }
+                get_user_value() { return null; }
+                set_string(_key, value) { selected = value; return true; }
+            }}, glib, path => installBundledSoundTheme(path, {data, systemData}), installed, selectSoundTheme);
+        const runSoundSetup = () => {
+            selected = null;
+            setupSound(root.get_path(), {});
+            return selected;
+        };
+        const theme = Gio.File.new_for_path(`${data}/sounds/andromeda-os`);
+        GLib.mkdir_with_parents(systemTheme, 0o755);
+        GLib.file_set_contents(`${systemTheme}/index.theme`, 'system theme');
+        assert(runSoundSetup() === 'andromeda-os' && !theme.query_exists(null),
+            'a package copy on the session search path skips the user copy and can be selected');
+        GLib.file_set_contents(`${systemTheme}/.andromeda-managed`, 'helper copy');
+        assert(runSoundSetup() === 'andromeda-os', 'a helper copy on the search path still installs and selects the user theme');
+        Gio.File.new_for_path(`${systemTheme}/index.theme`).delete(null);
+        assert(!installed() && runSoundSetup() === 'andromeda-os',
+            'removing the helper copy leaves the per-user selection usable');
+        assert(theme.get_child('.andromeda-managed').query_exists(null) &&
+            theme.get_child('stereo/desktop-logout.oga').load_bytes(null)[0].equal(
+                root.get_child('sounds/andromeda-os/stereo/desktop-logout.oga').load_bytes(null)[0]),
+        'fallback copy includes the original sound and ownership marker');
+        for (const name of ['index.theme', 'index.theme.license', 'stereo/trash-empty.disabled'])
+            assert(theme.get_child(name).load_bytes(null)[0].equal(
+                root.get_child(`sounds/andromeda-os/${name}`).load_bytes(null)[0]), `copy preserves ${name}`);
+        theme.get_child('index.theme').replace_contents('user theme', null, false, Gio.FileCreateFlags.NONE, null);
+        installBundledSoundTheme('/missing-bundle', {data, systemData});
+        assert(new TextDecoder().decode(theme.get_child('index.theme').load_contents(null)[1]) === 'user theme',
+            'an existing Andromeda OS directory is never overwritten');
+        data = `${soundData}/off-path`;
+        assert(runSoundSetup() === 'andromeda-os' &&
+            GLib.file_test(`${data}/sounds/andromeda-os/.andromeda-managed`, GLib.FileTest.IS_REGULAR),
+        'a system copy outside XDG_DATA_DIRS still requires a user copy');
+        Gio.File.new_for_path(`${data}/sounds/andromeda-os/index.theme`).delete(null);
+        let kept = false;
+        try {
+            runSoundSetup();
+        } catch (error) {
+            kept = /kept the current sound theme/.test(error.message) && selected === null;
+        }
+        assert(kept, 'setup cannot select a theme with only an invalid user copy and an off-path system copy');
+        GLib.file_set_contents(`${systemTheme}/index.theme`, 'helper theme');
+        kept = false;
+        try {
+            runSoundSetup();
+        } catch (error) {
+            kept = /kept the current sound theme/.test(error.message) && selected === null;
+        }
+        assert(kept, 'an invalid user copy beside only a helper (marked) system copy keeps the current theme');
+        Gio.File.new_for_path(`${systemTheme}/index.theme`).delete(null);
+        let failed = false;
+        try {
+            installBundledSoundTheme('/missing-bundle', {data: `${soundData}/retry`, systemData});
+        } catch {
+            failed = true;
+        }
+        const parent = Gio.File.new_for_path(`${soundData}/retry/sounds`);
+        const files = parent.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
+        assert(failed && files.next_file(null) === null, 'failed copy leaves no temporary or installed theme');
+        files.close(null);
+    } finally {
+        Gio.Subprocess.new(['rm', '-rf', '--', soundData], Gio.SubprocessFlags.NONE).wait_check(null);
+    }
+    assert(phoneConflict({'org.kde.kdeconnect': true}, []).name === 'KDE Connect' &&
+        phoneConflict({}, ['gsconnect@andyholmes.github.io']).name === 'GSConnect', 'setup shares phone conflict detection');
+    const responses = [];
+    const probes = [];
+    const versionTimeout = 'The Swoop Share Wi-Fi Direct status check timed out';
+    const ModalDialog = {State: {CLOSING: 3}};
+    const PhoneDialog = new Function('Gio', 'GLib', 'phoneConflict', 'ModalDialog', 'wifiDirectStatus', 'readSetupPower',
+        `return class {${pick('    async _checkPhone(', '    _checkAgain()')}}`)(
+        {DBus: {session: {call(_name, _path, _iface, method, params, _type, _flags, _timeout, _cancel, callback) {
+            assert(method === 'ListNames' && params === null, 'phone check uses one async ListNames snapshot');
+            responses.push(callback);
+        }}}, DBusCallFlags: Gio.DBusCallFlags, Cancellable: Gio.Cancellable}, GLib, phoneConflict, ModalDialog,
+        (_path, cancellable) => new Promise((resolve, reject) => probes.push({cancellable, resolve, reject})), async () => 70);
+    const phoneDialog = new PhoneDialog();
+    Object.assign(phoneDialog, {_phoneOwners: {}, _page: 'check', _gate: {path: '/unused', dryRun: false},
+        _choiceAvailable: () => true, _shellSettings: {get_strv: () => []}, _showPage(page) { this.rendered = page; }});
+    phoneDialog._refreshChecks();
+    assert(responses.length === 1 && !phoneDialog.rendered && phoneDialog._adminPending, 'opening never blocks on service snapshots');
+    phoneDialog._refreshChecks();
+    assert(probes[0].cancellable.is_cancelled(), 'Check again cancels the previous probe');
+    const phoneReply = name => ({call_finish: () => new GLib.Variant('(as)', [[name]])});
+    responses[1](phoneReply('org.kde.kdeconnect'), null);
+    probes[1].reject(new Error(versionTimeout));
+    await phoneDialog._checksPending;
+    assert(phoneDialog.rendered === 'check' && phoneDialog._batteryLevel === 70 &&
+        phoneDialog._phoneSubtitle() === 'KDE Connect is running. Turn it off to use Phone Link' &&
+        phoneDialog._wifiDirectReason === versionTimeout, 'latest snapshots update Check and retain an unsupported Wi-Fi reason');
+    phoneDialog.rendered = null;
+    responses[0](phoneReply('other'), null);
+    probes[0].resolve({reason: 'Stale warning'});
+    await Promise.resolve();
+    assert(!phoneDialog.rendered && phoneDialog._wifiDirectReason === versionTimeout && phoneDialog._phoneSubtitle(),
+        'superseded snapshots cannot change state or focus');
+    phoneDialog.state = ModalDialog.State.CLOSING;
+    phoneDialog._refreshChecks();
+    responses[2](phoneReply('other'), null);
+    probes[2].resolve({reason: null});
+    await phoneDialog._checksPending;
+    assert(!phoneDialog.rendered, 'snapshots never rebuild a closing dialog');
+    print('Setup: asynchronous phone conflict, power and Wi-Fi Direct snapshots PASS');
+
+    class Timeline {
+        constructor() { this.running = false; }
+        connectObject() {}
+        disconnectObject() {}
+        set_actor() {}
+        start() { this.running = true; }
+        stop() { this.running = false; }
+    }
+    const gateJS = source('setup/setupGate.js');
+    const gateSource = gateJS.slice(gateJS.indexOf('const STEP_FAILURES'), gateJS.indexOf('const SetupButton')) +
+        gateJS.slice(gateJS.indexOf('export class SetupGate')).replace('export class SetupGate', 'return class SetupGate');
+    const gateClass = (overrides = {}) => {
+        const dependencies = {Gio, GLib, Clutter: {Timeline}, normalizeChoices, choiceSettings,
+            adminArgv: makeAdminArgv(() => null), motionTime: ms => ms, adjustAnimationTime: ms => ms,
+            logError: () => {}, ...overrides};
+        return new Function(...Object.keys(dependencies), gateSource)(...Object.values(dependencies));
+    };
+    const SetupGate = gateClass();
+    const fake = (lines, status = 0) =>
+        ['/bin/sh', '-c', `printf '%s\n' ${lines.map(line => `'${line}'`).join(' ')}; exit ${status}`];
+    const makeDialog = (rerun = false) => ({
+        _page: 'ready', _rerun: rerun, _meter: {progress: 0}, _stepLabel: {}, _stepCount: {},
+        _showPage(page) { this._page = page; }, _syncReady() {},
+        _effectiveChoices: () => choices, _loginScreen: () => true,
+        _bootAnimation: () => true, _pendingPackages: () => ['tesseract', 'chromium'], _wifiDirectStep: () => false,
+    });
+    const run = async (gate, dialog, start = () => gate.restart(dialog)) => {
+        let pending;
+        const original = gate._run;
+        gate._run = operation => {
+            gate.captured = operation;
+            pending = original.call(gate, operation);
+            return pending;
+        };
+        try {
+            start();
+            await pending;
+        } finally {
+            gate._run = original;
+        }
+    };
+    const makeGate = (Gate = SetupGate) => {
+        const events = [];
+        const extension = {path: '/unused',
+            startSetupRuntime() { events.push('turn-on'); },
+            setSetupQuickShareVisibility: () => true,
+            stopSetupRuntime() { events.push('stop'); },
+            refreshSetupGlint() { events.push('refresh-glint'); }};
+        const gate = new Gate(extension, {...settings, is_writable: () => true, get_boolean: () => false}, {});
+        gate._enabled = true;
+        gate.saveState = stage => events.push(stage);
+        gate._writeChoices = (_choices, rerun) => events.push(rerun ? 'save-rerun' : 'finished');
+        gate._refreshFiles = () => 'Files note';
+        gate._reboot = () => events.push('reboot');
+        gate._delay = (_operation, ms) => ms === 20000 ? new Promise(() => {}) : Promise.resolve();
+        gate.events = events;
+        return gate;
+    };
+
+    for (const {rerun, initiallyOn, selected = true, daemon = 'running', paired, dryRun, startFailed, show} of [
+        {show: true},
+        {paired: true, show: true},
+        {daemon: 'late', show: true},
+        {daemon: 'missing'},
+        {daemon: 'starting'},
+        {daemon: 'not loaded'},
+        {selected: false},
+        {rerun: true, initiallyOn: true, show: true},
+        {rerun: true, initiallyOn: true, daemon: 'late', paired: true},
+        {rerun: true, initiallyOn: true, selected: false},
+        {rerun: true, show: true},
+        {dryRun: true},
+        {startFailed: true},
+    ]) {
+        const gate = makeGate();
+        const dialog = makeDialog(Boolean(rerun));
+        let on = Boolean(initiallyOn);
+        let lookups = 0;
+        let subscribed;
+        let listener;
+        let deadline;
+        const watching = new Promise(resolve => { subscribed = resolve; });
+        const list = paired ? [{paired: true, reachable: false}] : [];
+        const devices = {available: daemon === 'running', list: daemon === 'late' ? [] : list};
+        const phone = {devices, status: {state: daemon === 'late' ? 'running' : daemon},
+            connect(signal, callback) {
+                assert(signal === 'changed', 'startup watches Phone Link changes');
+                listener = callback;
+                subscribed();
+                return 1;
+            },
+            disconnect() { listener = null; }};
+        Object.defineProperty(gate, 'dryRun', {value: Boolean(dryRun)});
+        gate.settings.get_boolean = key => key === 'phone-enabled' && on;
+        gate._writeChoices = value => { on = value.phone; };
+        gate._extension.featureReady = async name => {
+            assert(name === 'phone', 'setup waits for the Phone Link feature');
+            lookups++;
+            if (daemon === 'not loaded')
+                throw new Error('Phone Link failed to load');
+            return phone;
+        };
+        if (startFailed)
+            gate._turnOn = async ({result}) => { result.startFailed = true; };
+        const delay = gate._delay;
+        gate._delay = (operation, ms) => ms === 5000
+            ? new Promise(resolve => { deadline = resolve; }) : delay(operation, ms);
+        dialog._loginScreen = dialog._bootAnimation = () => false;
+        dialog._pendingPackages = () => [];
+        dialog._effectiveChoices = () => ({...choices, phone: selected, quickShare: false});
+        dialog._showPage = (page, _direction, model) => {
+            dialog._page = page;
+            dialog.phoneModel = model;
+        };
+        const work = run(gate, dialog);
+        if (['late', 'starting'].includes(daemon)) {
+            await watching;
+            assert(dialog._page === 'applying', 'setup keeps Applying open while waiting for Phone Link');
+            if (daemon === 'late') {
+                devices.available = true;
+                devices.list = list;
+                listener();
+            } else {
+                deadline();
+            }
+        }
+        await work;
+        assert(dialog._page === (show ? 'connectPhone' : 'done') &&
+            dialog.phoneModel === (show ? devices : null) && !listener && !gate._operation,
+        'a responding Phone Link opens pairing on first run or a rerun without a paired phone');
+        assert(lookups === Number(selected && !dryRun && !startFailed),
+            'skipped pages never check daemon readiness');
+    }
+
+    {
+        class Actor extends CheckActor {
+            visible = true;
+            add_child(child) { super.add_child(child); child.parent = this; }
+            get_first_child() { return this.children[0]; }
+            get_last_child() { return this.children.at(-1); }
+            set_style_class_name(style) { this.style_class = style; }
+            destroy_all_children() { this.children.splice(0).forEach(child => child.destroy()); }
+            destroy() {
+                this.destroy_all_children();
+                this.child?.destroy();
+                if (this.parent)
+                    this.parent.children = this.parent.children.filter(child => child !== this);
+                super.destroy();
+            }
+        }
+        class Spinner extends Actor {
+            play() { this.playing = true; }
+            stop() { this.playing = false; }
+            destroy() { this.stop(); super.destroy(); }
+        }
+        let serial = 0;
+        const timers = new Map();
+        const clock = {
+            PRIORITY_DEFAULT: 0, SOURCE_REMOVE: false, get_host_name: () => 'test-host',
+            timeout_add(_priority, ms, run) { timers.set(++serial, {ms, run}); return serial; },
+            source_remove(id) { assert(timers.delete(id), 'remove an active pairing timer'); },
+        };
+        const fire = ms => {
+            const [id, timer] = [...timers].find(([, timer]) => timer.ms === ms);
+            timers.delete(id);
+            assert(timer.run() === clock.SOURCE_REMOVE, 'pairing timers are one-shot');
+        };
+        const disconnect = {disconnectObject() {}};
+        const Main = {sessionMode: {currentMode: 'user'}, layoutManager: disconnect};
+        const sounds = [];
+        const muted = new Set();
+        const settings = {...disconnect, get_boolean: key => !muted.has(key)};
+        const shell = {display: {...disconnect, get_sound_player: () => ({play_from_theme: (...args) => sounds.push(args)})}};
+        const soundSource = source('lib/quickShareSounds.js').split('export function ')[1];
+        const playQuickShareSound = new Function('Gio', 'Main', 'global', 'notificationSoundsAllowed',
+            'themeSound', 'themeSoundPath', 'DISABLED', `return function ${soundSource}`)(
+            {Settings: class { get_boolean(key) { return settings.get_boolean(key); } }},
+            Main, shell, notificationSoundsAllowed, event => event, () => null, Symbol('disabled'));
+        class ModalDialogStub {
+            close(timestamp) {
+                assert(!this._phonePairing, 'the pairing page is cleared before the modal starts fading');
+                this.state = ModalDialog.State.CLOSING;
+                this.closeTimestamp = timestamp;
+            }
+        }
+        const deps = {GLib: clock, global: shell, Main, playQuickShareSound, OPT_PAGES, ModalDialogStub,
+            Animation: {Spinner}, SetupRowLayout: class {}, Atk: {StateType: {HORIZONTAL: 0}},
+            Clutter: {ActorAlign: {CENTER: 0}}, St: {Bin: Actor, Button: Actor, BoxLayout: Actor, Icon: Actor, Widget: Actor},
+            label: (text, style_class) => new Actor({text, style_class}), column: props => new Actor(props)};
+        const PairDialog = new Function(...Object.keys(deps), `return class extends ModalDialogStub {
+            ${pick('    close(timestamp)', '    _choiceAvailable(page)')}
+            ${pick('    _showPage(page, direction', '    _animationsEnabled()')}
+            ${pick('    _heading(parent, title)', '    _featurePage(')}
+            ${pick('    _button(', '    _openAccessibility(')}
+            ${pick('    _row(group,', '    _setChecked(')}
+            ${pick('    _connectPhonePage(devices)', '    _failedPage()')}
+            _scroll(child) { return child; }
+            _focus(actor) { this.focus = actor; }
+            _animationsEnabled() { return false; }
+            popModal() { this.popped = true; }
+            destroy() { this._cleanup(); this.contentLayout.destroy(); }
+        }`)(...Object.values(deps));
+        const reachable = {id: 'a', name: 'Phone', reachable: true, paired: false};
+        const open = (list, computerName = 'Computer') => {
+            const handlers = new Map();
+            const calls = [];
+            const devices = {list, computerName, handlers, calls,
+                connectObject(...args) {
+                    args.pop();
+                    for (let i = 0; i < args.length; i += 2)
+                        handlers.set(args[i], args[i + 1]);
+                },
+                disconnectObject() { handlers.clear(); },
+                emit(signal = 'changed') { handlers.get(signal)?.(); },
+                pair(id, onFailure) { calls.push({method: 'pair', id, onFailure}); return true; },
+                acceptPair(id, key, onFailure) { calls.push({method: 'acceptPair', id, key, onFailure}); return true; },
+                cancelPair(id, onFailure, key) {
+                    calls.push({method: 'cancelPair', id, onFailure, key});
+                    this.list = this.list.map(device => device.id === id && device.pairing?.state === 'outgoing'
+                        ? {...device, pairing: null} : device);
+                    return true;
+                }};
+            const gate = makeGate(gateClass({Main}));
+            gate.settings.disconnectObject = () => {};
+            const dialog = gate._dialog = Object.assign(new PairDialog(), {_gate: gate, _settings: settings,
+                contentLayout: new Actor(), dialogLayout: {}, _dotPages: [],
+                _shellStyle: disconnect, _desktopSettings: disconnect, _theme: disconnect,
+                _result: {items: [], installed: new Set()}});
+            dialog._showPage('connectPhone', 0, devices);
+            return {dialog, gate, devices, page: dialog._phonePairing};
+        };
+        const press = button => { if (button.reactive) button.activate(); };
+        const failureSound = [['quick-share-failed', 'Swoop Share', null]];
+        let {dialog, page, devices} = open([reachable, {id: 'b', name: 'Paired', paired: true},
+            {id: 'c', name: 'Away', reachable: false, paired: false}]);
+        assert(dialog.dialogLayout.accessible_name === 'Connect your phone' && page.next.reactive && page.rows.size === 1 &&
+            page.body.text === 'Open KDE Connect on your phone and tap Computer. Your phone and computer need to be on the same Wi-Fi.',
+        'the page names this computer and lists only reachable unpaired devices');
+        dialog.destroy();
+        ({dialog, page, devices} = open([reachable]));
+        const view = page.rows.get('a');
+        assert(!page.next.reactive && !page.next.can_focus && dialog.focus.label === 'Skip' && dialog.focus.reactive,
+            'Next is initially insensitive and Skip is always available');
+        press(page.next);
+        assert(dialog._page === 'connectPhone', 'an insensitive Next cannot leave the page');
+        press(view.row);
+        const spinner = view.spinner;
+        assert(view.status.text === 'Tap Pair on your phone' && spinner.playing &&
+            devices.calls[0]?.method === 'pair' && devices.calls[0].id === 'a',
+            'tapping the row requests pairing and starts its spinner');
+        devices.list = [{...reachable, paired: true}];
+        devices.emit();
+        assert(page.next.reactive && page.next.can_focus && view.status.text === 'Connected' && view.check.visible &&
+            view.check.style_class.includes('andromeda-setup-status-ok') && spinner.destroyed && !sounds.length,
+        'pairing success stops the spinner, shows the green check and enables Next without a sound');
+        press(page.next);
+        assert(dialog._page === 'done' && !devices.handlers.size && !timers.size, 'Next opens Done and releases page work');
+        dialog.destroy();
+
+        const incoming = {...reachable, pairing: {state: 'incoming', key: 'Verification key: 1a2b3c4d'}};
+        const outgoing = {...reachable, pairing: {...incoming.pairing, state: 'outgoing'}};
+        const newIncoming = {...incoming, pairing: {...incoming.pairing, key: 'Verification key: a1b2c3d4'}};
+        ({dialog, page, devices} = open([{...incoming, pairing: {state: 'incoming', key: ''}}]));
+        const waiting = page.rows.get('a');
+        const [waitingReject, waitingAccept] = waiting.actions.children;
+        assert(waiting.actions.visible && waiting.status.text === 'Wants to pair' &&
+            !waitingReject.reactive && !waitingReject.can_focus && !waitingAccept.reactive && !waitingAccept.can_focus,
+        'setup pairing actions stay insensitive when PairState arrives before VerificationKey');
+        [waitingReject, waitingAccept].forEach(press);
+        assert(!devices.calls.length, 'setup cannot reject or accept an incoming request without a key');
+        devices.list = [incoming];
+        devices.emit();
+        assert(waitingReject.reactive && waitingReject.can_focus && waitingAccept.reactive && waitingAccept.can_focus,
+            'setup enables both pairing actions when the key arrives');
+        dialog.destroy();
+
+        for (const response of ['accept', 'refused', 'reject', 'withdrawn']) {
+            ({dialog, page, devices} = open([reachable]));
+            const view = page.rows.get('a');
+            devices.list = [response === 'withdrawn'
+                ? {...incoming, pairing: {...incoming.pairing, key: 'raw-key'}} : incoming];
+            devices.emit('pairing-changed');
+            const [reject, accept] = view.actions.children;
+            const key = response === 'withdrawn' ? 'raw-key' : '1a2b 3c4d';
+            assert(view.status.visible && view.status.text === `Wants to pair · Key ${key}` && view.actions.visible &&
+                reject.label === 'Reject' && reject.accessible_name === 'Reject' && reject.can_focus &&
+                accept.label === 'Accept' && accept.accessible_name === 'Accept' && accept.can_focus &&
+                !view.row.reactive && !view.row.can_focus, 'incoming requests show the key and focusable actions');
+            press(view.row);
+            assert(!devices.calls.length, 'the incoming row cannot start a new outgoing request');
+            if (response === 'accept' || response === 'refused') {
+                press(accept);
+                const [call] = devices.calls;
+                const spinner = view.spinner;
+                assert(devices.calls.length === 1 && call.method === 'acceptPair' && call.id === 'a' &&
+                    call.key === incoming.pairing.key && view.status.text === 'Tap Pair on your phone' &&
+                    !view.actions.visible && spinner.playing && [...timers.values()].some(timer => timer.ms === 30000),
+                'Accept passes the full key and starts the same timed attempt as outgoing pairing');
+                devices.emit();
+                assert(spinner.playing && !sounds.length, 'an accepted request stays pending while still incoming');
+                const paired = response === 'accept';
+                devices.list = [{...reachable, paired}];
+                devices.emit('pairing-changed');
+                devices.emit();
+                assert(view.status.text === (paired ? 'Connected' : "Couldn't pair") && page.next.reactive === paired &&
+                    view.check.visible === paired && view.retry.visible === !paired && spinner.destroyed &&
+                    ![...timers.values()].some(timer => timer.ms === 30000) &&
+                    JSON.stringify(sounds.splice(0)) === JSON.stringify(paired ? [] : failureSound),
+                'accepted incoming pairing resolves on success or refusal, sounding only once on refusal');
+            } else {
+                if (response === 'reject') {
+                    press(reject);
+                    assert(devices.calls.length === 1 && devices.calls[0].method === 'cancelPair' &&
+                        devices.calls[0].id === 'a' && devices.calls[0].key === incoming.pairing.key &&
+                        !view.actions.visible && !view.status.visible,
+                    'setup Reject passes the rendered key and hides that request before the daemon updates its state');
+                }
+                devices.list = [reachable];
+                devices.emit('pairing-changed');
+                assert(!view.status.visible && !view.actions.visible && !view.retry.visible && view.row.reactive &&
+                    !view.spinner && !sounds.length && devices.calls.length === Number(response === 'reject'),
+                'rejecting or withdrawing an incoming request restores the idle row silently');
+            }
+            dialog.destroy();
+        }
+
+        for (const [original, replacement, notify, key] of [
+            [incoming, newIncoming, true, 'a1b2 c3d4'],
+            [outgoing, incoming, true, '1a2b 3c4d'],
+            [incoming, newIncoming, false, 'a1b2 c3d4'],
+        ]) {
+            ({dialog, page, devices} = open([original === outgoing ? reachable : original]));
+            const view = page.rows.get('a');
+            press(original === outgoing ? view.row : view.actions.children[1]);
+            devices.list = [original];
+            devices.emit('pairing-changed');
+            const spinner = view.spinner;
+            const oldTimer = [...timers.values()].find(timer => timer.ms === 30000).run;
+            devices.list = [replacement];
+            if (notify) {
+                devices.emit('pairing-changed');
+                oldTimer();
+            } else {
+                fire(30000);
+            }
+            assert(spinner.destroyed && !view.attempt && ![...timers.values()].some(timer => timer.ms === 30000) &&
+                view.actions.visible && view.status.text === `Wants to pair · Key ${key}` && !view.retry.visible &&
+                devices.calls.length === 1 && JSON.stringify(sounds.splice(0)) === JSON.stringify(failureSound),
+            'a replacement ends the old attempt and its timer leaves the new incoming request alone');
+            dialog.destroy();
+        }
+
+        ({dialog, page, devices} = open([incoming]));
+        const accepting = page.rows.get('a');
+        press(accepting.actions.children[1]);
+        const acceptFailure = devices.calls[0].onFailure;
+        acceptFailure();
+        assert(accepting.status.text === "Couldn't pair" && !accepting.spinner &&
+            ![...timers.values()].some(timer => timer.ms === 30000) &&
+            JSON.stringify(sounds.splice(0)) === JSON.stringify(failureSound),
+        'AcceptPair error immediately ends the attempt with one failure sound');
+        acceptFailure();
+        devices.emit();
+        assert(accepting.actions.visible && !accepting.retry.visible && accepting.verification.visible &&
+            accepting.verification.text === 'Wants to pair · Key 1a2b 3c4d' && !sounds.length,
+        'the same incoming request can still be accepted or rejected after an AcceptPair error');
+        dialog.destroy();
+
+        ({dialog, page, devices} = open([incoming]));
+        const rejecting = page.rows.get('a');
+        press(rejecting.actions.children[0]);
+        assert(!rejecting.actions.visible, 'Reject dismisses the incoming request while the call is pending');
+        devices.calls[0].onFailure();
+        assert(rejecting.actions.visible && rejecting.status.text === 'Wants to pair · Key 1a2b 3c4d' &&
+            !rejecting.retry.visible && !sounds.length, 'RejectPair error silently restores the same incoming request');
+        press(rejecting.actions.children[0]);
+        devices.list = [newIncoming];
+        devices.emit('pairing-changed');
+        press(rejecting.actions.children[0]);
+        devices.calls[1].onFailure();
+        assert(!rejecting.actions.visible && !sounds.length, 'a late RejectPair error leaves a newer rejection alone');
+        dialog.destroy();
+
+        for (const failure of ['timeout', 'early timeout', 'refused', 'error']) {
+            for (const mute of [null, 'notification-sounds-enabled', 'event-sounds']) {
+                muted.clear();
+                if (mute)
+                    muted.add(mute);
+                ({dialog, page, devices} = open([reachable]));
+                const view = page.rows.get('a');
+                press(view.row);
+                const spinner = view.spinner;
+                const [{onFailure}] = devices.calls;
+                if (failure === 'timeout' || failure === 'early timeout') {
+                    if (failure === 'timeout') {
+                        devices.list = [{...outgoing, pairing: {...outgoing.pairing, key: ''}}];
+                        devices.emit('pairing-changed');
+                        devices.list = [outgoing];
+                        devices.emit();
+                    }
+                    const cancelPair = devices.cancelPair.bind(devices);
+                    devices.cancelPair = id => {
+                        assert(view.status.text === 'Tap Pair on your phone' && spinner.playing && !sounds.length,
+                            'the deadline cancels the phone prompt before showing failure or playing a sound');
+                        return cancelPair(id);
+                    };
+                    fire(30000);
+                    devices.cancelPair = cancelPair;
+                    assert(devices.calls[1]?.method === 'cancelPair' && devices.calls[1].id === 'a',
+                        'the deadline cancels the attempted device');
+                } else if (failure === 'refused') {
+                    devices.list = [outgoing];
+                    devices.emit('pairing-changed');
+                    devices.list = [reachable];
+                    devices.emit('pairing-changed');
+                } else {
+                    onFailure();
+                }
+                onFailure();
+                devices.emit();
+                assert(view.status.text === "Couldn't pair" && view.retry.visible && view.retry.text === 'Try again' &&
+                    spinner.destroyed && !page.next.reactive &&
+                    JSON.stringify(sounds.splice(0)) === JSON.stringify(mute ? [] : failureSound),
+                `${failure} shows Try again and plays the failure sound once if enabled`);
+                const requestCount = devices.calls.length;
+                press(view.row);
+                onFailure();
+                assert(devices.calls.length === requestCount + 1 && view.status.text === 'Tap Pair on your phone' && !sounds.length,
+                    'Try again begins a new attempt and ignores callbacks from the earlier one');
+                const pending = view.spinner;
+                const retryFailure = devices.calls.at(-1).onFailure;
+                press(dialog._footer.children.find(child => child.label === 'Skip'));
+                retryFailure();
+                assert(dialog._page === 'done' && pending.destroyed && !devices.handlers.size && !timers.size &&
+                    devices.calls.at(-1).method === 'cancelPair' && !sounds.length,
+                'Skip reaches Done during pairing and cancels the request, sources, signals, spinner and late sound');
+                dialog.destroy();
+            }
+        }
+        muted.clear();
+
+        for (const [initial, pending, current, cancels] of [
+            [reachable, reachable, reachable, 1],
+            [reachable, {...outgoing, pairing: {...outgoing.pairing, key: ''}}, outgoing, 1],
+            [reachable, outgoing, outgoing, 1],
+            [reachable, outgoing, incoming, 0],
+            [reachable, outgoing, {...newIncoming, pairing: {...newIncoming.pairing, state: 'outgoing'}}, 0],
+            [incoming, incoming, incoming, 0],
+            [outgoing, outgoing, outgoing, 0],
+        ]) {
+            ({dialog, page, devices} = open([initial]));
+            const view = page.rows.get('a');
+            press(initial === incoming ? view.actions.children[1] : view.row);
+            devices.list = [pending];
+            devices.emit('pairing-changed');
+            // Skip can run before a queued model update reaches the page.
+            devices.list = [current];
+            press(dialog._footer.children.find(child => child.label === 'Skip'));
+            assert(dialog._page === 'done' && devices.calls.filter(call => call.method === 'cancelPair').length === cancels &&
+                !devices.handlers.size && !timers.size && !sounds.length,
+            'Skip silently cancels an outgoing request started here before publication or while its identity still matches');
+            dialog.destroy();
+        }
+
+        for (const alreadyFailed of [true, false]) {
+            ({dialog, page, devices} = open([reachable]));
+            const view = page.rows.get('a');
+            press(view.row);
+            const spinner = view.spinner;
+            const [{onFailure}] = devices.calls;
+            if (alreadyFailed)
+                onFailure();
+            fire(20000);
+            assert(!page.hint.visible, 'a reachable device hides the discovery hint even after failure');
+            devices.list = alreadyFailed ? [{...reachable, reachable: false}] : [];
+            devices.emit();
+            onFailure();
+            assert(!page.rows.size && view.row.destroyed && spinner.destroyed && !page.list.visible && page.hint.visible &&
+                !timers.size && JSON.stringify(sounds.splice(0)) === JSON.stringify(failureSound),
+            'an unreachable or missing device loses its row and retry, with one sound for its failed attempt');
+            dialog.destroy();
+        }
+
+        ({dialog, page, devices} = open([], ''));
+        assert(page.body.text.includes('tap test-host.') && !page.hint.visible, 'the hostname is the fallback and the hint waits');
+        fire(20000);
+        assert(page.hint.visible && page.hint.text === "Make sure KDE Connect is open on your phone and it's on the same Wi-Fi." &&
+            !sounds.length, 'the 20-second discovery hint is silent');
+        devices.list = [reachable];
+        devices.emit();
+        assert(!page.hint.visible && page.rows.has('a'), 'discovery signals replace the hint with the nearby row');
+        dialog.destroy();
+        assert(!devices.handlers.size && !timers.size, 'destroying the dialog disconnects its device model');
+
+        ({dialog, page, devices} = open([reachable]));
+        const closing = page.rows.get('a');
+        press(closing.row);
+        devices.list = [outgoing];
+        devices.emit('pairing-changed');
+        const lateSync = devices.handlers.get('pairing-changed');
+        const lateTimeout = [...timers.values()].find(timer => timer.ms === 30000).run;
+        dialog.close(42);
+        assert(dialog.state === ModalDialog.State.CLOSING && dialog.closeTimestamp === 42 &&
+            !devices.handlers.size && !timers.size && !closing.spinner.playing && devices.calls[1]?.method === 'cancelPair',
+        'close releases signals and both timers and stops the spinner before destroy');
+        devices.list = [reachable];
+        devices.emit('pairing-changed');
+        lateSync();
+        lateTimeout();
+        devices.calls[0].onFailure();
+        press(dialog._footer.children.find(child => child.label === 'Skip'));
+        assert(dialog._page === 'connectPhone' && closing.status.text === 'Tap Pair on your phone' &&
+            !closing.retry.visible && devices.calls.length === 2 && !sounds.length,
+        'late refusal, timeout and navigation have no effects during close');
+        dialog.destroy();
+
+        for (const disable of [false, true]) {
+            const active = open([reachable]);
+            const pending = active.page.rows.get('a');
+            press(pending.row);
+            const runningSpinner = pending.spinner;
+            if (disable)
+                active.gate.destroy();
+            else
+                active.dialog.destroy();
+            active.devices.calls[0].onFailure();
+            assert(Boolean(active.dialog.popped) === disable && runningSpinner.destroyed && !active.devices.handlers.size &&
+                !timers.size && !sounds.length, 'destroy and disable tear down active pairing and ignore late failure callbacks');
+        }
+    }
+    print('Setup: Connect your phone routing, pairing, sounds, hint, navigation and teardown PASS');
+
+    const gate = makeGate();
+    const helper = gate._helper;
+    const calls = [];
+    let visibilityWrites = 0;
+    gate._extension.setSetupQuickShareVisibility = () => {
+        visibilityWrites++;
+        return true;
+    };
+    let output = fake(['STEP login', 'FAIL login Simulated failure',
+        'STEP packages', 'FAIL packages chromium: No internet connection', 'STEP plymouth', 'OK plymouth']);
+    gate._helper = (operation, argv) => {
+        calls.push(argv);
+        return helper.call(gate, operation, output);
+    };
+    const dialog = Object.assign(new Pages(), makeDialog(), {
+        _body: new CheckActor(), _gate: gate, dialogLayout: {}, _actions() {},
+    });
+    await run(gate, dialog);
+    const result = dialog._result;
+    assert(dialog._page === 'done' && gate.events.join(',') === 'ready,finished,turn-on' &&
+        result.installed.has('plymouth') && !result.installed.has('login') && result.filesNote === 'Files note' &&
+        dialog._stepCount.text === '5 of 5' && dialog._meter.progress === 1 &&
+        gate.captured.steps[1].text === 'Installing Tesseract, Chromium' &&
+        gate.captured.cancellable.is_cancelled() && !gate.captured.timeline && !gate._operation,
+    'helper failures advance through local setup and in-place startup, then release the runner');
+    const [login, packages] = result.items;
+    assert(login.steps.join() === 'login' && login.detail === 'Simulated failure' &&
+        packages.title === "Chromium wasn't installed" && packages.detail === 'No internet connection' &&
+        packages.packages.join() === 'chromium', 'Done reports each problem and keeps only failed package ids');
+    dialog._donePage();
+    const rows = dialog._body.children.find(child => child.style_class === 'andromeda-setup-rows');
+    const retry = dialog._body.children.filter(child => child.label === 'Try again');
+    assert(rows.children.length === 2 && retry.length === 1 &&
+        dialog._body.children.indexOf(retry[0]) === dialog._body.children.indexOf(rows) + 1,
+    'Done shows one Try again button below two failed helper rows');
+    output = fake(['STEP login', 'WARN login sound theme: Could not install sound', 'STEP packages', 'OK packages']);
+    await run(gate, dialog, retry[0].activate);
+    assert(calls.length === 2 && calls[1].filter(arg => arg.startsWith('--')).join() === '--login,--packages=chromium' &&
+        gate.captured.steps.map(step => step.name).join() === 'login,packages' &&
+        gate.events.join(',') === 'ready,finished,turn-on,refresh-glint',
+    'Try again retries both failed steps in one helper call and refreshes Glint after installing Chromium');
+    assert(result.items.length === 1 && result.items[0].title === "The login screen sound theme wasn't installed" &&
+        result.installed.has('login') && visibilityWrites === 1,
+    'a login sound warning retains the retry, and helper retries leave Quick Share visibility alone');
+
+    for (const status of [126, 127]) {
+        const gate = makeGate();
+        const dialog = makeDialog();
+        gate._helper = operation => helper.call(gate, operation, ['/bin/sh', '-c', `exit ${status}`]);
+        await run(gate, dialog);
+        const [item] = dialog._result.items;
+        assert(dialog._page === 'done' && dialog._result.items.length === 1 &&
+            item.steps.join() === 'login,packages,plymouth' && gate.events.includes('turn-on'),
+        'a denied password groups every missed admin step into one retry and still turns on');
+        gate._helper = operation => helper.call(gate, operation, fake([
+            'STEP login', 'OK login', 'STEP packages', 'OK packages', 'STEP plymouth', 'OK plymouth',
+        ]));
+        await run(gate, dialog, () => gate.restart(dialog, [item]));
+        assert(!dialog._result.items.length && gate.captured.steps.length === 3 && gate.events.filter(event =>
+            event === 'turn-on').length === 1, 'the password retry runs only the missed admin steps');
+    }
+
+    for (const error of [new Error('Runtime import failed'),
+        Object.assign(new Error('Feature failed'), {features: ['taskbar', 'phone']}), null]) {
+        const gate = makeGate();
+        const dialog = makeDialog();
+        dialog._loginScreen = dialog._bootAnimation = () => false;
+        dialog._pendingPackages = () => [];
+        const delay = gate._delay;
+        gate._delay = (operation, ms) => {
+            if (ms === 0)
+                gate.events.push('idle');
+            return ms === 20000 && error === null ? Promise.resolve() : delay(operation, ms);
+        };
+        gate._extension.startSetupRuntime = async () => {
+            gate.events.push('turn-on');
+            if (error)
+                throw error;
+            await new Promise(() => {});
+        };
+        await run(gate, dialog);
+        const partial = Boolean(error?.features);
+        assert(dialog._page === 'done' && gate.events.join(',') ===
+            `ready,idle,finished,idle,turn-on${partial ? '' : ',stop'}` &&
+            (partial ? !dialog._result.startFailed && dialog._result.items[0].title === "Some parts didn't start: taskbar, phone" &&
+                !dialog._result.items[0].steps : dialog._result.startFailed),
+        'startup failures keep Done open, feature failures are reported, and startup times out after 20 seconds');
+    }
+
+    for (const failure of [false, true]) {
+        const gate = makeGate();
+        const dialog = makeDialog(true);
+        dialog._loginScreen = dialog._bootAnimation = () => false;
+        gate._helper = operation => helper.call(gate, operation,
+            fake(['STEP packages', failure ? 'FAIL packages Package manager failed' : 'OK packages']));
+        await run(gate, dialog);
+        gate.reboot(dialog);
+        assert(dialog._page === 'done' && gate.events.join(',') === 'save-rerun,refresh-glint' &&
+            gate.captured.steps.map(step => step.name).join() === 'packages' &&
+            dialog._result.items.length === Number(failure), 'rerun saves on Done and refreshes Glint without rebooting');
+        if (failure) {
+            gate._helper = operation => helper.call(gate, operation, fake(['STEP packages', 'OK packages']));
+            await run(gate, dialog, () => gate.restart(dialog, dialog._result.items));
+            gate.reboot(dialog);
+            assert(!dialog._result.items.length && gate.events.join(',') === 'save-rerun,refresh-glint,refresh-glint',
+                'retrying a rerun refreshes Glint and keeps reboot unavailable');
+        }
+    }
+
+    const emptyRerun = makeGate();
+    const emptyDialog = makeDialog(true);
+    emptyDialog._loginScreen = emptyDialog._bootAnimation = () => false;
+    emptyDialog._pendingPackages = () => [];
+    await run(emptyRerun, emptyDialog);
+    assert(emptyDialog._page === 'done' && !emptyRerun.captured.steps.length &&
+        emptyRerun.events.join() === 'save-rerun', 'rerun without outstanding work goes straight to Done');
+
+    for (const [rerun, value, outcome] of [[false, 'everyone', true], [true, 'hidden', false],
+        [true, 'everyone', new Error('Quick Share unavailable')]]) {
+        const gate = makeGate();
+        const dialog = Object.assign(new Pages(), makeDialog(rerun), {
+            _body: new CheckActor(), _gate: gate, dialogLayout: {}, _actions() {},
+            _loginScreen: () => false, _bootAnimation: () => false, _pendingPackages: () => [],
+            _effectiveChoices: () => ({...choices, quickShareVisibility: value}),
+        });
+        let complete;
+        let started;
+        const writing = new Promise(resolve => { started = resolve; });
+        gate._extension.setSetupQuickShareVisibility = (visibility, cancellable) => {
+            assert(!cancellable.is_cancelled(), 'setup is active while saving visibility');
+            gate.events.push(`visibility=${visibility}`);
+            return new Promise((resolve, reject) => {
+                complete = () => outcome instanceof Error ? reject(outcome) : resolve(outcome);
+                started();
+            });
+        };
+        const running = run(gate, dialog);
+        await writing;
+        assert(dialog._page === 'applying' && gate.events.join() ===
+            `${rerun ? 'save-rerun' : 'ready,finished,turn-on'},visibility=${value}`,
+        'visibility is saved on Applying, including a rerun with no helper steps, so Back is unavailable');
+        complete();
+        await running;
+        assert(dialog._page === 'done' && !dialog._result.startFailed, 'visibility cannot fail setup');
+        const [item] = dialog._result.items;
+        if (outcome === true) {
+            assert(!item, 'visibility success needs no report');
+        } else {
+            assert(item.title === "Swoop Share visibility wasn't set" && !item.steps,
+                'visibility failures appear in Done without helper steps');
+            dialog._donePage();
+            assert(!dialog._body.children.some(child => child.label === 'Try again'),
+                'a visibility-only report does not offer Try again');
+        }
+    }
+    const optedOut = makeGate();
+    const optedOutDialog = makeDialog(true);
+    optedOutDialog._loginScreen = optedOutDialog._bootAnimation = () => false;
+    optedOutDialog._pendingPackages = () => [];
+    optedOutDialog._effectiveChoices = () => ({...choices, quickShare: false});
+    optedOut._extension.setSetupQuickShareVisibility = () => optedOut.events.push('unexpected visibility write');
+    await run(optedOut, optedOutDialog);
+    assert(optedOut.events.join() === 'save-rerun', 'opting out does not start Quick Share to write visibility');
+    print('Setup: Quick Share visibility ordering, rerun, opt-out, and report PASS');
+
+    const broken = makeGate(gateClass({adminArgv: makeAdminArgv(() => { throw new Error('Damaged helper'); })}));
+    const brokenDialog = makeDialog();
+    await run(broken, brokenDialog);
+    assert(brokenDialog._page === 'done' && brokenDialog._result.items.length === 3 &&
+        brokenDialog._result.items.every(item => item.detail === new AdminHelperError().message) &&
+        broken.events.includes('turn-on'), 'a damaged helper reports every skipped admin step and setup continues');
+
+    const incomplete = makeGate();
+    incomplete._helper = operation => helper.call(incomplete, operation, fake(['STEP login', 'OK login']));
+    const incompleteDialog = makeDialog();
+    await run(incomplete, incompleteDialog);
+    assert(incompleteDialog._result.items.flatMap(item => item.steps).join() === 'packages,plymouth' &&
+        incomplete.events.includes('turn-on'), 'an incomplete protocol reports the missing steps and allows startup');
+    const pendingGate = makeGate();
+    const pendingDialog = makeDialog();
+    pendingGate._run = () => Promise.resolve();
+    pendingGate.restart(pendingDialog);
+    const pending = pendingGate._helper(pendingGate._operation, ['/bin/cat']);
+    pendingGate.cancel();
+    let cancelled = false;
+    try {
+        await pending;
+    } catch (error) {
+        cancelled = error.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED);
+    }
+    assert(cancelled && !pendingGate._operation, 'disable must cancel a pending pipe read and process wait');
+
+    for (const locked of [['phone-enabled', 'drawer-web-suggestions'], ['setup-choices'], ['setup-stage']]) {
+        const gate = makeGate();
+        const checked = [];
+        gate.settings.is_writable = key => {
+            checked.push(key);
+            return !locked.includes(key);
+        };
+        const dialog = makeDialog();
+        await run(gate, dialog);
+        assert(dialog._page === 'failed' && dialog._failure.what === 'Andromeda' &&
+            locked.every(key => dialog._failure.message.includes(key)) &&
+            checked.join(',') === [...Object.keys(defaults), 'setup-choices', 'setup-stage'].join(',') &&
+            !gate.events.length && !gate._operation, 'locked settings fail before any setup work');
+    }
+
+    const dryGLib = new Proxy(GLib, {get(target, key) {
+        return key === 'getenv' ? name => ({
+            ANDROMEDA_SETUP_DRY_RUN: '1', ANDROMEDA_SETUP_DRY_RUN_FAIL: 'login',
+        })[name] : target[key];
+    }});
+    const dryLines = [];
+    const dryGate = makeGate(gateClass({GLib: dryGLib,
+        console: {log: line => dryLines.push(line), warn: line => dryLines.push(line)}}));
+    const dryDialog = makeDialog();
+    dryDialog._wifiDirectStep = () => true;
+    await run(dryGate, dryDialog);
+    assert(dryDialog._page === 'done' && dryDialog._result.items[0].steps.join() === 'login' &&
+        dryDialog._result.installed.has('plymouth') && dryGate.events.includes('turn-on') &&
+        dryLines[0].includes('--wifi-direct'), 'dry run simulates a helper failure and turns on in place');
+    const setupCalls = [];
+    const combined = makeGate(gateClass({
+        adminArgv: (_path, action, ...flags) => {
+            setupCalls.push([action, ...flags]);
+            return fake(['STEP wifi-direct', 'OK wifi-direct', 'STEP login', 'OK login',
+                'STEP packages', 'OK packages', 'STEP plymouth', 'OK plymouth']);
+        },
+    }));
+    const all = makeDialog();
+    all._wifiDirectStep = () => true;
+    await run(combined, all);
+    assert(setupCalls.length === 1 && setupCalls[0].join(' ') ===
+        'setup --wifi-direct --login --packages=tesseract,chromium --plymouth hide-volume=false' &&
+        combined.captured.reported.has('wifi-direct') && !all._result.items.length,
+    'One setup helper call grants Wi-Fi Direct and runs the other admin steps');
+    print('Setup: independent helper reports, scoped retries, startup, timeout, rerun and locked settings PASS');
+
+    let filesApp = null;
+    const filesSpawns = [];
+    const FilesGate = gateClass({
+        Shell: {AppSystem: {get_default: () => ({lookup_app: id => {
+            assert(id === 'org.gnome.Nautilus.desktop', 'Files lookup uses its desktop app ID');
+            return filesApp;
+        }})}},
+        GLib: {find_program_in_path: () => '/bin/nautilus'},
+        Gio: {Subprocess: {new: argv => filesSpawns.push(argv)}, SubprocessFlags: Gio.SubprocessFlags},
+    });
+    const filesGate = new FilesGate({}, {}, {});
+    assert(filesGate._refreshFiles({}) === null && !filesSpawns.length, 'an unknown Files app cannot be stopped');
+    filesApp = {get_windows: () => [{}]};
+    assert(filesGate._refreshFiles({}) === "Close and reopen Files to see Andromeda's additions." &&
+        !filesSpawns.length, 'an open Files window gets the Done note without a quit request');
+    filesApp.get_windows = () => [];
+    filesGate._refreshFiles({dryRun: true});
+    assert(!filesSpawns.length && filesGate._refreshFiles({}) === null && filesSpawns[0].join() === 'nautilus,-q',
+        'only a real run with no Files windows requests a quit');
+
+    const sources = new Map();
+    let nextSource = 1;
+    const addSource = (_priority, callback) => {
+        const id = nextSource++;
+        sources.set(id, callback);
+        return id;
+    };
+    const dispatch = id => {
+        const callback = sources.get(id);
+        sources.delete(id);
+        callback();
+    };
+    const main = {sessionMode: {currentMode: 'user'}, panel: {addToStatusArea() {}},
+        layoutManager: {disconnectObject() {}}};
+    class Button {
+        show() { this.visible = true; }
+        hide() { this.visible = false; }
+        destroy() { this.destroyed = true; }
+    }
+    let opened = 0;
+    class Dialog {
+        constructor(_state, gate) { this.gate = gate; }
+        connectObject(_signal, callback) { this.onDestroy = callback; }
+        open() { opened++; return true; }
+        popModal() { this.popped = true; }
+        destroy() { this.gate.cancel(); this.destroyed = true; this.onDestroy(); }
+    }
+    const sessionGateClass = main => new Function('Gio', 'GLib', 'Main', 'SetupButton', 'SetupDialog', 'MessageTray',
+        `let notifiedThisRun = false;\n${gateSource}`)(Gio,
+        new Proxy(GLib, {get(target, key) {
+            return {idle_add: addSource, timeout_add: (priority, _ms, callback) => addSource(priority, callback),
+                source_remove: id => sources.delete(id)}[key] ?? target[key];
+        }}), main, Button, Dialog, {NotificationDestroyedReason: {SOURCE_CLOSED: 0}});
+    const SessionGate = sessionGateClass(main);
+    const sessionGate = new SessionGate({}, {get_string: () => 'ready', connectObject() {}, disconnectObject() {}}, {});
+    let notifications = 0;
+    sessionGate._notify = () => {
+        notifications++;
+        sessionGate._source = {addNotification() {}, destroy() { sessionGate._source = null; }};
+        return {connectObject() {}, addAction() {}};
+    };
+    sessionGate.enable();
+    dispatch(sessionGate._notificationIdle);
+    assert(sessionGate._panel.visible && notifications === 1, 'user mode must show the pill and notify once');
+    sessionGate._queueDialog();
+    main.sessionMode.currentMode = 'unlock-dialog';
+    dispatch(sessionGate._openTimeout);
+    assert(!opened && !sessionGate._dialog, 'a queued open must recheck the mode even before the updated listener runs');
+    main.sessionMode.currentMode = 'user';
+    sessionGate._queueDialog();
+    main.sessionMode.currentMode = 'unlock-dialog';
+    sessionGate.syncSessionMode();
+    sessionGate._queueDialog();
+    assert(!sessionGate._panel.visible && !sessionGate._openTimeout && !sources.size && !opened,
+        'locking must remove pending opens and make new dialog requests no-ops');
+    for (const [started, dryRun] of [[false, false], [true, true], [true, false]]) {
+        main.sessionMode.currentMode = 'user';
+        sessionGate.syncSessionMode();
+        sessionGate._queueDialog();
+        dispatch(sessionGate._openTimeout);
+        const dialog = sessionGate._dialog;
+        let killed = false;
+        const operation = {dialog, started, dryRun, cancellable: new Gio.Cancellable(), waits: new Map(),
+            process: {force_exit() { killed = true; }}, timeline: new Timeline()};
+        operation.timeline.start();
+        sessionGate._operation = operation;
+        const waiting = sessionGate._delay(operation, 60000);
+        main.sessionMode.currentMode = 'unlock-dialog';
+        sessionGate.syncSessionMode();
+        const preserved = started && !dryRun;
+        assert(!sessionGate._panel.visible && (preserved
+            ? sessionGate._operation === operation && sessionGate._dialog === dialog &&
+                !operation.cancellable.is_cancelled() && operation.timeline.running && !killed
+            : !sessionGate._operation && !sessionGate._dialog && dialog.destroyed && dialog.popped &&
+                operation.cancellable.is_cancelled() && !operation.timeline && !operation.waits.size && killed),
+        'lock must cancel authentication and fake steps, but preserve real Applying work');
+        main.sessionMode.currentMode = 'user';
+        sessionGate.syncSessionMode();
+        assert(sessionGate._panel.visible && notifications === 1, 'unlock must restore the pill without notifying again');
+        if (preserved)
+            sessionGate.destroy();
+        await waiting;
+    }
+    assert(!sources.size && !sessionGate._dialog && !sessionGate._panel && !sessionGate._operation,
+        'disable must release even preserved real work and every queued source');
+    assert(!/^import .*from '(?!gi:\/\/(?:Gio|GLib)')/m.test(source('lib/compatibility.js')),
+        'compatibility must import only Gio and GLib');
+    const directory = GLib.dir_make_tmp('andromeda-setup-test-XXXXXX');
+    try {
+        GLib.file_set_contents(`${directory}/test.gschema.xml`, `<schemalist>
+            <schema id="org.gnome.Andromeda.SetupTest" path="/org/gnome/andromeda-setup-test/">
+                <key name="setup-stage" type="s"><default>'new'</default></key>
+                <key name="setup-choices" type="s"><default>''</default></key>
+                <key name="themed-icons" type="b"><default>false</default></key>
+                <key name="cursor-theme-original" type="s"><default>''</default></key>
+                <key name="desktop-icons-enabled" type="b"><default>false</default></key>
+                <key name="files-computer-enabled" type="b"><default>true</default></key>
+                ${Object.keys(defaults).map(key => `<key name="${key}" type="b"><default>${defaults[key]}</default></key>`).join('')}
+            </schema></schemalist>`);
+        Gio.Subprocess.new(['glib-compile-schemas', '--strict', directory], Gio.SubprocessFlags.NONE).wait_check(null);
+        const schema = Gio.SettingsSchemaSource.new_from_directory(directory, null, false)
+            .lookup('org.gnome.Andromeda.SetupTest', false);
+        const backend = Gio.memory_settings_backend_new();
+        const stored = new Gio.Settings({settings_schema: schema, backend});
+        let blockedKey = 'setup-stage';
+        const memoryGio = new Proxy(Gio, {get(target, key) {
+            if (key !== 'Settings')
+                return target[key];
+            return function (params) {
+                const settings = new Gio.Settings({...params, backend});
+                settings.is_writable = key => key !== blockedKey;
+                return settings;
+            };
+        }});
+        const filesCalls = [];
+        let cursorInstalled = false;
+        const filesGLib = new Proxy(GLib, {get(target, key) {
+            return key === 'file_test' ? file => file === '/usr/share/icons/Andromeda/cursor.theme' && cursorInstalled
+                : target[key];
+        }});
+        const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface', backend});
+        desktop.set_string('cursor-theme', 'SetupTestCursor');
+        const failInstall = () => { filesCalls.push('stash'); throw new Error('Simulated Files integration failure'); };
+        const syncDesktop = (_path, enabled) => { filesCalls.push(enabled ? 'home-on' : 'home-off'); return true; };
+        const syncFilesComputer = (path, enabled) => {
+            assert(path === '/extension' && enabled, 'Setup installs the Computer provider from the extension path');
+            filesCalls.push('computer');
+            return true;
+        };
+        const soundCalls = [];
+        const failSound = (path, settings) => {
+            soundCalls.push(path);
+            assert(settings === stored, 'sound setup receives the extension settings');
+            throw new Error('Simulated sound theme installation failure');
+        };
+        const MemoryGate = new Function('Gio', 'GLib', 'setupSoundTheme', 'syncDesktop', 'syncFilesComputer', 'installStash',
+            'choiceSettings', 'normalizeChoices', gateSource)(memoryGio, filesGLib, failSound, syncDesktop, syncFilesComputer,
+            failInstall, choiceSettings, normalizeChoices);
+        const writer = new MemoryGate({path: '/extension'}, stored, {});
+        const choices = normalizeChoices({phone: false, webSuggestions: true, toteScripts: false, quickShareVisibility: 'everyone'});
+        const items = [];
+        let failed = false;
+        try {
+            writer._writeChoices(choices, false, items);
+        } catch (_error) {
+            failed = true;
+        }
+        assert(failed && !soundCalls.length && !stored.get_boolean('drawer-web-suggestions') &&
+            !stored.get_boolean('drawer-web-suggestions-asked') &&
+            stored.get_string('setup-choices') === '' && stored.get_string('setup-stage') === 'new',
+        'a failed state write reverts all option writes');
+        blockedKey = null;
+        writer._writeChoices(choices, false, items);
+        const saved = JSON.parse(stored.get_string('setup-choices'));
+        assert(!stored.get_boolean('themed-icons') && stored.get_boolean('drawer-web-suggestions') &&
+            stored.get_boolean('drawer-web-suggestions-asked') &&
+            !stored.get_boolean('phone-enabled') && !stored.get_boolean('phone-files-enabled') &&
+            stored.get_string('setup-stage') === 'finished' && soundCalls.join() === '/extension' &&
+            saved.look === 'auto' && saved.quickShareVisibilityPending === 'everyone',
+        'Setup saves pending Quick Share visibility with the finished stage and survives a sound theme install failure');
+        assert(desktop.get_string('cursor-theme') === 'SetupTestCursor' && !stored.get_user_value('cursor-theme-original'),
+            'setup preserves the current cursor when Andromeda is absent');
+        cursorInstalled = true;
+        writer._selectCursorTheme();
+        writer._selectCursorTheme();
+        assert(desktop.get_string('cursor-theme') === 'Andromeda' &&
+            stored.get_string('cursor-theme-original') === 'SetupTestCursor',
+        'setup saves the original cursor once even when run again');
+        stored.set_boolean('desktop-icons-enabled', true);
+        stored.reset('drawer-web-suggestions-asked');
+        desktop.set_string('cursor-theme', 'AnotherCursor');
+        blockedKey = 'setup-stage';
+        writer._writeChoices({...choices, toteScripts: true, webSuggestions: false, quickShareVisibility: 'hidden'}, true, items);
+        assert(filesCalls.join() === 'home-off,computer,home-on,computer,stash' &&
+            items.length === 2 && stored.get_string('setup-stage') === 'finished' &&
+            soundCalls.length === 1 && desktop.get_string('cursor-theme') === 'AnotherCursor',
+            'rerun saves choices and refreshes Files integrations without reinstalling themes');
+        assert(!stored.get_boolean('drawer-web-suggestions') && stored.get_boolean('drawer-web-suggestions-asked'),
+            'rerun records the Web suggestions opt-out and suppresses the drawer prompt');
+        assert(JSON.parse(stored.get_string('setup-choices')).quickShareVisibilityPending === 'everyone',
+            'saving a rerun keeps the first-run write pending until the daemon acknowledges a visibility write');
+    } finally {
+        for (const name of ['test.gschema.xml', 'gschemas.compiled'])
+            Gio.File.new_for_path(`${directory}/${name}`).delete(null);
+        Gio.File.new_for_path(directory).delete(null);
+    }
+
+    for (const failures of [0, 1, 2]) {
+        const calls = [];
+        const bus = name => ({call(service, path, iface, method, params, replyType, flags, timeout, cancellable, callback) {
+            calls.push({name, service, method, params});
+            callback(this, null);
+        }, call_finish() {
+            if (calls.length <= failures)
+                throw new Error('Simulated reboot refusal');
+        }});
+        const RebootGate = gateClass({Gio: {DBus: {system: bus('system'), session: bus('session')},
+            DBusCallFlags: Gio.DBusCallFlags, Cancellable: Gio.Cancellable}});
+        const gate = new RebootGate({}, {}, {});
+        gate._enabled = true;
+        let reboot;
+        const request = gate._reboot.bind(gate);
+        gate._reboot = operation => reboot = request(operation);
+        const dialog = Object.assign(new Pages(), {_gate: gate, dialogLayout: {},
+            _result: {installed: new Set(), items: []}, _focus() {}, close() { this.closed = true; gate.cancel(); },
+            _showPage(page) {
+                this._page = page;
+                this._body = new CheckActor();
+                this._footer = new CheckActor();
+                this._donePage();
+            }});
+        dialog._showPage('done');
+        const restartButton = () => dialog._footer.children.find(button => button.label === 'Restart now');
+        const button = restartButton();
+        button.activate();
+        assert(!button.reactive, 'Restart now is insensitive during the reboot request');
+        await reboot;
+        assert(calls[0].name === 'system' && calls[0].params.deep_unpack()[0] === false &&
+            calls.length === (failures ? 2 : 1) && (!failures || calls[1].name === 'session'),
+        'reboot must try logind first and SessionManager on refusal');
+        if (failures < 2) {
+            assert(dialog.closed, 'an accepted reboot closes Done');
+        } else {
+            assert(dialog._page === 'done' && !dialog.closed && !gate._operation &&
+                dialog._body.children.some(({text, styleClass}) =>
+                    text === "Your computer couldn't restart. Restart it from the power menu." &&
+                    styleClass.includes('andromeda-setup-note-bad')) && restartButton().reactive && restartButton().can_focus,
+            'two reboot refusals keep Done open with a red note and a sensitive Restart now button');
+            restartButton().activate();
+            await reboot;
+            assert(calls.length === 3 && dialog.closed, 'Restart now can be used again after two refusals');
+        }
+    }
+    print('Setup: atomic settings writes and both reboot fallbacks PASS (memory settings and fake buses)');
+    const extensionSource = source('extension.js');
+    const staticImports = [...extensionSource.matchAll(/^import .* from '([^']+)';/gm)].map(match => match[1]);
+    const stableImports = ['gi://GLib', 'gi://Gio', 'gi://St',
+        'resource:///org/gnome/shell/extensions/extension.js', 'resource:///org/gnome/shell/ui/main.js',
+        'resource:///org/gnome/shell/misc/extensionUtils.js', 'resource:///org/gnome/shell/misc/config.js',
+        './lib/compatibility.js', './lib/animationScale.js', './lib/soundThemeWrapper.js'];
+    assert(staticImports.length === stableImports.length && staticImports.every(path => stableImports.includes(path)),
+        'extension static imports must stay inside the stable gate boundary');
+    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+    const evaluate = new AsyncFunction('Extension', 'Main', 'Gio', 'GLib', 'St', 'Config', 'ExtensionState',
+        'hardRequirementsMet', 'parsePretend', 'runChecks', 'importModule', 'moduleUrl', 'logError', 'AnimationScale',
+        'releaseGreeterSoundTheme', 'soundThemeWrapper',
+        extensionSource.replace(/^import .*;\n/gm, '').replaceAll('import.meta.url', 'moduleUrl')
+            .replaceAll('import(', 'importModule(').replace('export default class Andromeda', 'class Andromeda') +
+            '\nreturn Andromeda;');
+    const loadExtension = async ({stage = 'new', mode = 'user', legacy = false, blocked = false, noGdm = false, magic = true,
+        missing = [], importFailure = null, startingUp = false, deferTray = false, inPlace = false, deferRuntime = false} = {}) => {
+        const imports = [];
+        const soundCalls = [];
+        const covers = [];
+        const notifications = [];
+        const errors = [];
+        const trayImports = [];
+        let releaseRuntime;
+        const runtimeReady = deferRuntime ? new Promise(resolve => { releaseRuntime = resolve; }) : null;
+        const values = {'setup-stage': stage, 'setup-rerun-requested': false};
+        const settings = {get_user_value: key => key === 'setup-stage' ? (stage === 'new' ? null : {})
+            : key === 'magic-pointer-setup-done' && legacy ? {} : null,
+        get_string: key => values[key], get_boolean: key => values[key] ?? true, get_double: () => 1,
+        connect() { return 1; }, disconnect() {}, connectObject() {}, disconnectObject() {},
+        set_string(key, value) { values[key] = value; return true; },
+        set_boolean(key, value) { values[key] = value; return true; }};
+        const listeners = new Map();
+        const startupListeners = new Map();
+        const main = {sessionMode: {currentMode: mode,
+            connectObject(_signal, callback, owner) { listeners.set(owner, callback); },
+            disconnectObject(owner) { listeners.delete(owner); }},
+            layoutManager: {_startingUp: startingUp,
+                uiGroup: {add_style_class_name() {}, remove_style_class_name() {}},
+                connectObject(_signal, callback, owner) { startupListeners.set(owner, callback); },
+                disconnectObject(owner) { startupListeners.delete(owner); }},
+            panel: {addToStatusArea() {}},
+            messageTray: {add() {}}, extensionManager: {lookup: () => ({state: 1})}};
+        const messageTray = {Urgency: {HIGH: 2}, Source: class {
+            constructor(params) { Object.assign(this, params); }
+            connectObject(_signal, callback) { this.onDestroy = callback; }
+            addNotification(notification) { notifications.push(notification); }
+            destroy() { this.destroyed = true; this.onDestroy(); }
+        }, Notification: class {
+            constructor(params) { Object.assign(this, params); }
+        }};
+        const gio = {File: Gio.File, Cancellable: Gio.Cancellable, Settings: function () { return settings; },
+            SettingsSchemaSource: {new_from_directory: () => ({lookup() {}}), get_default() {}}};
+        const glib = new Proxy(GLib, {get(target, key) {
+            return {idle_add: addSource, source_remove: id => sources.delete(id)}[key] ?? target[key];
+        }});
+        class Extension {
+            getSettings() { return settings; }
+        }
+        class SetupGate {
+            enable() { this.started = true; this.syncSessionMode(); }
+            openRerun() { this.reruns = (this.reruns ?? 0) + 1; }
+            syncSessionMode() { this.visible = main.sessionMode.currentMode === 'user'; }
+            destroy() { this.destroyed = true; }
+        }
+        class RuntimeFeature {
+            enable() {}
+            disable() {}
+            destroy() {}
+        }
+        const feature = new RuntimeFeature();
+        const runtime = {
+            DesktopStartup: RuntimeFeature, SessionCleanup: RuntimeFeature, UnifiedMenus: RuntimeFeature,
+            PowerSaverWatch: RuntimeFeature, PowerSaverAnimations: RuntimeFeature, WindowMenuAnchor: RuntimeFeature,
+            wallpaperBlur: feature, sessionExit: feature, batteryModel: feature,
+            clearWallpaperCache() {}, syncFilesComputer: () => true,
+            trackHiddenPlayerWindows() {}, untrackHiddenPlayerWindows() {},
+        };
+        const Gate = inPlace ? sessionGateClass(main) : SetupGate;
+        const Andromeda = await evaluate(Extension, main, gio, glib,
+            {Settings: {get: () => ({slow_down_factor: 1})}}, {PACKAGE_VERSION: '51.0'},
+            {DEACTIVATING: 2}, hardRequirementsMet, parsePretend,
+            ({sessionMode}) => {
+                assert(sessionMode === main.sessionMode.currentMode, 'the extension must check the current session mode');
+                return {blocked: {gnome: blocked, packages: missing.length > 0, displayManager: noGdm && sessionMode !== 'gdm'},
+                    missing, magicAvailable: magic};
+            }, path => {
+                imports.push(path);
+                if (path === importFailure)
+                    return Promise.reject(new Error('Simulated import failure'));
+                if (path === 'resource:///org/gnome/shell/ui/messageTray.js') {
+                    return deferTray ? new Promise(resolve => trayImports.push(() => resolve(messageTray)))
+                        : Promise.resolve(messageTray);
+                }
+                const module = {SetupGate: Gate, ...runtime,
+                    createGreeterCover: () => { covers.push(imports.length); return null; }};
+                return path === './lib/desktopStartup.js' && runtimeReady
+                    ? runtimeReady.then(() => module) : Promise.resolve(module);
+            }, root.get_child('extension.js').get_uri(), error => {
+                errors.push(error);
+                if (!importFailure)
+                    throw error;
+            }, AnimationScale, () => soundCalls.push('releaseGreeterSoundTheme'),
+            {enable: () => soundCalls.push('wrapper.enable'), sync: () => soundCalls.push('wrapper.sync'),
+                disable: () => soundCalls.push('wrapper.disable')});
+        const extension = new Andromeda();
+        if (inPlace)
+            extension._syncFeatures = () => {};
+        else
+            extension._enableFeatures = () => { extension.startedSynchronously = true; };
+        return {extension, imports, soundCalls, values, covers, listeners, startupListeners, notifications, errors,
+            main, releaseRuntime, setMagicAvailable(available) { magic = available; }, setMode(mode) {
+            main.sessionMode.currentMode = mode;
+            return Promise.all([...listeners.values()].map(callback => callback()));
+        }, async flushNotifications() {
+            for (const id of [...sources.keys()])
+                dispatch(id);
+            await Promise.resolve();
+        }, async releaseTray() {
+            for (const release of trayImports.splice(0))
+                release();
+            await Promise.resolve();
+        }, finishStartup() {
+            main.layoutManager._startingUp = false;
+            for (const callback of [...startupListeners.values()])
+                callback();
+        }};
+    };
+    let fixture = await loadExtension({stage: 'finished', blocked: true});
+    fixture.extension.enable();
+    assert(!fixture.imports.length && !fixture.extension.startedSynchronously,
+        'hard requirements must block runtime imports even after setup');
+    await fixture.flushNotifications();
+    assert(fixture.notifications[0]?.body.includes('GNOME 50 or 51'), 'user mode must deliver the failure reason');
+    fixture.extension.disable();
+    const gdmReason = "Andromeda needs GDM as the login manager, because GNOME's lock screen only works with GDM.";
+    for (const [failure, body] of [
+        [{blocked: true}, 'Andromeda needs GNOME 50 or 51.'],
+        [{missing: ['dconf']}, 'Andromeda needs these packages: dconf.'],
+        [{noGdm: true}, gdmReason],
+        [{blocked: true, missing: ['dconf'], noGdm: true}, `Andromeda needs GNOME 50 or 51. Andromeda needs these packages: dconf. ${gdmReason}`],
+        [{importFailure: './lib/desktopStartup.js'}, "Andromeda couldn't start. See the system log for details."],
+    ]) {
+        fixture = await loadExtension({stage: 'finished', mode: 'unlock-dialog', ...failure});
+        await fixture.extension.enable();
+        assert(!fixture.notifications.length && !sources.size && !fixture.extension.startedSynchronously &&
+            fixture.listeners.size === 1, 'a failure while locked must stay inactive and listen for unlock');
+        assert(failure.importFailure ? fixture.errors.length === 1 : !fixture.imports.length,
+            'requirements must prevent runtime imports and runtime import failures must be caught');
+        // A rebase while locked must replace the listener without consuming the notification.
+        fixture.extension.disable();
+        assert(!fixture.listeners.size, 'disable before unlock must disconnect the failure listener');
+        await fixture.extension.enable();
+        await fixture.setMode('gdm');
+        await fixture.flushNotifications();
+        assert(!fixture.notifications.length, 'a pending failure must only notify in user mode');
+        await fixture.setMode('user');
+        await fixture.flushNotifications();
+        const notice = fixture.notifications[0];
+        assert(fixture.notifications.length === 1 && notice.title === 'Andromeda is turned off' &&
+            notice.body === body && notice.urgency === 2 && notice.source.title === 'Andromeda' &&
+            notice.source.iconName === 'computer-symbolic', 'unlock must deliver the original failure reason once');
+        await fixture.setMode('unlock-dialog');
+        await fixture.setMode('user');
+        await fixture.flushNotifications();
+        fixture.extension.disable();
+        assert(notice.source.destroyed && !fixture.listeners.size && !sources.size,
+            'disable must remove the failure source, listener and queued idle');
+        await fixture.setMode('unlock-dialog');
+        await fixture.extension.enable();
+        await fixture.setMode('user');
+        await fixture.flushNotifications();
+        assert(fixture.notifications.length === 1, 'lock cycles and rebases must not repeat a delivered failure');
+        fixture.extension.disable();
+    }
+    fixture = await loadExtension({importFailure: './setup/setupGate.js'});
+    const failingImport = fixture.extension.enable();
+    await fixture.setMode('unlock-dialog');
+    await failingImport;
+    assert(fixture.errors.length === 1 && fixture.listeners.size === 1 && !fixture.notifications.length,
+        'a runtime failure after locking must tear down setup and retain an unlock listener');
+    await fixture.setMode('user');
+    await fixture.flushNotifications();
+    assert(fixture.notifications[0]?.body === "Andromeda couldn't start. See the system log for details.",
+        'an asynchronous runtime failure must notify on unlock');
+    fixture.extension.disable();
+    fixture = await loadExtension({blocked: true, startingUp: true, mode: 'unlock-dialog', deferTray: true});
+    fixture.extension.enable();
+    await fixture.setMode('user');
+    assert(!sources.size && fixture.startupListeners.size === 1, 'failures must wait for shell startup');
+    await fixture.setMode('unlock-dialog');
+    fixture.finishStartup();
+    await fixture.flushNotifications();
+    assert(!fixture.notifications.length && !sources.size, 'startup completion while locked must wait for unlock');
+    await fixture.setMode('user');
+    await fixture.flushNotifications();
+    // Lock while the MessageTray import is pending, then unlock to retry delivery.
+    await fixture.setMode('unlock-dialog');
+    await fixture.releaseTray();
+    assert(!fixture.notifications.length, 'delivery must recheck the mode after the notification import');
+    await fixture.setMode('user');
+    await fixture.flushNotifications();
+    await fixture.releaseTray();
+    assert(fixture.notifications.length === 1, 'a skipped delivery must still notify on the next unlock');
+    fixture.extension.disable();
+    fixture = await loadExtension({blocked: true, deferTray: true});
+    fixture.extension.enable();
+    await fixture.flushNotifications();
+    fixture.extension.disable();
+    await fixture.releaseTray();
+    await fixture.setMode('user');
+    assert(!fixture.notifications.length && !fixture.listeners.size && !fixture.startupListeners.size && !sources.size,
+        'disable must suppress pending notification imports and later mode updates');
+    print('Setup gate: deferred failure notifications, lock/startup races, rebases and teardown PASS');
+    fixture = await loadExtension();
+    assert(!fixture.imports.length, 'fresh installs must not preload runtime');
+    await fixture.extension.enable();
+    assert(fixture.imports.join(',') === './setup/setupGate.js' && fixture.extension._setupGate.started,
+        'fresh user installs must import only the setup gate');
+    const setup = fixture.extension._setupGate;
+    assert(fixture.listeners.size === 1, 'the setup gate must listen for session-mode changes');
+    await fixture.setMode('unlock-dialog');
+    assert(!setup.visible, 'locking must update the existing setup gate');
+    await fixture.setMode('user');
+    assert(setup.visible && fixture.extension._setupGate === setup && fixture.imports.length === 1,
+        'unlocking must reuse the existing setup gate');
+    fixture.extension.disable();
+    assert(setup.destroyed && !fixture.extension._setupGate && !fixture.listeners.size,
+        'disable must destroy a gated setup and disconnect session-mode changes');
+    await fixture.setMode('user');
+    assert(!fixture.extension._setupGate, 'session-mode changes after disable must not resurrect setup');
+    for (const pendingStart of [false, true]) {
+        fixture = await loadExtension({inPlace: true, deferRuntime: pendingStart, magic: false});
+        const {extension} = fixture;
+        await extension.enable();
+        const gate = extension._setupGate;
+        gate._queueDialog();
+        dispatch(gate._openTimeout);
+        const dialog = gate._dialog;
+        const cancellable = new Gio.Cancellable();
+        dialog._page = 'applying';
+        gate._operation = {dialog, started: true, dryRun: false, cancellable, waits: new Map()};
+        fixture.values['setup-stage'] = 'finished';
+        fixture.values['setup-choices'] = JSON.stringify({quickShareVisibility: 'everyone', quickShareVisibilityPending: 'everyone'});
+        let writes = 0;
+        let acknowledge;
+        const reply = new Promise(resolve => { acknowledge = resolve; });
+        extension.featureReady = async name => {
+            assert(name === 'quick-share', 'resumed visibility waits for the Quick Share feature');
+            return {_service: {setVisibility(visibility, token) {
+                assert(visibility === 'everyone' && !token.is_cancelled() && fixture.main.sessionMode.currentMode === 'user',
+                    'resume writes the saved choice after unlock with a fresh cancellable');
+                writes++;
+                return reply;
+            }}};
+        };
+        gate._syncStage();
+        const startup = pendingStart ? extension.startSetupRuntime(gate, cancellable) : null;
+        await fixture.setMode('unlock-dialog');
+        assert(dialog.destroyed && cancellable.is_cancelled() && !gate._operation && !extension._runtimeEnabled && !writes,
+            'lock closes Applying and cancels the original operation after setup is finished');
+        const unlock = fixture.setMode('user');
+        fixture.releaseRuntime?.();
+        await Promise.all([startup, unlock]);
+        assert(extension._runtimeEnabled && !extension._setupGate && !gate._panel && !gate._dialog && !sources.size,
+            'unlock starts the runtime with no setup pill or dialog');
+        assert(fixture.soundCalls.filter(call => call === 'wrapper.enable').length === 1,
+            'the canceled startup cannot enable the runtime a second time');
+        await fixture.setMode('user');
+        assert(writes === 1 && JSON.parse(fixture.values['setup-choices']).quickShareVisibilityPending === 'everyone',
+            'resume sends visibility once and keeps it pending until the daemon acknowledges');
+        acknowledge(true);
+        await fixture.setMode('unlock-dialog');
+        await fixture.setMode('user');
+        const saved = JSON.parse(fixture.values['setup-choices']);
+        assert(writes === 1 && !Object.hasOwn(saved, 'quickShareVisibilityPending') && saved.quickShareVisibility === 'everyone',
+            'acknowledgment clears the pending flag and a later unlock does not repeat the write');
+        assert(!extension._wantsFeature('magic-pointer', ['user']), 'Glint waits for a compatible engine');
+        let glintSynced = false;
+        extension._syncFeatures = () => { glintSynced = extension._wantsFeature('magic-pointer', ['user']); };
+        fixture.setMagicAvailable(true);
+        extension.refreshSetupGlint();
+        assert(glintSynced, 'installing Chromium refreshes compatibility before syncing Glint');
+        extension.disable();
+    }
+    print('Setup gate: pending Quick Share visibility survives a lock before startup and clears after acknowledgment PASS');
+    for (const [failure, page] of [[null, 'done'], [null, 'applying'], ['./lib/desktopStartup.js', 'done']]) {
+        fixture = await loadExtension({importFailure: failure, inPlace: !failure});
+        const extension = fixture.extension;
+        await extension.enable();
+        const gate = extension._setupGate;
+        if (!failure) {
+            gate._queueDialog();
+            dispatch(gate._openTimeout);
+        }
+        const dialog = gate._dialog;
+        fixture.values['setup-stage'] = 'finished';
+        gate._syncStage?.();
+        let waiting = false;
+        let ready;
+        extension.featureReady = () => {
+            waiting = true;
+            return new Promise(resolve => { ready = resolve; });
+        };
+        let failed = false;
+        const cancellable = new Gio.Cancellable();
+        const startup = extension.startSetupRuntime(gate, cancellable).catch(() => { failed = true; });
+        assert(fixture.listeners.size === 1 && extension._setupGate === gate,
+            'turn-on keeps the setup mode watcher during runtime imports');
+        if (!failure) {
+            while (!waiting && !failed)
+                await Promise.resolve();
+            assert(waiting && extension._runtimeEnabled && gate._dialog === dialog,
+                'features start with the setup dialog still open');
+            ready();
+        }
+        await startup;
+        assert(failed === Boolean(failure) && !gate.destroyed && !fixture.errors.length,
+            'core load failure rejects to setup without running the normal runtime failure teardown');
+        if (failure) {
+            extension.finishSetup(gate);
+            assert(gate.destroyed && !extension._setupGate, 'closing Done after a failed start retires the setup gate');
+        } else {
+            dialog._page = page;
+            if (page === 'applying')
+                gate._operation = {dialog, started: true, dryRun: false, cancellable, waits: new Map()};
+            const runtime = extension._desktopStartup;
+            await fixture.setMode('unlock-dialog');
+            assert(dialog.popped && dialog.destroyed && !extension._setupGate && !gate._operation && !gate._enabled &&
+                extension._runtimeEnabled && extension._desktopStartup === runtime &&
+                (page !== 'applying' || cancellable.is_cancelled()),
+            'locking after turn-on closes the dialog, cancels Applying and keeps the runtime');
+            const beforeUnlock = opened;
+            await fixture.setMode('user');
+            assert(!extension._setupGate && opened === beforeUnlock && !sources.size &&
+                extension._runtimeEnabled && extension._desktopStartup === runtime,
+            'unlocking after turn-on leaves setup closed and the runtime running');
+        }
+        extension.disable();
+    }
+    fixture = await loadExtension({mode: 'unlock-dialog'});
+    await fixture.extension.enable();
+    assert(!fixture.imports.length && !fixture.extension._setupGate && !fixture.extension.startedSynchronously,
+        'an unfinished lock screen must stay stock');
+    await fixture.setMode('user');
+    assert(fixture.extension._setupGate?.visible && fixture.imports.join(',') === './setup/setupGate.js',
+        'enable while locked must install the listener and show setup on unlock');
+    fixture.extension.disable();
+    fixture = await loadExtension();
+    const lockingImport = fixture.extension.enable();
+    await fixture.setMode('unlock-dialog');
+    await lockingImport;
+    assert(!fixture.extension._setupGate, 'locking during a pending import must not create a visible gate');
+    await fixture.setMode('user');
+    assert(fixture.extension._setupGate?.visible, 'unlock after a skipped import must create the gate');
+    fixture.extension.disable();
+    fixture = await loadExtension();
+    const enabling = fixture.extension.enable();
+    fixture.extension.disable();
+    await enabling;
+    assert(!fixture.extension._setupGate, 'disable during a pending gate import must suppress its callback');
+    for (const legacy of [false, true]) {
+        fixture = await loadExtension({stage: legacy ? 'new' : 'finished', legacy, magic: false});
+        assert(fixture.imports.includes('./lib/desktopStartup.js'), 'finished and migrated users must preload DesktopStartup');
+        assert(fixture.extension.enable() === undefined && fixture.extension.startedSynchronously,
+            'finished user enable must patch DesktopStartup without yielding');
+        assert(fixture.values['setup-stage'] === 'finished', 'existing feature state must migrate to finished');
+        fixture.extension._runtimeEnabled = true;
+        assert(!fixture.extension._wantsFeature('magic-pointer', ['user']) &&
+            fixture.extension._wantsFeature('taskbar', ['user']), 'only Glint must obey its compatibility row');
+        fixture.extension._runtimeEnabled = false;
+        fixture.extension.disable();
+    }
+    fixture = await loadExtension({stage: 'finished'});
+    const rerunExtension = fixture.extension;
+    rerunExtension.enable();
+    fixture.values['setup-rerun-requested'] = true;
+    await fixture.setMode('unlock-dialog');
+    rerunExtension._syncSetupRerun();
+    assert(!rerunExtension._setupRerunPending && fixture.values['setup-rerun-requested'],
+        'a request is held while the session is locked');
+    await fixture.setMode('user');
+    rerunExtension._syncSetupRerun();
+    await rerunExtension._setupRerunPending;
+    const rerunGate = rerunExtension._setupRerunGate;
+    assert(rerunGate?.reruns === 1 && !fixture.values['setup-rerun-requested'] && !rerunExtension._setupGate &&
+        fixture.values['setup-stage'] === 'finished', 'user mode consumes the request without re-entering the first-run gate');
+    fixture.values['setup-rerun-requested'] = true;
+    rerunExtension._syncSetupRerun();
+    const pendingRerun = rerunExtension._setupRerunPending;
+    rerunExtension.disable();
+    await pendingRerun;
+    assert(rerunGate.destroyed && !rerunExtension._setupRerunGate && fixture.values['setup-rerun-requested'],
+        'disable tears down the rerun gate and suppresses pending callbacks');
+    fixture = await loadExtension({mode: 'gdm', noGdm: true});
+    assert(fixture.imports.join(',') === './lib/greeterCover.js', 'GDM must preload only its cover module');
+    const greeterEnabling = fixture.extension.enable();
+    assert(fixture.covers.length === 1 && fixture.covers[0] === 1,
+        'GDM must raise its cover in enable before yielding or importing runtime');
+    await greeterEnabling;
+    assert(fixture.imports[0] === './lib/greeterCover.js' && fixture.extension.startedSynchronously &&
+        !fixture.imports.includes('./setup/setupGate.js'), 'GDM must ignore setup state and retain the cover-first path');
+    fixture.extension.disable();
+    print('Setup gate: import boundary, migration, lock/GDM modes, synchronous user startup and teardown PASS');
+    print('Setup: compatibility, choices, helper protocol, failure and asynchronous cancellation PASS');
+    print('Setup: locked-key preflight and lock/unlock cancellation with real Applying work preserved PASS');
+}
+
+if (Gio.File.new_for_path(System.programPath).equal(Gio.File.new_for_uri(import.meta.url)))
+    await setupTests();

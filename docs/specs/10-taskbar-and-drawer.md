@@ -1,0 +1,1057 @@
+# 10 Taskbar and app drawer
+
+Behavior reference: "Get started with your Googlebook" (0:35, 3:05). Both features are
+optional (setup step "Desktop layout"). The stock option restores GNOME exactly.
+
+**Revised 2026-11-01 (second revision, user decision): match the Googlebook one to one.** This
+replaces the floating blurred pill and the mockup-based drawer. Modifications come later, on
+top of this. Google's marks stay out: the launcher shows our own glyph instead of the "G", and
+the search pill shows a search icon instead of the "G".
+
+**Revised 2026-11-01 (fifth revision, user decisions):** *Rev 5* sections below override
+everything before them: the taskbar loses its curved top corners (a flat 56 bar), the drawer
+gets the Googlebook's dimming scrim and loses its shadow, and the app icon menu becomes GNOME's
+stock app menu (desktop actions such as Brave's "New Incognito Window").
+
+**Revised 2026-11-01 (sixth revision, user report on 2a5e40f):** see "*Rev 6* fixes" at the
+end; it overrides anything above it.
+
+**Revised 2026-11-01 (third revision, user decisions on top of the one-to-one version):**
+blurred background, curved top corners, an "Always show Taskbar" switch with intelligent
+autohide, and a taller drawer. The sections marked *Rev 3* below override the one-to-one text.
+
+Token names below are Material roles from features/dynamicColor.js for the current scheme.
+`panel` and `tile` are bubbleColors() (the QS panel and tile colors).
+
+## Rev (2026-11-04)
+
+- **No taskbar blur.** Remove the wallpaper clone, its background manager and blur effect.
+  Keep the existing `surface` tint at **56%**, dynamic/light/dark colors, and the opaque
+  `surfaceContainerLowest` surface when always-show is on and a window on that monitor is
+  maximized. The existing flat 56 px shape stays (user confirmed); do not add corners.
+  This overrides Rev 3's blurred background. Shared lock/login-screen blur stays unchanged.
+- **App additions and removals animate their slots.** Pinning or a new running app grows its
+  full 64 px slot from 0 while the button scales **0.6 → 1** and fades **0 → 255** over
+  **250 ms, EASE_OUT_CUBIC**. Unpinning a stopped app or closing an unpinned app's last window
+  reverses those values over **200 ms, EASE_IN_CUBIC**, then destroys the slot. Neighbors
+  move with the slot width.
+  A re-added app reverses its exit using the same actor. First build/startup, monitor/scale
+  rebuilds, disabled animations and hidden/unmapped bars apply the final state immediately.
+  Leaving the mapped state or disabling animations settles pending transitions; rebuild and
+  disable stop transitions before destroying their actors. Drag reorder and running-state
+  indicators keep their existing behavior.
+- **Probe coverage:** recursively reject every taskbar `Shell.BlurEffect`; sample pin/unpin
+  width, scale and opacity during motion, verify zero-width destruction and re-pin reuse,
+  and verify immediate pin/unpin with animations off. Keep the Shell log checks for CRITICALs.
+
+## Taskbar (persistent taskbar; replaces the dash)
+- One bar per monitor, full width, flush with the bottom edge, **56 dp tall**. No margin, outline or shadow.
+  With "Always show Taskbar" on (the default): `addChrome(bar, {affectsStruts: true,
+  trackFullscreen: true})` as in part 1 (abcd0ad), so maximized windows end at the bar's top.
+  Hidden in fullscreen; lock/unlock behavior as part 1 (geometry and struts stay, input off).
+- *Rev 3* **Curved top corners**: TaskbarBackgroundRenderer draws two *inverted* (concave)
+  corners of radius **16** (`persistent_taskbar_corner_radius`) sitting on the bar's top edge
+  at the monitor's left and right ends: each is the 16×16 square directly above the bar's
+  top-left (top-right) corner minus a circle of radius 16 centered on that square's
+  top-inner corner, i.e. the bar's color sweeps up into the screen edge, so the area above
+  the bar reads as a rounded rectangle. They are painted with the same background as the bar
+  (blur + tint below, continuous with it), take **no input** (the input region and struts stay
+  the 56-tall bar), and move/hide with the bar.
+- *Rev 5* **No curved corners** (user decision, replaces the *Rev 3* corners above): the bar is
+  a plain 56-tall full-width rectangle. Delete the two corner actors, TaskbarCornerEffect and
+  its shared snippet, and CORNER_RADIUS. Everything that counted the 16 corner band now uses
+  the bar alone: the autohide slide distance is the bar height (56), and the overlap rect is
+  the bar's 56-tall rect (not "the bottom 72").
+- *Rev 3* **Background, back to front**: (1) the wallpaper, blurred (sigma 30, BLUR_SIGMA in
+  lib/roundedBlur.js), lined up with the wallpaper behind the bar; (2) a tint of `surface` at
+  **72%** (neutral tone 6 in dark and 98 in light), following light/dark and dynamic color. Both are clipped to
+  the bar + corner shape (no square blur behind the corners).
+  **Blur cost rule** (as in the floating-pill revision, a6e35cd): blur the wallpaper only,
+  never live stage content. Struts keep maximized windows out from behind the bar, so it looks
+  right nearly all the time. Compute it once (Meta.BackgroundActor clone + Shell.BlurEffect in
+  ACTOR mode, as a6e35cd did; reuse its SDF-mask idea for the corner shape, with shared
+  Cogl snippets) and redo it only when the wallpaper, the monitors or the scale change. The
+  probe must show 0 stage frames over 2 s idle with the bar up and no "Over 50 separate
+  programs" warning. While autohide reveals the bar over a window, it still shows blurred
+  wallpaper (accepted).
+- *Rev 3* **Taskbar menu**: right-clicking (or pressing the menu key on) the bar anywhere
+  except an app icon — its empty area, the divider or the launcher — opens a grouped menu
+  (the app menu's style: `andromeda-desktop-menu` + addGroupedMenuShadow/roundMenuGroup),
+  opening upward from the pointer's x at the bar's top, with one row: a switch
+  **"Always show Taskbar"**
+  bound to the new key `taskbar-always-show` (b, default true). Prefs gets the same row under
+  "Googlebook taskbar". Only one taskbar menu (app or bar) is open at a time.
+- *Rev 3* **Intelligent autohide** (switch off): the bar reserves **no struts** (maximized
+  windows reach the bottom) and hides only when it would cover a window:
+  - *Overlap*: a window on that monitor and the active workspace, shown (not minimized,
+    `showing_on_its_workspace()`), not skip-taskbar, of type NORMAL, DIALOG or MODAL_DIALOG,
+    whose frame rect intersects the bar's rect including the 16 corner band (the bottom 72).
+    Re-check coalesced (one 100 ms timeout, not per signal) on window created/unmanaged,
+    position/size changes, minimize, workspace switch, restack and monitor changes.
+  - *Shown* when nothing overlaps, and always while: the overview or the app drawer is open, a
+    taskbar menu or tooltip is open, a taskbar drag is in progress, the pointer is over the bar,
+    or the bar has keyboard focus.
+  - *Reveal*: pushing the pointer to the monitor's bottom edge shows it at once (a 1-px
+    reactive edge strip per monitor, chrome, present only while that bar is hidden, hidden in
+    fullscreen). *Hide*: 400 ms after the pointer leaves the bar (and nothing above keeps it),
+    if a window overlaps.
+  - Slide: the bar (with its corners) slides down by its full height + 16 and back up,
+    **300 ms** (TASKBAR_STASH_DURATION), ease-out-cubic in, ease-in-cubic out. When hidden it
+    takes no input: register it with `trackFullscreen: false` in this mode and own its
+    visibility (visible = false after the slide out; stays hidden on a fullscreen monitor).
+  - Flipping the switch rebuilds the bars (the struts change); no stale timeouts, edge strips
+    or signal handlers survive a rebuild or disable().
+  - Lock/unlock: unchanged (input off; the shield covers the bar).
+  - Known, accepted (review of a6d706a): with monitors stacked vertically, the upper bar shows
+    on the lower monitor during its 300 ms slide (nothing clips it to its monitor). A clip
+    would also have to keep the corners; not worth it for a 300 ms glimpse.
+- Row centered horizontally on the monitor, vertically centered:
+  launcher · divider · app icons.
+- **Launcher (all-apps button)**: slot 68×48. Inside it a 62×36 pill, radius 18, centered,
+  filled `surfaceContainerHighest`; while the drawer is open ("activated") filled `primary`.
+  Centered 24×24 glyph in `onSurfaceVariant`, `onPrimary` while open. The Googlebook glyph is
+  Google's G; ours stays our own mark (the current ring, scaled to fit the 24 box).
+  Hover/pressed: `onSurface` at 8/12% layered over the pill's fill.
+- **Divider**: a vertical line 3 wide × 21 tall with round caps and `outline` fill. Measured spacing: the launcher pill's right edge to the
+  line's center is 24; the line's center to the first app icon's visible left edge is 28.
+- **App icons**: icon drawn at 40 (44 × 0.92) inside a 48×48 button. Side margins are 8 dp each (12 − (48 − 40) / 2), for 64 dp
+  between centers. Hover/pressed uses `onSurface` at 8/12% on the 48×48 button, radius 8.
+- **Running indicator**: a line 12×2, radius 1, centered, 4 below the icon's bottom edge,
+  `tertiary`. An app whose windows are all minimized shows a 6×2 line in `outline` instead.
+  There is no separate focused-app style (drop part 1's 12-wide focused dot).
+- **Hover tooltip**: background `surfaceContainer`, text `onSurface`
+  14px, padding 8 top/bottom and 16 left/right, fully rounded (radius 28), with a 10×10 arrow pointing down at the icon's center. The
+  arrow's tip sits 4 above the bar's top edge. Fades in over 15 ms.
+- Drag-to-reorder, click/middle-click behavior: unchanged from part 1.
+- *Rev 5* **App icon menu = GNOME's app menu** (user request: right-clicking Brave must offer
+  its "New Window" / "New Incognito Window" like stock GNOME). Replace part 1's hand-built
+  New window / Pin / Close menu with the stock `AppMenu` (resource:///org/gnome/shell/ui/
+  appMenu.js), created the way the dash's AppIcon.popupMenu() does: `new AppMenu(button,
+  St.Side.BOTTOM, {favoritesSection: true, showSingleWindows: true})`, `setApp(app)`, added to
+  `Main.uiGroup` and the bar's menuManager. So it lists, as stock: open windows, New Window,
+  the .desktop actions, the GPU launch item, Pin/Unpin, App Details, Quit, each with stock
+  visibility rules. Our only text change: "Pin to Dash" reads **"Pin to Taskbar"** (subclass
+  and override `_updateFavoriteItem`, call super, then fix the label; "Unpin" stays).
+  Keep our look: `andromeda-desktop-menu` + `andromeda-taskbar-menu`, addGroupedMenuShadow,
+  width **248** (the desktop menu's), and the grouped cards: every run of visible items
+  between visible separators (items inside PopupMenuSections count as part of the run,
+  flattened in order) is one roundMenuGroup, separated from the previous group by the 8 gap;
+  separators themselves draw nothing (the desktop menu's `andromeda-desktop-menu-separator`).
+  Regroup on every open and whenever the windows section or item visibility changes while
+  open. Keep the existing behavior around it: the tooltip hides, only one taskbar menu is
+  open at a time, the bar stays shown while it is open (`menuOpen`), menus close on rebuild,
+  drag and disable, and the menu is destroyed with its button.
+- *Rev 4* **Minimize goes to the taskbar** (user request 2026-11-01): GNOME's minimize effect
+  (windowManager.js `_minimizeWindow`/`_unminimizeWindow`) flies a window to
+  `meta_window.get_icon_geometry()` and only falls back to the monitor's top-left corner when
+  none is set. Give every taskbar app's windows an icon geometry: the app button's 48×48 rect
+  in stage coordinates on the bar of the monitor the window is on (falling back to the primary
+  monitor's bar), via `window.set_icon_geometry(Mtk.Rectangle)`. With autohide, use the bar's
+  shown (resting) position even while it is hidden. Keep it current ahead of time, not at
+  minimize time: after app sync, bar rebuild, row re-centering, window moves between monitors
+  and new windows, coalesced into one Meta later (never from allocation signals). Windows of
+  apps without a button keep GNOME's default. On disable/rebuild, clear the geometry
+  (`set_icon_geometry(null)`) for windows we set it on. Unminimizing then also grows from the
+  icon (stock behavior once the geometry exists).
+- *Rev 4* **App bounce** (TaskbarRunningAppStateAnimationController.startAppBounceAnimation;
+  dimens taskbar_app_translate_y_spring 4, taskbar_line_indicator_width_spring 20). Runs when
+  an app goes running → minimized (all its windows minimized), minimized → running, and when a
+  non-pinned app's icon first appears running. Direction: **down 4** toward minimized, **up 4**
+  otherwise. The icon (and its line) translate; the button's hover fill does not move.
+  - Phase 1, SPRING_NO_BOUNCY (stiffness 3800, damping ratio 1): translation 0 → ±4. Going to
+    minimized, the line also widens from its current width to 20.
+  - Phase 2, SPRING_MEDIUM_BOUNCY (stiffness 400, damping ratio 0.5): translation ±4 → 0 with
+    the spring's overshoot; line width from (20 when minimizing, else the current width) to the
+    new state's width (6 minimized, 12 running). The line color moves to the new state's color
+    (tertiary / outline) with SPRING_NO_BOUNCY.
+  - Model the springs analytically (unit mass; ω0 = √stiffness; critically damped for phase 1,
+    underdamped for phase 2) and play them as a Clutter.KeyframeTransition sampled at ~16 ms,
+    or a Clutter.Timeline whose new-frame sets the values. Never `set_progress_func` (GNOME 51
+    ignores its result). End each phase when |x − target| < 0.5 px and velocity is small.
+  - A new state change cancels a running bounce and applies the end state at once, then starts
+    the new one (Android's updateRunningState). Other running-state changes keep the existing
+    instant line update. With autohide hidden, the bounce still runs (it's what the user sees
+    when the bar is revealed). Time the minimize bounce to start when the state flips (GNOME's
+    minimize effect is 250 ms; the icon dips as the window lands).
+- Hide GNOME's dash in the overview while enabled (unchanged).
+
+## App drawer (replaces the app grid on Super)
+Public Launcher3 references for the [slide-in drawer](https://android.googlesource.com/platform/packages/apps/Launcher3/+/b028f58a39d8d045a794f5fbd10db734586df43e/quickstep/src/com/android/launcher3/taskbar/allapps/TaskbarAllAppsSlideInView.java)
+and [apps container](https://android.googlesource.com/platform/packages/apps/Launcher3/+/4c0995867129533dc163222fad4982ed6d37a25e/src/com/android/launcher3/allapps/ActivityAllAppsContainerView.java).
+
+### Rev (2026-11-04): card-edge Material scrollbar
+
+- The grid/results scroll view spans the sheet's full width with overlay scrollbars. Move
+  the 24 px horizontal padding from the sheet to the scrolled content; keep the search pill
+  28 px from each side and all grid/result positions and widths unchanged.
+- Thumb: **4 px** wide, **2 px** radius (fully rounded), minimum height **48 px**, no
+  trough. Color: dynamic **onSurfaceVariant at 38%** idle, **60%** on hover/drag. These are
+  **M3 defaults**, using the user-specified fallback.
+- The thumb's right edge is **4 px** inside the card. Scrollbar padding adds 4 px at each
+  vertical end; the existing 24 px sheet bottom padding keeps it inside the 28 px corners.
+  Only the drawer and Quick Insert results opt into `.andromeda-card-scroll`. GNOME 51's
+  thumb/trough selectors are `StScrollBar > .vhandle` / `StBin#trough`; its thumb minimum
+  uses the scrollbar's `min-size` property, rather than the thumb's CSS minimum height.
+- Probe both grid and search results after a painted frame: overlay mode, scrollbar within
+  6 px of the card's right edge, 4 px thumb/inset and 48 px minimum, and unchanged content x
+  and width when the automatic scrollbar appears (original content inset remains 24 px).
+
+- **Floating sheet**: center horizontally on the monitor. Anchor its bottom **8 dp**
+  above the taskbar, **64 dp** above the monitor bottom.
+- Width **684** = 24 + 6 × 96 + 5 × 12 + 24 (6 columns, cell 96, gutter 12, side padding 24).
+- Height is min(**1280 dp**, **¾** of monitor height), with **8 dp** clearance below the
+  work area's top. Rev 3 raises the reference **⅔** ratio at the user's request. With
+  autohide the bottom anchor stays **64 dp** above the monitor bottom. The grid scrolls
+  on overflow and leaves free space below the last row when it fits.
+
+- Corners: radius 28 on all four. Use the Quick Settings `panel` color
+  (secondary tone 80 in light, 20 in dark for the flat drawer reference).
+- *Rev 5* **No shadow** (replaces "keep the popups' soft shadow"): remove addSoftShadow from the
+  sheet. Checked in the 4K "first impressions" clip: the wallpaper is flat right up to the
+  sheet's edge.
+- *Rev 5* **Scrim.** Use **black 32%** (#52000000) in light and **black 64%**
+  (#a3000000) in dark. In the clip, everything behind the sheet is multiplied by ~0.68
+  and stays sharp. The sheet is one flat color. The taskbar stays undimmed.
+  - A plain St.Widget in the drawer's actor, below the sheet, covering the drawer's monitor
+    except the taskbar's rect on that monitor (when the taskbar feature is on; the bar is
+    forced shown while the drawer is open). Top bar and windows are dimmed; other monitors
+    are not. Color by light/dark from the same `_syncStyle` switch as the sheet.
+  - Its opacity follows the open/close animation (0 → 1 over the 300 ms open, 1 → 0 over the
+    250 ms close, same timeline and curve as the sheet; instant when animations are off).
+  - Clicking it closes the drawer like any click outside the sheet does now. No blur effect:
+    nothing that repaints per frame, so 0 idle stage frames while the drawer is open.
+- **Search pill**: 52 tall (search_box_height), fully rounded, fill `tile`
+  (qsbFillColorThemedAllApps = customColorSurfaceEffect1), 28 from the sheet's left and right
+  edges, its top 40 below the sheet's top (measured). A 48×48 icon slot 4 from the pill's left
+  edge holds a 24 search icon in `onSurfaceVariant` (Googlebook: the G). Text 20px
+  (search_input_text_size), placeholder **"Search web and more"** (allapps_toast_hint) in
+  `onSurfaceVariant`, typed text `onSurface`. No microphone.
+- **Grid**: first row starts 28 below the search pill. 6 columns, cell 96 wide, column gutter
+  12, side padding 24; rows 110 apart (measured). Each cell: icon 48, drawn as-is (no chip or
+  circle behind it), label 4 below the icon, 12px, weight 500, `onSurface`, centered, at most
+  2 lines, ellipsized. All installed apps, alphabetical. Hover/pressed/focus: unchanged from
+  part 2.
+- Opens by sliding up from just below its resting place while fading in, 300 ms; closes the
+  reverse in 250 ms (config_allAppsOpenDurationDesktop / CloseDurationDesktop).
+- Typing switches the sheet's body to results grouped like the launcher (unchanged from part
+  2: section titles 13 bold; rows 64 for apps/files, 56 for actions; outer 20 / inner 4, gap 1):
+  Apps, Settings, Files, "Search in" (Search the web → default browser;
+  Search in Files; Search in Settings). GNOME's own search providers. No web suggestions.
+- **Search matching** (DefaultAppSearchAlgorithm + StringMatcherUtility; the part-2 version
+  used GNOME's AppSystem search, which also matches keywords, descriptions and executables,
+  so "f" listed Weather, Tweaks, Contacts and every Settings panel):
+  - Apps match on their **display name only**, at the start of a word: position 0, after a
+    space or punctuation, at a lower→upper camelCase step, or at a letter↔digit step.
+    Case- and accent-insensitive (collator strength PRIMARY: fold with
+    `GLib.utf8_normalize(s, -1, GLib.NormalizeMode.ALL)`, strip combining marks, lowercase).
+    For a Han-script query, match anywhere in the name.
+  - At most **5** apps (the launcher's cap). Order: exact name, then name starts with the
+    query, then another word starts with it; ties alphabetical.
+  - Ours, not the launcher's: when the query is 3+ characters and fewer than 5 apps matched
+    by name, fill the remaining slots with keyword/generic-name matches, ranked after them.
+  - Settings panels are their own section "Settings" (not mixed into Apps), same name
+    matching, at most 3; panel keywords count only for 3+ character queries.
+  - Files: at most 3 rows (already the case in part 2).
+- **Results never squash**: each row keeps its height (64 apps/files/settings, 56 actions).
+  The results body scrolls inside the fixed-height sheet, with the search pill pinned above it.
+- Super opens/closes it; the overview stays reachable by the touchpad gesture and Super+S.
+  Super+Tab stays GNOME's app switcher (not rebound).
+
+## *Rev 6* fixes (user report 2026-11-01 on 2a5e40f)
+
+1. **Running apps keep their place.** `Shell.AppSystem.get_running()` sorts by "has a
+   non-minimized window" and then by last user time, so minimizing (or just focusing) a window
+   moved a non-pinned running app along the bar. The taskbar keeps its own order instead:
+   pinned apps in favorites order, then running non-pinned apps in the order they started
+   running (first seen running by the feature; at enable/rebuild, seed from `get_running()`
+   once). An app that stops running leaves the list; if it starts again it goes to the end.
+   Pinning/unpinning and drag-to-reorder behave as before. Minimize, unminimize, focus and
+   workspace switches never change the order.
+2. **Lighter drawer scrim.** The user asked to reduce the earlier **64%** dark / **32%**
+   light scrim. Use **black 32%** in dark and **black 20%** in light.
+3. **No overview at login when the taskbar is on.** GNOME 51 opens the overview after login
+   because `layoutManager._prepareStartupAnimation`/`_startupAnimationSession` check
+   `Main.sessionMode.hasOverview`. When the taskbar feature is enabled while
+   `Main.layoutManager._startingUp` is true: save `Main.sessionMode.hasOverview`, set it to
+   false, and restore the saved value on the layout manager's `startup-complete` (and in
+   disable() if startup never completed). GNOME then plays its plain desktop startup (the UI
+   zooms in from 0.75 and fades in) and lands on the desktop. Do nothing when enabled after
+   startup.
+4. **Taskbar slides up at login and down at logout** (300 ms, the autohide slide's
+   distance, curves and TASKBAR_STASH_DURATION; instant when animations are off):
+   - *Login*: bars created while `_startingUp` start slid out (translation = stash distance,
+     no input) and slide up when `startup-complete` fires, into whatever state autohide
+     wants (with autohide on and a window overlapping, they stay hidden). Struts are
+     unaffected (always-show bars reserve their space from the start).
+   - *Logout/shutdown/restart*: when the end-session dialog confirms (patch the instance
+     method `Main.endSessionDialog._confirm`, call the original, restore it in disable(); the
+     auto-confirm timer goes through the same method), every bar slides down and stays down
+     (no reveal edge, autohide stops re-showing it). If the dialog is canceled after a
+     confirm is impossible in stock, so no undo path is needed beyond disable()/rebuild,
+     which restore normal behavior.
+5. **Two-finger swipe opens the drawer, following the fingers.** With the pointer over the
+   desktop (the background, not a window) or over a taskbar, a two-finger touchpad scroll
+   upward pulls the drawer open in step with the fingers; releasing settles it open or
+   closed.
+   - Input: `scroll-event`s with direction SMOOTH and scroll source FINGER (or a touchpad
+     device), as GNOME's ScrollGesture (ui/swipeTracker.js) reads them. Do **not**
+     instantiate SwipeTracker: it also installs a stage-wide 3-finger TouchpadSwipeGesture
+     and a PanGesture that would fight GNOME's overview and workspace gestures. Listen on
+     each taskbar and on the desktop background (find which actor receives scroll events
+     over the bare desktop with the probe; e.g. the background actors in
+     `Main.layoutManager._backgroundGroup` or that group itself).
+   - Direction is the fingers' direction regardless of natural scrolling: finger dy = the
+     event's dy, negated when `event.get_scroll_flags() & Clutter.ScrollFlags.INVERTED`;
+     fingers up = finger dy < 0. A gesture begins only if its first non-zero deltas are
+     upward and mostly vertical (|dy| > |dx|); otherwise the whole scroll sequence is
+     ignored (propagated) until its finish event (dx = dy = 0, or
+     `get_scroll_finish_flags()` set).
+   - Only when the drawer is closed and not animating, the overview is hidden, the session
+     mode is `user`, `Main.actionMode` is NORMAL and there is no modal grab.
+   - Progress p ∈ [0, 1] follows the fingers 1:1 in logical px, with the sheet's travel as
+     the distance: travel = sheet height + 64 (the sheet's bottom margin). Fingers moving
+     back down lower p (clamped at 0).
+   - Look while tracking: the sheet starts fully below its resting place and rises:
+     `translation_y = (1 − p) × travel`; sheet opacity 255 (no fade while tracking); scrim
+     opacity = p × 255; the sheet is clipped so nothing of it draws over the taskbar (below
+     the bar's top on that monitor) while it is below its resting place. The search entry
+     gets no focus and there is no modal grab during tracking: pushModal would redirect the
+     scroll events away from the actor that is tracking them.
+   - Release (the finish event): open if p > 0.5 or the last ~100 ms of finger motion is an
+     upward flick faster than 0.4 px/ms; close if it is a downward flick of the same speed;
+     otherwise by p. Settle from the current position with ease-out-cubic over
+     `remaining fraction × 300 ms` (open) or `× 250 ms` (close), min 100 ms. On settling
+     open, run the normal open path's side effects (pushModal, launcher expanded, entry
+     focus, search reset, tooltip/menus closed, overview hidden) without restarting the
+     animation; on settling closed, hide the actor as close(false) does. Remove the clip
+     when settled.
+   - Opens on the monitor the gesture happened on. Any open()/close()/disable()/monitor
+     change during tracking or settling cancels the gesture cleanly (no stale timeline,
+     clip or half-visible sheet).
+   - The click/Super open and close animations are unchanged.
+6. **App icon menu groups.** GNOME 51's AppMenu puts a separator between Pin/Unpin, App
+   Details and Quit, so the *Rev 5* rule made five single-item pills (screenshot
+   2026-11-01), and the 50 no-icon indent left every label floating right with no icons in
+   the menu. Instead:
+   - Ignore the stock separators for grouping. Three groups, each skipped when empty:
+     (a) the open windows section, (b) New Window, the .desktop actions and the GPU item,
+     (c) Pin/Unpin (or "Pin to Taskbar"), App Details, Quit and any item another extension
+     adds after them. Inside a group: gap 2, corners 20 on the group's outer ends and 4
+     between items. Between groups: gap 8. Separators draw nothing.
+   - Indent: when no visible item in the menu has an icon, items use padding 0 20 with no
+     50 indent; when any visible item has an icon, keep the current rule (icons 24 box,
+     icon-less items indented 50 so labels line up).
+   - Regroup triggers are unchanged (every open, windows-section rebuilds, visibility
+     changes while open).
+
+## *Rev 7* fixes (user report 2026-11-01 on 15056ad)
+
+1. **The overview still opens at login.** Rev 6 item 3 only works when Andromeda's enable()
+   runs before `layoutManager._prepareStartupAnimation()` reads `sessionMode.hasOverview`.
+   On the user's machine it doesn't: the extension manager imports every installed extension
+   before it enables any, and the background loads first, so by the time the taskbar enables,
+   `Main.overview.runStartupAnimation()` may already be running (journal of 15:43 on 15056ad:
+   the overview came up). Keep the Rev 6 hasOverview override (it still covers the early
+   case) and add:
+   - In enable(), while `Main.layoutManager._startingUp`: if the overview is already showing
+     (`Main.overview.visibleTarget`, i.e. `runStartupAnimation()` has set it), call
+     `Main.overview.hide()` right away. overview.js `runStartupAnimation()` returns early when
+     the state is no longer SHOWING, and `_hideDone()` resets the panel style it set.
+   - Also on the overview's `showing` signal while `_startingUp` (enable() landed between
+     `_prepareStartupAnimation()` and `_startupAnimationSession()`): hide it the same way.
+     Disconnect that handler on `startup-complete` and in disable().
+   - Do nothing when enabled after startup, and never hide an overview the user opened
+     (after `startup-complete` the user is the only one who can open it).
+   - Probe: a late-enable check. With `PROBE_LATE_ENABLE=1`, runprobe.sh leaves andromeda
+     out of `enabled-extensions`, and the probe extension enables it
+     (`Main.extensionManager.enableExtension('andromeda@kent')`) from the overview's first
+     `showing` during startup. After `startup-complete` the checks are: the overview is
+     hidden (`!Main.overview.visible`), `Main.sessionMode.hasOverview` is restored to true,
+     `Main.panel.style` is null, and Super+S still opens the overview. The normal run must
+     also still land on the desktop.
+2. **Two-finger swipe down closes the drawer, following the fingers** (the inverse of Rev 6
+   item 5; the Googlebook launcher sheet closes the same way):
+   - While the drawer is open and settled (not animating, not tracking), a two-finger touchpad
+     scroll sequence (same input rules as Rev 6 item 5) whose first non-zero deltas are
+     downward (finger dy > 0) and mostly vertical begins a close gesture if the pointer is
+     over the scrim (outside the sheet) or over the sheet while the scroller under it is
+     at its top (`vadjustment.value <= 0`; the apps list, or the search results when a
+     query is shown). Otherwise the sequence goes to the scroller unchanged, as now. Catch it
+     before the St.ScrollView sees it: `captured-event` on the drawer actor, scroll events
+     only. Scroll events reach the drawer through its modal grab even over the taskbar.
+   - Tracking: p starts at 1 and falls as the fingers move down, 1:1 in logical px over the
+     same travel (sheet height + 64), clamped to [0, 1]; fingers moving back up raise it.
+     Same look as opening (`translation_y = (1 − p) × travel`, scrim opacity p × 255, the
+     taskbar clip). The modal grab and key focus stay while tracking.
+   - Release: close if p < 0.5 or the last ~100 ms is a downward flick faster than
+     0.4 px/ms; stay open on an upward flick of that speed; otherwise by p. Settle with
+     ease-out-cubic over `remaining × 250 ms` (close) / `× 300 ms` (open), min 100 ms.
+     Settling closed runs close(false)'s side effects (pop the modal, launcher collapsed,
+     search canceled, actor hidden); settling open leaves the drawer exactly as before the
+     gesture (focus, search text, scroll position). Remove the clip when settled.
+   - The open gesture's cancellation rules apply: open()/close()/disable()/monitor change
+     during tracking or settling cancel it cleanly.
+   - Probe: synthesize the downward sequence (as the open-swipe checks do) and check the
+     drawer closes past half, snaps back open below half, that a downward sequence over a
+     scrolled-down apps list scrolls the list instead, and no stale clip/timeline remains.
+
+## *Rev 8* Googlebook minimize effect (user request 2026-11-02)
+
+Replace GNOME's minimize animation (400 ms EASE_OUT_EXPO fly-and-fade into the icon geometry)
+with a minimize effect that targets the top center of the taskbar icon. Apply it
+while the taskbar is enabled and animations are on (`St.Settings.enable_animations`
+and reduced motion is off). In other cases use the stock effect. Unminimize keeps
+GNOME's animation from the icon geometry set by Rev 4.
+
+- **Toward the taskbar icon** (the window has the icon geometry rev 4 set; any NORMAL,
+  DIALOG or MODAL_DIALOG window, maximized ones included): full opacity throughout,
+  **250 ms**. Pivot (0, 0). Scale 1 → **0.2**, linear in time (Android interpolates the scale
+  with the raw animated fraction). Position (the actor's x, y) from its current top-left to
+  `(P.x − 0.2·w/2, P.y − 0.2·h − 10)`, where P = (icon geometry center x, icon geometry top)
+  and w, h the actor's size: the shrunken window's bottom-center ends 10 above the icon's top
+  edge. Position curve **EMPHASIZED_ACCELERATE** = cubic-bezier(0.3, 0, 0.8, 0.15) (use
+  `Clutter.PropertyTransition` + `set_cubic_bezier_progress`; never `set_progress_func`).
+- **No icon** (a window of an app without a taskbar button, while the taskbar is enabled):
+  Use **200 ms**, scale 1 → **0.97** linear,
+  position to `(x + 0.03·w/2, y + 0.03·h/2 + 12)` with STANDARD_ACCELERATE =
+  cubic-bezier(0.3, 0, 1, 1), and opacity 255 → 0 over the first **100 ms**, linear.
+- **Hook**: the stock handler is connected with a bound function
+  (`this._shellwm.connect('minimize', this._minimizeWindow.bind(this))`), so patching the
+  method does nothing. In enable(): find that handler on `global.window_manager`
+  (`GObject.signal_handler_find(..., {signalId: 'minimize'})`, the first match is the
+  stock one; check the id is non-zero), `GObject.signal_handler_block` it and connect our own
+  `minimize` handler; in disable(): disconnect ours, unblock the stock one. Our handler runs
+  the stock `Main.wm._minimizeWindow(shellwm, actor)` for every case we don't animate. For
+  ours, mirror the stock bookkeeping so kill-window-effects, destroy and unminimize still
+  work: `Main.wm._shouldAnimateActor(actor, types)` gate (else `completed_minimize`),
+  `actor.set_scale(1, 1)`, `Main.wm._minimizing.add(actor)`, run the transitions, and finish
+  through `Main.wm._minimizeWindowDone(shellwm, actor)` (it removes transitions and resets
+  scale, opacity and pivot) exactly once, when the longest transition stops (completed or
+  removed).
+- The rev 4 app bounce still starts when the running state flips; with 250 ms it lands as the
+  window reaches the icon.
+- Probe: minimize the libadwaita test window with the taskbar on; sample the actor at ~125 ms
+  (scale between 0.5 and 0.7, opacity 255, moving toward the icon) and after 300 ms
+  (`completed_minimize` happened, actor scale reset to 1); with a window whose app has no
+  button, opacity is 0 by ~110 ms; with the taskbar disabled, the stock handler runs. After
+  disable(), the stock handler is unblocked (minimize again: stock 400 ms effect).
+
+## *Rev 9* Minimize follows the Googlebook path (user report 2026-11-02)
+
+The user says rev 8 "takes the wrong path / is too fast" compared with the Googlebook. The
+minimize duration is **250 ms**. Keep full opacity, offset **−10 dp**, scale **0.2**
+and EMPHASIZED_ACCELERATE for position `(P.x − 0.2·w/2, P.y − 0.2·h − 10)`.
+Scale uses the raw fraction.
+
+- **w, h and the start point are the window's frame rect** (the leash on Android is the window
+  bounds, no shadow). A GNOME window actor is larger than its frame (client-side shadows,
+  invisible borders): compute the path for the frame rect and convert it to actor
+  coordinates (actor position = frame position − (frame − buffer) offset, scaled with the
+  same 0.2 about the actor's own origin), so the *visible* window's bottom-center lands 10
+  above the icon top. Check maximized and floating libadwaita windows and an X11/SSD one.
+- **The icon branch must actually run**: log (debug only) which branch ran and why. Confirm
+  `get_icon_geometry()` is set for every window with a taskbar button (pinned and unpinned
+  apps, several windows of one app, windows on another monitor) at the moment `minimize`
+  fires. If it's missing, the 200 ms fade (no-icon) branch runs and looks "too fast" — that
+  is the likely bug. Make the rev 4 geometry update happen before minimize (e.g. refresh it
+  for the window in our handler from the button's current allocation if stale).
+- Duration scaling: 250 ms is in GNOME's time base; don't apply `St.Settings.slow_down_factor`
+  twice, and don't start the transition before the actor has painted its last frame (start
+  on the next `after-paint` if the first frame would otherwise be skipped; see the
+  first-frame skip note in AGENTS/memory).
+- Probe: record `PROBE_MODE=motion` filmstrips of minimizing a floating and a maximized test
+  window; at each frame the visible frame rect's bottom-center lies on the straight-line path
+  eased by EMPHASIZED_ACCELERATE toward (icon center x, icon top − 10), scale = 1 − 0.8·t,
+  opacity 255, ending at 250 ms ± one frame. Assert the icon branch ran for a window with a
+  button (pinned and unpinned).
+
+## Rev (2026-11-04)
+
+The Googlebook app drawer requires both `app-drawer-enabled` and `taskbar-enabled`.
+Turning the taskbar off leaves the drawer preference saved but disables its feature and
+makes its preferences row insensitive. Super, Show Apps and Super+A use GNOME's overview
+and app grid. Googlebook desks/overview remains independently available (spec 12).
+
+## *Rev 10* Drawer geometry and motion (user report 2026-11-05)
+
+The user asked to revisit how the app drawer opens, scrolls and closes. The table records
+this revision's behavior. Later revisions update the geometry, search rows and motion.
+
+| Area | Behavior |
+|---|---|
+| Sheet | Bottom-centered on the opening monitor, **64 dp** above its bottom (**56 dp** taskbar plus **8 dp** gap). Height is the minimum of **1280 dp**, **3/4** of monitor height and available work area with **8 dp** top clearance. Reference height is **2/3** of the display, capped at **1280 dp**. Use a **28 dp** corner radius (reference fallback **26 dp**) and the dynamic panel color. |
+| Grid width | **6** columns, **8** at **2400 dp**. Use **96 dp** nominal cells, **12 dp** gutter and **24 dp** side padding less half a gutter per side. Sheet widths are **672 / 888 dp**. Distribute **636 / 852 dp** evenly across cells of **106 / 106.5 dp**. Row pitch is **108 dp** including the vertical gutter. |
+| Grid content | Alphabetical, with NoDisplay and parental-control filtering. Center each **48 dp** icon and its reserved **2-line** label block, with **4 dp** separation and **7 dp** horizontal text padding. Use **12 sp**, weight **500**, onSurface and ellipsis with the installed font and app icons. |
+| Opening and closing | **300 ms** open, **100 ms** ordinary close. The emphasized path's two cubics meet at **(1/6, 0.4)**. Translate the opaque sheet by one monitor height, clipped at rest. Scrim alpha tracks `1 − translationShift` and dims only the opening monitor above the taskbar, **20%** light / **32%** dark. Start opening after the first paint. |
+| Two-finger gestures | Keep open/close tracking and use sheet height plus **64 dp** as the travel distance. Settle with **300 / 250 ms** bases and a **100 ms** minimum. The gesture clip replaces the resting clip during motion. |
+| Search pill | **63 dp** slot starting **36 dp** from the top, painted from **42 dp** with a **51 dp** height and **6 dp** top/bottom insets. Side inset is side padding plus half the difference between a cell and normalized **48 dp** icon width, about **49 dp** on the six-column scale-1 sheet. Use tile fill, **20 sp** onSurface text and onSurfaceVariant hint. A **24 dp** search glyph sits in a **48 dp** target at **4 dp** start inset. The focusable clear action uses a **52 dp** target, clears the query and refocuses search. |
+| Scroll | Grid starts at **135 dp** (slot bottom **99 dp** plus **36 dp**), with **0 dp** extra bottom padding. The search area is pinned and opaque. The grid uses alphabetical fast scrolling with a **52 dp** thumb, **6 / 8 dp** track and **8 / 10 dp** thumb at rest/active. Use primary for the thumb and onSurface at **30/255** for the track. Thumb right inset is **4 dp** at rest and **3 dp** active. Reference touch target is **58 dp** with **−26 dp** end margin. Width changes over **150 ms**. Letter popup is **58×48 dp**, with **24 sp** text, **10 dp** horizontal padding and **200 / 150 ms** fade in/out. Search results scroll with the fast scroller hidden. |
+| Search results | Apps fill one row of normal icon cells, up to **5**. Section titles are **18 sp** medium, with **12 / 2 / 4 dp** top/bottom/start padding. Small results use **64 dp** rows, **40 dp** icons, **8 dp** inset and gap, and **16 / 14 sp** inline text. Group radii are **20 / 4 dp**, with **1 dp** separation. Provider actions use **56 dp** rows. Collapse/reveal over **300 ms** with deceleration factor **1.7**, staggered rows and delayed grid alpha over **0.8 to 1** progress. |
+| Matching | Dispatch local app search on every edit. Keep **150 ms** remote-provider debounce/cancellation, accent/case folding and exact/prefix/word-start ranking. Keyword/generic fill begins at **3** characters. Show up to **5** apps, **3** Settings and **3** Files results. |
+| Keyboard and dismissal | Focus search on open. Enter in empty search does nothing, Enter with a query activates the first result, and Enter on an app launches it. Escape clears first, then closes. Down enters results and can leave the app row. Up from search stays there. Tab/Shift+Tab cycle through results and the clear control. Grid arrows honor RTL and stop at the ends. Click outside or press Super to close. The drawer keeps the Andromeda ring glyph and requires the taskbar. |
+| Launcher pill | **68×40 dp** pill with **20 dp** radius in a **68×48 dp** slot, with **4 dp** top/bottom inset. Use surfaceContainerHighest at rest and primary while open. The **40 dp** divider slot keeps **24 dp** from the pill edge to divider center and **28 dp** from the center to the first icon edge. See spec 24 for later revisions. |
+
+The revision's offline checks covered grid and sheet geometry, opaque slides, scrim
+progress, **300/100 ms** motion, search transition and alpha, Escape/Tab/empty Enter,
+and touch fast-scroll selection/grab release. ESLint **9.17.0**, import checking,
+the St stylesheet parse and strict schema dry-run passed. Taskbar CSS checks covered
+both themes, **8%** tint, **0.94** alpha, tinted solid color and the unlifted launcher fill.
+Shell checks remaining at the time were painting, baselines, grabs, search transitions,
+fast scrolling, monitor and scale changes, frame timings and enable/disable logs.
+
+## *Rev 11* Scrollbar stays on the card; every icon on a white circle (user report 2026-11-05)
+Reference: "Get started with your Googlebook" video at 38 s.
+- **Fast scroller** (`DrawerFastScroller.configure`): today the track runs to the sheet's bottom and through its radius
+  28 corner, and its right edge is about 5 px from the card edge. The whole track and thumb, active (widened) state
+  included, must stay on the card's straight right edge: bottom ends **28** above the sheet's bottom, top stays at 14,
+  the thumb's right edge is **8** inside the card. The letter popup moves with it. Touch target unchanged.
+- **Icon circles**: shared rules in spec 24 Rev 6. Drawer circle **44** (48 × 0.92, the normalized size already used for
+  the search inset) centered in the existing 48 slot, in the grid, search results and drag actor. Label positions
+  don't move.
+
+## *Rev 12* Right-click menu and strict alphabetical order (user request 2026-11-06)
+- **Right click**: secondary click, long press where stock has it, and the Menu key or Shift+F10 on a drawer app (grid and search results) opens GNOME's stock app menu, the same one the taskbar uses (`TaskbarAppMenu` from `features/taskbar.js` built on `ui/appMenu.js`, `favoritesSection: true`, `showSingleWindows: true`, same style classes and shadow; export and share it rather than copying it). Anchored to the app button, side chosen by the menu's own logic, above the drawer's sheet and scrim.
+  The drawer stays open while the menu is open: a click outside the menu closes only the menu, Esc closes only the menu. Activating an item that launches or focuses an app, or opens a window, closes the drawer afterwards; Pin/Unpin leaves it open and the taskbar updates. Menu destroyed after the next paint, as taskbar menus are (`destroyMenuAfterPaint`), with the button or at drawer teardown. Opening a menu cancels a press-drag; a drag can't start while it is open; a left click still launches. Close any open menu when the drawer closes.
+- **Sorting**: `GLib.utf8_collate` ignores spaces, giving "File Roller, Files, File Shredder" and "Eyedropper, Eye of GNOME" on this machine. Sort by whole words, case-insensitively: `a.get_name().localeCompare(b.get_name(), undefined, {sensitivity: 'base', numeric: true})`, ties by app id, in a shared comparator used by the grid, the search's alphabetical tie-break and the scroller's sections. Expected here: "Eye of GNOME, Eyedropper", "File Roller, File Shredder, Files". The order is always this, with no other source.
+- Probe: fixtures with those names sort as listed, "mpv" sorts with M and "toolBLEx" with T; secondary click opens the menu with stock items and Pin; Esc closes only it; launching closes the drawer; Menu key opens it; disable with a menu open is clean; no JS ERROR or CRITICAL.
+
+## *Rev 13* Search results match the Googlebook (user request 2026-11-06)
+
+Reference: "Get started with your Googlebook" 5:49–5:52
+(sheet 684 dp = 624 video px, so 1 dp = 0.912 px).
+Its faults: symbolic icons fill the 40 box with no circle, end-aligned subtitles, 20 outer radius, cramped headers, big gap under the pill, a backspace glyph.
+
+All values dp, light and dark, fractional scales included:
+- **Pill**: exactly 52 tall, 28 from the sheet's left and right, top unchanged. Hint and typed text start at the same x. Search glyph 24 in the 48 slot, `onSurfaceVariant`. Clear button: plain `window-close-symbolic` 24 in a 48 slot, `onSurfaceVariant`, only while there is text.
+- **Scroll area** starts 12 below the pill; content scrolls under nothing and clips there. 8 padding at the end of the content.
+- **Section header**: 48 tall row with a margin-top of 16, text 14, weight 500, `onSurface`, vertically centered, x = 33 from the sheet's left edge. So the first header's text center is 40 below the pill. No St padding hacks that change on scale.
+- **Groups**: 18 from the sheet's left and right. Rows 64 tall for every list kind, 2 apart, outer radius 28, inner radius 4. Actions are 64 too, so `.andromeda-drawer-action`'s 56 goes.
+- **Row content**: icon at x 16, 40 box; text starts 12 after it. Title 16 `onSurface`; an optional subtitle goes inline after the title as ` • subtitle` at 14 `onSurfaceVariant`, ellipsizing the title first. Nothing is end-aligned.
+- **Icon box**: symbolic results (Settings panels, web query, generic files) get a 40 circle, fill `onSurface` at 8% over the row, with a **24** symbolic glyph in `onSurfaceVariant`. App-backed rows use `IconPlate` at 40. Thumbnails/mime icons stay in the 40 box, radius 8.
+- **Sections, in order**: Apps (unchanged icon cells, columns aligned to the grid's), **Web Search**, Settings, Files, other provider results as now, **Search in Apps**.
+- **Web Search**: header carries a 20 `go-next-symbolic` at its right end, center 45 from the sheet's right edge; the header row is a button that runs the web search (focusable, accessible name "Web Search"). One row: search glyph + the typed query. No network suggestions (privacy decision stands), no fill-in arrow since there is nothing to fill in.
+- **Search in Apps** replaces "Search in": "Search on Google" (web search; the default browser's app icon in a plate; fall back to `web-browser-symbolic` in the circle) then "Search on <app name>" with that app's icon in a plate for every loaded provider with `canLaunchSearch`, Files and Settings first, at most 6 rows.
+- **Search transition**: keep 300 ms, the decelerating curve and one reversible progress value. On exit, app results and their header fade out while the grid fades in over progress 0.45–1; non-app rows fade as whole pills over 0–0.4, collapsing by translation without squashing. Measure the laid-out sections and row offsets once before starting; grid travel stays fixed through replies and reversals. Hold newly shown content transparent through an `after-paint` and an idle before starting the clock. The fast scroller shares the grid's opacity and accepts input only once the grid is settled. This deliberately departs from the launcher's opaque app row, separate content/background fades and late grid reveal: drawer result icons usually do not coincide with the first grid row, so those timings produce overlapping icons and empty pills here.
+- The other behaviors stay: first-result Enter, keyboard order follows visual order (add the header button), scroll fades, drawer rows' `key-focus-in`, hover/focus states.
+- Row reuse keys in `_renderResults` must not return a stale icon or subtitle.
+
+Probe: results after a painted frame at 1 and 1.667: pill height, header x, group inset, row heights and gap, circle size and glyph size, radii, section order, chevron activation, keyboard order. `PROBE_MODE=shots`: `drawer-search-dark.png`, `drawer-search-light.png`.
+
+## *Rev 14* Dark icon plates (user request 2026-11-06)
+
+The white circle stays in light theme. In dark theme the `IconPlate` plate becomes `surfaceContainerHighest` (fallback `#36343b` when dynamic color is off), the glyph `onSurface` (fallback `#e6e1e5`). This departs from the Googlebook on purpose: the user asked for it. `full` icons draw no plate, unchanged. It covers every plate: taskbar, overflow, drawer grid, search, drag actors (which have no themed ancestor, so don't key it off a parent class). It follows live scheme and palette changes without rebuilding icons, and teardown disconnects whatever watches them. Probe: plate color in dark and light via the theme node, and after switching scheme with a plate already mapped.
+
+## *Rev 15* Icon circles follow the Googlebook (user request 2026-11-06)
+Replaces Rev 14. The plate is white with a `#1f1f1f` glyph in both themes, no dark variant: Googlebook icons show their adaptive background unchanged in dark theme.
+
+## *Rev 16* Web suggestions, opt-in (user request 2026-11-06)
+Replaces the "no network suggestions" line in Rev 13. New key `drawer-web-suggestions` (b, default false), with a prefs row on Appearance > Desktop layout. New key `drawer-web-suggestions-asked` (b, default false) records that the prompt was answered. While the setting is off and unanswered, the Web Search section ends with one prompt row, "Get web suggestions? What you type is sent to Google", with Turn on and No thanks.
+When on, query `https://suggestqueries.google.com/complete/search?client=firefox&q=<encoded>` through Soup 3 for queries of 2+ characters, on the existing search debounce, with a 3 s timeout. At most 5 rows after the typed-query row, deduplicated against it and case-insensitively. Each row is the search glyph, the suggestion and a trailing 20 px fill-in arrow button (accessible name "Fill in search"): the row searches, the arrow puts the suggestion in the entry. Stale replies are dropped, requests are canceled on new input, close and disable, and failures show nothing. Nothing is sent when the key is off, and turning it off cancels at once. No cookies, cache or logging of queries.
+
+## *Rev 17* Scroller (user report 2026-11-06)
+Track and thumb are centered on one line (x = 30: track 6 wide, thumb 8; pressed 8 and 10). The same scroller replaces the stock one on every St scroll view through global `StScrollBar` rules: 6 px neutral line (`rgba(128,128,128,.24)`), fixed 52 px accent thumb, painted 8 wide by a no-blur 1 px spread because St gives trough and handle the same content box; 10 wide on hover and press. `.andromeda-card-scroll` bars end 8 px inside the card.
+
+## *Rev 18* Tab and app menu (user report 2026-11-06)
+Tab was moving focus all along: St doesn't paint an inset shadow on a transparent, borderless cell, so nothing showed. `:focus` also gets a 12% tint, and the focused cell scrolls fully into view. The right-click menu is anchored to the icon plate with a 4 px gap (taskbar menus keep 8).
+
+## *Rev 19* Drawer button glyph (user choice 2026-11-06)
+The launcher pill shows a 3×3 dot grid (`icons/apps-grid-symbolic.svg`, 24 px, our own) instead of the ring, colored like the ring was: onSurfaceVariant at rest, onPrimary when open.
+
+## *Rev 20* Type in overview to search (user request 2026-11-06)
+
+`overview-type-to-search` (b, default true), beside the drawer options in preferences:
+**Type in overview to search**, subtitle **Typing in the overview searches in the app drawer**.
+Requires the app drawer and taskbar to be enabled; otherwise existing overview behavior stays.
+Changes take effect while the overview is open, including stock's input interceptor.
+
+In either the window picker or the overview app grid, a printable, non-space key without
+Ctrl, Alt or Super opens the drawer on the pointer's monitor and closes the overview, as
+the launcher does. The first character comes from the event's Unicode value, preserving
+Shift and keyboard layouts, including non-Latin text. Only this first character bypasses
+the input method; subsequent keys go through the focused drawer entry's normal IM path.
+Focus is restored synchronously if overview teardown resets it, preserving fast typing
+without replaying or inserting an event twice.
+
+Do not trigger with a text entry focused (including desk rename), an extra modal, a window
+or item drag, an overview gesture in progress, or an overview that is hiding. Space, Tab,
+arrows, Enter, Escape and Backspace retain their existing overview and thumbnail/desk
+navigation behavior. Stock's search interceptor is absent in both overview states while
+this option and its dependencies are enabled, so typing never starts GNOME search.
+
+The drawer's first frame already shows the seeded query and local app results, with the
+cursor at the end. Snap the grid-to-results progress to its finished state before painting;
+its 300 ms transition must not overlap the drawer opening animation. Remote providers and
+opt-in web suggestions keep their usual debounce. Closing or disabling disconnects the
+focus handler, and retained overview overrides fall back to stock after disable.
+
+
+## *Rev 20* DuckDuckGo is the default web search (user request 2026-11-06)
+
+"For web searches when searching through the app drawer, do DuckDuckGo as the default, but allow the user to change it to Google through the extension settings."
+
+Applies to both the Web Search rows and the suggestions. Whether suggestions are sent at all stays a separate switch, off until the user agrees.
+
+- `schemas/`: string key `drawer-search-engine`, choices `duckduckgo` and `google`, default `'duckduckgo'`. `drawer-web-suggestions`'s summary stops naming Google.
+- `lib/webSuggestions.js`: `export const SEARCH_ENGINES`, a table from key to `{name, searchUrl, suggestUrl}`, each URL ending in `q=`, so adding an engine is one row:
+  - duckduckgo: `https://duckduckgo.com/?q=`, `https://duckduckgo.com/ac/?type=list&q=`. Checked 2026-11-06: `ac/?type=list` replies `["cat",["cat",...]]`, the same shape the parser reads, as `application/javascript; charset=UTF-8`.
+  - google: `https://www.google.com/search?q=`, `https://suggestqueries.google.com/complete/search?client=firefox&q=`.
+  - `search(query, cancellable, engine = 'duckduckgo')`. An unknown key falls back to duckduckgo. Everything else in the client stays: no cookies, no cache, 3 s timeout, generic user agent, silent errors.
+- `features/appDrawer.js`: `_searchWeb` builds its URL from the table, and suggestions pass the current engine. Connect `changed::drawer-search-engine`: cancel the running request, clear `_webSuggestions`, `_queryChanged()`, as the suggestions switch does. A late reply can't show under the new engine. The prompt says `What you type is sent to <name>`, with the engine in its `reuse` key so it redraws when the engine changes.
+- `prefsPages.js`, Appearance > Desktop layout: `_choice` row "Web search engine", subtitle "Used for web searches and suggestions in the app drawer", DuckDuckGo first, right after "Type in overview to search", `sensitive` bound to `app-drawer-enabled`. "Web suggestions in search" subtitle becomes "Sends what you type in the app drawer to your search engine".
+- `tools/web-suggestions-test.js`: its existing checks run on the default. Add: the default request goes to `duckduckgo.com/ac/`, `google` goes to `suggestqueries.google.com`, an unknown key goes to duckduckgo, and both URLs still encode the query.
+
+Existing users move to DuckDuckGo, since no one has set the key yet. Unverified in a shell (no probes while prototyping).
+
+## *Rev 21* Blurred drawer and a drag handle (user request 2026-11-07)
+
+"I'd still like some blur UI to the app drawer along with a 'handle' at the very top of the app drawer."
+The reference desktop drawer has a flat surface and a hidden handle. This revision adds
+blur and a top handle at the user's request. The drawer gets its own blur treatment.
+Menus, Quick Settings and the taskbar stay opaque.
+
+### Blur behind the drawer
+- **What is blurred**: everything the scrim covers now (the drawer's monitor minus that
+  monitor's taskbar rect, so the top bar and windows, not the taskbar or other monitors).
+  Back to front: blurred backdrop → existing scrim (32% dark / 20% light, Rev 6, unchanged)
+  → translucent sheet.
+- **How**: a non-reactive `St.Widget` `_backdrop` in `_actor`, below `_scrim`, with the
+  scrim's position and size and `clip_to_allocation`. It holds `Clutter.Clone`s of
+  `global.window_group` (the desktop background is inside it) and
+  `Main.layoutManager.panelBox`, each placed at its stage position minus the backdrop's
+  origin so they line up with the real ones, and a `Shell.BlurEffect` in
+  `Shell.BlurMode.ACTOR` with brightness 1 on `_backdrop`. ACTOR mode renders the clones
+  offscreen and re-blurs only when their content changes, so a still desktop costs no frames
+  and partial redraws can't leave the halo that BACKGROUND mode gets from reading an
+  already-blurred framebuffer. Never blur live content in BACKGROUND mode here.
+- **Radius**: **30 dp** at full progress. Use
+  `radius = round(30 × progress × St theme scale_factor)` on the effect (stock's unlock
+  dialog scales its blur radius by `themeContext.scale_factor` the same way), where progress is the
+  drawer's open progress: the same value that drives the scrim (open 300 ms, close as now,
+  the two-finger and touch gestures, settle). At 0 the effect is disabled and `_backdrop`
+  hidden; animations off → 0 or full at once.
+- **Lifetime**: create `_backdrop`, the clones and the effect once with the drawer actor;
+  they're only painted while the drawer is shown. Geometry follows `_updateGeometry`
+  (monitor, scale and taskbar changes). Destroying the clones never touches their sources.
+  Don't restyle or resize them from allocation signals.
+- **First frame**: the opening transition already waits for a painted frame; keep that, and
+  make sure the first blurred frame isn't what pushes the slide's start (the backdrop is
+  shown with radius 0 when the drawer is shown, and only the radius changes per frame).
+
+### Translucent sheet
+
+Layer the following foreground and background tones:
+- dark: primary tone **20** at **32%** over neutral tone **4** at **32%**;
+- light: primary tone **90** at **40%** over neutral tone **98** at **40%**.
+Composite them into one rgba (alpha = 1 − (1 − a_fg)(1 − a_bg): 0.5376 dark, 0.64 light;
+color = (c_fg·a_fg + c_bg·a_bg·(1 − a_fg)) / alpha) in `dynamicColor.js` and use it for
+`.andromeda-app-drawer` only (the QS `panel` color stays). Static fallbacks in
+`stylesheet.css` when dynamic color is off: `rgba(35, 34, 37, 0.54)` dark,
+`rgba(239, 234, 238, 0.64)` light.
+- The search pill and the search result groups (`.andromeda-drawer-search`,
+  `.andromeda-drawer-result`) stop using the opaque layered `tile` and become neutral tone
+  **6** (dark) / **98** (light) at **54%** as rgba, so they layer over the translucent sheet
+  with the translucency above. Hover/focus tints, scroller, icon plates, text colors stay.
+- The drag actor and right-click menus are unchanged (opaque).
+
+### Handle
+- Pill **32 × 4**, radius **2**, centered horizontally on the sheet, top edge **16** below
+  the sheet's top. Use `onSurface`, with fallbacks `#e5e1e6` dark,
+  `#222226` light. Shown in the grid and in search results. Nothing else moves: the search
+  pill keeps its top at 40.
+- It's part of the sheet: it slides, fades and is clipped with it.
+- **Drag to close with the pointer**: a reactive band across the sheet's full width from its
+  top edge to the search pill's top is the handle's hit area. Primary-button press then
+  vertical motion beyond the drag threshold
+  (`St.Settings.get().drag_threshold`) starts the Rev 7 close tracking
+  (same travel, 1:1 in logical px, p clamped to [0, 1], same release rules, flick speeds,
+  settle durations and clean-up), driven by the pointer instead of scroll deltas; it also
+  drives the blur radius. Grab the pointer for the drag (`global.stage.grab(band)`), release
+  it on button release, and treat a broken grab, open()/close()/disable() or a monitor change
+  as a cancel, like the other gestures. A press without a drag does nothing. No drag starts
+  while an app menu is open or another gesture is running.
+- **Touch**: a one-finger drag that starts on the band closes the drawer through the existing
+  `TouchSwipe` path even when the list is scrolled down (today `canBegin` needs the list at
+  its top; the band is exempt from that check only).
+- The handle isn't focusable and has no accessible name (keyboard: Esc closes, as now).
+
+### Checks owed (no probes while prototyping; run in the bug-fix phase)
+At scale 1 and 1.667, dark and light: the backdrop rect equals the scrim rect and lines up
+with the windows behind (no offset at fractional scale); radius 0 when closed, 30 × scale
+when open, and in between during open, close and each gesture; 0 stage frames over 2 s idle
+with the drawer open and nothing changing behind it; a window updating behind the drawer
+redraws without a halo; no "Over 50 separate programs" warning; sheet, pill and result rgba
+match the formulas; handle size and position; pointer drag closes past half, snaps back below,
+cancels cleanly; touch drag on the band with a scrolled list closes; disable with the drawer
+open leaves no clone, effect or grab; no JS ERROR or CRITICAL.
+
+## *Rev 22* Blur only under the sheet; handle at the top (user report 2026-11-08)
+
+"The drag handle is in the wrong spot, it should be at the top of the app drawer. Also, the
+wallpaper blurs now, it's supposed to be the card beneath it." Screenshot: the handle sits in
+the middle of the sheet and everything outside the sheet is blurred.
+
+### Handle
+- Cause: `_handleBand` is a child of the `_panel` BinLayout with `y_align: START` but no
+  `y_expand`; BinLayout only honors a child's align when the child expands in that direction,
+  so the band (and its reactive hit area) is centered vertically over the grid.
+- Fix: give `_handleBand` `y_expand: true` (keep `y_align: START`, `x_expand: true`), so it is
+  allocated its set size (sheet width × `SEARCH_TOP`) at the sheet's top edge. Nothing else
+  about the handle changes; the Rev 21 values (32 × 4, 16 below the sheet top) stand.
+
+### Blur
+Replaces Rev 21's "What is blurred" and the backdrop geometry; radius, lifetime, ACTOR mode and
+first-frame rules stand.
+- **What is blurred**: only what lies under the sheet (frosted card). Outside the sheet the
+  desktop stays sharp under the unchanged Rev 6 scrim (32% dark / 20% light).
+  Back to front: scrim → blurred backdrop (sheet rect, rounded) → translucent sheet.
+- **Where**: move `_backdrop` from `_actor` into `_sheetClip`, below `_panel`, so the existing
+  sheet clip (`_clipSheet`, removed during gestures) also clips it. `_scrim` stays in `_actor`
+  below `_sheetClip`.
+- **Geometry** (in `_updateGeometry`, next to `_panel.set_size/set_position`): `_backdrop` gets
+  the panel's rest rect (same x, y, width, height). Each clone sits at its source's stage
+  position minus the panel's rest position.
+- **Following the sheet**: the panel moves only through `translation_y` (open/close timeline,
+  gestures, handle drag). Mirror it with one `notify::translation-y` handler on `_panel`
+  (connectObject, disconnected in disable): `_backdrop.translation_y = _panel.translation_y`
+  and every clone's `translation_y = -_panel.translation_y`, so the blurred windows stay put
+  while the card slides. Mirror `_panel.opacity` to `_backdrop.opacity` the same way
+  (`notify::opacity`). Translation and opacity don't relayout, so this is allowed from a
+  notify handler (no size or style changes there).
+- **Rounded corners**: the backdrop must have the sheet's 28 px corners (CSS
+  `.andromeda-app-drawer { border-radius: 28px }`). Add to `lib/roundedClip.js` a
+  `SizedRoundedClip` (`Clutter.ShaderEffect`, its own module-wide shared snippet) whose radius
+  and size are in the actor's own units, so it is exact at fractional scale:
+  uniforms `clipRadius` (float) and `clipSize` (vec2), `setGeometry(width, height, radius)`;
+  fragment: `p = uv * clipSize`, `q = abs(p - 0.5 * clipSize) - 0.5 * clipSize + clipRadius`,
+  `d = length(max(q, 0)) + min(max(q.x, q.y), 0) - clipRadius`,
+  `aa = max(fwidth(p.x), 1e-6)`, `coverage = clamp(0.5 - d / aa, 0, 1)`,
+  `cogl_color_out = cogl_color_in * texture2D(tex, uv) * coverage`.
+  `_updateGeometry` calls `setGeometry(width, height, 28 * scale)` (scale = St theme
+  scale_factor); never from allocation signals.
+- **Effect order on `_backdrop`** (first added is outermost): `RevealBounds`, then
+  `SizedRoundedClip`, then the `Shell.BlurEffect`. The clip's offscreen then holds the blurred
+  clones and masks them; its FBO is bounded by `RevealBounds`. Don't put the blur outside the
+  clip (it would blur the mask edge and bleed transparency into the corners).
+- Nothing changes for the scrim, the sheet colors, the handle drag or the touch close.
+
+### Checks owed (bug-fix phase)
+At 1 and 1.667: handle 16 below the sheet top and its band only covers the top
+`SEARCH_TOP`; area outside the sheet is sharp; backdrop matches the sheet rect and corners
+exactly (no square corner peeking out, no halo at the edge); blurred windows don't move while
+the sheet slides on open, close, two-finger, touch and handle drag; disable with the drawer
+open leaves no clone, effect or handler; no "Over 50 separate programs"; no JS ERROR or CRITICAL.
+
+## *Rev 23* Drawer corners match the sheet; sheet a little less see-through (user report 2026-11-08)
+User screenshot at 1.667: a brighter arc shows outside each of the sheet's rounded corners, thickest
+at the top left. "The corners don't look quite right. Let's make the app drawer card slightly less
+transparent."
+
+### Corners (root cause, from the code)
+The arc is unscrimmed blur showing outside the sheet's 28 px curve, so the backdrop's rounded clip is
+larger than the sheet. `SizedRoundedClip` maps `uv` 0..1 onto `0..clipSize` (the actor size), but an
+`OffscreenEffect` texture is padded even with `RevealBounds` before it: Mutter's
+`_clutter_actor_box_enlarge_for_effects` gives a texture of `round(size) + 3` starting at
+`ceil(size + 0.75) - (round(size) + 3)` (about −2 px). `RevealClip` already corrects for this
+(`revealSize` / `revealOffset`); `SizedRoundedClip` doesn't, so its corners sit ~2 px out at the top
+left and ~1 px at the bottom right. `clip_to_allocation` hides the straight edges, so only the curves show.
+
+Fix, `lib/roundedClip.js` only: `SizedRoundedClip.setGeometry(width, height, radius)` keeps its
+signature and also sets `clipTexSize` (= `round(v) + 3` per axis) and `clipTexOffset`
+(= `ceil(v + 0.75) - clipTexSize`), the same formula as `RevealClip.setRect`. Fragment:
+`p = uv * clipTexSize + clipTexOffset`, then the existing rounded-rect distance against
+`clipSize` (`q = abs(p - 0.5 * clipSize) - 0.5 * clipSize + clipRadius`), `aa = fwidth(p.x)`.
+Share the padding formula with `RevealClip` (one small function) rather than copying it.
+If reading Mutter 51's `clutter-actor.c` / `clutter-offscreen-effect.c` shows the padding differs for
+this effect chain, follow the source and say so in the commit message.
+
+### Opacity
+Dark: `drawerLayerAlpha` 0.32 → 0.40 (sheet alpha 0.54 → 0.64). Light: 0.40 → 0.48 (0.64 → 0.73).
+In `features/dynamicColor.js` and the static fallbacks in `stylesheet.css`
+(`.andromeda-app-drawer` 0.54 → 0.64, `.andromeda-drawer-light` 0.64 → 0.73). Scrim unchanged.
+
+### Checks owed (bug-fix phase)
+At 1 and 1.667, dark and light: no arc or halo at any corner; blur still visible through the sheet.
+
+## *Rev 24* A late search result keeps an open menu (QA 2026-11-09)
+Late provider results and web suggestions leave a search result's context menu open and its row mapped.
+`_renderResults()` waits until that result's menu has finished closing (`menu-closed`), including
+replies that arrive during the close animation: detaching reused rows unmaps the source, which makes
+the stock PopupMenu close. After `menu-closed`, a tracked idle renders the latest results after
+unmapping finishes; clearing results or disabling cancels the pending render.
+
+## *Rev 25* No blur behind the drawer (user, 2026-11-10)
+Spec 30 Rev 8 restores the opaque drawer surface, superseding Revs 21–23.
+- The backdrop (`window_group` + `panelBox` clones, `RevealBounds`, `SizedRoundedClip`,
+  `Shell.BlurEffect`), its sizing and its open-progress updates go, with the
+  `changed::popup-blur-enabled` watch and `_syncBlur`.
+- The sheet is opaque at its Googlebook color, as with Blur UI off today; the `.chromeos-blur`
+  drawer rules go. The Rev 6 scrim, the Rev 21/22 handle and the Rev 23 corners stay.
+
+## *Rev 26* Typing opens the drawer over the overview (user request 2026-11-11)
+"When overview mode is opened and I type, it should launch the app drawer and type instead of
+closing overview and opening the app drawer." Supersedes "and closes the overview" in Rev 20;
+every other Rev 20 rule (trigger conditions, first character, seeded first frame) stays.
+- The Rev 20 type-to-search path opens the drawer **on top of** the overview, which stays shown
+  underneath in whatever state it was (window picker or app grid). `Main.overview.hide()` and
+  the overview-teardown focus hand-over (`_overviewHiddenId`, `_queryFocusId`) are skipped on
+  this path; the entry takes focus once, as on the desktop. Opening from the launcher, Super or
+  a gesture is unchanged (the overview still closes first).
+- While over the overview, push the drawer's modal with `Shell.ActionMode.OVERVIEW` (the
+  desktop path keeps `NORMAL`). The drawer stays stacked above the overview and below the shield.
+- Dismissing returns to the overview: Escape with an empty entry, a click or touch outside the
+  sheet, Super, the launcher button and the close gestures close only the drawer. The overview
+  is left as it was, keyboard focus goes back to it, and typing again reopens the drawer.
+- Launching closes both: activating an app, a search result, the web search row or a web
+  suggestion (every `_wireButton` activation with `close = true`, and Enter's first-result
+  activation) closes the drawer, then hides the overview, as stock app icons do. The fill-in
+  arrow and other `close = false` buttons do not hide it. Context-menu items already hide the
+  overview through stock `AppMenu`.
+- If the overview starts hiding while the drawer is open over it (hot corner, a gesture,
+  Super+A, a window activation), the drawer closes too, without its animation.
+- Disable and every close path clear the "over the overview" state.
+
+Checks: in the window picker and in the app grid, type "fi" → drawer shows "fi" over the still
+visible overview; Escape twice → overview, typing works again; type, Enter → app opens and the
+overview is gone; type, click outside the sheet → overview; type, hot corner → both close;
+no JS ERROR or CRITICAL.
+
+## *Rev 27* Pointer drag closes the drawer again, from anywhere on the sheet (user report 2026-11-11)
+"When I click and hold the touchpad on the app drawer, I'm unable to drag the app drawer to
+close." Verified in a nested shell: a press on the Rev 21 handle band sets `_handleDrag`, but no
+motion or release ever reaches `_handleEvent`, so the close never starts. Cause: those events
+are routed through `global.stage`'s `captured-event`, and Clutter emits captured events only
+from the grab actor down. The drawer is always under its own modal grab
+(`Main.pushModal(this._actor)`) and, past the threshold, `global.stage.grab(this._handleBand)`,
+so the stage handler never sees them.
+Second cause, hidden behind the first: the threshold read `Clutter.Settings.get_default()`,
+which doesn't exist in Shell 51 (TypeError on the first motion). Use
+`St.Settings.get().drag_threshold`, as stock `dnd.js` does.
+
+### Fix the routing
+- Before the threshold, feed `_handleEvent` from `this._actor`'s `captured-event`
+  (`_capturedEvent`, first thing while `_handleDrag` is set). After the threshold, the band's
+  own grab is the grab actor, so also connect `captured-event` on `_handleBand` and route it
+  there. Keep the stage handler for the scroll-sequence case only. No other change to the
+  Rev 21 drag rules (threshold, travel, 1:1 tracking, release, flick, cancel cases).
+- A motion that arrives with the primary button no longer held (`!(event.get_state() &
+  Clutter.ModifierType.BUTTON1_MASK)`) cancels a pending or running drag like a release
+  without a flick, so a lost release can never leave a stale drag behind.
+
+### Drag from the rest of the sheet (as touch already does, and as Launcher3 does)
+- A primary press that is not pointer-emulated, anywhere inside the sheet, can start the same
+  drag when `_canCloseGesture()`, no touch close is running, and the list is at its top
+  (`vadjustment.value <= lower`). The band is exempt from the top check (Rev 21).
+- Outside the band the press is only **observed** in `_capturedEvent` and always propagates, so
+  children keep their press: app icons and search rows (click, right-click, long press, and
+  `DND.makeDraggable` drag to the taskbar), the search pill and clear button, chips, the fast
+  scroller and scroll bars. A press whose event actor is inside the entry, the fast scroller, a
+  scroll bar, or any St.Button (app icon, result row, chip) does not start a candidate at all:
+  dragging an app icon stays the app DND drag (pin to taskbar, or add/move on the desktop
+  per spec 31 Rev 20).
+- For a body candidate the drag starts only if, when the motion first passes the threshold,
+  it is downward and mostly vertical (`dy > threshold` and `dy > |dx|`); anything else drops
+  the candidate for that press. The band keeps Rev 21 (any vertical motion past the threshold).
+- When it starts, take the same `global.stage.grab(this._handleBand)` and run the same close
+  tracking; the release does not click anything under the pointer.
+
+Checks (nested shell, virtual pointer, scale 1 and 1.667): press on the handle, drag 300 px
+down, release → closes; 60 px → snaps back open. Press on an empty area of the grid (between or
+below icons) with the list at top, drag down → closes; with the list scrolled down → nothing,
+the list doesn't move. Press on an app icon, hold, drag → the taskbar pin drag as today. Press
+on the search pill and drag → nothing (text selection only). Horizontal drag on empty grid →
+nothing. Click on an icon still launches; right-click menu still opens. A drag canceled by
+disable(), a monitor change or Esc leaves no grab (a later click outside closes the drawer).
+No JS ERROR or CRITICAL in the shell log.
+
+## Rev 28 — Slower, paint-gated drawer close (2026-11-11)
+
+User report: "the app drawer close animation is too fast and feels janky". This supersedes
+Rev 10's **100 ms** ordinary close.
+
+- Ordinary close uses a **250 ms base** duration: `motionTime(250)` is 300 ms at the
+  default speed, then `adjustAnimationTime()` applies the global speed/accessibility policy.
+- Close progress uses `EMPHASIZED_ACCELERATE` (0.3, 0, 0.8, 0.15), driving translation
+  and every visual derived from open progress (including the scrim). Open keeps its existing
+  300 ms base duration and two-part EMPHASIZED interpolation.
+- As with open, close waits for the next after-paint, then starts its timeline in a
+  BEFORE_REDRAW later. Heavy modal/focus/taskbar/search cleanup happens before the animation
+  clock starts. While waiting, preserve the exact current sheet/progress/scrim state.
+- Click, Super, Escape, outside-click and launch closes share this path. `_stopAnimation()`
+  cancels both pending stages and a live timeline, including reopen, `close(false)` and
+  disable. Gesture release/settling policy and its durations are unchanged.
+
+Checks: `tools/app-drawer-test.js` covers exact duration/curve, partial-state preservation,
+paint/later ordering, interruption at both pending stages and while running, reopen,
+animations off/reduced motion and unchanged gesture settling. The appDrawer probe records
+painted frames: the first moving close frame must travel less than 25%, starting from a
+painted resting frame; duration is exactly `adjustAnimationTime(motionTime(250))`, and
+scrim/progress follow translation. Reopen, instant close and disable cancel each pending
+stage. The launcher close wait now waits for completion instead of the old 170 ms allowance.
+## *Rev 29* Less overwhelming drawer on large monitors (user request 2026-11-11)
+
+- Always use **6 columns**, overriding the implemented 8-column rule at monitor widths of
+  at least 2400 logical dp. Keep `_columns` as the shared value for grid attachment,
+  alphabetical sections/fast scrolling, app search cells and keyboard navigation.
+- Cap the sheet at **800 dp** instead of 1280 dp. Keep the other limits: three quarters
+  of the monitor height, and enough space to leave 8 dp below the work area's top.
+  Horizontal centering and the bottom anchor 64 dp above the monitor bottom stay as before.
+- On the Dell AW2725Q (3840×2160 at 1.5, 2560×1440 logical), the sheet is 672×800 dp,
+  with about six visible app rows instead of an 8-wide sheet with about 8.5 rows. On the
+  2560×1600 laptop at 1.667 (1536×960 logical), it remains exactly 672×720 dp, 6 columns.
+- `tools/app-drawer-test.js` checks both sizes, integer UI scales, grid/search cell sizes,
+  section row indices, fast-scroller dimensions, centering and the work-area height limit.
+  The app-drawer probe uses the new expectations and checks both logical monitor sizes.
+  Shell probes remain for Claude to run; no probe was run in this worktree.
+
+## *Rev 30* Fast-scroll section app grows while selected (user request 2026-11-11)
+
+While
+dragging the fast scroller, activate the selected letter's **first app**, including when it
+starts partway through a grid row. After the section scroll settles, scale its entire button
+(icon and label together) from **1 → 1.15**, pivot at its center. Another letter selection
+clears the previous app as soon as it starts; release/cancel clears the current app.
+
+- Grow: **225 ms**, shrink: **275 ms**, through `motionTime` (**270/330 ms** at 1.2×).
+  Both use accelerate-decelerate, `cubic-bezier(0.42, 0, 0.58, 1)`, through `easeActor`.
+- Keep the existing immediate section scrolling; activate after its adjustment notifications
+  settle in an idle, only if the same target and scroller grab are still current. Passing
+  over a letter or releasing before that idle cannot leave a stale highlight.
+- Scale only, with no cell sizing or grid relayout. Plain wheel, touchpad and list-drag
+  scrolling never highlight. Drawer close, search, grid refresh and disable clear the state
+  and pending activation; nonanimated close/disable reset immediately. Reduced motion or
+  animations off snap to each scale without a transition.
+
+`tools/app-drawer-test.js` checks two letters, target replacement, early release, ordinary
+scrolling and exact motion timings/curve. The app-drawer probe drives two sections and release,
+checks the scales, transition durations and center pivot, and verifies other apps stay at 1.
+Shell probes remain for Claude to run; no probe was run in this worktree.
+
+## *Rev 31* Paint the drawer before starting its clock (user report 2026-11-11)
+
+"For the app drawer, the opening animation is laggy on a large display and it's not smooth."
+
+This worktree starts at `4bf643d8`. **Rev 25 already removed the backdrop, clones,
+Shell.BlurEffect and rounded backdrop effects.** Preserve the current opaque sheet;
+Revs 21–23 are historical, not an instruction to restore blur. The scrim has a solid
+background and opacity animation, no shadow or Cairo blur. Material icon replacements
+remain reverted; use the existing St icons and IconPlate.
+
+### Cost found in code and expected evidence
+
+- The retained grid already builds in 4 ms / twelve-cell idle batches after enable, rather
+  than being rebuilt on every open. But open translates the sheet by the **whole monitor
+  height**, outside the fixed sheet clip. An after-paint at that position does not warm the
+  visible icons, labels or a card texture. The first *visible* moving paint can still do all
+  that work after the clock starts. Cold build batches could also continue during motion.
+- `_position()` repeated every app's size and grid attachment writes, including a second
+  queued position after `_prepareOpen()`'s direct position. Even unchanged metadata writes
+  needlessly visit the entire grid. Size/attachment updates now belong to `_buildGrid()`;
+  a direct position consumes the pending layout idle. The clip uses the remembered sheet
+  rectangle, avoiding `actor.x` returning zero when allocation is pending.
+- Merely adding a texture effect to the translating actor would still repaint its input:
+  [Mutter 51's translation setter calls queue_redraw](https://raw.githubusercontent.com/GNOME/mutter/51.0/clutter/clutter/clutter-actor.c),
+  which marks its effects ACTOR_DIRTY. Move a **plain parent** (`_sheetMotion`) instead.
+  The effect stays on the stationary styled card, below that parent. Source paints should
+  fall to zero on unchanged moving frames, while texture composites continue every frame.
+
+These are code findings and testable predictions, **not measured frame-rate results**.
+Compare the cold/warm trace's CPU layout/paint brackets, source paints, native grid allocation
+calls and queue-relayout signals. Async icon loads, cursor blinking or a real content change
+can legitimately invalidate a cached source; translation alone must not do so.
+
+### Rendering and lifecycle
+
+- `DrawerSurface` is a pass-through shader on the sheet. `RevealBounds` goes immediately
+  before it, so the FBO includes only the card, not the long scroll grid or full-stage motion
+  parent. Its actual texture dimensions are read for diagnostics. At equal UI/resource scale,
+  672×800 dp on the Dell is only 11.1% more source area than the laptop's 672×720 dp.
+- Before an ordinary open, enable the cache, put the motion parent at rest, and paint with
+  **shader alpha 0** (actor opacity 0 would skip the paint). Keep the intended translation
+  separately. After a completed paint and BEFORE_REDRAW later, restore that translation,
+  change shader alpha to 1, and start the original timeline. Wait for cold grid build,
+  positioning and fast-scroller synchronization to finish and paint before starting it.
+- Close primes the same cache at its current visible state. Gesture open warms the same
+  surface and preserves every finger update received during preparation; an early release
+  waits for preparation before starting the settle clock. Gesture close uses the cache too.
+  No size, clip or grid-attachment writes occur in the progress callbacks.
+- Open remains **300 ms base → motionTime(300)=360 ms**, two-part EMPHASIZED; close remains
+  **250 ms base → 300 ms**, EMPHASIZED_ACCELERATE. Global slowdown, reduced motion and
+  animation-off behavior, gesture curves/durations, scrim, geometry and rounded card look
+  stay as before. Resetting a previous search on open finishes before warming, rather than
+  starting a concurrent search transition.
+- Retain the actors/icons across closes. Release the surface redirect after motion so normal
+  scrolling and search use their existing rendering. Defer installed-app refreshes requested
+  during motion until it ends. Reopen, instant close, disable and gesture cancellation remove
+  both pending paint/later stages, restore any warm translation and stop the clock. Destroy
+  the actors/effects and tracing hooks during disable.
+
+### Tracing and checks for Claude
+
+`debug-motion-trace` now also records the drawer. With it off there is no drawer recorder,
+layout signal connection or method wrapper. Every after-paint row includes timeline fraction,
+open progress, intended and painted translation, opacity, frame gap, grid relayout/allocation
+counts, styles, actual source paints, composites, dirty-effect flags and actual card FBO size.
+Blur redraws are explicitly zero and the blur FBO is null. `paint_us` is CPU submission time
+between stage signals; GPU completion/presentation timing is unavailable through these APIs.
+
+`drawerOpenTrace` opens and closes five times through **each** real input path (virtual Super
+and pointer click on the launcher): a newly enabled drawer then four warm reuses. "Cold"
+means fresh drawer actors; shared St.TextureCache entries can already be warm from the taskbar.
+It also drives gesture open and close. It checks monotonic progress, first moving step <20%,
+no after-paint interval >1.5 refresh periods after that first moving frame, bounded FBOs and
+no `Can't update stage views`, JS ERROR or CRITICAL. Preparation is reported as HOLD separately
+from motion. At 144 Hz the gap limit is **10.417 ms**; at 120 Hz it is **12.5 ms**. Refresh is
+read from DisplayConfig, never silently assumed by the probe. A headless run validates that
+output's renderer, not the physical Dell/laptop presentation path.
+
+Normal-speed runs (save outside `/tmp`, which is a small tmpfs on this machine):
+
+```sh
+MONITOR=3840x2160@144 PROBE_SCALE=1.5 PROBE_MODE=drawer-motion tools/probe/runprobe.sh "$HOME/drawer-perf-dell"
+MONITOR=2560x1600@120 PROBE_SCALE=1.667 PROBE_MODE=drawer-motion tools/probe/runprobe.sh "$HOME/drawer-perf-laptop"
+python3 tools/motion/analyze.py "$HOME/drawer-perf-dell" --shell-log "$HOME/drawer-perf-dell/shell.log"
+python3 tools/motion/analyze.py "$HOME/drawer-perf-laptop" --shell-log "$HOME/drawer-perf-laptop/shell.log"
+```
+
+Filmstrips run separately, at 4× slowdown, after the normal-speed checks. Screenshots never
+run during the cadence measurements. These commands restrict motion mode to this step:
+
+```sh
+MONITOR=3840x2160@144 PROBE_SCALE=1.5 PROBE_MODE=motion PROBE_STEPS=drawerOpenTrace tools/probe/runprobe.sh "$HOME/drawer-film-dell"
+MONITOR=2560x1600@120 PROBE_SCALE=1.667 PROBE_MODE=motion PROBE_STEPS=drawerOpenTrace tools/probe/runprobe.sh "$HOME/drawer-film-laptop"
+```
+
+Keep `log.txt`, `shell.log`, JSONL, `motion-analysis.txt` and `film-drawer-{open,close}.png`.
+For the existing input/geometry/lifecycle regression checks, use `PROBE_MODE=app-drawer`
+with each monitor/scale pair above. `node tools/app-drawer-test.js` verifies warm/cold gating,
+interruption at both deferred stages, exact durations/curves and early gesture release
+without Shell/D-Bus. No Shell probe was run by Codex in this worktree.
+
+## Rev 29 — Settings above Web Search (user, 2026-11-17)
+
+- **Search sections, in order**: Apps, **Settings**, **Web Search**, Files, other provider results,
+  Search in Apps. Only the Settings section moves (it holds Andromeda prefs rows, Quick Settings
+  rows and GNOME Settings panels, spec 65); Files and other providers stay below Web Search.
+- Keyboard order follows the new visual order; first-result Enter takes the first row shown (a
+  Settings row when there are no app matches but a settings match).
+- Update the probe check `app-drawer: Apps, Web Search, Settings, Files and Search in Apps sections`
+  to `Apps,Settings,Web Search,Files,Search in Apps`, and any unit test that pins the order.
+
+## Rev — Rebuilds keep the running order (2026-11-26)
+A taskbar rebuild (edge, autohide/always-show, scale change) reseeded the running apps from Shell's
+`get_running()`, which sorts by visible windows and recency, so running and per-window buttons could swap and an
+icon (and the window's published icon geometry) jumped one slot. Rebuilds now keep the existing launch order for
+apps and windows still running, drop the ones that stopped, and append new ones in Shell's order.
+
+## Rev — Grid closer to the search pill, top fade (user, 2026-11-28)
+User screenshot (1.667): scrolled grid icons were cut by a hard edge 41 px below the search pill.
+- **Grid top**: the app grid's scroll area starts **16 px** below the pill (`CONTENT_TOP` = SEARCH_TOP +
+  SEARCH_HEIGHT + 16 = 110, was 135). Results keep their 12 px gap (`RESULTS_TOP` unchanged).
+- **Top fade**: a subtle **24 px** fade along the top edge of the drawer's scroll view, shown only while it is
+  scrolled away from the top (`St.ScrollViewFade`, top margin only, `fade_edges` false, no bottom fade). At the top
+  of the list nothing fades. It applies to search results too. Size from JS × `scale_factor`, updated on scale change.
+- The fade is an offscreen effect on a tall scrolled actor, so bound it with a `RevealBounds` volume effect added just
+  before it (AGENTS.md: an offscreen sizes its FBO from the effects before it). The CSS `-st-vfade-offset: 0` stays
+  (St rewrites its own "fade" effect from CSS on every restyle; ours has its own name).
+- Keyboard focus scrolling (`_scrollToButton`) keeps the focused row out of the fade: scroll so the row's top lands
+  at least the fade height below the viewport top, unless that is the list top.

@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <action id="io.github.kentallenduke.Andromeda.admin">
+    <description>Update the Andromeda login screen</description>
+    <message>Authentication is required to update the login screen</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/andromeda-admin</annotate>
+  </action>
+  <action id="io.github.kentallenduke.Andromeda.setup">
+    <description>Set up Andromeda</description>
+    <message>Authentication is required to set up Andromeda, including the login screen, boot animation, required apps and Swoop Share Wi-Fi Direct access</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/andromeda/andromeda-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">setup</annotate>
+  </action>
+  <action id="io.github.kentallenduke.Andromeda.wifi-direct-grant">
+    <description>Allow fast Quick Share transfers without shared Wi-Fi</description>
+    <message>Allow fast Quick Share transfers without shared Wi-Fi</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/andromeda/andromeda-wifi-direct-access</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">grant</annotate>
+  </action>
+  <action id="io.github.kentallenduke.Andromeda.wifi-direct-revoke">
+    <description>Revoke permission for fast Quick Share transfers without shared Wi-Fi</description>
+    <message>Revoke permission for fast Quick Share transfers without shared Wi-Fi</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/andromeda/andromeda-wifi-direct-access</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">revoke</annotate>
+  </action>
+  <action id="io.github.kentallenduke.Andromeda.wifi-direct-grant-present">
+    <description>Check whether fast Quick Share transfers have been allowed</description>
+    <message>Check whether fast Quick Share transfers have been allowed</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>no</allow_active>
+    </defaults>
+  </action>
+  <action id="io.github.kentallenduke.Andromeda.wifi-direct">
+    <description>Manage the Andromeda Quick Share Wi-Fi interface</description>
+    <message>Authorization is required to manage the Quick Share Wi-Fi interface</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>no</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/andromeda/andromeda-wifi-direct</annotate>
+  </action>
+  <action id="io.github.kentallenduke.Andromeda.developer-mode">
+    <description>Turn on Andromeda developer mode</description>
+    <message>Authentication is required to allow extensions that Andromeda blocks</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+  <action id="io.github.kentallenduke.Andromeda.unsupported-extension">
+    <description>Turn on an extension that Andromeda blocks</description>
+    <message>Authentication is required to turn on an extension that Andromeda doesn't support</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

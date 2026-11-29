@@ -1,0 +1,137 @@
+# 90 — Quick Settings tile icon motion
+
+User request (2026-11-28): animate Quick Settings tile icons when they turn on or off, like Android 17.
+The user reviewed every animation in a live preview over 22 rounds and approved it ("good to implement").
+
+**The reference is `docs/specs/90-qs-icon-motion-reference.html`.** It is the approved preview, copied
+verbatim. Its `DEFS` array holds one entry per tile with the exact geometry (paths, pivots, sizes), the
+keyframes, the easing per segment and the duration of every transition, in the icon's 16-unit grid.
+Port each entry's `build()` / `frame()` 1:1. Don't retime, re-ease or "improve" anything; when this
+text and the reference disagree, the reference wins. Its `notes` / `notesFor` text describes each one
+in words.
+
+## Scope
+- Animated: Andromeda's own tiles and stock GNOME tiles listed below. **A tile added by another
+  extension never animates** (user rule); it keeps its instant icon change.
+- Not animated: action and slider tiles (Screenshot, Quick note, Active apps, Keyboard brightness).
+- Every animation starts on the icon that is showing and ends exactly on the static icon of the new
+  state, then hands back to the normal St.Icon.
+- With animations off or reduced motion (`adjustAnimationTime(ms) === 0`), the icon just swaps.
+  Times use `adjustAnimationTime` only (GNOME's slow-down factor), **not** `motionTime`/`MOTION_SCALE`:
+  the user approved the reference at speed 1.
+- An animation plays only when the tile's icon is mapped (Quick Settings open, not in edit mode). A
+  state change while closed swaps the icon silently. A new change mid-animation starts the new
+  transition from the current rest icon (stop the old one first).
+- Night Light usually shows as the round button beside the brightness slider (`_pairNightLight` in
+  `features/quickSettings.js`), not as a tile: it animates in whichever place it shows. Small (icon-only)
+  tiles animate too. Bluetooth tethering (`nm-bluetooth`) uses the Bluetooth animation.
+
+## Tiles (reference IDs)
+| ID | Tile | States → static icons |
+|---|---|---|
+| C1 | Wi-Fi | stock icons (off: network-wireless-disabled; on: stock signal icon) |
+| C2 | Wired | stock (network-wired-disconnected / network-wired) |
+| C3 | Bluetooth | **Off** bluetooth-disabled · **On** bluetooth-active · **Connected** new `andromeda-bluetooth-connected-symbolic` (rune + r 1.1 dots at (1.5,8) and (14.5,8)). Connected = at least one device connected; the dots follow the connection, not clicks. Subtitle stays stock. |
+| C4 | Swoop Share | `andromeda-quick-share-symbolic` ("Lift", already on master) in both states |
+| C5 | VPN | stock (network-vpn-disabled / network-vpn) |
+| C6 | Mobile Broadband | stock (network-cellular-disabled / network-cellular or stock signal icon) |
+| C7 | Airplane Mode | **Off** Adwaita `airplane-mode-disabled-symbolic` · **On** `airplane-mode-symbolic` |
+| U1 | Power Mode | stock profile icons; plays on every profile change (3 states, from→to) |
+| U2 | Do Not Disturb | **Off** `bell-symbolic` · **On** `bell-off-symbolic` (Andromeda icons the top bar already uses) |
+| U3 | Focus | `andromeda-focus-symbolic` both states |
+| D1 | Dark Mode | **Off** `andromeda-contrast-symbolic` (filled left) · **On** new `andromeda-contrast-on-symbolic` (mirror: filled right) |
+| D2 | Night Light | **Off** new `andromeda-night-light-off-symbolic` (crescent only) · **On** `night-light-symbolic` |
+| D3 | Keep awake | **Off** new `andromeda-keep-awake-off-symbolic` (hollow cup, handle, saucer, no steam) · **On** new `andromeda-keep-awake-on-symbolic` (cup filled with coffee + steam). Both drawn at 0.75 of the 24 grid about (12.15, 11.3): viewBox `1.483 0.633 21.333 21.333`. Other users of `andromeda-keep-display-on-symbolic` (menu header, indicator) don't change. |
+| D4 | Auto Rotate | stock |
+| P1–P3 | Camera access, Microphone access, Location | current icons both states |
+| A1 | High contrast | new `andromeda-eye-contrast-symbolic` both states (eye of `andromeda-visibility-symbolic` with a 3.6 hole, ring r 2.45 w 0.9, left half of the iris r 2 filled, centered (8, 7.667)) |
+| A2–A6 | Zoom, Large text, Screen reader, Screen keyboard, Sticky keys | current icons both states |
+| X1 | any tile from another extension | no animation |
+
+The Edit-tiles catalogue (`features/qsEdit.js` `TILE_ICONS`/`EXTRA_TILES`) shows the same icons as the
+tiles: dark-mode → contrast, dnd → bell-off, high-contrast → eye contrast.
+
+## New icons (`icons/`)
+Symbolic SVGs with **fills only** (St recolors through `fill`: no strokes, no masks; a `clipPath` is OK,
+see `bell-off-symbolic.svg`). Geometry is in the reference (`D.*` paths and the `build()` of C3, D1, D2,
+D3, A1). The keep-awake pair reuses the shipped `andromeda-keep-display-on-symbolic.svg` paths; the
+coffee is the cup's stroke centerline shape `M5 8H17V11.5A6 6 0 0 1 5 11.5Z` filled under the outline
+(so no hairline seam).
+
+## Rendering
+- `lib/svgPath.js`: parse an SVG path `d` (M L H V C S Q T A Z, absolute and relative, implicit
+  repeats, the compact number forms in the reference like `.5.5`, `1.5-1`) and append it to a Cairo
+  context (arcs converted to Béziers). Fill rule per path as in the reference (`evenodd` where set).
+- `lib/qsIconMotion.js`: the per-tile definitions ported from the reference, drawing with Cairo in
+  immediate mode: `draw(cr, {to, from, t})`. SVG `transform` → `cr.save/translate/rotate/scale/restore`;
+  part opacity → `push_group()` … `pop_group_to_source(); paint_with_alpha(a)`; the reference's masks
+  (slash gaps, the eye hole, keyboard key holes, camera opening, zoom plus) → draw the shape in a group,
+  then `Cairo.Operator.CLEAR` / `DEST_OUT` the hole, then pop. Dashed strokes (slash draw-on, Swoop
+  Share shaft) → `set_dash([len, len + 8], offset)`.
+- Overlay: put the tile's stock `St.Icon` and a `St.DrawingArea` in a `St.Widget` with a
+  `Clutter.BinLayout` at the icon's place (restore the original parent/position on disable; never do it
+  inside a map/unmap). The icon keeps its style class, background circle/square and size; the drawing
+  area fills it. During an animation hide only the glyph (the St.Icon's texture child, opacity 0) and
+  draw frames; at the end show the glyph again and leave the drawing area empty.
+- Map the 16 unit box to the icon's content box: `icon_size × scale_factor` px wide, centered in the
+  icon's allocation. The drawing area covers the whole 44 px icon area so pulses and waves may draw past
+  the glyph box; Airplane Mode clips to the glyph box. HiDPI: follow `lib/lottieActor.js`.
+- Color: the icon's theme-node foreground color, read once per animation start.
+- Drive frames from a `Clutter.Timeline` (or the stage frame clock) and `queue_repaint()` only; never
+  size or restyle anything from a frame.
+- Static icons we own (C3 Connected, C7, U2, D1, D2, D3, A1): set them on the toggle (`gicon`) after
+  the stock code syncs, re-apply when stock code writes its own icon, and restore the stock icon on
+  disable.
+
+## Hooks
+- Two-state tiles: the toggle's `checked`. Power Mode: the profile (the stock icon name tells it).
+  Bluetooth: powered + connected-device count from the stock toggle's client. Edit mode, closed menu,
+  hidden tile → no animation.
+- Find tiles by the stock class map in `lib/qsTiles.js` (`TILE_IDS`) and Andromeda's own tiles
+  (`features/qsEdit.js` `EXTRA_TILES`, Focus, Keep awake, Swoop Share). Anything else is third-party.
+- `enable()`/`disable()`: everything created is destroyed, every wrapper undone, every icon override
+  restored, every timeline stopped. Runs in the `user` session mode only.
+
+## Checks
+- `tools/qs-icon-motion-test.js` (gjs, no display): path parser cases (relative, arcs, compact
+  numbers); for every definition and transition, the frame at t=0 equals the previous state's rest
+  frame and the frame at t=duration equals the next state's rest frame (rasterize both with Cairo and
+  compare); for owned static icons, the rest frame matches the new SVG rasterized with Rsvg within a
+  small tolerance.
+- Probe: a step that opens Quick Settings and toggles Bluetooth, Do Not Disturb, Dark Mode and Wi-Fi,
+  with no JS errors or CRITICALs; add it and `lib/qsIconMotion.js` to `tools/probe/coverage.json`.
+- Display scale 1, 1.667 and 2, and Large Text (icon size doesn't change with Large Text).
+
+## Rev 1 — Owned rest icons, no texture bridge (manager + fable-solver decision, 2026-11-28)
+Two review rounds kept finding seams in cross-fading drawn frames into asynchronously loaded stock
+textures, so that bridge is deleted. Every state an animation draws rests on an Andromeda-owned
+`FileIcon` that matches the drawn rest frame (unit-tested raster match); stock textures never take part
+in an animation.
+- **Ownership** (`icons/andromeda-…-symbolic.svg`, fills only; slashes follow `bell-off-symbolic.svg`'s
+  evenodd clipPath gap + filled slash; dim parts use `fill-opacity="0.35"`):
+  Wi-Fi off, on at four levels none/weak/ok/full (stock good and excellent → full; acquiring and offline →
+  none); Wired off/on (acquiring → on); Bluetooth off/on/connected (acquiring and the tether's cellular names
+  ignored); VPN off/on (acquiring → on); Mobile off/on (antenna; acquiring → on); Airplane off/on; Auto Rotate
+  (arrows, both states, as approved); Power Mode saver/balanced/performance; Night Light off/on; Camera,
+  Microphone, Location, Zoom, Large text, Screen reader, keyboard (Screen and Sticky keys) one each; DND,
+  Dark Mode, Keep awake, High contrast, Focus, Swoop Share keep their files.
+- **Pass-through stock names** (shown as stock, never animated from/to; a change into or out of them is a
+  one-frame cut): Wi-Fi `network-wireless-no-route`, `-hotspot`; Wired `network-wired-no-route`; Mobile
+  `network-cellular-signal-*`. Any other or unknown stock name maps to the state's owned icon. Tiles
+  therefore stop showing stock "acquiring" glyphs; the top bar still does.
+- **Wi-Fi level in Cairo:** arc alphas (outer, middle, dot): none .35 .35 .35, weak .35 .35 1, ok .35 1 1,
+  full 1 1 1. Off→On: the approved frame with each arc's alpha × `lerp(1, L, prog(t, 800, 900, lin))`.
+  On→Off: × `lerp(L, 1, prog(t, 0, 100, lin))`. A level change within one state never animates.
+- **Timing:** the timeline is exactly `round(adjustAnimationTime(approved duration))`; nothing runs past it.
+- **Start / end / wait / reversal:** the first frame is `rest(from, fromVariant)`. A change into or out of a
+  pass-through glyph never animates, in either direction (a cut). At completion, if the icon's child for the requested gicon has content, stop at
+  once (unhide + clear in one paint); otherwise hold the last frame until it arrives or 250 ms wall-clock
+  (`GLib.timeout_add_once`, removed in stop/destroy), then stop regardless. A new change mid-play or mid-hold
+  stops and replays from the current rest at t = 0.
+- The Edit-tiles catalogue uses the owned names. `disable()` restores every tile's stock icon.
+- A same-state variant change (e.g. Wi-Fi acquiring → signal-good during the turn-on) never stops or restarts a
+  running animation or hold: it only updates the target variant, which the remaining frames and the handoff use.
+- The handoff never touches stock actors while Quick Settings is closing (the shade keeps `isOpen` until its
+  close animation ends): a timer expiry during close defers the stop until the menu has closed or the close is
+  cancelled. The handoff waits for the texture of the target `Gio.Icon` captured when playback (or the variant
+  update) set it, never the icon's mutable current `gicon`.

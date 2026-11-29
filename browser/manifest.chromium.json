@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Andromeda Stash",
+  "description": "Shows this browser's downloads in Andromeda's Stash while they are in progress.",
+  "version": "1.0.3",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqvlILoqIIOrcrWheLq0MPgpBXHIjMJ5AQRpalT/e9MjS4a9riHuJAvCRHHrsq7P85LsXK3v7EA5Mq2GAlQbxZbH2+a5OTjKBjaqeXcmidSzUYKSFC4EylMj0OakPIs1UMhl8Wz/AG0cyOvFukbTHce+LsgvxP1NZBIV5LW5lVi+tOqR1U+yizREZxvAIKwe6AX1jG9xg/Ai+sVGayyzSN34yoxSqYzVv412vwIVs72oxe9ylwqgbhoDIP6P5/X+S1OKMwAc7BWCLFVEqXnfcmlggG1aXZvAXIbsw3M95wAbP8hQdd9nSmtK8/EWxWtiQvNw9JM2xvLBW5mSyalZEcwIDAQAB",
+  "permissions": ["downloads", "nativeMessaging", "alarms"],
+  "background": {"service_worker": "background.js"},
+  "icons": {"48": "icon-48.png", "96": "icon-96.png", "128": "icon-128.png"}
+}

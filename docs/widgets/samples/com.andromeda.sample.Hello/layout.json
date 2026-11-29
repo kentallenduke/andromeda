@@ -1,0 +1,83 @@
+{
+  "format": 1,
+  "background": "surfaceContainer",
+  "layouts": {
+    "2x1": {
+      "type": "row",
+      "padding": 12,
+      "spacing": 12,
+      "children": [
+        {
+          "type": "icon",
+          "name": "face-smile-symbolic",
+          "size": 24,
+          "color": "primary"
+        },
+        {
+          "type": "column",
+          "padding": 0,
+          "spacing": 0,
+          "children": [
+            {
+              "type": "text",
+              "text": "Hello!",
+              "style": "title",
+              "color": "onSurface"
+            },
+            {
+              "type": "text",
+              "text": "Welcome",
+              "style": "label",
+              "color": "onSurfaceVariant"
+            }
+          ],
+          "expand": true
+        },
+        {
+          "type": "button",
+          "icon": "web-browser-symbolic",
+          "style": "tonal",
+          "action": {
+            "type": "open-uri",
+            "uri": "https://www.gnome.org/"
+          }
+        }
+      ]
+    },
+    "4x2": {
+      "type": "column",
+      "padding": 16,
+      "spacing": 8,
+      "children": [
+        {
+          "type": "icon",
+          "name": "face-smile-symbolic",
+          "size": 48,
+          "color": "tertiary"
+        },
+        {
+          "type": "text",
+          "text": "Hello, world",
+          "style": "headline",
+          "color": "onSurface"
+        },
+        {
+          "type": "text",
+          "text": "This widget follows your wallpaper colors.",
+          "style": "body",
+          "color": "onSurface"
+        },
+        {
+          "type": "button",
+          "label": "Visit GNOME",
+          "icon": "web-browser-symbolic",
+          "style": "tonal",
+          "action": {
+            "type": "open-uri",
+            "uri": "https://www.gnome.org/"
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,568 @@
+// No display, Shell or D-Bus: node tools/app-drawer-test.js
+/* global require, __dirname, process */
+const fs = require('fs');
+const path = require('path');
+const assert = require('assert/strict');
+const read = name => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
+Math.clamp ??= (value, min, max) => Math.max(min, Math.min(max, value));
+const source = read('features/appDrawer.js');
+{
+    const methods = ['_queueRefresh', '_buildGrid', '_refreshAppData', '_syncAppButton', '_updateScrollSections',
+        '_providerKey', '_reloadProviders'].map(name => source.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]);
+    const idles = new Map();
+    let idleId = 0;
+    const glib = {idle_add(_priority, callback) { idles.set(++idleId, callback); return idleId; },
+        source_remove(id) { idles.delete(id); }, get_monotonic_time: () => 0, SOURCE_REMOVE: false, SOURCE_CONTINUE: true};
+    let providers = [];
+    const RefreshDrawer = new Function('GLib', 'global', 'compareApps', 'ROW_HEIGHT', 'loadRemoteSearchProviders', 'SETTINGS_ID',
+        `return class {${methods.join('\n')}};`)(glib, {stage: {}},
+        (a, b) => a.get_name().localeCompare(b.get_name()), 108, () => providers);
+    const app = (id, name, iconName) => {
+        const icon = {name: iconName, equal(other) { return this.name === other.name; }};
+        return {get_id: () => id, get_name: () => name, get_icon: () => icon, should_show: () => true};
+    };
+    const original = app('fixture.desktop', 'Fixture', 'original-icon');
+    const replacement = app('fixture.desktop', 'New fixture name', 'custom-icon');
+    const neighbor = app('neighbor.desktop', 'Neighbor', 'neighbor-icon');
+    let installed = [original, neighbor];
+    const signals = new Set();
+    const system = {get_installed: () => installed, lookup_app: id => installed.find(info => info.get_id() === id),
+        connectObject(_signal, callback) { signals.add(callback); }};
+    const identitySource = read('lib/appIdentity.js').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
+    const watch = new Function('Shell', 'appIcon', `${identitySource}\nreturn watchAppIdentity;`)(
+        {AppSystem: {get_default: () => system}}, info => info.get_icon());
+    const drawer = new RefreshDrawer();
+    Object.assign(drawer, {_apps: [], _appButtons: new Map(), _providers: [], _previous: new Map(), _terms: [],
+        _appSystem: system, _parentalControls: {shouldShowApp: () => true}, _themeContext: {scale_factor: 1}, _columns: 6,
+        _providerResults: new Map(), _panelKeywords: new Map(), _indexApps() {},
+        _grid: {layout_manager: {attach() {}, get_child_meta: () => ({set_property() {}})}},
+        _cellWidth: () => 96, _queueLayout() {},
+        _createAppButton(info) {
+            const label = {text: info.get_name()};
+            const icon = {gicon: info.get_icon()};
+            const button = {app: info, accessible_name: label.text, child: {get_last_child: () => label}, icon,
+                set_size() {}, cancelDrag() {}, destroy() { this.destroyed = true; },
+                _menu: {setApp(newApp) { this.app = newApp; }}};
+            watch(icon, info, ({icon: gicon}) => { icon.gicon = gicon; });
+            return button;
+        }});
+    let requeries = 0;
+    drawer._queryChanged = () => requeries++;
+    system.connectObject('installed-changed', () => drawer._queueRefresh(), drawer);
+    const refresh = () => {
+        for (const notify of [...signals])
+            notify();
+        for (const [id, callback] of idles) {
+            if (!callback())
+                idles.delete(id);
+        }
+    };
+    const provider = path => ({id: neighbor.get_id(), appInfo: neighbor,
+        proxy: {g_name: 'org.example.Provider', g_object_path: path, g_interface_name: 'org.gnome.Shell.SearchProvider2'}});
+    drawer._refreshAppData();
+    assert.equal(drawer._appButtons.size, 0, 'loading the search data creates no grid actors');
+    providers = [provider('/Search')];
+    refresh();
+    const button = drawer._appButtons.get(original.get_id());
+    const neighborButton = drawer._appButtons.get(neighbor.get_id());
+    assert(button && neighborButton, 'the first grid refresh builds actors for indexed apps');
+    const originalIcon = button.icon;
+    const originalProvider = drawer._providers[0];
+    assert.equal(requeries, 1, 'the first provider load requeries with the app IDs already indexed');
+    installed = [replacement, neighbor];
+    providers = [provider('/Search')];
+    refresh();
+    assert.equal(drawer._appButtons.get(original.get_id()), button);
+    assert.equal(drawer._appButtons.get(neighbor.get_id()), neighborButton);
+    assert.equal(button.icon, originalIcon);
+    assert.equal(button.icon.gicon, replacement.get_icon());
+    assert.equal(button.app, replacement);
+    assert.equal(button._menu.app, replacement);
+    assert.equal(button.accessible_name, 'New fixture name');
+    assert.equal(button.child.get_last_child().text, 'New fixture name');
+    assert.equal(drawer._providers[0], originalProvider);
+    assert.equal(requeries, 1, 'metadata refresh keeps the current provider query');
+    installed = [original, neighbor];
+    refresh();
+    assert.equal(button.child.get_last_child().text, 'Fixture');
+    assert.equal(button.icon.gicon, original.get_icon());
+
+    const added = app('added.desktop', 'Added', 'added-icon');
+    installed = [original, neighbor, added];
+    refresh();
+    const addedButton = drawer._appButtons.get(added.get_id());
+    assert.equal(addedButton.app, added);
+    assert.equal(drawer._appButtons.get(original.get_id()), button);
+    assert.equal(requeries, 2, 'adding an app still requeries');
+    installed = [neighbor, added];
+    refresh();
+    assert(button.destroyed && !drawer._appButtons.has(original.get_id()));
+    assert.equal(drawer._appButtons.get(added.get_id()), addedButton);
+    assert.equal(drawer._appButtons.get(neighbor.get_id()), neighborButton);
+    assert.equal(requeries, 3, 'removing an app still requeries');
+    providers = [provider('/OtherSearch')];
+    refresh();
+    assert.equal(drawer._providers[0], providers[0]);
+    assert.equal(requeries, 4, 'a changed provider endpoint still requeries');
+}
+console.log('app drawer: installed-change actor reuse, app addition/removal and provider requery PASS');
+// Result rows also host the settings switches/choice pills. Odd line and row
+// heights must not put either text label on a half pixel.
+{
+    class ActorBox {
+        set_origin(x, y) { Object.assign(this, {x, y}); }
+        set_size(width, height) { Object.assign(this, {width, height}); }
+    }
+    let scale = 1;
+    const textLayoutSource = source.slice(source.indexOf('const ResultTextLayout'), source.indexOf('const DrawerFastScroller'));
+    const TextLayout = new Function('GObject', 'Clutter', 'St', 'global', `${textLayoutSource}\nreturn ResultTextLayout;`)(
+        {registerClass: klass => klass}, {LayoutManager: class {}, ActorBox, TextDirection: {RTL: 1}},
+        {ThemeContext: {get_for_stage: () => ({scale_factor: scale})}}, {stage: {}});
+    for (const [monitorScale, stScale] of [[1, 1], [1.6666667, 1], [2, 2]]) {
+        scale = stScale;
+        for (const textScale of [1, 1.25, 1.5]) {
+            for (const rtl of [false, true]) {
+                const children = [61, 99].map(width => ({
+                    get_preferred_width: () => [0, width * scale * textScale],
+                    get_preferred_height: () => [0, Math.ceil(17 * scale * textScale)],
+                    allocate(box) { this.box = box; },
+                }));
+                const width = 147 * scale, height = 57 * scale + 1;
+                new TextLayout().vfunc_allocate({get_children: () => children, get_text_direction: () => Number(rtl)},
+                    {x1: 0, y1: 0, get_size: () => [width, height]});
+                for (const {box} of children) {
+                    assert(Object.values(box).every(Number.isInteger), `${monitorScale}: whole-pixel result text`);
+                    assert.equal(box.height, Math.ceil(17 * scale * textScale), 'Large Text keeps its measured height');
+                    assert(Math.abs(box.y + box.height / 2 - height / 2) <= 0.5, 'center to the nearest pixel');
+                }
+                const boxes = children.map(child => child.box).sort((a, b) => a.x - b.x);
+                assert.equal(boxes[0].x + boxes[0].width, boxes[1].x, 'adjacent text allocations share a rounded boundary');
+                assert(boxes[0].x >= 0 && boxes[1].x + boxes[1].width <= width);
+            }
+        }
+    }
+}
+const methods = ['open', 'close', '_stopAnimation', '_animate', '_setOpenProgress', 'endGesture',
+    '_handleEvent', '_handlePress', '_cancelHandleDrag', '_clipSheet', '_setSheetTranslation', '_setGestureProgress', '_prepareSurface', '_finishSurfaceWarm', '_releaseSurface', '_waitForPaint']
+    .map(name => source.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]).join('\n');
+const {cubicBezier} = new Function(`${read('lib/easing.js').replace(/^import .*;\n/gm, '').replace(/^export /gm, '')}\nreturn {cubicBezier};`)();
+const curves = source.slice(source.indexOf('const standard ='), source.indexOf('// Clutter smooth-scroll'));
+const paints = new Map(), laters = new Map(), timers = new Map();
+let nextId = 1;
+const stage = {connect(_signal, call) { const id = nextId++; paints.set(id, call); return id; },
+    disconnect(id) { paints.delete(id); }, queue_redraw() {}};
+const later = {add(_type, call) { const id = nextId++; laters.set(id, call); return id; },
+    remove(id) { laters.delete(id); }};
+const settings = {enable_animations: true, slow_down_factor: 1, drag_threshold: 8};
+const st = {Settings: {get: () => settings}, ReducedMotion: {REDUCE: 1}};
+class Timeline {
+    constructor(options) { Object.assign(this, options); this.signals = new Map(); this.elapsed = 0; }
+    connectObject(...args) {
+        args.pop();
+        for (let i = 0; i < args.length; i += 2)
+            this.signals.set(args[i], args[i + 1]);
+    }
+    disconnectObject() { this.signals.clear(); }
+    start() { this.playing = true; }
+    stop() { this.playing = false; }
+    set_actor(actor) { this.actor = actor; }
+    get_elapsed_time() { return this.elapsed; }
+    frame(fraction) { this.elapsed = this.duration * fraction; this.signals.get('new-frame')(); }
+    complete() { this.signals.get('completed')(); }
+}
+stage.grab = () => ({connectObject() {}, disconnectObject() {}, is_revoked: () => false, dismiss() { this.dismissed = true; }});
+const eventTypes = {MOTION: 1, BUTTON_RELEASE: 2, KEY_PRESS: 3};
+const main = {sessionMode: {currentMode: 'user'}, layoutManager: {primaryIndex: 0}, popModal() {}};
+const tokens = {STANDARD: [0.2, 0, 0, 1], EMPHASIZED_ACCELERATE: [0.3, 0, 0.8, 0.15]};
+const Drawer = new Function('St', 'Clutter', 'Meta', 'GLib', 'global', 'Main', 'motionTime', 'adjustAnimationTime',
+    'cubicBezier', 'STANDARD', 'EMPHASIZED_ACCELERATE', 'setTimelineBezier', 'EMPHASIZED_DECELERATE',
+    `${curves}\nreturn class {${methods}};`)(st, {Timeline, EventType: eventTypes, ModifierType: {BUTTON1_MASK: 1}, BUTTON_PRIMARY: 1,
+    EVENT_STOP: true, EVENT_PROPAGATE: false}, {LaterType: {BEFORE_REDRAW: 0}}, {
+        timeout_add(_priority, delay, callback) {
+            assert.equal(delay, 250);
+            const id = nextId++; timers.set(id, callback); return id;
+        },
+        source_remove(id) { assert(timers.delete(id), 'remove a live paint deadline'); },
+    },
+    {stage, compositor: {get_laters: () => later}}, main, Math.round,
+    ms => ms * settings.slow_down_factor, cubicBezier, tokens.STANDARD, tokens.EMPHASIZED_ACCELERATE,
+    (timeline, ...curve) => { timeline.curve = curve; }, [0.05, 0.7, 0.1, 1]);
+const paint = () => { for (const call of [...paints.values()]) call(); };
+const redraw = () => { for (const [id, call] of [...laters]) { laters.delete(id); call(); } };
+function drawer(progress = 1) {
+    const d = new Drawer();
+    Object.assign(d, {_enabled: true, isOpen: true, _shiftRange: 800, _openProgress: progress,
+        _warmTranslation: null,
+        _surface: {enabled: false, setAlpha(value) { this.alpha = value; }},
+        _panel: {opacity: 255}, _sheetMotion: {translation_y: (1 - progress) * 800},
+        _scrim: {opacity: Math.round(progress * 255)},
+        _actor: {visible: true, hide() { this.visible = false; }}, _previous: new Set(),
+        _fastScroller: {stop() {}}, _cancelHandleDrag() {}, _closeMenu() {}, _cancelSearch() {}, _cancelResultsRender() {},
+        _cancelResultReveal() {}, _stopSearchAnimation() {}, _clipSheet() {},
+        _prepareOpen() { this.isOpen = true; this._actor.visible = true; return true; }});
+    return d;
+}
+for (const factor of [0.5, 1, 4]) {
+    settings.slow_down_factor = factor;
+    const d = drawer(0.72);
+    const initial = [d._sheetMotion.translation_y, d._openProgress, d._scrim.opacity, d._panel.opacity];
+    d.close();
+    assert(!d.isOpen && d._paintId && !d._timeline);
+    assert.deepEqual([d._sheetMotion.translation_y, d._openProgress, d._scrim.opacity, d._panel.opacity], initial,
+        'pending close preserves the current sheet and scrim');
+    paint();
+    assert(d._animationLater && !d._timeline);
+    assert.deepEqual([d._sheetMotion.translation_y, d._openProgress, d._scrim.opacity, d._panel.opacity], initial);
+    redraw();
+    const timeline = d._timeline;
+    assert.equal(timeline.duration, 250 * factor);
+    timeline.frame(0);
+    assert.equal(d._sheetMotion.translation_y, initial[0]);
+    timeline.frame(0.5);
+    const progress = cubicBezier(...tokens.EMPHASIZED_ACCELERATE)(0.5);
+    assert(Math.abs(d._sheetMotion.translation_y - (initial[0] + (800 - initial[0]) * progress)) < 1e-10);
+    assert(Math.abs(d._openProgress - 0.72 * (1 - progress)) < 1e-12);
+    assert.equal(d._scrim.opacity, Math.round(255 * d._openProgress));
+    timeline.complete();
+    assert(!d._actor.visible && !d._timeline && d._openProgress === 0);
+}
+settings.slow_down_factor = 1;
+{
+    const d = drawer();
+    d.isOpen = false;
+    d.open();
+    assert.equal(d._sheetMotion.translation_y, 0, 'warm where the sheet is actually paintable');
+    assert.equal(d._warmTranslation, 800, 'retain the intended hidden starting position');
+    assert.equal(d._openProgress, 0);
+    assert.equal(d._surface.alpha, 0, 'warm shader draws invisibly without actor opacity=0');
+    assert(d._surface.enabled && !d._timeline);
+    d._gridBuildId = 42;
+    paint(); redraw();
+    assert(!d._timeline && d._paintId, 'a cold grid must finish before the clock starts');
+    d._gridBuildId = 0;
+    d._layoutId = 43;
+    paint(); redraw();
+    assert(!d._timeline && d._paintId, 'wait for the grid layout to paint too');
+    d._layoutId = 0;
+    d._fastScroller._syncId = 44;
+    paint();
+    d._fastScroller._syncId = 0;
+    redraw();
+    assert(!d._timeline && d._paintId, 'finishing work after paint still needs another painted frame');
+    paint(); redraw();
+    assert(d._timeline && d._warmTranslation === null && d._sheetMotion.translation_y === 800);
+    assert.equal(d._surface.alpha, 1);
+    d._timeline.frame(0.01);
+    assert(d._openProgress > 0 && d._openProgress < 0.2);
+    d._timeline.complete();
+    assert(!d._surface.enabled && d._sheetMotion.translation_y === 0);
+    d.close(false);
+}
+for (const phase of ['paint', 'later', 'running']) {
+    for (const action of ['reopen', 'instant', 'stop']) {
+        const d = drawer();
+        d.close();
+        if (phase !== 'paint') paint();
+        if (phase === 'running') redraw();
+        const old = d._timeline;
+        if (action === 'reopen') d.open();
+        else if (action === 'instant') d.close(false);
+        else d._stopAnimation();
+        assert(!old || !old.playing && old.actor === null && old.signals.size === 0);
+        if (action === 'reopen') {
+            paint(); redraw();
+            assert.equal(d._timeline.duration, 300, 'open uses its 300ms source duration');
+            d._timeline.complete();
+            assert(d.isOpen && d._actor.visible && d._openProgress === 1);
+        } else {
+            paint(); redraw();
+            assert(!d._timeline && !d._paintId && !d._animationLater);
+        }
+        d.close(false);
+        assert(!d._surface.enabled && d._warmTranslation === null && !d._afterPaint);
+        assert.equal(paints.size + laters.size + timers.size, 0);
+    }
+}
+for (const reduced of [false, true]) {
+    settings.enable_animations = reduced;
+    settings.reduced_motion = reduced ? 1 : 0;
+    const d = drawer();
+    d.close();
+    assert(!d._actor.visible && !d._timeline && !d._paintId);
+}
+settings.enable_animations = true;
+settings.reduced_motion = 0;
+for (const phase of ['paint', 'later', 'running', 'gesture']) {
+    const d = drawer(0);
+    d.isOpen = false;
+    d.open();
+    if (phase === 'later' || phase === 'running') paint();
+    if (phase === 'running') redraw();
+    if (phase === 'gesture') d._gesture = {tracking: true, progress: 0.3};
+    d._actor.remove_clip = () => {};
+    // Use the real overview signal handler, including its close(false) route.
+    let showing;
+    const start = source.indexOf("        Main.overview.connectObject('showing'");
+    const end = source.indexOf('        Main.sessionMode.connectObject', start);
+    new Function('Main', source.slice(start, end)).call(d, {overview: {
+        connectObject(_signal, callback) { showing = callback; },
+    }});
+    showing();
+    paint(); redraw();
+    assert(!d.isOpen && !d._actor.visible && !d._gesture && !d._timeline && !d._afterPaint,
+        `overview showing cancels the drawer during ${phase}`);
+    assert.equal(paints.size + laters.size + timers.size, 0);
+}
+{
+    const d = drawer(0);
+    d._gesture = {tracking: true, closing: false, progress: 0, travel: 864};
+    d._sheetMotion.translation_y = 864;
+    d._prepareSurface(true);
+    d._waitForPaint(() => {});
+    d._setGestureProgress(0.3);
+    assert.equal(d._sheetMotion.translation_y, 0);
+    assert.equal(d._warmTranslation, 864 * 0.7, 'finger updates survive the invisible warm paint');
+    d.endGesture(true);
+    assert(!d._timeline, 'an early release must not start the settle clock during warming');
+    paint(); redraw();
+    assert.equal(d._sheetMotion.translation_y, 864 * 0.7);
+    assert.equal(d._timeline.duration, 210, 'settle uses the release progress and source duration');
+    d._stopAnimation();
+    assert(!d._surface.enabled && !d._afterPaint && paints.size + laters.size === 0);
+}
+for (const [from, open, expected] of [[0.6, false, 150], [0.25, true, 225]]) {
+    const d = drawer(from);
+    d._gesture = {tracking: true, closing: true, progress: from};
+    d.endGesture(open);
+    assert.equal(d._timeline.duration, expected, 'gesture settling uses the source duration');
+    d._stopAnimation();
+}
+const {barRestingRect, sideDrawerGeometry} = new Function(`${read('lib/taskbarGeometry.js').replace(/^export /gm, '')}\nreturn {barRestingRect, sideDrawerGeometry};`)();
+for (const edge of ['left', 'right']) {
+    for (const scale of [1, 2]) {
+        const monitor = {x: -1920 * scale, y: 100 * scale, width: 1920 * scale, height: 1080 * scale};
+        const area = {...monitor, y: 132 * scale, height: 1048 * scale};
+        const bar = barRestingRect(monitor, edge, 56 * scale, 32 * scale);
+        const geometry = sideDrawerGeometry(monitor, area, bar, edge, 672 * scale, scale);
+        assert.equal(geometry.height, 800 * scale);
+        assert.equal(geometry.y + geometry.height / 2, area.y + area.height / 2);
+        assert.equal(edge === 'left' ? geometry.x - bar.x - bar.width : bar.x - geometry.x - geometry.width, 8 * scale);
+        assert.equal(geometry.shift, (edge === 'left' ? -680 : 680) * scale);
+        assert.equal(edge === 'left' ? geometry.clip.x : geometry.clip.x + geometry.clip.width,
+            edge === 'left' ? bar.x + bar.width : bar.x);
+        const d = drawer(0);
+        Object.assign(d, {_side: true, _edge: edge, _sideGeometry: geometry, _shiftRange: geometry.shift,
+            _sheetClip: {set_clip(...rect) { this.rect = rect; }}});
+        d._sheetMotion = {translation_x: geometry.shift, translation_y: 0};
+        d.isOpen = false;
+        d.open();
+        assert.equal(d._sheetMotion.translation_x, 0, 'side surface warms at rest');
+        assert.equal(d._warmTranslation, geometry.shift);
+        paint(); redraw();
+        assert.equal(d._sheetMotion.translation_x, geometry.shift);
+        d._timeline.frame(0.1);
+        assert(Math.abs(d._sheetMotion.translation_x) < Math.abs(geometry.shift));
+        assert.equal(d._sheetMotion.translation_y, 0);
+        d._timeline.complete();
+        d.close();
+        paint(); redraw();
+        d._timeline.frame(0.5);
+        assert.equal(d._sheetMotion.translation_y, 0);
+        assert(Math.sign(d._sheetMotion.translation_x) === Math.sign(geometry.shift));
+        d._timeline.complete();
+        assert.equal(d._sheetMotion.translation_x, geometry.shift);
+        d._gesture = {tracking: true, progress: 0, travel: Math.abs(geometry.shift)};
+        d._setGestureProgress(0.25);
+        assert.equal(d._sheetMotion.translation_x, geometry.shift * 0.75);
+        assert.equal(d._scrim.opacity, Math.round(255 * 0.25));
+        d._gesture = null;
+        // The real clip method excludes the whole bar side, including in motion.
+        Drawer.prototype._clipSheet.call(d);
+        assert.deepEqual(d._sheetClip.rect, Object.values(geometry.clip));
+        d._stopAnimation();
+    }
+}
+console.log('app drawer: left/right placement, signed x open/close/gesture travel, surface warming and bar clip PASS');
+for (const edge of ['left', 'right', 'bottom']) {
+    const side = edge !== 'bottom';
+    const sign = edge === 'left' ? -1 : 1;
+    const event = (type, distance = 0, cross = 0, time = 0, held = true) => ({type: () => type,
+        get_coords: () => side ? [1000 + distance * sign, 500 + cross] : [1000 + cross, 500 + distance],
+        get_state: () => held ? 1 : 0, get_button: () => 1, get_time: () => time, is_pointer_emulated: () => false});
+    const d = drawer();
+    Object.assign(d, {_side: side, _edge: edge, _themeContext: {scale_factor: 1},
+        _touchClose: {}, _canCloseGesture: () => true, _handleBand: {},
+        _cancelHandleDrag: Drawer.prototype._cancelHandleDrag,
+        _beginGesture() { this._gesture = {travel: 680, progress: 1}; return true; },
+        updateGesture(progress) { this._setGestureProgress(progress); },
+        _settleGesture(velocity) { this.velocity = velocity; }});
+    d._handlePress(event(0));
+    d._handleDrag.body = true;
+    d._handleEvent(event(eventTypes.MOTION, 200, 3, 80));
+    assert(d._handleGrab, 'body drag towards bar grabs after crossing threshold');
+    assert.equal(d._gesture.progress, 1 - 200 / 680);
+    assert(Math.abs(d._sheetMotion[side ? 'translation_x' : 'translation_y'] - 200 * sign) < 1e-10);
+    const grab = d._handleGrab;
+    d._handleEvent(event(eventTypes.BUTTON_RELEASE, 300, 3, 120));
+    assert(!d._handleDrag && !d._handleGrab && grab.dismissed && d.velocity > 0);
+    for (const [distance, cross] of [[-100, 0], [4, 100]]) {
+        d._handlePress(event(0));
+        d._handleDrag.body = true;
+        d._handleEvent(event(eventTypes.MOTION, distance, cross, 80));
+        assert(!d._handleDrag && !d._handleGrab, 'outward or cross-axis body motion drops the candidate');
+    }
+}
+console.log('app drawer: pointer drag axis, threshold, inward rejection, release and grab cleanup PASS');
+
+{
+    const probe = read('tools/probe/probe-ext/extension.js');
+    const installed = new Map();
+    const files = [];
+    const create = new Function('GLib', 'Gio',
+        `${probe.match(/^function desktopAppDropFixtures\([\s\S]*?^}/m)[0]}\nreturn desktopAppDropFixtures;`)(
+        {get_user_data_dir: () => '/probe/data', mkdir_with_parents() {},
+            file_set_contents(file, contents) { installed.set(file, contents); }},
+        {File: {new_for_path: file => ({get_path: () => file,
+            get_basename: () => path.basename(file), query_exists: () => installed.has(file)})}});
+    const apps = create((_name, passed) => assert(passed), files);
+    assert.equal(apps.length, 20, 'enough independent apps to exercise overflow');
+    assert.equal(new Set(apps).size, apps.length);
+    assert.deepEqual(files.map(file => file.get_basename()), apps, 'track every fixture for cleanup');
+    for (const file of files) {
+        const contents = installed.get(file.get_path());
+        assert.equal(path.dirname(file.get_path()), '/probe/data/applications');
+        assert.match(contents, /^Type=Application$/m);
+        assert.match(contents, /^Exec=true$/m);
+        assert.doesNotMatch(contents, /^(Categories|NoDisplay|Hidden)=/m,
+            'fixture apps are visible and cannot enter category-based stock folders');
+    }
+    const collisions = [];
+    assert.throws(() => create((_name, passed) => assert(passed), collisions));
+    assert.equal(collisions.length, 0, 'never claim an existing app for cleanup');
+
+    const saved = ['org.gnome.Settings.desktop', 'org.gnome.Calculator.desktop'];
+    const pinsSource = probe.match(/^        const pins = .*;$/m)[0];
+    const pins = new Function('apps', 'global', `${pinsSource}\nreturn pins;`)(apps,
+        {settings: {get_strv: () => saved}});
+    assert.deepEqual(pins.slice(0, 2), [apps[1], apps[2]], 'direct drag sources precede overflow');
+    assert(saved.every(id => pins.includes(id)), 'preserve stock favorites so setup and restore cannot empty a folder');
+    assert(pins.every(id => saved.includes(id) || apps.includes(id)), 'only pin our own fixtures');
+    assert(!pins.includes(apps[0]) && !pins.includes(apps[3]), 'keep drawer-only sources unpinned');
+
+    const errorCheck = probe.match(/^    check\('desktop-app-drop: no CRITICAL or JS ERROR'.*$/m)[0];
+    const shellErrorLines = new Function(`${read('tools/probe/probe-ext/shellLog.js').replaceAll('export function', 'function')}
+        return shellErrorLines;`)();
+    const clean = output => {
+        let result;
+        const errors = shellErrorLines(output, /\(gnome-shell:\d+\): .*(CRITICAL|JS ERROR)/);
+        new Function('check', 'errors', errorCheck)((_name, passed) => { result = passed; }, errors);
+        return result;
+    };
+    assert(clean('(gnome-shell:1): probe: desktop-app-drop: PASS'));
+    assert(!clean('(gnome-shell:1): Gjs-CRITICAL **: Object Gjs_ui_appDisplay_FolderIcon has been already disposed'));
+    assert(!clean('(gnome-shell:1): Gjs-CRITICAL **: JS ERROR: Item [FolderIcon] is not part of the IconGrid'));
+}
+console.log('app drawer: isolated drop fixtures, stock favorites preserved and unfiltered Shell errors PASS');
+
+
+async function traceReports() {
+    const probe = read('tools/probe/probe-ext/extension.js');
+    const summarize = new Function(`${probe.match(/^function drawerTraceSummary\([\s\S]*?^}/m)[0]}\nreturn drawerTraceSummary;`)();
+    const sample = (progress, warm = false) => ({gap_us: 6944, actors: {
+        sheet: {progress, warm, pending: warm, tickDeltaMs: warm ? null : 7,
+            timelineCount: Number(progress > 0 && progress < 1),
+            surface: true, width: 672, height: 800, resourceScale: 2},
+        grid: {relayouts: 0, allocations: 0, allocationChanges: 0, styles: 0, sourcePaints: 0,
+            composites: 1, dirtyPaints: 0, blurRedraws: 0, fbo: {width: 1350, height: 1606}},
+    }});
+    const frames = () => [sample(0, true), sample(.01), sample(.4), sample(.9), sample(1)];
+    const result = summarize(frames(), true, 144, true);
+    assert(result.checks.every(([, passed]) => passed));
+    assert.equal(result.summary.firstMoveFraction, .01);
+    assert.equal(result.summary.maxGap_us, 6944);
+    assert.equal(result.summary.relayouts, 0);
+    assert.deepEqual(result.summary.fbos, ['1350x1606']);
+    const changed = frames();
+    changed[2].gap_us = 40000;
+    changed[2].actors.grid.relayouts = 2;
+    changed[2].actors.grid.fbo = {width: 5000, height: 4000};
+    const late = summarize(changed, true, 144, true);
+    assert.equal(late.summary.maxGap_us, 40000);
+    assert.equal(late.summary.relayouts, 2);
+    assert.deepEqual(late.summary.fbos, ['1350x1606', '5000x4000']);
+    assert(late.checks.some(([name, passed]) => name.startsWith('no gap') && !passed));
+    assert(late.checks.some(([name, passed]) => name.startsWith('framebuffer') && !passed));
+    // full5-lt / full5-s2: both cached mid-motion gaps and the final opening
+    // cache-to-direct-paint handoff count, even with no grid/layout/style work.
+    for (const [opening, final, gap] of [[true, false, 111472], [true, false, 134143],
+        [true, true, 339354], [true, true, 129518], [true, true, 111337], [false, false, 75701]]) {
+        const stalled = frames();
+        if (!opening) {
+            for (const row of stalled)
+                row.actors.sheet.progress = 1 - row.actors.sheet.progress;
+        }
+        const row = stalled[final ? 4 : 2];
+        row.gap_us = gap;
+        row.layout_us = 948;
+        row.paint_us = 5283;
+        if (final) {
+            row.actors.sheet.surface = false;
+            row.actors.grid.sourcePaints = 1;
+            row.actors.grid.composites = 0;
+        }
+        const measured = summarize(stalled, opening, 60, true);
+        assert.deepEqual(measured.checks.filter(([, passed]) => !passed).map(([name]) => name),
+            ['no gap over 1.5 refresh periods after first moving frame'],
+            'small CPU brackets and an empty grid-work counter cannot excuse a real painted-frame gap');
+        assert.equal(measured.summary.maxGap_us, gap);
+        assert(summarize(stalled, opening, 60, true, true).checks.every(([, passed]) => passed),
+            'an isolated low-work software gap keeps the geometry and motion checks');
+        row.actors.grid.allocationChanges = 1;
+        assert(summarize(stalled, opening, 60, true, true).checks.some(([name, passed]) =>
+            name.startsWith('no gap') && !passed), 'software does not excuse extra layout work');
+    }
+    for (const broken of [[], [sample(1)], frames()]) {
+        if (broken.length > 1) {
+            broken[2].gap_us = null;
+            delete broken[2].actors.sheet;
+            broken[2].actors.grid.relayouts = null;
+        }
+        const missing = summarize(broken, true, 144, true);
+        assert(missing.checks.some(([, passed]) => !passed), 'missing motion must not pass');
+        if (broken.length > 1) {
+            assert.equal(missing.summary.missing.progress, 1);
+            assert.equal(missing.summary.missing.gaps, 1);
+            assert.equal(missing.summary.missing.relayouts, 1);
+        }
+    }
+    const unknown = summarize(frames(), true, null, true);
+    assert(unknown.checks.some(([name, passed]) => name.startsWith('output refresh') && !passed));
+    const close = frames().map(row => ({...row, actors: {...row.actors,
+        sheet: {...row.actors.sheet, progress: 1 - row.actors.sheet.progress}}}));
+    assert(summarize(close, false, 120, true).checks.every(([, passed]) => passed));
+
+    const logs = [];
+    const checkSource = probe.match(/^    const check = \(name, passed, detail, showDetail = false\)[\s\S]*?^    };/m)[0];
+    const check = new Function('log', 'GLib', `${checkSource}\nreturn check;`)(line => logs.push(line), {getenv() { return null; }});
+    const feature = {_motionTrace: {rows: [], header: {refresh_hz: 144}, start() {}, mark() {}}};
+    const sampleSource = probe.match(/^    const sample = async \(label, opening, action, timed = true[^\n]*\n[\s\S]*?^    };/m)[0];
+    const runSample = new Function('feature', 'check', 'settled', 'poll', 'paintFrame',
+        'prepareTimedWindow', 'adjustAnimationTime', 'motionTime', 'drawerTraceSummary', 'log',
+        `${sampleSource}\nreturn sample;`)(
+        feature, check, () => true, async () => true, async () => {}, async () => {},
+        ms => ms, ms => ms, summarize, line => logs.push(line));
+    await runSample('good', true, () => feature._motionTrace.rows.push(...frames().map(row => ({type: 'frame', ...row}))));
+    assert(logs[0].startsWith('good: trace summary: PASS '), 'successful checks must print summary details too');
+    assert.equal(JSON.parse(logs[0].split(': PASS ')[1]).firstMoveFraction, .01);
+    logs.length = 0;
+    feature._motionTrace.rows = [];
+    await assert.rejects(runSample('empty', true, () => {}), /empty: trace summary/);
+    assert(logs[0].startsWith('empty: trace summary: ERROR '), 'summary must precede a fail-fast exception');
+    assert.equal(JSON.parse(logs[0].split(': ERROR ')[1]).maxGap_us, null);
+}
+traceReports().then(() => {
+    console.log('app drawer: close duration/curve, pending state, both deferred stages, cancellation, reopen, reduced motion, gesture timing and trace summaries PASS');
+}).catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+});

@@ -1,0 +1,951 @@
+// No display, Shell or session bus: node tools/dynamic-color-test.js (or gjs -m).
+/* global process */
+if (typeof process !== 'undefined' && process.versions?.node) {
+    const {spawnSync} = await import('node:child_process');
+    const {fileURLToPath} = await import('node:url');
+    const result = spawnSync('gjs', ['-m', fileURLToPath(import.meta.url)], {stdio: 'inherit'});
+    if (result.error)
+        throw result.error;
+    process.exit(result.status ?? 1);
+}
+const {default: Gio} = await import('gi://Gio');
+const {default: GLib} = await import('gi://GLib');
+const {default: GdkPixbuf} = await import('gi://GdkPixbuf');
+const {imageByteLimit, sampleDimensions} = await import('../lib/widgets/imageSizing.js');
+const {pixbufFromImage} = await import('../lib/widgets/imagePixbuf.js');
+
+const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
+const read = name => new TextDecoder().decode(root.resolve_relative_path(name).load_contents(null)[1]);
+const source = read('features/dynamicColor.js');
+// Run the actual pure color/CSS builders with the vendored Material modules, without loading Shell.
+const deps = {Gio, GLib};
+for (const [, names, path] of source.matchAll(/import \{([^}]+)\} from '([^']*material-color-utilities[^']+)'/g)) {
+    const module = await import(root.get_child('features').resolve_relative_path(path).get_uri());
+    for (const name of names.split(',').map(value => value.trim()))
+        deps[name] = module[name];
+}
+const {buildScheme, gtk4Css, gtk3Css, ROLES, shellRoleRules, extensionRoleRules,
+    bubbleColors, popupInk, rgba, layer, dotFiles} = new Function(...Object.keys(deps),
+    source.slice(0, source.indexOf('export class DynamicColorFeature'))
+        .replace(/^import[\s\S]*?;\n/gm, '').replace(/^export /gm, '') +
+    '\nreturn {buildScheme, gtk4Css, gtk3Css, ROLES, shellRoleRules, extensionRoleRules, bubbleColors, popupInk, rgba, layer, dotFiles};')(...Object.values(deps));
+let checks = 0;
+function assert(value, message) {
+    if (!value)
+        throw new Error(message);
+    checks++;
+}
+function rules(css) {
+    return [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+        .flatMap(([, selectors, body]) => selectors.split(',').map(selector => ({
+            selector: selector.trim(), declarations: Object.fromEntries(body.split(';')
+                .filter(part => part.includes(':')).map(part => {
+                    const colon = part.indexOf(':');
+                    return [part.slice(0, colon).trim(), part.slice(colon + 1).trim()];
+                })),
+        })));
+}
+function matches(actor, selector) {
+    const tokens = selector.split(/\s+/);
+    if (tokens.some(token => !/^[\w-]*(?:[.#][\w-]+)*$/.test(token)))
+        return false;
+    const compound = (a, token) => {
+        const type = token.match(/^[\w-]+/)?.[0];
+        return a && (!type || a.type === type) && [...token.matchAll(/([.#])([\w-]+)/g)]
+            .every(([, kind, name]) => kind === '#' ? a.id === name : a.classes.has(name));
+    };
+    const walk = (a, i) => {
+        if (!compound(a, tokens[i])) return false;
+        if (i === 0) return true;
+        for (let parent = a.parent; parent; parent = parent.parent) {
+            if (walk(parent, i - 1)) return true;
+        }
+        return false;
+    };
+    return walk(actor, tokens.length - 1);
+}
+function computed(actor, sheet) {
+    const result = {}, weights = {};
+    for (const {selector, declarations} of sheet) {
+        if (!matches(actor, selector)) continue;
+        const weight = (selector.match(/#/g) ?? []).length * 10000 + (selector.match(/\./g) ?? []).length * 100 +
+            (selector.match(/(?:^|\s)[\w-]+/g) ?? []).length;
+        for (const [name, value] of Object.entries(declarations)) {
+            if (weight < (weights[name] ?? -1)) continue;
+            result[name] = value;
+            weights[name] = weight;
+        }
+    }
+    return result;
+}
+const actor = (classes, parent = null, id = null, type = null) => ({classes: new Set(classes.split(' ')), parent, id, type});
+const seed = 0xff408b40;
+const fallback = read('stylesheet.css');
+{
+    const olive = 0xff233b03;
+    const light = buildScheme(olive, false, 'standard', 'standard').roles;
+    const dark = buildScheme(olive, true, 'standard', 'standard').roles;
+    const [lightCss, darkMedia] = gtk4Css(light, dark).split('@media (prefers-color-scheme: dark)');
+    const darkCss = darkMedia?.match(/^\s*\{((?:[^{}]|\{[^{}]*\})*)\}\s*$/)?.[1];
+    assert(darkCss, 'GTK 4 CSS wraps the dark palette in a dark media query');
+    for (const isDark of [false, true]) {
+        const mode = isDark ? 'dark' : 'light';
+        const {sidebar, page, card, secondary, dialog, popover, overview, ink} = isDark
+            ? {sidebar: '#12140e', page: '#1d2118', card: '#292e23', secondary: '#181b13',
+                dialog: '#23271d', popover: '#23271d', overview: '#181b13', ink: '#e4e7d7'}
+            : {sidebar: '#edefe2', page: '#fafaf0', card: '#ffffff', secondary: '#f3f5e9',
+                dialog: '#e7eadb', popover: '#edefe2', overview: '#edefe2', ink: '#303429'};
+        const roles = isDark ? dark : light;
+        const bright = isDark ? card : page;
+        assert(deps.hexFromArgb(roles.surfaceContainer) === overview, `${mode} olive surfaceContainer is ${overview}`);
+        assert(deps.hexFromArgb(roles.surfaceBright) === bright, `${mode} olive surfaceBright is ${bright}`);
+        const gtk4Rules = rules(isDark ? darkCss : lightCss);
+        const gtk4 = gtk4Rules.find(({selector}) => selector === ':root')?.declarations;
+        const chromium = gtk4Rules.find(({selector}) => selector === '.background.chromium textview.view')?.declarations;
+        const chromiumRole = isDark ? 'surfaceContainerLow' : 'surfaceContainerHigh';
+        const chromiumColor = isDark ? '#12140e' : '#e7eadb';
+        assert(chromium?.['background-color'] === chromiumColor && deps.hexFromArgb(roles[chromiumRole]) === chromiumColor,
+            `GTK 4 ${mode} Chromium text fields use ${chromiumRole} (${chromiumColor})`);
+        const gtk3 = Object.fromEntries([...gtk3Css(roles, isDark).matchAll(/^@define-color (\w+) (#[0-9a-f]{6});$/gm)]
+            .map(([, name, color]) => [name, color]));
+        const backgrounds = {
+            'window-bg': page, 'view-bg': page, 'headerbar-bg': page, 'headerbar-backdrop': page,
+            'sidebar-bg': sidebar, 'sidebar-backdrop': sidebar, 'popover-bg': popover,
+            'secondary-sidebar-bg': secondary, 'secondary-sidebar-backdrop': secondary,
+            'card-bg': card, 'dialog-bg': dialog, 'thumbnail-bg': dialog,
+        };
+        for (const [name, color] of Object.entries(backgrounds)) {
+            assert(gtk4?.[`--${name}-color`] === color, `GTK 4 ${mode} ${name} is ${color}`);
+            assert(gtk3[`${name.replaceAll('-', '_')}_color`] === color, `GTK 3 ${mode} ${name} is ${color}`);
+        }
+        assert(gtk4?.['--overview-bg-color'] === overview && gtk4?.['--overview-fg-color'] === ink,
+            `GTK 4 ${mode} tab overview uses surfaceContainer with onSurface ink`);
+        assert(!('overview_bg_color' in gtk3) && !('overview_fg_color' in gtk3), 'GTK 3 has no tab overview colors');
+        for (const name of ['theme_bg_color', 'theme_base_color', 'theme_unfocused_bg_color', 'theme_unfocused_base_color'])
+            assert(gtk3[name] === page, `GTK 3 ${mode} ${name} is ${page}`);
+        if (isDark) {
+            const tone = color => deps.lstarFromArgb(parseInt(color.slice(1), 16));
+            for (const name of ['view', 'card', 'popover', 'sidebar']) {
+                const fg = gtk4[`--${name}-fg-color`];
+                const bg = gtk4[`--${name}-bg-color`];
+                assert(fg === ink && deps.Contrast.ratioOfTones(tone(fg), tone(bg)) >= 4.5,
+                    `GTK 4 dark ${name} keeps at least 4.5:1 contrast with onSurface ink`);
+            }
+        }
+    }
+    for (const style of ['standard', 'vivid', 'neutral']) {
+        for (const [contrast, level] of [['standard', 0], ['medium', 0.5], ['high', 1]]) {
+            for (const isDark of [false, true]) {
+                const {scheme, roles} = buildScheme(olive, isDark, style, contrast);
+                const variant = `${style} ${contrast} ${isDark ? 'dark' : 'light'}`;
+                assert(scheme.specVersion === '2025' && scheme.platform === 'phone' && scheme.contrastLevel === level,
+                    `${variant} uses the 2025 phone scheme at contrast ${level}`);
+                for (const role of ROLES) {
+                    const color = roles[role];
+                    assert(Number.isInteger(color) && (color >>> 24) === 0xff, `${variant} resolves ${role} to opaque ARGB`);
+                }
+            }
+        }
+    }
+}
+function assertRemovalPlanFocus(css, color) {
+    const sheet = rules(css.replace(/:focus\b/g, '.test-focus'));
+    const dialog = actor('modal-dialog andromeda-dialog andromeda-app-uninstall');
+    const plan = actor('andromeda-app-uninstall-plan', dialog);
+    const normal = computed(plan, sheet);
+    plan.classes.add('test-focus');
+    const focused = computed(plan, sheet);
+    assert(normal.border === '2px solid transparent' && !normal['border-color'] &&
+        focused['border-color'] === color && !focused['box-shadow'] &&
+        Object.entries(focused).every(([name, value]) => name === 'border-color' || value === normal[name]),
+    'Uninstall plan reserves border space and changes only the border color on focus');
+}
+assertRemovalPlanFocus(fallback, '#536524');
+const deskMenuClasses = 'popup-menu-content andromeda-desk-label-menu';
+const switcherClasses = 'workspace-switcher andromeda-desk-switcher chromeos-osd';
+const trayClasses = 'popup-menu-content andromeda-system-tray';
+const overflowClasses = 'popup-menu-content andromeda-panel-overflow';
+const windowPopups = (light, parent) => [
+    actor(`andromeda-taskbar-previews${light ? ' andromeda-taskbar-light' : ''}`, parent),
+    actor(`andromeda-quick-switch${light ? ' andromeda-quick-switch-light' : ''}`, parent),
+];
+function assertWindowPopupParts(previews, quickSwitch, sheet, {panel, tile, text, divider, error, onError}) {
+    for (const [classes, parent] of [['andromeda-taskbar-window-preview', previews],
+        ['andromeda-quick-switch-thumbnail', quickSwitch]]) {
+        assert(computed(actor(classes, parent), sheet)['background-color'] === tile, `${classes} uses the popup tile`);
+    }
+    for (const classes of ['andromeda-taskbar-previews-name', 'andromeda-taskbar-window-title']) {
+        const {color} = computed(actor(classes, previews), sheet);
+        assert((!color || color === 'inherit' ? computed(previews, sheet).color : color) === text,
+            `${classes} uses popup ink`);
+    }
+    for (const state of ['', ' test-hover', ' test-focus']) {
+        const close = computed(actor(`andromeda-taskbar-window-close${state}`, previews), sheet);
+        assert(close['background-color'] === (state ? error : panel) && close.color === (state ? onError : text),
+            `Preview close button uses panel and popup ink at rest and error colors on hover and focus (${state.trim() || 'idle'})`);
+        const scroll = computed(actor(`andromeda-quick-switch-scroll${state}`, quickSwitch), sheet);
+        assert(scroll.color === text && scroll['background-color'] === rgba(parseInt(text.slice(1), 16), state ? 0.12 : 0.08),
+            `Quick Switch scroll buttons use popup ink and its 8%/12% layers (${state.trim() || 'idle'})`);
+    }
+    const title = computed(actor('andromeda-quick-switch-title', quickSwitch), sheet);
+    assert(title.color === text && title['background-color'] === rgba(parseInt(panel.slice(1), 16), 0.9),
+        'Quick Switch title uses popup ink on the translucent panel');
+    const surface = computed(quickSwitch, sheet);
+    assert((surface['border-color'] ?? surface.border?.replace(/^1px solid /, '')) === divider,
+        'Quick Switch uses the popup divider for its stroke');
+}
+const popupFallbacks = rules(fallback.replace(/:(active|checked|hover|focus|small-hover|small-active)\b/g, '.test-$1'));
+const neutral = deps.TonalPalette.fromHueAndChroma(0, 0);
+for (const rootClasses of ['', 'andromeda-menus-light']) {
+    const root = actor(rootClasses);
+    const stockQs = actor('popup-menu-content quick-settings', root);
+    const icon = actor('quick-toggle-icon', actor('quick-toggle', stockQs));
+    assert(!computed(stockQs, popupFallbacks)['background-color'] &&
+        !computed(actor('quick-toggle', stockQs), popupFallbacks)['background-color'] &&
+        !computed(icon, popupFallbacks).color,
+    'The extension sheet leaves Quick Settings fills and icon ink to the generated shell sheet');
+}
+for (const light of [false, true]) {
+    const mode = light ? 'light' : 'dark';
+    const menu = actor(light ? 'andromeda-runtime andromeda-menus-light andromeda-static-light'
+        : 'andromeda-runtime andromeda-static-dark');
+    const scheme = {isDark: !light, secondaryPalette: neutral, neutralPalette: neutral, primaryPalette: neutral};
+    const {panel, tile, iconContainer} = bubbleColors(null, scheme);
+    const {text: ink, divider} = popupInk(scheme);
+    const hover = layer(tile, ink, light ? 0.08 : 0.12);
+    const pressed = layer(tile, ink, light ? 0.12 : 0.16);
+    const owned = actor('andromeda-owned-menu', menu);
+    const qs = actor('popup-menu-content quick-settings', owned);
+    const notification = actor('popup-menu-content chromeos-notifications-menu', owned);
+    const stash = actor('popup-menu-content chromeos-tote-menu', owned);
+    const clipboard = actor('popup-menu-content chromeos-clipboard-card', owned);
+    const power = actor('andromeda-qs-power-menu', owned);
+    const [previews, quickSwitch] = windowPopups(light, menu);
+    const surfaces = [qs, notification, stash, clipboard, actor('popup-menu-content andromeda-unified-menu', owned),
+        actor('popup-menu-content chromeos-calendar-menu', owned), actor('popup-menu-content andromeda-unified-menu', power),
+        previews, quickSwitch,
+        ...[deskMenuClasses, switcherClasses, trayClasses, overflowClasses, 'chromeos-osd', 'osd-window']
+            .map(classes => actor(classes, menu))];
+    for (const surface of surfaces) {
+        const style = computed(surface, popupFallbacks);
+        assert(style['background-color'] === panel && style.color === ink,
+            `${[...surface.classes]} shares the neutral ${light ? 'light' : 'dark'} panel and ink`);
+    }
+    assertWindowPopupParts(previews, quickSwitch, popupFallbacks,
+        {panel, tile, text: ink, divider, error: light ? '#b3261e' : '#8c1d18', onError: '#ffffff'});
+    const dual = actor('quick-toggle-has-menu chromeos-qs-dual', qs);
+    const toggle = actor('quick-toggle', dual);
+    const checkedIcon = actor('quick-toggle-icon', actor('quick-toggle test-checked', dual));
+    assert(computed(actor('quick-toggle-icon', toggle), popupFallbacks)['background-color'] === iconContainer &&
+        computed(checkedIcon, popupFallbacks)['background-color'] === '-st-accent-color',
+    'Dual-target icons use the neutral icon container and the checked accent');
+    const menuButton = actor('quick-toggle-menu-button', dual);
+    for (const target of [toggle, menuButton, actor('andromeda-notification-group', notification),
+        actor('chromeos-tote-row', stash), actor('chromeos-clipboard-row', clipboard),
+        actor('chromeos-clipboard-clear', clipboard)]) {
+        const fill = () => computed(target, popupFallbacks)['background-color'];
+        assert(fill() === tile, `${[...target.classes]} uses the neutral tile`);
+        target.classes.add('test-hover');
+        assert(fill() === hover, `${[...target.classes]} uses the neutral hover fill`);
+        target.classes.add('test-active');
+        assert(fill() === pressed, `${[...target.classes]} uses the neutral pressed fill`);
+    }
+    const grid = actor('quick-settings-grid', qs);
+    const unavailable = actor('chromeos-qs-tile andromeda-qs-small andromeda-qs-unavailable', grid);
+    const unavailableIcon = actor('quick-toggle-icon', unavailable);
+    assert(computed(unavailableIcon, popupFallbacks).color === (light ? '#474747' : '#919191'),
+        `The ${mode} unavailable small tile keeps legible icon ink over its faded fill`);
+    const edit = actor('andromeda-qs-edit', qs);
+    const preview = actor('andromeda-qs-edit-preview', actor('andromeda-qs-edit-current', edit));
+    const reset = actor('andromeda-qs-reset-card', qs);
+    const focusPopup = actor('popup-menu-content andromeda-unified-menu andromeda-focus-popup', owned);
+    const focus = actor('andromeda-focus-bubble', focusPopup);
+    const phone = actor('andromeda-phone-panel', menu);
+    const send = actor('andromeda-quick-share-panel andromeda-share-send-panel', menu);
+    const receive = actor('andromeda-quick-share-panel andromeda-share-receive-panel', menu);
+    const receiveCard = actor('andromeda-share-receive-card andromeda-notification-content-card', receive);
+    const receiveActions = actor('andromeda-share-receive-actions', receiveCard);
+    const sharePage = actor('andromeda-quick-share-page', qs);
+    const accent = '-st-accent-color';
+    const accentInk = '-st-accent-fg-color';
+    for (const barInk of ['', 'chromeos-status-bar-light']) {
+        const bars = [actor(barInk, menu, 'panel'), actor(`andromeda-secondary-bar-surface ${barInk}`, menu)];
+        for (const bar of bars) {
+            const button = actor('panel-button andromeda-desk-label', bar, 'andromeda-desk-label');
+            const chip = actor('andromeda-desk-label-content andromeda-desk-label-single', button);
+            const label = actor('andromeda-desk-label-name test-checked test-hover', chip);
+            const style = computed(label, popupFallbacks);
+            assert(style['background-color'] === accent && style.color === accentInk,
+                `The ${mode} open desk pill uses the accent on either bar and with either wallpaper ink`);
+        }
+    }
+    const accentHover = 'st-mix(-st-accent-color, -st-accent-fg-color, 92%)';
+    const accentPressed = 'st-mix(-st-accent-color, -st-accent-fg-color, 88%)';
+    const foreground = target => {
+        if (!target)
+            return undefined;
+        const {color} = computed(target, popupFallbacks);
+        return color && color !== 'inherit' ? color.toLowerCase() : foreground(target.parent);
+    };
+    const assertPaint = (target, fill, color) => {
+        const style = computed(target, popupFallbacks);
+        assert(style['background-color']?.toLowerCase() === fill && foreground(target) === color.toLowerCase(),
+            `${mode} ${[...target.classes].join(' ')} paints ${fill} with ${color} ink`);
+    };
+    if (light) {
+        const neutralInk = ink.toLowerCase();
+        const focusTile = actor('chromeos-qs-tile andromeda-focus-tile', grid);
+        const chevron = actor('', actor('quick-toggle-menu-button', focusTile), null, 'StIcon');
+        const toolbarButton = actor('andromeda-qs-toolbar-button', qs);
+        const toolbarIcon = actor('', toolbarButton, null, 'StIcon');
+        const details = actor('quick-toggle-menu chromeos-details', owned);
+        const row = actor('popup-menu-item test-hover', details);
+        const slider = actor('chromeos-qs-slider', qs);
+        const sliderIcon = classes => actor('', actor(`icon-button flat ${classes}`, slider), null, 'StIcon');
+        assert(foreground(actor('quick-toggle-icon', toggle)) === neutralInk && foreground(checkedIcon) === accentInk &&
+            foreground(toolbarIcon) === neutralInk && foreground(chevron) === neutralInk && foreground(row) === neutralInk,
+        'Light off-mode gives inactive glyphs neutral ink and the checked icon accent ink');
+        assert(foreground(sliderIcon('chromeos-qs-slider-icon-rest')) === neutralInk &&
+            foreground(sliderIcon('chromeos-qs-slider-side test-checked')) === accentInk,
+        'Light off-mode slider glyphs follow the track and checked button ink');
+        assert(foreground(actor('', actor('andromeda-phone-settings', phone), null, 'StIcon')) === neutralInk &&
+            foreground(actor('', actor('andromeda-quick-share-rename', sharePage), null, 'StIcon')) === neutralInk &&
+            foreground(actor('', actor('andromeda-qs-edit-button', edit), null, 'StIcon')) === neutralInk,
+        'Light off-mode Phone Link, Quick Share and edit controls use neutral ink');
+    }
+    for (const target of [reset, focusPopup, phone, send])
+        assertPaint(target, panel, ink);
+    for (const target of [actor('andromeda-focus-timer', focus),
+        actor('andromeda-phone-card', phone), actor('andromeda-quick-share-card', sharePage)])
+        assertPaint(target, tile, target.parent === focus && !light ? '#e2e2e2' : ink);
+    for (const [classes, parent] of [['andromeda-focus-switch-row', focus],
+        ['andromeda-phone-tile', phone], ['andromeda-share-device', send],
+        ['andromeda-quick-share-tile', sharePage], ['andromeda-quick-share-segment', sharePage]]) {
+        const color = parent === focus && !light ? '#e2e2e2' : ink;
+        assertPaint(actor(`${classes} test-hover`, parent), hover, color);
+        assertPaint(actor(`${classes} test-hover test-active`, parent), pressed, color);
+    }
+    for (const [classes, parent] of [['andromeda-qs-reset-confirm', reset], ['andromeda-focus-filled', focus],
+        ['andromeda-phone-button andromeda-phone-primary', phone], ['andromeda-share-done', send]]) {
+        assertPaint(actor(classes, parent), accent, accentInk);
+        assertPaint(actor(`${classes} test-hover`, parent), accentHover, accentInk);
+        assertPaint(actor(`${classes} test-hover test-active`, parent), accentPressed, accentInk);
+    }
+    const fadedTile = light ? 'rgba(226, 226, 226, 0.38)' : 'rgba(32, 32, 32, 0.38)';
+    const fadedInk = light ? 'rgba(71, 71, 71, 0.38)' : 'rgba(196, 196, 196, 0.38)';
+    for (const [classes, rest, over, press, color] of [
+        ['', tile, hover, pressed, ink],
+        ['andromeda-qs-edit-small', tile, hover, pressed, ink],
+        ['test-checked', accent, accentHover, accentPressed, accentInk],
+        ['andromeda-qs-edit-small test-checked', accent, accentHover, accentPressed, accentInk],
+        ['andromeda-qs-edit-dual test-checked', tile, hover, pressed, ink],
+        ['andromeda-qs-unavailable test-checked', fadedTile, fadedTile, fadedTile, fadedInk],
+        ['andromeda-qs-edit-small andromeda-qs-unavailable test-checked', fadedTile, fadedTile, fadedTile, fadedInk],
+    ]) {
+        for (const [state, expected] of [['', rest], ['test-hover', over], ['test-focus', over],
+            ['test-hover test-focus test-active', press]])
+            assertPaint(actor(`andromeda-qs-edit-tile ${classes} ${state}`, preview), expected, color);
+    }
+    const panelStateInk = light ? '#000000' : '#ffffff';
+    for (const [state, secondary, primary] of [
+        ['', panel, accent],
+        ['test-hover', layer(panel, panelStateInk, light ? 0.08 : 0.12), accentHover],
+        ['test-focus', layer(panel, panelStateInk, light ? 0.08 : 0.12), accentHover],
+        ['test-hover test-focus test-active', layer(panel, panelStateInk, light ? 0.12 : 0.16), accentPressed],
+    ]) {
+        assertPaint(actor(`notification-button ${state}`, receiveActions), secondary, ink);
+        assertPaint(actor(`notification-button andromeda-notification-primary ${state}`, receiveActions), primary, accentInk);
+    }
+    assertPaint(actor('notification-button', send), panel, ink);
+    assertPaint(actor('notification-button andromeda-share-end', send), iconContainer, ink);
+    assertPaint(actor('andromeda-quick-share-segment test-checked', sharePage), light ? '#c6c6c6' : '#474747', ink);
+    for (const [checked, fill, color] of [['', tile, ink], ['test-checked', accent, accentInk]]) {
+        const focusTile = actor(`chromeos-qs-tile andromeda-focus-tile andromeda-qs-small ${checked}`, grid);
+        assertPaint(focusTile, fill, color);
+        assertPaint(actor('andromeda-focus-tile-icon test-hover', focusTile), checked ? accentHover : hover, color);
+        assertPaint(actor('andromeda-focus-tile-icon test-hover test-active', focusTile),
+            checked ? accentPressed : pressed, color);
+    }
+    const small = actor('quick-toggle-has-menu chromeos-qs-dual chromeos-qs-tile andromeda-qs-small', grid);
+    const nested = actor('quick-toggle test-checked test-hover', small);
+    assert(computed(small, popupFallbacks)['background-color'] === tile &&
+        computed(nested, popupFallbacks)['background-color'] === 'transparent' &&
+        computed(actor('quick-toggle-icon', nested), popupFallbacks)['background-color'] === 'transparent',
+    'Small split tiles keep one neutral surface even when the inner button is checked');
+    for (const [classes, parent] of [['quick-toggle', qs], ['quick-toggle-menu-button', dual],
+        ['quick-toggle chromeos-qs-tile andromeda-qs-small', grid]]) {
+        const checked = actor(`${classes} test-checked`, parent);
+        for (const [state, fill] of [['', '-st-accent-color'],
+            ['test-hover', 'st-mix(-st-accent-color, -st-accent-fg-color, 92%)'],
+            ['test-active', 'st-mix(-st-accent-color, -st-accent-fg-color, 88%)']]) {
+            if (state) checked.classes.add(state);
+            const style = computed(checked, popupFallbacks);
+            assert(style['background-color'] === fill && style.color === '-st-accent-fg-color',
+                `${classes} keeps its checked accent and ink with ${state || 'no state'}`);
+        }
+    }
+    const foreign = actor('popup-menu-content andromeda-foreign-menu', menu);
+    assert(computed(actor('popup-sub-menu', owned), popupFallbacks)['background-color'] === tile &&
+        !computed(foreign, popupFallbacks)['background-color'] &&
+        !computed(actor('popup-sub-menu', foreign), popupFallbacks)['background-color'],
+    'Only owned submenus opt into the neutral tile');
+    for (const [outer, classes, fill] of [
+        ['', 'chromeos-media-pill-menu', 'transparent'],
+        ['andromeda-desktop-menu andromeda-taskbar-app-menu', '', 'transparent'],
+        ['quick-insert-more-menu', '', light ? '#f3f4e9' : '#202218'],
+        ['andromeda-desktop-rev2', '', 'transparent'],
+        ['andromeda-capture-stop-popup', '', '#2b2b2b'],
+    ]) {
+        const parent = outer ? actor(outer, menu) : menu;
+        const box = actor(`popup-menu-content andromeda-unified-menu ${classes}`, parent);
+        assert(computed(box, popupFallbacks)['background-color'] === fill,
+            `${outer || classes} keeps its dedicated fill`);
+    }
+    for (const classes of [deskMenuClasses, switcherClasses]) {
+        const surface = actor(classes, menu);
+        const pill = computed(actor('andromeda-desk-switcher-pill', surface), popupFallbacks);
+        const current = computed(actor('andromeda-desk-switcher-name test-active', surface), popupFallbacks);
+        assert(pill['background-color'] === (light ? tile : deps.hexFromArgb(neutral.tone(30))) &&
+            current.color === ink && current['font-weight'] === '600',
+        `${classes} current name has the raised fallback colors and weight 600 in both themes`);
+    }
+    const choiceMenu = actor('andromeda-desktop-menu andromeda-taskbar-menu andromeda-drawer-menu andromeda-drawer-choice-menu', menu);
+    const ornament = computed(actor('popup-menu-ornament', actor('popup-menu-item', choiceMenu)), rules(fallback));
+    assert(ornament.width === '16px' && ornament['min-width'] === '16px',
+        'choice menus retain a visible check slot despite the app-menu ornament rule');
+    const drawer = actor(`andromeda-app-drawer ${light ? 'andromeda-drawer-light' : ''}`);
+    const choice = computed(actor('andromeda-drawer-setting-choice', drawer), rules(fallback));
+    assert(choice.color === (light ? '#49494f' : '#cac5ce') &&
+        choice['background-color'] === (light ? 'rgba(34, 34, 38, 0.08)' : 'rgba(229, 225, 230, 0.08)'),
+    'choice pills have secondary foreground and fill in both fallback themes');
+    for (const part of ['progress', 'ring']) {
+        const values = computed(actor(`andromeda-focus-${part}`, menu), rules(fallback));
+        assert(values.color === '-st-accent-color' && values['-focus-track'] === (light ? '#e3e3e3' : '#474747'),
+            `Focus ${part}: accent and neutral track in both themes`);
+        assert(part === 'ring' ? values.width === '24px' && values.height === '24px' && values['-focus-stroke'] === '2px'
+            : values.height === '8px', `Focus ${part}: CSS keeps the dp indicator dimensions`);
+    }
+    const desktop = actor(light ? 'andromeda-desktop-light' : '');
+    for (const kind of ['disk-space', 'system-monitor']) {
+        const widget = actor(`andromeda-widget andromeda-widget-${kind}`, desktop);
+        const values = computed(widget, rules(fallback));
+        assert(values['-widget-error'] === (light ? '#ba1a1a' : '#ffb4ab'),
+            `${kind}: static widget error role follows the desktop theme`);
+        assert(values['-widget-surfaceContainer'] === (light ? '#f3edf7' : '#211f26') &&
+            !values.padding && !values['background-color'],
+        `${kind}: widget surface role is available without dialog styles`);
+    }
+}
+for (const wallpaper of [seed, 0xff4285f4, 0xfffbbc04, 0xff6750a4, 0xff993333, 0xffb3261e, 0xff7445aa]) {
+    for (const style of ['standard', 'vivid', 'neutral']) {
+        const light = buildScheme(wallpaper, false, style, 'standard');
+        const dark = buildScheme(wallpaper, true, style, 'standard');
+        for (const {scheme, roles} of [light, dark]) {
+            const {panel, tile} = bubbleColors(roles, scheme);
+            const tag = `${deps.hexFromArgb(wallpaper)} ${style} ${scheme.isDark ? 'dark' : 'light'}`;
+            const css = shellRoleRules(roles, scheme, style) + extensionRoleRules(roles, scheme, light.roles, dark.roles);
+            const sheet = rules(css.replace(/:(checked|hover|active)\b/g, '.test-$1'));
+            const menu = actor('andromeda-owned-menu');
+            const split = actor('quick-toggle-has-menu chromeos-qs-dual', menu);
+            const grid = actor('quick-settings-grid', actor('andromeda-runtime', menu));
+            const tileFill = (classes, parent, state) =>
+                computed(actor(`${classes} test-${state}`, parent), sheet)['background-color'];
+            const hovered = tileFill('quick-toggle', menu, 'hover');
+            const pressed = tileFill('quick-toggle', menu, 'active');
+            if (scheme.isDark) {
+                const tone = color => deps.lstarFromArgb(parseInt(color.slice(1), 16));
+                const [panelTone, hoverTone, pressTone] = [panel, hovered, pressed].map(tone);
+                const minDelta = style === 'vivid' ? 1.5 : 2;
+                assert(hoverTone - panelTone >= minDelta && pressTone - panelTone >= minDelta && pressTone - hoverTone >= 2,
+                    `${tag}: tile states must stay distinct above the panel (L* ${panelTone}, ${hoverTone}, ${pressTone})`);
+            }
+            for (const [state, lightAlpha, darkAlpha, fill] of [['hover', 0.08, 0.12, hovered], ['active', 0.12, 0.16, pressed]]) {
+                assert(fill === layer(tile, roles.onSurface, scheme.isDark ? darkAlpha : lightAlpha),
+                    `${tag}: Quick Settings ${state} uses the expected tile layer`);
+                assert(tileFill('quick-toggle-menu-button', split, state) === fill &&
+                    tileFill('quick-toggle test-checked', split, state) === fill,
+                `${tag}: split buttons and checked dual toggles share the tile ${state} layer`);
+                for (const [classes, parent] of [
+                    ['quick-toggle chromeos-qs-tile andromeda-qs-small', grid],
+                    ['message notification-banner', actor('chromeos-notifications-tray')],
+                    ['chromeos-clipboard-row', null],
+                    ['chromeos-tote-row', null],
+                    ['andromeda-quick-share-tile', null],
+                    ['chromeos-details-entry', actor('chromeos-details')],
+                ]) {
+                    assert(tileFill(classes, parent, state) === fill, `${tag}: ${classes} uses the tile ${state} layer`);
+                }
+                assert(tileFill('quick-toggle test-checked', menu, state) === layer(roles.primary, roles.onPrimary, lightAlpha),
+                    `${tag}: the primary ${state} layer keeps its usual opacity`);
+                if (scheme.isDark) {
+                    const submenu = actor('popup-sub-menu', actor('andromeda-unified-menu', menu));
+                    assert(tileFill('popup-menu-item', submenu, state) === fill &&
+                        tileFill('chromeos-osd-segment', null, state) === fill,
+                    `${tag}: submenu items and inactive OSD buttons use the tile ${state} layer`);
+                    assert(tileFill('chromeos-osd-segment test-checked', null, state) === deps.hexFromArgb(roles.primary),
+                        `${tag}: checked OSD buttons keep their primary fill`);
+                }
+            }
+        }
+    }
+}
+for (const style of ['standard', 'vivid', 'neutral']) {
+    const light = buildScheme(seed, false, style, 'standard');
+    const dark = buildScheme(seed, true, style, 'standard');
+    for (const {scheme, roles} of [light, dark]) {
+        dotFiles.clear();
+        const generated = extensionRoleRules(roles, scheme, light.roles, dark.roles);
+        const emitted = rules(generated);
+        const openClockRules = emitted.filter(({selector}) => selector.endsWith(' .clock.clock'));
+        assert(openClockRules.length > 0 && openClockRules.every(({declarations}) =>
+            Object.keys(declarations).every(name => !/^(border|margin)(-|$)/.test(name))),
+        'generated open clock rules set no borders or margins');
+        const shell = shellRoleRules(roles, scheme, style);
+        const dots = new Map([...(`${generated}\n${shell}`).matchAll(/url\("(calendar-dot-([a-fA-F0-9]{6})\.svg)"\)/g)]
+            .map(([, name, color]) => [name, color]));
+        assert(dots.size >= 2 && dots.size === dotFiles.size, 'both sheets record their calendar dot assets');
+        for (const [name, color] of dots) {
+            assert(dotFiles.get(name)?.includes(`fill="#${color}"`), 'calendar dot bytes match the color in the asset filename');
+        }
+        const focusColor = deps.hexFromArgb(roles.primary);
+        assertRemovalPlanFocus(generated, focusColor);
+        for (const css of [generated + fallback, fallback + generated]) {
+            assertRemovalPlanFocus(css, focusColor);
+            const sheet = rules(css.replace(/:(active|checked|hover|focus)\b/g, '.test-$1'));
+            for (const [classes, barRoles] of [['', dark.roles], ['chromeos-status-bar-light', light.roles]]) {
+                const runtime = actor('andromeda-runtime');
+                const panel = actor(`chromeos-status-bar chromeos-pressed-pill ${classes}`, runtime, 'panel');
+                const secondary = actor(`andromeda-secondary-bar-surface chromeos-pressed-pill ${classes}`,
+                    actor('andromeda-secondary-bar', runtime));
+                for (const bar of [panel, secondary]) {
+                    const clockForState = state => computed(actor('clock chromeos-clock',
+                        actor(`panel-button clock-display ${state}`, bar)), sheet);
+                    const closed = clockForState('');
+                    assert(['top', 'bottom'].every(side => closed[`border-${side}-width`] === '0 !important' &&
+                        closed[`margin-${side}`] === '6px'), 'the closed clock pill uses 6 dp margins');
+                    for (const state of ['test-active', 'test-checked', 'test-active test-hover',
+                        'test-checked test-hover', 'test-checked test-focus']) {
+                        const clock = clockForState(state);
+                        assert(clock.color === deps.hexFromArgb(barRoles.onSecondary) &&
+                            clock['background-color'] === deps.hexFromArgb(barRoles.secondary) && clock['box-shadow'] === 'none',
+                        'the pressed clock uses a solid secondary fill with matching ink in both bar variants and stylesheet orders');
+                        assert(['top', 'bottom'].every(side => clock[`border-${side}-width`] === closed[`border-${side}-width`] &&
+                            clock[`margin-${side}`] === closed[`margin-${side}`]), 'the clock pill keeps the same insets while open');
+                    }
+                }
+                const chip = actor('panel-button andromeda-desk-label', panel, 'andromeda-desk-label');
+                const closed = computed(chip, sheet);
+                chip.classes.add('test-active');
+                chip.classes.add('test-hover');
+                const open = computed(chip, sheet);
+                assert(open.color === closed.color && open['box-shadow'] === closed['box-shadow'],
+                    'the desk chip keeps the same ink and fill while open in either bar variant and stylesheet order');
+                const name = computed(actor('andromeda-desk-label-name test-checked', chip), sheet);
+                assert(name['background-color'] === deps.hexFromArgb(barRoles.primaryContainer) &&
+                    name.color === deps.hexFromArgb(barRoles.onPrimaryContainer),
+                    'the open desk name pill uses live primaryContainer roles in both bar variants and stylesheet orders');
+                const shareChip = computed(actor('andromeda-share-chip-pill', actor('andromeda-share-chip', panel)), sheet);
+                assert(shareChip['background-color'] === deps.hexFromArgb(barRoles.primary) &&
+                    shareChip.color === deps.hexFromArgb(barRoles.onPrimary) && shareChip['min-height'] === '24px',
+                    'Quick Share chip uses the top bar accent and keeps its 24 dp pill');
+            }
+        }
+        const foreign = actor('popup-menu-content andromeda-foreign-menu smp-dropdown-menu', actor('popup-menu'));
+        for (const css of [shell + generated + fallback, fallback + shell + generated]) {
+            const sheet = rules(css);
+            for (const target of [foreign, ...['popup-menu-item smp-card', 'popup-menu-item smp-card-row',
+                'button', 'slider', 'toggle-switch', 'switch', 'check-box', 'popup-sub-menu',
+                'popup-separator-menu-item-separator'].map(classes => actor(classes, foreign))])
+                assert(!Object.keys(computed(target, sheet)).length,
+                    'foreign menus have no Andromeda declarations in either generated sheet or stylesheet order');
+        }
+        const frame = actor('andromeda-desktop-widget-frame');
+        const halo = actor('andromeda-desktop-widget-frame-halo');
+        const drawerSheet = rules((fallback + generated).replace(/:(hover|active)\b/g, '.test-$1'));
+        for (const drawerLight of [false, true]) {
+            const drawer = actor(`andromeda-app-drawer ${drawerLight ? 'andromeda-drawer-light' : ''}`);
+            for (const [state, alpha] of [['', 0.08], ['hover', 0.12], ['active', 0.16]]) {
+                const values = computed(actor(`andromeda-drawer-setting-choice ${state ? `test-${state}` : ''}`, drawer), drawerSheet);
+                assert(values.color === deps.hexFromArgb(roles.onSurfaceVariant) &&
+                    values['background-color'] === rgba(roles.onSurface, alpha),
+                'choice pill foreground, fill and interaction states follow every wallpaper palette and drawer theme');
+            }
+        }
+        for (const menuLight of [false, true]) {
+            const runtime = actor(`andromeda-runtime ${menuLight ? 'andromeda-menus-light' : ''}`);
+            const grid = actor('quick-settings-grid', actor('andromeda-owned-menu', runtime));
+            const {tile} = bubbleColors(roles, scheme);
+            const slider = actor('chromeos-qs-slider', actor('quick-slider', grid));
+            const details = actor('chromeos-details', runtime);
+            const focusPage = actor('andromeda-focus-page', details);
+            const controls = rules((fallback + shell + generated).replace(/:(checked|hover|focus|active)\b/g, '.test-$1'));
+            for (const state of ['hover', 'focus', 'active', 'active hover', 'active focus', 'active hover focus']) {
+                const pseudos = state.split(' ').map(p => `test-${p}`).join(' ');
+                const active = state.includes('active');
+                const alpha = active ? 0.12 : 0.08;
+                const tileAlpha = scheme.isDark ? alpha + 0.04 : alpha;
+                const fill = layer(tile, roles.onSurface, tileAlpha);
+                for (const [classes, parent] of [
+                    ['icon-button flat chromeos-qs-slider-menu', slider],
+                    ['icon-button flat chromeos-qs-slider-side', slider],
+                    ['andromeda-focus-switch-row', focusPage],
+                    ['chromeos-details-button', details],
+                ]) {
+                    const values = computed(actor(`${classes} ${pseudos}`, parent, null, 'StButton'), controls);
+                    assert(values['background-color'] === fill, `${classes} uses the tile fill for ${state}`);
+                }
+                for (const checked of ['', 'test-checked']) {
+                    const focus = actor(`chromeos-qs-tile chromeos-qs-dual andromeda-focus-tile ${checked}`, grid);
+                    const settings = actor(`andromeda-focus-tile-settings ${pseudos}`, focus, null, 'StButton');
+                    assert(computed(focus, controls)['background-color'] === tile &&
+                        computed(settings, controls)['background-color'] === fill,
+                    `wide Focus settings use the tile fill for ${state} with Focus ${checked ? 'on' : 'off'}`);
+                }
+                if (active) {
+                    const nightLight = actor(`icon-button flat chromeos-qs-slider-side test-checked ${pseudos}`, slider, null, 'StButton');
+                    const values = computed(nightLight, controls);
+                    assert(values['background-color'] === layer(roles.primary, roles.onPrimary, 0.12) &&
+                        values.color === deps.hexFromArgb(roles.onPrimary), `checked Night Light uses the primary press fill for ${state}`);
+                }
+                const restIcon = actor(`icon-button flat chromeos-qs-slider-icon-rest ${pseudos}`, slider, null, 'StButton');
+                const values = computed(restIcon, controls);
+                assert(values.color.toLowerCase() === (scheme.isDark ? '#c4c4c4' : '#474747'), 'inactive slider glyph keeps the achromatic popup ink');
+                const overlay = scheme.isDark ? rgba(roles.onSurface, tileAlpha)
+                    : state === 'active' ? 'transparent' : rgba(roles.onSurfaceVariant, 0.12);
+                assert(values['background-color'] === overlay, `inactive slider icon uses the state layer for ${state}`);
+            }
+            for (const css of [fallback + shell + generated, shell + generated + fallback]) {
+                // Treat pseudo-classes as classes to use the same cascade matcher.
+                const sheet = rules(css.replace(/:(checked|hover|focus|active)\b/g, '.test-$1'));
+                for (const checked of [false, true]) {
+                    for (const state of ['', 'hover', 'focus', 'hover focus', 'active', 'active focus']) {
+                        const pseudos = `${checked ? ' test-checked' : ''} ${state.split(' ').filter(Boolean).map(p => `test-${p}`).join(' ')}`;
+                        const wifi = actor('chromeos-qs-tile chromeos-qs-dual', grid);
+                        const wifiButton = actor(`quick-toggle button ${pseudos}`, wifi);
+                        const wifiIcon = computed(actor('quick-toggle-icon', wifiButton), sheet);
+                        for (const small of [false, true]) {
+                            const focus = actor(`chromeos-qs-tile chromeos-qs-dual andromeda-focus-tile ${checked ? 'test-checked' : ''} ${small ? 'andromeda-qs-small' : ''}`, grid);
+                            const icon = computed(actor(`andromeda-focus-tile-icon ${pseudos}`, focus), sheet);
+                            if (small) {
+                                const surface = computed(focus, sheet);
+                                const generic = computed(actor(`chromeos-qs-tile andromeda-qs-small quick-toggle button ${checked ? 'test-checked' : ''}`, grid), sheet);
+                                const darkTile = !checked && scheme.isDark;
+                                const alpha = state.includes('active') ? (darkTile ? 0.16 : 0.12) : (darkTile ? 0.12 : 0.08);
+                                assert(icon['background-color'] === (state ? rgba(checked ? roles.onPrimary : roles.onSurface, alpha) : 'transparent') &&
+                                    icon.color === 'inherit' && surface['background-color'] === generic['background-color'] && surface.color === generic.color,
+                                'small Focus shares the generic small tile surface and paints only its full-tile state layer');
+                                assert(icon.width === 'auto' && icon.height === 'auto' && icon['border-width'] === '0' &&
+                                    icon['border-radius'] === (checked ? '18px' : '28px'),
+                                'small Focus icon fills the tile in every palette, interaction state and stylesheet order');
+                            } else {
+                                assert(icon['background-color'] === wifiIcon['background-color'] && icon.color === wifiIcon.color,
+                                    'wide Focus icon matches Wi-Fi fills and ink in checked and interaction states, schemes and stylesheet orders');
+                                assert(icon.width === '44px' && icon.height === '44px' &&
+                                    icon['border-radius'] === (checked ? '12px' : '22px'),
+                                'wide Focus icon keeps Wi-Fi geometry through all palette and interaction states');
+                            }
+                            if (state.includes('focus'))
+                                assert(icon['box-shadow'] === `inset 0 0 0 2px ${deps.hexFromArgb(checked ? roles.onPrimary : roles.primary)}`,
+                                    'Focus icon has a visible keyboard outline in both schemes and checked states');
+                        }
+                    }
+                }
+                for (const state of ['', 'hover', 'focus', 'active', 'active hover focus']) {
+                    const pseudos = state.split(' ').filter(Boolean).map(p => `test-${p}`).join(' ');
+                    const power = actor('chromeos-qs-tile chromeos-qs-dual', grid);
+                    const powerButton = actor(`quick-toggle button ${pseudos}`, power);
+                    const powerIcon = computed(actor('quick-toggle-icon', powerButton), sheet);
+                    const dualPreview = actor(`andromeda-qs-edit-tile andromeda-qs-edit-dual ${pseudos}`, runtime);
+                    const dualIcon = computed(actor('andromeda-qs-edit-tile-icon', dualPreview), sheet);
+                    for (const small of [false, true]) {
+                        for (const unavailable of [false, true]) {
+                            const faded = unavailable ? 'andromeda-qs-unavailable' : '';
+                            const apps = actor(`chromeos-qs-tile quick-toggle button andromeda-qs-active-apps ${pseudos} ${faded} ${small ? 'andromeda-qs-small' : ''}`, grid);
+                            const iconBox = actor('', apps);
+                            const icon = computed(actor('quick-toggle-icon', iconBox), sheet);
+                            const preview = actor(`andromeda-qs-edit-tile ${pseudos} ${faded} ${small ? 'andromeda-qs-edit-small' : 'andromeda-qs-edit-dual'}`, runtime);
+                            const previewIcon = computed(actor('andromeda-qs-edit-tile-icon', preview), sheet);
+                            if (small || unavailable) {
+                                assert(icon['background-color'] === 'transparent' && icon.color === 'inherit' &&
+                                    previewIcon['background-color'] === 'transparent' && previewIcon.color === 'inherit',
+                                'small and unavailable Active apps icons stay bare in both views, themes, states and stylesheet orders');
+                            } else {
+                                assert(icon['background-color'] === powerIcon['background-color'] &&
+                                    icon['background-color'] === bubbleColors(roles, scheme).iconContainer &&
+                                    icon.color === powerIcon.color && icon.color === popupInk(scheme).text,
+                                `wide Active apps matches Power Mode: ${style}/${scheme.isDark}/${menuLight}/${state}: ${JSON.stringify({icon, powerIcon})}`);
+                                assert(previewIcon['background-color'] === dualIcon['background-color'] &&
+                                    previewIcon.color === dualIcon.color,
+                                'wide Active apps preview uses the same circle as a dual preview');
+                            }
+                            for (const values of [icon, previewIcon]) {
+                                assert(values.padding === (small ? '0' : '12px') &&
+                                    values['border-radius'] === (small ? '0' : '22px'),
+                                'Active apps keeps the shared 44px circle geometry wide and strips it small');
+                            }
+                            assert(icon['icon-size'] === '20px', 'Active apps keeps the shared 20px glyph');
+                        }
+                    }
+                }
+            }
+        }
+        for (const ancestor of [null, actor('andromeda-menus-light')]) {
+            for (const css of [fallback + generated, generated + fallback]) {
+                const sheet = rules(css);
+                for (const control of ['thumbnail-close', 'thumbnail-merge']) {
+                    const values = computed(actor(`andromeda-desks-${control}`), sheet);
+                    assert(values['background-color'] === deps.hexFromArgb(roles.primary) &&
+                        values.color === deps.hexFromArgb(roles.onPrimary) && values.width === '20px' && values.height === '20px',
+                    `desks ${control}: primary/onPrimary and 20dp in both schemes and stylesheet orders`);
+                }
+                const pillSheet = rules(css.replace(/:(hover|active|focus)\b/g, '.test-$1'));
+                for (const icon of ['andromeda-desks-thumbnail-add-icon', 'andromeda-desk-label-add-icon'])
+                    assert(computed(actor(icon, ancestor), pillSheet)['icon-size'] === '18px',
+                        'strip and desk label New desk icons use 18 CSS px in every scheme and stylesheet order');
+                for (const [state, alpha] of [['', 0], ['hover', 0.08], ['active', 0.12], ['focus', 0]]) {
+                    const values = computed(actor(`andromeda-desks-thumbnail-add ${state ? `test-${state}` : ''}`, ancestor), pillSheet);
+                    assert(values['background-color'] === layer(roles.primary, roles.onPrimary, alpha) &&
+                        values.color === deps.hexFromArgb(roles.onPrimary),
+                    'desks New desk pill: primary/onPrimary with 8%/12% state layers in both schemes and stylesheet orders');
+                    assert(values['border-radius'] === '999px' && !values.width && !values.height,
+                        'desks New desk pill: allocation owns the dimensions and CSS keeps fully rounded ends');
+                    if (state === 'focus')
+                        assert(values['box-shadow'] === `0 0 0 2px ${deps.hexFromArgb(roles.onSurface)}`,
+                            'desks New desk pill: focus ring uses onSurface outside the pill');
+                }
+                assert(computed(actor('andromeda-focus-page', ancestor), sheet).color === popupInk(scheme).text,
+                    'Focus ink follows the wallpaper scheme in either stylesheet order');
+                assert(computed(actor('andromeda-focus-secondary', ancestor), sheet).color === popupInk(scheme).textVariant,
+                    'Focus secondary ink outranks the light fallback');
+                for (const part of ['progress', 'ring']) {
+                    const values = computed(actor(`andromeda-focus-${part}`, ancestor), sheet);
+                    assert(values.color === deps.hexFromArgb(roles.primary) &&
+                        values['-focus-track'] === deps.hexFromArgb(roles.secondaryContainer),
+                    `Focus ${part}: primary and secondaryContainer override static colors in either stylesheet order`);
+                }
+            }
+        }
+        assert(!emitted.some(({selector, declarations}) => matches(frame, selector) && 'box-shadow' in declarations),
+            'widget frame rules never emit a box-shadow that would fill the transparent ring');
+        assert(scheme.isDark ? !emitted.some(({selector}) => matches(halo, selector)) :
+            computed(halo, emitted).border === '1px solid white',
+        'widget halo emits a white border only in light mode');
+        for (const menuLight of [false, true]) {
+            const group = actor(menuLight ? 'andromeda-menus-light' : '');
+            const ownedMenu = actor('popup-menu andromeda-owned-menu', group);
+            for (const css of [shell + generated + fallback, fallback + shell + generated]) {
+                const sheet = rules(css);
+                const runtime = actor(`andromeda-runtime ${menuLight ? 'andromeda-menus-light' : ''}`);
+                for (const classes of ['andromeda-desktop-menu andromeda-taskbar-app-menu', 'andromeda-window-menu']) {
+                    const menu = actor(classes, runtime);
+                    const gap = computed(actor('andromeda-menu-group-separator', menu), sheet);
+                    assert(gap.height === '0' && gap['min-height'] === '0' && gap['margin-top'] === '8px' &&
+                        gap['background-color'] === 'transparent',
+                    'grouped and window menus keep the shared gap clear in either stylesheet order');
+                }
+                const desktop = actor('andromeda-desktop-rev2', runtime);
+                for (const kind of ['disk-space', 'system-monitor']) {
+                    const widget = actor(`andromeda-widget andromeda-widget-${kind}`, desktop);
+                    const values = computed(widget, sheet);
+                    assert(values['-widget-error'] === deps.hexFromArgb(roles.error) &&
+                        values['-widget-surfaceContainer'] === deps.hexFromArgb(roles.surfaceContainer),
+                    `${kind}: error and card fill use the live palette in either stylesheet order`);
+                }
+                const quick = actor('andromeda-widget andromeda-widget-local', desktop);
+                for (const checked of [false, true]) {
+                    const circle = computed(actor(`andromeda-widget-local-action andromeda-widget-toggle-circle ${checked ? 'primary' : ''}`, quick), sheet);
+                    assert(circle['background-color'] === deps.hexFromArgb(checked ? roles.primary : roles.surfaceContainerHigh) &&
+                        circle.color === deps.hexFromArgb(checked ? roles.onPrimary : roles.onSurfaceVariant),
+                    'quick toggle circles override shared action colors in both states and stylesheet orders');
+                }
+                assert(computed(actor('popup-menu-section andromeda-desktop-home', desktop), sheet)['margin-top'] === '8px',
+                    'desktop cards retain the same shared gap with every palette');
+                const chip = computed(actor('andromeda-widget-toy-chip', desktop), sheet);
+                assert(chip['background-color'] === deps.hexFromArgb(roles.secondaryContainer) &&
+                    chip.color === deps.hexFromArgb(roles.onSecondaryContainer) && chip['border-radius'] === '8px',
+                'Reset ball chip takes the secondaryContainer roles in every palette and stylesheet order');
+                const haloStyle = computed(halo, sheet);
+                assert(haloStyle.border === (scheme.isDark ? '0' : '1px solid white') &&
+                    haloStyle['background-color'] === 'transparent' && !haloStyle['box-shadow'],
+                'widget halo stays border-only in both schemes and stylesheet orders');
+                const frameStyle = computed(frame, sheet);
+                assert(frameStyle['box-shadow'] === 'none' && frameStyle['background-color'] === 'transparent' &&
+                    (scheme.isDark || frameStyle['border-color'] === deps.hexFromArgb(roles.onSurface)),
+                'widget frame keeps a transparent center and the light onSurface border');
+                const ink = popupInk(scheme), {panel, tile, iconContainer} = bubbleColors(roles, scheme);
+                const share = actor('andromeda-quick-share-panel andromeda-share-send-panel', runtime);
+                const shareSurface = computed(share, sheet);
+                assert(shareSurface['background-color'] === panel && shareSurface.color === ink.text,
+                'Quick Share shares the Phone Link panel palette in either stylesheet order');
+                assert(computed(actor('andromeda-share-secondary', share), sheet).color === ink.textVariant,
+                    'Quick Share secondary labels follow the live palette');
+                assert(computed(actor('andromeda-share-device', share), sheet)['background-color'] === tile,
+                    'Quick Share device rows use the tile role');
+                for (const part of ['andromeda-share-device-icon', 'andromeda-notification-file-tile'])
+                    assert(computed(actor(part, share), sheet)['background-color'] === iconContainer,
+                        'Quick Share file tiles and device circles share their fill');
+                const receive = actor('andromeda-quick-share-panel andromeda-share-receive-panel', runtime);
+                const receiveCard = actor('andromeda-share-receive-card andromeda-notification-content-card', receive);
+                assert(computed(receive, sheet)['background-color'] === tile &&
+                    computed(receiveCard, sheet)['background-color'] === tile, 'receive uses the notification card fill');
+                const sendProgress = computed(actor('andromeda-notification-progress', share), sheet);
+                const receiveProgress = computed(actor('andromeda-notification-progress', receiveCard), sheet);
+                assert(sendProgress.color === deps.hexFromArgb(roles.primary) && receiveProgress.color === sendProgress.color,
+                    'send and receive squiggles use the same accent');
+                const quickSettings = computed(actor('popup-menu-content quick-settings', ownedMenu), sheet);
+                assert(quickSettings['background-color'] === panel, 'Quick Settings uses the shade panel in both schemes');
+                const desks = actor(deskMenuClasses, ownedMenu);
+                const switcher = actor(switcherClasses, group);
+                const tray = actor(trayClasses, ownedMenu);
+                const overflow = actor(overflowClasses, ownedMenu);
+                const [previews, quickSwitch] = windowPopups(menuLight, runtime);
+                for (const surface of [desks, switcher, tray, overflow, previews, quickSwitch]) {
+                    const style = computed(surface, sheet);
+                    assert(style['background-color'] === quickSettings['background-color'] && style.color === ink.text,
+                        `${[...surface.classes].join(' ')} uses the Quick Settings fill and neutral ink in either scheme and stylesheet order`);
+                }
+                const popupStates = rules(css.replace(/:(hover|active|focus)\b/g, '.test-$1'));
+                assertWindowPopupParts(previews, quickSwitch, popupStates, {panel, tile, ...ink,
+                    error: deps.hexFromArgb(roles.error), onError: deps.hexFromArgb(roles.onError)});
+                const desksStyle = computed(desks, sheet);
+                assert(desksStyle['border-radius'] === '28px' &&
+                    desksStyle.padding === '12px 12px 10px',
+                'desk menu keeps its geometry in either stylesheet order');
+                const arrowInk = [1, 3, 5].map(i => parseInt(ink.text.slice(i, i + 2), 16)).join(', ');
+                assert(computed(actor('andromeda-desk-label-scroll-arrow', desks), sheet).color === ink.text,
+                    'scroll arrows use the menu text color in both schemes and stylesheet orders');
+                for (const [state, alpha] of [['hover', 0.08], ['active', 0.12], ['hover test-active', 0.12]]) {
+                    const arrow = actor(`andromeda-desk-label-scroll-arrow test-${state}`, desks);
+                    assert(computed(actor('andromeda-desk-label-scroll-circle', arrow), popupStates)['background-color'] ===
+                        `rgba(${arrowInk}, ${alpha})`, 'scroll arrow state layers use the menu ink in either stylesheet order');
+                }
+                const currentDeskFill = scheme.isDark ? deps.hexFromArgb(scheme.secondaryPalette.tone(35)) : tile;
+                const currentDeskInk = scheme.isDark ? deps.hexFromArgb(scheme.secondaryPalette.tone(90)) : ink.text;
+                for (const surface of [desks, switcher]) {
+                    const pill = computed(actor('andromeda-desk-switcher-pill', surface), popupStates);
+                    const name = computed(actor('andromeda-desk-switcher-name test-active', surface), popupStates);
+                    assert(pill['background-color'] === currentDeskFill && name.color === currentDeskInk &&
+                        name['font-weight'] === '600',
+                    `${[...surface.classes].join(' ')} current name uses the light tile or dark secondary tone 35 colors and weight 600`);
+                }
+                const otherName = computed(actor('andromeda-desk-switcher-name', desks), popupStates);
+                assert(otherName['font-weight'] === '500' && !otherName['background-color'] && !otherName.color,
+                    'other desk label names retain neutral inherited ink, weight 500 and no fill');
+                for (const name of ['new', 'merge', 'close']) {
+                    for (const [pseudo, alpha] of [['', 0], [' test-hover', 0.08], [' test-active', 0.12], [' test-hover test-active', 0.12]]) {
+                        const button = computed(actor(`andromeda-desk-label-${name}${pseudo}`, desks), popupStates);
+                        const fill = alpha ? layer(roles.primary, roles.onPrimary, alpha) : deps.hexFromArgb(roles.primary);
+                        assert(button['background-color'] === fill &&
+                            button.color === deps.hexFromArgb(roles.onPrimary),
+                        `${name}${pseudo} uses primary/onPrimary and state layers in either theme and stylesheet order`);
+                    }
+                }
+                const overflowStyle = computed(overflow, sheet);
+                assert(overflowStyle['border-radius'] === '24px' &&
+                    overflowStyle.padding === '12px',
+                'top bar overflow keeps its geometry in either stylesheet order');
+                const overflowTarget = computed(actor('andromeda-overflow-item', overflow), sheet);
+                assert(overflowTarget.width === undefined && overflowTarget['min-width'] === '40px' &&
+                    overflowTarget.height === '40px' && overflowTarget['border-radius'] === '20px',
+                'top bar overflow targets are 40 dp pills as wide as their item');
+                const picker = actor('andromeda-layout-picker', group);
+                const target = actor('andromeda-layout-picker-target', picker);
+                const hovered = actor('andromeda-layout-picker-target andromeda-layout-picker-hover', picker);
+                const pane = actor('andromeda-layout-picker-pane', target);
+                const selected = actor('andromeda-layout-picker-pane andromeda-layout-picker-selected', hovered);
+                const pickerStyle = computed(picker, sheet);
+                assert(pickerStyle['border-radius'] === '40px' && pickerStyle.padding === '10px' &&
+                    pickerStyle.spacing === '10px' && computed(target, sheet)['border-radius'] === '18px',
+                'layout picker keeps its larger geometry in every palette and stylesheet order');
+                assert(computed(picker, sheet)['background-color'] === deps.hexFromArgb(roles.surfaceContainer),
+                    'layout picker has an opaque surfaceContainer fill in every palette and stylesheet order');
+                assert(computed(target, sheet)['background-color'] === deps.hexFromArgb(roles.surfaceContainerHigh) &&
+                    computed(hovered, sheet)['background-color'] === deps.hexFromArgb(roles.surfaceContainerHighest),
+                'layout picker idle and hovered targets follow their container roles');
+                assert(computed(pane, sheet)['border-color'] === deps.hexFromArgb(roles.onSurfaceVariant) &&
+                    computed(selected, sheet)['background-color'] === deps.hexFromArgb(roles.primary) &&
+                    computed(selected, sheet)['border-color'] === deps.hexFromArgb(roles.primary),
+                'layout picker panes use variant outlines and the primary selection fill');
+                const phone = actor('andromeda-phone-panel', group);
+                const phoneStyle = computed(phone, sheet);
+                assert(phoneStyle['background-color'] === panel && phoneStyle.color === ink.text,
+                    'Phone Link shares the panel and neutral ink in either stylesheet order');
+                for (const part of ['card', 'avatar', 'group-row', 'key', 'tile']) {
+                    const values = computed(actor(`andromeda-phone-${part}`, phone), sheet);
+                    assert(values['background-color'] === tile && values.color === ink.text,
+                        `Phone Link ${part} uses the dynamic tile and ink over the light fallback`);
+                }
+                for (const part of ['subline', 'status', 'searching', 'waiting', 'note'])
+                    assert(computed(actor(`andromeda-phone-${part}`, phone), sheet).color === ink.textVariant,
+                        `Phone Link ${part} uses neutral variant ink`);
+                const section = actor('andromeda-phone-section-row', phone);
+                assert(computed(actor('andromeda-phone-spinner', section), sheet).color === ink.textVariant,
+                    'Phone Link discovery spinner follows the panel ink');
+                for (const part of ['button', 'icon-button']) {
+                    const values = computed(actor(`andromeda-phone-${part}`, phone), sheet);
+                    assert(values['background-color'] === deps.hexFromArgb(roles.surfaceContainerHigh) && values.color === ink.text,
+                        `Phone Link ${part} uses the dynamic footer role`);
+                }
+                for (const part of ['primary']) {
+                    const values = computed(actor(`andromeda-phone-${part} andromeda-phone-tile`, phone), sheet);
+                    assert(values['background-color'] === deps.hexFromArgb(roles.primary) && values.color === deps.hexFromArgb(roles.onPrimary),
+                        `Phone Link ${part} keeps its dynamic accent over the light tile rule`);
+                }
+                const scrim = computed(actor('andromeda-desks-backdrop-scrim', group), sheet);
+                assert(scrim['background-color'] === (scheme.isDark ? '#212121' : deps.hexFromArgb(scheme.neutralPalette.tone(95))),
+                    'desks backdrop already overrides the hardcoded light fallback with its own palette role');
+            }
+        }
+    }
+}
+// Run the seed call site and the helper's sizing logic without a glycin sandbox.
+{
+    const helper = new Function('GdkPixbuf', 'Gio', 'GioUnix', 'globalThis', 'imageByteLimit', 'sampleDimensions',
+        read('lib/widgets/imageDecode.js').replace(/^import .*;$/gmu, ''));
+    const seedSource = source.match(/async function wallpaperSeed\([\s\S]*?\n\}/u)[0];
+    const seedStats = {quantizations: 0};
+    const file = Gio.File.new_for_path('/fixture'), cancellable = new Gio.Cancellable();
+    for (const [width, height, w, h] of [
+        [40, 20, 40, 20],
+        [400, 200, 158, 79],
+        [500, 1000, 79, 158],
+        [1000, 1000, 112, 112],
+        [4000, 200, 500, 25],
+    ]) {
+        const stream = {close() {}};
+        const decodeImage = async (input, size, token, {mode, orient}) => {
+            assert(input === file && size === 112 && token === cancellable && mode === 'sample' && !orient,
+                'dynamic color requests the original seed sampling size and encoded orientation');
+            const writes = [];
+            helper({InterpType: GdkPixbuf.InterpType, Pixbuf: {
+                get_file_info: () => ['fixture', width, height],
+                new_from_stream_at_scale(inputStream, decodeWidth, decodeHeight, preserve) {
+                    assert(inputStream === stream && preserve && decodeWidth === w * 4 && decodeHeight === h * 4,
+                        `the helper decodes ${width}×${height} at the original four-times sample box`);
+                    const scale = Math.min(decodeWidth / width, decodeHeight / height);
+                    const pixbuf = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, true, 8,
+                        Math.round(width * scale), Math.round(height * scale));
+                    pixbuf.fill(0xf00804ff);
+                    return pixbuf;
+                },
+            }}, {FileType: Gio.FileType, FileQueryInfoFlags: Gio.FileQueryInfoFlags, File: {new_for_uri: () => ({
+                is_native: () => true, get_path: () => input.get_path(), read: () => stream,
+                query_info: () => ({get_file_type: () => Gio.FileType.REGULAR, get_size: () => 1}),
+            })}}, {OutputStream: class { write_all(bytes) { writes.push(bytes); } }},
+            {ARGV: [input.get_uri(), String(size), mode, String(size), 'raw']}, imageByteLimit, sampleDimensions);
+            const header = JSON.parse(new TextDecoder().decode(writes[0]));
+            return {...header, bytes: new GLib.Bytes(writes[1])};
+        };
+        const wallpaperSeed = new Function('decodeImage', 'withImageFallback', 'pixbufFromImage', 'EXTRACTION_SIZE',
+            'dynamicColorStats', 'quantizePixbuf', 'seedColors', `${seedSource}\nreturn wallpaperSeed;`)(
+            decodeImage, (_label, _token, decode) => decode(), pixbufFromImage, 112, seedStats, pixbuf => {
+                assert(pixbuf.width === w && pixbuf.height === h && pixbuf.has_alpha,
+                    `the quantizer gets the same ${w}×${h} pixbuf for ${width}×${height}`);
+                return 0xfff00804;
+            }, color => [color]);
+        assert(await wallpaperSeed(file, cancellable, GLib.PRIORITY_LOW) === 0xfff00804, 'the sampled seed is returned');
+    }
+    assert(seedStats.quantizations === 5, 'all five samples reached the quantizer');
+}
+
+print(`Dynamic color: ${checks} checks PASS (2025 roles and GTK surfaces, tile state layers, top bar popups, layout picker, menu gaps, Phone Link roles, desks scrim, widget halo and system roles, both schemes and stylesheet order)`);

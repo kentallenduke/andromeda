@@ -1,0 +1,1 @@
+{"uuid": "aa-gdm-watch@kent", "name": "Greeter frame watch", "description": "Probe only: records greeter frames from before Andromeda enables.", "shell-version": ["51"], "session-modes": ["gdm"]}

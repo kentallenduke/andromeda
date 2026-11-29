@@ -1,0 +1,97 @@
+{
+  "format": 1,
+  "background": "surfaceContainer",
+  "layouts": {
+    "2x1": {
+      "type": "column",
+      "padding": 16,
+      "spacing": 8,
+      "children": [
+        {
+          "type": "text",
+          "text": "Storage \u00b7 62%",
+          "style": "title",
+          "color": "onSurface"
+        },
+        {
+          "type": "progress",
+          "shape": "linear",
+          "value": 0.62,
+          "color": "primary",
+          "track": "surfaceContainerHighest",
+          "expand": true
+        }
+      ]
+    },
+    "2x2": {
+      "type": "column",
+      "padding": 16,
+      "spacing": 8,
+      "children": [
+        {
+          "type": "text",
+          "text": "Storage",
+          "style": "title",
+          "color": "onSurface"
+        },
+        {
+          "type": "progress",
+          "shape": "circular",
+          "value": 0.62,
+          "color": "tertiary",
+          "track": "surfaceContainerHighest",
+          "expand": true
+        },
+        {
+          "type": "text",
+          "text": "62% used",
+          "style": "label",
+          "color": "onSurfaceVariant"
+        }
+      ]
+    },
+    "4x2": {
+      "type": "row",
+      "padding": 16,
+      "spacing": 16,
+      "children": [
+        {
+          "type": "progress",
+          "shape": "circular",
+          "value": 0.62,
+          "color": "tertiary",
+          "track": "surfaceContainerHighest",
+          "expand": true
+        },
+        {
+          "type": "column",
+          "padding": 16,
+          "spacing": 8,
+          "children": [
+            {
+              "type": "text",
+              "text": "Storage",
+              "style": "headline",
+              "color": "onSurface"
+            },
+            {
+              "type": "text",
+              "text": "318 GB of 512 GB used",
+              "style": "body",
+              "color": "onSurface"
+            },
+            {
+              "type": "progress",
+              "shape": "linear",
+              "value": 0.62,
+              "color": "primary",
+              "track": "surfaceContainerHighest",
+              "expand": true
+            }
+          ],
+          "expand": true
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="blue" x2="0" y2="1">
+      <stop stop-color="#62a0ea"/>
+      <stop offset="1" stop-color="#3584e4"/>
+    </linearGradient>
+    <linearGradient id="green" x2="0" y2="1">
+      <stop stop-color="#57e389"/>
+      <stop offset="1" stop-color="#33d17a"/>
+    </linearGradient>
+    <linearGradient id="yellow" x2="0" y2="1">
+      <stop stop-color="#f9f06b"/>
+      <stop offset="1" stop-color="#f6d32d"/>
+    </linearGradient>
+    <linearGradient id="orange" x2="0" y2="1">
+      <stop stop-color="#ffbe6f"/>
+      <stop offset="1" stop-color="#ffa348"/>
+    </linearGradient>
+    <linearGradient id="purple" x2="0" y2="1">
+      <stop stop-color="#c061cb"/>
+      <stop offset="1" stop-color="#9141ac"/>
+    </linearGradient>
+    <linearGradient id="teal" x2="0" y2="1">
+      <stop stop-color="#67c8d7"/>
+      <stop offset="1" stop-color="#2190a4"/>
+    </linearGradient>
+    <linearGradient id="red" x2="0" y2="1">
+      <stop stop-color="#f66151"/>
+      <stop offset="1" stop-color="#ed333b"/>
+    </linearGradient>
+    <linearGradient id="pink" x2="0" y2="1">
+      <stop stop-color="#f29fc7"/>
+      <stop offset="1" stop-color="#d56199"/>
+    </linearGradient>
+    <linearGradient id="slate" x2="0" y2="1">
+      <stop stop-color="#9a9996"/>
+      <stop offset="1" stop-color="#77767b"/>
+    </linearGradient>
+  </defs>
+  <g>
+    <rect x="6" y="9" width="32" height="32" rx="7" fill="#1a5fb4"/>
+    <rect x="6" y="5" width="32" height="32" rx="7" fill="url(#blue)"/>
+    <rect x="48" y="9" width="32" height="32" rx="7" fill="#26a269"/>
+    <rect x="48" y="5" width="32" height="32" rx="7" fill="url(#green)"/>
+    <rect x="90" y="9" width="32" height="32" rx="7" fill="#e5a50a"/>
+    <rect x="90" y="5" width="32" height="32" rx="7" fill="url(#yellow)"/>
+    <rect x="6" y="50" width="32" height="32" rx="7" fill="#e66100"/>
+    <rect x="6" y="46" width="32" height="32" rx="7" fill="url(#orange)"/>
+    <rect x="48" y="50" width="32" height="32" rx="7" fill="#613583"/>
+    <rect x="48" y="46" width="32" height="32" rx="7" fill="url(#purple)"/>
+    <rect x="90" y="50" width="32" height="32" rx="7" fill="#176675"/>
+    <rect x="90" y="46" width="32" height="32" rx="7" fill="url(#teal)"/>
+    <rect x="6" y="91" width="32" height="32" rx="7" fill="#a51d2d"/>
+    <rect x="6" y="87" width="32" height="32" rx="7" fill="url(#red)"/>
+    <rect x="48" y="91" width="32" height="32" rx="7" fill="#a83c70"/>
+    <rect x="48" y="87" width="32" height="32" rx="7" fill="url(#pink)"/>
+    <rect x="90" y="91" width="32" height="32" rx="7" fill="#5e5c64"/>
+    <rect x="90" y="87" width="32" height="32" rx="7" fill="url(#slate)"/>
+  </g>
+</svg>

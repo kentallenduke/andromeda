@@ -1,0 +1,3 @@
+#!/bin/sh
+# Andromeda Stash native messaging host
+exec gjs -m "@EXTENSION_DIR@/stash-browser-host.js" "$@"

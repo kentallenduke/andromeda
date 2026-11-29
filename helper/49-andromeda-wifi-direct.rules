@@ -1,0 +1,18 @@
+// Andromeda Wi-Fi Direct grant version 2
+polkit.addRule(function(action, subject) {
+    // Preferences can check whether an administrator must revoke an existing grant.
+    if (action.id === "io.github.kentallenduke.Andromeda.wifi-direct-grant-present")
+        return polkit.Result.YES;
+    if (action.id !== "io.github.kentallenduke.Andromeda.wifi-direct")
+        return;
+
+    // Polkit exposes the authenticated subject's name, so resolve it to a UID.
+    // Match even when connectd is outside the graphical login session.
+    try {
+        if (polkit.spawn(["/usr/bin/id", "-u", "--", subject.user]).trim() === "@INSTALL_UID@")
+            return polkit.Result.YES;
+    } catch (error) {
+        // A failed UID lookup is a denial.
+    }
+    return polkit.Result.NO;
+});

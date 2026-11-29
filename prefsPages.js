@@ -1,0 +1,1592 @@
+import Adw from 'gi://Adw?version=1';
+import Gdk from 'gi://Gdk?version=4.0';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
+import Gtk from 'gi://Gtk?version=4.0';
+
+import * as Config from 'resource:///org/gnome/Shell/Extensions/js/misc/config.js';
+
+import {parsePretend, runChecks} from './lib/compatibility.js';
+import {adminArgv, AdminHelperError, adminHelperUpdateNotice, changeWifiDirectAccess, checkPolkitAction,
+    watchWifiDirectAccess, wifiDirectAccessAvailable, wifiDirectAllowed, wifiDirectCleanupPending, wifiDirectGrantPresent,
+    wifiDirectStatus, WIFI_DIRECT_MANUAL_INSTALL, WIFI_DIRECT_PACKAGE_REQUIRED, WIFI_DIRECT_TITLE} from './lib/adminHelper.js';
+import {snapAnimationScale} from './lib/animationScale.js';
+import {readDisplayEdids} from './lib/oledDetect.js';
+import {visionStatusFile, visionSubtitle} from './lib/magicPointerVision.js';
+import {run as uninstall} from './lib/uninstall.js';
+import {CONNECT_BUS_NAME, CONNECT_OBJECT_PATH, CONNECT_INTERFACE, PhoneDevices} from './lib/phoneDevices.js';
+import {quickShareWifiOnlyNotice} from './lib/quickShare.js';
+import {GalaxyView} from './prefsGalaxy.js';
+import {io} from './lib/appColors.js';
+import {formatMinute, scheduleSubtitle, wallpaperSubtitle,
+    wallpaperScheduleFile, loadWallpaperSchedule} from './lib/darkThemeSchedule.js';
+import {ALLOWED_EXTENSIONS, DEVELOPER_MODE_ACTION} from './lib/extensionGuard.js';
+import {PowerSaverWatch} from './lib/powerSaver.js';
+import {browserHostStatus} from './lib/browserHost.js';
+import {hasNautilusPython, installStash, stashInstalled, uninstallStash} from './lib/toteScripts.js';
+
+const AUTHOR = 'Kent Duke';
+const RELEASE_TAG = 'Beta';
+
+// A small accent pill for release labels. Libadwaita has no tag widget; the class is
+// ours, so one provider per prefs process is harmless to other extensions' windows.
+let tagProvider = null;
+let galaxyCaptionProvider = null;
+function ensureTagStyle() {
+    if (tagProvider)
+        return;
+    tagProvider = new Gtk.CssProvider();
+    tagProvider.load_from_string(`label.andromeda-tag {
+        padding: 2px 8px; border-radius: 9999px; font-size: 0.75rem; font-weight: bold;
+        background: var(--accent-bg-color); color: var(--accent-fg-color); }`);
+    Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), tagProvider,
+        Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
+}
+
+const tag = text => new Gtk.Label({label: text, valign: Gtk.Align.CENTER, css_classes: ['andromeda-tag']});
+
+// GTK-only builders for extension preferences; this module never imports Shell.
+export class PreferencesPages {
+    constructor({path, uuid, metadata, assistants}) {
+        Object.assign(this, {path, uuid, metadata, assistants});
+    }
+
+    createPreferencesPages(settings) {
+        this._settings = settings;
+        Gtk.IconTheme.get_for_display(Gdk.Display.get_default()).add_search_path(`${this.path}/icons`);
+        // Preferences never read blocked.*: skip the GDM system-bus call.
+        this._checks = runChecks({shellVersion: Config.PACKAGE_VERSION, checkGdm: () => true,
+            pretend: parsePretend(GLib.getenv('ANDROMEDA_PRETEND') ?? '')});
+        return [this._createTopBarPage(settings), this._createAppearancePage(settings), this._createHomePage(settings),
+            this._createMagicPointerPage(settings), this._createPhonePage(settings), this._createLockPage(settings)];
+    }
+
+    // A feature's on/off switch; bindings are removed when their target is finalized.
+    _switch(settings, key, title, subtitle = '') {
+        const row = new Adw.SwitchRow({title, subtitle});
+        settings.bind(key, row, 'active', Gio.SettingsBindFlags.DEFAULT);
+        return row;
+    }
+
+    // A feature whose options fold away under its switch while it's off.
+    _expander(settings, key, title, subtitle, rows) {
+        const expander = new Adw.ExpanderRow({title, subtitle, show_enable_switch: true});
+        if (key === 'magic-pointer-enabled' && !this._checks.magicAvailable) {
+            expander.enable_expansion = false;
+            expander.sensitive = false;
+            expander.subtitle = this._checks.magicReason;
+        } else {
+            settings.bind(key, expander, 'enable-expansion', Gio.SettingsBindFlags.DEFAULT);
+        }
+        for (const row of rows)
+            expander.add_row(row);
+        return expander;
+    }
+
+    _group(title, rows, description = null) {
+        const group = new Adw.PreferencesGroup({title, description});
+        for (const row of rows)
+            group.add(row);
+        return group;
+    }
+
+    _choice(settings, key, title, subtitle, choices) {
+        const row = new Adw.ComboRow({
+            title,
+            subtitle,
+            model: Gtk.StringList.new(choices.map(([, label]) => label)),
+        });
+        let syncing = false;
+        const sync = () => {
+            const selected = choices.findIndex(([value]) => value === settings.get_string(key));
+            if (selected < 0)
+                return;
+            syncing = true;
+            row.selected = selected;
+            syncing = false;
+        };
+        sync();
+        const id = settings.connect(`changed::${key}`, sync);
+        row.connect('destroy', () => settings.disconnect(id));
+        row.connect('notify::selected', () => {
+            const value = choices[row.selected]?.[0];
+            if (!syncing && !this._uninstalling && value && value !== settings.get_string(key))
+                settings.set_string(key, value);
+        });
+        return row;
+    }
+
+    _shortcut(settings, key, title) {
+        const row = new Adw.EntryRow({title, text: settings.get_strv(key).join(', ')});
+        row.add_suffix(new Gtk.Image({icon_name: 'preferences-desktop-keyboard-shortcuts-symbolic'}));
+        row.connect('apply', () => settings.set_strv(key,
+            row.text.split(',').map(value => value.trim()).filter(Boolean)));
+        row.show_apply_button = true;
+        return row;
+    }
+
+    _createTopBarPage(settings) {
+        const page = new Adw.PreferencesPage({name: 'top-bar', title: 'Top Bar', icon_name: 'view-app-grid-symbolic'});
+        const banner = new Adw.Banner({title: 'Andromeda turns on after setup. Use Set up Andromeda in the top bar.',
+            revealed: true});
+        const notice = this._group('', [banner]);
+        const syncSetup = () => notice.visible = settings.get_string('setup-stage') !== 'finished';
+        syncSetup();
+        const setupId = settings.connect('changed::setup-stage', syncSetup);
+        notice.connect('destroy', () => settings.disconnect(setupId));
+        page.add(notice);
+        const deskLabel = this._switch(settings, 'desk-label-enabled', 'Desk label',
+            "The current desk's name with arrows, instead of GNOME's desk dots");
+        settings.bind('desks-enabled', deskLabel, 'sensitive', Gio.SettingsBindFlags.GET);
+        page.add(this._group('Bar', [
+            this._switch(settings, 'clock-left-weather', 'Weather in top bar'),
+            deskLabel,
+            this._switch(settings, 'status-icons-hide-volume', 'Hide volume icon',
+                'The volume slider stays in Quick Settings'),
+            this._switch(settings, 'media-chip-enabled', 'Media chip',
+                "Shows what's playing in the top bar, with play and pause"),
+        ]));
+        page.add(this._createMenuGroup(settings));
+        const openComputer = this._switch(settings, 'files-computer-on-launch', 'Open Files on Computer',
+            'Start Files on the Computer page');
+        settings.bind('files-computer-enabled', openComputer, 'sensitive', Gio.SettingsBindFlags.GET);
+        page.add(this._group('Files', [
+            this._switch(settings, 'files-computer-enabled', 'Computer in Files',
+                'Show your drives and pinned folders in Files'),
+            openComputer,
+            this._switch(settings, 'files-column-view-enabled', 'Column view',
+                'Browse folders in columns with a preview pane'),
+            this._switch(settings, 'files-open-folders-double-click', 'Open folders with a double-click',
+                'A single click only selects folders in Column view and on the Computer page'),
+            this._switch(settings, 'files-folder-sizes-enabled', 'Folder sizes',
+                'Show folder sizes in list view'),
+        ]));
+        page.add(this._group('Notifications', [
+            this._switch(settings, 'notification-copy-code', 'Copy button for codes',
+                'Adds a button that copies sign-in codes from texts and emails'),
+            this._switch(settings, 'ready-notifications-block-enabled', 'Block “is ready” notifications',
+                'GNOME’s notice when an app in the background finishes opening or wants attention'),
+            this._switch(settings, 'drive-health-notifications-enabled', 'Drive health',
+                'Get alerts when a drive reports a health warning'),
+        ]));
+        page.add(this._group('Sounds', [
+            this._switch(settings, 'notification-sounds-enabled', 'Notification sounds',
+                'Including sounds apps choose'),
+            this._switch(settings, 'dialog-sounds-enabled', 'Alert sounds',
+                'Prompts, permission requests and apps not responding'),
+            this._switch(settings, 'session-exit-sound', 'Sound when signing in and out',
+                'Play a sound when you sign in, sign out, restart or power off'),
+        ]));
+        return page;
+    }
+
+    _createMenuGroup(settings) {
+        const stashRows = [this._switch(settings, 'tote-previews', 'Show previews in top bar')];
+        if (hasNautilusPython())
+            stashRows.push(this._createStashFilesRow());
+        stashRows.push(this._createBrowserDownloadsRow());
+        const rows = [
+            this._expander(settings, 'clipboard-enabled', 'Clipboard history',
+                'Super+C opens recent copies at the pointer', [this._switch(settings, 'clipboard-show-icon', 'Show in top bar'),
+                    this._shortcut(settings, 'clipboard-shortcut', 'Clipboard shortcut')]),
+            this._expander(settings, 'quick-insert-enabled', 'Drop-in',
+                'Super+Q inserts emoji, symbols, clipboard items, files and more',
+                [this._shortcut(settings, 'quick-insert-shortcut', 'Drop-in shortcuts')]),
+            this._expander(settings, 'tote-enabled', 'Stash',
+                'Recent screenshots, screen recordings and downloads, plus pinned files', stashRows),
+        ];
+        return this._group('Menus', rows);
+    }
+
+    _createAppearancePage(settings) {
+        const page = new Adw.PreferencesPage({name: 'appearance', title: 'Appearance', icon_name: 'applications-graphics-symbolic'});
+        page.add(this._createColorGroup(settings));
+        page.add(this._createDarkThemeGroup(settings));
+        const searchEngine = this._choice(settings, 'drawer-search-engine', 'Web search engine',
+            'Used for web searches and suggestions in the app drawer', [['duckduckgo', 'DuckDuckGo'], ['google', 'Google']]);
+        const webSuggestions = this._switch(settings, 'drawer-web-suggestions', 'Web suggestions in search',
+            'Sends what you type in the app drawer to your search engine');
+        webSuggestions.connect('notify::active', () => {
+            if (!this._uninstalling && settings.get_string('setup-stage') === 'finished')
+                settings.set_boolean('drawer-web-suggestions-asked', true);
+        });
+        page.add(this._group('Desktop layout', [
+            this._switch(settings, 'window-tiling-layout-picker', 'Layout picker',
+                'Drop a dragged window on a layout at the top of the screen'),
+            this._switch(settings, 'window-tiling-snap-assist', 'Window suggestions',
+                'After you snap a window to one side, pick another window for the other side'),
+            this._choice(settings, 'window-tiling-divider-placeholder', 'Resize placeholder',
+                'Show app icons over side-by-side windows while you drag the divider between them',
+                [['auto', 'Automatic'], ['always', 'Always'], ['never', 'Never']]),
+            searchEngine,
+            webSuggestions,
+        ]));
+        const restoreRow = this._choice(settings, 'session-restore-mode', 'Restore apps on sign-in',
+            'Reopens apps on the same desks and puts their windows back',
+            [['ask', 'Ask every time'], ['always', 'Always restore'], ['never', "Don't restore"]]);
+        page.add(this._group('Desks', [restoreRow]));
+        page.add(this._createAnimationGroup(settings));
+        page.add(this._group('Shapes', [
+            this._switch(settings, 'screen-corners-enabled', 'Rounded screen corners'),
+        ]));
+        page.add(this._group('Top bar', [
+            this._switch(settings, 'system-tray-enabled', 'System tray',
+                'Show icons from apps that use the legacy tray'),
+        ]));
+        page.add(this._group('Display', [this._createPixelShiftRow(settings)]));
+        return page;
+    }
+
+    _createPixelShiftRow(settings) {
+        const subtitle = 'Moves the top bar, taskbar and home screen by a few pixels over time on OLED displays to prevent burn-in';
+        const row = this._switch(settings, 'burn-in-shift-enabled', 'Pixel shift', subtitle);
+        row.use_markup = false;
+        let pending = null;
+        row.connect('map', async () => {
+            const cancellable = pending = new Gio.Cancellable();
+            const displays = await readDisplayEdids(cancellable);
+            if (cancellable.is_cancelled())
+                return;
+            pending = null;
+            const names = displays.filter(display => display.oled).map(display => display.name ?? display.connector);
+            const detection = names.length ? `OLED display detected: ${names.join(', ')}` : 'No OLED display detected';
+            row.subtitle = `${subtitle}\n${detection}`;
+        });
+        row.connect('unmap', () => {
+            pending?.cancel();
+            pending = null;
+        });
+        return row;
+    }
+
+    _createAnimationGroup(settings) {
+        // GNOME's own switch: turning it off ends every Shell and app animation at once.
+        const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+        const animations = new Adw.SwitchRow({title: 'Animations'});
+        desktop.bind('enable-animations', animations, 'active', Gio.SettingsBindFlags.DEFAULT);
+        const syncSubtitle = () => {
+            animations.subtitle = settings.get_boolean('power-saver-animations-restore')
+                ? 'Off while Power Saver is on' : '';
+        };
+        const subtitleId = settings.connect('changed::power-saver-animations-restore', syncSubtitle);
+        animations.connect('destroy', () => settings.disconnect(subtitleId));
+        syncSubtitle();
+        // Stores Android's animation scale (a duration multiplier, 0.25 fastest); shown
+        // as Slower → Faster with no numbers. The scale isn't `inverted` (that fills the
+        // trough from the right); its position is mirrored instead: position = 2.25 - scale.
+        const mirror = value => 2.25 - value;
+        const row = new Adw.ActionRow({title: 'Animation speed'});
+        animations.bind_property('active', row, 'sensitive', GObject.BindingFlags.SYNC_CREATE);
+        const scale = new Gtk.Scale({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            adjustment: new Gtk.Adjustment({lower: 0.25, upper: 2, step_increment: 0.25, page_increment: 0.25}),
+            digits: 0, round_digits: 2, draw_value: false, width_request: 240,
+            valign: Gtk.Align.CENTER,
+        });
+        for (let i = 1; i <= 8; i++)
+            scale.add_mark(i / 4, Gtk.PositionType.BOTTOM, i === 1 ? 'Slower' : i === 8 ? 'Faster' : null);
+        let syncing = false;
+        const sync = () => {
+            syncing = true;
+            const value = snapAnimationScale(settings.get_double('animation-scale'));
+            scale.set_value(mirror(value));
+            syncing = false;
+        };
+        sync();
+        scale.connect('value-changed', () => {
+            if (syncing || this._uninstalling)
+                return;
+            const value = snapAnimationScale(mirror(scale.get_value()));
+            settings.set_double('animation-scale', value);
+            sync();
+        });
+        const id = settings.connect('changed::animation-scale', sync);
+        row.connect('destroy', () => settings.disconnect(id));
+        row.add_suffix(scale);
+        row.activatable_widget = scale;
+        return this._group('Animations', [animations, row]);
+    }
+
+    _createHomePage(settings) {
+        const page = new Adw.PreferencesPage({name: 'home-screen', title: 'Home screen',
+            icon_name: 'user-desktop-symbolic'});
+        const path = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DESKTOP) ??
+            `${GLib.get_home_dir()}/Desktop`;
+        const location = new Adw.ActionRow({title: 'Desktop folder location', subtitle: path, use_markup: false});
+        const open = new Gtk.Button({label: 'Open', valign: Gtk.Align.CENTER});
+        open.connect('clicked', () => Gio.AppInfo.launch_default_for_uri_async(
+            Gio.File.new_for_path(path).get_uri(), open.get_root().get_display().get_app_launch_context(),
+            null, (_source, result) => {
+                try {
+                    Gio.AppInfo.launch_default_for_uri_finish(result);
+                } catch (error) {
+                    console.warn(`Unable to open desktop folder: ${error.message}`);
+                }
+            }));
+        location.add_suffix(open);
+        location.activatable_widget = open;
+        const resetRow = new Adw.ActionRow({title: 'Reset to default layout',
+            subtitle: 'Put back the default home screen: Up next, My Computer, Home, Documents and Settings'});
+        const reset = new Gtk.Button({label: 'Reset', valign: Gtk.Align.CENTER,
+            css_classes: ['destructive-action']});
+        resetRow.add_suffix(reset);
+        resetRow.activatable_widget = reset;
+        reset.connect('clicked', () => {
+            const dialog = new Adw.AlertDialog({heading: 'Reset to the default layout?',
+                body: 'Apps, app folders and widgets you added are removed and the default home screen comes back. ' +
+                    'Files in your Desktop folder are not deleted.'});
+            dialog.add_response('cancel', 'Cancel');
+            dialog.add_response('reset', 'Reset');
+            dialog.default_response = dialog.close_response = 'cancel';
+            dialog.set_response_appearance('reset', Adw.ResponseAppearance.DESTRUCTIVE);
+            dialog.connect('response', (_dialog, response) => {
+                if (response === 'reset')
+                    settings.set_int64('desktop-clear-request', Math.floor(GLib.get_real_time() / 1000));
+            });
+            dialog.present(reset.get_root());
+        });
+        page.add(this._group('Desktop', [
+            this._switch(settings, 'desktop-icons-enabled', 'Desktop icons',
+                'Show apps, files and folders on the desktop'),
+            this._switch(settings, 'desktop-widgets-enabled', 'Widgets', 'Show widgets on the desktop'),
+            this._switch(settings, 'desktop-drives-enabled', 'Mounted drives', 'Show mounted drives on the desktop'),
+            this._switch(settings, 'desktop-add-new-apps', 'Add new apps to home screen',
+                'Add shortcuts for newly installed apps to the desktop'),
+            location,
+            resetRow,
+        ]));
+        // An ActionRow, not a SwitchRow: a SwitchRow's own switch comes before any added suffix.
+        const themedIcons = new Adw.ActionRow({title: 'Themed icons',
+            subtitle: 'Desktop and taskbar icons take the wallpaper colors'});
+        const themedSwitch = new Gtk.Switch({valign: Gtk.Align.CENTER});
+        settings.bind('themed-icons', themedSwitch, 'active', Gio.SettingsBindFlags.DEFAULT);
+        ensureTagStyle();
+        themedIcons.add_suffix(tag('Alpha'));
+        themedIcons.add_suffix(themedSwitch);
+        themedIcons.activatable_widget = themedSwitch;
+        settings.bind('app-icon-circles', themedIcons, 'sensitive', Gio.SettingsBindFlags.GET);
+        page.add(this._group('Appearance', [
+            this._switch(settings, 'app-icon-circles', 'App icons in circles',
+                'A white circle behind app icons on the desktop, taskbar and in the app drawer'),
+            themedIcons,
+            this._switch(settings, 'desktop-icon-labels', 'Icon labels', 'Show names below desktop icons'),
+        ]));
+        page.add(this._group('Taskbar', [
+            this._switch(settings, 'taskbar-always-show', 'Always show Taskbar',
+                'Turn off to hide the taskbar when it overlaps a window'),
+            this._choice(settings, 'taskbar-position', 'Taskbar position', null,
+                [['left', 'Left'], ['bottom', 'Bottom'], ['right', 'Right']]),
+            this._switch(settings, 'taskbar-notification-dots', 'Notification dot on app icon',
+                'Mark taskbar apps that have notifications'),
+        ]));
+        page.add(this._group('Context menu', [
+            this._switch(settings, 'desktop-menu-enabled', 'Home settings toggles in the right-click menu'),
+        ]));
+        return page;
+    }
+
+    _createPhonePage(settings) {
+        const page = new Adw.PreferencesPage({name: 'phone', title: 'Devices', icon_name: 'phone-symbolic'});
+        const devices = new PhoneDevices();
+        this._phoneDevices = devices;
+        const name = new Adw.EntryRow({title: "This computer's name", text: '', show_apply_button: true});
+        let computerName = '';
+        name.connect('apply', () => {
+            const value = name.text.trim();
+            if (value && [...value].length <= 32 && !/[\x00-\x1f\x7f-\x9f]/.test(value)) {
+                name.text = value;
+                devices.computerName = value;
+            } else {
+                name.text = devices.computerName;
+            }
+        });
+        page.add(this._group('', [name]));
+
+        const bluetoothKey = 'quick-share-bluetooth-scan';
+        const bluetoothSubtitle = "Tells you when a nearby phone is sharing while you're hidden";
+        const bluetooth = new Adw.SwitchRow({title: 'Find nearby sharing devices with Bluetooth'});
+        settings.bind(bluetoothKey, bluetooth, 'active', Gio.SettingsBindFlags.NO_SENSITIVITY);
+        let bluetoothWatch = null;
+        const syncBluetooth = () => {
+            const proxy = bluetoothWatch?.proxy;
+            const support = proxy?.get_name_owner() ? proxy.get_cached_property('BluetoothSupport')?.deep_unpack() : '';
+            const notice = support === 'off' ? '' : quickShareWifiOnlyNotice(support);
+            bluetooth.subtitle = notice || (support === 'ok'
+                ? 'Lets nearby phones find this computer and tells you when one is sharing' : bluetoothSubtitle);
+            bluetooth.sensitive = !notice && settings.is_writable(bluetoothKey);
+        };
+        syncBluetooth();
+        const bluetoothWritableSignal = settings.connect(`writable-changed::${bluetoothKey}`, syncBluetooth);
+        const bluetoothMapSignal = page.connect('map', () => {
+            const watch = bluetoothWatch = {cancellable: new Gio.Cancellable()};
+            Gio.DBusProxy.new_for_bus(Gio.BusType.SESSION, Gio.DBusProxyFlags.DO_NOT_AUTO_START, null,
+                CONNECT_BUS_NAME, CONNECT_OBJECT_PATH, `${CONNECT_INTERFACE}.QuickShare`, watch.cancellable,
+                (_source, result) => {
+                    let proxy;
+                    try {
+                        proxy = Gio.DBusProxy.new_for_bus_finish(result);
+                    } catch {
+                        return;
+                    }
+                    if (bluetoothWatch !== watch)
+                        return;
+                    watch.proxy = proxy;
+                    watch.signals = ['g-properties-changed', 'notify::g-name-owner']
+                        .map(signal => proxy.connect(signal, syncBluetooth));
+                    syncBluetooth();
+                });
+        });
+        const stopBluetoothWatch = () => {
+            if (!bluetoothWatch)
+                return;
+            const {cancellable, proxy, signals} = bluetoothWatch;
+            bluetoothWatch = null;
+            cancellable.cancel();
+            for (const signal of signals ?? [])
+                proxy.disconnect(signal);
+            syncBluetooth();
+        };
+        const bluetoothUnmapSignal = page.connect('unmap', stopBluetoothWatch);
+        const wifiDirect = this.wifiDirectAccess = this._wifiDirectAccessRow(page, settings);
+        page.add(this._group('', [this._expander(settings, 'quick-share-enabled', 'Swoop Share',
+            'Works with Quick Share on Android phones and Windows PCs, and with LocalSend on iPhone.',
+            [bluetooth]), wifiDirect.row]));
+        const expander = this._expander(settings, 'phone-enabled', 'Phone Link',
+            'Battery and notifications from your Android phone', [
+                this._switch(settings, 'phone-files-enabled', "Show my phone's files in Files",
+                    "Your phone appears in Files while it's connected"),
+            ]);
+        if (!this._checks.phone.available)
+            expander.subtitle = this._checks.phone.reason;
+        page.add(this._group('', [expander]));
+        const link = new Adw.ActionRow({title: 'KDE Connect', subtitle: 'Install the Android app on your phone'});
+        link.add_suffix(new Gtk.LinkButton({label: 'Website', uri: 'https://kdeconnect.kde.org/'}));
+        page.add(this._group('', [link]));
+        let rows = [];
+        const trustedRows = new Map();
+        const clearTrustedRows = () => {
+            const removed = [...trustedRows.values()];
+            trustedRows.clear();
+            for (const {cancellable} of removed)
+                cancellable?.cancel();
+        };
+        const trustSubtitle = device => device.quickShareTrusted
+            ? 'Files arrive without asking' : 'Ask before receiving Swoop Share files';
+        let signature = null;
+        const rebuild = () => {
+            const nextName = devices.computerName;
+            if (nextName !== computerName) {
+                if (name.text === computerName)
+                    name.text = nextName;
+                computerName = nextName;
+            }
+            const paired = devices.list.filter(device => device.paired);
+            const next = JSON.stringify(paired.map(({id, name: title}) => ({id, title})));
+            if (next === signature) {
+                for (const device of paired) {
+                    const status = trustedRows.get(device.id);
+                    status.subtitle = trustSubtitle(device);
+                    if (!status.failed)
+                        status.row.subtitle = status.subtitle;
+                }
+                return;
+            }
+            signature = next;
+            clearTrustedRows();
+            for (const row of rows)
+                expander.remove(row);
+            rows = [];
+            for (const device of paired) {
+                const phone = new Adw.ExpanderRow({title: device.name, use_markup: false});
+                const unpair = new Gtk.Button({label: 'Unpair', valign: Gtk.Align.CENTER});
+                unpair.connect('clicked', () => devices.unpair(device.id));
+                phone.add_suffix(unpair);
+                const trusted = new Adw.ActionRow({title: 'Trusted device',
+                    subtitle: trustSubtitle(device),
+                    visible: settings.get_boolean('quick-share-enabled')});
+                const status = {row: trusted, subtitle: trusted.subtitle, failed: false, cancellable: null};
+                const manage = new Gtk.Button({label: 'Swoop Share settings', valign: Gtk.Align.CENTER});
+                manage.connect('clicked', () => {
+                    if (status.cancellable)
+                        return;
+                    const cancellable = new Gio.Cancellable();
+                    status.cancellable = cancellable;
+                    manage.sensitive = false;
+                    Gio.DBus.session.call('org.gnome.Shell', '/org/gnome/Shell/Extensions/Andromeda/QuickShare',
+                        'org.gnome.Shell.Extensions.Andromeda.QuickShare', 'OpenSettings', null, null,
+                        Gio.DBusCallFlags.NO_AUTO_START, -1, cancellable, (source, result) => {
+                            status.cancellable = null;
+                            try {
+                                source.call_finish(result);
+                                status.failed = false;
+                            } catch {
+                                status.failed = true;
+                            }
+                            if (trustedRows.get(device.id) !== status)
+                                return;
+                            trusted.subtitle = status.failed
+                                ? 'Swoop Share settings are available when Andromeda is on.' : status.subtitle;
+                            manage.sensitive = true;
+                        });
+                });
+                trusted.add_suffix(manage);
+                trusted.activatable_widget = manage;
+                phone.add_row(trusted);
+                trustedRows.set(device.id, status);
+                expander.add_row(phone);
+                rows.push(phone);
+            }
+        };
+        this._phoneSignal = devices.connect('changed', rebuild);
+        const quickShareSignal = settings.connect('changed::quick-share-enabled', () => {
+            for (const {row} of trustedRows.values())
+                row.visible = settings.get_boolean('quick-share-enabled');
+        });
+        this._phoneCleanup = () => {
+            wifiDirect.destroy();
+            page.disconnect(bluetoothMapSignal);
+            page.disconnect(bluetoothUnmapSignal);
+            settings.disconnect(bluetoothWritableSignal);
+            stopBluetoothWatch();
+            clearTrustedRows();
+            settings.disconnect(quickShareSignal);
+            devices.disconnect(this._phoneSignal);
+            devices.disable();
+        };
+        devices.enable().catch(error => console.warn(`andromeda: Phone Link preferences: ${error.message}`));
+        return page;
+    }
+
+    _wifiDirectAccessRow(page, settings) {
+        const row = new Adw.ActionRow({title: WIFI_DIRECT_TITLE, use_markup: false});
+        const button = new Gtk.Button({label: 'Allow…', valign: Gtk.Align.CENTER, sensitive: false});
+        row.add_suffix(button);
+        row.activatable_widget = button;
+        const enabled = () => settings.get_boolean('quick-share-enabled');
+        let operation = null;
+        let check = null;
+        let stopWatching = null;
+        let settingsSignal = 0;
+        let destroyed = false;
+        const mapped = () => !destroyed && settingsSignal && page.get_mapped();
+        let allowed = false;
+        let granted = false;
+        let status;
+        let statusError = '';
+        let cleanupPending = false;
+        let resultMessage = '';
+        let permissionReady = false;
+        let onPermissionReady = null;
+        const canGrant = available => status && !status.manualInstall && (!status.packageReason ||
+            (status.packageReason !== WIFI_DIRECT_PACKAGE_REQUIRED && available && status.installed && status.dropIn));
+        const reflect = (error = '') => {
+            if (!mapped())
+                return;
+            const available = wifiDirectAccessAvailable();
+            const manualInstall = status?.manualInstall;
+            row.visible = granted || cleanupPending || enabled() || Boolean(resultMessage);
+            button.visible = granted || cleanupPending || (enabled() && !manualInstall);
+            button.label = granted ? 'Revoke' : cleanupPending ? 'Retry cleanup' : 'Allow…';
+            const notice = manualInstall && !cleanupPending
+                ? `Update needed to finish faster\n${WIFI_DIRECT_MANUAL_INSTALL}` : '';
+            row.subtitle_selectable = Boolean(notice);
+            row.subtitle = notice ? [notice, resultMessage].filter(Boolean).join('\n')
+                : statusError || resultMessage || (cleanupPending ? error || 'Wi-Fi Direct cleanup is pending.'
+                : (status?.packageReason && (status.reason ?? status.packageReason)) || error || (allowed ? 'Allowed' : granted
+                    ? 'Allowed for another account. Revoking requires administrator approval.'
+                    : 'Requires administrator approval'));
+            button.sensitive = Boolean(granted || cleanupPending ? available : canGrant(available)) && !operation && !check;
+        };
+        row.visible = enabled();
+        const refresh = async () => {
+            if (!mapped() || operation)
+                return;
+            check?.cancel();
+            const request = check = new Gio.Cancellable();
+            button.sensitive = false;
+            let error = '';
+            try {
+                const [permission, nextStatus] = await Promise.allSettled([
+                    Promise.all([wifiDirectGrantPresent(request), wifiDirectAllowed(request)]),
+                    wifiDirectStatus(this.path, request),
+                ]);
+                if (!request.is_cancelled()) {
+                    status = nextStatus.value ?? null;
+                    statusError = nextStatus.status === 'rejected' ? nextStatus.reason.message : '';
+                    if (permission.status === 'rejected')
+                        throw permission.reason;
+                    const [present, permitted] = permission.value;
+                    allowed = permitted;
+                    granted = present || permitted;
+                    const pending = wifiDirectCleanupPending();
+                    if (cleanupPending && !pending)
+                        resultMessage = '';
+                    cleanupPending = pending;
+                }
+            } catch (failure) {
+                error = failure.message;
+            } finally {
+                if (!request.is_cancelled()) {
+                    check = null;
+                    reflect(error);
+                    permissionReady = true;
+                    const ready = onPermissionReady;
+                    onPermissionReady = null;
+                    ready?.();
+                }
+            }
+        };
+        const mapSignal = page.connect('map', () => {
+            settingsSignal = settings.connect('changed::quick-share-enabled', () => reflect());
+            try {
+                stopWatching = watchWifiDirectAccess(refresh);
+            } catch {
+                // The authorization check below reports a missing system bus.
+            }
+            refresh();
+        });
+        const stop = () => {
+            permissionReady = false;
+            onPermissionReady = null;
+            stopWatching?.();
+            stopWatching = null;
+            if (settingsSignal)
+                settings.disconnect(settingsSignal);
+            settingsSignal = 0;
+            check?.cancel();
+            check = null;
+            if (operation?.cancellable) {
+                operation.cancellable.cancel();
+                operation = null;
+            }
+            if (!operation && !cleanupPending)
+                resultMessage = '';
+        };
+        const unmapSignal = page.connect('unmap', stop);
+        const change = async () => {
+            if (!mapped() || check || operation)
+                return;
+            const grant = !granted && !cleanupPending;
+            if (grant && !canGrant(wifiDirectAccessAvailable()))
+                return;
+            const request = operation = {cancellable: grant ? new Gio.Cancellable() : null};
+            button.sensitive = false;
+            resultMessage = '';
+            try {
+                const result = await changeWifiDirectAccess(grant, request.cancellable, this.path, status);
+                if (!grant) {
+                    // D-Bus starts a stopped connectd, which reconciles units at startup.
+                    // A running daemon reconciles on the polkit change signal.
+                    Gio.DBus.session.call(CONNECT_BUS_NAME, CONNECT_OBJECT_PATH, 'org.freedesktop.DBus.Peer',
+                        'Ping', null, null, Gio.DBusCallFlags.NONE, 15000, null, (bus, reply) => {
+                            try {
+                                bus.call_finish(reply);
+                            } catch (error) {
+                                console.warn(`Andromeda: reconciling Quick Share user units: ${error.message}`);
+                            }
+                        });
+                }
+                if (operation === request) {
+                    allowed = granted = grant;
+                    cleanupPending = result?.cleanupPending ?? false;
+                    resultMessage = result?.message ?? '';
+                }
+            } catch (error) {
+                if (operation === request)
+                    resultMessage = error.message;
+            } finally {
+                if (operation === request) {
+                    operation = null;
+                    reflect();
+                    refresh();
+                }
+            }
+        };
+        const clickSignal = button.connect('clicked', change);
+        const whenReady = callback => {
+            if (permissionReady && !check) {
+                callback();
+                return null;
+            }
+            onPermissionReady = callback;
+            return () => { onPermissionReady = null; };
+        };
+        return {row, whenReady, destroy: () => {
+            destroyed = true;
+            page.disconnect(mapSignal);
+            page.disconnect(unmapSignal);
+            button.disconnect(clickSignal);
+            stop();
+        }};
+    }
+
+    destroy() {
+        this._darkThemeCleanup?.();
+        this._gdmCleanup?.();
+        this._gdmCleanup = null;
+        this._phoneCleanup?.();
+        this._phoneCleanup = null;
+    }
+
+    _createMagicPointerPage(settings) {
+        const page = new Adw.PreferencesPage({name: 'glint', title: 'Glint', icon_name: 'input-mouse-symbolic'});
+        page.add(this._createMagicPointerGroup(settings));
+        return page;
+    }
+
+    _createMagicPointerGroup(settings) {
+        const sensitivity = new Adw.ActionRow({title: 'Cursor wiggling sensitivity'});
+        const scale = new Gtk.Scale({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            adjustment: new Gtk.Adjustment({lower: 0, upper: 3, step_increment: 1, page_increment: 1}),
+            digits: 0, round_digits: 0, draw_value: false, width_request: 160, valign: Gtk.Align.CENTER,
+        });
+        for (let i = 0; i < 4; i++)
+            scale.add_mark(i, Gtk.PositionType.BOTTOM, null);
+        scale.set_value(settings.get_int('magic-pointer-sensitivity'));
+        scale.connect('value-changed', () => {
+            if (!this._uninstalling)
+                settings.set_int('magic-pointer-sensitivity', Math.round(scale.get_value()));
+        });
+        const sensitivityId = settings.connect('changed::magic-pointer-sensitivity', () =>
+            scale.set_value(settings.get_int('magic-pointer-sensitivity')));
+        sensitivity.connect('destroy', () => settings.disconnect(sensitivityId));
+        sensitivity.add_suffix(scale);
+        const shortcut = new Adw.EntryRow({title: 'Keyboard shortcut',
+            text: settings.get_strv('magic-pointer-shortcut')[0] ?? '', show_apply_button: true});
+        shortcut.connect('apply', () => {
+            const text = shortcut.text.trim();
+            const [valid] = Gtk.accelerator_parse(text);
+            if (!text || valid)
+                settings.set_strv('magic-pointer-shortcut', text ? [text] : []);
+        });
+        const shortcutId = settings.connect('changed::magic-pointer-shortcut', () =>
+            shortcut.text = settings.get_strv('magic-pointer-shortcut')[0] ?? '');
+        shortcut.connect('destroy', () => settings.disconnect(shortcutId));
+        const setup = new Adw.ActionRow({title: 'Run Glint setup again'});
+        const runSetup = new Gtk.Button({label: 'Run again', valign: Gtk.Align.CENTER,
+            sensitive: settings.get_string('setup-stage') === 'finished'});
+        runSetup.connect('clicked', () => settings.set_boolean('magic-pointer-setup-done', false));
+        setup.add_suffix(runSetup);
+        setup.activatable_widget = runSetup;
+        return this._group('', [
+            this._expander(settings, 'magic-pointer-enabled', 'Use Glint',
+                'Select something on screen with Super+G or a cursor wiggle', [
+                    this._switch(settings, 'magic-pointer-wiggle', 'Wiggle to start'),
+                    sensitivity,
+                    shortcut,
+                    ...this._assistantRows(settings),
+                    setup,
+                    this._visionDeviceRow(settings),
+                ]),
+        ]);
+    }
+
+    _assistantRows(settings) {
+        return [this._choice(settings, 'magic-pointer-assistant', 'Assistant', '',
+            this.assistants.map(provider => [provider.id, provider.name]))];
+    }
+
+    _visionDeviceRow(settings) {
+        const subtitle = 'For debugging. Auto tries NPU, then GPU, then CPU';
+        const choices = [['auto', 'Auto'], ['npu', 'NPU'], ['gpu', 'GPU'], ['cpu', 'CPU']];
+        // Only a saved value can be off; without its own entry, choosing Auto would do nothing.
+        if (settings.get_string('magic-pointer-vision-device') === 'off')
+            choices.push(['off', 'Off']);
+        const row = this._choice(settings, 'magic-pointer-vision-device', 'Vision processor', subtitle, choices);
+        const file = visionStatusFile();
+        const sync = () => {
+            row.subtitle = subtitle;
+            try {
+                const [, contents] = file.load_contents(null);
+                const status = JSON.parse(new TextDecoder().decode(contents));
+                const requested = settings.get_string('magic-pointer-vision-device');
+                row.subtitle = status.requested !== requested
+                    ? 'Applies the next time Glint opens'
+                    : visionSubtitle(status.hello, requested);
+            } catch (error) {
+                // The last helper status may not exist yet.
+            }
+        };
+        sync();
+        const id = settings.connect('changed::magic-pointer-vision-device', sync);
+        let monitor = null;
+        let monitorId = 0;
+        try {
+            monitor = file.monitor_file(Gio.FileMonitorFlags.NONE, null);
+            monitorId = monitor.connect('changed', sync);
+        } catch (error) {
+            // Status monitoring must never prevent opening preferences.
+        }
+        row.connect('destroy', () => {
+            settings.disconnect(id);
+            if (monitor) {
+                if (monitorId)
+                    monitor.disconnect(monitorId);
+                monitor.cancel();
+            }
+        });
+        return row;
+    }
+
+    _createLockPage(settings) {
+        const page = new Adw.PreferencesPage({name: 'lock-login', title: 'Lock & Login', icon_name: 'system-lock-screen-symbolic'});
+        const pinKeypad = this._switch(settings, 'lock-screen-pin-keypad', 'PIN keypad',
+            'Show a number pad on the unlock card, for passwords made only of digits');
+        page.add(this._group('Lock screen', [
+            this._expander(settings, 'lock-screen-enabled', 'Android lock screen',
+                'Large clock in wallpaper colors, a small clock beside notifications, and blur only when swiping up to unlock',
+                [pinKeypad]),
+        ]));
+        page.add(this._createGdmGroup());
+        page.add(this._createStartupGroup());
+        page.add(this._createUninstallGroup(settings));
+        return page;
+    }
+
+    createAboutSubpage() {
+        ensureTagStyle();
+        const toolbar = new Adw.ToolbarView({content: this._createAboutPage()});
+        toolbar.add_top_bar(new Adw.HeaderBar());
+        return new Adw.NavigationPage({title: 'About', child: toolbar});
+    }
+
+    _createAboutPage() {
+        const page = new Adw.PreferencesPage({name: 'about', title: 'About',
+            icon_name: 'help-about-symbolic'});
+        const header = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 12,
+            halign: Gtk.Align.CENTER});
+        header.append(new GalaxyView({animated: false, width_request: 96, height_request: 96,
+            halign: Gtk.Align.CENTER}));
+        const titleRow = new Gtk.Box({orientation: Gtk.Orientation.HORIZONTAL, spacing: 8,
+            halign: Gtk.Align.CENTER});
+        titleRow.append(new Gtk.Label({label: 'Andromeda', css_classes: ['title-1']}));
+        titleRow.append(tag(RELEASE_TAG));
+        header.append(titleRow);
+        header.append(new Gtk.Label({
+            label: 'An Android-style desktop for GNOME, with colors taken from your wallpaper.',
+            css_classes: ['dim-label'], wrap: true, justify: Gtk.Justification.CENTER,
+        }));
+        header.append(new Gtk.Label({
+            label: 'Andromeda restyles the top bar, Quick Settings, notifications, lock screen and overview, ' +
+                'and adds a taskbar, an app drawer and a few new tools: Glint, Drop-in, Clipboard history and Stash.',
+            wrap: true, justify: Gtk.Justification.CENTER, max_width_chars: 50,
+        }));
+        page.add(this._group('', [header]));
+        const version = new Adw.ActionRow({title: 'Version', activatable: true,
+            subtitle: this.metadata['version-name'] ?? String(this.metadata.version)});
+        let count = 0;
+        let lastActivation = 0;
+        let toast = null;
+        const countActivation = () => {
+            if (this._galaxyDialog)
+                return;
+            const now = GLib.get_monotonic_time();
+            count = now - lastActivation > 1500000 ? 1 : count + 1;
+            lastActivation = now;
+            toast?.dismiss();
+            toast = null;
+            if (count === 5) {
+                count = 0;
+                this._presentGalaxy(version);
+            } else if (count >= 3 && typeof version.get_root()?.add_toast === 'function') {
+                toast = new Adw.Toast({title: count === 3 ? "Something's out there…" : 'One more…', timeout: 1});
+                version.get_root().add_toast(toast);
+            }
+        };
+        version.connect('activated', countActivation);
+        // GtkListBox activates a row only on the first press of a multi-click, so fast
+        // clicks (double, triple...) are counted here instead.
+        const clicks = new Gtk.GestureClick();
+        clicks.connect('pressed', (_gesture, nPress) => {
+            if (nPress > 1)
+                countActivation();
+        });
+        version.add_controller(clicks);
+        const rows = [
+            version,
+            new Adw.ActionRow({title: 'Author', subtitle: AUTHOR}),
+            new Adw.ActionRow({title: 'GNOME Shell', subtitle: Config.PACKAGE_VERSION}),
+            new Adw.ActionRow({title: 'Extension ID', subtitle: this.uuid, subtitle_selectable: true}),
+        ];
+        if (this.metadata.url) {
+            const source = new Adw.ActionRow({title: 'Source code', activatable: true});
+            source.add_suffix(new Gtk.Image({icon_name: 'adw-external-link-symbolic'}));
+            source.connect('activated', () => {
+                const launcher = new Gtk.UriLauncher({uri: this.metadata.url});
+                launcher.launch(source.get_root(), null, (_source, result) => {
+                    try {
+                        launcher.launch_finish(result);
+                    } catch (error) {
+                        console.warn(`Unable to open source code: ${error.message}`);
+                    }
+                });
+            });
+            rows.push(source);
+        }
+        page.add(this._group('Details', rows));
+        page.add(this._createDeveloperGroup(this._settings));
+        return page;
+    }
+
+    _presentGalaxy(row) {
+        if (!galaxyCaptionProvider) {
+            galaxyCaptionProvider = new Gtk.CssProvider();
+            galaxyCaptionProvider.load_from_string('label.andromeda-galaxy-caption { color: #eeeeee; }');
+            Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), galaxyCaptionProvider,
+                Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
+        }
+        const dialog = new Adw.Dialog({title: 'Andromeda', content_width: 520, content_height: 520});
+        const overlay = new Gtk.Overlay({child: new GalaxyView({animated: true, hexpand: true, vexpand: true})});
+        const caption = new Gtk.Label({
+            label: 'You found Andromeda · 2.5 million light-years from home',
+            css_classes: ['caption', 'dim-label', 'andromeda-galaxy-caption'],
+            halign: Gtk.Align.CENTER, valign: Gtk.Align.END,
+            margin_top: 16, margin_bottom: 16, margin_start: 16, margin_end: 16,
+            wrap: true, justify: Gtk.Justification.CENTER,
+        });
+        overlay.add_overlay(caption);
+        const toolbar = new Adw.ToolbarView({extend_content_to_top_edge: true,
+            top_bar_style: Adw.ToolbarStyle.FLAT, content: overlay});
+        toolbar.add_top_bar(new Adw.HeaderBar({css_classes: ['osd']}));
+        dialog.child = toolbar;
+        this._galaxyDialog = dialog;
+        dialog.connect('closed', () => this._galaxyDialog = null);
+        dialog.present(row);
+    }
+
+    _createDeveloperGroup(settings) {
+        const key = 'extension-guard-developer-mode';
+        const row = new Adw.SwitchRow({title: 'Developer mode', subtitle: 'Allow extensions that Andromeda blocks'});
+        // The row can request a change, but only a successful check can write true.
+        settings.bind(key, row, 'active', Gio.SettingsBindFlags.GET);
+        let pending = null;
+        row.connect('notify::active', () => {
+            if (pending || row.active === settings.get_boolean(key))
+                return;
+            if (!row.active) {
+                if (!settings.set_boolean(key, false))
+                    row.active = settings.get_boolean(key);
+                else if (settings.get_strv(ALLOWED_EXTENSIONS).length)
+                    settings.set_strv(ALLOWED_EXTENSIONS, []);
+                return;
+            }
+
+            const window = row.get_root();
+            const request = new Gio.Cancellable();
+            const closeId = window.connect('close-request', () => {
+                request.cancel();
+                return false;
+            });
+            pending = request;
+            row.sensitive = false;
+            const dialog = new Adw.AlertDialog({heading: 'Turn on developer mode?',
+                body: 'Andromeda will stop blocking extensions that duplicate or replace its features. ' +
+                    "They aren't tested with Andromeda and can make your desktop unusable. " +
+                    'If that happens, turn them off in Extensions.'});
+            dialog.add_response('cancel', 'Cancel');
+            dialog.add_response('turn-on', 'Turn On');
+            dialog.default_response = dialog.close_response = 'cancel';
+            dialog.set_response_appearance('turn-on', Adw.ResponseAppearance.DESTRUCTIVE);
+            dialog.connect('response', async (_dialog, response) => {
+                try {
+                    if (response !== 'turn-on' || request.is_cancelled())
+                        return;
+                    const {allowed, registered} = await checkPolkitAction(DEVELOPER_MODE_ACTION, request,
+                        {allowUserInteraction: true});
+                    if (request.is_cancelled())
+                        return;
+                    if (allowed)
+                        settings.set_boolean(key, true);
+                    else if (!registered)
+                        window.add_toast(new Adw.Toast({title: "Needs Andromeda's system package"}));
+                } catch {
+                    // A failed or canceled check leaves the saved setting as it was.
+                } finally {
+                    window.disconnect(closeId);
+                    row.active = settings.get_boolean(key);
+                    pending = null;
+                    row.sensitive = settings.is_writable(key);
+                }
+            });
+            dialog.present(window);
+        });
+        return this._group('Developer', [row]);
+    }
+
+    _createUninstallGroup(settings) {
+        const rerun = new Adw.ActionRow({title: 'Run setup again',
+            subtitle: 'Choose Glint, Swoop Share, Phone Link, web suggestions and the look again'});
+        const rerunButton = new Gtk.Button({label: 'Run setup…', valign: Gtk.Align.CENTER});
+        rerun.add_suffix(rerunButton);
+        rerun.activatable_widget = rerunButton;
+        rerunButton.connect('clicked', () => settings.set_boolean('setup-rerun-requested', true));
+        const subtitle = 'Restore stock GNOME and remove this extension';
+        const row = new Adw.ActionRow({title: 'Uninstall Andromeda', subtitle});
+        const button = new Gtk.Button({label: 'Uninstall…', valign: Gtk.Align.CENTER,
+            css_classes: ['destructive-action']});
+        row.add_suffix(button);
+        row.activatable_widget = button;
+        const group = this._group('Uninstall', [row, rerun]);
+        button.connect('clicked', () => {
+            const window = button.get_root();
+            const dialog = new Adw.AlertDialog({heading: 'Uninstall Andromeda?',
+                body: 'This restores stock GNOME, including the login screen and boot animation, ' +
+                    'and removes this extension. It also deletes your clipboard history, Stash pins, ' +
+                    'Glint sign-ins and downloaded models, and desk names. ' +
+                    "The files you pinned are not touched. This can't be undone."});
+            dialog.add_response('cancel', 'Cancel');
+            dialog.add_response('uninstall', 'Uninstall');
+            dialog.default_response = dialog.close_response = 'cancel';
+            dialog.set_response_appearance('uninstall', Adw.ResponseAppearance.DESTRUCTIVE);
+            dialog.connect('response', async (_dialog, response) => {
+                if (response !== 'uninstall')
+                    return;
+                row.subtitle = 'Uninstalling, this can take a minute…';
+                group.sensitive = false;
+                this._uninstalling = true;
+                window.sensitive = false;
+                // Keep the preferences process alive until its cleanup has finished.
+                const closeId = window.connect('close-request', () => true);
+                let result;
+                try {
+                    result = await uninstall({settings, path: this.path});
+                } catch (error) {
+                    result = {failures: [error.message]};
+                }
+                window.disconnect(closeId);
+                window.sensitive = true;
+                if (result.failures.length) {
+                    this._uninstalling = false;
+                    row.subtitle = subtitle;
+                    group.sensitive = true;
+                    const failed = new Adw.AlertDialog({heading: 'Uninstall could not finish',
+                        body: `These steps failed:\n${result.failures.join('\n')}\n\nYou can run Uninstall again.`});
+                    failed.add_response('close', 'Close');
+                    failed.default_response = failed.close_response = 'close';
+                    failed.present(window);
+                    return;
+                }
+                let body = 'Log out to finish returning to stock GNOME.';
+                if (result.packageOwned) {
+                    body += result.removeCommand === 'dnf'
+                        ? '\n\nTo delete its files, run: sudo dnf remove andromeda'
+                        : '\n\nTo delete its files, run: sudo ninja -C build uninstall in the folder you installed Andromeda from.';
+                }
+                const done = new Adw.AlertDialog({heading: 'Andromeda is uninstalled', body});
+                done.add_response('later', 'Later');
+                done.add_response('logout', 'Log Out');
+                done.default_response = done.close_response = 'later';
+                done.connect('response', (_done, answer) => {
+                    if (answer === 'logout') {
+                        Gio.DBus.session.call('org.gnome.SessionManager', '/org/gnome/SessionManager',
+                            'org.gnome.SessionManager', 'Logout', new GLib.Variant('(u)', [0]), null,
+                            Gio.DBusCallFlags.NONE, -1, null, (bus, reply) => {
+                                try {
+                                    bus.call_finish(reply);
+                                } catch (error) {
+                                    console.error(`Unable to log out: ${error.message}`);
+                                } finally {
+                                    window.close();
+                                }
+                            });
+                    } else {
+                        window.close();
+                    }
+                });
+                done.present(window);
+            });
+            dialog.present(window);
+        });
+        return group;
+    }
+
+    _createDarkThemeGroup(settings) {
+        const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+        const shell = new Gio.Settings({schema_id: 'org.gnome.shell'});
+        const background = new Gio.Settings({schema_id: 'org.gnome.desktop.background'});
+        const dark = new Adw.SwitchRow({title: 'Dark theme'});
+        const schedule = this._choice(settings, 'dark-theme-schedule', 'Schedule', '',
+            [['none', 'None'], ['sunset', 'Sunset to sunrise'], ['custom', 'Custom time']]);
+        const start = new Adw.ComboRow({title: 'Start time'});
+        const end = new Adw.ComboRow({title: 'End time'});
+        const times = [[start, 'dark-theme-custom-start'], [end, 'dark-theme-custom-end']];
+        const group = this._group('Dark theme', [dark, schedule, start, end]);
+        const connections = [];
+        let powerSaver = null;
+        let wallpaper = null;
+        let wallpaperLoad = null;
+        let syncing = false;
+        const sync = () => {
+            syncing = true;
+            const kind = settings.get_string('dark-theme-schedule');
+            const format = desktop.get_string('clock-format') === '12h' ? '%-I:%M %p' : '%H:%M';
+            const passive = shell.get_strv('enabled-extensions').includes('nightthemeswitcher@romainvigier.fr');
+            const managed = 'Night Theme Switcher is managing dark theme';
+            const followsWallpaper = wallpaper && kind !== 'none' && !passive;
+            dark.active = desktop.get_string('color-scheme') === 'prefer-dark';
+            dark.subtitle = powerSaver?.active ? 'On while Power Saver is on'
+                : followsWallpaper ? wallpaperSubtitle(wallpaper, GLib.get_real_time() / 1000, dark.active, format, true) ?? ''
+                : scheduleSubtitle(kind, dark.active, settings.get_int('dark-theme-custom-start'),
+                settings.get_int('dark-theme-custom-end'), format, true) ?? '';
+            schedule.sensitive = !passive;
+            schedule.subtitle = passive ? managed : followsWallpaper ? 'Following your time-of-day wallpaper'
+                : kind === 'sunset' ? 'Uses your location in Weather, or your time zone' : '';
+            for (const [row, key] of times) {
+                row.visible = kind === 'custom';
+                row.sensitive = !passive;
+                row.subtitle = passive ? managed : '';
+                row.model = Gtk.StringList.new(Array.from({length: 96}, (_, i) => formatMinute(i * 15, format)));
+                row.selected = Math.floor(settings.get_int(key) / 15);
+            }
+            syncing = false;
+        };
+        const loadWallpaper = () => {
+            wallpaperLoad?.cancel();
+            const file = wallpaperScheduleFile(background);
+            if (!file) {
+                wallpaperLoad = wallpaper = null;
+                sync();
+                return;
+            }
+            const cancellable = wallpaperLoad = new Gio.Cancellable();
+            loadWallpaperSchedule(file, cancellable).then(show => {
+                if (cancellable.is_cancelled()) return;
+                wallpaperLoad = null;
+                wallpaper = show;
+                sync();
+            });
+        };
+        for (const [object, keys] of [[settings, ['dark-theme-schedule', 'dark-theme-custom-start', 'dark-theme-custom-end']],
+            [desktop, ['color-scheme', 'clock-format']], [shell, ['enabled-extensions']]]) {
+            for (const key of keys) connections.push([object, object.connect(`changed::${key}`, sync)]);
+        }
+        for (const key of ['picture-uri', 'picture-uri-dark'])
+            connections.push([background, background.connect(`changed::${key}`, loadWallpaper)]);
+        dark.connect('notify::active', () => {
+            if (!syncing && !this._uninstalling)
+                desktop.set_string('color-scheme', dark.active ? 'prefer-dark' : 'default');
+        });
+        for (const [row, key] of times) {
+            row.connect('notify::selected', () => {
+                if (!syncing && !this._uninstalling && row.selected < 96)
+                    settings.set_int(key, row.selected * 15);
+            });
+        }
+        const cleanup = this._darkThemeCleanup = () => {
+            if (this._darkThemeCleanup !== cleanup) return;
+            this._darkThemeCleanup = null;
+            wallpaperLoad?.cancel();
+            powerSaver.destroy();
+            for (const [object, id] of connections) object.disconnect(id);
+        };
+        group.connect('destroy', cleanup);
+        // Preferences runs outside Shell, so it needs its own profile observer.
+        powerSaver = new PowerSaverWatch(sync);
+        sync();
+        loadWallpaper();
+        return group;
+    }
+
+    // Wallpaper colors, with one style for everything like Android, or Custom to give the
+    // shell and apps their own.
+    _createColorGroup(settings) {
+        const styles = [['standard', 'Standard'], ['vivid', 'Vivid'], ['neutral', 'Neutral']];
+        const toggle = new Gtk.Switch({valign: Gtk.Align.CENTER});
+        settings.bind('dynamic-color-enabled', toggle, 'active', Gio.SettingsBindFlags.DEFAULT);
+        const group = new Adw.PreferencesGroup({
+            title: 'Wallpaper colors',
+            description: 'Theme the shell and apps with colors from the wallpaper',
+            header_suffix: toggle,
+        });
+        const style = this._choice(settings, 'dynamic-color-style', 'Style', '',
+            [...styles, ['custom', 'Custom']]);
+        const shell = this._choice(settings, 'dynamic-color-shell-style', 'Shell', '', styles);
+        const apps = this._choice(settings, 'dynamic-color-apps-style', 'Apps', '', styles);
+        const syncCustom = () => {
+            const custom = settings.get_string('dynamic-color-style') === 'custom';
+            shell.visible = custom;
+            apps.visible = custom;
+        };
+        syncCustom();
+        const id = settings.connect('changed::dynamic-color-style', syncCustom);
+        group.connect('destroy', () => settings.disconnect(id));
+        const boldText = this._switch(settings, 'bold-text-enabled', 'Bold text');
+        const rows = [
+            style,
+            shell,
+            apps,
+            this._choice(settings, 'dynamic-color-contrast', 'Contrast', '', [
+                ['standard', 'Standard'],
+                ['medium', 'Medium'],
+                ['high', 'High'],
+            ]),
+            boldText,
+            this._switch(settings, 'dynamic-color-apps', 'Color apps', 'Reopen apps to see changes'),
+        ];
+        for (const row of rows) {
+            if (row !== boldText)
+                settings.bind('dynamic-color-enabled', row, 'sensitive', Gio.SettingsBindFlags.GET);
+            group.add(row);
+        }
+        const windowShape = this._switch(settings, 'app-window-shape', 'Googlebook windows',
+            'Rounder corners, a slimmer title bar and round window buttons in apps. Reopen apps to see changes');
+        const syncWindowShape = () => {
+            windowShape.sensitive = settings.get_boolean('dynamic-color-enabled') &&
+                settings.get_boolean('dynamic-color-apps');
+        };
+        syncWindowShape();
+        const colorId = settings.connect('changed::dynamic-color-enabled', syncWindowShape);
+        const appsId = settings.connect('changed::dynamic-color-apps', syncWindowShape);
+        group.connect('destroy', () => {
+            settings.disconnect(colorId);
+            settings.disconnect(appsId);
+        });
+        group.add(windowShape);
+        return group;
+    }
+
+    _createBrowserDownloadsRow() {
+        const description = 'Shows downloads from Brave, Chrome and Firefox while they are in progress';
+        const row = new Adw.ActionRow({title: 'Browser downloads', subtitle: description, use_markup: false});
+        let cancellable;
+        let refreshId = 0;
+        const refresh = () => {
+            const check = new Gio.Cancellable();
+            cancellable = check;
+            const onRestartUntil = until => {
+                if (!check.is_cancelled()) {
+                    refreshId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, Math.max(1, until - Date.now()), () => {
+                        refreshId = 0;
+                        refresh();
+                        return GLib.SOURCE_REMOVE;
+                    });
+                }
+            };
+            void browserHostStatus(this.path, check, {onRestartUntil}).then(status => {
+                if (!check.is_cancelled())
+                    row.subtitle = `${description}\n${status}`;
+            }).catch(error => {
+                if (!check.is_cancelled()) {
+                    row.subtitle = `${description}\nBrowser setup status unavailable`;
+                    console.warn(`Reading Stash browser status: ${error.message}`);
+                }
+            });
+        };
+        row.connect('map', refresh);
+        row.connect('unmap', () => {
+            cancellable?.cancel();
+            if (refreshId)
+                GLib.source_remove(refreshId);
+            refreshId = 0;
+        });
+        return row;
+    }
+
+    _createStashFilesRow() {
+        const row = new Adw.SwitchRow({
+            title: 'Pin and unpin from Files',
+            subtitle: 'Adds Pin to Stash and Unpin from Stash to the Files context menu',
+        });
+        try {
+            row.active = stashInstalled();
+        } catch {
+            row.sensitive = false;
+            console.error('Unable to read Stash integration for Files');
+            return row;
+        }
+        let updating = false;
+        row.connect('notify::active', () => {
+            if (updating)
+                return;
+            updating = true;
+            const enabled = row.active;
+            try {
+                if (enabled) {
+                    if (!installStash(this.path))
+                        console.warn('Unable to install Stash in Files: a file with the same name already exists');
+                } else {
+                    uninstallStash();
+                }
+            } catch {
+                console.error('Unable to update Stash in Files');
+            }
+            try {
+                row.active = stashInstalled();
+            } catch {
+                row.active = !enabled;
+            }
+            updating = false;
+        });
+        return row;
+    }
+
+    _createStartupGroup() {
+        const subtitle = 'A progress bar and fade to black while the computer starts';
+        const row = new Adw.SwitchRow({title: 'Boot animation', subtitle, sensitive: false});
+        const group = this._group('Startup', [row]);
+        if (!this._checks.bootAvailable) {
+            row.subtitle = this._checks.bootReason;
+            return group;
+        }
+        group.visible = false;
+        let alive = true;
+        let busy = true;
+        let active = false;
+        row.connect('destroy', () => alive = false);
+
+        const reflect = async (message = '') => {
+            let state;
+            let damaged = false;
+            try {
+                const argv = adminArgv(this.path, 'status', '--json').slice(1);
+                state = JSON.parse(await command(argv, true)).plymouth;
+                if (typeof state?.available !== 'boolean' || typeof state?.active !== 'boolean')
+                    throw new Error('The helper does not report boot animation status');
+            } catch (error) {
+                message ||= error.message;
+                state = null;
+                damaged = error instanceof AdminHelperError;
+            }
+            if (!alive)
+                return;
+            if (state) {
+                group.visible = state.available === true;
+                active = state.active === true;
+            } else if (damaged) {
+                group.visible = true;
+            }
+            // Keep notify::active quiet when reflecting a canceled or failed action.
+            row.active = active;
+            row.subtitle = message || subtitle;
+            row.sensitive = true;
+            busy = false;
+        };
+        row.connect('notify::active', async () => {
+            if (!alive || busy || row.active === active)
+                return;
+            busy = true;
+            row.sensitive = false;
+            row.subtitle = 'Applying, this takes about a minute…';
+            let message = '';
+            try {
+                await command(adminArgv(this.path, row.active ? 'plymouth-enable' : 'plymouth-disable'));
+            } catch (error) {
+                message = error.message;
+            }
+            if (alive)
+                await reflect(message);
+        });
+        reflect();
+        return group;
+    }
+
+    // The login screen runs GNOME Shell as the gdm user, which can't read these settings,
+    // so these switches install a system-wide copy and write its settings into the gdm
+    // dconf database through the administrator helper.
+    _createGdmGroup() {
+        const group = new Adw.PreferencesGroup({
+            title: 'Login screen',
+            description: this._checks.loginAvailable
+                ? 'Changes ask for an administrator password and show up the next time the login screen starts'
+                : '',
+        });
+        const helperWarning = new Adw.ActionRow({visible: false});
+        let alive = true;
+        let updateCheck = null;
+        let helperCheck = null;
+        const cleanup = () => {
+            alive = false;
+            helperCheck?.cancel();
+            updateCheck?.cancel();
+            updateCheck = null;
+        };
+        const showHelperError = error => {
+            if (alive) {
+                helperCheck.cancel();
+                helperWarning.title = error.message;
+                helperWarning.visible = true;
+            }
+        };
+        const checkHelper = () => {
+            const check = new Gio.Cancellable();
+            helperCheck = check;
+            adminHelperUpdateNotice(this.path, check).then(notice => {
+                if (alive && !check.is_cancelled()) {
+                    helperWarning.title = notice ?? '';
+                    helperWarning.visible = notice !== null;
+                }
+            }, error => {
+                if (!check.is_cancelled())
+                    showHelperError(error);
+            });
+        };
+        this._gdmCleanup = cleanup;
+        group.connect('destroy', cleanup);
+        checkHelper();
+        if (!this._checks.loginAvailable) {
+            for (const title of ['Show on login screen', 'Hide volume icon'])
+                group.add(new Adw.SwitchRow({title, subtitle: this._checks.loginReason,
+                    active: false, sensitive: false}));
+            group.add(helperWarning);
+            return group;
+        }
+        const keyFile = '/etc/dconf/db/gdm.d/90-andromeda';
+        const section = 'org/gnome/shell/extensions/andromeda';
+        const installedMetadata = Gio.File.new_for_path(
+            `/usr/share/gnome-shell/extensions/${this.uuid}/metadata.json`);
+        const configured = () => GLib.file_test(keyFile, GLib.FileTest.IS_REGULAR) &&
+            GLib.file_test('/usr/share/andromeda/greeter', GLib.FileTest.IS_DIR);
+        const helperOwned = () => GLib.file_test(
+            `/usr/share/gnome-shell/extensions/${this.uuid}/.andromeda-admin-copy`, GLib.FileTest.IS_REGULAR);
+        // gdm-install.sh copies files with the current time, so any source file modified
+        // after the copy's metadata.json means the login screen runs older code.
+        const excluded = new Set(['docs', 'tools', 'helper', 'packaging', '__pycache__', 'gdm-helper-path']);
+        const newest = async (directory, cancellable, relative = '') => {
+            let time = 0;
+            const children = await io(directory, 'enumerate_children_async', 'enumerate_children_finish',
+                'standard::name,standard::type,time::modified', Gio.FileQueryInfoFlags.NONE,
+                GLib.PRIORITY_DEFAULT, cancellable);
+            try {
+                while (true) {
+                    const infos = await io(children, 'next_files_async', 'next_files_finish',
+                        64, GLib.PRIORITY_DEFAULT, cancellable);
+                    if (!infos.length)
+                        break;
+                    for (const info of infos) {
+                        const name = info.get_name();
+                        const path = relative ? `${relative}/${name}` : name;
+                        // Match the installer's development-file exclusions (helper/treehash.py).
+                        if (name.startsWith('.') || excluded.has(name) || name.endsWith('.zip') ||
+                            path === 'schemas/gschemas.compiled')
+                            continue;
+                        time = Math.max(time, info.get_file_type() === Gio.FileType.DIRECTORY
+                            ? await newest(directory.get_child(name), cancellable, path)
+                            : info.get_modification_date_time().to_unix());
+                    }
+                }
+            } finally {
+                await io(children, 'close_async', 'close_finish', GLib.PRIORITY_DEFAULT, null);
+            }
+            return time;
+        };
+        const outdated = async cancellable => {
+            try {
+                if (!configured() || !helperOwned())
+                    return false;
+                const info = await io(installedMetadata, 'query_info_async', 'query_info_finish',
+                    'time::modified', Gio.FileQueryInfoFlags.NONE, GLib.PRIORITY_DEFAULT, cancellable);
+                return await newest(Gio.File.new_for_path(this.path), cancellable) >
+                    info.get_modification_date_time().to_unix();
+            } catch {
+                return false;
+            }
+        };
+        // What the login screen currently uses; unset keys keep the schema default (on).
+        const current = key => {
+            try {
+                const file = new GLib.KeyFile();
+                file.load_from_file(keyFile, GLib.KeyFileFlags.NONE);
+                return file.get_value(section, key) !== 'false';
+            } catch {
+                return true;
+            }
+        };
+
+        const install = new Adw.SwitchRow({
+            title: 'Show on login screen',
+            subtitle: 'Configures the GDM login screen',
+        });
+        const update = new Gtk.Button({label: 'Update', valign: Gtk.Align.CENTER});
+        install.add_suffix(update);
+        const hideVolume = new Adw.SwitchRow({
+            title: 'Hide volume icon',
+            subtitle: 'On the login screen',
+        });
+        let busy = false;
+        const reflect = () => {
+            if (!alive)
+                return;
+            // Show what's actually configured, e.g. after a canceled password prompt.
+            busy = true;
+            install.active = configured();
+            update.visible = false;
+            install.subtitle = 'Configures the GDM login screen';
+            hideVolume.active = current('status-icons-hide-volume');
+            hideVolume.sensitive = install.active;
+            busy = false;
+            group.sensitive = true;
+            updateCheck?.cancel();
+            const check = new Gio.Cancellable();
+            updateCheck = check;
+            outdated(check).then(value => {
+                if (!alive || updateCheck !== check)
+                    return;
+                updateCheck = null;
+                update.visible = value;
+                install.subtitle = value ? 'The login screen copy is older than this version'
+                    : 'Configures the GDM login screen';
+            });
+        };
+        const run = async action => {
+            if (busy)
+                return;
+            busy = true;
+            group.sensitive = false;
+            updateCheck?.cancel();
+            updateCheck = null;
+            try {
+                await command(adminArgv(this.path, action, `hide-volume=${hideVolume.active}`));
+                if (alive && helperCheck.is_cancelled())
+                    checkHelper();
+            } catch (error) {
+                if (error instanceof AdminHelperError) {
+                    showHelperError(error);
+                } else {
+                    console.error(`andromeda gdm-install: ${error.message}`);
+                }
+            } finally {
+                reflect();
+            }
+        };
+
+        reflect();
+        update.connect('clicked', () => run('configure'));
+        install.connect('notify::active', () => {
+            if (install.active !== configured())
+                run(install.active ? 'install' : 'remove');
+        });
+        hideVolume.connect('notify::active', () => {
+            if (hideVolume.active !== current('status-icons-hide-volume'))
+                run('configure');
+        });
+        group.add(install);
+        group.add(hideVolume);
+        group.add(helperWarning);
+        return group;
+    }
+}
+
+function command(argv, captureOutput = false) {
+    return new Promise((resolve, reject) => {
+        let proc;
+        try {
+            proc = Gio.Subprocess.new(argv, Gio.SubprocessFlags.STDERR_PIPE |
+                (captureOutput ? Gio.SubprocessFlags.STDOUT_PIPE : Gio.SubprocessFlags.NONE));
+        } catch (error) {
+            reject(error);
+            return;
+        }
+        proc.communicate_utf8_async(null, null, (_source, result) => {
+            try {
+                const [, stdout, stderr] = proc.communicate_utf8_finish(result);
+                if (!proc.get_successful())
+                    throw new Error(stderr?.trim() || 'The command failed');
+                resolve(stdout);
+            } catch (error) {
+                reject(error);
+            }
+        });
+    });
+}
