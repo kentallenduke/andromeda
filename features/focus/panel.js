@@ -1,6 +1,8 @@
 import Atk from 'gi://Atk';
 import Clutter from 'gi://Clutter';
+import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
+import Meta from 'gi://Meta';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
 import Cairo from 'cairo';
@@ -64,7 +66,7 @@ class FocusToggle extends QuickMenuToggle {
         for (const target of [this.iconButton, this.settingsButton, this._menuButton]) {
             target.track_hover = true;
             target.connect('notify::hover', () => {
-                if (this._tooltipDead)
+                if (this._destroyed)
                     return;
                 if (!target.hover) {
                     this._tooltip.hide();
@@ -79,11 +81,19 @@ class FocusToggle extends QuickMenuToggle {
                 this._tooltip.set_position(left, y + height + 8);
                 this._tooltip.show();
             });
-            target.connect('clicked', () => { if (!this._tooltipDead) this._tooltip.hide(); });
+            target.connect('clicked', () => { if (!this._destroyed) this._tooltip.hide(); });
         }
-        this.connect('notify::mapped', () => { if (!this.mapped && !this._tooltipDead) this._tooltip.hide(); });
+        for (const target of [this.settingsButton, this._menuButton])
+            target.connectObject('notify::pseudo-class', () => this._queueTileLayer(), this);
+        this.connect('notify::mapped', () => { if (!this.mapped && !this._destroyed) this._tooltip.hide(); });
         this.connect('destroy', () => {
-            this._tooltipDead = true;
+            this._destroyed = true;
+            if (this._tileLayerLaterId) {
+                global.compositor.get_laters().remove(this._tileLayerLaterId);
+                this._tileLayerLaterId = 0;
+            }
+            this.settingsButton.disconnectObject(this);
+            this._menuButton.disconnectObject(this);
             this._tooltip.destroy();
         });
         this.iconButton.connect('clicked', () => focus.toggle(this));
@@ -91,8 +101,34 @@ class FocusToggle extends QuickMenuToggle {
         this.settingsButton.connect('clicked', () => this.menu.open());
     }
 
+    _queueTileLayer() {
+        if (this._destroyed || this._tileLayerLaterId)
+            return;
+        // St clears hover during unmap. Restyle the tile after that stack unwinds.
+        this._tileLayerLaterId = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
+            this._tileLayerLaterId = 0;
+            if (!this._destroyed)
+                this._syncTileLayer();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _syncTileLayer() {
+        const settings = this.settingsButton;
+        const arrow = this._menuButton;
+        const hover = (settings.visible && (settings.has_style_pseudo_class('hover') ||
+            settings.has_style_pseudo_class('focus'))) || (arrow.visible && arrow.has_style_pseudo_class('hover'));
+        const active = (settings.visible && settings.has_style_pseudo_class('active')) ||
+            (arrow.visible && arrow.has_style_pseudo_class('active'));
+        for (const [name, enabled] of [['andromeda-focus-tile-hover', hover], ['andromeda-focus-tile-active', active]]) {
+            if (this.has_style_class_name(name) !== enabled)
+                this[enabled ? 'add_style_class_name' : 'remove_style_class_name'](name);
+        }
+    }
+
     setSmall(small) {
         this.settingsButton.visible = this._menuButton.visible = !small;
+        this._queueTileLayer();
         this._box.x_expand = true;
         this._box.x_align = Clutter.ActorAlign.FILL;
         this.iconButton.x_expand = this.iconButton.y_expand = small;

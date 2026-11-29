@@ -564,8 +564,7 @@ entries in Stash and on the desktop are 2D, after the other sessions' desktop fi
 - **No panics on peer data**: the quickshare crate and the daemon's quickshare module deny
   `clippy::unwrap_used`, `clippy::expect_used`, `clippy::indexing_slicing`,
   `clippy::arithmetic_side_effects` (outside tests); all peer integers are range-checked.
-- **systemd unit**: `ProtectSystem=strict` makes `$HOME` read-only, so saving would fail under the
-  packaged unit. Use `ProtectSystem=full` + `ProtectHome=no` and keep the other settings.
+- **systemd unit** omits filesystem sandboxing so connectd can identify callers through `/proc` ([spec 93 Rev 1](93-one-line-install.md#rev-1-2026-11-28-fixes-from-the-first-install-on-a-second-machine)).
 - **Logs**: generic status only; never device names, file names, PINs or text.
 - **Tests**: unit tests (frame/endpoint parsing with malformed and oversized input, UKEY2 client ↔
   server round trip in-process with matching PINs and keys (compatibility itself is proven by the

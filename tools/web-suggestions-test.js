@@ -346,7 +346,7 @@ Object.assign(drawer, {
     _searchDataCancellable: new Gio.Cancellable(),
     _entry: new Actor(), _previous: new Map(), _panel: new Actor(), _actor: new Actor(), _clearIcon: {}, _micIcon: {},
     _menuManager: {menus: new Set(), addMenu(menu) { this.menus.add(menu); }, removeMenu(menu) { this.menus.delete(menu); }},
-    _fastScroller: {stop() {}, queueSync() {}}, _scroll: {vadjustment: {}},
+    _fastScroller: {stop() {}, queueSync() {}}, _scroll: {vadjustment: {}}, _wheelScroll: {stop() {}},
     _appSystem: {lookup_app: () => null, get_installed: () => []}, _parentalControls: {shouldShowApp: () => true},
     _grid: {get_text_direction: () => 0},
     _resultIcon: (icon, app) => icon ?? new Actor({app}), _iconApp: () => null,

@@ -1,3 +1,4 @@
+import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import St from 'gi://St';
@@ -24,6 +25,7 @@ export class PixelShiftFeature {
         this._oled = new Map();
         this._active = new Set();
         this._offset = [0, 0];
+        this._panelPress = null;
         this._timer = 0;
         this._syncIdle = 0;
         this._detectIdle = 0;
@@ -213,13 +215,14 @@ export class PixelShiftFeature {
     }
 
     syncActors() {
-        const {primaryIndex, monitors} = Main.layoutManager;
+        const {panel} = Main;
+        const {primaryIndex, primaryMonitor, monitors} = Main.layoutManager;
         const isActive = index => this._layout === monitors && this._active.has(this._oled.get(index));
         const desktop = this._extension._features.get('desktop');
         const taskbar = this._extension._features.get('taskbar');
         const actors = new Set();
         if (isActive(primaryIndex)) {
-            const {_leftBox, _centerBox, _rightBox} = Main.panel;
+            const {_leftBox, _centerBox, _rightBox} = panel;
             for (const actor of [_leftBox, _centerBox, _rightBox, desktop?._layer, desktop?._pinnedLayer]) {
                 if (actor)
                     actors.add(actor);
@@ -243,6 +246,23 @@ export class PixelShiftFeature {
             this._setOffset(actor, ...this._offset, changed);
         }
         this._actors = actors;
+        const [tx, ty] = this._offset;
+        const panelShifted = !!primaryMonitor && (tx !== 0 || ty !== 0) &&
+            actors.has(panel._leftBox) && actors.has(panel._rightBox);
+        if (panelShifted !== !!this._panelPress) {
+            const drag = panel.get_action('window-drag');
+            if (panelShifted) {
+                this._panelPress = this._onPanelPress.bind(this);
+                panel.connectObject('button-press-event', this._panelPress, this);
+                // The stock drag gesture can claim the press before the panel signal runs.
+                drag?.connectObject('should-handle-sequence', (_drag, event) =>
+                    event.type() !== Clutter.EventType.BUTTON_PRESS || !this._cornerButtonForPress(event), this);
+            } else {
+                panel.disconnectObject(this);
+                drag?.disconnectObject(this);
+                this._panelPress = null;
+            }
+        }
         if (!changed.length)
             return;
         taskbar?.queueIconGeometry();
@@ -253,6 +273,47 @@ export class PixelShiftFeature {
                 changed.some(actor => actor.contains(popup._sourceActor)))
                 popup.queue_relayout();
         }
+    }
+
+    cornerButtonAt(x, y) {
+        const {panel} = Main;
+        const monitor = Main.layoutManager.primaryMonitor;
+        if (!monitor || !this._panelPress)
+            return null;
+
+        const {x: left, y: top, width, height} = monitor;
+        const right = left + width;
+        const bottom = top + height;
+        if (x < left || x >= right || y < top || y >= bottom)
+            return null;
+
+        const {translation_x: tx, translation_y: ty} = panel._leftBox;
+        const uncovered = (ty > 0 && y < top + ty) || (tx > 0 && x < left + tx) || (tx < 0 && x >= right + tx);
+        if (!uncovered)
+            return null;
+
+        const actor = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE,
+            Math.min(right - 1, Math.max(left, x + tx)), Math.min(bottom - 1, Math.max(top, y + ty)));
+        const boxes = [panel._leftBox, panel._centerBox, panel._rightBox];
+        if (!actor || !boxes.some(box => this._actors.has(box) && box.contains(actor)))
+            return null;
+        const {dateMenu, quickSettings} = panel.statusArea;
+        return [dateMenu, quickSettings].find(button => button?.contains(actor)) ?? null;
+    }
+
+    _cornerButtonForPress(event) {
+        if (global.stage.get_event_actor(event) !== Main.panel)
+            return null;
+        return this.cornerButtonAt(...event.get_coords());
+    }
+
+    _onPanelPress(_panel, event) {
+        const button = this._cornerButtonForPress(event);
+        if (!button)
+            return Clutter.EVENT_PROPAGATE;
+
+        button.menu.toggle();
+        return Clutter.EVENT_STOP;
     }
 
     _setOffset(actor, x, y, changed) {

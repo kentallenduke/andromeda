@@ -118,9 +118,7 @@ Meson defaults to `-Dconnect=auto`; explicit `enabled` requires Cargo and vendor
 Its build runs in `connect/` to discover source replacement, with CARGO_HOME and
 CARGO_TARGET_DIR inside the Meson build directory. It installs the binary and
 D-Bus/systemd activation files independently of the Shell extension directory.
-The user unit prepares the default data directory before constructing its
-sandbox. `ProtectSystem=full` and `ProtectHome=no` allow Quick Share to save to
-the configured Downloads directory; the other sandbox settings remain in place.
+The user unit omits filesystem sandboxing so connectd can identify callers through `/proc` ([spec 93 Rev 1](../docs/specs/93-one-line-install.md#rev-1-2026-11-28-fixes-from-the-first-install-on-a-second-machine)).
 
 State lives in `$XDG_DATA_HOME/andromeda/connect/state.json` (fallback
 `$HOME/.local/share`). The private directory is mode 0700 and state/identity files

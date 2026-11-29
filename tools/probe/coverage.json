@@ -132,13 +132,13 @@
       "secs": {"systemTray": 22}
     },
     "drawer": {
-      "globs": ["features/appDrawer.js"],
+      "globs": ["features/appDrawer.js", "lib/smoothScroll.js"],
       "css": ["andromeda-drawer", "andromeda-app-drawer"],
-      "steps": ["appDrawer", "drawerOpenTrace"],
+      "steps": ["appDrawer", "drawerOpenTrace", "drawerWheelScroll"],
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"appDrawer": 65, "drawerOpenTrace": 14}
+      "secs": {"appDrawer": 65, "drawerOpenTrace": 14, "drawerWheelScroll": 35}
     },
     "settings-drawer": {
       "globs": ["lib/settingsIndex.js", "features/appDrawer.js"],
@@ -816,13 +816,13 @@
       "secs": {"motion": 160}
     },
     "pixel-shift": {
-      "globs": ["features/pixelShift.js"],
+      "globs": ["features/pixelShift.js", "features/pressedPill.js"],
       "css": ["andromeda-pixel-shift"],
       "steps": ["pixelShift"],
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"pixelShift": 15}
+      "secs": {"pixelShift": 25}
     },
     "glint": {
       "globs": ["features/magicPointer.js", "features/magicPointerOverlay.js", "features/magicPointerSetup.js", "lib/magicPointerDesktopEntry.js", "lib/setupIllustration.js", "lib/wiggleDetector.js", "magic-pointer-web.js", "tools/probe/magic-pointer-window.js"],

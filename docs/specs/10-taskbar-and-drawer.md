@@ -1055,3 +1055,37 @@ User screenshot (1.667): scrolled grid icons were cut by a hard edge 41 px below
   (St rewrites its own "fade" effect from CSS on every restyle; ours has its own name).
 - Keyboard focus scrolling (`_scrollToButton`) keeps the focused row out of the fade: scroll so the row's top lands
   at least the fade height below the viewport top, unless that is the list top.
+
+## Rev — Smooth wheel scrolling (user, 2026-11-28)
+A mouse wheel notch jumps the drawer's scroll view at once (stock `st_adjustment_adjust_for_scroll_event`, about
+page_size^(2/3) px per notch, ~85–90 px on a full drawer). Each notch now eases the same distance instead.
+Touchpad scrolling stays 1:1 with the fingers, as now.
+- **Helper**: `lib/smoothScroll.js`, `smoothWheelScroll(scrollView)` → returns `{stop(), destroy()}`. It connects
+  `scroll-event` on the St.ScrollView (runs before St's class handler, so returning `EVENT_STOP` replaces the stock
+  jump) and handles only **wheel** input on the vertical axis: source `WHEEL`, or a discrete UP/DOWN event. Everything
+  else (FINGER/touchpad, CONTINUOUS, horizontal-only, Ctrl+wheel) propagates unchanged.
+- **One notch counts once**: Mutter delivers each notch as both a smooth and a discrete event; drop the one flagged
+  `Clutter.EventFlags.FLAG_POINTER_EMULATED` (as `desktopMenu.js` `_onScroll`). Smooth wheel deltas are in notches
+  (high-resolution wheels send fractions of 1), and honor `ScrollFlags.INVERTED` the way St does (St doesn't invert
+  wheels; keep whatever St does now so the direction doesn't change).
+- **Distance**: the same as stock: `delta × page_size^(2/3)` px per notch. Speed doesn't change, only the motion.
+- **Easing**: keep a target. Each notch adds its distance to the target (from the current target while an ease is
+  running, so fast spinning adds up and doesn't restart from a lagging value), clamped to `[lower, upper − page_size]`,
+  then eases `value` to the target over **200 ms** with `STANDARD_DECELERATE` (`easeAdjustment` from `lib/motion.js`,
+  so the Animation speed pref and GNOME's slow-down apply once). With animations off the stock ease completes at once,
+  so a notch jumps as before. When the target is already at the bound, the notch does nothing (no overshoot, no bounce).
+- **Something else moves the list → the ease stops**: touchpad scroll, scrollbar drag, fast-scroller section jump,
+  keyboard focus scroll (`_scrollToButton`), search reset to top, drawer open/close reset. The helper's `stop()`
+  removes the `value` transition and forgets the target; the drawer calls it before each place it sets
+  `vadjustment.value` itself. Also drop the target when the adjustment's `upper`/`page_size` change (content rebuilt,
+  results changed) and re-clamp.
+- **Where**: the drawer's `_scroll` (grid and search results). Created in the drawer's `enable`/construct path, destroyed
+  with it (`disconnectObject`, transition removed). Not applied to other scroll views in this rev.
+- **Not in this rev**: touchpad coasting after the fingers lift (fling deceleration) — possible follow-up; it must not
+  start when a flick at the top of the list closes the drawer (`handleScroll`).
+- **Tests**: unit test for the helper with a fake adjustment and fake events: one notch = stock distance; smooth +
+  emulated discrete pair moves once; fractions add up; consecutive notches add to the target; clamping at both ends;
+  touchpad/finger events propagate; `stop()` cancels. Probe step `drawerWheelScroll` (in `coverage.json` under
+  `drawer`): open the drawer with enough apps to scroll, send one wheel notch with the virtual pointer, check the
+  value is between start and target on an early frame and lands on start + page_size^(2/3) (±1 px), then a second
+  notch mid-ease ends at start + 2 steps. Run at `PROBE_SCALE=1` and `1.6666667`.

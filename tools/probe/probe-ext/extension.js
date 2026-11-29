@@ -17578,7 +17578,7 @@ async function taskbarHover(feature, button, move, check, name, previews = false
         throw new Error(`${name}: abort after failed hover prerequisite`);
 }
 
-// Spec 76. Run with PROBE_STEPS=pixelShift and PROBE_SCALE=1 or 2.
+// Spec 76. Run with PROBE_STEPS=pixelShift and PROBE_SCALE=1, 2, or 1.6666667 (MONITOR=2560x1600).
 async function pixelShift(ext, check) {
     if (GLib.getenv('GSETTINGS_BACKEND') !== 'keyfile')
         throw new Error('Pixel shift needs the isolated probe settings backend');
@@ -17589,17 +17589,34 @@ async function pixelShift(ext, check) {
     const layoutMode = Number.isInteger(requestedScale) && requestedScale > 1 ? 2 : null;
     const restoreScale = await probeScale(check, requestedScale, false, layoutMode);
     const theme = St.ThemeContext.get_for_stage(global.stage);
-    const monitor = Main.layoutManager.primaryIndex;
-    const workArea = () => {
-        const rect = Main.layoutManager.getWorkAreaForMonitor(monitor);
-        return [rect.x, rect.y, rect.width, rect.height].join(',');
-    };
+    const {panel} = Main;
+    const {dateMenu, quickSettings} = panel.statusArea;
     const errors = /JS ERROR|CRITICAL|Can't update stage views/;
-    const errorOffset = shellLogOffset();
     let feature, originalDetection, originalNow, menu;
     try {
         const expectedScale = layoutMode ? requestedScale : 1;
         check('pixel shift: requested UI scale is active', await poll(() => theme.scale_factor === expectedScale, 3000));
+        const primary = Main.layoutManager.primaryMonitor;
+        const monitor = primary.index;
+        const monitorScale = global.display.get_monitor_scale(monitor);
+        const scaleMatches = Math.abs(monitorScale - requestedScale) < 0.01;
+        check('pixel shift: requested monitor scale is active', scaleMatches, {requestedScale, monitorScale});
+        if (!scaleMatches)
+            return;
+
+        // The first Quick Settings open logs a QuickNoteToggle allocation diagnostic
+        // at fractional scale on master too (spec 76 Rev 1).
+        for (const button of [quickSettings, dateMenu]) {
+            button.menu.open({animate: false});
+            await paintFrame();
+            button.menu.close({animate: false});
+            await paintFrame();
+        }
+        const errorOffset = shellLogOffset();
+        const workArea = () => {
+            const rect = Main.layoutManager.getWorkAreaForMonitor(monitor);
+            return [rect.x, rect.y, rect.width, rect.height].join(',');
+        };
         const scale = theme.scale_factor;
         settings.set_boolean(key, true);
         await featureReady(ext, 'burn-in-shift');
@@ -17613,7 +17630,6 @@ async function pixelShift(ext, check) {
         await paintFrame();
         const bar = barForMonitor();
         const grid = desktop._layer;
-        const {panel} = Main;
         const actors = [panel._leftBox, panel._centerBox, panel._rightBox, bar._content, grid];
         const areaBefore = workArea();
 
@@ -17644,14 +17660,70 @@ async function pixelShift(ext, check) {
             extents.x === anchor.x && extents.y === anchor.y);
         check('pixel shift: one-shot source is armed', source !== 0 && !!context.find_source_by_id(source));
 
+        menu.close({animate: false});
+        const pointer = global.stage.context.get_backend().get_default_seat()
+            .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+        const move = async (x, y) => {
+            pointer.notify_absolute_motion(GLib.get_monotonic_time(), Math.round(x), Math.round(y));
+            await paintFrame();
+        };
+        const left = primary.x;
+        const right = primary.x + primary.width - 1;
+        const clickCorner = async x => {
+            await move(x, primary.y);
+            pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
+            pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+        };
+        const checkCorners = async state => {
+            for (const [x, button, name] of [[left, dateMenu, 'top-left opens the date menu'],
+                [right, quickSettings, 'top-right opens Quick Settings']]) {
+                await clickCorner(x);
+                const opened = await poll(() => button.menu.isOpen);
+                button.menu.close({animate: false});
+                check(`pixel shift: ${name} ${state}`, opened, {pointer: global.get_pointer().slice(0, 2)});
+            }
+        };
+        const forceOffset = (x, y) => {
+            feature._offset = [x * scale, y * scale];
+            feature.syncActors();
+        };
+        const panelPressId = () => feature._panelPress ? GObject.signal_handler_find(panel,
+            {signalId: 'button-press-event', func: feature._panelPress}) : 0;
+        const shiftedPressId = panelPressId();
+        await move(primary.x + primary.width / 2, primary.y + primary.height / 2);
+        forceOffset(2, 2);
+        await checkCorners('at (2, 2)');
+        await clickCorner(left);
+        const dateOpened = await poll(() => dateMenu.menu.isOpen);
+        await clickCorner(right);
+        const switched = await poll(() => quickSettings.menu.isOpen && !dateMenu.menu.isOpen);
+        dateMenu.menu.close({animate: false});
+        quickSettings.menu.close({animate: false});
+        check('pixel shift: top-right switches from the date menu to Quick Settings at (2, 2)', dateOpened && switched);
+
+        for (const [x, y] of [[-2, 2], [0, 0]]) {
+            forceOffset(x, y);
+            await checkCorners(`at (${x}, ${y})`);
+        }
+        check('pixel shift: zero offset disconnects the panel handler', shiftedPressId !== 0 &&
+            !GObject.signal_handler_is_connected(panel, shiftedPressId));
+
+        forceOffset(2, 2);
+        const rearmedPressId = panelPressId();
         settings.set_boolean(key, false);
         await poll(() => !features.has('burn-in-shift'), 3000);
         await paintFrame();
         check('pixel shift: disabling removes the source', feature._timer === 0 && !context.find_source_by_id(source));
         check('pixel shift: disabling restores the content', actors.every(actor =>
             actor.translation_x === 0 && actor.translation_y === 0));
+        check('pixel shift: disabling disconnects the panel handler', rearmedPressId !== 0 &&
+            !GObject.signal_handler_is_connected(panel, rearmedPressId));
+        await checkCorners('after disable');
+        await paintFrame();
         check('pixel shift: no Shell errors or criticals', shellErrorsMatching(errorOffset, errors).length === 0);
     } finally {
+        dateMenu.menu.close({animate: false});
+        quickSettings.menu.close({animate: false});
         menu?.destroy();
         if (originalDetection) {
             feature._detectOledMonitors = originalDetection;
@@ -30315,6 +30387,106 @@ async function appDrawer(ext, check, requestedScale = Number(GLib.getenv('PROBE_
     check('app-drawer: no new Shell errors or allocation warnings', errors.length === 0, errors);
 }
 
+async function drawerWheelScroll(ext, check) {
+    check('drawer wheel: isolated settings backend', GLib.getenv('GSETTINGS_BACKEND') === 'keyfile');
+    const settings = ext.stateObj._settings;
+    const saved = new Map(['taskbar-enabled', 'app-drawer-enabled'].map(key => [key, settings.get_user_value(key)]));
+    const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
+    const restoreScale = await probeScale(check, requested);
+    const fixtures = [];
+    let drawer, pointer;
+    try {
+        check('drawer wheel: requested scale available', !!restoreScale && Math.abs(restoreScale.scale - requested) < 0.01);
+        Main.overview.hide();
+        settings.set_boolean('taskbar-enabled', true);
+        settings.set_boolean('app-drawer-enabled', true);
+        await featureReady(ext, 'app-drawer');
+        drawer = ext.stateObj._features.get('app-drawer');
+
+        const directory = Gio.File.new_for_path(`${GLib.get_user_data_dir()}/applications`);
+        GLib.mkdir_with_parents(directory.get_path(), 0o755);
+        const prefix = `andromeda-drawer-wheel-${GLib.uuid_string_random()}`;
+        for (let i = 0; i < 60; i++) {
+            const file = directory.get_child(`${prefix}-${i}.desktop`);
+            GLib.file_set_contents(file.get_path(), `[Desktop Entry]\nType=Application\nName=Drawer wheel fixture ${i}\n` +
+                'Exec=true\nIcon=utilities-terminal\n');
+            fixtures.push(file);
+        }
+        const fixturesReady = await poll(() => !drawer._refreshId && !drawer._gridBuildId &&
+            fixtures.every(file => drawer._appButtons.has(file.get_basename())), 20000, 50);
+        check('drawer wheel: app fixtures loaded', fixturesReady);
+        if (!fixturesReady)
+            return;
+
+        await motionPreferenceSettled(ext);
+        const animation = St.Settings.get();
+        check('drawer wheel: animations enabled', animation.enable_animations &&
+            animation.reducedMotion !== St.ReducedMotion.REDUCE);
+        drawer.open();
+        check('drawer wheel: drawer open', await poll(() => drawer.isOpen && !drawer.isAnimating, 5000));
+        await paintFrame();
+
+        const adjustment = drawer._scroll.vadjustment;
+        const distance = Math.pow(adjustment.page_size, 2 / 3);
+        const travel = adjustment.upper - adjustment.page_size - adjustment.value;
+        check('drawer wheel: room for three notches', distance > 0 && travel >= 3 * distance, {distance, travel});
+        const {x, y, width, height} = allocatedBounds(drawer._scroll);
+        const seat = global.stage.context.get_backend().get_default_seat();
+        pointer = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+        const gridX = Math.round(x + width / 2);
+        const gridY = Math.round(y + height / 2);
+        pointer.notify_absolute_motion(GLib.get_monotonic_time(), gridX, gridY);
+        check('drawer wheel: pointer over the grid', await poll(() => {
+            const [pointerX, pointerY] = global.get_pointer();
+            if (Math.abs(pointerX - gridX) > 1 || Math.abs(pointerY - gridY) > 1)
+                return false;
+            const picked = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, pointerX, pointerY);
+            return picked === drawer._scroll || !!picked && drawer._grid.contains(picked);
+        }));
+        await paintFrame();
+
+        const notch = () => pointer.notify_discrete_scroll(GLib.get_monotonic_time(),
+            Clutter.ScrollDirection.DOWN, Clutter.ScrollSource.WHEEL);
+        for (const count of [1, 2]) {
+            const start = adjustment.value;
+            const target = start + count * distance;
+            let early = null;
+            const paintId = global.stage.connect('after-paint', () => {
+                const value = adjustment.value;
+                if (early !== null || value <= start || value >= start + distance || !adjustment.get_transition('value'))
+                    return;
+                early = value;
+                if (count === 2)
+                    notch();
+            });
+            let settled;
+            try {
+                notch();
+                settled = await poll(() => adjustment.value !== start && !adjustment.get_transition('value'), 3000);
+            } finally {
+                global.stage.disconnect(paintId);
+            }
+            const detail = {start, early, target, end: adjustment.value};
+            check(`drawer wheel: ${count === 1 ? 'one notch has an intermediate frame' : 'second notch sent mid-ease'}`,
+                early !== null, detail);
+            check(`drawer wheel: ${count === 1 ? 'one notch travels the stock distance' : 'two notches add to the target'}`,
+                settled && Math.abs(adjustment.value - target) <= 1, detail);
+        }
+    } finally {
+        drawer?.close(false);
+        pointer?.run_dispose();
+        for (const file of fixtures)
+            file.delete(null);
+        if (fixtures.length)
+            await poll(() => !drawer._refreshId && !drawer._gridBuildId &&
+                fixtures.every(file => !drawer._appButtons.has(file.get_basename())), 12000, 50);
+        for (const [key, value] of saved)
+            value ? settings.set_value(key, value) : settings.reset(key);
+        await featureReady(ext);
+        await restoreScale?.();
+    }
+}
+
 // Spec 65: exercise the installed tile and the real, separate preferences process.
 async function settingsDrawer(ext, check) {
     check('settings-drawer: isolated settings backend', GLib.getenv('GSETTINGS_BACKEND') === 'keyfile');
@@ -38414,6 +38586,7 @@ async function run() {
     if (mode === 'performance') {
         await step('quickInsert', () => quickInsert(ext, check));
         await step('appDrawer', () => appDrawer(ext, check));
+        await step('drawerWheelScroll', () => drawerWheelScroll(ext, check));
         await step('notificationPerformance', () => notificationPerformance(ext, check));
         log('DONE');
         return;
@@ -38585,6 +38758,7 @@ async function run() {
     }
     if (mode === 'app-drawer') {
         await step('appDrawer', () => appDrawer(ext, check));
+        await step('drawerWheelScroll', () => drawerWheelScroll(ext, check));
         log('DONE');
         return;
     }
@@ -38920,6 +39094,7 @@ async function run() {
     await step('phone-notif-section', () => phoneNotifSection(ext, check));
     await step('quickSwitch', () => quickSwitch(ext, check));
     await step('appDrawer', () => appDrawer(ext, check));
+    await step('drawerWheelScroll', () => drawerWheelScroll(ext, check));
     await step('themedIcons', () => themedIcons(ext, check));
     await step('drawerOpenTrace', () => drawerOpenTrace(ext, check));
     await step('settingsDrawer', () => settingsDrawer(ext, check));

@@ -6555,17 +6555,19 @@
 #panel .panel-button.andromeda-focus-chip:checked {
     color: #fff; box-shadow: inset 0 0 0 100px #676767;
 }
-.andromeda-focus-tile-settings { padding: 0; text-align: left; }
+.andromeda-focus-tile-settings { padding: 0; text-align: left; background-color: transparent; }
 .andromeda-focus-tile-labels { spacing: 2px; }
 .andromeda-focus-tile .quick-toggle-menu-button { width: 16px; padding: 0 8px 0 0; border-width: 0; }
 .andromeda-focus-tile .quick-toggle-separator { width: 0; background-color: transparent; }
-.andromeda-focus-tile-settings:hover, .andromeda-focus-tile-settings:focus { background-color: rgba(255,255,255,0.08); }
-.andromeda-static-dark .andromeda-focus-tile-settings:hover,
-.andromeda-static-dark .andromeda-focus-tile-settings:focus { background-color: rgba(227,227,227,0.12); }
-.andromeda-static-dark .andromeda-focus-tile-settings:active { background-color: rgba(227,227,227,0.16); }
-.andromeda-static-light .andromeda-focus-tile-settings:hover,
-.andromeda-static-light .andromeda-focus-tile-settings:focus { background-color: rgba(31,31,31,0.08); }
-.andromeda-static-light .andromeda-focus-tile-settings:active { background-color: rgba(31,31,31,0.12); }
+/* Each state outranks the menus-light base tile. Press wins when both classes match. */
+.quick-settings-grid .andromeda-focus-tile.andromeda-focus-tile.andromeda-focus-tile-hover,
+.andromeda-static-dark .quick-settings-grid .andromeda-focus-tile.andromeda-focus-tile-hover { background-color: #373737; }
+.andromeda-menus-light .quick-settings-grid .andromeda-focus-tile.andromeda-focus-tile-hover,
+.andromeda-static-light .quick-settings-grid .andromeda-focus-tile.andromeda-focus-tile-hover { background-color: #d2d2d2; }
+.quick-settings-grid .andromeda-focus-tile.andromeda-focus-tile.andromeda-focus-tile-active,
+.andromeda-static-dark .quick-settings-grid .andromeda-focus-tile.andromeda-focus-tile-active { background-color: #3f3f3f; }
+.andromeda-menus-light .quick-settings-grid .andromeda-focus-tile.andromeda-focus-tile-active,
+.andromeda-static-light .quick-settings-grid .andromeda-focus-tile.andromeda-focus-tile-active { background-color: #cbcbcb; }
 .quick-settings-grid .andromeda-focus-tile {
     padding: 0; border-radius: 28px; background-color: #202020; color: #E3E3E3;
 }
@@ -6582,7 +6584,7 @@
 .quick-settings-grid .andromeda-focus-tile:checked .andromeda-focus-tile-icon:focus {
     box-shadow: inset 0 0 0 2px -st-accent-fg-color;
 }
-.quick-settings-grid .andromeda-focus-tile .quick-toggle-menu-button {
+.quick-settings-grid .andromeda-focus-tile.andromeda-focus-tile.quick-toggle-has-menu .quick-toggle-menu-button.icon-button {
     background-color: transparent; color: inherit; border-radius: 0; box-shadow: none;
 }
 .andromeda-static-dark .quick-settings .quick-settings-grid .andromeda-focus-tile .quick-toggle-menu-button.quick-toggle-menu-button,

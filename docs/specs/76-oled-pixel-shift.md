@@ -137,3 +137,39 @@ import it too.
   `LP134WQ…` IPS) and on the desktop OLED monitor (expect OLED; if not, report the printed
   vendor/product/name for the table). Open Settings > Appearance > Pixel shift and confirm the
   detection line.
+
+## Rev 1 (2026-11-28): screen-edge clicks still reach the corner buttons
+
+User (desktop, AW2725Q OLED): pushing the pointer into the top-left corner and clicking doesn't open the
+calendar, and the top-right corner doesn't open Quick Settings; on the laptop (LCD, no shift) both work.
+Cause: translation moves picking with painting. While the top bar boxes sit at `ty > 0` (or `tx > 0` on the
+left, `tx < 0` on the right), the screen-edge rows/columns they left uncovered pick `Main.panel` itself,
+so the edge press never reaches the edge button.
+
+The shift itself doesn't change (same 5×5 orbit, same actors). Hit testing at the screen edge does:
+- While the panel boxes are in the shifted set with a non-zero offset `(tx, ty)`, connect
+  `Main.panel` `button-press-event` (connectObject, disconnected when the boxes leave the set and in disable()).
+- Handle a press only when `global.stage.get_event_actor(event) === Main.panel` (bare panel; Clutter 51's
+  `event.get_source()` is null) and its stage point `(x, y)` is in the strip the shift uncovered at the
+  primary monitor's edge: `y < monitor.y + ty`, or `x < monitor.x + tx`, or `x >= monitor.x + monitor.width + tx`
+  (each only for the sign that uncovers it).
+- Map the point to where it was before the shift, `(x + tx, y + ty)`, clamped inside the monitor, and pick the
+  reactive actor there (`global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, ...)`). Redirect only when that
+  actor is inside the **date menu** or **Quick Settings** button (`Main.panel.statusArea.dateMenu` / `.quickSettings`):
+  toggle that button's menu and return `Clutter.EVENT_STOP`. Anything else returns `Clutter.EVENT_PROPAGATE`, and the
+  stock window-drag gesture is vetoed only for presses that are redirected. (Review: forwarding the raw event to other
+  controls, such as the desk chip, gave them the original coordinates, which they reject, and the press was lost.)
+- **While a panel menu is open**, the press goes to the menu's grab and `features/pressedPill.js` `_switchOnPress`
+  picks the source under the press. When that pick is `Main.panel` itself, it asks the pixel-shift feature for the
+  corner button at that point (same lookup as above) and switches to that button's menu as for a direct press.
+- Presses anywhere else are untouched: what is painted under the pointer stays what gets the click.
+- Taskbar and desktop grid: unchanged (no screen-edge targets reported).
+
+Checks: probe step `pixelShift` adds, with the probe monitor marked OLED and an offset forced to (+2, +2) and
+then (−2, +2): a virtual-pointer press at the top-left corner pixel opens the date menu, at the top-right
+corner pixel opens Quick Settings (close each after); with the date menu open at (+2, +2), the top-right corner
+press switches to Quick Settings (date menu closed); both work again with the offset at 0 and after
+disable (no handler left). Scale 1 and 2, and 1.6666667 at 2560x1600; the step asserts the primary monitor's actual scale matches the
+requested `PROBE_SCALE` before the corner checks. No CRITICALs. Opening Quick Settings at a fractional scale logs a
+relayout-in-allocation diagnostic (`QuickNoteToggle` label) on master too (2026-11-28, not this change): the step opens
+and closes both menus once before it starts counting Shell errors, and that bug is tracked separately.

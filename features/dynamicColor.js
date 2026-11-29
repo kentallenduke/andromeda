@@ -2367,6 +2367,7 @@ function extensionRoleRules(c, scheme, light, dark) {
         const strong = selector.trim().replace(/(\.[\w-]+)(?!.*\.[\w-]+)/, '$1$1');
         return [strong, `.andromeda-menus-light ${strong}`];
     }).join(', '), declarations);
+    const focusTile = '.quick-settings-grid .andromeda-focus-tile.andromeda-focus-tile';
     css += focusRule('.quick-settings-grid .andromeda-focus-tile', {'background-color': tile, 'color': ink.text});
     css += focusRule('.quick-settings-grid .andromeda-focus-tile-icon', {'background-color': iconContainer, 'color': ink.text});
     css += focusRule('.quick-settings-grid .andromeda-focus-tile:checked .andromeda-focus-tile-icon',
@@ -2375,7 +2376,7 @@ function extensionRoleRules(c, scheme, light, dark) {
         {'box-shadow': `inset 0 0 0 2px ${hex(c.primary)}`});
     css += focusRule('.quick-settings-grid .andromeda-focus-tile:checked .andromeda-focus-tile-icon:focus',
         {'box-shadow': `inset 0 0 0 2px ${hex(c.onPrimary)}`});
-    css += focusRule('.quick-settings-grid .andromeda-focus-tile .quick-toggle-menu-button',
+    css += focusRule(`${focusTile}.quick-toggle-has-menu .quick-toggle-menu-button.icon-button`,
         {'background-color': 'transparent', 'color': ink.text});
     css += focusRule('.andromeda-focus-tooltip', {'background-color': hex(c.inverseSurface), 'color': hex(c.inverseOnSurface)});
     css += focusRule('.andromeda-focus-page, .andromeda-focus-bubble', {'color': ink.text});
@@ -2401,12 +2402,11 @@ function extensionRoleRules(c, scheme, light, dark) {
     css += focusRule('.andromeda-focus-tonal:hover, .andromeda-focus-tonal:focus',
         {'background-color': hover(c.secondaryContainer, c.onSecondaryContainer)});
     css += focusRule('.andromeda-focus-tonal:active', {'background-color': pressed(c.secondaryContainer, c.onSecondaryContainer)});
-    const focusTileTargets = ['.quick-settings-grid .andromeda-focus-tile .andromeda-focus-tile-settings',
-        '.andromeda-focus-switch-row'];
-    for (const [states, alpha] of [[[':hover', ':focus'], 0.08], [pressStates, 0.12]]) {
-        css += focusRule(focusTileTargets.flatMap(target => states.map(state => target + state)).join(', '),
-            {'background-color': tileLayer(tile, c.onSurface, scheme, alpha)});
-    }
+    const focusSwitch = '.andromeda-focus-switch-row';
+    css += focusRule(`${focusTile}.andromeda-focus-tile-hover, ${focusSwitch}:hover, ${focusSwitch}:focus`,
+        {'background-color': tileLayer(tile, c.onSurface, scheme, 0.08)});
+    css += focusRule([`${focusTile}.andromeda-focus-tile-active`, ...pressStates.map(state => focusSwitch + state)].join(', '),
+        {'background-color': tileLayer(tile, c.onSurface, scheme, 0.12)});
     css += focusRule('.andromeda-focus-progress, .andromeda-focus-ring',
         {'color': hex(c.primary), '-focus-track': hex(c.secondaryContainer)});
     css += focusRule('.andromeda-focus-progress.andromeda-focus-break, .andromeda-focus-ring.andromeda-focus-break',

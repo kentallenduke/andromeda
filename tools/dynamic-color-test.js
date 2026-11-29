@@ -594,13 +594,6 @@ for (const style of ['standard', 'vivid', 'neutral']) {
                     const values = computed(actor(`${classes} ${pseudos}`, parent, null, 'StButton'), controls);
                     assert(values['background-color'] === fill, `${classes} uses the tile fill for ${state}`);
                 }
-                for (const checked of ['', 'test-checked']) {
-                    const focus = actor(`chromeos-qs-tile chromeos-qs-dual andromeda-focus-tile ${checked}`, grid);
-                    const settings = actor(`andromeda-focus-tile-settings ${pseudos}`, focus, null, 'StButton');
-                    assert(computed(focus, controls)['background-color'] === tile &&
-                        computed(settings, controls)['background-color'] === fill,
-                    `wide Focus settings use the tile fill for ${state} with Focus ${checked ? 'on' : 'off'}`);
-                }
                 if (active) {
                     const nightLight = actor(`icon-button flat chromeos-qs-slider-side test-checked ${pseudos}`, slider, null, 'StButton');
                     const values = computed(nightLight, controls);
@@ -617,6 +610,27 @@ for (const style of ['standard', 'vivid', 'neutral']) {
             for (const css of [fallback + shell + generated, shell + generated + fallback]) {
                 // Treat pseudo-classes as classes to use the same cascade matcher.
                 const sheet = rules(css.replace(/:(checked|hover|focus|active)\b/g, '.test-$1'));
+                for (const [state, classes, alpha] of [
+                    ['', '', 0],
+                    ['hover', 'andromeda-focus-tile-hover', 0.08],
+                    ['focus', 'andromeda-focus-tile-hover', 0.08],
+                    ['active', 'andromeda-focus-tile-active', 0.12],
+                    ['active hover focus', 'andromeda-focus-tile-hover andromeda-focus-tile-active', 0.12],
+                ]) {
+                    const pseudos = state.split(' ').filter(Boolean).map(p => `test-${p}`).join(' ');
+                    const fill = alpha ? layer(tile, roles.onSurface, scheme.isDark ? alpha + 0.04 : alpha) : tile;
+                    for (const checked of ['', 'test-checked']) {
+                        for (const dual of ['', 'chromeos-qs-dual']) {
+                            const focus = actor(`quick-toggle-has-menu andromeda-focus-tile ${dual} ${checked} ${classes}`, grid);
+                            const settings = actor(`andromeda-focus-tile-settings ${pseudos}`, focus, null, 'StButton');
+                            const arrow = actor(`quick-toggle-menu-button icon-button ${checked} ${pseudos}`, focus, null, 'StButton');
+                            assert(computed(focus, sheet)['background-color'] === fill &&
+                                computed(settings, sheet)['background-color'] === 'transparent' &&
+                                computed(arrow, sheet)['background-color'] === 'transparent',
+                            `wide Focus paints only the tile for ${state || 'idle'} with Focus ${checked ? 'on' : 'off'} (${dual || 'no dual class'})`);
+                        }
+                    }
+                }
                 for (const checked of [false, true]) {
                     for (const state of ['', 'hover', 'focus', 'hover focus', 'active', 'active focus']) {
                         const pseudos = `${checked ? ' test-checked' : ''} ${state.split(' ').filter(Boolean).map(p => `test-${p}`).join(' ')}`;

@@ -315,8 +315,10 @@ class Actor extends Signals {
         this.children.splice(this.children.indexOf(actor), 1);
         this.children.splice(sibling ? this.children.indexOf(sibling) + 1 : this.children.length, 0, actor);
     }
+    has_style_class_name(name) { return this.classes.has(name); }
     add_style_class_name(name) { this.classes.add(name); }
     remove_style_class_name(name) { this.classes.delete(name); }
+    has_style_pseudo_class(name) { return this.pseudoClasses?.has(name) ?? false; }
     set_style(style) { this.style = style; }
     add_accessible_state() {}
     remove_accessible_state() {}
@@ -556,6 +558,26 @@ assert(focusIconStyle['background-color'] === '#3d3d3d' &&
     };
     const fallback = read('stylesheet.css').replace(/\/\*[\s\S]*?\*\//g, '');
     const fallbackRules = parseCss(fallback);
+    for (const [theme, colors] of [
+        ['', ['#202020', '#373737', '#3f3f3f']],
+        ['andromeda-static-dark', ['#202020', '#373737', '#3f3f3f']],
+        ['andromeda-menus-light', ['#e2e2e2', '#d2d2d2', '#cbcbcb']],
+        ['andromeda-static-light andromeda-menus-light', ['#e2e2e2', '#d2d2d2', '#cbcbcb']],
+    ]) {
+        const grid = cssActor('quick-settings-grid', cssActor('quick-settings', cssActor(theme)));
+        const tile = cssActor('quick-toggle-has-menu andromeda-focus-tile', grid, ['checked']);
+        const settings = cssActor('andromeda-focus-tile-settings', tile, ['focus', 'hover', 'active']);
+        const arrow = cssActor('quick-toggle-menu-button icon-button', tile, ['checked', 'hover', 'active']);
+        assert(computedStyle(fallbackRules, tile)['background-color'] === colors[0], 'idle Focus uses the theme tile fill');
+        tile.classes.add('andromeda-focus-tile-hover');
+        assert(computedStyle(fallbackRules, tile)['background-color'] === colors[1], 'the wide Focus hover fill covers the tile');
+        tile.classes.add('andromeda-focus-tile-active');
+        const pressed = computedStyle(fallbackRules, tile);
+        assert(pressed['background-color'] === colors[2] && pressed['border-radius'] === '18px' &&
+            computedStyle(fallbackRules, settings)['background-color'] === 'transparent' &&
+            computedStyle(fallbackRules, arrow)['background-color'] === 'transparent',
+        'the wide Focus press fill wins over hover on the rounded tile and leaves its buttons transparent');
+    }
     const page = cssActor('andromeda-focus-page');
     const switchRow = cssActor('andromeda-focus-switch-row', page);
     const switchRowStyle = computedStyle(fallbackRules, switchRow);
@@ -788,8 +810,19 @@ assert(focusIconStyle['background-color'] === '#3d3d3d' &&
             'Focus stays immediately left of the bell across asynchronous feature order');
     }
 }
-const common = {...Model, ...Progress, Cairo, global: {stage: {}},
-    Atk: {StateType: {}, Role: {SWITCH: 1}}, Clutter: clutter,
+const laters = new Map();
+const Meta = {LaterType: {BEFORE_REDRAW: 1}};
+const compositor = {get_laters: () => ({
+    add(type, callback) {
+        assert(type === Meta.LaterType.BEFORE_REDRAW, 'tile layer sync runs before redraw');
+        const id = ++serial;
+        laters.set(id, callback);
+        return id;
+    },
+    remove(id) { assert(laters.delete(id), 'remove an existing Meta later'); },
+})};
+const common = {...Model, ...Progress, Cairo, global: {stage: {}, compositor},
+    Atk: {StateType: {}, Role: {SWITCH: 1}}, Clutter: clutter, GLib: glib, Meta,
     GObject: {registerClass: klass => klass, BindingFlags: {SYNC_CREATE: 1}}, St: st,
     stable: actor => actor, stableTree: actor => actor};
 const {FocusPanel, FocusProgress, FocusToggle} = new Function(...Object.keys(common), 'Main', 'Pango', 'QuickMenuToggle', 'Switch',
@@ -839,9 +872,65 @@ const make = (values = {}) => {
     feature.enable(); flushIdle();
     return {feature, settings, extension};
 };
-const assertClean = feature => assert(!sources.size && !subscriptions.size && !feature._views.size && !timelines.size && !chrome.size &&
+const assertClean = feature => assert(!sources.size && !laters.size && !subscriptions.size && !feature._views.size && !timelines.size && !chrome.size &&
     !qs.menu._overlay.get_children().length &&
     [main.sessionMode, main.panel._rightBox, banners, iface, soundSettings, animation].every(obj => !obj.signals.size), 'disable releases all external resources');
+
+{
+    const {feature} = make();
+    const tile = feature._tile;
+    const {settingsButton, _menuButton: arrow, iconButton} = tile;
+    const setState = (button, ...pseudos) => {
+        button.pseudoClasses = new Set(pseudos);
+        button.emit('notify::pseudo-class');
+    };
+    const flushTileLayer = () => {
+        assert(laters.size === 1, 'tile layer sync queues a single later');
+        const [id, callback] = laters.entries().next().value;
+        laters.delete(id);
+        assert(callback() === GLib.SOURCE_REMOVE, 'tile layer sync runs once');
+    };
+    const assertLayer = (hover, active, message) => assert(
+        tile.has_style_class_name('andromeda-focus-tile-hover') === hover &&
+        tile.has_style_class_name('andromeda-focus-tile-active') === active, message);
+    for (const [method, present] of [['add_style_class_name', false], ['remove_style_class_name', true]]) {
+        const original = tile[method].bind(tile);
+        tile[method] = name => {
+            if (name.startsWith('andromeda-focus-tile-'))
+                assert(tile.has_style_class_name(name) === present, 'only changed tile layer classes are updated');
+            original(name);
+        };
+    }
+    setState(iconButton, 'hover', 'active');
+    assert(!laters.size, 'icon interaction does not queue a tile layer sync');
+    setState(arrow, 'focus');
+    flushTileLayer();
+    assertLayer(false, false, 'icon interaction and arrow focus leave the tile layer clear');
+    setState(settingsButton, 'focus');
+    assertLayer(false, false, 'label focus leaves the tile layer clear until redraw');
+    flushTileLayer();
+    assertLayer(true, false, 'label focus shows the hover layer');
+    setState(arrow, 'hover', 'active');
+    setState(settingsButton);
+    flushTileLayer();
+    assertLayer(true, true, 'arrow hover and press stay mirrored after the label loses focus');
+    setState(arrow);
+    assertLayer(true, true, 'clearing arrow state during unmap defers restyling the tile');
+    flushTileLayer();
+    assertLayer(false, false, 'cleared arrow state removes the layer before redraw');
+    setState(settingsButton, 'hover', 'active');
+    flushTileLayer();
+    assertLayer(true, true, 'label hover and press show both tile classes');
+    resizeFocus.call({}, {actor: tile}, true);
+    flushTileLayer();
+    assertLayer(false, false, 'switching to small clears both tile classes');
+    setState(arrow, 'hover', 'active');
+    flushTileLayer();
+    assertLayer(false, false, 'hidden buttons cannot reapply the tile classes');
+    resizeFocus.call({}, {actor: tile}, false);
+    assert(laters.size === 1, 'destroy can occur with a queued tile layer sync');
+    feature.disable(); assertClean(feature);
+}
 
 {
     const {feature} = make();

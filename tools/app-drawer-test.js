@@ -197,8 +197,8 @@ function drawer(progress = 1) {
         _panel: {opacity: 255}, _sheetMotion: {translation_y: (1 - progress) * 800},
         _scrim: {opacity: Math.round(progress * 255)},
         _actor: {visible: true, hide() { this.visible = false; }}, _previous: new Set(),
-        _fastScroller: {stop() {}}, _cancelHandleDrag() {}, _closeMenu() {}, _cancelSearch() {}, _cancelResultsRender() {},
-        _cancelResultReveal() {}, _stopSearchAnimation() {}, _clipSheet() {},
+        _wheelScroll: {stop() {}}, _fastScroller: {stop() {}}, _cancelHandleDrag() {}, _closeMenu() {}, _cancelSearch() {},
+        _cancelResultsRender() {}, _cancelResultReveal() {}, _stopSearchAnimation() {}, _clipSheet() {},
         _prepareOpen() { this.isOpen = true; this._actor.visible = true; return true; }});
     return d;
 }

@@ -107,7 +107,7 @@ for (const scale of [1, 2]) {
     const adjustment = {lower: 0, upper: 480 * scale, page_size: 200 * scale};
     const content = {};
     const section = {allocation: {y1: 12 * scale}, get_parent: () => content};
-    const focusDrawer = {...geometry, _scroll: {vadjustment: adjustment}, _content: content,
+    const focusDrawer = {...geometry, _scroll: {vadjustment: adjustment}, _wheelScroll: {stop() {}}, _content: content,
         _themeContext: {scale_factor: scale}};
     for (const [value, top, expected, showTitle] of [
         [0, 12, 0], [100, 12, 0], [120, 130, 106], [80, 130, 80],
@@ -174,11 +174,10 @@ const buttons = new Map(['0', '7', '8'].map(id => [id, {scale_x: 1, scale_y: 1, 
     },
     set_size() { assert.fail('highlight must never resize the cell'); },
     queue_relayout() { assert.fail('highlight must never relayout the grid'); }}]));
-const adjustment = {lower: 0, value: 0, upper: 1500, page_size: 500,
-    remove_transition(name) { assert.equal(name, 'value'); }};
+const adjustment = {lower: 0, value: 0, upper: 1500, page_size: 500};
 const scroller = new Scroller();
 Object.assign(scroller, {_drawer: {_scroll: {vadjustment: adjustment}, _scrollSections: drawer._scrollSections,
-    _appButtons: buttons, _grid: {visible: true, opacity: 255}, _terms: []},
+    _wheelScroll: {stop() {}}, _appButtons: buttons, _grid: {visible: true, opacity: 255}, _terms: []},
 _scale: 1, height: 400, _offset: 0, _thumb: {y: 0, height: 50}, _popup: {height: 48},
 get_transformed_position: () => [0, 0], _setActive(active) { this.active = active; }});
 const event = (type, y = 0) => ({type: () => type, get_button: () => 1, get_coords: () => [0, y]});

@@ -315,13 +315,21 @@ assert [entry.text for entry in wifi.find('defaults')] == ['no'] * 3
 unit_templates = source / 'data/systemd/user'
 connect_unit = 'andromeda-connectd.service'
 connect_template = (unit_templates / (connect_unit + '.in')).read_text()
+connect_lines = connect_template.splitlines()
+namespacing_settings = (
+    'ReadWritePaths', 'ReadOnlyPaths', 'InaccessiblePaths', 'BindPaths',
+    'BindReadOnlyPaths', 'TemporaryFileSystem', 'RootDirectory', 'RootImage', 'MountAPIVFS',
+    'NoExecPaths', 'ExecPaths', 'MountImages', 'ExtensionImages', 'ExtensionDirectories', 'MountFlags',
+)
+for line in connect_lines:
+    name = line.split('=', 1)[0].strip()
+    # Every Private*/Protect* setting needs a mount or user namespace in a user unit.
+    assert name not in namespacing_settings and not name.startswith(('Private', 'Protect')), name
 for setting in (
-    'ExecStartPre=+/usr/bin/mkdir -p -m 0700 %h/.local/share/andromeda/connect',
-    'NoNewPrivileges=yes', 'PrivateTmp=yes', 'ProtectSystem=full', 'ProtectHome=no',
-    'ReadWritePaths=%h/.local/share/andromeda/connect',
+    'NoNewPrivileges=yes',
     'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_BLUETOOTH',
 ):
-    assert setting in connect_template.splitlines(), setting
+    assert setting in connect_lines, setting
 units = {connect_unit: connect_template}
 for verb in ('add', 'del'):
     name = f'andromeda-wifi-direct-{verb}.service'

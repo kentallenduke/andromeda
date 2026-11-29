@@ -79,7 +79,11 @@ export class PressedPillFeature {
         const [x, y] = event.get_coords();
         // The modal grab's event actor can be the open popup. Pick the real
         // source under the press so one click can switch to a different button.
-        const actor = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
+        let actor = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
+        if (actor === Main.panel) {
+            const pixelShift = this._extension._features.get('burn-in-shift');
+            actor = pixelShift?.cornerButtonAt(x, y) ?? actor;
+        }
         if (!actor || !Main.panel.contains(actor))
             return Clutter.EVENT_PROPAGATE;
         for (const manager of this._managers.keys()) {

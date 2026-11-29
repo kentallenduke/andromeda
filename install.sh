@@ -63,6 +63,21 @@ checkout_source() {
     fi
 }
 
+set_button_layout() {
+    # dconf read also returns system defaults, so ask GSettings for the user's own value.
+    local state=unset
+    if [[ $dry_run == false ]] && ! state=$(gjs -m tools/button-layout-unset.js); then
+        echo 'Could not read the window button layout; leaving it alone.' >&2
+        return 0
+    fi
+    if [[ $state == unset ]]; then
+        echo 'Setting the window button layout to minimize, maximize and close'
+        if ! run gsettings set org.gnome.desktop.wm.preferences button-layout 'appmenu:minimize,maximize,close'; then
+            echo 'Could not set the window button layout.' >&2
+        fi
+    fi
+}
+
 main() {
     set -euo pipefail
     local dry_run=false skip_deps=false
@@ -115,10 +130,18 @@ main() {
         return "$install_status"
     fi
 
+    if ! run systemctl --user daemon-reload; then
+        echo 'Could not reload the user systemd manager.' >&2
+    fi
+    if ! run systemctl --user try-restart andromeda-connectd.service; then
+        echo 'Could not restart Andromeda Connect.' >&2
+    fi
+
     echo 'Enabling Andromeda'
     if ! run gnome-extensions enable andromeda@kent; then
         echo 'Log out and back in, then enable Andromeda in the Extensions app.'
     fi
+    set_button_layout
     run python3 -c 'import json; print("Installed Andromeda " + json.load(open("metadata.json"))["version-name"])'
     run git log -1 --format='Commit %H'
     echo 'Log out and back in'

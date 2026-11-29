@@ -35,7 +35,7 @@ async function test() {
         Object.assign(drawer, {
             _enabled: true, isOpen: true, _monitorIndex: 0, _actor: actor,
             _panel: {opacity: 255}, _sheetMotion: {}, _shiftRange: 800, _previous: new Map(),
-            _fastScroller: {stop() {}},
+            _wheelScroll: {stop() {}}, _fastScroller: {stop() {}},
             _cancelHandleDrag() {}, _closeMenu() {}, _cancelSearch() {}, _cancelResultsRender() {},
             _cancelResultReveal() {}, _stopSearchAnimation() {},
             _stopAnimation() {}, _clipSheet() {}, _setOpenProgress() {}, _animate() {}, syncStacking() {},

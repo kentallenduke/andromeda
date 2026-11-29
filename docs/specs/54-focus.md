@@ -227,3 +227,20 @@ cause before fixing it.
 - Test: a gjs test that lays out the row at a width that wraps the summary and checks the
   column's top and bottom insets are equal, if the existing focus tests can host St. Otherwise
   a pure check of the allocation math.
+
+## Rev 7 — the tile's hover layer covers the whole tile (user, 2026-11-28)
+
+User, with a screenshot (`docs/specs/images/54-tile-hover-before.png`, dark, wallpaper colors on):
+"hovering my cursor over focus causes the tile to glitch". The wide Focus tile's label button
+(`.andromeda-focus-tile-settings`, between the round icon and the arrow) paints its own square
+hover/focus/press fill, so a hard-edged rectangle appears in the middle of the rounded tile.
+
+- The label and the arrow both open the Focus menu, so they share one state layer, painted on the
+  whole tile (`.andromeda-focus-tile`, its own border radius, 28 px or 18 px when checked):
+  - hover over the label or the arrow → hover layer (same color as the label's current hover);
+  - keyboard focus on the label → the same layer as hover (as now);
+  - press on the label or the arrow → press layer (same color as the label's current press).
+- The label button and the arrow paint no fill of their own in any state.
+- The icon button keeps its own round state layers; hovering only the icon doesn't tint the tile.
+- Small tiles (label and arrow hidden) never show the tile layer.
+- Holds in static dark/light, menus-light, and with wallpaper colors (dynamicColor.js) on.

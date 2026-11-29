@@ -33,6 +33,7 @@ import {guardAppDrag} from '../lib/appDrag.js';
 import {addGroupedMenuShadow} from '../lib/groupedMenu.js';
 import {RevealBounds, RoundedClip} from '../lib/roundedClip.js';
 import {SEARCH_ENGINES, WebSuggestions} from '../lib/webSuggestions.js';
+import {smoothWheelScroll} from '../lib/smoothScroll.js';
 import {TouchSwipe} from '../lib/touchSwipe.js';
 import {TaskbarAppMenu, destroyMenuAfterPaint, flushPendingMenus} from './taskbar.js';
 import {confirmEmptyTrash} from '../lib/trash.js';
@@ -263,6 +264,7 @@ class DrawerFastScroller extends St.Widget {
             if (this._grab || y < top + this._thumb.y ||
                 y > top + this._thumb.y + this._thumb.height)
                 return Clutter.EVENT_PROPAGATE;
+            this._drawer._wheelScroll.stop();
             this._offset = y - top - this._thumb.y;
             this._grab = global.stage.grab(this);
             const value = this._drawer._scroll.vadjustment.value;
@@ -310,7 +312,7 @@ class DrawerFastScroller extends St.Widget {
         this._targetSection = section;
         const adjustment = this._drawer._scroll.vadjustment;
         const max = Math.max(0, adjustment.upper - adjustment.page_size);
-        adjustment.remove_transition('value');
+        this._drawer._wheelScroll.stop();
         adjustment.value = Math.min(max, section.row * ROW_HEIGHT * this._scale);
         // Section scrolling is immediate. Let its adjustment notifications settle
         // before activating, and discard letters passed over in the same frame.
@@ -712,6 +714,7 @@ export class AppDrawerFeature {
             overlay_scrollbars: true, x_expand: true, child: this._content,
             hscrollbar_policy: St.PolicyType.NEVER,
             vscrollbar_policy: St.PolicyType.EXTERNAL});
+        this._wheelScroll = smoothWheelScroll(this._scroll);
         // Bound the fade's offscreen texture to the viewport. St owns the "fade" name.
         this._scroll.add_effect_with_name('andromeda-drawer-scroll-bounds', new RevealBounds());
         this._scroll.add_effect_with_name('andromeda-drawer-scroll-fade', new St.ScrollViewFade({fade_edges: false}));
@@ -1141,6 +1144,7 @@ export class AppDrawerFeature {
         }
         this._taskbar?.setLauncherExpanded(true);
         this._entry.grab_key_focus();
+        this._wheelScroll.stop();
         this._scroll.vadjustment.value = 0;
         return true;
     }
@@ -1334,6 +1338,7 @@ export class AppDrawerFeature {
     }
 
     _beginGesture(progress) {
+        this._wheelScroll.stop();
         const monitor = Main.layoutManager.monitors[this._monitorIndex];
         const bar = this._taskbar.getBarRect(this._monitorIndex);
         if (this._side) {
@@ -1506,6 +1511,7 @@ export class AppDrawerFeature {
         }
         this.isOpen = false;
         this._overOverview = false;
+        this._wheelScroll.stop();
         this._fastScroller.stop(animate);
         if (this._queryFocusId)
             global.stage.disconnect(this._queryFocusId);
@@ -2113,6 +2119,7 @@ export class AppDrawerFeature {
         this._syncSearchState();
         if (this._resetSearchScroll) {
             this._resetSearchScroll = false;
+            this._wheelScroll.stop();
             this._scroll.vadjustment.value = 0;
         }
     }
@@ -2816,6 +2823,7 @@ export class AppDrawerFeature {
         const fadeLimit = Math.max(lower, top - fadeHeight);
         // The first row sits under its section title; show that too on focus.
         const value = showTitle ? lower : adjustment.value;
+        this._wheelScroll.stop();
         adjustment.value = Math.clamp(Math.max(value, bottom - pageSize), lower,
             Math.min(fadeLimit, Math.max(lower, upper - pageSize)));
     }
@@ -3079,6 +3087,8 @@ export class AppDrawerFeature {
         this._clearIcon.disconnectObject(this);
         this._handleBand.disconnectObject(this);
         this._actor.disconnectObject(this);
+        this._wheelScroll.destroy();
+        this._wheelScroll = null;
         this._fastScroller.destroy();
         this._actor.destroy();
         this._surface = null;
