@@ -2001,38 +2001,31 @@ function extensionRoleRules(c, scheme, light, dark) {
     css += rule('.andromeda-unified-menu .popup-separator-menu-item .popup-separator-menu-item-separator, ' +
         '.andromeda-menus-light .andromeda-unified-menu .popup-separator-menu-item .popup-separator-menu-item-separator',
         {'background-color': ink.divider});
-    for (const [prefix, shell] of [['', '.andromeda-shell'],
-        ['.andromeda-menus-light ', '.andromeda-shell.andromeda-menus-light']]) {
+    for (const prefix of ['', '.andromeda-menus-light ']) {
         const menu = `${prefix}.andromeda-unified-menu.axb35-power-menu`;
-        const card = `${shell} .axb35-power-osd`;
         const parts = (...selectors) => selectors.map(selector => `${menu} ${selector}`).join(', ');
-        const cardParts = (...selectors) => selectors.map(selector => `${card} ${selector}`).join(', ');
         const mode = '.axb35-power-mode';
         const active = `${mode}.axb35-power-mode-active`;
-        const cardMode = '.axb35-power-osd-mode';
-        const cardActive = `${cardMode}.axb35-power-mode-active`;
         const settings = '.axb35-power-settings';
-        css += rule(`${menu}, ${card}`, {'background-color': panel, 'color': ink.text});
-        css += rule(`${parts('.axb35-power-graph-box', '.axb35-power-status', mode)}, ${cardParts(cardMode)}`,
+        css += rule(menu, {'background-color': panel, 'color': ink.text});
+        css += rule(parts('.axb35-power-graph-box', '.axb35-power-status', mode),
             {'background-color': tile, 'color': ink.text});
         css += rule(parts('.axb35-power-limit .axb35-power-mode-watts', '.axb35-power-status .axb35-power-mode-title'),
             {'color': ink.text});
-        css += rule(`${parts('.axb35-power-header-icon')}, ${cardParts('.axb35-power-header-icon')}`,
+        css += rule(parts('.axb35-power-header-icon'),
             {'background-color': iconContainer, 'color': ink.text});
-        css += rule(`${parts('.axb35-power-mode-icon')}, ${cardParts('.axb35-power-mode-icon')}`,
+        css += rule(parts('.axb35-power-mode-icon'),
             {'background-color': panel, 'color': 'inherit'});
         css += rule(parts('.axb35-power-graph', '.axb35-power-graph-caption'), {'background-color': tile});
         css += rule(parts('.axb35-power-graph-box .axb35-power-graph', '.axb35-power-graph-box .axb35-power-graph-caption'),
             {'background-color': 'transparent'});
         css += rule(parts('.axb35-power-graph'),
             {'color': hex(c.primary), '-axb35-limit-color': rgba(c.onSurfaceVariant, 0.6)});
-        css += rule(`${parts('.axb35-power-muted', '.axb35-power-reading-unit', '.axb35-power-hint-icon')}, ` +
-            cardParts('.axb35-power-muted', '.axb35-power-hint-icon', '.axb35-power-osd-label'), {'color': ink.textVariant});
-        css += rule(`${parts(active)}, ${cardParts(cardActive)}`, {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
-        css += rule(`${parts(`${active} .axb35-power-mode-icon`)}, ${cardParts(`${cardActive} .axb35-power-mode-icon`)}`,
+        css += rule(parts('.axb35-power-muted', '.axb35-power-reading-unit', '.axb35-power-hint-icon'), {'color': ink.textVariant});
+        css += rule(parts(active), {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+        css += rule(parts(`${active} .axb35-power-mode-icon`),
             {'background-color': rgba(c.onPrimary, 0.2), 'color': hex(c.onPrimary)});
-        css += rule(`${parts(`${active} .axb35-power-muted`)}, ${cardParts(`${cardActive} .axb35-power-muted`)}`,
-            {'color': rgba(c.onPrimary, 0.85)});
+        css += rule(parts(`${active} .axb35-power-muted`), {'color': rgba(c.onPrimary, 0.85)});
         for (const [states, alpha] of [[[':hover', ':focus', ':selected', '.selected'], 0.08],
             [[':active', ':active:hover', ':active:focus'], 0.12]]) {
             css += rule(parts(...states.map(state => mode + state)),
@@ -2042,10 +2035,23 @@ function extensionRoleRules(c, scheme, light, dark) {
             css += rule(parts(...states.map(state => settings + state)),
                 {'background-color': alpha === 0.08 ? tile : tileLayer(tile, c.onSurface, scheme, alpha), 'color': ink.text});
         }
-        const details = `${prefix}.quick-toggle-menu.chromeos-details`;
-        css += rule(`${details} .axb35-power-muted`, {'color': ink.textVariant});
-        css += rule(`${details} .chromeos-details-entry.chromeos-details-connected .axb35-power-muted`,
-            {'color': rgba(c.onPrimary, 0.85)});
+        const details = `${prefix}.quick-toggle-menu.chromeos-details.axb35-power-qs-menu`;
+        const row = `${details} .chromeos-details-entry`;
+        const selected = `${row}.chromeos-details-connected`;
+        css += rule(row, {'color': ink.text});
+        css += rule(selected, {'color': hex(c.onPrimary)});
+        css += rule(`${row} > .popup-menu-icon`, {'background-color': rgba(c.onSurface, 0.07)});
+        css += rule(`${selected} > .popup-menu-icon`, {'background-color': rgba(c.onPrimary, 0.16)});
+        css += rule(`${row} .axb35-power-qs-subtitle`, {'color': rgba(argbOf(ink.text), 0.82)});
+        css += rule(`${selected} .axb35-power-qs-subtitle`, {'color': rgba(c.onPrimary, 0.82)});
+        css += rule(`${details} .chromeos-details-subtitle, ${details} .axb35-power-qs-hint .axb35-power-muted, ` +
+            `${details} .axb35-power-qs-hint-icon`, {'color': ink.textVariant});
+        css += rule(`${details} .axb35-power-qs-hint`, {'color': ink.text});
+        const highContrast = '.axb35-power-high-contrast';
+        css += rule([`${details}${highContrast} .chromeos-details-subtitle`,
+            ...['.axb35-power-muted', '.axb35-power-qs-hint-icon'].flatMap(part =>
+                [`${details}${highContrast} ${part}`, `${details} ${highContrast} ${part}`])].join(', '),
+            {'color': 'inherit !important'});
     }
     css += rule('.quick-settings-system-item .andromeda-qs-toolbar-button.andromeda-qs-power:checked',
         {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
@@ -2106,8 +2112,15 @@ function extensionRoleRules(c, scheme, light, dark) {
             {'background-color': hex(layer(checkedSegmentFill, c.onSecondaryContainer, alpha))});
     }
     // Override both OSD fallbacks in this custom sheet, including their light selectors.
-    css += rule('.chromeos-osd, .andromeda-menus-light .chromeos-osd, .osd-window, .andromeda-menus-light .osd-window',
+    const powerOsd = ['.andromeda-shell', '.andromeda-shell.andromeda-menus-light']
+        .map(shell => `${shell} .axb35-power-osd`);
+    css += rule(['.chromeos-osd', '.andromeda-menus-light .chromeos-osd', '.osd-window',
+        '.andromeda-menus-light .osd-window', ...powerOsd].join(', '),
         {'background-color': panel, 'color': ink.text});
+    css += rule(powerOsd.map(osd => `${osd} .axb35-power-osd-icon`).join(', '),
+        {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    css += rule(powerOsd.flatMap(osd => ['.axb35-power-osd-subtitle', '.axb35-power-osd-button']
+        .map(part => `${osd} ${part}`)).join(', '), {'color': ink.textVariant});
     if (scheme.isDark) {
         // The checked rules below still win over the state fill on the inactive buttons.
         for (const button of ['.chromeos-osd-segment', '.chromeos-osd-night-light']) {

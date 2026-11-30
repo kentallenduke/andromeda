@@ -44,7 +44,8 @@
     },
     "axb35-power": {
       "globs": ["features/statusIcons.js", "lib/panelOrder.js", "lib/menuOwner.js", "features/dynamicColor.js",
-        "features/qsIconMotion.js", "tools/probe/probe-ext/axb35PowerLook.js"],
+        "features/osd.js", "features/qsDetails.js", "features/qsIconMotion.js", "lib/unifiedMenus.js",
+        "tools/probe/probe-ext/axb35PowerLook.js"],
       "css": ["axb35-power-"],
       "steps": ["axb35PowerLook"],
       "modes": [],

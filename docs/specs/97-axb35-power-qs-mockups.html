@@ -1,0 +1,186 @@
+<title>Power Mode Details Page</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* Layout: control strip, then one card per variant: the Quick Settings details page at real logical size (373 px panel) plus notes. */
+:root {
+  --bg: #eef0f3; --card: #ffffff; --ink: #1b1d22; --muted: #5b616c; --line: #d8dce3;
+  --accent: #33607f; --accent-ink: #ffffff;
+  --display: "Space Grotesk", system-ui, sans-serif; --body: "Inter", system-ui, sans-serif;
+  /* Andromeda dynamic color from the test wallpaper (light panel) */
+  --qs-bg: #c5d3e0; --qs-tile: #dde5ee; --qs-pri: #33607f; --qs-on-pri: #ffffff; --qs-ink: #191c20; --qs-muted: #42474e;
+  --qs-circle: rgba(25,28,32,.07); --qs-hair: rgba(25,28,32,.10);
+  --wall-a: #e9c9bd; --wall-b: #d9dfe9; --wall-c: #aac3dd; --bar-ink: #1d2024;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #111317; --card: #1a1d23; --ink: #e8eaef; --muted: #9ba1ac; --line: #2b2f37; --accent: #9ccbf0; --accent-ink: #00344f; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #111317; --card: #1a1d23; --ink: #e8eaef; --muted: #9ba1ac; --line: #2b2f37; --accent: #9ccbf0; --accent-ink: #00344f; color-scheme: dark }
+.scene.dark {
+  --qs-bg: #1f2a33; --qs-tile: #2e3b47; --qs-pri: #9ccbf0; --qs-on-pri: #00344f; --qs-ink: #e1e3e8; --qs-muted: #c1c7ce;
+  --qs-circle: rgba(225,227,232,.08); --qs-hair: rgba(225,227,232,.12);
+  --wall-a: #3d2c35; --wall-b: #22303f; --wall-c: #1b2a3a; --bar-ink: #eef0f4;
+}
+body { background: var(--bg); color: var(--ink); font: 14px/1.5 var(--body); }
+.wrap { max-width: 1240px; margin: 0 auto; padding-block: 28px 48px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+h1 { font: 600 26px/1.2 var(--display); margin: 0 0 6px; text-wrap: balance; }
+.lede { color: var(--muted); max-width: 74ch; margin: 0 0 18px; }
+.controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 18px; }
+.seg { display: inline-flex; background: var(--card); border: 1px solid var(--line); border-radius: 999px; padding: 3px; gap: 2px; }
+.seg button { font: 500 13px var(--body); border: 0; background: transparent; color: var(--ink); padding: 7px 14px; border-radius: 999px; cursor: pointer; }
+.seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 16px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 16px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.id { font: 600 12px var(--display); letter-spacing: .06em; text-transform: uppercase; color: var(--accent); }
+.name { font: 600 16px var(--display); margin: 2px 0 0; }
+.note { color: var(--muted); margin: 0; }
+.note b { color: var(--ink); font-weight: 600; }
+.dims { font: 500 12px var(--body); color: var(--muted); font-variant-numeric: tabular-nums; }
+.rec { display: inline-block; margin-left: 8px; font: 600 11px var(--body); letter-spacing: .04em; text-transform: uppercase;
+  color: var(--accent-ink); background: var(--accent); padding: 2px 8px; border-radius: 999px; vertical-align: 2px; }
+.crop { overflow-x: auto; border-radius: 14px; }
+
+.scene { position: relative; width: 405px; padding: 40px 16px 16px; box-sizing: border-box; border-radius: 14px; color: var(--qs-ink);
+  background: radial-gradient(120% 140% at 10% 100%, var(--wall-a), transparent 60%), linear-gradient(160deg, var(--wall-b), var(--wall-c)); }
+.topbar { position: absolute; left: 0; right: 0; top: 0; height: 32px; display: flex; align-items: center; justify-content: flex-end; gap: 14px;
+  padding: 0 14px; color: var(--bar-ink); font: 600 13px var(--body); font-variant-numeric: tabular-nums; }
+.topbar svg { width: 16px; height: 16px; display: block; }
+.topbar .ind { display: inline-flex; gap: 4px; align-items: center; }
+.qs { width: 373px; background: var(--qs-bg); border-radius: 28px; padding: 12px; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px;
+  box-shadow: 0 2px 6px rgba(0,0,0,.12), 0 10px 28px rgba(0,0,0,.14); }
+.qs svg { display: block; }
+/* Details header: stock Andromeda back / title / settings */
+.hd { display: grid; grid-template-columns: 40px 1fr 40px; align-items: center; min-height: 48px; }
+.hd .ib { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; color: var(--qs-ink); }
+.hd .ib svg { width: 20px; height: 20px; }
+.hd .tt { text-align: center; line-height: 1.25; }
+.hd .tt b { font: 600 16px var(--body); display: block; }
+.hd .tt small { font: 400 12.5px var(--body); color: var(--qs-muted); font-variant-numeric: tabular-nums; }
+.circle { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; flex: none; background: var(--qs-circle); }
+.circle svg { width: 20px; height: 20px; }
+.on .circle { background: color-mix(in srgb, var(--qs-on-pri) 16%, transparent); }
+.hint { display: flex; gap: 8px; align-items: center; color: var(--qs-muted); font: 400 12.5px var(--body); padding: 2px 12px 2px; }
+.hint svg { width: 16px; height: 16px; flex: none; }
+.txt { display: flex; flex-direction: column; min-width: 0; flex: 1; line-height: 1.25; text-align: left; }
+.txt b { font: 600 14.5px var(--body); }
+.txt small { font: 400 12.5px var(--body); opacity: .82; }
+.w { font: 600 13.5px var(--body); font-variant-numeric: tabular-nums; flex: none; }
+
+/* Q-A: pills (Q2 as approved) */
+.pills { display: flex; flex-direction: column; gap: 4px; }
+.pill { display: flex; align-items: center; gap: 12px; height: 60px; padding: 0 18px 0 10px; border-radius: 30px; border: 0; cursor: pointer;
+  background: var(--qs-tile); color: var(--qs-ink); width: 100%; }
+.pill.on { background: var(--qs-pri); color: var(--qs-on-pri); }
+
+/* Q-B: S1 status pill on top, compact rows */
+.status { display: flex; align-items: center; gap: 12px; height: 56px; border-radius: 28px; padding: 0 16px 0 8px; background: var(--qs-pri); color: var(--qs-on-pri); }
+.status .circle { background: color-mix(in srgb, var(--qs-on-pri) 16%, transparent); }
+.status .txt small { font-variant-numeric: tabular-nums; }
+.list { display: flex; flex-direction: column; background: var(--qs-tile); border-radius: 20px; overflow: hidden; }
+.li { display: flex; align-items: center; gap: 12px; height: 48px; padding: 0 16px; border: 0; background: transparent; color: var(--qs-ink); cursor: pointer; width: 100%;
+  border-top: 1px solid var(--qs-hair); font: 500 14px var(--body); text-align: left; }
+.li:first-child { border-top: 0; }
+.li svg { width: 18px; height: 18px; flex: none; }
+.li span { flex: 1; } .li .w { flex: none; color: var(--qs-muted); font-weight: 500; }
+.li .ck { width: 18px; color: var(--qs-pri); }
+
+/* Q-C: S1 status + segmented choice */
+.segs { display: flex; gap: 4px; }
+.sgb { flex: 1; height: 64px; border-radius: 8px; border: 0; background: var(--qs-tile); color: var(--qs-ink); cursor: pointer;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; font: 600 12.5px var(--body); font-variant-numeric: tabular-nums; }
+.sgb:first-child { border-radius: 24px 8px 8px 24px; } .sgb:last-child { border-radius: 8px 24px 24px 8px; }
+.sgb.on { background: var(--qs-pri); color: var(--qs-on-pri); }
+.sgb svg { width: 20px; height: 20px; }
+.sgb small { font-weight: 500; opacity: .82; }
+.status.quiet { background: var(--qs-tile); color: var(--qs-ink); }
+.status.quiet .circle { background: var(--qs-pri); color: var(--qs-on-pri); }
+
+/* Today */
+.today .rows { display: flex; flex-direction: column; border-radius: 20px; overflow: hidden; }
+.today .row { display: flex; align-items: center; gap: 14px; height: 74px; padding: 0 20px; background: var(--qs-tile); border-top: 1px solid var(--qs-hair); }
+.today .row:first-child { border-top: 0; } .today .row.on { background: var(--qs-pri); color: var(--qs-on-pri); }
+.today .row svg { width: 22px; height: 22px; }
+.today .foot { background: var(--qs-tile); border-top: 1px solid var(--qs-hair); padding: 10px 20px; font: 400 12.5px var(--body); }
+</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&display=swap">
+
+<div class="wrap">
+  <h1>Quick Settings Power Mode, with the S1 pill</h1>
+  <p class="lede">The Power Mode details page in Quick Settings, at real logical size (the 373 px panel on your 1.667 screen). Each option reuses S1's parts: the mode icon in a circle, the accent fill for the current mode, and "limit · live draw" wording. Click any mode to switch it; the top-bar icon follows.</p>
+  <div class="controls">
+    <div class="seg" role="group" aria-label="Mode">
+      <button id="m-quiet" data-mode="quiet" type="button" aria-pressed="false">Power Saver</button>
+      <button id="m-balanced" data-mode="balanced" type="button" aria-pressed="true">Balanced</button>
+      <button id="m-performance" data-mode="performance" type="button" aria-pressed="false">Performance</button>
+    </div>
+    <div class="seg" role="group" aria-label="Panel theme">
+      <button id="t-light" data-theme-pick="light" type="button" aria-pressed="true">Light</button>
+      <button id="t-dark" data-theme-pick="dark" type="button" aria-pressed="false">Dark</button>
+    </div>
+  </div>
+  <div class="grid" id="grid"></div>
+</div>
+
+<script>
+(() => {
+const ICON = {
+  quiet: '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M13.6 2.2C7.4 2 3 4.6 3 9.4c0 .9.2 1.7.6 2.5C4.9 9.2 7.1 7.4 10 6.5 7.6 8 5.6 10.1 4.5 13c.9.6 2 .9 3.1.9 4.4 0 6.4-4.2 6-11.7z"/></svg>',
+  balanced: '<svg viewBox="0 0 16 16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M8 2.2v10.6M3.2 4.6h9.6M5.2 13.4h5.6"/></g><path fill="currentColor" d="M3.2 5.2.9 9.4a2.4 2.4 0 0 0 4.6 0zM12.8 5.2l-2.3 4.2a2.4 2.4 0 0 0 4.6 0z"/></svg>',
+  performance: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.6 12.2a6.2 6.2 0 1 1 10.8 0" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M8 10.4 11.2 5.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="8" cy="10.4" r="1.6" fill="currentColor"/></svg>',
+};
+const BACK = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const GEAR = '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M6.8 1h2.4l.4 1.9 1.2.6 1.7-1 1.7 1.7-1 1.7.5 1.2 2 .4v2.4l-2 .4-.5 1.2 1 1.7-1.7 1.7-1.7-1-1.2.5-.4 2H6.8l-.4-2-1.2-.5-1.7 1-1.7-1.7 1-1.7-.5-1.2-2-.4V6.8l2-.4.5-1.2-1-1.7 1.7-1.7 1.7 1 1.2-.6zM8 5.6a2.4 2.4 0 1 0 0 4.8 2.4 2.4 0 0 0 0-4.8z"/></svg>';
+const PBTN = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="4.5" width="13" height="7" rx="3.5" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="11" cy="8" r="1.5" fill="currentColor"/></svg>';
+const CHECK = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8.5 3 3 7-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const MODES = {
+  performance: {name: 'Performance', sub: 'Up to 120 W, fans louder', w: 120},
+  balanced: {name: 'Balanced', sub: 'Up to 85 W', w: 85},
+  quiet: {name: 'Power Saver', sub: 'Up to 55 W, quietest', w: 55},
+};
+const STOCK = ['performance', 'balanced', 'quiet'];
+const LOW_HIGH = ['quiet', 'balanced', 'performance'];
+let mode = 'balanced', theme = 'light';
+try { if (matchMedia('(prefers-color-scheme: dark)').matches && document.documentElement.dataset.theme !== 'light') theme = 'dark'; } catch (e) {}
+
+const header = sub => `<div class="hd"><span class="ib">${BACK}</span><span class="tt"><b>Power Mode</b>${sub ? `<small>${sub}</small>` : ''}</span><span class="ib">${GEAR}</span></div>`;
+const hint = `<div class="hint">${PBTN}Follows the P-MODE button on the front of the PC.</div>`;
+const pick = (id, inner, cls) => `<button type="button" class="${cls}${id === mode ? ' on' : ''}" data-pick="${id}" aria-pressed="${id === mode}">${inner}</button>`;
+const s1 = (cls = '') => `<div class="status ${cls}"><span class="circle">${ICON[mode]}</span><span class="txt"><b>${MODES[mode].name}</b><small>${MODES[mode].w} W limit · APU 33 W now</small></span></div>`;
+
+const R = {
+  today: () => `<div class="qs today">${header('')}<div class="rows">${STOCK.map(id =>
+    `<div class="row${id === mode ? ' on' : ''}">${ICON[id]}<span class="txt"><b>${MODES[id].name}</b><small>${MODES[id].sub}</small></span></div>`).join('')}<div class="foot">Follows the P-MODE button on the front of the PC.</div></div></div>`,
+  a: () => `<div class="qs">${header('APU drawing 33 W now')}<div class="pills" role="group" aria-label="Power Mode">${STOCK.map(id =>
+    pick(id, `<span class="circle">${ICON[id]}</span><span class="txt"><b>${MODES[id].name}</b><small>${MODES[id].sub}</small></span><span class="w">${MODES[id].w} W</span>`, 'pill')).join('')}</div>${hint}</div>`,
+  b: () => `<div class="qs">${header('')}${s1()}<div class="list" role="group" aria-label="Power Mode">${STOCK.map(id =>
+    pick(id, `${ICON[id]}<span>${MODES[id].name}</span><span class="w">${MODES[id].w} W</span><span class="ck">${id === mode ? CHECK : ''}</span>`, 'li')).join('')}</div>${hint}</div>`,
+  c: () => `<div class="qs">${header('')}${s1('quiet')}<div class="segs" role="group" aria-label="Power Mode">${LOW_HIGH.map(id =>
+    pick(id, `${ICON[id]}<span>${MODES[id].name}</span><small>${MODES[id].w} W</small>`, 'sgb')).join('')}</div>${hint}</div>`,
+};
+const VARIANTS = [
+  {id: 'today', tag: 'Today', name: 'What ships now', dims: '373 × 400 px',
+    note: 'Square rows joined by hairlines, no icon circles, no live draw in the header and no button icon on the hint. This is why it doesn’t look like Q2.'},
+  {id: 'a', tag: 'QA', name: 'Q2 pills, as approved', dims: '373 × 316 px', rec: true,
+    note: '<b>Q2 built as drawn, now matching S1.</b> Three separate pills with S1’s icon circle; the current one takes the accent fill. The header subtitle carries the live draw, each pill its limit and the hint gets the button icon. Same pills as the top-bar menu, so both places look the same.'},
+  {id: 'b', tag: 'QB', name: 'S1 on top, compact list', dims: '373 × 292 px',
+    note: '<b>The S1 pill as a status card</b>, then GNOME’s own list with a check and each limit. You see the same pill here as on the P-MODE OSD. Rows lose their subtitles to save height.'},
+  {id: 'c', tag: 'QC', name: 'S1 on top, three segments', dims: '373 × 268 px',
+    note: '<b>Shortest.</b> The S1 pill (tinted, so the selected segment holds the accent) over a three-way control ordered low to high, like the keyboard-backlight OSD. Drops GNOME’s Performance-first order and the subtitles.'},
+];
+const grid = document.getElementById('grid');
+const topbar = () => `<div class="topbar"><span class="ind">33 W ${ICON[mode]}</span>${PBTN}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5v6M4.4 3.8a5.5 5.5 0 1 0 7.2 0" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></div>`;
+function build() {
+  grid.innerHTML = VARIANTS.map(v => `<section class="card" aria-labelledby="n-${v.id}">
+    <div><div class="id">${v.tag}${v.rec ? '<span class="rec">Recommended</span>' : ''}</div><div class="name" id="n-${v.id}">${v.name}</div><div class="dims">${v.dims}</div></div>
+    <div class="crop"><div class="scene ${theme}">${topbar()}${R[v.id]()}</div></div>
+    <p class="note">${v.note}</p></section>`).join('');
+  document.querySelectorAll('[data-mode]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.mode === mode)));
+  document.querySelectorAll('[data-theme-pick]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.themePick === theme)));
+}
+document.querySelectorAll('[data-mode]').forEach(b => b.addEventListener('click', () => { mode = b.dataset.mode; build(); }));
+document.querySelectorAll('[data-theme-pick]').forEach(b => b.addEventListener('click', () => { theme = b.dataset.themePick; build(); }));
+grid.addEventListener('click', e => { const p = e.target.closest('[data-pick]'); if (p) { mode = p.dataset.pick; build(); } });
+build();
+})();
+</script>

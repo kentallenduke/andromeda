@@ -150,7 +150,7 @@ details._deferredActors = new Map();
 details._destroyedActors = new WeakSet();
 details._pages = new Map();
 details._undim = () => {};
-details._animationSettings = {disconnectObject() {}};
+details._stSettings = {disconnectObject() {}};
 details._isRevealing = () => false;
 details._heightState = a => ({height: a.height});
 details._restoreHeight = (a, state) => { a.height = state.height; };

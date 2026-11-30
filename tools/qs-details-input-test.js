@@ -63,6 +63,7 @@ class Actor extends Signals {
     get_children() { return [...this.children]; }
     get_parent() { return this.parent; }
     get_constraints() { return []; }
+    has_style_class_name(name) { return this.classes.has(name); }
     add_style_class_name(name) { this.classes.add(name); }
     remove_style_class_name(name) { this.classes.delete(name); }
     remove_all_transitions() {}
@@ -90,6 +91,7 @@ class QuickMenuToggle extends Actor {
 }
 class NMWirelessToggle extends QuickMenuToggle {}
 class BluetoothToggle extends QuickMenuToggle {}
+class PowerProfilesToggle extends QuickMenuToggle {}
 class SessionMode extends Signals {
     constructor() { super(); this.currentMode = 'user'; this.isLocked = false; }
     pushMode(mode) {
@@ -167,12 +169,18 @@ const base = {
         this.emit('open-state-changed', false);
         return true;
     }};
+class PopupMenuBase {}
+Object.assign(PopupMenuBase.prototype, base);
 class Menu extends Signals {
     constructor() {
         super();
         this.actor = new Actor({mapped: false, visible: false});
         this.box = new Actor();
         this.actor.add_child(this.box);
+        this._header = new Actor();
+        this._headerSubtitle = new Actor({text: '', visible: false});
+        this._header.add_child(this._headerSubtitle);
+        this.box.add_child(this._header);
         this._settingsActions = {};
         this.isOpen = false;
     }
@@ -185,6 +193,12 @@ class Menu extends Signals {
         this.actor.hide();
         this.emit('menu-closed');
         return true;
+    }
+    setHeaderSubtitle(text) {
+        this._headerSubtitle.text = text;
+        this._headerSubtitle.visible = !!text;
+        this._headerSubtitle.emit('notify::text');
+        this._headerSubtitle.emit('notify::visible');
     }
     destroy() {
         this.close({animate: false});
@@ -226,7 +240,7 @@ const QSDetails = new Function('GLib', 'Clutter', 'St', 'Main', 'PopupMenu', 'Qu
     source.slice(source.indexOf('export class QSDetails')).replace('export class', 'return class'))(
     GLib, Clutter, {BoxLayout: Actor, Label: class extends Actor { clutter_text = {}; }, Settings: {get: () => new Signals()},
         DirectionType: {TAB_FORWARD: 'forward', TAB_BACKWARD: 'backward'}}, Main,
-    {PopupMenuBase: {prototype: base}, PopupSeparatorMenuItem: class {}}, QuickMenuToggle, {QuickShareToggle: quickSharePage},
+    {PopupMenuBase, PopupSeparatorMenuItem: class {}}, QuickMenuToggle, {QuickShareToggle: quickSharePage},
     {stage, compositor: {get_laters: () => ({remove() {}})}});
 class InputDetails extends QSDetails {
     _button(_icon, _name, action) {
@@ -573,4 +587,79 @@ for (const inheritedOpen of [false, true]) {
     flush();
     assert(Main.modalCount === 0 && filters.size === 0, 'early open leaves no grab, filter or setup callback');
 }
-print('QS details input: PASS (one modal, pointer/keyboard focus, Escape/Back, outside press, lock, late items, teardown, re-enable walk)');
+
+for (const destroyPage of [false, true]) {
+    const {details: power, item: toggle, add} = fixture(PowerProfilesToggle);
+    const menu = toggle.menu;
+    const source = menu._headerSubtitle;
+    const page = power._pages.get(toggle);
+    const [, mirror] = menu.box.get_children();
+    const hasMirrorSignals = () => [...source.signals.values()].some(signal => signal.owner === mirror);
+    const st = power._stSettings;
+    const contrastClass = 'axb35-power-high-contrast';
+    const hasContrastSignal = () => [...st.signals.values()].some(signal => signal.name === 'notify::high-contrast');
+    assert(mirror.style_class === 'chromeos-details-subtitle' && !mirror.visible && hasMirrorSignals(),
+        'Power Mode starts with a hidden live-draw subtitle');
+    menu.setHeaderSubtitle('APU drawing 33 W now');
+    assert(mirror.visible && mirror.text === source.text && !menu._header.visible,
+        'showing the stock subtitle mirrors live draw while the stock header stays hidden');
+    menu.setHeaderSubtitle('APU drawing 46 W now');
+    assert(mirror.visible && mirror.text === 'APU drawing 46 W now', 'new readings update the same label');
+    source.visible = false;
+    source.emit('notify::visible');
+    assert(!mirror.visible && mirror.text === source.text, 'visibility is mirrored independently of text');
+    menu.setHeaderSubtitle('');
+    assert(!mirror.visible && mirror.text === '', 'clearing the stock subtitle hides and clears the mirror');
+
+    const other = add().item;
+    flush();
+    other.menu.setHeaderSubtitle('Other page subtitle');
+    assert([...power._pages.get(other).created].every(actor => actor.style_class !== 'chromeos-details-subtitle'),
+        'other generic pages never mirror the stock subtitle');
+    const setContrast = active => {
+        st.high_contrast = active;
+        st.emit('notify::high-contrast');
+    };
+    setContrast(true);
+    assert(menu.box.has_style_class_name(contrastClass) && !other.menu.box.has_style_class_name(contrastClass),
+        'High Contrast marks only the Power Mode page');
+    setContrast(false);
+    assert(!menu.box.has_style_class_name(contrastClass), 'turning off High Contrast clears the class');
+    setContrast(true);
+
+    menu.box.add_style_class_name('axb35-power-qs-menu');
+    const hint = new Actor();
+    hint.add_style_class_name('popup-menu-item');
+    hint.add_style_class_name('axb35-power-qs-hint');
+    QSDetails.prototype._styleTree.call(power, hint, page);
+    assert(!hint.has_style_class_name('chromeos-details-entry'), 'the Power Mode hint stays outside the profile pills');
+    hint.destroy();
+
+    const row = new Actor();
+    const icon = new Actor({y_align: Clutter.ActorAlign.START});
+    row._icon = icon;
+    row.add_child(icon);
+    menu.box.add_child(row);
+    const watts = new Actor();
+    watts.add_style_class_name('axb35-power-qs-watts');
+    row.add_child(watts);
+    QSDetails.prototype._styleTree.call(power, watts, page);
+    assert(icon.y_align === Clutter.ActorAlign.CENTER, 'a decorated profile icon is centered');
+    watts.destroy();
+    assert(icon.y_align === Clutter.ActorAlign.START, 'removing decoration restores the profile icon alignment');
+
+    if (destroyPage) {
+        toggle.destroy();
+        assert(!hasMirrorSignals() && !hasContrastSignal() && !menu.box.has_style_class_name(contrastClass),
+            'page teardown releases the mirror and High Contrast styling immediately');
+        flush();
+        assert(mirror.dead, 'retiring the page destroys the mirror');
+    }
+    power.destroy();
+    flush();
+    assert(!hasMirrorSignals() && mirror.dead && !hasContrastSignal() && !menu.box.has_style_class_name(contrastClass),
+        'disable destroys the mirror and clears the High Contrast hook and class');
+    assert(menu._header.visible, 'disable restores stock header visibility');
+    menu.setHeaderSubtitle('APU drawing 50 W now');
+}
+print('QS details input: PASS (focus, grabs, teardown, re-enable, Power Mode subtitle, contrast and icon alignment)');

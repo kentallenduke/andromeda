@@ -17,6 +17,8 @@ const LINKED = 'axb35-power-linked';
 const PERFORMANCE = 'power-profile-performance-symbolic';
 const BALANCED = 'power-profile-balanced-symbolic';
 const SHADOW = 'andromeda-soft-shadow';
+const SHADOW_BOUNDS = 'andromeda-soft-shadow-bounds';
+const SHADOW_FLATTEN = 'andromeda-soft-shadow-flatten';
 const SHELL = 'andromeda-shell';
 
 function column(styleClass) {
@@ -109,25 +111,112 @@ function addCard() {
     const container = new St.Widget({style_class: 'axb35-power-osd-container', layout_manager: new Clutter.BinLayout()});
     container.add_accessible_state(Atk.StateType.HORIZONTAL);
     container.add_constraint(new Layout.MonitorConstraint({index: Main.layoutManager.primaryIndex, work_area: true}));
-    const card = column('axb35-power-osd');
-    card.y_expand = true;
-    card.x_align = Clutter.ActorAlign.CENTER;
-    card.y_align = Clutter.ActorAlign.END;
-    const header = new St.BoxLayout({style_class: 'axb35-power-osd-header'});
-    header.add_accessible_state(Atk.StateType.HORIZONTAL);
-    header.add_child(new St.Icon({icon_name: 'application-x-firmware-symbolic', style_class: 'axb35-power-header-icon'}));
-    header.add_child(new St.Label({text: 'Power Mode', style_class: 'axb35-power-mode-title', y_align: Clutter.ActorAlign.CENTER}));
-    const label = new St.Label({text: 'POWER LIMIT · P-MODE', style_class: 'axb35-power-osd-label'});
-    const plain = makeMode(new St.BoxLayout({style_class: 'axb35-power-osd-mode'}), false).row;
-    const active = makeMode(new St.BoxLayout({style_class: 'axb35-power-osd-mode'}), true).row;
-    const hint = new St.BoxLayout({style_class: 'axb35-power-hint'});
-    hint.add_accessible_state(Atk.StateType.HORIZONTAL);
-    addHint(hint, 'Follows the P-MODE button on the front.');
-    for (const child of [header, label, plain, active, hint])
+    const card = new St.BoxLayout({style_class: 'axb35-power-osd', x_expand: true, y_expand: true,
+        x_align: Clutter.ActorAlign.END, y_align: Clutter.ActorAlign.START,
+        offscreen_redirect: Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY});
+    card.add_accessible_state(Atk.StateType.HORIZONTAL);
+    const icon = new St.Icon({icon_name: PERFORMANCE, style_class: 'axb35-power-osd-icon',
+        y_align: Clutter.ActorAlign.CENTER});
+    const labels = column(null);
+    labels.y_align = Clutter.ActorAlign.CENTER;
+    const title = new St.Label({text: 'Performance', style_class: 'axb35-power-osd-title'});
+    const subtitle = new St.Label({text: '120 W limit · APU 33 W now', style_class: 'axb35-power-osd-subtitle axb35-power-muted'});
+    labels.add_child(title);
+    labels.add_child(subtitle);
+    const button = new St.Icon({icon_name: 'input-gaming-symbolic', style_class: 'axb35-power-osd-button',
+        y_align: Clutter.ActorAlign.CENTER});
+    for (const child of [icon, labels, button])
         card.add_child(child);
     container.add_child(card);
     Main.layoutManager.uiGroup.add_child(container);
-    return {container, card, label, plain, active, hint};
+    return {container, card, icon, title, subtitle};
+}
+
+function addPowerPage() {
+    const box = column('quick-toggle-menu chromeos-details chromeos-details-generic axb35-power-qs-menu');
+    box.x_expand = false;
+    const section = new PopupMenu.PopupMenuSection();
+    section.box.add_accessible_state(Atk.StateType.VERTICAL);
+    box.add_child(section.box);
+    const rows = [false, true].map(active => {
+        const item = new PopupMenu.PopupImageMenuItem(active ? 'Performance' : 'Balanced',
+            active ? PERFORMANCE : BALANCED, {style_class: active
+                ? 'chromeos-details-entry chromeos-details-connected group-last'
+                : 'chromeos-details-entry group-first'});
+        item._icon.y_align = Clutter.ActorAlign.CENTER;
+        item.setOrnament(active ? PopupMenu.Ornament.CHECK : PopupMenu.Ornament.NONE);
+        const labels = column(null);
+        labels.y_align = Clutter.ActorAlign.CENTER;
+        item.insert_child_below(labels, item.label);
+        item.remove_child(item.label);
+        labels.add_child(item.label);
+        const subtitle = new St.Label({text: active ? 'Up to 120 W, fans louder' : 'Up to 85 W',
+            style_class: 'axb35-power-qs-subtitle axb35-power-muted'});
+        labels.add_child(subtitle);
+        const watts = new St.Label({text: active ? '120 W' : '85 W',
+            style_class: 'axb35-power-qs-watts axb35-power-muted', y_align: Clutter.ActorAlign.CENTER});
+        item.add_child(watts);
+        section.addMenuItem(item);
+        return {item, subtitle, watts};
+    });
+    Main.layoutManager.uiGroup.add_child(box);
+    return {box, section, rows};
+}
+
+async function checkPowerHint(toggle, check, until, paintFrame) {
+    if (GLib.getenv('GSETTINGS_BACKEND') !== 'keyfile')
+        throw new Error('The Power Mode hint probe requires the isolated keyfile backend');
+    const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+    const a11y = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.interface'});
+    const savedScheme = desktop.get_value('color-scheme');
+    const savedContrast = a11y.get_value('high-contrast');
+    const {box, _headerSubtitle: source} = toggle.menu;
+    const savedSubtitle = {text: source.text, visible: source.visible};
+    const {uiGroup} = Main.layoutManager;
+    const hint = new PopupMenu.PopupMenuItem('Follows the P-MODE button on the front of the PC.',
+        {reactive: false, can_focus: false, style_class: 'axb35-power-qs-hint'});
+    hint.add_accessible_state(Atk.StateType.HORIZONTAL);
+    hint.label.add_style_class_name('axb35-power-muted');
+    hint.insert_child_below(new St.Icon({icon_name: 'input-gaming-symbolic',
+        style_class: 'axb35-power-qs-hint-icon', y_align: Clutter.ActorAlign.CENTER}), hint.label);
+    const contrastClass = 'axb35-power-high-contrast';
+    const ink = actor => actor.get_theme_node().get_foreground_color().to_string();
+    const checkHint = scheme => {
+        const fill = hint.get_theme_node().get_background_color();
+        check(`AXB35 Power: ${scheme} QA hint has a transparent background and no pill class`,
+            fill.alpha === 0 && !hint.has_style_class_name('chromeos-details-entry'), fill.to_string());
+    };
+    try {
+        await until('stock Power Mode has a details page', () => box.has_style_class_name('chromeos-details'));
+        box.add_style_class_name('axb35-power-qs-menu');
+        toggle._profileSection.addMenuItem(hint);
+        source.set({text: 'APU drawing 33 W now', visible: true});
+        const mirror = box.get_children().find(child => child.has_style_class_name?.('chromeos-details-subtitle'));
+        await paintFrame();
+        checkHint('palette');
+        check('AXB35 Power: QA hint uses the 9.375pt subtitle font size',
+            hint.label.get_theme_node().get_font().get_size() === mirror?.get_theme_node().get_font().get_size());
+        check('AXB35 Power: live draw updates the mirror while the stock header stays hidden',
+            mirror?.visible && mirror.text === source.text && !toggle.menu._header.visible);
+
+        a11y.set_boolean('high-contrast', true);
+        for (const scheme of ['dark', 'light']) {
+            desktop.set_string('color-scheme', `prefer-${scheme}`);
+            await until(`${scheme} High Contrast is active`, () => box.has_style_class_name(contrastClass) &&
+                uiGroup.has_style_class_name(`andromeda-static-${scheme}`));
+            await paintFrame();
+            checkHint(`static ${scheme}`);
+            check(`AXB35 Power: ${scheme} High Contrast live draw uses full page ink`, mirror && ink(mirror) === ink(box));
+        }
+    } finally {
+        hint.destroy();
+        box.remove_style_class_name('axb35-power-qs-menu');
+        source.set(savedSubtitle);
+        desktop.set_value('color-scheme', savedScheme);
+        a11y.set_value('high-contrast', savedContrast);
+    }
+    await until('the page tracks the restored High Contrast setting', () =>
+        box.has_style_class_name(contrastClass) === savedContrast.get_boolean());
 }
 
 export async function axb35PowerLook(ext, check, {
@@ -145,7 +234,7 @@ export async function axb35PowerLook(ext, check, {
         .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
     const [pointerX, pointerY] = global.get_pointer();
     const {uiGroup} = Main.layoutManager;
-    let restoreScale, fake, osd;
+    let restoreScale, fake, osd, volume, qa;
     let enabled = true;
     try {
         if (requestedScale !== 1)
@@ -277,26 +366,82 @@ export async function axb35PowerLook(ext, check, {
             ornamentWidth === 0 && near(iconLeft, 8), {ornamentWidth, iconLeft, uiScale});
         const settingsRadius = settings.get_theme_node().get_border_radius(St.Corner.TOPLEFT);
         check('AXB35 Power: settings row has a pill radius', near(settingsRadius, 999), {settingsRadius, uiScale});
-        const menuSurface = fill(menu.box);
         menu.close({animate: false});
         await until('menu closes', () => !menu.actor.visible);
 
         osd = addCard();
+        const osdFeature = await featureReady(ext, 'osd');
+        volume = osdFeature._windows[Main.layoutManager.primaryIndex];
+        volume.show(Gio.ThemedIcon.new('audio-volume-medium-symbolic'), null, 0.5);
         await paintFrame();
-        check('AXB35 Power: uiGroup scopes the front-button card while enabled', uiGroup.has_style_class_name(SHELL));
-        check('AXB35 Power: the card and its mode pills use the menu palette',
-            osd.card.mapped && fill(osd.card) === menuSurface &&
-            fill(osd.active) === expected(primary) && fill(osd.plain) === expected(tile),
-            {card: fill(osd.card), menuSurface, active: fill(osd.active), primary, plain: fill(osd.plain), tile});
-        const cardBottomGap = osd.container.allocation.get_height() - osd.card.allocation.y2;
-        check('AXB35 Power: the card sits 12px above the work-area bottom', near(cardBottomGap, 12),
-            {cardBottomGap, uiScale});
-        const cardRowGap = osd.active.allocation.y1 - osd.plain.allocation.y2;
-        const beforeCardModes = osd.plain.allocation.y1 - osd.label.allocation.y2;
-        const afterCardModes = osd.hint.allocation.y1 - osd.active.allocation.y2;
-        check('AXB35 Power: the card keeps 4px between pills and 10px between blocks',
-            near(cardRowGap, 4) && near(beforeCardModes, 10) && near(afterCardModes, 10),
-            {cardRowGap, beforeCardModes, afterCardModes, uiScale});
+        const placement = () => {
+            const node = osd.container.get_theme_node();
+            return ['x', 'y'].map(axis => node.lookup_double(`-axb35-osd-${axis}-align`, false));
+        };
+        const [[hasX, xAlign], [hasY, yAlign]] = placement();
+        check('AXB35 Power: the uiGroup scope supplies both S1 placement properties',
+            uiGroup.has_style_class_name(SHELL) && hasX && hasY && xAlign === 1 && yAlign === 0, {xAlign, yAlign});
+        check('AXB35 Power: the S1 pill shares the volume surface and soft shadow and has a primary icon circle',
+            osd.card.mapped && fill(osd.card) === fill(volume.actor) && fill(osd.icon) === expected(primary) &&
+            !osd.card.get_theme_node().get_box_shadow() &&
+            osd.card.get_effect(SHADOW)?._radius === 28 && volume.actor.get_effect(SHADOW)?._radius === 28,
+            {card: fill(osd.card), volume: fill(volume.actor), icon: fill(osd.icon), primary});
+        const rtl = osd.card.get_text_direction() === Clutter.TextDirection.RTL;
+        const cardWidth = osd.card.allocation.get_width();
+        const cardHeight = osd.card.allocation.get_height();
+        const volumeWidth = volume.actor.allocation.get_width();
+        const [cardX, cardY] = osd.card.get_transformed_position();
+        const [volumeX, volumeY] = volume.actor.get_transformed_position();
+        const endOffset = rtl ? cardX - volumeX : cardX + cardWidth - volumeX - volumeWidth;
+        check('AXB35 Power: S1 is at least 340×56 and aligns with the volume OSD',
+            Math.abs(endOffset) <= 1 && Math.abs(cardY - volumeY) <= 1 &&
+            (textScale === 1 ? near(cardWidth, 340) && near(cardHeight, 56)
+                : cardWidth >= 340 * uiScale && cardHeight >= 56 * uiScale) &&
+            near(osd.icon.allocation.get_width(), 40) && near(osd.icon.allocation.get_height(), 40) &&
+            !osd.title.clutter_text.get_layout().is_ellipsized() && !osd.subtitle.clutter_text.get_layout().is_ellipsized(),
+            {cardWidth, cardHeight, cardY, volumeY, endOffset, uiScale, textScale});
+        volume.hide(true);
+        volume = null;
+
+        osd.card.opacity = 150;
+        await paintFrame();
+        const effects = (osd.card.get_effects() ?? []).map(effect => effect.name);
+        const boundsIndex = effects.indexOf(SHADOW_BOUNDS);
+        const flatten = osd.card.get_effect(SHADOW_FLATTEN);
+        check('AXB35 Power: S1 fades with shadow bounds before its flatten effect',
+            osd.card.get_offscreen_redirect() === 0 && flatten?.enabled && boundsIndex >= 0 &&
+            effects[boundsIndex + 1] === SHADOW_FLATTEN && effects[boundsIndex + 2] === SHADOW, effects);
+        osd.card.opacity = 255;
+        check('AXB35 Power: S1 shadow flatten is disabled at full opacity', flatten?.enabled === false);
+
+        qa = addPowerPage();
+        await paintFrame();
+        const [plainQA, activeQA] = qa.rows;
+        const qaGap = activeQA.item.allocation.y1 - plainQA.item.allocation.y2;
+        check('AXB35 Power: QA uses separate 60px pills with a 4px gap and no hairlines or ornament width',
+            near(qaGap, 4) && qa.rows.every(({item}) => {
+                const node = item.get_theme_node();
+                return (textScale === 1 ? near(item.allocation.get_height(), 60) : item.allocation.get_height() >= 60 * uiScale) &&
+                    Object.values(St.Corner).filter(n => typeof n === 'number').every(corner => near(node.get_border_radius(corner), 30)) &&
+                    node.get_border_width(St.Side.TOP) === 0 && !node.get_box_shadow() &&
+                    item._ornamentIcon.allocation.get_width() === 0;
+            }), {qaGap, uiScale, textScale});
+        check('AXB35 Power: QA uses tile and primary fills with 40px icon circles and trailing watts ink',
+            fill(plainQA.item) === expected(tile) && fill(activeQA.item) === expected(primary) &&
+            qa.rows.every(({item, watts}) => near(item._icon.allocation.get_width(), 40) &&
+                near(item._icon.allocation.get_height(), 40) &&
+                watts.get_theme_node().get_foreground_color().to_string() ===
+                    item.get_theme_node().get_foreground_color().to_string()),
+            {plain: fill(plainQA.item), tile, active: fill(activeQA.item), primary});
+        qa.section.box.add_style_class_name('axb35-power-high-contrast');
+        await paintFrame();
+        check('AXB35 Power: QA restores full row ink for High Contrast subtitles',
+            qa.rows.every(({item, subtitle}) => subtitle.get_theme_node().get_foreground_color().to_string() ===
+                item.get_theme_node().get_foreground_color().to_string()));
+        qa.box.destroy();
+        qa = null;
+        await checkPowerHint(toggle, check, until, paintFrame);
+        await colors.whenIdle();
 
         button.add_style_class_name(LINKED);
         await until('stock icon suppressed before removing the button', () => !stock.visible);
@@ -329,6 +474,9 @@ export async function axb35PowerLook(ext, check, {
             fake.icon.icon_name === PERFORMANCE && fake.icon.get_parent() === fake.content);
         check('AXB35 Power: Andromeda disable removes its resting shadow and uiGroup scope',
             !fake.menu.box.get_effect(SHADOW) && !uiGroup.has_style_class_name(SHELL));
+        check('AXB35 Power: Andromeda disable removes S1 placement and effects and restores its redirect',
+            placement().every(([found]) => !found) && [SHADOW, SHADOW_BOUNDS, SHADOW_FLATTEN].every(name =>
+                !osd.card.get_effect(name)) && osd.card.get_offscreen_redirect() === Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY);
         osd.container.destroy();
         osd = null;
         stateObj.enable();
@@ -341,6 +489,8 @@ export async function axb35PowerLook(ext, check, {
         if (fake?.menu.isOpen)
             fake.menu.close({animate: false});
         fake?.button.destroy();
+        qa?.box.destroy();
+        volume?.hide(true);
         osd?.container.destroy();
         toggle.set(saved);
         if (!enabled) {

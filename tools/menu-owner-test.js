@@ -19,14 +19,14 @@ class Actor {
     connectObject(...args) {
         const owner = args.pop();
         for (let i = 0; i < args.length; i += 2) {
-            assert(['notify::style-class', 'destroy'].includes(args[i]), `valid actor signal: ${args[i]}`);
+            assert(['notify::style-class', 'destroy', 'child-added', 'child-removed'].includes(args[i]), `valid actor signal: ${args[i]}`);
             this.signals.push({name: args[i], callback: args[i + 1], owner});
         }
     }
     disconnectObject(owner) { this.signals = this.signals.filter(signal => signal.owner !== owner); }
-    emit(name) {
+    emit(name, ...args) {
         for (const {callback} of [...this.signals].filter(signal => signal.name === name))
-            callback(this);
+            callback(this, ...args);
     }
     has_style_class_name(name) { return this.classes.has(name); }
     add_style_class_name(name) {
@@ -35,15 +35,24 @@ class Actor {
     remove_style_class_name(name) {
         if (this.classes.delete(name)) this.emit('notify::style-class');
     }
-    add_child(child) { this.children.push(child); child.parent = this; }
+    add_child(child) { this.children.push(child); child.parent = this; this.emit('child-added', child); }
+    remove_child(child) {
+        this.children.splice(this.children.indexOf(child), 1);
+        child.parent = null;
+        this.emit('child-removed', child);
+    }
+    get_effect(name) { return name === 'andromeda-soft-shadow' ? this.shadow ?? null : null; }
+    get_offscreen_redirect() { return this.offscreenRedirect; }
+    set_offscreen_redirect(redirect) { this.offscreenRedirect = redirect; }
     get_parent() { return this.parent ?? null; }
     get_children() { return [...this.children]; }
     contains(actor) { return this === actor || this.children.some(child => child.contains(actor)); }
     destroy() {
         this.emit('destroy');
-        for (const child of this.children)
+        for (const child of [...this.children])
             child.destroy();
         this.signals = [];
+        this.parent?.remove_child(this);
         this.disposed = true;
     }
 }
@@ -233,14 +242,44 @@ const oldMenu = new Menu(earlyChild);
 uiGroup.add_child(oldMenu.actor);
 oldMenu.box.add_style_class_name('andromeda-unified-menu');
 let hairlines = 0;
+const automaticForOpacity = 1;
+function makeOsd(shadow = null) {
+    const container = new Actor('axb35-power-osd-container');
+    const card = new Actor('axb35-power-osd');
+    card.shadow = shadow;
+    card.set_offscreen_redirect(automaticForOpacity);
+    container.add_child(card);
+    uiGroup.add_child(container);
+    return {container, card};
+}
+const earlyOsd = makeOsd();
 const UnifiedMenus = new Function('Main', 'St', 'PopupMenu', 'MenuOwner', 'isForeignMenu', 'PANEL_CLASSES',
     'isLightShell', 'usesStaticColors', 'connectShellStyle', 'disconnectShellStyle', 'addDeviceHairline', 'removeDeviceHairline',
+    'addSoftShadow', 'removeSoftShadow',
     `${plain(read('lib/unifiedMenus.js'))}\nreturn UnifiedMenus;`)(Main, {Widget: Actor}, PopupMenu,
     MenuOwner, isForeignMenu, PANEL_CLASSES, () => true, () => false, () => {}, () => {},
-    actor => { actor.hairline = true; hairlines++; }, actor => { actor.hairline = false; hairlines--; });
+    actor => { actor.hairline = true; hairlines++; }, actor => { actor.hairline = false; hairlines--; },
+    (actor, params) => (actor.shadow = params), actor => {
+        assert(!actor.disposed, 'never remove an effect from a disposed actor');
+        actor.shadow = null;
+    });
 const originalOpen = Menu.prototype.open;
 const unified = new UnifiedMenus({uuid: own});
 unified.enable();
+const lateOsd = makeOsd();
+const ownShadow = {radius: 12};
+const foreignOsd = makeOsd(ownShadow);
+assert([earlyOsd, lateOsd].every(({card}) => card.shadow?.radius === 28 && card.shadow.flatten &&
+    card.get_offscreen_redirect() === 0), 'flatten each Power OSD fade with the shadow in the paint bounds');
+assert(foreignOsd.card.shadow === ownShadow && foreignOsd.card.get_offscreen_redirect() === automaticForOpacity,
+    'preserve an OSD with an existing shadow and redirect');
+uiGroup.remove_child(lateOsd.container);
+assert(!lateOsd.card.shadow && !lateOsd.card.signals.length && lateOsd.card.get_offscreen_redirect() === automaticForOpacity,
+    'detaching a Power OSD releases its effect and watcher and restores its redirect');
+uiGroup.add_child(lateOsd.container);
+assert(lateOsd.card.shadow?.flatten && lateOsd.card.get_offscreen_redirect() === 0,
+    'reattaching a Power OSD restores the shadow flatten');
+lateOsd.container.destroy();
 assert(oldMenu.box.has_style_class_name('andromeda-foreign-menu') &&
     !oldMenu.box.has_style_class_name('andromeda-unified-menu'), 'discovery finds pre-enabled foreign menu');
 const stock = new Menu();
@@ -290,6 +329,9 @@ assert(!andromeda.box.has_style_class_name('andromeda-unified-menu') &&
 const dying = new Menu(); dying.open(); dying.actor.destroy();
 const capturedOpen = Menu.prototype.open;
 unified.disable();
+assert(!earlyOsd.card.shadow && !earlyOsd.card.signals.length && earlyOsd.card.get_offscreen_redirect() === automaticForOpacity &&
+    foreignOsd.card.shadow === ownShadow && !uiGroup.signals.length,
+    'disable releases owned OSD shadows and watchers and restores their redirects');
 assert(Menu.prototype.open === originalOpen && BaseMenu.prototype.addMenuItem === originalAdd &&
     Panel.prototype.addToStatusArea === originalPanel, 'all hooks restored');
 assert(oldMenu.box.has_style_class_name('andromeda-unified-menu') &&

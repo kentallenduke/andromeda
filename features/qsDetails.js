@@ -131,8 +131,8 @@ export class QSDetails {
         this._deferredActors = new Map();
         this._destroyedActors = new WeakSet();
         this._menuDestroyed = false;
-        this._animationSettings = St.Settings.get();
-        this._animationSettings.connectObject('notify::enable-animations', () => this._settleMotion(),
+        this._stSettings = St.Settings.get();
+        this._stSettings.connectObject('notify::enable-animations', () => this._settleMotion(),
             'notify::reduced-motion', () => this._settleMotion(), this);
         this._menuDestroyId = menu.actor.connect('destroy', () => {
             this._menuDestroyed = true;
@@ -448,6 +448,8 @@ export class QSDetails {
         this._watchDeferredActor(menu.actor);
         this._watchDeferredActor(item._menuButton);
         this._pages.set(item, page);
+        if (item.constructor.name === 'PowerProfilesToggle' && menu._headerSubtitle)
+            this._mirrorPowerSubtitle(page);
         this._guardSeparators(menu, page);
         const setSettingsVisibility = menu._setSettingsVisibility;
         menu._setSettingsVisibility = visible => {
@@ -514,6 +516,42 @@ export class QSDetails {
         for (const owned of created)
             this._ownCreated(page, owned);
         this._styleTree(menu.box, page);
+    }
+
+    _mirrorPowerSubtitle(page) {
+        const {menu} = page;
+        const source = menu._headerSubtitle;
+        const label = new St.Label({style_class: 'chromeos-details-subtitle'});
+        label.clutter_text.line_wrap = true;
+        const sync = () => {
+            label.text = source.text;
+            label.visible = source.visible;
+        };
+        sync();
+        // Below the header so readings can appear without moving the title.
+        menu.box.insert_child_at_index(label, 1);
+        page.created.add(label);
+        source.connectObject('notify::text', sync, 'notify::visible', sync, label);
+        this._scope(page, [source, label], dying => {
+            if (dying !== source)
+                source.disconnectObject(label);
+        });
+
+        const {box} = menu;
+        const contrastClass = 'axb35-power-high-contrast';
+        const hadContrastClass = box.has_style_class_name(contrastClass);
+        const owner = {};
+        const syncContrast = () => {
+            const highContrast = hadContrastClass || this._stSettings.high_contrast;
+            box[highContrast ? 'add_style_class_name' : 'remove_style_class_name'](contrastClass);
+        };
+        this._stSettings.connectObject('notify::high-contrast', syncContrast, owner);
+        syncContrast();
+        this._scope(page, [box], dying => {
+            this._stSettings.disconnectObject(owner);
+            if (!dying && !hadContrastClass)
+                box.remove_style_class_name(contrastClass);
+        });
     }
 
     _unmanagePage(page) {
@@ -3070,7 +3108,8 @@ export class QSDetails {
     }
 
     _styleTree(actor, page) {
-        if (page?.dead || this._styled.has(actor) || actor.has_style_class_name?.('andromeda-focus-popup-item'))
+        if (page?.dead || this._styled.has(actor) || actor.has_style_class_name?.('andromeda-focus-popup-item') ||
+            actor.has_style_class_name?.('axb35-power-qs-hint'))
             return;
         this._styled.add(actor);
         this._watched.add(actor);
@@ -3117,6 +3156,19 @@ export class QSDetails {
         }
         if (!actor._network || !actor.has_style_class_name('nm-network-item'))
             this._decorateRow(actor);
+        // A decorated stock profile icon needs a centered allocation for its circle.
+        if (actor.has_style_class_name?.('axb35-power-qs-watts') &&
+            page?.menu.box.has_style_class_name('axb35-power-qs-menu')) {
+            const icon = actor.get_parent()?._icon;
+            if (icon) {
+                const align = icon.y_align;
+                icon.y_align = Clutter.ActorAlign.CENTER;
+                this._scope(page, [actor, icon], dying => {
+                    if (dying !== icon)
+                        icon.y_align = align;
+                });
+            }
+        }
         this._groupRows(actor.get_parent());
         for (const child of actor.get_children())
             this._styleTree(child, page);
@@ -3128,7 +3180,7 @@ export class QSDetails {
             Clutter.Event.remove_filter(this._eventFilter);
             this._eventFilter = null;
         }
-        this._animationSettings.disconnectObject(this);
+        this._stSettings.disconnectObject(this);
         this._stopTransition();
         for (const page of this._pages.values())
             this._stopView(page);

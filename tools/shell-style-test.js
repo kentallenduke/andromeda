@@ -156,8 +156,8 @@ flush();
 assert.equal(sources.size + settings.signals.length + session.signals.length, 0);
 
 // Exercise the real uiGroup class lifecycle with the shared helper.
-class Widget {
-    constructor() { this.classes = new Set(); this.styleChanges = 0; }
+class Widget extends Signals {
+    constructor() { super(['child-added', 'child-removed']); this.classes = new Set(); this.styleChanges = 0; }
     has_style_class_name(name) { return this.classes.has(name); }
     add_style_class_name(name) { this.styleChanges++; this.classes.add(name); }
     remove_style_class_name(name) { this.styleChanges++; this.classes.delete(name); }

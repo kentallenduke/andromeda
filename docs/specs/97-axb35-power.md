@@ -264,3 +264,79 @@ The same `power-mode` definition and `IconOverlay` play on the companion's top-b
   the later details walk.)
 - Live (owed logout check): click each mode in the AXB35 menu and in Quick Settings; the bar icon and the
   tile play B2; with Reduced Motion on, they switch with no motion.
+
+## Rev 4 (2026-11-29): S1 pill OSD and the QA Power Mode page
+**Logout check of Rev 3 (user, 11-29 evening):** the mode rows in the AXB35 menu did nothing, nothing animated, and
+the Quick Settings Power Mode page didn't look like Q2. Cause of the first two: the companion's EC write sent
+garbage (GJS `write_all_async` with a `Uint8Array`), so no mode ever changed; fixed in the companion (its
+SPEC Rev 4 §1). The Rev 3 motion itself plays (nested shell, EC changed from outside). Going into Power
+Saver never animates: `lib/powerSaver.js` turns animations off there, by design.
+**User picks:** the front-button card was too big; slim OSD **S1 Mode pill**
+([97-axb35-power-osd-mockups.html](97-axb35-power-osd-mockups.html), https://claude.ai/artifact/X62VUBqM7RiSJyi2GPPNCf)
+and the Power Mode page **QA, Q2 pills as approved**
+([97-axb35-power-qs-mockups.html](97-axb35-power-qs-mockups.html), https://claude.ai/artifact/5MdDnPCktJfk94P1ubzE22).
+Companion side: AXB35 Power `docs/SPEC.md` Rev 4 (the card becomes one horizontal row
+`axb35-power-osd-icon` / `axb35-power-osd-title` + `axb35-power-osd-subtitle` / `axb35-power-osd-button`;
+placement custom properties `-axb35-osd-x-align` / `-axb35-osd-y-align` on `.axb35-power-osd-container`;
+`axb35-power-qs-menu` on the Power Mode menu box, `axb35-power-qs-watts` per item, `axb35-power-qs-hint-icon`,
+live draw updated on the stock menu header subtitle actor from an idle). The Rev 2 E1 card classes
+(`axb35-power-osd-header`, `-osd-label`, `-osd-mode`) are gone: delete their rules (static and palette).
+
+### 1. S1 pill (`stylesheet.css` static + `features/dynamicColor.js` palette)
+Same family as Andromeda's volume OSD (spec 04): same surface colors as `.chromeos-osd` in both schemes, static
+and palette (reuse its roles; no separate "menu surface" any more), and the same shadow treatment as the volume
+OSD (check what it really paints; don't add a blurred box-shadow if it has none).
+- `.andromeda-shell .axb35-power-osd-container { -axb35-osd-x-align: 1; -axb35-osd-y-align: 0; }`: top end of
+  the work area, like the volume OSD. Card margins: top 8px, end 24px (`margin-right`, and `margin-left` under
+  `:rtl`), bottom 0; check the volume OSD's real offsets in `features/osd.js`/CSS and match them exactly.
+- Card: `border-radius: 28px`, `min-height` so the pill is 56 px tall with 8px vertical padding, padding
+  `8px 16px 8px 8px` (`:rtl` mirrored), spacing 12px, `min-width` so it is 340 px wide at rest (St `width` is the
+  content box: subtract the padding). Large Text grows it.
+- `.axb35-power-osd-icon`: a 40×40 circle (`border-radius: 20px`, `icon-size: 20px`, padding so the glyph
+  centers), `primary` fill with `onPrimary` glyph (static: the accent / accent fg).
+- `.axb35-power-osd-title`: 11.25pt (15 px) 600. `.axb35-power-osd-subtitle`: 9.375pt (12.5 px) 400 `textVariant`,
+  tabular figures if St allows (`font-feature-settings: "tnum"`).
+- `.axb35-power-osd-button`: `icon-size: 18px`, `textVariant` color.
+- Andromeda's `osd.js` must not touch this card (unchanged).
+
+### 2. QA: the Power Mode details page (`features/qsDetails.js`, `stylesheet.css`, `features/dynamicColor.js`)
+Scope everything to `.quick-toggle-menu.chromeos-details.axb35-power-qs-menu` so other detail pages and the
+Power Mode page without the companion (or unlinked) keep today's look.
+- **Pills:** each profile item is its own pill, `border-radius: 30px`, `min-height: 60px`, padding `0 18px 0 10px`
+  (`:rtl` mirrored), 4 px between pills, no hairlines or joined-list corners (find what draws them on
+  `chromeos-details-entry` rows and switch it off for this page only). Inactive = the details page's tile color;
+  the current profile = `primary` with `onPrimary` text (as today). No check ornament width.
+- **Icon circle:** the item's `.popup-menu-icon` becomes a 40×40 circle, `icon-size: 20px`; inactive circle =
+  `onSurface` at 7% (the mockup's `--qs-circle`), active = `onPrimary` at 16%.
+- **Text:** title 10.875pt (14.5 px) 600; `.axb35-power-qs-subtitle` 9.375pt 400 at 82% of the row's text color
+  (`onPrimary` on the active pill). `.axb35-power-qs-watts` 10.125pt (13.5 px) 600, same color as the title,
+  trailing, centered vertically.
+- **Hint:** `.axb35-power-qs-hint` padding `2px 12px`, spacing 8px, `textVariant` 9.375pt; the hint icon 16px
+  in the same color.
+- **Header subtitle (live draw):** the page's header (built in `qsDetails.js`, which hides the stock
+  `menu._header`) shows the stock header's subtitle under the title for the Power Mode page: mirror
+  `menu._headerSubtitle`'s `text` and `visible` into a `chromeos-details-subtitle`-styled label (create it with
+  the page, bind with `bind_property` or `notify::text`/`notify::visible`, cleaned up with the page). Only for
+  `PowerProfilesToggle`; other pages unchanged. The title stays where it is when the subtitle is hidden
+  (no jump when the first reading arrives is acceptable: the subtitle appears below the title).
+- Both schemes, static and palette; check High Contrast keeps full-contrast text (the companion's
+  `axb35-power-high-contrast` class).
+
+### Checks
+- `tools/run-unit-tests.sh && tools/lint.sh`.
+- Probe `axb35PowerLook`: replace the fake E1 card with the S1 card (`axb35-power-osd-container` >
+  `axb35-power-osd` > icon, title, subtitle, button); check the card background equals the volume OSD's,
+  the icon circle is primary, the container's theme node returns x 1 / y 0 for the two custom properties
+  while enabled and nothing after disable. Add a fake Power Mode page: a `quick-toggle-menu chromeos-details
+  axb35-power-qs-menu` box with two entries (one active) carrying `axb35-power-qs-watts`: pills have radius 30
+  scaled, the active one is primary, no hairline actor is visible. s1, s1667, s2 and Large Text.
+- Check the S1 shadow during a fade, the transparent Power Mode hint, and full-contrast live draw with High Contrast on.
+- The S1 pill and volume OSD can appear in the same corner at the same time. This rare overlap is acceptable.
+- Known limit with the taskbar docked on the trailing edge. The S1 pill is inset from the work area and the
+  volume OSD is inset from the monitor edge, so the two insets differ.
+- Nested shell with the real companion (`tools/hw-nested.sh --with-ext ../axb35-power`, `NESTED_SCALE=1.6666667`):
+  the S1 pill at the top end (show it via the controller's `_osd.show()`), the Power Mode page; compare with the
+  mockups at logical size.
+- Live (logout check): the AXB35 menu's mode rows change the EC (top-bar icon plays B2, except into Power
+  Saver); the QS Power Mode pills match QA with the live draw in the header; pressing P-MODE shows the S1 pill
+  top right.
