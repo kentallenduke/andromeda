@@ -213,7 +213,7 @@ console.log('app drawer: installed-change actor reuse, app addition/removal and 
         }
     }
 }
-const methods = ['open', 'close', 'disable', '_prepareOpen', '_onGrabRevoked', '_setWindowsHiddenFromPick', '_releaseGrab',
+const methods = ['toggle', 'open', 'close', 'disable', '_prepareOpen', '_onGrabRevoked', '_setWindowsHiddenFromPick', '_releaseGrab',
     '_capturedEvent', '_setLauncherMonitor', '_hide', '_stopAnimation', '_animate', '_setOpenProgress', 'endGesture',
     '_handleEvent', '_handlePress', '_cancelHandleDrag', '_clipSheet', '_setSheetTranslation', '_setGestureProgress', '_prepareSurface', '_finishSurfaceWarm', '_releaseSurface', '_waitForPaint']
     .map(name => source.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]).join('\n');
@@ -377,8 +377,7 @@ settings.slow_down_factor = 1;
             callback();
         }
     };
-    const open = () => {
-        const d = drawer();
+    const open = (d = drawer()) => {
         delete d._prepareOpen;
         d.isOpen = false;
         Object.assign(d, {_windowsHiddenFromPick: false, launcherMonitor: -1, _syncSearchState() {}, _position() {},
@@ -463,7 +462,8 @@ settings.slow_down_factor = 1;
     const escape = {type: () => eventTypes.KEY_PRESS, get_key_symbol: () => cl.KEY_Escape, get_state: () => 0};
     const pill = new Actor(), icon = new Actor();
     const taskbar = {getBarActor: () => ({contains: actor => actor === pill || actor === icon,
-        launcher: {contains: actor => actor === pill}}), getPreviewsActor: () => null, setLauncherExpanded() {}};
+        launcher: {contains: actor => actor === pill}}), getPreviewsActor: () => null,
+        setLauncherExpanded() {}, syncVisibility() {}};
     {
         const d = open();
         d._taskbar = taskbar;
@@ -501,7 +501,8 @@ settings.slow_down_factor = 1;
         d.close(false);
         checkRestored();
     }
-    const outsidePresses = [
+    const closeEvents = [
+        [null, 'the launcher pill'],
         [escape, 'Escape'],
         [press(new Actor(uiGroup, true)), 'an outside press'],
         [press(popupItem({_sourceActor: statusButton, _delegate: {sourceActor: statusButton}})), 'an unrelated popup press'],
@@ -509,31 +510,55 @@ settings.slow_down_factor = 1;
         [press(new Actor(topBar), 100, 200), 'a press on a non-reactive top-bar box within the sheet bounds'],
         [press(new Actor(new Button(topBar), true)), 'a press within a non-reactive top-bar button'],
     ];
-    for (const [event, description] of outsidePresses) {
-        const drawer = open();
-        drawer._taskbar = {getBarActor: () => null, getPreviewsActor: () => null, setLauncherExpanded() {}};
+    const taskbarSource = read('features/taskbar.js');
+    const taskbarMethod = name => taskbarSource.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0];
+    const {setLauncherExpanded} = new Function(`return {${taskbarMethod('setLauncherExpanded')}};`)();
+    const {syncVisibility} = new Function('Main', 'global', 'GLib', `return {${taskbarMethod('syncVisibility')}};`)(
+        {...main, layoutManager: {monitors: [{}]}}, {...shellGlobal, get_pointer: () => [-1, -1]},
+        {get_monotonic_time: () => 1});
+    for (const [event, description] of closeEvents) {
+        const d = drawer();
+        const launcher = {checked: false};
+        const bar = {launcher, monitorIndex: 0, _monitor: {inFullscreen: false}, _hideAfter: 0,
+            get_transformed_position: () => [0, 0], _overlapsWindow: () => true, _cancelHide() {},
+            _setShown(shown) { this.visible = shown; }, syncVisibility};
+        d._taskbar = bar.feature = {_bars: [bar], _extension: {_features: new Map()}, _tooltip: {}, _previews: {},
+            interactive: true, getBarActor: () => null, getPreviewsActor: () => null, setLauncherExpanded,
+            hideTooltip() {}, closeMenus() {}, _drawerTracking: () => false, _drawer: () => d,
+            syncVisibility() { bar.syncVisibility(); }};
+        open(d);
         const capture = event => stage.capture(stage, event);
         assert.equal(capture(press(new Actor(statusButton, true))), cl.EVENT_PROPAGATE, 'a status item gets its press');
-        drawer._warmTranslation = 800;
+        d._warmTranslation = 800;
         assert.equal(capture(press(pillButton, 100, 200)), cl.EVENT_PROPAGATE,
             'a top-bar pill under the root gets its press before the warm and bounds checks');
-        drawer._warmTranslation = null;
+        d._warmTranslation = null;
         assert.equal(capture(press(inputPanelKey)), cl.EVENT_PROPAGATE);
-        assert(drawer.isOpen, 'an on-screen keyboard press outside the sheet stays with the keyboard');
+        assert(d.isOpen, 'an on-screen keyboard press outside the sheet stays with the keyboard');
         assert.equal(capture(press(popupItem({_sourceActor: inputPanelKey}))), cl.EVENT_PROPAGATE);
-        assert(drawer.isOpen, 'a keyboard BoxPointer item press keeps the drawer open');
+        assert(d.isOpen, 'a keyboard BoxPointer item press keeps the drawer open');
         assert.equal(capture(press(popupItem({_delegate: {sourceActor: inputPanelKey}}),
             10, 10, eventTypes.TOUCH_BEGIN)), cl.EVENT_PROPAGATE);
-        assert(drawer.isOpen, 'a keyboard menu item tap keeps the drawer open');
+        assert(d.isOpen, 'a keyboard menu item tap keeps the drawer open');
         const popup = main.pushModal({_delegate: {sourceActor: statusButton}});
         drainIdles();
-        assert(drawer.isOpen && windowGroups.every(group => group.hidden));
+        assert(d.isOpen && windowGroups.every(group => group.hidden));
         assert.equal(capture(escape), cl.EVENT_PROPAGATE, 'the popup handles Escape while it holds the grab');
         main.popModal(popup);
-        assert(drawer.isOpen && stage.get_grab_actor() === stage);
-        assert.equal(capture(event), cl.EVENT_STOP, `the drawer consumes ${description}`);
-        assert(!drawer.isOpen, `${description} closes the drawer after the modal popup closes`);
-        drawer.close(false);
+        assert(d.isOpen && stage.get_grab_actor() === stage);
+        assert(launcher.checked && bar.visible, 'opening checks the launcher and shows the auto-hide bar');
+        if (event)
+            assert.equal(capture(event), cl.EVENT_STOP, `the drawer consumes ${description}`);
+        else
+            d.toggle(launcher);
+        assert(!d.isOpen, `${description} closes the drawer after the modal popup closes`);
+        assert(!launcher.checked, `${description} unchecks the launcher synchronously to start L1`);
+        assert(d._actor.visible && d.launcherMonitor === 0 && bar.visible,
+            'the drawer keeps the auto-hide bar and fullscreen reveal during close');
+        paint(); redraw();
+        d._timeline.complete();
+        assert(!d._actor.visible && d.launcherMonitor === -1 && !bar.visible,
+            'the drawer releases both visibility conditions when the sheet is gone');
         checkRestored();
         assert.equal(unredirectHolds, baseline);
     }

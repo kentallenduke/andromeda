@@ -103,14 +103,15 @@ class IconMotionArea extends St.DrawingArea {
     }
 });
 
-function paintMotionArea(area, definition, frame, color) {
+function paintMotionArea(area, definition, frame, color, center) {
     const cr = area.get_context();
     try {
         if (!frame)
             return;
         const [width, height] = area.get_surface_size();
         const {size} = frame;
-        cr.translate(Math.round((width - size) / 2), Math.round((height - size) / 2));
+        cr.translate(Math.round((center?.x ?? width / 2) - size / 2),
+            Math.round((center?.y ?? height / 2) - size / 2));
         cr.scale(size / 16, size / 16);
         if (definition.clip) {
             cr.rectangle(0, 0, 16, 16);
@@ -200,9 +201,13 @@ class IconOverlay {
     }
 
     play(from, to, fromVariant, toVariant, targetIcon) {
+        this.prepare(from, to, fromVariant, toVariant, targetIcon)?.start();
+    }
+
+    prepare(from, to, fromVariant, toVariant, targetIcon) {
         const duration = Math.round(adjustAnimationTime(this.definition.duration(to, from)));
         if (duration <= 0)
-            return;
+            return null;
         this.frame = motionFrame(this.icon, this.definition, from, to, fromVariant, toVariant, targetIcon);
         const {ms} = this.frame;
         for (const child of this.icon.get_children())
@@ -223,7 +228,7 @@ class IconOverlay {
             });
             this._queue();
         }, this);
-        this.timeline.start();
+        return this.timeline;
     }
 
     updateTarget(toVariant, targetIcon) {
@@ -635,8 +640,6 @@ export class QSIconMotionFeature {
                 this._topBarRecords.set(icon, this._watchTopBarIcon(binding));
         }
         const canPlay = this._canPlayTopBar();
-        if (!canPlay || Main.layoutManager.primaryMonitor?.inFullscreen)
-            this._extension._features.get('panel-overflow')?.cancelFocusIconMotion();
         for (const record of this._topBarRecords.values())
             this._syncTopBarIcon(record, canPlay);
         this._settleTopBar = false;
@@ -675,7 +678,8 @@ export class QSIconMotionFeature {
         } else {
             const targetIcon = this._setTopBarIcon(record, to, variant);
             const row = this._panel._indicators;
-            const canPlayHere = canPlay && (id !== 'wifi' || row.opacity === 255 && row.translation_x === 0);
+            const canPlayHere = canPlay && (id !== 'wifi' || row.opacity === 255 && row.translation_x === 0) &&
+                (id !== 'focus' || !Main.layoutManager.primaryMonitor?.inFullscreen);
             // The departure later needs the in-flight drawing if the owner hid the Focus chip.
             const departing = kind === 'chip' && !mapped &&
                 this._extension._features.get('panel-overflow')?.hasFocusDeparture(record.container);
@@ -719,7 +723,7 @@ export class QSIconMotionFeature {
         return target;
     }
 
-    _playTopBarArrival(record, from, to) {
+    _prepareTopBarArrival(record, from, to) {
         const {icon, view, stockName: name} = record;
         if (!this._canPlayTopBar() || !view.area || !icon?.mapped || !icon.get_paint_opacity() || from === to)
             return null;
@@ -730,10 +734,10 @@ export class QSIconMotionFeature {
         view.stop();
         view.interrupted = false;
         const target = this._setTopBarIcon(record, to, toVariant);
-        view.play(from, to, fromVariant, toVariant, target);
-        const frame = view.frame;
-        if (!frame)
+        const timeline = view.prepare(from, to, fromVariant, toVariant, target);
+        if (!timeline)
             return null;
+        const frame = view.frame;
         record.state = record.shown = to;
         record.variant = toVariant;
         record.wasMapped = true;
@@ -743,7 +747,11 @@ export class QSIconMotionFeature {
         };
         fade(0);
         view.paintedFrame = {...frame, opacity: 0};
-        return {fade, cancel: () => {
+        const start = () => {
+            if (view.timeline === timeline)
+                timeline.start();
+        };
+        return {start, fade, cancel: () => {
             if (view.frame === frame)
                 view.stop();
         }};
@@ -760,7 +768,9 @@ export class QSIconMotionFeature {
         if (to !== (id === 'bluetooth' ? 2 : 'on'))
             return null;
         const from = record.leave?.to ?? (id === 'bluetooth' ? record.hiddenState ?? 1 : 'off');
-        return this._playTopBarArrival(record, from, to)?.fade ?? null;
+        const arrival = this._prepareTopBarArrival(record, from, to);
+        arrival?.start();
+        return arrival?.fade ?? null;
     }
 
     claimStatusIconLeave(icon, bounds, queue) {
@@ -782,27 +792,34 @@ export class QSIconMotionFeature {
         const record = this._focusRecord(container);
         if (!record?.source || !record.icon || !this._readTopBarIcon(record))
             return null;
-        return this._playTopBarArrival(record, 'off', record.read(record.source));
+        return this._prepareTopBarArrival(record, 'off', record.read(record.source));
     }
 
     claimFocusIconLeave(container, queue) {
         const record = this._focusRecord(container);
         const icon = record?.icon;
-        if (!icon || !icon.get_stage())
+        const button = record?.button;
+        if (!button || !icon?.get_stage())
             return null;
         const {uiGroup} = Main.layoutManager;
-        let x = 0, y = 0;
+        let x = 0, y = 0, glyphOffset;
+        const {allocation: glyph} = icon;
         for (let actor = icon; actor !== uiGroup; actor = actor.get_parent()) {
             if (!actor)
                 return null;
+            if (actor === button)
+                glyphOffset = {x, y};
             x += actor.allocation.x1 + actor.translation_x;
             y += actor.allocation.y1 + actor.translation_y;
         }
-        const width = Math.round(icon.allocation.get_width());
-        const height = Math.round(icon.allocation.get_height());
+        const width = Math.round(button.allocation.get_width());
+        const height = Math.round(button.allocation.get_height());
         const opacity = Math.ceil(icon.get_paint_opacity() * 255 / uiGroup.get_paint_opacity());
-        if (opacity && width > 0 && height > 0)
-            return this._makeTopBarLeave(record, {x, y, width, height, opacity}, queue);
+        if (glyphOffset && opacity && width > 0 && height > 0) {
+            const center = {x: glyphOffset.x + glyph.get_width() / 2, y: glyphOffset.y + glyph.get_height() / 2};
+            return this._makeTopBarLeave(record, {x: x - glyphOffset.x, y: y - glyphOffset.y,
+                width, height, opacity, center}, queue);
+        }
         return null;
     }
 
@@ -821,15 +838,16 @@ export class QSIconMotionFeature {
         const {uiGroup, panelBox} = Main.layoutManager;
         const color = icon.get_theme_node().get_foreground_color();
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-        const width = Math.max(bounds.width, 44 * scale);
-        const height = Math.max(bounds.height, 44 * scale);
+        const {center} = bounds;
+        const width = center ? bounds.width : Math.max(bounds.width, 44 * scale);
+        const height = center ? bounds.height : Math.max(bounds.height, 44 * scale);
         const opacity = Math.round(bounds.opacity * (displayed?.opacity ?? view.area.opacity) / 255);
         const area = stable(new St.DrawingArea({reactive: false, opacity, accessible_role: Atk.Role.REDUNDANT_OBJECT,
             x: Math.round(bounds.x + (bounds.width - width) / 2),
             y: Math.round(bounds.y + (bounds.height - height) / 2), width, height}));
         const leave = record.leave = {area, holding: false, to};
         let timeline;
-        area.connectObject('repaint', () => paintMotionArea(area, definition, frame, color),
+        area.connectObject('repaint', () => paintMotionArea(area, definition, frame, color, center),
             'destroy', () => {
                 stopMotionTimeline(timeline, leave);
                 leave.area = null;

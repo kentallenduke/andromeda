@@ -13,11 +13,10 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {PanelLeaveCopy} from '../lib/leaveCopy.js';
 import {STANDARD} from '../lib/motion.js';
 import {motionTimeline, stopMotionTimeline} from '../lib/motionTimeline.js';
-import {arrivalDelay, dropTranslation, outerSlotNeighbors, slotWidth, withClosingSlots,
+import {arrivalDelay, dropTranslation, outerSlotNeighbors, panelSlotProgress, slotWidth, withClosingSlots,
     DROP_DELAY, DROP_DURATION, LEAVE_FADE_DURATION, SLOT_DURATION} from '../lib/panelArrival.js';
 import {panelOverflow} from '../lib/panelOverflow.js';
-import {STATUS_ARRIVAL_DURATION, STATUS_LEAVE_FADE_DURATION, STATUS_SLOT_DURATION,
-    statusArrivalProgress, statusLeaveFrame} from '../lib/statusIconArrival.js';
+import {statusLeaveFrame} from '../lib/statusIconArrival.js';
 import {addSoftShadow, removeSoftShadow} from '../lib/softShadow.js';
 import {canAnimateChip} from './quickSharePanelBase.js';
 
@@ -248,11 +247,12 @@ export class PanelOverflowFeature {
 
     _enableArrivals() {
         const {layoutManager, panel, sessionMode} = Main;
+        const qs = panel.statusArea.quickSettings;
         const settings = St.Settings.get();
         const theme = St.ThemeContext.get_for_stage(global.stage);
         const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
         const sources = this._arrivalSources = [this._rightBox, panel, layoutManager.panelBox,
-            layoutManager, sessionMode, settings, theme, desktop];
+            layoutManager, sessionMode, settings, theme, desktop, qs, global.display];
         this._arrivalItems = new Map();
         this._leaves = new Map();
         this._arrivalsReady = false;
@@ -270,6 +270,23 @@ export class PanelOverflowFeature {
             if (!this._canAnimateArrivals())
                 settle();
         };
+        const checkFocusMotion = () => {
+            const item = this._extension._features?.get('focus')?._panel?.container;
+            const record = this._arrivalItems.get(item);
+            if (record && !this._canAnimateItem(record)) {
+                record.settle = true;
+                this._queueArrivals();
+            }
+        };
+        const watchMenu = () => {
+            this._arrivalMenu?.disconnectObject(this);
+            this._arrivalMenu = qs.menu;
+            this._arrivalMenu?.connectObject('open-state-changed', checkFocusMotion, this);
+            checkFocusMotion();
+        };
+        qs.connectObject('menu-set', watchMenu, this);
+        watchMenu();
+        global.display.connectObject('in-fullscreen-changed', checkFocusMotion, this);
         // Defer settlement out of map/unmap and coalesce visibility changes
         // on either side of the session's updated signal into the same batch.
         this._rightBox.connectObject('notify::mapped', checkMotion, this);
@@ -302,7 +319,10 @@ export class PanelOverflowFeature {
             // PanelMenu.ButtonBox can hide the button while its St.Bin stays visible.
             const child = item.get_first_child();
             const button = child?.container === item ? child : null;
-            record = {item, button, attached: true, visible: item.visible && (!button || button.visible)};
+            const focus = this._extension._features?.get('focus');
+            const isFocus = focus?._panel?.container === item;
+            const focusIcon = isFocus ? focus._icon : null;
+            record = {item, button, isFocus, focusIcon, attached: true, visible: item.visible && (!button || button.visible)};
             this._arrivalItems.set(item, record);
             const visibilityChanged = () => this._markArrival(record);
             item.connectObject('notify::visible', visibilityChanged, 'destroy', () => {
@@ -313,6 +333,10 @@ export class PanelOverflowFeature {
                 record.button = null;
                 if (this._leaves.has(item))
                     this._queueArrivals();
+            }, record);
+            focusIcon?.connectObject('notify::mapped', () => this._queueArrivals(), 'destroy', () => {
+                record.focusIcon = null;
+                this._queueArrivals();
             }, record);
         }
         if (added)
@@ -326,13 +350,14 @@ export class PanelOverflowFeature {
         if (!visible)
             this._markDeparture(record);
         record.visible = visible;
-        record.candidate = visible && !record.lastSlot && this._canStartPanelMotion();
+        record.candidate = visible && !record.lastSlot && this._canStartPanelMotion() &&
+            this._canAnimateItem(record);
         this._queueArrivals();
     }
 
     _markDeparture(record) {
         const {item, lastSlot} = record;
-        if (record.visible && lastSlot?.span > 0 && this._canStartPanelMotion() &&
+        if (record.visible && lastSlot?.span > 0 && this._canStartPanelMotion() && this._canAnimateItem(record) &&
             !this._hidden.includes(item) && !this._pendingHidden.includes(item)) {
             const {order, ...slot} = lastSlot;
             record.departure = {...slot, progress: 1, outerNeighbors: outerSlotNeighbors(order, item)};
@@ -345,6 +370,15 @@ export class PanelOverflowFeature {
 
     _canAnimateArrivals() {
         return this._rightBox.mapped && canAnimateChip() && St.Settings.get().slow_down_factor > 0;
+    }
+
+    _canAnimateItem(record, requireMapped = false) {
+        if (!record.isFocus)
+            return true;
+        return Main.sessionMode.currentMode === 'user' && !Main.layoutManager.primaryMonitor?.inFullscreen &&
+            !Main.panel.statusArea.quickSettings.menu?.isOpen &&
+            !this._extension._features?.get('quick-settings')?._shadeReveal?.closing &&
+            (!requireMapped || record.focusIcon?.mapped === true);
     }
 
     _detachArrivalItem(item) {
@@ -363,6 +397,7 @@ export class PanelOverflowFeature {
         if (!record.destroyed)
             record.item.disconnectObject(record);
         record.button?.disconnectObject(record);
+        record.focusIcon?.disconnectObject(record);
     }
 
     _queueArrivals() {
@@ -377,11 +412,13 @@ export class PanelOverflowFeature {
 
     _syncArrivals() {
         const box = this._rightBox;
-        const settle = this._settleArrivals || !this._canAnimateArrivals();
+        const settleAll = this._settleArrivals || !this._canAnimateArrivals();
         this._settleArrivals = false;
         const candidates = new Map();
         for (const record of this._arrivalItems.values()) {
             const {item} = record;
+            const settle = settleAll || record.settle || !this._canAnimateItem(record, record.visible);
+            record.settle = false;
             const leave = this._leaves.get(item);
             // Let a departure copy the painted Focus frame before releasing the arrival.
             const copyFocusFrame = !settle && !record.visible && !leave && record.departure && record.arrival?.iconMotion;
@@ -399,7 +436,7 @@ export class PanelOverflowFeature {
                 if (leave.copy && (!record.attached || !leave.copy.source))
                     leave.copy.destroy();
                 if (leave.motion && !leave.slot && !leave.motion.holding)
-                    this._closeFocusLeave(item, leave);
+                    this._closeFocusLeave(leave);
             } else if (record.departure) {
                 this._startLeave(record);
                 if (copyFocusFrame)
@@ -442,16 +479,7 @@ export class PanelOverflowFeature {
         const iconMotion = this._extension._features?.get('qs-icon-motion')?.claimFocusIconArrival(item);
         if (iconMotion) {
             arrival.iconMotion = iconMotion;
-            arrival.slot = motionTimeline(this._rightBox, {duration: STATUS_ARRIVAL_DURATION,
-                from: 0, to: STATUS_ARRIVAL_DURATION, update: elapsed => {
-                    iconMotion.fade(elapsed);
-                    arrival.progress = statusArrivalProgress(elapsed);
-                    this._rightBox.queue_relayout();
-                }, complete: () => this._finishArrival(record, false)}, arrival);
-            arrival.slot.start();
-            return;
-        }
-        if (!this._arrivalClip && !this._rightBox.has_clip && !this._rightBox.clip_to_allocation) {
+        } else if (!this._arrivalClip && !this._rightBox.has_clip && !this._rightBox.clip_to_allocation) {
             this._arrivalClip = [-CLIP_EXTENT, 0, 2 * CLIP_EXTENT, height];
             this._rightBox.set_clip(...this._arrivalClip);
         }
@@ -466,8 +494,19 @@ export class PanelOverflowFeature {
             global.stage.disconnect(arrival.paintId);
             arrival.paintId = 0;
             if (!record.visible || !item.mapped || this._pendingHidden.includes(item) ||
-                this._settleArrivals || !this._canAnimateArrivals()) {
+                this._settleArrivals || record.settle || !this._canAnimateArrivals() || !this._canAnimateItem(record, true)) {
                 this._finishArrival(record);
+                return;
+            }
+            if (iconMotion) {
+                arrival.slot = motionTimeline(this._rightBox, {duration: SLOT_DURATION, delay,
+                    from: 0, to: SLOT_DURATION, update: elapsed => {
+                        iconMotion.fade(elapsed);
+                        arrival.progress = panelSlotProgress(elapsed);
+                        this._rightBox.queue_relayout();
+                    }, complete: () => this._finishArrival(record, false)}, arrival);
+                arrival.slot.connectObject('started', iconMotion.start, arrival);
+                arrival.slot.start();
                 return;
             }
             arrival.slot = motionTimeline(this._rightBox, {duration: SLOT_DURATION, delay, curve: STANDARD,
@@ -481,7 +520,8 @@ export class PanelOverflowFeature {
             arrival.slot.start();
             arrival.drop.start();
         });
-        translate(0);
+        if (!iconMotion)
+            translate(0);
     }
 
     _finishArrival(record, cancelIconMotion = true) {
@@ -497,7 +537,7 @@ export class PanelOverflowFeature {
             arrival.iconMotion?.cancel();
         if (!record.destroyed && Math.fround(record.item.translation_y) === arrival.translation)
             record.item.translation_y = arrival.base;
-        if (this._arrivalClip && ![...this._arrivalItems.values()].some(item => item.arrival)) {
+        if (this._arrivalClip && ![...this._arrivalItems.values()].some(item => item.arrival && !item.arrival.iconMotion)) {
             if (this._rightBox.has_clip && this._rightBox.get_clip().every((value, i) => value === this._arrivalClip[i]))
                 this._rightBox.remove_clip();
             this._arrivalClip = null;
@@ -515,7 +555,7 @@ export class PanelOverflowFeature {
             leave.motion = motion;
             box.queue_relayout();
             if (!motion.holding)
-                this._closeFocusLeave(item, leave);
+                this._closeFocusLeave(leave);
             return;
         }
         // Clutter maps the clone source for painting, but skips any child
@@ -564,28 +604,19 @@ export class PanelOverflowFeature {
         leave.slot.start();
     }
 
-    _closeFocusLeave(item, leave) {
-        const area = leave.motion.area;
-        if (!area?.get_parent()) {
-            this._finishLeave(item);
-            return;
-        }
-        const opacity = area.opacity;
-        let copy = area;
-        area.connectObject('destroy', () => (copy = null), leave);
-        leave.slot = motionTimeline(this._rightBox, {duration: STATUS_SLOT_DURATION, from: 0, to: STATUS_SLOT_DURATION,
+    _closeFocusLeave(leave) {
+        const opacity = leave.motion.area?.opacity ?? 0;
+        leave.slot = motionTimeline(this._rightBox, {duration: SLOT_DURATION, from: 0, to: SLOT_DURATION,
             update: elapsed => {
-                leave.progress = 1 - statusArrivalProgress(elapsed);
-                if (copy) {
-                    copy.opacity = statusLeaveFrame(elapsed, 0, opacity).opacity;
-                    if (elapsed >= STATUS_LEAVE_FADE_DURATION)
-                        copy.destroy();
-                }
+                leave.progress = 1 - panelSlotProgress(elapsed);
+                if (leave.motion.area)
+                    leave.motion.area.opacity = statusLeaveFrame(elapsed, 0, opacity).opacity;
                 this._rightBox.queue_relayout();
             }, complete: () => {
                 leave.done = true;
                 this._queueArrivals();
             }}, leave);
+        this._rightBox.queue_relayout();
         leave.slot.start();
     }
 
@@ -622,6 +653,8 @@ export class PanelOverflowFeature {
         for (const source of this._arrivalSources)
             source.disconnectObject(this);
         this._arrivalSources = null;
+        this._arrivalMenu?.disconnectObject(this);
+        this._arrivalMenu = null;
         for (const record of this._arrivalItems.values()) {
             this._finishArrival(record);
             this._finishLeave(record.item);

@@ -86,10 +86,11 @@ export class IconChip {
         case 'idle':
             if (!this._place())
                 return;
-            this._button.connectObject('notify::allocation', () => this._queueUpdate(), this);
+            const follow = () => this._followButton();
+            this._button.connectObject('notify::allocation', follow, this);
             if (!isDisposed(this._buttonContainer))
-                this._buttonContainer.connectObject('notify::allocation', () => this._queueUpdate(), this);
-            Main.panel._rightBox.connectObject('notify::allocation', () => this._queueUpdate(), this);
+                this._buttonContainer.connectObject('notify::allocation', follow, this);
+            Main.panel._rightBox.connectObject('notify::allocation', follow, this);
             this._animate(true);
             break;
         case 'holding':
@@ -144,30 +145,49 @@ export class IconChip {
             this.icon.rotation_angle_z = 0;
     }
 
-    _place(resize = true) {
-        if (!this._actor || !this._sourceIcon)
-            return false;
-        const button = this._button.get_transformed_extents();
-        // A button re-added on unlock is mapped before its first allocation, when its
-        // extents are NaN; skip that attention animation rather than allocate NaN.
-        if (![button.get_x(), button.get_y(), button.get_width()].every(Number.isFinite))
-            return false;
-        if (resize) {
-            const panel = Main.panel.get_transformed_extents();
-            if (![panel.get_y(), panel.get_height()].every(Number.isFinite))
-                return false;
-            const {scaleFactor} = this._themeContext;
-            this._height = CHIP_HEIGHT * scaleFactor;
-            this._width = Math.max(this._height, Math.round(button.get_width()));
-            this._minWidth = CHIP_MIN_ANIMATION_WIDTH * scaleFactor;
-            this._radius = CHIP_CORNER_RADIUS * scaleFactor;
-            this._buttonOffsetY = panel.get_y() - button.get_y() + (panel.get_height() - this._height) / 2;
-            this._actor.set_size(this._width, this._height);
+    _buttonBounds() {
+        const {uiGroup} = Main.layoutManager;
+        const width = this._button.allocation.get_width();
+        let x = 0, y = 0;
+        for (let actor = this._button; actor !== uiGroup; actor = actor.get_parent()) {
+            if (!actor)
+                return null;
+            x += actor.allocation.x1 + actor.translation_x;
+            y += actor.allocation.y1 + actor.translation_y;
         }
-        this._actor.set_position(
-            Math.round(button.get_x() + (button.get_width() - this._width) / 2),
-            Math.round(button.get_y() + this._buttonOffsetY));
+        return width > 0 && [x, y, width].every(Number.isFinite) ? {x, y, width} : null;
+    }
+
+    _place() {
+        const button = this._buttonBounds();
+        const panel = Main.panel.get_transformed_extents();
+        if (!button || ![panel.get_y(), panel.get_height()].every(Number.isFinite))
+            return false;
+        const {scaleFactor} = this._themeContext;
+        this._height = CHIP_HEIGHT * scaleFactor;
+        this._width = Math.max(this._height, Math.round(button.width));
+        this._minWidth = CHIP_MIN_ANIMATION_WIDTH * scaleFactor;
+        this._radius = CHIP_CORNER_RADIUS * scaleFactor;
+        this._buttonOffsetY = panel.get_y() - button.y + (panel.get_height() - this._height) / 2;
+        this._originX = Math.round(button.x + (button.width - this._width) / 2);
+        this._originY = Math.round(button.y + this._buttonOffsetY);
+        this._actor.set_size(this._width, this._height);
+        this._actor.set_position(this._originX, this._originY);
+        this._actor.set_translation(0, 0, 0);
         return true;
+    }
+
+    _followButton() {
+        if (!this._actor || !this._sourceIcon || !this._button.mapped)
+            return;
+        const button = this._buttonBounds();
+        if (!button)
+            return;
+        // Change only the paint transform. Changing position during panel
+        // allocation would queue another layout and show the previous frame's x.
+        const x = Math.round(button.x + (button.width - this._width) / 2) - this._originX;
+        const y = Math.round(button.y + this._buttonOffsetY) - this._originY;
+        this._actor.set_translation(x, y, 0);
     }
 
     _repaint(pill) {
@@ -251,20 +271,12 @@ export class IconChip {
     }
 
     _queueReset() {
-        this._needsReset = true;
-        this._queueUpdate();
-    }
-
-    _queueUpdate() {
-        if (!this._actor || !this._sourceIcon || this._laterId)
+        if (!this._actor || this._laterId)
             return;
         // Allocation and scale notifications can run while the panel is laying out or mapping.
         this._laterId = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
             this._laterId = 0;
-            if (this._needsReset)
-                this.reset();
-            else if (this._actor && this._sourceIcon && this._state !== 'idle' && this._button.mapped)
-                this._place(false);
+            this.reset();
             return GLib.SOURCE_REMOVE;
         });
     }
@@ -277,15 +289,14 @@ export class IconChip {
         const rightBox = Main.panel?._rightBox;
         if (!isDisposed(rightBox))
             rightBox.disconnectObject(this);
-        if (this._laterId && !this._needsReset) {
-            global.compositor.get_laters().remove(this._laterId);
-            this._laterId = 0;
-        }
     }
 
     reset() {
-        this._needsReset = false;
         this._stopFollowing();
+        if (this._laterId) {
+            global.compositor.get_laters().remove(this._laterId);
+            this._laterId = 0;
+        }
         this._onShown = null;
         this._replay = false;
         this._state = 'idle';
@@ -300,8 +311,10 @@ export class IconChip {
         this._stopSwing();
         if (this._sourceIcon)
             this._sourceIcon.opacity = 255;
-        if (this._actor)
+        if (this._actor) {
             this._actor.opacity = 0;
+            this._actor.set_translation(0, 0, 0);
+        }
         if (this.icon)
             this.icon.opacity = 0;
     }

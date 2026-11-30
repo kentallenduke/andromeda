@@ -1260,6 +1260,10 @@ const standardCurve = [0.2, 0, 0, 1];
         }
         insert_child_above(child) { this.add_child(child); }
         set_size(width, height) { this.width = width; this.height = height; }
+        set_translation(x, y, z) {
+            Object.assign(this, {translation_x: x, translation_y: y, translation_z: z});
+        }
+        get allocation() { return {x1: this.allocatedX ?? 0, y1: 0, get_width: () => 36}; }
         get_transformed_extents() {
             assert(!this.dead, 'IconChip reads extents from a live actor');
             return {get_x: () => 10 + (this.parent?.offsetX ?? 0), get_y: () => 10,
@@ -1297,10 +1301,14 @@ const standardCurve = [0.2, 0, 0, 1];
         const panelBox = new ChipActor();
         const rightBox = new ChipActor();
         const panel = new ChipActor({_rightBox: rightBox, translation_y: 0});
+        uiGroup.add_child(panelBox);
+        panelBox.add_child(panel);
         panel.add_child(rightBox);
-        const button = new ChipActor();
+        const button = new ChipActor({allocatedX: 10});
         const container = button.container = new ChipActor({child: button});
         const source = new ChipActor({gicon: 'bell'});
+        for (const actor of [panelBox, panel, rightBox, container, button])
+            actor.set_translation(0, 0, 0);
         rightBox.add_child(container);
         button.add_child(source);
         const layout = Object.assign(new Signals(), {uiGroup, panelBox});
@@ -1329,18 +1337,22 @@ const standardCurve = [0.2, 0, 0, 1];
             {...shellGlobal, compositor: {get_laters: () => fakeLaters}}, actor => !actor || actor.dead);
         const chip = new IconChip(button, source);
         const icon = chip.icon;
-        const actor = uiGroup.get_first_child();
+        const actor = uiGroup.get_children().at(-1);
         let shown = false;
         chip.play(() => { shown = true; });
         chip.swing([0, 15], [300]);
         const {_timeline: animation, _swingTimeline: swing} = chip;
         animation.emit('new-frame', 150);
-        container.offsetX = 12.5;
-        container.emit('notify::allocation');
-        assert(actor.x === 10 && laters.size === 1, 'a container-only allocation queues the IconChip move');
-        runLaters();
-        assert(actor.x === 23, 'IconChip follows the container to the rounded stage position');
-        button.emit('notify::allocation');
+        for (const x of [3, 9, 12.5]) {
+            container.allocatedX = x;
+            container.emit('notify::allocation');
+            assert(actor.x === 10 && actor.translation_x === Math.round(x) && !laters.size,
+                'each container allocation moves the IconChip in the same frame, without relayout');
+        }
+        rightBox.allocatedX = 4;
+        rightBox.emit('notify::allocation');
+        assert(actor.translation_x === 17, 'the IconChip also follows a moving right box');
+        chipTheme.emit('notify::scale-factor');
         assert(source.opacity === 0 && icon.gicon === 'bell' && laters.size === 1 && swing.running,
             'IconChip is animating with a bound icon and a queued follow');
 

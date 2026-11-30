@@ -1630,6 +1630,8 @@ export class AppDrawerFeature {
         this._skipSearchTransition = false;
         this._stopSearchAnimation();
         this._previous.clear();
+        // Uncheck the pill when closing starts so its icon animates with the sheet.
+        this._taskbar?.setLauncherExpanded(false);
         if (this._grab)
             this._releaseGrab();
         this._source = null;
@@ -1652,7 +1654,7 @@ export class AppDrawerFeature {
     _hide() {
         this._actor.hide();
         this._setLauncherMonitor(-1);
-        this._taskbar?.setLauncherExpanded(false);
+        this._taskbar?.syncVisibility();
     }
 
     _closeMenu() {

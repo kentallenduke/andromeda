@@ -235,6 +235,29 @@ flush();
 assert(!indicators.listenerCount && !group.listenerCount && !added.bindings.size &&
     !label.bindings.size && !mirror.actor, 'destroy cancels a queued rebuild and drops all watches and bindings');
 
+const wrapper = new Widget({visible: false, opacity: 0});
+const glyph = new Icon({icon_name: 'night-light-symbolic', opacity: 0});
+const overlay = new Widget();
+overlay.add_child(new Icon({icon_name: 'starred-symbolic'}));
+wrapper._andromedaStatusIcon = glyph;
+indicators.add_child(wrapper);
+const staticMirror = new StatusMirror(indicators);
+wrapper.add_child(glyph);
+wrapper.add_child(overlay);
+flush();
+const staticGlyph = staticMirror.actor.children.at(-1);
+assert(staticGlyph instanceof Icon && staticGlyph.gicon === glyph.gicon && !staticGlyph.visible,
+    'the mirror picks up a wrapped glyph and follows its slot visibility');
+wrapper.setProperty('visible', true);
+assert(staticGlyph.visible && staticGlyph.opacity !== 0 && staticGlyph.children.length === 0,
+    'the wrapped glyph mirrors statically without copying opacity or drawing helpers');
+wrapper.remove_child(glyph);
+flush();
+assert(staticGlyph.destroyed && !glyph.bindings.size && staticMirror.actor.children.length === 1,
+    'removing the wrapped glyph removes its mirror even when the wrapper remains in the row');
+staticMirror.actor.destroy();
+assert(!wrapper.listenerCount && !wrapper.bindings.size, 'destroy disconnects the wrapper');
+
 const workAreaQueries = [];
 const workAreaHeights = [1200, 650, 550];
 layout.getWorkAreaForMonitor = index => {

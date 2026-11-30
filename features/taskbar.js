@@ -2625,8 +2625,10 @@ class Taskbar extends St.Widget {
         const [x, y] = this.get_transformed_position();
         const pointerOver = this.visible && px >= x && px < x + this.width && py >= y && py < y + this.height;
         const focus = global.stage.key_focus;
+        // The drawer keeps the bars shown until its sheet finishes closing.
+        const drawerRevealsBars = (this.feature._drawer()?.launcherMonitor ?? -1) >= 0;
         const forced = Main.overview.visible || Main.overview.visibleTarget ||
-            this.feature._launcherExpanded || this.feature._drawerTracking() ||
+            this.feature._launcherExpanded || drawerRevealsBars || this.feature._drawerTracking() ||
             (this.feature._extension._features.get('phone')?.panelOpen &&
                 this.feature._extension._features.get('phone')._panel.button === this.phone) ||
             this.feature._dragging || this.menuOpen || pointerOver ||

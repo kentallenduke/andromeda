@@ -1,5 +1,6 @@
 // No display, Shell or session bus: gjs -m tools/panel-arrival-test.js
-import {arrivalDelay, dropTranslation, outerSlotNeighbors, slotWidth, withClosingSlots, DROP_DURATION} from '../lib/panelArrival.js';
+import {arrivalDelay, dropTranslation, outerSlotNeighbors, panelSlotProgress, slotWidth, withClosingSlots,
+    DROP_DURATION, SLOT_DURATION} from '../lib/panelArrival.js';
 
 let checks = 0;
 function check(name, actual, expected) {
@@ -36,6 +37,9 @@ check('an interrupted arrival closes from the width it reached', slotWidth(0.5, 
 check('reopen starts at the last gap width', slotWidth(0, 31, 4, halfGap), 18);
 check('reopen grows from that width', slotWidth(0.5, 31, 4, halfGap), 27);
 check('reopen can finish at a changed natural width', slotWidth(1, 41, 4, halfGap), 45);
+check('the Focus slot starts from the last painted gap', slotWidth(panelSlotProgress(0), 31, 4, halfGap), 18);
+check('the Focus slot is still moving at the end of a spec 98 slot', panelSlotProgress(200) < 1, true);
+check('the Focus slot reaches its final width after 250 ms', panelSlotProgress(SLOT_DURATION), 1);
 
 const previous = ['outer', 'middle', 'inner', 'clock'];
 const order = (children, closing, last = previous) => withClosingSlots(children, last,

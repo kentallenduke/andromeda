@@ -102,3 +102,14 @@ message. Wi-Fi/wired/mobile play only on the tile's on/off transitions, never on
   `statusIconArrival` and the Power Mode motion step still pass.
 - Run at `PROBE_SCALE=1`, `1.6666667` and `2` with `MONITOR=2560x1600`; `PROBE_MODE=shots` filmstrip of
   the bell and Night Light.
+
+## Rev 1: Focus chip slot
+
+The Focus chip keeps spec 88's 250 ms slot opening and closing, including the fading leave copy
+and reopening from a partially closed slot. Spec 100 changes only the icon motion. The Focus tile's
+on motion plays at the final icon position. The off motion plays on a copy while the slot
+holds its width, then the copy fades as the gap closes. The spec 88 drop and clone still apply when
+the Focus tile motion is unavailable and panel animation is allowed.
+
+With animations off, reduced motion, or any other Behavior 4 condition, the Focus chip and its
+neighbors have their final allocation in the first frame.

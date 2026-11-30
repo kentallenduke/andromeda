@@ -1,7 +1,8 @@
 // No display, Shell or session bus: gjs -m tools/panel-overflow-test.js
 import Gio from 'gi://Gio';
 
-import {outerSlotNeighbors, slotWidth, withClosingSlots} from '../lib/panelArrival.js';
+import {dropTranslation, outerSlotNeighbors, slotWidth, withClosingSlots,
+    DROP_DELAY, DROP_DURATION, LEAVE_FADE_DURATION, SLOT_DURATION} from '../lib/panelArrival.js';
 import {panelOverflow} from '../lib/panelOverflow.js';
 
 let checks = 0;
@@ -53,7 +54,7 @@ class ActorBox {
 }
 class Actor {
     constructor(width = 0, children = []) {
-        Object.assign(this, {natural: width, children, visible: true, opacity: 192,
+        Object.assign(this, {natural: width, children, visible: true, mapped: true, opacity: 192,
             reactive: true, can_focus: true, translation_y: 0,
             margin_left: 0, margin_right: 0, margin_top: 0, margin_bottom: 0,
             allocation: new ActorBox({x1: 0, x2: 0, y1: 0, y2: 36})});
@@ -73,16 +74,31 @@ class Actor {
         this.allocations = (this.allocations ?? 0) + 1;
     }
     queue_relayout() {}
+    set_clip(...clip) { this.clip = clip; this.has_clip = true; }
+    get_clip() { return this.clip; }
+    remove_clip() { this.has_clip = false; }
     add_child(actor) { this.children.push(actor); actor.parent = this; }
+    connect_after(name, callback) {
+        const id = ++serial;
+        this.signals.push({name, callback, id});
+        return id;
+    }
+    disconnect(id) { this.signals = this.signals.filter(signal => signal.id !== id); }
     connectObject(...args) {
         const owner = args.pop();
         for (let i = 0; i < args.length; i += 2) {
-            if (!['destroy', 'child-added', 'child-removed'].includes(args[i]))
-                throw new Error(`Unexpected actor signal ${args[i]}`);
+            if (['map', 'unmap'].includes(args[i]))
+                throw new Error(`No signal ${args[i]} in St 51`);
             this.signals.push({name: args[i], callback: args[i + 1], owner});
         }
     }
     disconnectObject(owner) { this._alive(); this.signals = this.signals.filter(signal => signal.owner !== owner); }
+    emit(name, ...args) {
+        for (const signal of [...this.signals]) {
+            if (signal.name === name && this.signals.includes(signal))
+                signal.callback(this, ...args);
+        }
+    }
     destroy() {
         this._alive();
         for (const {name, callback} of this.signals) {
@@ -99,10 +115,12 @@ const assert = (value, name) => {
     if (!value) throw new Error(name);
     checks++;
 };
-const panel = {_leftBox: new Actor(), _centerBox: new Actor(), statusArea: {},
-    get_text_direction: () => panel.rtl ? 1 : 0};
+const panel = Object.assign(new Actor(), {_leftBox: new Actor(), _centerBox: new Actor(), statusArea: {},
+    get_text_direction: () => panel.rtl ? 1 : 0});
 const main = {panel};
-const globals = {stage: {}, compositor: {get_laters: () => laters}};
+const globals = {stage: new Actor(), display: new Actor(), compositor: {get_laters: () => laters}};
+const theme = Object.assign(new Actor(), {scale_factor: 1});
+const settings = new Actor();
 let currentEvent = null;
 class Button extends Actor {
     emit(signal, value) { this.lastClick = {signal, value}; }
@@ -124,17 +142,21 @@ const clutter = {
 const gobject = {registerClass: cls => cls};
 const PanelLeaveCopy = new Function('Clutter', 'GObject',
     readSource('lib/leaveCopy.js') + '\nreturn PanelLeaveCopy;')(clutter, gobject);
-const {PanelOverflowLayout, PanelOverflowFeature} = new Function('Clutter', 'GObject', 'St', 'Main', 'global',
+const {PanelOverflowLayout, PanelOverflowFeature} = new Function('Clutter', 'Gio', 'GObject', 'St', 'Main', 'global',
     'Meta', 'GLib', 'panelOverflow', 'PopupMenu', 'removeSoftShadow', 'slotWidth', 'withClosingSlots',
     'outerSlotNeighbors', 'Atk', 'motionTimeline', 'stopMotionTimeline', 'STANDARD', 'LEAVE_FADE_DURATION', 'SLOT_DURATION',
-    'PanelLeaveCopy', readSource('features/panelOverflow.js') +
-    '\nreturn {PanelOverflowLayout, PanelOverflowFeature};')(clutter, gobject,
+    'dropTranslation', 'DROP_DELAY', 'DROP_DURATION', 'PanelLeaveCopy', readSource('features/panelOverflow.js') +
+    '\nreturn {PanelOverflowLayout, PanelOverflowFeature};')(clutter, {Settings: Actor}, gobject,
 {Widget: Actor, Button, DirectionType: {TAB_FORWARD: 1},
-    ThemeContext: {get_for_stage: () => ({scale_factor: 1})}},
+    ThemeContext: {get_for_stage: () => theme}, Settings: {get: () => settings}},
 main, globals, {LaterType: {BEFORE_REDRAW: 1}}, {SOURCE_REMOVE: false}, panelOverflow,
-{PopupDummyMenu: DummyMenu}, actor => actor._alive(), slotWidth, withClosingSlots, outerSlotNeighbors,
-{Role: {}, StateType: {}}, (_actor, {from, update}) => ({from, update, start() {}}),
-timeline => { if (timeline) timeline.stopped = true; }, [], 100, 250, PanelLeaveCopy);
+{PopupDummyMenu: DummyMenu}, actor => actor._alive(), slotWidth, withClosingSlots, outerSlotNeighbors, {Role: {}, StateType: {}},
+(_actor, options) => ({...options, start() { this.running = true; }}), timeline => {
+    if (timeline) {
+        timeline.running = false;
+        timeline.stopped = true;
+    }
+}, [], LEAVE_FADE_DURATION, SLOT_DURATION, dropTranslation, DROP_DELAY, DROP_DURATION, PanelLeaveCopy);
 
 for (const rtl of [false, true]) {
     panel.rtl = rtl;
@@ -189,6 +211,19 @@ for (const rtl of [false, true]) {
     assert((inner.allocation.x1 + inner.allocation.x2) / 2 ===
         (dots.container.allocation.x1 + dots.container.allocation.x2) / 2, 'hidden menus are centered at the dots');
     assert(inner.opacity === 192 && inner.reactive && inner.can_focus, 'allocation never changes actor state');
+    inner.natural = 200;
+    arrival.iconMotion = {};
+    for (const progress of [0, 0.5, 1]) {
+        arrival.progress = progress;
+        layout.vfunc_allocate(box, rect);
+        assert(middle.allocation.x1 === middleStart && quick.allocation.x1 === quickStart,
+            'a claimed Focus motion stays at its final position throughout the opening');
+        assert(inner.allocation.x1 === innerStart + (rtl ? -1 : 1) * (204 - slotWidth(progress, 200, 4)),
+            'a claimed Focus motion opens only its slot and spacing');
+    }
+    delete arrival.iconMotion;
+    arrival.progress = 0;
+    inner.natural = 300;
     panel._centerBox.children = [new Actor(300)];
     panel._centerBox.allocation = new ActorBox({x1: 180, x2: 580});
     layout.vfunc_allocate(box, rect);
@@ -295,6 +330,87 @@ for (const rtl of [false, true]) {
     layout.vfunc_allocate(box, rect);
     assert(quick.allocation.x1 === quickStart && inner.allocation.x1 === beforeRemove + (rtl ? -102 : 102),
         'a removed slot shrinks in place without moving the outer neighbor');
+}
+
+{
+    main.layoutManager = Object.assign(new Actor(), {panelBox: new Actor(), primaryMonitor: {inFullscreen: false}});
+    main.sessionMode = Object.assign(new Actor(), {currentMode: 'user'});
+    const stockMenu = Object.assign(new Actor(), {isOpen: true});
+    const qs = panel.statusArea.quickSettings = Object.assign(new Actor(), {menu: stockMenu});
+    const setMenuOpen = isOpen => {
+        qs.menu.isOpen = isOpen;
+        qs.menu.emit('open-state-changed', isOpen);
+    };
+    const focusIcon = new Actor(16);
+    const button = new Actor(40);
+    const focus = button.container = new Actor(40);
+    const neighbor = new Actor(32);
+    const box = new Actor();
+    box.add_child(focus);
+    box.add_child(neighbor);
+    focus.add_child(button);
+    button.add_child(focusIcon);
+    button.allocation = new ActorBox({x1: 0, x2: 40, y1: 0, y2: 36});
+    button.visible = false;
+    const extension = {_features: new Map([['focus', {_panel: button, _icon: focusIcon}]]), featureReady: async () => {}};
+    const overflow = Object.assign(new PanelOverflowFeature(extension), {
+        _enabled: true, _rightBox: box, _dots: {container: new Actor()}, _hidden: [], _pendingHidden: [],
+        _canAnimateArrivals: () => true,
+    });
+    overflow._enableArrivals();
+    await Promise.resolve();
+    runLaters();
+
+    const record = overflow._arrivalItems.get(focus);
+    const lastSlot = {span: 44, width: 40, height: 36, y: 0, order: [neighbor, focus]};
+    const setFocusVisible = visible => {
+        button.visible = visible;
+        button.emit('notify::visible');
+    };
+    setFocusVisible(true);
+    setMenuOpen(false); // The Focus tile closes Quick Settings after showing the chip.
+    runLaters();
+    assert(!record.arrival && !focus.translation_y && !box.has_clip,
+        'Focus skips the fallback drop when started from stock Quick Settings before it closes');
+    record.lastSlot = lastSlot;
+    setMenuOpen(true);
+    setFocusVisible(false);
+    runLaters();
+    assert(!overflow._leaves.has(focus), 'Focus skips the fallback leave when the stock Quick Settings menu is open');
+
+    setMenuOpen(false);
+    button.visible = record.visible = true;
+    const other = overflow._arrivalItems.get(neighbor);
+    overflow._startArrival(record, 36, 6, 0);
+    overflow._startArrival(other, 36, 6, 0);
+    globals.stage.emit('after-paint');
+    const {slot, drop} = record.arrival;
+    slot.update(0.7);
+    drop.update(300);
+    assert(drop.running && focus.translation_y !== 0 && box.has_clip, 'the fallback drop is in progress');
+    setMenuOpen(true);
+    runLaters();
+    assert(!record.arrival && slot.stopped && drop.stopped && focus.translation_y === 0 && other.arrival?.drop.running,
+        'opening stock Quick Settings settles the Focus drop while its neighbor keeps arriving');
+    overflow._finishArrival(other);
+    assert(!box.has_clip, 'settling the drop releases the clip when the last drop ends');
+
+    setMenuOpen(false);
+    record.lastSlot = lastSlot;
+    setFocusVisible(false);
+    runLaters();
+    const leave = overflow._leaves.get(focus);
+    const {copy, fade} = leave;
+    assert(copy?.source === button && fade.running && leave.slot.running, 'the fallback clone and closing slot are in progress');
+    qs.menu = Object.assign(new Actor(), {isOpen: true});
+    qs.emit('menu-set');
+    setMenuOpen(false);
+    runLaters();
+    assert(!overflow._leaves.has(focus) && copy.gone && fade.stopped && leave.slot.stopped && !stockMenu.signals.length,
+        'an open replacement menu settles the Focus leave even if it closes before redraw');
+    overflow._disableArrivals();
+    assert(!qs.menu.signals.length && !qs.signals.length && !focusIcon.signals.length && !globals.display.signals.length,
+        'disabling arrivals disconnects the Focus and Quick Settings observers');
 }
 
 const feature = new PanelOverflowFeature({});

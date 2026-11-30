@@ -77,7 +77,7 @@
       "secs": {"axb35PowerLook": 14}
     },
     "panel-arrival": {
-      "globs": ["features/panelOverflow.js", "features/tote.js", "features/quickSharePanelBase.js",
+      "globs": ["features/panelOverflow.js", "features/qsIconMotion.js", "features/tote.js", "features/quickSharePanelBase.js",
         "features/quickShareNearbyChip.js", "lib/panelArrival.js", "lib/leaveCopy.js", "lib/motionTimeline.js",
         "tools/panel-arrival-test.js", "tools/panel-overflow-test.js", "tools/probe/panelArrival.js"],
       "css": [],
@@ -85,12 +85,13 @@
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"panelArrival": 8}
+      "secs": {"panelArrival": 10}
     },
     "secondary-top-bar": {
       "globs": ["features/secondaryTopBar.js", "lib/topBars.js", "lib/popupAnchor.js", "lib/clockFormat.js",
         "lib/statusMirror.js", "features/clockPosition.js", "features/statusBarFeature.js",
-        "features/battery.js", "features/statusIcons.js", "features/pressedPill.js", "features/dynamicColor.js",
+        "features/battery.js", "features/statusIcons.js", "features/qsIconMotion.js", "features/pressedPill.js", "features/dynamicColor.js",
+        "tools/secondary-top-bar-test.js",
         "features/quickSettings.js", "features/qsDetails.js", "features/qsEdit.js", "features/qsQuickNote.js", "features/wifiDialog.js",
         "features/quickShare*.js", "features/panelMenuReveal.js", "lib/pullDownMenu.js", "lib/shadeReveal.js"],
       "css": ["andromeda-secondary-bar"],
@@ -148,9 +149,9 @@
       "secs": {"taskbarDots": 7}
     },
     "taskbar-icon-motion": {
-      "globs": ["features/taskbar.js", "features/phone.js", "features/phone/notifications.js",
+      "globs": ["features/taskbar.js", "features/appDrawer.js", "features/phone.js", "features/phone/notifications.js",
         "features/dynamicColor.js", "lib/taskbarDots.js", "lib/softShadow.js", "lib/taskbarIconMotion.js",
-        "tools/app-icon-menu-test.js", "tools/taskbar-dots-test.js", "tools/taskbar-geometry-test.js",
+        "tools/app-drawer-test.js", "tools/app-icon-menu-test.js", "tools/taskbar-dots-test.js", "tools/taskbar-geometry-test.js",
         "tools/taskbar-icon-motion-test.js", "tools/taskbar-overflow-test.js", "tools/probe/taskbarIconMotion.js"],
       "css": ["andromeda-taskbar-launcher", "andromeda-taskbar-phone", "andromeda-taskbar-phone-pill",
         "andromeda-taskbar-notification-glow"],
@@ -542,7 +543,8 @@
       "secs": {"phone-notif-section": 16}
     },
     "quick-share": {
-      "globs": ["features/quickShare*.js", "features/iconChip.js", "tools/probe/quickShare.js"],
+      "globs": ["features/quickShare*.js", "features/iconChip.js", "features/panelOverflow.js", "features/statusIcons.js",
+        "tools/probe/quickShare.js"],
       "css": ["andromeda-share", "andromeda-quick-share", "andromeda-icon-chip"],
       "steps": ["quickShare"],
       "modes": ["quick-share"],

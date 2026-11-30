@@ -25,6 +25,10 @@ export async function panelArrivalProbe(ext, check, {paintFrame, poll, shot, mod
     const settings = runtime._settings;
     const focus = await runtime.featureReady('focus');
     const overflow = await runtime.featureReady('panel-overflow');
+    const iconMotion = await runtime.featureReady('qs-icon-motion');
+    const focusIcon = focus._icon;
+    const originalIcon = focusIcon.gicon;
+    const focusView = () => iconMotion._topBarRecords.get(focusIcon)?.view;
     const bell = (await runtime.featureReady('notifications'))._panel.container;
     const panel = Main.panel;
     const box = panel._rightBox;
@@ -82,33 +86,48 @@ export async function panelArrivalProbe(ext, check, {paintFrame, poll, shot, mod
         const start = boxes();
         const height = box.allocation.get_height();
         const overshoot = 6 * St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const arrivalRunning = () => overflow._arrivalItems.get(chip)?.arrival || focusView()?.frame;
+        const overlayPosition = () => {
+            const bounds = focusView()?.area?.get_transformed_extents();
+            return bounds && [bounds.get_x(), bounds.get_y()];
+        };
         await capture('01-before');
         focus.start();
-        const samples = [{boxes: start, y: 0}];
+        const samples = [{boxes: start}];
         const deadline = GLib.get_monotonic_time() + 4 * GLib.TIME_SPAN_SECOND;
         do {
             await paintFrame();
             const y = chip.translation_y;
             const frame = boxes();
-            samples.push({boxes: frame, y});
-            if (y === -height && frame[2][0] < start[2][0])
+            const view = focusView();
+            const motion = view?.frame && {t: view.frame.t, from: view.frame.from, to: view.frame.to,
+                opacity: view.area.opacity, position: overlayPosition()};
+            samples.push({boxes: frame, y, motion});
+            if (motion && frame[2][0] < start[2][0])
                 await capture('02-opening');
-            if (y > -height && y < 0)
-                await capture('03-falling');
-            if (y > 0)
-                await capture('04-rebound');
-        } while ((chip.translation_y !== 0 || box.has_clip) && GLib.get_monotonic_time() < deadline);
+            if (motion?.opacity > 0 && motion?.opacity < 255)
+                await capture('03-fading-in');
+            if (motion?.opacity === 255)
+                await capture('04-on-motion');
+        } while (arrivalRunning() && GLib.get_monotonic_time() < deadline);
         await capture('05-settled');
         const positions = samples.map(sample => sample.boxes[2][0]);
         const drop = samples.slice(1).map(sample => sample.y);
+        const onFrames = samples.slice(1).map(sample => sample.motion).filter(Boolean);
         const settled = samples.at(-1).boxes;
         check('panel arrivals: the bell and Quick Settings stay put', samples.every(sample =>
             sample.boxes.slice(0, 2).every((box, i) => box.every((value, j) => value === start[i][j]))));
         check('panel arrivals: the inner neighbor moves left in at least three steps',
             new Set(positions).size >= 4 && positions.every((x, i) => !i || x <= positions[i - 1]), positions);
-        check('panel arrivals: Focus drops from above the bar, overshoots and rests',
-            drop[0] === -height && Math.max(...drop) > 0 && Math.max(...drop) <= overshoot &&
-            drop.at(-1) === 0 && !box.has_clip, drop);
+        const finalPosition = overlayPosition();
+        check('panel arrivals: Focus plays off to on at its final place while the slot opens',
+            !!samples[1].motion && positions[1] === positions[0] && onFrames[0].opacity === 0 &&
+            new Set(onFrames.map(frame => frame.t)).size >= 3 && onFrames.every(frame =>
+                frame.from === 'off' && frame.to === 'on' &&
+                frame.position.every((coordinate, i) => coordinate === finalPosition[i])) &&
+            onFrames.some(frame => frame.opacity > 0 && frame.opacity < 255) &&
+            onFrames.some(frame => frame.opacity === 255) &&
+            drop.every(y => y === 0) && !arrivalRunning() && !box.has_clip, {onFrames, drop});
 
         const watchPaint = (source, icon, item) => {
             const witness = new PanelLeavePaintWitness();
@@ -120,24 +139,33 @@ export async function panelArrivalProbe(ext, check, {paintFrame, poll, shot, mod
         const neighbors = () => boxes().slice(0, 3);
         const edgeDirection = panel.get_text_direction() === Clutter.TextDirection.RTL ? -1 : 1;
         const shellLog = Gio.File.new_for_path(`${GLib.getenv('PROBE_OUT')}/shell.log`);
-        const observeLeave = async (item, hide, label, source = null, phase = null) => {
+        const observeLeave = async (item, hide, label, source = null, phase = null, playsOff = false) => {
             const frames = [{boxes: neighbors()}];
             const bounds = source?.allocation;
+            const copyFor = leave => leave?.copy ?? leave?.motion?.area;
             const offset = shellLog.query_info('standard::size', Gio.FileQueryInfoFlags.NONE, null).get_size();
             const watch = {};
             global.stage.connectObject('after-paint', () => {
                 const leave = overflow._leaves.get(item);
-                frames.push({boxes: neighbors(), opacity: leave?.copy?.opacity});
+                frames.push({boxes: neighbors(), opacity: copyFor(leave)?.opacity, holding: leave?.motion?.holding});
             }, watch);
             try {
                 hide();
                 await paintFrame();
                 const leave = overflow._leaves.get(item);
-                const copy = leave?.copy;
+                const copy = copyFor(leave);
                 check(`${label}: gap is closing`, !!leave);
+                let witness, repainted = false;
+                if (playsOff && copy) {
+                    witness = new PanelLeavePaintWitness();
+                    witness.checkPaint = () => !source.visible && copy.opacity > 0;
+                    copy.add_effect(witness);
+                    copy.connect('repaint', () => { repainted = true; });
+                }
                 if (source) {
                     check(`${label}: copy is on the stage with no input or accessible action`,
-                        copy?.source === source && copy.mapped && !copy.reactive &&
+                        !!copy && (playsOff ? copy instanceof St.DrawingArea : copy.source === source) &&
+                        copy.mapped && !copy.reactive &&
                         copy.accessible_role === Atk.Role.REDUNDANT_OBJECT && copy.translation_y === 0);
                     check(`${label}: copy keeps the source's last size`, !!copy &&
                         copy.allocation.get_width() === Math.round(bounds.get_width()) &&
@@ -152,10 +180,17 @@ export async function panelArrivalProbe(ext, check, {paintFrame, poll, shot, mod
                 if (source) {
                     const opacities = frames.filter(frame => frame.opacity !== undefined).map(frame => frame.opacity);
                     check(`${label}: copy fades to zero and is removed`, !box.get_children().includes(copy) &&
+                        !Main.layoutManager.uiGroup.get_children().includes(copy) &&
                         opacities[0] > 0 && opacities.at(-1) === 0 &&
                         opacities.every((opacity, i) => !i || opacity <= opacities[i - 1]), opacities);
                 } else {
                     check(`${label}: only the gap animates`, frames.every(frame => frame.opacity === undefined));
+                }
+                if (playsOff) {
+                    const held = frames.filter(frame => frame.holding);
+                    check(`${label}: Focus off motion paints at full opacity while the gap holds`,
+                        witness?.painted && repainted && held.length >= 2 && held.every(frame => frame.opacity === 255 &&
+                            JSON.stringify(frame.boxes) === JSON.stringify(frames[0].boxes)), held);
                 }
             } finally {
                 global.stage.disconnectObject(watch);
@@ -178,10 +213,7 @@ export async function panelArrivalProbe(ext, check, {paintFrame, poll, shot, mod
                 JSON.stringify(frame.boxes.slice(0, 2)) === JSON.stringify(frames[0].boxes.slice(0, 2))));
         };
 
-        const focusIcon = focus._panel.get_first_child().get_last_child();
-        focusWitness = watchPaint(focus._panel, focusIcon, chip);
-        await observeLeave(chip, () => focus.finish(), 'panel leaving: unpinned Focus', focus._panel, '06-leaving');
-        check('panel leaving: the hidden Focus button paints its icon through the copy', focusWitness.painted);
+        await observeLeave(chip, () => focus.finish(), 'panel leaving: unpinned Focus', focus._panel, '06-leaving', true);
         const closed = neighbors();
         await capture('07-closed');
 
@@ -198,6 +230,23 @@ export async function panelArrivalProbe(ext, check, {paintFrame, poll, shot, mod
         check('panel leaving: animations off closes the same gap in one frame',
             !overflow._leaves.has(chip) && JSON.stringify(neighbors()) === JSON.stringify(closed));
 
+        motion.set_string('reduced-motion', 'reduce');
+        await poll(() => animation.reducedMotion === St.ReducedMotion.REDUCE);
+        desktop.set_boolean('enable-animations', true);
+        await poll(() => animation.enable_animations);
+        await paintFrame();
+        focus.start();
+        await paintFrame();
+        check('panel arrivals: with reduced motion Focus has its final allocation in one frame',
+            animation.reducedMotion === St.ReducedMotion.REDUCE && focus._panel.mapped &&
+            !arrivalRunning() && !box.has_clip && JSON.stringify(boxes()) === JSON.stringify(settled));
+        focus.finish();
+        await paintFrame();
+        check('panel leaving: reduced motion closes the same gap in one frame',
+            !overflow._leaves.has(chip) && JSON.stringify(neighbors()) === JSON.stringify(closed));
+        motion.set_string('reduced-motion', 'no-preference');
+        await setAnimations(false);
+
         focus.start();
         await paintFrame();
         await setAnimations(true);
@@ -207,18 +256,39 @@ export async function panelArrivalProbe(ext, check, {paintFrame, poll, shot, mod
             return progress > 0.25 && progress < 0.8;
         }));
         const leaving = overflow._leaves.get(chip);
-        const copy = leaving?.copy;
+        const copy = leaving?.motion?.area;
         const closingSpan = leaving?.current?.span;
         focus.start();
         await paintFrame();
         const reopened = overflow._arrivalItems.get(chip)?.arrival?.start?.span;
-        check('panel leaving: Focus restarts its drop and opens from a partial gap',
-            focus._panel.mapped && chip.translation_y < 0 && box.has_clip && !overflow._leaves.has(chip) &&
-            !!copy && !box.get_children().includes(copy) && reopened === closingSpan && reopened > 0 && reopened < leaving.span);
-        const restartSettled = await poll(() => !box.has_clip, 4000);
+        check('panel leaving: Focus restarts its on motion and opens from a partial gap',
+            focus._panel.mapped && focusView()?.frame?.from === 'off' && focusView()?.frame?.to === 'on' &&
+            chip.translation_y === 0 && !box.has_clip && !overflow._leaves.has(chip) &&
+            !!copy && !Main.layoutManager.uiGroup.get_children().includes(copy) &&
+            reopened === closingSpan && reopened > 0 && reopened < leaving.span);
+        const restartSettled = await poll(() => !arrivalRunning(), 4000);
         await paintFrame();
         check('panel leaving: restarted Focus reaches the same open layout', restartSettled &&
             JSON.stringify(boxes()) === JSON.stringify(settled));
+
+        await setAnimations(false);
+        focus.finish();
+        focusIcon.icon_name = 'starred-symbolic';
+        await paintFrame();
+        await setAnimations(true);
+        focus.start();
+        const fallbackDrop = [];
+        const fallbackDeadline = GLib.get_monotonic_time() + 4 * GLib.TIME_SPAN_SECOND;
+        do {
+            await paintFrame();
+            fallbackDrop.push(chip.translation_y);
+        } while (arrivalRunning() && GLib.get_monotonic_time() < fallbackDeadline);
+        check('panel arrivals: without the Focus tile motion the chip drops, overshoots and rests',
+            fallbackDrop[0] === -height && Math.max(...fallbackDrop) > 0 && Math.max(...fallbackDrop) <= overshoot &&
+            fallbackDrop.at(-1) === 0 && !box.has_clip, fallbackDrop);
+        focusWitness = watchPaint(focus._panel, focusIcon, chip);
+        await observeLeave(chip, () => focus.finish(), 'panel leaving: Focus without tile motion', focus._panel);
+        check('panel leaving: the hidden Focus button paints its icon through the clone', focusWitness.painted);
 
         await setAnimations(false);
         focus.finish();
@@ -257,7 +327,8 @@ export async function panelArrivalProbe(ext, check, {paintFrame, poll, shot, mod
         check('panel arrivals: disabled timelines leave Focus at rest', chip.translation_y === fractionalBase && !box.has_clip);
     } finally {
         if (focusWitness)
-            focus._panel.get_first_child().get_last_child().remove_effect(focusWitness);
+            focusIcon.remove_effect(focusWitness);
+        focusIcon.gicon = originalIcon;
         dummy?.destroy();
         fixture?.destroy();
         focus.finish();

@@ -704,6 +704,9 @@ async function secondaryTopBar(ext, check) {
     const iconCount = actor => {
         if (!actor.visible)
             return 0;
+        const icon = actor._andromedaStatusIcon;
+        if (icon)
+            return actor.get_children().includes(icon) ? iconCount(icon) : 0;
         if (actor instanceof St.Icon || actor instanceof St.DrawingArea)
             return 1;
         return actor.get_children().reduce((sum, child) => sum + iconCount(child), 0);
@@ -24520,6 +24523,7 @@ async function desksTouchpadSwipe(ui, fingers, steps, {paced = false, update = n
 
 // PROBE_STEPS=overviewExitShift; use PROBE_CONTINUE=1 to collect the entire matrix.
 async function overviewExitShift(ext, check) {
+    const {copyRect} = await import(`file://${ext.path}/lib/windowResize.js`);
     check('overview exit shift: isolated settings backend', GLib.getenv('GSETTINGS_BACKEND') === 'keyfile');
     const restoreScale = Number(GLib.getenv('PROBE_SCALE') || 1) !== 1 ? await probeScale(check) : null;
     const settings = ext.stateObj._settings;
@@ -24678,9 +24682,13 @@ async function overviewExitShift(ext, check) {
                 return {...info, rect: null};
             const actor = preview.metaWindow.get_compositor_private();
             const clone = preview.window_container.get_children().find(child => child instanceof Clutter.Clone && child.get_source() === actor);
+            const packing = layout._layout;
+            const input = packing?.inputs?.[packing.windows.indexOf(preview)];
+            // Packing inputs carry a live WindowPreview. Capture only trace data.
             return {...desksPreviewFrame(preview, data), ...info,
                 clone: clone ? desksStageRect(clone) : null,
-                bounds: preview.boundingBox, input: layout._layout?.inputs?.[layout._layout.windows.indexOf(preview)],
+                bounds: copyRect(preview.boundingBox),
+                input: input && {...copyRect(input), minimized: input.minimized, tile: input.tile, bounds: copyRect(input.bounds)},
                 active: layout._metaWorkspace?.active ?? true, scale: preview._workspace?.scale_x,
                 parent: desksStageRect(layout._container),
                 slotBox: slotBox ? [slotBox.x1, slotBox.y1, slotBox.x2, slotBox.y2] : null,
@@ -36742,8 +36750,9 @@ async function magicPointerAssistants(ext, check) {
                 check(`${tag}: Next saves assistant and shows sign-in`, setup._step === 2 &&
                     settings.get_string('magic-pointer-assistant') === provider.id);
                 await click(setup.actor, actor => actor.label === 'Skip', `${provider.name} Skip sign-in`);
+                // Rev AT paints the provider pill as part of the permission banner's wiggle scene.
                 check(`${tag}: Skip shows permission`, setup._step === 3 &&
-                    setup._banner._scene === 'wiggle' && setup._banner._pill && setup._banner._provider.id === provider.id);
+                    setup._banner?._scene === 'wiggle' && setup._banner._provider.id === provider.id);
                 if (turn === 0) {
                     await click(setup.actor, actor => actor.label === "Don't allow", "Don't allow");
                     check(`${tag}: wiggle opt out`, !settings.get_boolean('magic-pointer-wiggle') && setup._step === 4);
@@ -36751,7 +36760,7 @@ async function magicPointerAssistants(ext, check) {
                 }
                 await click(setup.actor, actor => actor.label === 'Allow', `${provider.name} Allow`);
                 check(`${tag}: real Allow click advances to trial`, setup._step === 4 && settings.get_boolean('magic-pointer-wiggle') &&
-                    !!setup._detector && setup._banner._scene === 'wiggle' && !setup._banner._pill &&
+                    !!setup._detector && setup._banner?._scene === 'try' && setup._banner._detector === setup._detector &&
                     setup._banner._provider.id === provider.id);
                 const slider = setup._slider;
                 await click(setup.actor, actor => actor.accessible_name === 'Decrease sensitivity', `${provider.name} decrease sensitivity`);

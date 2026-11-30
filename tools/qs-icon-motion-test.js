@@ -4,7 +4,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {DISPLAY_DURATIONS, displayDuration, displaySubtitle} from '../lib/keepDisplayOn.js';
-import {STATUS_ARRIVAL_DURATION, statusArrivalProgress} from '../lib/statusIconArrival.js';
+import {arrivalDelay, panelSlotProgress, SLOT_DURATION} from '../lib/panelArrival.js';
 import {arrivalIconOpacity, bluetoothTileState, topBarIconBindings} from '../lib/topBarIconMotion.js';
 import {ICON_MOTIONS, paintIconFrame} from '../lib/qsIconMotion.js';
 import {TILE_IDS} from '../lib/qsTiles.js';
@@ -458,7 +458,7 @@ const St = {
 const panel = new Signals({menu: new Signals({_grid: new Actor(), _boxPointer: {mapped: true}, isOpen: true})});
 const rightBox = new Actor();
 const Main = {panel: new Actor({_rightBox: rightBox, statusArea: {quickSettings: panel}}),
-    layoutManager: new Signals(), sessionMode: new Signals()};
+    layoutManager: new Signals(), sessionMode: new Signals({currentMode: 'user'})};
 
 const AXB35_POWER_UUID = new Function(`${plain('lib/panelOrder.js')}\nreturn AXB35_POWER_UUID;`)();
 const handoffTimers = new Map();
@@ -757,37 +757,75 @@ print('PASS: companion discovery, bar motion, pass-through, overflow, reduced mo
     assert(bluetooth.icon_name === 'bluetooth-active-symbolic', 'disabling the last owner restores the stock glyph');
 
     const overflowSource = plain('features/panelOverflow.js');
-    const PanelOverflowFeature = new Function('motionTimeline', 'stopMotionTimeline', 'STATUS_ARRIVAL_DURATION',
-        'statusArrivalProgress', `${overflowSource.slice(overflowSource.indexOf('class PanelOverflowFeature'))}
-        return PanelOverflowFeature;`)((_actor, options) => ({...options, start() { this.running = true; }}),
-        timeline => { if (timeline) timeline.running = false; }, STATUS_ARRIVAL_DURATION, statusArrivalProgress);
+    const stage = new Signals();
+    stage.connect_after = stage.connect.bind(stage);
+    const PanelOverflowFeature = new Function('motionTimeline', 'stopMotionTimeline', 'SLOT_DURATION',
+        'panelSlotProgress', 'Main', 'global', `${overflowSource.slice(overflowSource.indexOf('class PanelOverflowFeature'))}
+        return PanelOverflowFeature;`)((_actor, options) => Object.assign(new Clutter.Timeline(options), {
+        start() {
+            this.running = true;
+            if (!this.delay)
+                this.emit('started');
+        },
+    }), (timeline, owner) => {
+        timeline?.disconnectObject(owner);
+        timeline?.stop();
+    }, SLOT_DURATION, panelSlotProgress, Main, {stage});
     const focus = new Icon({gicon: feature._getIcon('andromeda-focus-symbolic')});
     box.add_child(focus);
-    extension._features.set('focus', {_icon: focus});
-    const {view: focusView} = watch({id: 'focus', kind: 'chip', icon: focus, button: new Actor(),
+    const button = new Actor({container: box});
+    extension._features.set('focus', {_icon: focus, _panel: button});
+    const {view: focusView} = watch({id: 'focus', kind: 'chip', icon: focus, button,
         container: box, source: new Signals(), read: () => 'on'});
     const focusTexture = focus.load(255);
     const overflow = new PanelOverflowFeature(extension);
-    const item = {item: box, attached: true, visible: true};
-    Object.assign(overflow, {_rightBox: box, _arrivalItems: new Map([[box, item]]), _leaves: new Map()});
+    const item = {item: box, attached: true, visible: true, isFocus: true, focusIcon: focus};
+    Object.assign(overflow, {_rightBox: box, _arrivalItems: new Map([[box, item]]), _leaves: new Map(), _pendingHidden: []});
     overflow._canAnimateArrivals = () => true;
+    panel.menu.isOpen = false;
+    const stagger = arrivalDelay(2);
     const startFocus = () => {
-        overflow._startArrival(item);
+        overflow._startArrival(item, 36, 6, stagger);
+        const iconTimeline = focusView.timeline;
+        assert(item.arrival.progress === 0 && focusView.area.opacity === 0 && !item.arrival.slot &&
+            focusView.frame?.t === 0 && focusTexture.opacity === 0 && !iconTimeline?.running,
+        'the Focus claim prepares the first frame without starting the motion before first paint');
+        stage.emit('after-paint');
         const {slot} = item.arrival;
+        assert(slot.running && slot.delay === stagger && item.arrival.progress === 0 && focusView.frame.t === 0 &&
+            focusView.area.opacity === 0 && !iconTimeline.running, 'the Focus icon waits for the slot stagger');
+        slot.emit('started');
+        assert(iconTimeline.running && iconTimeline.duration === ICON_MOTIONS.focus.duration('on', 'off'),
+            'the slot starts the Focus icon at its approved tile duration after the stagger');
         slot.update(120);
+        iconTimeline.emit('new-frame', 120);
         assert(focusTexture.opacity === 0 && focusView.area.opacity > 0 && focusView.area.opacity < 255,
             'the Focus arrival claim is mid-fade');
+        assert(item.arrival.progress === panelSlotProgress(120) && focusView.frame.t === 120,
+            'slot and icon progress together from the end of the stagger');
         return slot;
     };
 
+    overflow._startArrival(item, 36, 6, stagger);
+    stage.emit('after-paint');
+    const waitingSlot = item.arrival.slot;
+    const waitingIcon = focusView.timeline;
+    panel.menu.isOpen = true;
+    overflow._syncArrivals();
+    waitingSlot.emit('started');
+    assert(!item.arrival && !waitingSlot.running && !waitingIcon.running && !focusView.frame && focusTexture.opacity === 255,
+        'opening Quick Settings during the stagger cancels the prepared Focus frame and the pending slot');
+    panel.menu.isOpen = false;
+
     const slot = startFocus();
-    overflow._settleArrivals = true;
+    panel.menu.isOpen = true;
     overflow._syncArrivals();
     assert(!slot.running && !focusView.timeline && focusTexture.opacity === 255 && focusView.area.opacity === 255,
-        'settling the Focus slot immediately cancels its icon timeline and restores the static texture');
+        'opening Quick Settings mid-arrival settles the claimed slot and restores the static Focus texture');
+    panel.menu.isOpen = false;
 
     const completed = startFocus();
-    completed.update(STATUS_ARRIVAL_DURATION);
+    completed.update(SLOT_DURATION);
     completed.complete();
     assert(!item.arrival && focusView.timeline?.running && focusView.area.opacity === 255 && focusTexture.opacity === 0,
         'normal completion of the slot fade leaves the longer Focus icon timeline running');
@@ -803,6 +841,24 @@ print('PASS: companion discovery, bar motion, pass-through, overflow, reduced mo
     assert(copied?.to === 'on' && copied.opacity > 0 && copied.opacity < 255 &&
         !focusView.timeline && focusTexture.opacity === 255,
     'an owner hide hands the departure the painted frame before the arrival claim restores the texture');
+
+    focus.mapped = false;
+    assert(!overflow._canAnimateItem(item, true), 'an unmapped Focus glyph skips the opening slot');
+    focus.mapped = true;
+    panel.menu.isOpen = true;
+    assert(!overflow._canAnimateItem(item, true) && !overflow._canAnimateItem(item) &&
+        overflow._canAnimateItem({item: new Actor()}, true), 'a Focus motion exclusion leaves other panel items animatable');
+    item.lastSlot = {span: 48};
+    item.visible = true;
+    overflow._canStartPanelMotion = () => true;
+    overflow._markDeparture(item);
+    assert(!item.departure, 'an excluded Focus departure reserves no gap ahead of the first frame');
+
+    const destroyedCopy = {motion: {area: null}, progress: 1};
+    overflow._closeFocusLeave(destroyedCopy);
+    destroyedCopy.slot.update(SLOT_DURATION / 2);
+    assert(destroyedCopy.progress > 0 && destroyedCopy.progress < 1,
+        'destroying the off-motion drawing still lets the gap close smoothly');
     feature._dropTopBarIcon(feature._topBarRecords.get(focus));
 }
 print('PASS: top-bar glyph ownership, Bluetooth handoff and Focus arrival cancellation');

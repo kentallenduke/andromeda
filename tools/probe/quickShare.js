@@ -753,7 +753,9 @@ async function quickShareReceiveProbe(ext, feature, check, {
     }
 }
 
-async function probeIconChipFollow(IconChip, gicon, check, paintFrame) {
+async function probeIconChipFollow(ext, IconChip, gicon, check, {paintFrame, poll}) {
+    const overflow = await ext.stateObj.featureReady('panel-overflow');
+    const status = await ext.stateObj.featureReady('status-icons');
     const {_rightBox, statusArea} = Main.panel;
     const follower = new PanelMenu.Button(0, 'Icon chip probe', true);
     const neighbor = new PanelMenu.Button(0, 'Icon chip probe neighbor', true);
@@ -763,23 +765,50 @@ async function probeIconChipFollow(IconChip, gicon, check, paintFrame) {
     const index = _rightBox.get_children().indexOf(statusArea.quickSettings.container);
     Main.panel.addToStatusArea('andromeda-probe-icon-chip', follower, index, 'right');
     Main.panel.addToStatusArea('andromeda-probe-icon-chip-neighbor', neighbor, index + 1, 'right');
+    let qsNeighbor = new St.Icon({gicon, icon_size: 16, style_class: 'system-status-icon'});
+    statusArea.quickSettings._indicators.add_child(qsNeighbor);
     const chip = new IconChip(follower, icon);
     const x = actor => actor.get_transformed_extents().get_x();
+    const observe = async (unit, leaves, remove, isClosing, label) => {
+        const before = x(follower);
+        const moving = [];
+        const watch = {};
+        global.stage.connectObject('after-paint', () => {
+            if (isClosing(leaves.get(unit)))
+                moving.push({button: x(follower), overlay: x(chip._actor)});
+        }, watch);
+        try {
+            remove();
+            const settled = await poll(() => !leaves.has(unit) && x(follower) > before + 1);
+            await paintFrame();
+            const after = x(follower);
+            check(`Quick Share: IconChip follows every painted step as ${label} leaves`,
+                moving.some(frame => frame.button > before + 1) &&
+                moving.every(frame => Math.abs(frame.overlay - frame.button) <= 1), moving);
+            check(`Quick Share: IconChip follows its button after ${label} leaves`,
+                settled && after > before + 1 && chip._state !== 'idle' && Math.abs(x(chip._actor) - after) <= 1,
+                {before, after, overlay: x(chip._actor)});
+        } finally {
+            global.stage.disconnectObject(watch);
+        }
+    };
     try {
+        await poll(() => status._previousStatusNodes?.has(qsNeighbor) && !status._arrivals.has(qsNeighbor) &&
+            !overflow._arrivalItems.get(follower.container)?.arrival &&
+            !overflow._arrivalItems.get(neighbor.container)?.arrival);
         await paintFrame();
         chip.play();
         await paintFrame();
-        const before = x(follower);
         check('Quick Share: IconChip starts over its button',
-            chip._state !== 'idle' && Math.abs(x(chip._actor) - before) <= 1);
-        neighbor.destroy();
-        await paintFrame(); // Allocate the button at its new position.
-        await paintFrame(); // Run the allocation-triggered BEFORE_REDRAW callback.
-        const after = x(follower);
-        check('Quick Share: IconChip follows its button after a status-area neighbor leaves',
-            after > before + 1 && chip._state !== 'idle' && Math.abs(x(chip._actor) - after) <= 1,
-            JSON.stringify({before, after, overlay: x(chip._actor)}));
+            chip._state !== 'idle' && Math.abs(x(chip._actor) - x(follower)) <= 1);
+        await observe(neighbor.container, overflow._leaves, () => neighbor.destroy(),
+            leave => leave?.current?.span > 0 && leave.current.span < leave.span, 'a status-area neighbor');
+        await observe(qsNeighbor, status._leaves, () => {
+            qsNeighbor.destroy();
+            qsNeighbor = null;
+        }, leave => leave?.elapsed > 0, 'a QS status icon');
     } finally {
+        qsNeighbor?.destroy();
         chip.destroy();
         follower.destroy();
         if (statusArea['andromeda-probe-icon-chip-neighbor'] === neighbor)
@@ -1030,7 +1059,7 @@ export async function quickShareProbe(ext, check, {
                 paintFrame, poll, shot, windowMotionDone, keyboard, pointer, soundCalls, shellLogOffset, shellErrorsSince,
             });
         }
-        await probeIconChipFollow(IconChip, gicon, check, paintFrame);
+        await probeIconChipFollow(ext, IconChip, gicon, check, {paintFrame, poll});
     } finally {
         panel?.destroy();
         if (feature) {
