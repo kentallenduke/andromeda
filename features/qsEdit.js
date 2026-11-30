@@ -1820,10 +1820,15 @@ export class QSEdit {
                 button.add_style_class_name('andromeda-qs-unavailable');
             else
                 button.remove_style_class_name('andromeda-qs-unavailable');
-            if (!small && dual)
+            const wideDual = wide && dual;
+            if (wideDual)
                 button.add_style_class_name('andromeda-qs-edit-dual');
             else
                 button.remove_style_class_name('andromeda-qs-edit-dual');
+            if (checked && !unavailable && !wideDual)
+                handle.add_style_class_name('andromeda-qs-edit-handle-on');
+            else
+                handle.remove_style_class_name('andromeda-qs-edit-handle-on');
             if (handle.x_align !== handleAlign)
                 handle.x_align = handleAlign;
             if (this._current.get_child_at_index(index) !== preview)

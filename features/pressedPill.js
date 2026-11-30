@@ -79,40 +79,50 @@ export class PressedPillFeature {
         const [x, y] = event.get_coords();
         // The modal grab's event actor can be the open popup. Pick the real
         // source under the press so one click can switch to a different button.
-        let actor = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
-        if (actor === Main.panel) {
-            const pixelShift = this._extension._features.get('burn-in-shift');
-            actor = pixelShift?.cornerButtonAt(x, y) ?? actor;
-        }
+        const picked = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
+        const pixelShift = picked === Main.panel && event.type() === Clutter.EventType.BUTTON_PRESS
+            ? this._extension._features.get('burn-in-shift') : null;
+        const target = pixelShift?.edgeTargetAt(x, y);
+        const actor = target?.actor ?? picked;
+        const coords = target ? [target.x, target.y] : null;
         if (!actor || !Main.panel.contains(actor))
             return Clutter.EVENT_PROPAGATE;
         for (const manager of this._managers.keys()) {
             const menu = manager._findMenuForSource(actor);
             if (!menu)
                 continue;
-            if (menu === manager.activeMenu || !menu.sourceActor.reactive)
+            const source = menu.sourceActor;
+            const isActive = menu === manager.activeMenu;
+            if ((isActive && !coords) || !source.reactive || (coords && !source.mapped))
                 return Clutter.EVENT_PROPAGATE;
             // Compound panel buttons route the original press themselves (for
             // example, a desk arrow switches without opening its name menu).
-            if (menu.sourceActor._andromedaPanelPress) {
-                for (const current of active)
-                    current.activeMenu?.close({animate: false});
-                return menu.sourceActor._andromedaPanelPress(event);
+            if (source._andromedaPanelPress) {
+                for (const current of active) {
+                    if (!isActive || current.activeMenu !== menu)
+                        current.activeMenu?.close({animate: false});
+                }
+                return source._andromedaPanelPress(event, coords);
             }
-            // Toggle Activities directly: opening its dummy menu would acquire
-            // a stray POPUP grab, and the old grab can swallow its own click.
-            if (menu instanceof PopupMenu.PopupDummyMenu) {
+            const button = coords && pixelShift.findInnerButton(actor, source);
+            if (button || menu instanceof PopupMenu.PopupDummyMenu) {
                 for (const current of active)
                     current.activeMenu?.close({animate: false});
+                if (button) {
+                    button.emit('clicked', Clutter.BUTTON_PRIMARY);
+                    return Clutter.EVENT_STOP;
+                }
+                // Toggle Activities directly to avoid acquiring a dummy POPUP grab.
                 if (menu === Main.panel.statusArea.activities?.menu) {
                     if (Main.overview.shouldToggleByCornerOrButton())
                         Main.overview.toggle();
                     return Clutter.EVENT_STOP;
                 }
-                // Other action-only sources, such as Glint, handle the original
-                // press themselves after the old grab has been released.
-                return Clutter.EVENT_PROPAGATE;
+                // A mapped edge press still needs to reach the action's source.
+                return coords ? source.emit('button-press-event', event) : Clutter.EVENT_PROPAGATE;
             }
+            if (isActive)
+                return Clutter.EVENT_PROPAGATE;
             for (const current of active) {
                 if (current !== manager)
                     current.activeMenu?.close({animate: false});

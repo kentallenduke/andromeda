@@ -178,3 +178,10 @@ Editing begins only with input-method focus. Fade/scale motion follows the share
 animation speed and reduced-motion setting. Escape, outside press, tile reactivation, lock
 and disable close and flush; outside presses continue to the clicked target. See spec 01's
 2026-11-12 revision for the floating card contract. There is no Back action for Quick note.
+
+## Rev — Bluetooth connecting spinner gap (user, 2026-11-29)
+
+On a Bluetooth device row, stock's 16 px connecting spinner (`BluetoothDeviceItem._spinner`) sat
+flush against the divider before the gear, because the row uses `spacing: 0`. The spinner keeps
+16 dp of space before the divider (on the divider side in RTL), so the gap matches the text side.
+The class that sets this is added in `_decorateRow` and removed when the row is restored.

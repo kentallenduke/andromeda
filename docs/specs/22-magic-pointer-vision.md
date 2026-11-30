@@ -182,3 +182,48 @@ logged out. The helper's `--hello-only` check (imports OpenVINO and lists device
 - Tests: unit cases for every branch of `visionRowSubtitle` in `tools/magic-pointer-setup-test.js` (it already loads
   `lib/magicPointerVision.js`), plus one for the Shell retry if the overlay has a test double that can reach it;
   otherwise say so.
+
+## Rev 6 (2026-11-29) Name the NPU's vendor
+
+On the desktop (Strix Halo) the Vision processor row said "Intel NPU found, but this OpenVINO build has no NPU support.
+Using CPU". The NPU there is AMD's XDNA (`/dev/accel/accel0`, driver `amdxdna`, PCI vendor `0x1022`). `npu_reason()`
+treats any `/dev/accel*` node as an Intel NPU that OpenVINO failed to load, but OpenVINO's NPU plugin only drives Intel
+NPUs, so no OpenVINO build would help there.
+
+- **Helper** (`magic-pointer-vision.py`): new `npu_vendors(root=Path("/sys/class/accel"))` returns the set of vendors of
+  the `accel*` entries under `root`: read `<entry>/device/vendor` (`0x8086` → `"intel"`, `0x1022` → `"amd"`, anything
+  else or unreadable → `"other"`). If `root` has no `accel*` entries but `/dev/accel/accel*` or `/dev/accel0` exists,
+  return `{"other"}`. `npu_reason(error="", vendors=None)` uses `npu_vendors()` when `vendors` is None:
+  - `ZE_RESULT_ERROR_UNSUPPORTED_FEATURE` in `error` → unchanged ("Intel NPU found, but its compiler isn't installed").
+  - `"intel"` in vendors → unchanged ("Intel NPU found, but this OpenVINO build has no NPU support").
+  - `"amd"` in vendors → "AMD NPU found, but OpenVINO only supports Intel NPUs".
+  - `"other"` in vendors → "NPU found, but OpenVINO only supports Intel NPUs".
+  - empty → "No NPU on this device".
+  Every existing caller keeps its call; nothing else in the device order or fallback changes.
+- Nothing changes in `lib/magicPointerVision.js`: an OpenVINO `NPU` device is always Intel, so "Using Intel NPU" stays right.
+- Tests (`tools/vision-device-test.py`): drive `npu_vendors` with a temporary sysfs-like directory (Intel, AMD, an unknown
+  vendor, an unreadable `vendor` file, and empty with and without a `/dev/accel` node, patched), and assert each
+  `npu_reason` message, including the AMD one end to end through a `requested == "npu"` hello on a CPU-only Core.
+
+## Rev 7 (2026-11-29) Faster image preparation
+
+Measured on the desktop (Strix Halo, OpenVINO CPU, 4K capture): an encode request takes ~170 ms wall, of which
+inference is only ~41 ms (encoder 34-37, OCR det 3-4). PNG decode is 62 ms and the two numpy `resize()` calls (to the
+encoder's 1024 side and to OCR's 640x640) 47 ms; Pillow does the same two resizes in 29 ms. A segment request spends
+9.4 ms of its 15 ms upscaling the 256x256 logits. The user chose this over an AMD NPU backend (not built: the CPU
+already runs the encoder in 34 ms, and AMD's Linux stack is ~8.5 GB, Ubuntu-only and needs per-machine compiles).
+
+- **Helper** (`magic-pointer-vision.py`): when Pillow imports, the encoder resize (`encode`, `resize(image, resized_h,
+  resized_w)`) and the OCR resize use `PIL.Image.fromarray(image).resize((w, h), Image.BILINEAR)` on the uint8 RGB
+  capture, then `np.asarray(..., np.float32)`. The OCR path resizes RGB and flips to BGR afterwards (`[:, :, ::-1]` on
+  the 640x640 result), never on the 4K array. Pillow's bilinear filter antialiases when it shrinks; that's intended (the
+  numpy path aliases on a 4K capture). Put this in one helper, e.g. `resize_rgb(image, height, width)`, that falls back
+  to today's `resize()` when Pillow is missing (Pillow stays optional, spec Runtime section).
+- The segment's logits upscale uses Pillow mode `F` (`Image.fromarray(float32 2-D)`, `BILINEAR`) when available, with
+  the numpy fallback. Upscaling doesn't antialias, so it should match `resize()` closely; the test pins the tolerance.
+- Unchanged: `resize()` itself, the classifier's block-average shrink + resize (`classifier_input`, Rev 4), `read_png`.
+- Tests (`tools/vision-test.py`): `resize_rgb` with and without Pillow (patch `sys.modules["PIL"] = None` as existing
+  tests do): shape, dtype float32, value range, and that a flat-color image stays flat; RGB→BGR order on the OCR input;
+  logits upscale Pillow vs numpy within a stated `atol` and the same `> 0` mask on a smooth test field (allow a 1-px
+  boundary difference if needed, and say so). The existing classifier tests must still pass unchanged.
+- Measure the preprocessing before and after on a 4K capture and report both.

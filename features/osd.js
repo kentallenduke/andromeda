@@ -10,6 +10,8 @@ import {addSoftShadow, removeSoftShadow} from '../lib/softShadow.js';
 import {Slider} from 'resource:///org/gnome/shell/ui/slider.js';
 import {loadInterfaceXML} from 'resource:///org/gnome/shell/misc/fileUtils.js';
 import {SliderFill, SliderOverlayLayout, SLIDER_THUMB_HEIGHT} from '../lib/slider.js';
+import {SliderGlyph} from '../lib/sliderGlyph.js';
+import {isHeadphoneIcon} from '../lib/sliderIconMotion.js';
 import {outputHeadphoneIcon} from '../lib/audioIcons.js';
 import {AsyncProxy} from '../lib/asyncProxy.js';
 import {BAR_HEIGHT, taskbarEdge} from '../lib/taskbarGeometry.js';
@@ -113,7 +115,7 @@ class Osd {
         const names = icon instanceof Gio.ThemedIcon ? icon.get_names() : [];
         const hasLevel = level != null;
         this.hasLevel = hasLevel;
-        const kind = hasLevel && names.some(n => /^(audio-volume-|audio-output-)/.test(n)) ? 'volume'
+        const kind = hasLevel && names.some(n => /^(audio-volume-|audio-output-)/.test(n) || isHeadphoneIcon(n)) ? 'volume'
             : hasLevel && names.some(n => n.startsWith('display-brightness-')) ? 'brightness'
             : hasLevel && names.some(n => n.startsWith('keyboard-brightness-')) ? 'keyboard'
             : 'generic';
@@ -182,9 +184,7 @@ class Osd {
                 : level <= 1 / 3 ? 'low' : level <= 2 / 3 ? 'medium' : 'high';
             this._requestIcon = Gio.ThemedIcon.new_with_default_fallbacks(`audio-volume-${name}-symbolic`);
         }
-        if (headphone)
-            this.glyph.icon_name = headphone;
-        else
+        if (kind !== 'volume' && kind !== 'brightness')
             this.glyph.gicon = this._requestIcon;
         if (kind === 'generic') {
             this.label.text = label ?? (hasLevel ? `${Math.round(100 * level / maxLevel)}%` : '');
@@ -194,10 +194,18 @@ class Osd {
             this.actor.set_style(null);
             if (this.slider) {
                 const value = Math.max(0, Math.min(level, maxLevel));
-                if (this.dragging)
+                const muted = kind === 'volume' ? value === 0 || names.includes('audio-volume-muted-symbolic') : undefined;
+                if (this.dragging) {
                     this._pendingLevel = {value, maxLevel};
-                else
-                    this._setLevel(value, maxLevel, visible);
+                    if (kind === 'volume')
+                        this.glyph.setMuted(muted);
+                } else {
+                    this._setLevel(value, maxLevel, visible, muted);
+                }
+                if (headphone)
+                    this.glyph.setIconName(headphone);
+                else if (kind === 'volume')
+                    this.glyph.setGicon(this._requestIcon);
             } else {
                 this._segments(level / maxLevel);
             }
@@ -246,11 +254,18 @@ class Osd {
         }
     }
 
-    _setLevel(value, maxLevel, animate = true) {
+    _syncGlyphLevel(muted) {
+        const {value, maximum_value: maxLevel} = this.slider;
+        const level = this.kind === 'volume' ? Math.min(1, value) : value / maxLevel;
+        this.glyph.setLevel(level, muted);
+    }
+
+    _setLevel(value, maxLevel, animate = true, muted) {
         this.syncing = true;
         this.slider.maximum_value = maxLevel;
         this.slider.value = value;
         this.syncing = false;
+        this._syncGlyphLevel(muted);
         this._progress(animate);
     }
 
@@ -272,7 +287,7 @@ class Osd {
         this.fill = new SliderFill({style_class: 'chromeos-osd-slider-fill'});
         const thumb = new St.Widget({style_class: 'chromeos-osd-slider-thumb'});
         const rest = new St.Widget({style_class: 'chromeos-osd-slider-rest'});
-        this.glyph = new St.Icon({icon_size: 24, style_class: 'chromeos-osd-slider-icon', opacity: 0});
+        this.glyph = new SliderGlyph({kind, icon_size: 24, style_class: 'chromeos-osd-slider-icon', opacity: 0});
         const overlay = new St.Widget({style_class: 'chromeos-osd-slider', x_expand: true,
             y_align: Clutter.ActorAlign.CENTER,
             layout_manager: new SliderOverlayLayout({fill: this.fill, thumb, rest, icon: this.glyph, iconAtStart: true},
@@ -298,6 +313,7 @@ class Osd {
             if (!this._movingHandle)
                 this._progress(!this.dragging);
             if (!this.syncing) {
+                this._syncGlyphLevel();
                 if (target && (kind !== 'brightness' || item.visible)) {
                     this._writingTarget = true;
                     try {
@@ -332,11 +348,13 @@ class Osd {
             if (kind === 'volume') {
                 this.watch(item, 'stream-updated', () => {
                     syncReactive();
+                    if (item.stream)
+                        this.glyph.setMuted(item.stream.is_muted);
                     const name = outputHeadphoneIcon(item) ?? item.getIcon();
                     if (name)
-                        this.glyph.icon_name = name;
+                        this.glyph.setIconName(name);
                     else
-                        this.glyph.gicon = this._requestIcon;
+                        this.glyph.setGicon(this._requestIcon);
                 });
             }
             this.watch(item, 'notify::visible', syncReactive);

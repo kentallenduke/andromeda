@@ -1,0 +1,232 @@
+// Display-free checks for spec 101's approved B2, V1 and H1 motion.
+import Cairo from 'cairo';
+import GLib from 'gi://GLib';
+import Rsvg from 'gi://Rsvg?version=2.0';
+
+import {HeadphoneMotion, SunMotion, VolumeMotion, isHeadphoneIcon, volumeState} from '../lib/sliderIconMotion.js';
+import {pngPixels} from './probe/probe-ext/lottiePixels.js';
+
+const SIZE = 24;
+const STATUS = '/usr/share/icons/Adwaita/symbolic/status';
+const DEVICES = '/usr/share/icons/Adwaita/symbolic/devices';
+const STATES = ['muted', 'low', 'medium', 'high'];
+const directory = GLib.dir_make_tmp('andromeda-slider-motion-XXXXXX');
+const sample = `${directory}/icon.png`;
+
+function assert(condition, message) {
+    if (!condition)
+        throw new Error(message);
+}
+
+function raster(draw) {
+    const surface = new Cairo.ImageSurface(Cairo.Format.ARGB32, SIZE, SIZE);
+    const cr = new Cairo.Context(surface);
+    try {
+        cr.setSourceRGB(1, 1, 1);
+        draw(cr);
+        surface.writeToPNG(sample);
+        return pngPixels(GLib.file_get_contents(sample)[1]);
+    } finally {
+        cr.$dispose();
+        GLib.unlink(sample);
+    }
+}
+
+function frame(motion, rtl = false) {
+    return raster(cr => motion.draw(cr, {size: SIZE, rtl}));
+}
+
+function renderSvg(cr, svg, name) {
+    assert(svg.render_document(cr, new Rsvg.Rectangle({x: 0, y: 0, width: SIZE, height: SIZE})),
+        `${name} renders through librsvg`);
+}
+
+function compare(actual, expected, message, {mean = 0, peak = 0, mirror = false} = {}) {
+    let total = 0, max = 0;
+    for (let y = 0; y < SIZE; y++) {
+        for (let x = 0; x < SIZE; x++) {
+            const delta = Math.abs(actual.pixel(x, y)[3] - expected.pixel(mirror ? SIZE - x - 1 : x, y)[3]);
+            total += delta;
+            max = Math.max(max, delta);
+        }
+    }
+    const error = total / SIZE ** 2;
+    assert(error <= mean && max <= peak, `${message} (mean ${error.toFixed(3)}, peak ${max})`);
+}
+
+function checkVolume() {
+    const volume = new VolumeMotion();
+    const rests = STATES.map((name, state) => {
+        const iconName = `audio-volume-${name}-symbolic`;
+        assert(volumeState(iconName) === state, `${iconName} maps to state ${state}`);
+        volume.snap(state);
+        const drawn = frame(volume);
+        const svg = Rsvg.Handle.new_from_file(`${STATUS}/${iconName}.svg`);
+        const stock = raster(cr => renderSvg(cr, svg, iconName));
+        // Compare alpha so the symbolic theme's foreground color is immaterial.
+        // The stroked mute X and the SVG's filled round caps can antialias differently.
+        compare(drawn, stock, `${name} rest matches Adwaita`, {mean: 0.5, peak: 20});
+        compare(frame(volume, true), drawn, `${name} mirrors in RTL`, {mean: 0.5, peak: 20, mirror: true});
+        return drawn;
+    });
+    for (const name of ['audio-volume-overamplified-symbolic', 'audio-input-microphone-symbolic', null])
+        assert(volumeState(name) === -1 && !isHeadphoneIcon(name), `${name} passes through`);
+
+    for (let from = 0; from < rests.length; from++) {
+        for (let to = 0; to < rests.length; to++) {
+            if (from === to)
+                continue;
+            const label = `${STATES[from]} to ${STATES[to]}`;
+            volume.snap(from);
+            volume.setTarget(to);
+            assert(volume.advance(0), `${label} starts a tween`);
+            compare(frame(volume), rests[from], `${label} starts at its rest frame`);
+            assert(!volume.advance(240), `${label} finishes by 240 ms`);
+            compare(frame(volume), rests[to], `${label} ends at its rest frame`);
+
+            volume.snap(from);
+            volume.setTarget(to);
+            assert(volume.advance(91), `${label} is still in flight`);
+            const before = frame(volume);
+            volume.setTarget(from);
+            volume.advance(0);
+            compare(frame(volume), before, `${label} retargets continuously`);
+            assert(!volume.advance(240), `${label} returns to its starting state`);
+            compare(frame(volume), rests[from], `${label} retarget ends at rest`);
+        }
+    }
+
+    volume.snap(0);
+    volume.setTarget(3, ms => 2 * ms);
+    assert(volume.advance(240) && !volume.advance(240), 'volume honors adjusted durations');
+    print('PASS: Adwaita volume rests, both directions, all transitions and mid-tween retargets');
+}
+
+function slashedSvg(svg, name, fraction) {
+    return raster(cr => {
+        renderSvg(cr, svg, name);
+        cr.scale(SIZE / 16, SIZE / 16);
+        cr.setLineCap(Cairo.LineCap.ROUND);
+        cr.moveTo(1.5, 1.5);
+        cr.lineTo(1.5 + 13 * fraction, 1.5 + 13 * fraction);
+        cr.setOperator(Cairo.Operator.DEST_OUT);
+        cr.setLineWidth(4.2);
+        cr.strokePreserve();
+        cr.setOperator(Cairo.Operator.OVER);
+        cr.setLineWidth(2);
+        cr.stroke();
+    });
+}
+
+function checkHeadphones() {
+    const tolerance = {mean: 0.5, peak: 20};
+    for (const name of ['audio-headphones-symbolic', 'audio-headset-symbolic']) {
+        assert(isHeadphoneIcon(name) && volumeState(name) === -1, `${name} selects H1`);
+        const motion = new HeadphoneMotion(name);
+        const svg = Rsvg.Handle.new_from_file(`${DEVICES}/${name}.svg`);
+        const start = {level: 0.3, muted: false};
+        const muted = {...start, muted: true};
+        const rest = raster(cr => renderSvg(cr, svg, name));
+        const mutedRest = slashedSvg(svg, name, 1);
+        motion.snap(start);
+        compare(frame(motion), rest, `${name} rest matches Adwaita`, tolerance);
+        compare(frame(motion, true), frame(motion), `${name} mirrors in RTL`, {...tolerance, mirror: true});
+
+        motion.setTarget({...start, level: start.level + 0.054});
+        assert(!motion.advance(0), `${name} waits below the thump threshold`);
+        motion.setTarget({...start, level: start.level + 0.055});
+        assert(motion.advance(0), `${name} thumps at +0.055`);
+        compare(frame(motion), rest, `${name} starts the thump at rest`, tolerance);
+        assert(motion.advance(120), `${name} is at peak thump halfway through`);
+        const peak = raster(cr => {
+            cr.translate(SIZE / 2, 9 * SIZE / 16);
+            cr.scale(1.1, 0.96);
+            cr.translate(-SIZE / 2, -9 * SIZE / 16);
+            renderSvg(cr, svg, name);
+        });
+        compare(frame(motion), peak, `${name} stretches about (8, 9)`, tolerance);
+        assert(!motion.advance(120), `${name} finishes the thump at 240 ms`);
+        motion.setTarget(start);
+        assert(!motion.advance(0), `${name} does not thump on a fall`);
+        motion.setTarget({...start, level: start.level + 0.055});
+        assert(motion.advance(0), `${name} thumps from the lower level after a fall`);
+        motion.snap(start);
+
+        motion.setTarget(muted);
+        assert(motion.advance(120), `${name} mute slash is in flight at 120 ms`);
+        const partial = frame(motion);
+        compare(partial, slashedSvg(svg, name, 0.875), `${name} slash eases out cubically`, tolerance);
+        motion.setTarget(start);
+        assert(motion.advance(0), `${name} can reverse its mute slash`);
+        compare(frame(motion), partial, `${name} slash retargets from its current value`);
+        motion.setTarget(muted);
+        assert(!motion.advance(240), `${name} completes the mute slash at 240 ms`);
+        compare(frame(motion), mutedRest, `${name} completed slash matches the muted rest frame`, tolerance);
+        compare(frame(motion, true), frame(motion), `${name} mute slash mirrors in RTL`,
+            {...tolerance, mean: 1, mirror: true});
+        motion.setTarget({...muted, level: 1});
+        assert(!motion.advance(0), `${name} does not thump while muted`);
+        motion.setTarget(start);
+        assert(motion.advance(120), `${name} slash animates on unmute`);
+        motion.snap(muted);
+        assert(!motion.advance(0), `${name} snap stops active motion`);
+        compare(frame(motion), mutedRest, `${name} snap paints the muted rest immediately`, tolerance);
+        motion.snap({level: 0, muted: false});
+        compare(frame(motion), mutedRest, `${name} shows the slash at zero level`, tolerance);
+    }
+    print('PASS: Adwaita headphone and headset rests, thump threshold, mute slash, snap and RTL');
+}
+
+function unrotatedSun(level) {
+    return raster(cr => {
+        cr.scale(SIZE / 16, SIZE / 16);
+        cr.arc(8, 8, 4, 0, 2 * Math.PI);
+        cr.fill();
+        cr.setLineWidth(2);
+        cr.setLineCap(Cairo.LineCap.ROUND);
+        for (let i = 0; i < 8; i++) {
+            const angle = i * Math.PI / 4;
+            const end = 6 + Math.max(0.02, level);
+            cr.moveTo(8 + Math.cos(angle) * 6, 8 + Math.sin(angle) * 6);
+            cr.lineTo(8 + Math.cos(angle) * end, 8 + Math.sin(angle) * end);
+        }
+        cr.stroke();
+    });
+}
+
+function checkSun() {
+    const sun = new SunMotion();
+    const aliasTolerance = {mean: 0.5, peak: 18};
+    for (const level of [0, 0.5, 1]) {
+        sun.snap(level);
+        compare(frame(sun), unrotatedSun(level), `${level} snaps to its unrotated rest frame`, aliasTolerance);
+    }
+    const full = frame(sun);
+    sun.snap(0);
+    sun.setTarget(1);
+    assert(sun.advance(250), 'spring still has residual motion at 250 ms');
+    const radius = 6 + sun._ray.x;
+    const tipError = Math.hypot(radius * Math.cos(sun._angle.x) + 7, radius * Math.sin(sun._angle.x));
+    assert(tipError * SIZE / 16 < 0.5, 'sun ray tips settle within half a pixel by 250 ms at 24 px');
+    assert(!sun.advance(400), 'sun reaches the spring stop thresholds');
+    assert(sun._angle.x === Math.PI && sun._ray.x === 1 && !sun._angle.vel && !sun._ray.vel,
+        'settled spring snaps exactly to the target');
+    compare(frame(sun), full, 'settled sun paints the exact rest frame');
+
+    sun.snap(0.2);
+    sun.setTarget(0.9);
+    assert(sun.advance(75), 'sun rotates through an asymmetric frame');
+    compare(frame(sun, true), frame(sun), 'sun mirrors its rotation in RTL', {...aliasTolerance, mirror: true});
+    sun.snap(1);
+    compare(frame(sun), full, 'snap interrupts active motion immediately');
+    assert(!sun.advance(0), 'snap leaves no active motion');
+    print('PASS: sun rest symmetry, spring convergence, snap and RTL rotation');
+}
+
+try {
+    checkVolume();
+    checkSun();
+    checkHeadphones();
+} finally {
+    GLib.rmdir(directory);
+}

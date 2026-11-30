@@ -50,13 +50,14 @@ class Icon {
 const context = {scale_factor: 1, disconnectObject() {}};
 const St = {Icon, IconStyle: {REGULAR: 1, SYMBOLIC: 2}, IconLookupFlags: {DIR_LTR: 1},
     ImageContent: class {}, TextureCache: {get_default: () => context}};
-const Clutter = {get_default_text_direction: () => 0, TextDirection: {RTL: 1}};
+const Clutter = {BoxLayout: class {}, get_default_text_direction: () => 0, TextDirection: {RTL: 1}};
+const GObject = {registerClass: layout => layout};
 const featureFile = Gio.File.new_for_uri(import.meta.url).get_parent().resolve_relative_path('../features/statusIcons.js');
 const featureSource = new TextDecoder().decode(featureFile.load_contents(null)[1]);
-const StatusIconsFeature = new Function('St', 'Clutter', 'Gio', 'visibleStatusLeaves', 'statusBoxGap',
+const StatusIconsFeature = new Function('St', 'Clutter', 'Gio', 'GObject', 'visibleStatusLeaves', 'statusBoxGap',
     'measureStatusSvg', 'NO_ICON_INK_INSETS',
-    featureSource.replace(/^import .*;\n/gm, '').replace('export class ', 'return class '))(
-    St, Clutter, Gio, visibleStatusLeaves, statusBoxGap, measureStatusSvg, NO_ICON_INK_INSETS);
+    `${featureSource.replace(/^import[^;]+;\n/gm, '').replace('export class ', 'class ')}\nreturn StatusIconsFeature;`)(
+    St, Clutter, Gio, GObject, visibleStatusLeaves, statusBoxGap, measureStatusSvg, NO_ICON_INK_INSETS);
 
 function gapFeature(actor) {
     const feature = new StatusIconsFeature({}, {disconnect() {}});

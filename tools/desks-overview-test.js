@@ -1903,12 +1903,18 @@ print('desks-overview: PASS (single overflow repeat, desk pitch, end exit, sourc
     const overviewGroup = {add_child(actor) { actor.parent = this; }};
     const main = {overview, panel: {}, layoutManager: {monitors: [monitor], overviewGroup, primaryIndex: 0},
         activateWindow: w => activated.push(w)};
+    const GestureState = {RECOGNIZING: 1};
+    const SpriteRole = {POINTER: 1};
+    const ModifierType = {BUTTON1_MASK: 256};
+    const GrabOp = {MOVING: 1};
     const deps = {...bindings, Main: main,
-        Clutter: {...Clutter, Clone, ClickGesture: Signals, PanGesture: Signals},
+        Clutter: {...Clutter, Clone, ClickGesture: Signals, PanGesture: Signals, GestureState, SpriteRole, ModifierType},
         global: {...global, workspace_manager: {get_active_workspace: () => workspace}, display, stage,
+            get_pointer: () => [50, 60, ModifierType.BUTTON1_MASK],
             compositor: {get_laters: () => ({add(_type, callback) { laters.set(++nextLater, callback); return nextLater; },
                 remove: id => laters.delete(id)})}},
-        Meta: {LaterType: {BEFORE_REDRAW: 1}},
+        Meta: {LaterType: {BEFORE_REDRAW: 1}, GrabOp},
+        Graphene: {Point: class { constructor(coords) { Object.assign(this, coords); } }},
         GLib: {SOURCE_REMOVE: false, SOURCE_CONTINUE: true, PRIORITY_LOW: 300, get_monotonic_time: () => now,
             timeout_add(_priority, delay, run) {
                 timeouts.set(++nextSource, {delay, run});
@@ -2227,6 +2233,75 @@ return DesksOverview;`)(...Object.values(deps));
     refused.show();
     assert(!ui._half && !ui._workspaceScrollLocked, 'a refused overview grab clears the prepared half session');
 
+    const sprite = {get_role: () => SpriteRole.POINTER};
+    const event = {get_time: () => 123, get_coords: () => [50, 60]};
+    stage.get_context = () => ({get_backend: () => ({get_sprite: (stageArg, eventArg) => {
+        assert(stageArg === stage && eventArg === event);
+        return sprite;
+    }})});
+    const pan = {state: GestureState.RECOGNIZING, get_point_event(index) {
+        assert.equal(index, 0);
+        return event;
+    }};
+    for (const outcome of ['timed close', 'instant close', 'refused hide', 'refused grab']) {
+        const clone = {opacity: 128, remove_transition(property) { this.removed = property; }};
+        const half = ui._half = {window: left, side: 'left', monitor: 0, clone};
+        left.side = half.side;
+        overview.visible = overview.visibleTarget = true;
+        overview.animationInProgress = false;
+        let grabs = 0, activations = 0;
+        main.activateWindow = (window, time) => {
+            activations++;
+            assert(window === left && time === 123 && !ui._instantHalfExit,
+                'drag-out requests ordinary activation');
+            if (outcome === 'refused hide')
+                return;
+            overview.visibleTarget = false;
+            if (outcome === 'instant close') {
+                overview.visible = false;
+                overview.emit('hidden');
+            } else {
+                overview.animationInProgress = true;
+            }
+        };
+        left.begin_grab_op = (op, grabSprite, time, {x, y}) => {
+            grabs++;
+            assert(op === GrabOp.MOVING && grabSprite === sprite && time === 123 && x === 50 && y === 60);
+            assert(!overview.visibleTarget && !ui._instantHalfExit && half.dragOut,
+                'the grab starts as soon as hide is accepted');
+            if (outcome !== 'instant close')
+                assert(overview.visible && overview.animationInProgress && ui._half === half,
+                    'the grab starts while the overview is hiding');
+            return outcome !== 'refused grab';
+        };
+        ui._dragHalfWindowOut(half, pan);
+        assert.equal(activations, 1, outcome);
+        assert.equal(grabs, outcome === 'refused hide' ? 0 : 1, outcome);
+        if (outcome === 'timed close') {
+            assert(clone.opacity === 255 && clone.removed === 'opacity', 'the dragged clone finishes fading in');
+            left.side = null;
+            ui.syncOverviewSnap(left, tiling);
+            assert(ui._half === half, 'untile keeps the dragged half session');
+            left.side = half.side;
+            left.get_monitor = () => 1;
+            ui.syncOverviewSnap(left, tiling);
+            assert(ui._half === half, 'changing monitors keeps the dragged half session');
+            left.get_monitor = () => 0;
+        } else if (outcome === 'refused grab') {
+            assert(half.dragOut === false && ui._half === half, 'a refused grab clears dragOut and lets the close finish');
+            left.side = null;
+            ui.syncOverviewSnap(left, tiling);
+            assert(!ui._half, 'untile clears a half session without dragOut');
+        } else if (outcome === 'refused hide') {
+            assert(!half.dragOut && ui._half === half, 'a refused hide leaves the picker open');
+        }
+        if (overview.visible) {
+            overview.visible = overview.visibleTarget = overview.animationInProgress = false;
+            overview.emit('hidden');
+        }
+        assert(!ui._half && !ui._instantHalfExit, 'hidden retires the drag-out session');
+    }
+
     const runCollectIdle = () => {
         assert.equal(idles.size, 1);
         const [id, idle] = idles.entries().next().value;
@@ -2511,7 +2586,7 @@ return DesksOverview;`)(...Object.values(deps));
     focusUi._enabled = false;
     assert.equal(picker.navigate_focus(null, TAB_FORWARD), 'stock focus', 'a retained focus patch falls back when disabled');
 }
-print('desks-overview: PASS (half session, deferred tiles, paired split, refusal, keyboard focus, teardown and neighbor drop)');
+print('desks-overview: PASS (half session, timed drag-out, deferred tiles, paired split, refusal, keyboard focus, teardown and neighbor drop)');
 
 // Model stock storing a new skip-taskbar ID on each preview add.
 {

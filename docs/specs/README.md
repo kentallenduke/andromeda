@@ -79,11 +79,17 @@ Spec 82 (2026-11-22) gives GTK 4 (libadwaita) and GTK 3 apps Googlebook window s
 
 [Spec 91](91-taskbar-icon-motion.md) (2026-11-28) animates the taskbar's Apps pill (L1 Gather on drawer open and close) and Phone Link pill (P3 Hop on panel open and close, P4 connect and disconnect, P5 buzz on a new phone notification, P6 pairing), ported 1:1 from the approved preview; no key, always on.
 
+[Spec 98](98-status-icon-arrivals.md) (2026-11-29) animates status icons joining the Quick Settings pill like Android's StatusIconContainer: the icon's space opens over 200 ms (0.4, 0, 0.2, 1) so the pill and the items beside it slide over, and the icon fades in in place (200 ms after 50 ms). Leaving icons fade out as their space closes (150/200 ms). Primary top bar in the user session; part of `status-icons`, no new key.
+
+[Spec 100](100-topbar-icon-motion.md) (2026-11-29) plays the spec 90 tile motions on the matching top bar icons: the bell on Do Not Disturb, Night Light, Keep display on, Airplane mode, VPN, Bluetooth, Wi-Fi/wired/mobile, Focus and the privacy indicators. Icons that come and go play the tile's on motion while their spec 98 space opens, and the off motion before they fade out as the space closes. No new key.
+
 [Spec 92](92-copy-code.md) (2026-11-28) adds Android's Copy chip to notifications that hold a sign-in code (texts and emails from desktop apps and Phone Link): rule-based detection in `lib/copyCode.js`, the code kept out of clipboard history and cleared after 60 s. Key `notification-copy-code`, row "Copy button for codes". Codes the phone redacts (Android 15+) can't be recovered.
 
 [Spec 96](96-status-icon-gaps.md) (2026-11-29) makes the gaps you see between top bar status icons equal: each glyph's empty side space is measured from its SVG (librsvg, cached), so neighbors sit 6 px apart glyph to glyph instead of box to box (battery to percentage stays 4 px). Main bar, lock and login screens and the secondary-display pill. Part of `status-icons`; no new key.
 
 [Spec 97](97-axb35-power.md) (2026-11-29) gives the separate public AXB35 Power extension (EVO-X2 EC power budget, `../axb35-power`) Andromeda's look when both are on: its top bar icon gets an order slot between clipboard and system tray, the stock Power Mode icon hides while it is linked, and Andromeda's stylesheet and palette style its stable `axb35-power-*` classes. Without Andromeda it keeps stock GNOME styling. Part of `status-icons` and `dynamic-color`; no new key.
+
+[Spec 101](101-slider-icon-motion.md) (2026-11-29) animates the volume and brightness slider icons in the OSD and Quick Settings: the sun turns half a turn from 0 to 100% and its rays shrink to dots as you dim (B2), and the speaker's waves grow in and fade out between the stock icons while the mute X draws in (V1), ported 1:1 from the approved preview; no key, always on. Rev 1: the headphone and headset icons thump outward at each volume step up and draw a slash on mute (H1).
 
 Spec 29 (first-run setup) covers `tools/andromeda-test`, a fake setup flow that changes nothing, and since Rev 2 the real setup and its gate in Andromeda.
 
@@ -213,6 +219,7 @@ These features stay, with no row in preferences, and all but Light overview are 
 - Top Bar and Taskbar (spec 24 Rev 24): `fullscreen-front-window-enabled`.
 - Extension guard (spec 77): `extension-guard-enabled`.
 - Top Bar (spec 84): `secondary-top-bar-enabled`.
+- Top Bar (spec 99): `ddc-brightness-enabled`.
 - Performance (spec 23 Rev 5): `gc-pacing-enabled`.
 
 Schema: `desks-enabled` and `app-drawer-enabled` change to default `true`; every other key above already is, except `dynamic-color-light-overview`, which changes to default `false` (the user's choice: the overview stays dark). The drawer still needs the taskbar: `taskbar-enabled` keeps its row, and `_wantsFeature` keeps that dependency. A value already saved as false stays false, because no row can change it now.

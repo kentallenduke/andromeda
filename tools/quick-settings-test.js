@@ -226,6 +226,7 @@ class QuickToggle extends Actor {}
 class QuickMenuToggle extends Actor {}
 class QuickSlider extends Actor {}
 class BrightnessItem extends QuickSlider {}
+class DdcBrightnessItem extends QuickSlider {}
 class NightLightToggle extends QuickToggle {}
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 function load(path, name, bindings) {
@@ -428,6 +429,21 @@ const bindings = {Main: main, QuickToggle, QuickMenuToggle, QuickSlider, trackSl
     configureShadeReveal: (_menu, options) => ({options, destroy() {}}), addSoftShadow: actor => (actor.shadow = true),
     removeSoftShadow: actor => (actor.shadow = false), Meta: meta, global: shell};
 const QuickSettingsFeature = load('features/quickSettings.js', 'QuickSettingsFeature', bindings);
+function makeSlider(SliderType) {
+    const slider = new SliderType();
+    slider.child = new Actor();
+    slider.add_child(slider.child);
+    slider._iconButton = new Actor();
+    slider.slider = new Actor({value: 0.5, maximumValue: 1});
+    const bin = new Actor();
+    bin.add_child(slider.slider);
+    slider.child.add_child(slider._iconButton);
+    slider.child.add_child(bin);
+    slider._menuButton = new Actor();
+    slider.add_child(slider._menuButton);
+    return slider;
+}
+
 function fixture(nightLight = false, editor = false, isOpen = false) {
     const actor = new Actor({mapped: isOpen, margin_top: 0, margin_bottom: 0, get_stage: () => shell.stage});
     const pointer = new Actor({mapped: isOpen, visible: isOpen});
@@ -452,17 +468,7 @@ function fixture(nightLight = false, editor = false, isOpen = false) {
     item._menuButton = new Actor();
     item.add_child(item._box);
     item.add_child(item._menuButton);
-    const slider = nightLight ? new BrightnessItem() : new QuickSlider();
-    slider.child = new Actor();
-    slider.add_child(slider.child);
-    slider._iconButton = new Actor();
-    slider.slider = new Actor({value: 0.5, maximumValue: 1});
-    const bin = new Actor();
-    bin.add_child(slider.slider);
-    slider.child.add_child(slider._iconButton);
-    slider.child.add_child(bin);
-    slider._menuButton = new Actor();
-    slider.add_child(slider._menuButton);
+    const slider = makeSlider(nightLight ? BrightnessItem : QuickSlider);
     grid.add_child(item);
     grid.add_child(slider);
     const night = nightLight ? new NightLightToggle({title: 'Night Light', checked: false, gicon: {}}) : null;
@@ -486,6 +492,7 @@ function fixture(nightLight = false, editor = false, isOpen = false) {
         feature._watchActors(system, stock, toolbar, screenshot);
     };
     feature.enable();
+    const bin = slider.slider.get_parent();
     return {feature, menu, actor, pointer, button, box, grid, overlay, item, contents, slider, bin, night,
         system, stock, toolbar, screenshot};
 }
@@ -1431,7 +1438,8 @@ paired.menu.isOpen = false;
 paired.slider.visible = false;
 redraw();
 assert(paired.night.get_parent() === paired.grid && paired.night._title.get_parent().label === paired.night._title,
-    'returning Night Light to the grid retries wrapping even while it is tracked by the pair');
+    'returning Night Light to the grid retries wrapping');
+assert(nightButton.dead && !paired.feature._nightLight, 'hiding brightness destroys the side button');
 paired.slider.visible = true;
 redraw();
 assert(!paired.night.get_parent(), 'the brightness slider takes Night Light back out of the grid');
@@ -1447,13 +1455,67 @@ assert(paired.night.get_parent() === paired.grid,
 paired.slider.visible = true;
 assert(paired.night.get_parent() === paired.grid, 'brightness notifications must defer stock actor removal');
 redraw();
-assert(!paired.night.get_parent() && paired.feature._nightLight.button === nightButton,
-    'the same side button must return with brightness');
+const newNightButton = paired.feature._nightLight.button;
+assert(!paired.night.get_parent() && newNightButton.get_parent() === paired.slider.child,
+    'returning brightness pairs a new side button');
 paired.feature.disable();
-assert(nightButton.dead && paired.night.visible && paired.night.get_parent() === paired.grid &&
+assert(newNightButton.dead && paired.night.visible && paired.night.get_parent() === paired.grid &&
     paired.grid.get_children().every((actor, index) => actor === [paired.item, paired.slider, paired.night, paired.system][index]) &&
     !paired.night.signals.length && !pending.size,
     'disable must restore the native tile and order and release every binding and deferred callback');
+
+{
+    const {feature, menu, grid, night, slider: stock} = fixture(true, true);
+    const volume = makeSlider(QuickSlider);
+    const ddc = makeSlider(DdcBrightnessItem);
+    grid.insert_child_below(volume, stock);
+    grid.add_child(ddc);
+    stock.hide();
+    redraw();
+    const ddcButton = feature._nightLight.button;
+    assert(ddcButton.get_parent() === ddc.child && ddc.get_next_sibling() === volume,
+        'Night Light pairs with the visible DDC slider and moves it above volume');
+    stock.visible = true;
+    redraw();
+    assert(ddcButton.dead && feature._nightLight.brightness === stock && stock.get_next_sibling() === volume &&
+        grid.get_last_child() === ddc, 'stock brightness wins and the DDC slider returns to its old position');
+    stock.hide();
+    redraw();
+    assert(feature._nightLight.brightness === ddc && ddc.get_next_sibling() === volume,
+        'hiding stock brightness returns the side button and slider order to DDC');
+    menu._boxPointer.mapped = true;
+    ddc.destroy();
+    assert(!feature._nightLight && !night.get_parent(),
+        'destroying the DDC slider during close clears the pairing and leaves Night Light detached');
+    redraw();
+    assert(!night.get_parent(), 'queued edit work must wait for the closing popup to unmap');
+    menu.emit('menu-closed');
+    assert(!night.get_parent(), 'menu-closed must defer restoration until it leaves the unmap stack');
+    menu._boxPointer.mapped = false;
+    redraw();
+    assert(!feature._nightLight && night.get_parent() === grid && volume.get_next_sibling() === stock,
+        'menu-closed restores the Night Light tile and stock slider order after DDC removal');
+    feature.disable();
+}
+
+for (const target of ['grid', 'night-light']) {
+    const {feature, menu, grid, night, slider: stock} = fixture(true, true);
+    const ddc = makeSlider(DdcBrightnessItem);
+    grid.add_child(ddc);
+    stock.hide();
+    redraw();
+    menu._boxPointer.mapped = true;
+    ddc.destroy();
+    assert(!night.get_parent(), 'Night Light waits for menu-closed');
+    const actor = target === 'grid' ? grid : night;
+    actor.destroy();
+    menu._boxPointer.mapped = false;
+    menu.emit('menu-closed');
+    redraw();
+    assert(night.dead && !feature._pendingNightLightTile,
+        `${target}: close must release the detached tile when its grid or the tile itself is destroyed`);
+    feature.disable();
+}
 
 main.sessionMode.currentMode = 'user';
 const earlierEdits = editConstructions, earlierNotes = noteConstructions;
@@ -1600,7 +1662,10 @@ assert(hides === 1 && !osd.stock.size, 'destroying a watched target must hide th
 volumeTarget.disconnectObject(osd);
 
 osd.slider = new DragSlider();
+let glyphLevel;
+osd.glyph = {setLevel(level) { glyphLevel = level; }};
 osd._progress = () => {};
+osd.kind = 'volume';
 osd._pendingLevel = {value: 0.2, maxLevel: 1};
 osd.dragging = 'moving';
 let backendWrites = 0, notifications = 0;
@@ -1608,8 +1673,18 @@ osd.slider.connectObject('notify::value', () => { if (!osd.syncing) backendWrite
 const streamItem = {_inDrag: true, stream: {}, _notifyVolumeChange() { notifications++; }};
 osd._dragItem = streamItem;
 osd._endDrag(true);
-assert(osd.slider.value === 0.2 && !backendWrites && !streamItem._inDrag && notifications === 1,
-    'OSD release must apply backend feedback without writing it back and notify the volume stream once');
+assert(osd.slider.value === 0.2 && glyphLevel === 0.2 && !backendWrites && !streamItem._inDrag && notifications === 1,
+    'OSD release must update the slider and glyph from backend feedback and notify the volume stream once without writing back');
+
+osd._setLevel(0.4, 1.5);
+for (let step = 0; step < 3; step++) {
+    const previousLevel = glyphLevel;
+    osd._setLevel(osd.slider.value + 0.06, 1.5);
+    assert(Math.abs(glyphLevel - previousLevel - 0.06) < 1e-9,
+        'each volume key step must reach the glyph as a 0.06 level change with over-amplification');
+}
+osd._setLevel(1.2, 1.5);
+assert(glyphLevel === 1, 'the volume glyph level must stop at 100%');
 
 {
     const {feature, actor, pointer, contents, toolbar, overlay} = fixture();

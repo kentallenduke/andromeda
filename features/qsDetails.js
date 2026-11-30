@@ -2939,6 +2939,8 @@ export class QSDetails {
         const oldSubtitleVisible = row._subtitle?.visible;
         if (row._subtitle)
             this._hide(row._subtitle);
+        const spinner = device ? row._spinner : null;
+        spinner?.add_style_class_name('chromeos-details-device-spinner');
         const divider = new St.Widget({style_class: 'chromeos-details-divider',
             y_align: Clutter.ActorAlign.CENTER});
         if (device)
@@ -3000,6 +3002,7 @@ export class QSDetails {
             gear.destroy();
             secure?.destroy();
             divider.destroy();
+            spinner?.remove_style_class_name('chromeos-details-device-spinner');
             if (row._subtitle)
                 row._subtitle.visible = oldSubtitleVisible;
             row.remove_style_class_name('chromeos-details-connected');

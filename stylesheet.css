@@ -2044,6 +2044,23 @@
     background-color: -st-accent-color;
 }
 
+.quick-toggle-menu.andromeda-ddc-menu .slider {
+    color: transparent;
+    -barlevel-background-color: transparent;
+    -barlevel-active-background-color: transparent;
+    -barlevel-overdrive-color: transparent;
+    -slider-handle-radius: 2px;
+    border-radius: 12px;
+}
+.quick-toggle-menu.andromeda-ddc-menu .slider:focus {
+    box-shadow: inset 0 0 0 2px -st-accent-color;
+}
+.quick-toggle-menu.andromeda-ddc-menu .popup-menu-item { color: inherit; }
+.andromeda-static-dark .quick-toggle-menu.andromeda-ddc-menu { background-color: #202020; color: #E3E3E3; }
+.andromeda-static-dark .andromeda-ddc-menu .chromeos-qs-slider-rest { background-color: #373737; }
+.andromeda-static-light .quick-toggle-menu.andromeda-ddc-menu { background-color: #e2e2e2; color: #1F1F1F; }
+.andromeda-static-light .andromeda-ddc-menu .chromeos-qs-slider-rest { background-color: #d2d2d2; }
+
 /* A 20px icon in a 32px circle, flush with the end of its part of the track. */
 .quick-slider .chromeos-qs-slider .icon-button.flat {
     margin: 0;
@@ -3310,6 +3327,10 @@
 }
 .andromeda-qs-edit-handle { width: 12px; height: 32px; padding: 0; margin: 0 4px; border-radius: 6px; }
 .andromeda-qs-edit-handle-bar { width: 4px; height: 20px; border-radius: 2px; background-color: #E3E3E3; }
+.andromeda-static-dark .andromeda-qs-edit-handle.andromeda-qs-edit-handle-on .andromeda-qs-edit-handle-bar,
+.andromeda-static-light .andromeda-qs-edit-handle.andromeda-qs-edit-handle-on .andromeda-qs-edit-handle-bar {
+    background-color: -st-accent-fg-color;
+}
 .andromeda-qs-edit-entry { min-width: 0; padding: 4px 0; }
 .andromeda-qs-edit-entry-circle { width: 48px; height: 48px; border-radius: 24px; background-color: #202020; }
 .andromeda-qs-edit-entry-label { font-size: 9pt; text-align: center; min-height: 32px; padding-top: 4px; color: #C4C4C4; }
@@ -3905,6 +3926,8 @@
     padding: 0 0 0 20px; spacing: 0;
 }
 .chromeos-details-bluetooth .chromeos-details-text { padding: 0 10px 0 20px; }
+.chromeos-details-bluetooth .chromeos-details-device-spinner { margin: 0 16px 0 0; }
+.chromeos-details-bluetooth .chromeos-details-device-spinner:rtl { margin: 0 0 0 16px; }
 .chromeos-details .chromeos-details-device-gear {
     width: auto; height: 72px; padding: 0 24px 0 20px; border-radius: 0;
 }

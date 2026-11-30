@@ -1047,13 +1047,11 @@ export async function qsNightLightLayout(ext, check, api) {
     const settings = ext.stateObj._settings;
     const saved = [['qs-tiles', settings.get_value('qs-tiles')]];
     const feature = ext.stateObj._features.get('quick-settings'), editor = feature._edit;
-    const qs = Main.panel.statusArea.quickSettings.menu;
+    const panel = Main.panel.statusArea.quickSettings, qs = panel.menu;
     await closeMenus(ext, api);
     const modal = Main.modalCount;
-    const pairing = feature._nightLight;
-    check('night-light-layout: stock pairing available', !!pairing);
-    if (!pairing) return;
-    const {brightness, toggle, button} = pairing;
+    const brightness = panel._brightness.quickSettingsItems[0];
+    const toggle = panel._nightLight.quickSettingsItems[0];
     const visible = brightness.visible;
     const toggleVisible = toggle.visible;
     try {
@@ -1070,7 +1068,9 @@ export async function qsNightLightLayout(ext, check, api) {
         toggle.show(); // Headless ColorManager/backlight services normally hide these controls.
         qs.open({animate: false});
         await ready(check, 'night-light-layout: customized layout keeps brightness side button', () =>
-            editor.customized && brightness.visible && button.mapped && !toggle.get_parent(), api);
+            editor.customized && feature._nightLight?.brightness === brightness &&
+            feature._nightLight.button.mapped && !toggle.get_parent(), api);
+        const {button} = feature._nightLight;
         check('night-light-layout: saved Night Light entry retained',
             JSON.parse(settings.get_string('qs-tiles')).order.some(e => e.id === 'night-light'));
         editor.enter();

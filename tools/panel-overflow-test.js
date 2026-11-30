@@ -113,22 +113,28 @@ class Clone extends Actor {
     remove_accessible_state() {}
 }
 class DummyMenu {}
-const sourceFile = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent().get_child('features/panelOverflow.js');
-const source = new TextDecoder().decode(sourceFile.load_contents(null)[1]);
-const {PanelOverflowLayout, PanelOverflowFeature} = new Function('Clutter', 'GObject', 'St', 'Main', 'global',
-    'Meta', 'GLib', 'panelOverflow', 'PopupMenu', 'removeSoftShadow', 'slotWidth', 'withClosingSlots',
-    'outerSlotNeighbors', 'Atk', 'motionTimeline', 'stopMotionTimeline', 'STANDARD', 'LEAVE_FADE_DURATION', 'SLOT_DURATION',
-    source.replace(/^import[\s\S]*?;\n/gm, '').replace(/^export /gm, '') +
-    '\nreturn {PanelOverflowLayout, PanelOverflowFeature};')({
+const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
+const readSource = path => new TextDecoder().decode(root.get_child(path).load_contents(null)[1])
+    .replace(/^import[\s\S]*?;\n/gm, '').replace(/^export /gm, '');
+const clutter = {
     BoxLayout: class { constructor(params) { Object.assign(this, params); } },
     ActorBox, Clone, TextDirection: {RTL: 1}, get_current_event: () => currentEvent,
     OffscreenRedirect: {AUTOMATIC_FOR_OPACITY: 1}, AnimationMode: {LINEAR: 1},
-}, {registerClass: cls => cls}, {Widget: Actor, Button, DirectionType: {TAB_FORWARD: 1},
+};
+const gobject = {registerClass: cls => cls};
+const PanelLeaveCopy = new Function('Clutter', 'GObject',
+    readSource('lib/leaveCopy.js') + '\nreturn PanelLeaveCopy;')(clutter, gobject);
+const {PanelOverflowLayout, PanelOverflowFeature} = new Function('Clutter', 'GObject', 'St', 'Main', 'global',
+    'Meta', 'GLib', 'panelOverflow', 'PopupMenu', 'removeSoftShadow', 'slotWidth', 'withClosingSlots',
+    'outerSlotNeighbors', 'Atk', 'motionTimeline', 'stopMotionTimeline', 'STANDARD', 'LEAVE_FADE_DURATION', 'SLOT_DURATION',
+    'PanelLeaveCopy', readSource('features/panelOverflow.js') +
+    '\nreturn {PanelOverflowLayout, PanelOverflowFeature};')(clutter, gobject,
+{Widget: Actor, Button, DirectionType: {TAB_FORWARD: 1},
     ThemeContext: {get_for_stage: () => ({scale_factor: 1})}},
 main, globals, {LaterType: {BEFORE_REDRAW: 1}}, {SOURCE_REMOVE: false}, panelOverflow,
 {PopupDummyMenu: DummyMenu}, actor => actor._alive(), slotWidth, withClosingSlots, outerSlotNeighbors,
 {Role: {}, StateType: {}}, (_actor, {from, update}) => ({from, update, start() {}}),
-timeline => { if (timeline) timeline.stopped = true; }, [], 100, 250);
+timeline => { if (timeline) timeline.stopped = true; }, [], 100, 250, PanelLeaveCopy);
 
 for (const rtl of [false, true]) {
     panel.rtl = rtl;

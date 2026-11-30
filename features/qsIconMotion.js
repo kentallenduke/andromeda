@@ -1,3 +1,4 @@
+import Atk from 'gi://Atk';
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -8,10 +9,13 @@ import {adjustAnimationTime} from 'resource:///org/gnome/shell/misc/animationUti
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {QuickMenuToggle} from 'resource:///org/gnome/shell/ui/quickSettings.js';
 
-import {holdStable, stable} from '../lib/a11y.js';
+import {holdStable, isDisposed, stable} from '../lib/a11y.js';
+import {stopMotionTimeline} from '../lib/motionTimeline.js';
 import {AXB35_POWER_UUID} from '../lib/panelOrder.js';
 import {ICON_MOTIONS, paintIconFrame} from '../lib/qsIconMotion.js';
 import {TILE_IDS} from '../lib/qsTiles.js';
+import {arrivalIconOpacity, bluetoothTileState, topBarIconBindings} from '../lib/topBarIconMotion.js';
+import {canAnimateChip} from './quickSharePanelBase.js';
 
 const STOCK_INDICATORS = ['_network', '_bluetooth', '_rfkill', '_powerProfiles',
     '_doNotDisturb', '_darkMode', '_nightLight', '_autoRotate'];
@@ -19,6 +23,16 @@ const OWN_TILES = ['focus', 'keep-display-on', 'quick-share'];
 const ICON_LAYOUT = ['x_align', 'y_align', 'x_expand', 'y_expand'];
 const PROFILES = {'power-profile-power-saver-symbolic': 0,
     'power-profile-balanced-symbolic': 1, 'power-profile-performance-symbolic': 2};
+const TOP_BAR_STOCK_ICONS = {
+    'power-mode': Object.keys(PROFILES),
+    'night-light': ['night-light-symbolic'],
+    airplane: ['airplane-mode-symbolic'],
+    vpn: ['network-vpn-symbolic', 'network-vpn-acquiring-symbolic', 'network-vpn-disabled-symbolic'],
+    bluetooth: ['bluetooth-active-symbolic'],
+    wifi: ['network-wireless-disabled-symbolic', 'network-wireless-offline-symbolic',
+        'network-wireless-acquiring-symbolic', 'network-wireless-hotspot-symbolic', 'network-wireless-no-route-symbolic',
+        ...['none', 'weak', 'ok', 'good', 'excellent'].map(level => `network-wireless-signal-${level}-symbolic`)],
+};
 const HANDOFF_WAIT = 250;
 
 function stockName({gicon, name}) {
@@ -28,9 +42,7 @@ function stockName({gicon, name}) {
 function tileState({tile, id, client, stock, state}) {
     switch (id) {
     case 'bluetooth':
-        if (!client?.active)
-            return 0;
-        return [...client._client.get_devices()].some(device => device.connected) ? 2 : 1;
+        return bluetoothTileState(client);
     case 'nm-bluetooth':
         // A tether plays Bluetooth's Off/On motion; it has no connected icon (no dots).
         return tile.checked ? 1 : 0;
@@ -62,8 +74,8 @@ function powerIndicatorIcon(actor) {
     return null;
 }
 
-const PowerIndicatorWrapper = GObject.registerClass({GTypeName: 'AndromedaPowerIndicatorWrapper'},
-class PowerIndicatorWrapper extends St.Widget {
+const TopBarIconWrapper = GObject.registerClass({GTypeName: 'AndromedaTopBarIconWrapper'},
+class TopBarIconWrapper extends St.Widget {
     vfunc_get_preferred_width(forHeight) {
         return this.get_first_child()?.get_preferred_width(forHeight) ?? [0, 0];
     }
@@ -79,6 +91,10 @@ class IconMotionArea extends St.DrawingArea {
         // Small tiles have no padding around their St.Icon. Leave the extra
         // paint room for waves without increasing the wrapper's preferred size.
         const size = 44 * St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        // Spec 96's leading gap is part of the wrapper's size, outside the glyph.
+        const icon = this.get_parent()?._andromedaStatusIcon;
+        if (icon?.visible)
+            box = icon.allocation;
         const width = Math.max(size, box.get_width());
         const height = Math.max(size, box.get_height());
         const x = Math.round((box.x1 + box.x2 - width) / 2);
@@ -86,6 +102,35 @@ class IconMotionArea extends St.DrawingArea {
         super.vfunc_allocate(new Clutter.ActorBox({x1: x, y1: y, x2: x + width, y2: y + height}));
     }
 });
+
+function paintMotionArea(area, definition, frame, color) {
+    const cr = area.get_context();
+    try {
+        if (!frame)
+            return;
+        const [width, height] = area.get_surface_size();
+        const {size} = frame;
+        cr.translate(Math.round((width - size) / 2), Math.round((height - size) / 2));
+        cr.scale(size / 16, size / 16);
+        if (definition.clip) {
+            cr.rectangle(0, 0, 16, 16);
+            cr.clip();
+        }
+        const {red, green, blue, alpha} = color;
+        cr.setSourceRGBA(red / 255, green / 255, blue / 255, alpha / 255);
+        paintIconFrame(cr, definition, frame);
+    } finally {
+        cr.$dispose();
+    }
+}
+
+function motionFrame(icon, definition, from, to, fromVariant, toVariant, targetIcon) {
+    const node = icon.get_theme_node();
+    const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+    const size = icon.icon_size > 0 ? icon.icon_size * scale : node.get_length('icon-size');
+    return {from, to, fromVariant, toVariant, targetIcon, ms: definition.duration(to, from),
+        t: 0, size: Math.round(size || 16 * scale)};
+}
 
 class IconOverlay {
     constructor(icon, definition, queue, iconDestroyed, wrapperDestroyed,
@@ -120,7 +165,8 @@ class IconOverlay {
             if (!icon.mapped)
                 this.interrupted = true;
             queue();
-        }, 'notify::gicon', queue, 'child-added', (_icon, child) => {
+        }, 'style-changed', () => this.area?.queue_repaint(),
+        'notify::gicon', queue, 'child-added', (_icon, child) => {
             // St keeps the old child until the requested texture can replace it.
             this._textureIcons.set(child, icon.gicon);
             if (this.frame)
@@ -154,16 +200,11 @@ class IconOverlay {
     }
 
     play(from, to, fromVariant, toVariant, targetIcon) {
-        const ms = this.definition.duration(to, from);
-        const duration = Math.round(adjustAnimationTime(ms));
+        const duration = Math.round(adjustAnimationTime(this.definition.duration(to, from)));
         if (duration <= 0)
             return;
-        const node = this.icon.get_theme_node();
-        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-        const size = this.icon.icon_size > 0 ? this.icon.icon_size * scale : node.get_length('icon-size');
-        const {red, green, blue, alpha} = node.get_foreground_color();
-        this.frame = {from, to, fromVariant, toVariant, targetIcon, ms, t: 0, size: Math.round(size || 16 * scale),
-            color: [red / 255, green / 255, blue / 255, alpha / 255]};
+        this.frame = motionFrame(this.icon, this.definition, from, to, fromVariant, toVariant, targetIcon);
+        const {ms} = this.frame;
         for (const child of this.icon.get_children())
             this._hideTexture(child);
         this.area.queue_repaint();
@@ -220,23 +261,10 @@ class IconOverlay {
     }
 
     _paint() {
-        const cr = this.area.get_context();
-        try {
-            if (!this.frame)
-                return;
-            const [width, height] = this.area.get_surface_size();
-            const {size, color} = this.frame;
-            cr.translate(Math.round((width - size) / 2), Math.round((height - size) / 2));
-            cr.scale(size / 16, size / 16);
-            if (this.definition.clip) {
-                cr.rectangle(0, 0, 16, 16);
-                cr.clip();
-            }
-            cr.setSourceRGBA(...color);
-            paintIconFrame(cr, this.definition, this.frame);
-        } finally {
-            cr.$dispose();
-        }
+        const frame = this.icon ? this.frame : null;
+        if (frame && this.captureFrames)
+            this.paintedFrame = {...frame, opacity: this.area.opacity};
+        paintMotionArea(this.area, this.definition, frame, frame && this.icon.get_theme_node().get_foreground_color());
     }
 
     stop(restore = true) {
@@ -250,14 +278,16 @@ class IconOverlay {
         this.timeline.stop();
         this.timeline = null;
         this.finished = false;
-        this.frame = null;
+        this.frame = this.paintedFrame = null;
         for (const [child, owner] of this.textures) {
             child.disconnectObject(owner);
             if (restore)
                 child.opacity = 255;
         }
-        if (restore)
-            this.area?.queue_repaint();
+        if (restore && this.area) {
+            this.area.opacity = 255;
+            this.area.queue_repaint();
+        }
         this.textures.clear();
     }
 
@@ -299,17 +329,46 @@ export class QSIconMotionFeature {
         this._deadIcons = new WeakSet();
         this._deadPowerButtons = new WeakSet();
         this._icons = new Map();
+        this._topBarRecords = new Map();
+        this._topBarReady = false;
+        this._settleTopBar = false;
         this._enabled = true;
         this._motion = St.Settings.get();
         const queue = () => this.queueSync();
         this._menu._grid.connectObject('child-added', queue, 'child-removed', queue,
             'notify::opacity', queue, 'destroy', () => this._disable(true), this);
         this._menu.connectObject('open-state-changed', queue, 'menu-closed', queue, this);
-        this._motion.connectObject('notify::enable-animations', queue, 'notify::reduced-motion', queue, this);
+        this._motion.connectObject('notify::enable-animations', queue, 'notify::reduced-motion', queue,
+            'notify::slow-down-factor', queue, this);
         this._rightBox = Main.panel._rightBox;
+        this._statusRow = this._panel._indicators;
+        this._statusRow?.connectObject('notify::opacity', queue, 'notify::translation-x', queue,
+            'destroy', () => (this._statusRow = null), this);
         this._rightBox.connectObject('child-added', queue, 'child-removed', queue, 'destroy', () => {
             this._rightBox = null;
         }, this);
+        const settle = () => {
+            this._settleTopBar = true;
+            queue();
+        };
+        Main.sessionMode.connectObject('updated', settle, this);
+        Main.layoutManager.connectObject('startup-complete', settle, 'monitors-changed', settle, this);
+        Main.panel.connectObject('notify::mapped', queue, 'notify::opacity', queue,
+            'notify::translation-y', queue, this);
+        global.display?.connectObject('in-fullscreen-changed', queue, this);
+        this._panel.connectObject('menu-set', () => {
+            this._topBarMenu?.disconnectObject(this);
+            const menu = this._panel.menu;
+            this._topBarMenu = menu === this._menu ? null : menu;
+            this._topBarMenu?.connectObject('open-state-changed', queue, this);
+            queue();
+        }, this);
+        const records = this._topBarRecords;
+        const ready = () => {
+            if (this._enabled && this._topBarRecords === records)
+                this._topBarReady = true;
+        };
+        this._extension.featureReady().then(ready, ready);
         this.queueSync();
     }
 
@@ -334,6 +393,7 @@ export class QSIconMotionFeature {
 
     _sync() {
         this._syncPowerIndicator();
+        this._syncTopBar();
         if (this._shadeClosing) {
             // The shade keeps isOpen set until its reverse finishes.
             for (const record of this._records.values())
@@ -396,7 +456,7 @@ export class QSIconMotionFeature {
 
         const {icon, view, state: from} = record;
         const {definition} = view;
-        const to = Object.hasOwn(PROFILES, record.stockName) ? PROFILES[record.stockName] : null;
+        const to = this._readTopBarIcon(record) ? PROFILES[record.stockName] ?? null : null;
         const canPlay = !view.interrupted && icon.mapped && icon.get_paint_opacity() > 0 &&
             this._motion.enable_animations && this._motion.reducedMotion !== St.ReducedMotion.REDUCE;
         const changed = from !== to;
@@ -409,14 +469,9 @@ export class QSIconMotionFeature {
 
         const variant = definition.variant(to);
         const target = this._getIcon(definition.icon(to, variant));
-        record.owned = target;
         if (!icon.gicon?.equal(target)) {
-            record.writing = true;
-            try {
-                icon.gicon = target;
-            } finally {
-                record.writing = false;
-            }
+            record.owned = target;
+            icon.gicon = target;
         }
         if (changed && from !== null && canPlay)
             view.play(from, to, definition.variant(from), variant, target);
@@ -424,45 +479,407 @@ export class QSIconMotionFeature {
     }
 
     _watchPowerIndicator(button, container, icon) {
-        const queue = () => this.queueSync();
-        const wrapper = new PowerIndicatorWrapper({
-            style_class: 'andromeda-icon-motion-wrapper', layout_manager: new Clutter.BinLayout()});
-        const view = new IconOverlay(icon, ICON_MOTIONS['power-mode'], queue, null, null, wrapper);
-        const readName = () => stockName({gicon: icon.gicon, name: icon.icon_name});
-        const record = {button, container, icon, view, stockName: readName(), state: null};
+        const record = this._watchTopBarIcon({id: 'power-mode', button, container, icon});
+        record.state = null;
         this._powerRecord = record;
-
-        icon.connectObject('notify::gicon', () => {
-            if (!record.writing)
-                record.stockName = readName();
-        }, 'destroy', () => {
-            record.icon = null;
-        }, record);
-        container.connectObject('notify::opacity', queue, 'destroy', () => {
-            record.container = null;
-        }, record);
-        button.connectObject('destroy', () => {
-            // The overlay's own destroy handlers clean up playback as the actor tree dies.
-            this._deadPowerButtons.add(button);
-            this._powerRecord = null;
-            queue();
-        }, record);
         return record;
     }
 
     _dropPowerIndicator() {
         const record = this._powerRecord;
         this._powerRecord = null;
-        if (!record)
-            return;
-        const {button, container, icon, view} = record;
-        button.disconnectObject(record);
-        container?.disconnectObject(record);
-        icon?.disconnectObject(record);
-        if (record.owned && icon?.gicon?.equal(record.owned))
-            icon.icon_name = record.stockName;
+        if (record)
+            this._dropTopBarIcon(record);
+    }
+
+    get _statusIcons() {
+        return this._extension._features.get('status-icons');
+    }
+
+    _watchTopBarIcon(binding) {
+        const {icon, button, id, source, signal = 'notify::checked', extraSignal} = binding;
+        const queue = () => this.queueSync();
+        const parent = icon.get_parent();
+        const container = binding.container ?? button?.container ?? parent;
+        const wrapper = new TopBarIconWrapper({layout_manager: new Clutter.BinLayout()});
+        if (button)
+            wrapper.add_style_class_name('andromeda-icon-motion-wrapper');
+        else
+            wrapper._andromedaStatusIcon = icon;
+        const view = new IconOverlay(icon, ICON_MOTIONS[id], queue, () => this._deadIcons.add(icon), null, wrapper);
+        view.captureFrames = binding.kind === 'status' || binding.kind === 'chip';
+        const {definition} = view;
+        const names = id === 'wifi' ? TOP_BAR_STOCK_ICONS.wifi : [null];
+        const glyphs = new Set();
+        for (const state of definition.states) {
+            for (const name of names) {
+                const variant = definition.variant(state, name);
+                if (variant != null)
+                    glyphs.add(definition.icon(state, variant));
+            }
+        }
+        if (id === 'dnd')
+            glyphs.add('bell-dot-symbolic');
+        const record = {...binding, container, view, glyphs: [...glyphs].map(name => this._getIcon(name))};
+        record.state = this._readTopBarIcon(record) ? binding.read?.(source, record.stockName) : null;
+        record.wasMapped = icon.mapped;
+        record.shown = icon.mapped ? record.state : null;
+        icon.connectObject('destroy', () => {
+            record.icon = null;
+            queue();
+        }, record);
+        container.connectObject('notify::opacity', queue, 'destroy', () => {
+            record.container = null;
+            queue();
+        }, record);
+        button?.connectObject('destroy', () => {
+            if (id === 'power-mode') {
+                this._deadPowerButtons.add(button);
+                this._powerRecord = null;
+            }
+            record.button = null;
+            queue();
+        }, record);
+        if (source) {
+            source.connectObject(signal, queue, record);
+            if (source instanceof Clutter.Actor) {
+                source.connectObject('destroy', () => {
+                    record.source = null;
+                    queue();
+                }, record);
+            }
+            if (extraSignal)
+                source.connectObject(extraSignal, queue, record);
+        }
+        binding.binding?.connectObject('notify::source', queue, record);
+        if (!button) {
+            const syncVisibility = () => {
+                wrapper.visible = icon.visible;
+                // SystemIndicator scans its actual children when a stock icon changes visibility.
+                parent._syncIndicatorsVisible?.();
+            };
+            icon.connectObject('notify::visible', syncVisibility, record);
+            syncVisibility();
+            this._statusIcons?.replaceIconMotionUnit(icon, icon, wrapper);
+        }
+        return record;
+    }
+
+    _readTopBarIcon(record) {
+        const {icon, id} = record;
+        const gicon = icon.gicon;
+        if (record.owned && gicon?.equal(record.owned))
+            return true;
+        record.owned = null;
+        const name = gicon instanceof Gio.ThemedIcon ? gicon.get_names()[0] : null;
+        if (TOP_BAR_STOCK_ICONS[id]?.includes(name)) {
+            record.stock = gicon;
+            record.stockName = name;
+            return true;
+        }
+        if (!record.glyphs.some(glyph => gicon?.equal(glyph)))
+            return false;
+        record.stock ??= gicon;
+        return true;
+    }
+
+    _dropTopBarIcon(record) {
+        const {view, icon} = record;
+        record.leave?.area?.destroy();
+        for (const actor of new Set([record.button, record.container, icon, record.source, record.binding])) {
+            if (!isDisposed(actor))
+                actor.disconnectObject(record);
+        }
+        if (icon && view.wrapper?._andromedaStatusIcon)
+            this._statusIcons?.replaceIconMotionUnit(icon, view.wrapper, icon);
+        this._restoreTopBarIcon(record);
         if (view.wrapper)
             view.destroy();
+        if (icon && view.parent?._syncIndicatorsVisible)
+            view.parent._syncIndicatorsVisible();
+    }
+
+    _restoreTopBarIcon(record) {
+        const {icon, id, owned, stock} = record;
+        if (owned && icon?.gicon?.equal(owned)) {
+            // Status icons can adopt an identical FileIcon without notify::gicon.
+            const glyph = id === 'bluetooth' ? this._statusIcons?.bluetoothIndicatorIcon(icon) ?? stock : stock;
+            if (!icon.gicon.equal(glyph))
+                icon.gicon = glyph;
+        }
+        record.owned = null;
+    }
+
+    _canPlayTopBar() {
+        return this._enabled && this._topBarReady && !this._settleTopBar && !Main.layoutManager._startingUp &&
+            Main.sessionMode.currentMode === 'user' && canAnimateChip() && this._motion.slow_down_factor > 0 &&
+            !this._panel.menu.isOpen && !this._shadeClosing;
+    }
+
+    _syncTopBar() {
+        const valid = binding => !this._deadIcons.has(binding.icon) && !isDisposed(binding.icon) &&
+            !isDisposed(binding.source) && binding.icon.get_parent() &&
+            (!binding.button || !isDisposed(binding.button) &&
+                binding.button.container.get_parent() === this._rightBox) &&
+            (binding.button || this._statusRow?.contains(binding.icon));
+        const bindings = new Map(topBarIconBindings(this._panel, this._extension._features)
+            .filter(valid).map(binding => [binding.icon, binding]));
+        for (const [icon, record] of this._topBarRecords) {
+            if (!record.icon || !record.view.wrapper || !record.view.area || bindings.get(icon)?.source !== record.source) {
+                this._topBarRecords.delete(icon);
+                this._dropTopBarIcon(record);
+            }
+        }
+        for (const [icon, binding] of bindings) {
+            if (!this._topBarRecords.has(icon))
+                this._topBarRecords.set(icon, this._watchTopBarIcon(binding));
+        }
+        const canPlay = this._canPlayTopBar();
+        if (!canPlay || Main.layoutManager.primaryMonitor?.inFullscreen)
+            this._extension._features.get('panel-overflow')?.cancelFocusIconMotion();
+        for (const record of this._topBarRecords.values())
+            this._syncTopBarIcon(record, canPlay);
+        this._settleTopBar = false;
+    }
+
+    _syncTopBarIcon(record, canPlay) {
+        const {icon, view, state: from, variant: fromVariant, kind, id} = record;
+        if (!this._readTopBarIcon(record)) {
+            view.stop();
+            record.leave?.area?.destroy();
+            record.state = record.variant = record.shown = null;
+            return;
+        }
+        const mapped = icon.mapped && !icon.is_in_clone_paint();
+        const visible = mapped && icon.get_paint_opacity() > 0;
+        const to = record.read(record.source, record.stockName);
+        const variant = to === null ? null : view.definition.variant(to, record.stockName);
+        const changed = from !== to;
+        if (kind === 'status') {
+            // Visibility owns the transition. In particular, Night Light's
+            // setting can change a turn before the color daemon hides the icon.
+            if (mapped)
+                record.shown = id === 'bluetooth' ? 2 : 'on';
+            if (id === 'bluetooth' && !mapped && to !== 2) {
+                record.hiddenState = to;
+                // The device can disconnect before the adapter's powered state changes.
+                if (to === 0 && record.leave?.holding && record.leave.to === 1)
+                    record.leave.play(1, 0);
+            }
+            const state = id === 'bluetooth' ? 2 : 'on';
+            const targetIcon = this._setTopBarIcon(record, state, view.definition.variant(state, record.stockName));
+            if (view.frame && mapped && !view.frame.targetIcon?.equal(targetIcon))
+                view.updateTarget(view.definition.variant(state, record.stockName), targetIcon);
+            if (!canPlay || !mapped && !this._statusIcons?._previousStatusNodes?.has(icon))
+                view.stop();
+        } else {
+            const targetIcon = this._setTopBarIcon(record, to, variant);
+            const row = this._panel._indicators;
+            const canPlayHere = canPlay && (id !== 'wifi' || row.opacity === 255 && row.translation_x === 0);
+            // The departure later needs the in-flight drawing if the owner hid the Focus chip.
+            const departing = kind === 'chip' && !mapped &&
+                this._extension._features.get('panel-overflow')?.hasFocusDeparture(record.container);
+            if (!departing || !canPlayHere) {
+                if (changed || !canPlayHere || !visible || variant === null || view.interrupted)
+                    view.stop();
+                if (changed && canPlayHere && visible && record.wasMapped && !view.interrupted &&
+                    fromVariant != null && variant != null)
+                    view.play(from, to, fromVariant, variant, targetIcon);
+                else if (fromVariant !== variant || id === 'dnd' && view.frame?.targetIcon !== targetIcon)
+                    view.updateTarget(variant, targetIcon);
+            }
+            if (mapped && visible)
+                record.shown = to;
+        }
+        record.wasMapped = mapped;
+        record.state = to;
+        record.variant = variant;
+        view.interrupted = false;
+        if (mapped)
+            view.updateRest();
+    }
+
+    stockStatusIconName(icon) {
+        const record = this._topBarRecords.get(icon);
+        return record?.owned && icon.gicon?.equal(record.owned) ? record.stockName : icon.icon_name;
+    }
+
+    _setTopBarIcon(record, state, variant) {
+        if (record.button)
+            return record.icon.gicon; // Notifications owns the dot and Focus owns its icon.
+        if (variant == null) {
+            this._restoreTopBarIcon(record);
+            return record.icon.gicon;
+        }
+        const target = this._getIcon(record.view.definition.icon(state, variant));
+        if (!record.icon.gicon?.equal(target)) {
+            record.owned = target;
+            record.icon.gicon = target;
+        }
+        return target;
+    }
+
+    _playTopBarArrival(record, from, to) {
+        const {icon, view, stockName: name} = record;
+        if (!this._canPlayTopBar() || !view.area || !icon?.mapped || !icon.get_paint_opacity() || from === to)
+            return null;
+        const fromVariant = view.definition.variant(from, name);
+        const toVariant = view.definition.variant(to, name);
+        if (fromVariant == null || toVariant == null)
+            return null;
+        view.stop();
+        view.interrupted = false;
+        const target = this._setTopBarIcon(record, to, toVariant);
+        view.play(from, to, fromVariant, toVariant, target);
+        const frame = view.frame;
+        if (!frame)
+            return null;
+        record.state = record.shown = to;
+        record.variant = toVariant;
+        record.wasMapped = true;
+        const fade = elapsed => {
+            if (view.frame === frame && view.area)
+                view.area.opacity = arrivalIconOpacity(elapsed);
+        };
+        fade(0);
+        view.paintedFrame = {...frame, opacity: 0};
+        return {fade, cancel: () => {
+            if (view.frame === frame)
+                view.stop();
+        }};
+    }
+
+    claimStatusIconArrival(icon) {
+        const record = this._topBarRecords.get(icon);
+        if (record?.kind !== 'status' || !record.icon || !this._readTopBarIcon(record))
+            return null;
+        const {id, source, stockName: name} = record;
+        if (!source)
+            return null;
+        const to = record.read(source, name);
+        if (to !== (id === 'bluetooth' ? 2 : 'on'))
+            return null;
+        const from = record.leave?.to ?? (id === 'bluetooth' ? record.hiddenState ?? 1 : 'off');
+        return this._playTopBarArrival(record, from, to)?.fade ?? null;
+    }
+
+    claimStatusIconLeave(icon, bounds, queue) {
+        const record = this._topBarRecords.get(icon);
+        if (record?.kind !== 'status')
+            return null;
+        return this._makeTopBarLeave(record, bounds, queue);
+    }
+
+    _focusRecord(container) {
+        const feature = this._extension._features.get('focus');
+        const record = this._topBarRecords.get(feature?._icon);
+        if (record?.container === container)
+            return record;
+        return null;
+    }
+
+    claimFocusIconArrival(container) {
+        const record = this._focusRecord(container);
+        if (!record?.source || !record.icon || !this._readTopBarIcon(record))
+            return null;
+        return this._playTopBarArrival(record, 'off', record.read(record.source));
+    }
+
+    claimFocusIconLeave(container, queue) {
+        const record = this._focusRecord(container);
+        const icon = record?.icon;
+        if (!icon || !icon.get_stage())
+            return null;
+        const {uiGroup} = Main.layoutManager;
+        let x = 0, y = 0;
+        for (let actor = icon; actor !== uiGroup; actor = actor.get_parent()) {
+            if (!actor)
+                return null;
+            x += actor.allocation.x1 + actor.translation_x;
+            y += actor.allocation.y1 + actor.translation_y;
+        }
+        const width = Math.round(icon.allocation.get_width());
+        const height = Math.round(icon.allocation.get_height());
+        const opacity = Math.ceil(icon.get_paint_opacity() * 255 / uiGroup.get_paint_opacity());
+        if (opacity && width > 0 && height > 0)
+            return this._makeTopBarLeave(record, {x, y, width, height, opacity}, queue);
+        return null;
+    }
+
+    _makeTopBarLeave(record, bounds, queue) {
+        if (!this._canPlayTopBar() || Main.layoutManager.primaryMonitor?.inFullscreen ||
+            !record.icon || !record.view.area || !record.source || !this._readTopBarIcon(record))
+            return null;
+        const {view, icon, stockName: name, shown: from} = record;
+        const {definition} = view;
+        const to = record.read(record.source, name);
+        // An owner hide during the on motion fades the frame that was painted.
+        const displayed = view.paintedFrame ?? view.frame;
+        if (!displayed && (from == null || from === to))
+            return null;
+        let frame = displayed;
+        const {uiGroup, panelBox} = Main.layoutManager;
+        const color = icon.get_theme_node().get_foreground_color();
+        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const width = Math.max(bounds.width, 44 * scale);
+        const height = Math.max(bounds.height, 44 * scale);
+        const opacity = Math.round(bounds.opacity * (displayed?.opacity ?? view.area.opacity) / 255);
+        const area = stable(new St.DrawingArea({reactive: false, opacity, accessible_role: Atk.Role.REDUNDANT_OBJECT,
+            x: Math.round(bounds.x + (bounds.width - width) / 2),
+            y: Math.round(bounds.y + (bounds.height - height) / 2), width, height}));
+        const leave = record.leave = {area, holding: false, to};
+        let timeline;
+        area.connectObject('repaint', () => paintMotionArea(area, definition, frame, color),
+            'destroy', () => {
+                stopMotionTimeline(timeline, leave);
+                leave.area = null;
+                leave.holding = false;
+                queue();
+                if (!isDisposed(icon))
+                    icon.disconnectObject(leave);
+                if (record.leave === leave)
+                    record.leave = null;
+            }, leave);
+        icon.connectObject('destroy', () => area.destroy(), leave);
+        view.stop();
+        uiGroup.insert_child_above(area, panelBox);
+        area.queue_repaint();
+        leave.play = (start, end) => {
+            stopMotionTimeline(timeline, leave);
+            timeline = null;
+            frame = motionFrame(icon, definition, start, end,
+                definition.variant(start, name), definition.variant(end, name), null);
+            const duration = Math.round(adjustAnimationTime(frame.ms));
+            leave.to = end;
+            leave.holding = duration > 0;
+            if (!leave.holding) {
+                frame.t = frame.ms;
+                area.queue_repaint();
+                return;
+            }
+            timeline = new Clutter.Timeline({actor: area, duration});
+            timeline.connectObject('new-frame', (_timeline, elapsed) => {
+                frame.t = Math.min(frame.ms, elapsed * frame.ms / duration);
+                area.queue_repaint();
+            }, 'completed', () => {
+                frame.t = frame.ms;
+                area.queue_repaint();
+                leave.holding = false;
+                queue();
+            }, leave);
+            area.queue_repaint();
+            timeline.start();
+        };
+        if (!displayed)
+            leave.play(from, to);
+        return leave;
+    }
+
+    settleStatusIconMotions() {
+        for (const record of this._topBarRecords.values()) {
+            if (record.kind === 'status')
+                record.view.stop();
+        }
     }
 
     _watch(tile, id) {
@@ -631,9 +1048,22 @@ export class QSIconMotionFeature {
         this._idle = 0;
         this._menu._grid.disconnectObject(this);
         this._menu.disconnectObject(this);
+        this._topBarMenu?.disconnectObject(this);
+        this._topBarMenu = null;
         this._motion.disconnectObject(this);
         this._rightBox?.disconnectObject(this);
         this._rightBox = null;
+        this._statusRow?.disconnectObject(this);
+        this._statusRow = null;
+        for (const source of [Main.panel, Main.layoutManager, Main.sessionMode, global.display, this._panel]) {
+            if (!isDisposed(source))
+                source.disconnectObject(this);
+        }
+        this._statusIcons?.cancelIconMotionClaims();
+        this._extension._features.get('panel-overflow')?.cancelFocusIconMotion();
+        for (const record of this._topBarRecords.values())
+            this._dropTopBarIcon(record);
+        this._topBarRecords.clear();
         this._dropPowerIndicator();
         if (!gridDying && (this._shadeClosing || (!this._menu.isOpen && this._menu._boxPointer.mapped)))
             // disable() runs outside any unmap callback; finish now so no actor is restored under the shade.

@@ -257,6 +257,13 @@ for (const light of [false, true]) {
         `The ${mode} unavailable small tile keeps legible icon ink over its faded fill`);
     const edit = actor('andromeda-qs-edit', qs);
     const preview = actor('andromeda-qs-edit-preview', actor('andromeda-qs-edit-current', edit));
+    const handle = actor('andromeda-qs-edit-handle', preview);
+    const bar = actor('andromeda-qs-edit-handle-bar', handle);
+    assert(computed(bar, popupFallbacks)['background-color'] === (light ? '#1F1F1F' : '#E3E3E3'),
+        `The static ${mode} resize handle uses neutral ink`);
+    handle.classes.add('andromeda-qs-edit-handle-on');
+    assert(computed(bar, popupFallbacks)['background-color'] === '-st-accent-fg-color',
+        `The static ${mode} resize handle uses accent ink on a checked tile`);
     const reset = actor('andromeda-qs-reset-card', qs);
     const focusPopup = actor('popup-menu-content andromeda-unified-menu andromeda-focus-popup', owned);
     const focus = actor('andromeda-focus-bubble', focusPopup);
@@ -496,6 +503,13 @@ for (const style of ['standard', 'vivid', 'neutral']) {
         dotFiles.clear();
         const generated = extensionRoleRules(roles, scheme, light.roles, dark.roles);
         const emitted = rules(generated);
+        const handle = actor('andromeda-qs-edit-handle', actor('andromeda-qs-edit-preview'));
+        const bar = actor('andromeda-qs-edit-handle-bar', handle);
+        assert(computed(bar, emitted)['background-color'] === deps.hexFromArgb(roles.onSurface),
+            'The dynamic resize handle uses onSurface on a neutral tile');
+        handle.classes.add('andromeda-qs-edit-handle-on');
+        assert(computed(bar, emitted)['background-color'] === deps.hexFromArgb(roles.onPrimary),
+            'The dynamic resize handle uses onPrimary on an accent-filled tile');
         const openClockRules = emitted.filter(({selector}) => selector.endsWith(' .clock.clock'));
         assert(openClockRules.length > 0 && openClockRules.every(({declarations}) =>
             Object.keys(declarations).every(name => !/^(border|margin)(-|$)/.test(name))),

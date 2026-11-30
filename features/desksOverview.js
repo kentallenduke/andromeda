@@ -3009,7 +3009,7 @@ export class DesksOverview {
             !this._snapAction && !!half.clone && Main.overview.visibleTarget, 'recognize', () => {
             if (half.dragLater)
                 return;
-            // Let recognition cancel the click before destroying the clone.
+            // Let recognition cancel the click before starting the window grab.
             half.dragLater = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
                 half.dragLater = 0;
                 this._dragHalfWindowOut(half, pan);
@@ -3048,14 +3048,17 @@ export class DesksOverview {
             return;
         const time = event.get_time();
         const [x, y] = event.get_coords();
-        this._instantHalfExit = true;
         Main.activateWindow(window, time);
-        if (Main.overview.visible) {
-            if (!Main.overview.closing)
-                this._instantHalfExit = false;
+        if (Main.overview.visibleTarget)
             return;
+        half.dragOut = true;
+        if (!window.begin_grab_op(Meta.GrabOp.MOVING, sprite, time, new Graphene.Point({x, y}))) {
+            half.dragOut = false;
+        } else if (half.clone && half.clone.opacity !== 255) {
+            // A snap made in overview can still be fading its clone in.
+            half.clone.remove_transition('opacity');
+            half.clone.opacity = 255;
         }
-        window.begin_grab_op(Meta.GrabOp.MOVING, sprite, time, new Graphene.Point({x, y}));
     }
 
     _hideHalfActor(actor) {
@@ -3171,7 +3174,7 @@ export class DesksOverview {
 
     syncOverviewSnap(window, tiling) {
         const half = this._half;
-        if (half?.window === window && half.clone && !half.pending &&
+        if (half?.window === window && half.clone && !half.pending && !half.dragOut &&
             (window.get_monitor() !== half.monitor || tiling.getTile(window) !== half.side)) {
             this._cancelPendingSnap();
             this._clearHalfSession();

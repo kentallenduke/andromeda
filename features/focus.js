@@ -54,9 +54,10 @@ export class FocusFeature {
             style_class: 'andromeda-focus-chip-content', y_align: Clutter.ActorAlign.CENTER}));
         this._ring = new FocusProgress(true);
         content.add_child(this._ring);
-        content.add_child(new St.Icon({gicon: this.icon, icon_size: 16,
+        this._icon = new St.Icon({gicon: this.icon, icon_size: 16,
             style_class: 'system-status-icon', x_align: Clutter.ActorAlign.CENTER,
-            y_align: Clutter.ActorAlign.CENTER}));
+            y_align: Clutter.ActorAlign.CENTER});
+        content.add_child(this._icon);
         this._panel.add_child(content);
         const name = `${this._extension.uuid}-focus`;
         Main.panel.addToStatusArea(name, this._panel);

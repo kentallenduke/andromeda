@@ -1,9 +1,11 @@
-// Display-free path, frame and overlay checks for specs 90 and 97.
+// Display-free path, frame and overlay checks for specs 90, 97 and 100.
 import Cairo from 'cairo';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {DISPLAY_DURATIONS, displayDuration, displaySubtitle} from '../lib/keepDisplayOn.js';
+import {STATUS_ARRIVAL_DURATION, statusArrivalProgress} from '../lib/statusIconArrival.js';
+import {arrivalIconOpacity, bluetoothTileState, topBarIconBindings} from '../lib/topBarIconMotion.js';
 import {ICON_MOTIONS, paintIconFrame} from '../lib/qsIconMotion.js';
 import {TILE_IDS} from '../lib/qsTiles.js';
 import {appendSvgPath} from '../lib/svgPath.js';
@@ -309,6 +311,8 @@ class Actor extends Signals {
         this.dead = true;
     }
 
+    add_style_class_name(name) { this.style_class = `${this.style_class ?? ''} ${name}`; }
+
     queue_repaint() {}
 }
 
@@ -323,10 +327,33 @@ class Bin extends Actor {
 }
 
 const iconName = gicon => gicon instanceof Gio.ThemedIcon ? gicon.get_names()[0] : null;
+const iconSignals = ['child-added', 'child-removed', 'destroy', 'style-changed', 'notify::gicon', 'notify::mapped',
+    'notify::x-align', 'notify::y-align', 'notify::x-expand', 'notify::y-expand', 'notify::visible'];
+
+function assertIconSignal(signal) {
+    assert(iconSignals.includes(signal), `unexpected St.Icon signal ${signal}`);
+}
+
 class Icon extends Actor {
+    connect(signal, callback) {
+        assertIconSignal(signal);
+        return super.connect(signal, callback);
+    }
+
+    connectObject(...args) {
+        for (let i = 0; i < args.length - 1; i += 2)
+            assertIconSignal(args[i]);
+        super.connectObject(...args);
+    }
+
+    emit(signal, ...args) {
+        assertIconSignal(signal);
+        return super.emit(signal, ...args);
+    }
+
     get gicon() { return this._gicon ?? null; }
     set gicon(value) {
-        if (this._gicon === value)
+        if (this._gicon === value || value && this._gicon && value.equal(this._gicon))
             return;
         this._gicon = value;
         if (!value)
@@ -337,8 +364,10 @@ class Icon extends Actor {
     get icon_name() { return iconName(this.gicon); }
     set icon_name(name) { this.gicon = name ? Gio.ThemedIcon.new_with_default_fallbacks(name) : null; }
     has_style_class_name(name) { return this.style_class?.split(' ').includes(name); }
+    is_in_clone_paint() { return false; }
     get_theme_node() {
-        return {get_length: () => 16, get_foreground_color: () => ({red: 255, green: 255, blue: 255, alpha: 255})};
+        const color = this.foregroundColor ?? {red: 255, green: 255, blue: 255, alpha: 255};
+        return {get_length: () => 16, get_foreground_color: () => color};
     }
 
     load(opacity) {
@@ -426,9 +455,11 @@ const St = {
     ThemeContext: {get_for_stage: () => ({scale_factor: 1})},
     Settings: {get: () => motionSettings},
 };
-const panel = {menu: new Signals({_grid: new Actor(), _boxPointer: {mapped: true}, isOpen: true})};
+const panel = new Signals({menu: new Signals({_grid: new Actor(), _boxPointer: {mapped: true}, isOpen: true})});
 const rightBox = new Actor();
-const Main = {panel: {_rightBox: rightBox, statusArea: {quickSettings: panel}}};
+const Main = {panel: new Actor({_rightBox: rightBox, statusArea: {quickSettings: panel}}),
+    layoutManager: new Signals(), sessionMode: new Signals()};
+
 const AXB35_POWER_UUID = new Function(`${plain('lib/panelOrder.js')}\nreturn AXB35_POWER_UUID;`)();
 const handoffTimers = new Map();
 let lastTimer = 0;
@@ -446,11 +477,13 @@ const clock = {
 let animationScale = 1;
 const {IconOverlay, QSIconMotionFeature} = new Function('Clutter', 'Gio', 'GLib', 'GObject', 'St',
     'adjustAnimationTime', 'Main', 'QuickMenuToggle', 'holdStable', 'stable', 'ICON_MOTIONS', 'paintIconFrame',
-    'AXB35_POWER_UUID', 'TILE_IDS', 'global',
+    'AXB35_POWER_UUID', 'TILE_IDS', 'global', 'isDisposed', 'canAnimateChip', 'bluetoothTileState', 'topBarIconBindings',
+    'arrivalIconOpacity',
     `${plain('features/qsIconMotion.js')}\nreturn {IconOverlay, QSIconMotionFeature};`
 )(Clutter, Gio, clock, {registerClass: (_options, klass) => klass}, St, ms => ms * animationScale,
     Main, QuickMenuToggle, () => () => {}, actor => actor, ICON_MOTIONS, paintIconFrame,
-    AXB35_POWER_UUID, TILE_IDS, {stage: {}});
+    AXB35_POWER_UUID, TILE_IDS, {stage: {}}, actor => !actor || actor.dead, () => true,
+    bluetoothTileState, topBarIconBindings, arrivalIconOpacity);
 
 function sync() {
     const context = GLib.MainContext.default();
@@ -501,19 +534,25 @@ animationScale = 1;
         rest: (_cr, state, variant) => paints.push(['rest', state, variant]),
         draw: (_cr, {t}) => paints.push(['draw', t])};
     const view = new IconOverlay(icon, definition, () => {}, () => {}, () => {});
-    view.area.get_context = () => ({translate() {}, scale() {}, setSourceRGBA() {}, $dispose() {}});
+    let color, repaints = 0;
+    view.area.get_context = () => ({translate() {}, scale() {}, setSourceRGBA: (...rgba) => (color = rgba), $dispose() {}});
     view.area.get_surface_size = () => [44, 44];
+    view.area.queue_repaint = () => repaints++;
     const loading = icon.load(0);
+    icon.foregroundColor = {red: 0, green: 0, blue: 0, alpha: 255};
     view.play('off', 'on', 'off', 'weak', fileIcon('weak'));
     view._paint();
     assert(paints[0].join() === 'rest,off,off', 'the first frame paints the model rest');
+    assert(color?.join() === '0,0,0,1', 'the first frame uses the initial icon foreground color');
     loading.content = icon.gicon;
     loading.opacity = 255;
     assert(loading.opacity === 0, 'a newly loaded texture stays hidden');
+    icon.foregroundColor = {red: 255, green: 255, blue: 255, alpha: 255};
     view.timeline.emit('new-frame', 825);
     view._paint();
     assert(paints[1].join() === 'draw,825' && loading.opacity === 0,
         'Cairo paints the current keyframe while the texture stays hidden');
+    assert(color?.join() === '1,1,1,1', 'the next frame uses the updated icon foreground color');
     view.timeline.emit('completed');
     view.updateRest();
     assert(!view.frame && !view.timeline && !view._handoffTimer && loading.opacity === 255 &&
@@ -534,6 +573,9 @@ animationScale = 1;
     view.updateRest();
     assert(view.frame.t === 360 && view.finished && view._handoffTimer && stale.opacity === 0,
         'the hold rejects the ready stock child even when it matches the mutable gicon');
+    const beforeRestyle = repaints;
+    icon.emit('style-changed');
+    assert(repaints === beforeRestyle + 1, 'an icon restyle queues a repaint during the handoff wait');
     view._paint();
     assert(paints.at(-1).join() === 'rest,off,off', 'the hold continues painting the destination rest');
     host.destroy();
@@ -566,7 +608,8 @@ print('PASS: approved timeline durations, Cairo playback and immediate handoff')
     };
     const owned = (icon, profile) => icon.gicon instanceof Gio.FileIcon &&
         icon.gicon.get_file().get_basename() === `andromeda-power-${profile}-symbolic.svg`;
-    const feature = new QSIconMotionFeature({path: '/icons-for-test', _features: new Map()});
+    const feature = new QSIconMotionFeature({path: '/icons-for-test', _features: new Map(),
+        featureReady: () => Promise.resolve()});
     panel.menu.isOpen = false;
     const legacy = addCompanion({legacy: true});
     feature.enable();
@@ -645,6 +688,124 @@ print('PASS: approved timeline durations, Cairo playback and immediate handoff')
     panel.menu.isOpen = panel.menu._boxPointer.mapped = true;
 }
 print('PASS: companion discovery, bar motion, pass-through, overflow, reduced motion, destruction and disable');
+
+{
+    const extension = {path: '/icons-for-test', _features: new Map()};
+    const feature = new QSIconMotionFeature(extension);
+    extension._features.set('qs-icon-motion', feature);
+    feature._icons = new Map();
+    feature._deadIcons = new WeakSet();
+    feature._topBarRecords = new Map();
+    feature._canPlayTopBar = () => true;
+    const watch = binding => {
+        const record = feature._watchTopBarIcon(binding);
+        feature._topBarRecords.set(binding.icon, record);
+        return record;
+    };
+    const box = new Actor({translation_y: 0, queue_relayout() {}});
+
+    const night = new Icon({icon_name: 'night-light-symbolic'});
+    box.add_child(night);
+    const nightRecord = watch({id: 'night-light', kind: 'status', icon: night,
+        source: new Signals(), read: () => 'on'});
+    const {view: nightView} = nightRecord;
+    feature._syncTopBarIcon(nightRecord, true);
+    const stockTexture = night.load(255);
+    assert(feature.claimStatusIconArrival(night) && nightView.timeline?.running && stockTexture.opacity === 0,
+        'Night Light plays from its known GNOME glyph');
+
+    const external = new Gio.FileIcon({file: Gio.File.new_for_path(
+        '/other-extension/icons/andromeda-night-light-on-symbolic.svg')});
+    night.gicon = external;
+    assert(!feature.claimStatusIconArrival(night) && !feature.claimStatusIconLeave(night, {}, () => {}),
+        'a foreign icon with the same basename cannot claim an arrival or departure before the next sync');
+    feature._syncTopBarIcon(nightRecord, true);
+    assert(!nightView.timeline && stockTexture.opacity === 255 && night.gicon === external,
+        'a takeover releases the current overlay and leaves the foreign icon in place');
+    feature._dropTopBarIcon(nightRecord);
+    assert(night.gicon === external, 'releasing the record leaves the foreign icon in place');
+
+    const statusSource = plain('features/statusIcons.js');
+    const StatusIconsFeature = new Function('Gio', `${statusSource.slice(statusSource.indexOf('class StatusIconsFeature'),
+        statusSource.indexOf('const StatusArrivalLayout'))}\nreturn StatusIconsFeature;`)(Gio);
+    const bluetooth = new Icon({icon_name: 'bluetooth-active-symbolic'});
+    box.add_child(bluetooth);
+    const bluetoothRecord = watch({id: 'bluetooth', kind: 'status', icon: bluetooth,
+        source: new Signals(), read: () => 2});
+    const enableStatus = () => {
+        const status = new StatusIconsFeature(extension);
+        Object.assign(status, {_actors: new Set(), _deadActors: new WeakSet(), _actorOwner: {}});
+        extension._features.set('status-icons', status);
+        status._patchBluetooth(bluetooth);
+        return status;
+    };
+    const disableStatus = status => {
+        extension._features.delete('status-icons');
+        status._unpatchBluetooth();
+        bluetooth.disconnectObject(status._actorOwner);
+    };
+    disableStatus(enableStatus());
+    feature._syncTopBarIcon(bluetoothRecord, true);
+    assert(bluetoothRecord.owned?.equal(bluetooth.gicon), 'motion supplies the connected glyph while Status icons is off');
+    let notifications = 0;
+    bluetooth.connect('notify::gicon', () => notifications++);
+    const status = enableStatus();
+    feature._dropTopBarIcon(bluetoothRecord);
+    assert(!notifications && bluetooth.gicon.equal(status.bluetoothIndicatorIcon(bluetooth)),
+        'disabling motion leaves the connected glyph with the re-enabled Status icons despite equal gicons');
+    disableStatus(status);
+    assert(bluetooth.icon_name === 'bluetooth-active-symbolic', 'disabling the last owner restores the stock glyph');
+
+    const overflowSource = plain('features/panelOverflow.js');
+    const PanelOverflowFeature = new Function('motionTimeline', 'stopMotionTimeline', 'STATUS_ARRIVAL_DURATION',
+        'statusArrivalProgress', `${overflowSource.slice(overflowSource.indexOf('class PanelOverflowFeature'))}
+        return PanelOverflowFeature;`)((_actor, options) => ({...options, start() { this.running = true; }}),
+        timeline => { if (timeline) timeline.running = false; }, STATUS_ARRIVAL_DURATION, statusArrivalProgress);
+    const focus = new Icon({gicon: feature._getIcon('andromeda-focus-symbolic')});
+    box.add_child(focus);
+    extension._features.set('focus', {_icon: focus});
+    const {view: focusView} = watch({id: 'focus', kind: 'chip', icon: focus, button: new Actor(),
+        container: box, source: new Signals(), read: () => 'on'});
+    const focusTexture = focus.load(255);
+    const overflow = new PanelOverflowFeature(extension);
+    const item = {item: box, attached: true, visible: true};
+    Object.assign(overflow, {_rightBox: box, _arrivalItems: new Map([[box, item]]), _leaves: new Map()});
+    overflow._canAnimateArrivals = () => true;
+    const startFocus = () => {
+        overflow._startArrival(item);
+        const {slot} = item.arrival;
+        slot.update(120);
+        assert(focusTexture.opacity === 0 && focusView.area.opacity > 0 && focusView.area.opacity < 255,
+            'the Focus arrival claim is mid-fade');
+        return slot;
+    };
+
+    const slot = startFocus();
+    overflow._settleArrivals = true;
+    overflow._syncArrivals();
+    assert(!slot.running && !focusView.timeline && focusTexture.opacity === 255 && focusView.area.opacity === 255,
+        'settling the Focus slot immediately cancels its icon timeline and restores the static texture');
+
+    const completed = startFocus();
+    completed.update(STATUS_ARRIVAL_DURATION);
+    completed.complete();
+    assert(!item.arrival && focusView.timeline?.running && focusView.area.opacity === 255 && focusTexture.opacity === 0,
+        'normal completion of the slot fade leaves the longer Focus icon timeline running');
+    focusView.stop();
+
+    startFocus();
+    focusView.paintedFrame = {...focusView.frame, opacity: focusView.area.opacity};
+    item.visible = false;
+    item.departure = {};
+    let copied;
+    overflow._startLeave = () => { copied = focusView.paintedFrame; };
+    overflow._syncArrivals();
+    assert(copied?.to === 'on' && copied.opacity > 0 && copied.opacity < 255 &&
+        !focusView.timeline && focusTexture.opacity === 255,
+    'an owner hide hands the departure the painted frame before the arrival claim restores the texture');
+    feature._dropTopBarIcon(feature._topBarRecords.get(focus));
+}
+print('PASS: top-bar glyph ownership, Bluetooth handoff and Focus arrival cancellation');
 
 {
     const grid = panel.menu._grid;
@@ -742,6 +903,7 @@ print('PASS: companion discovery, bar motion, pass-through, overflow, reduced mo
         features.set(id, id === 'keep-display-on' ? keepAwake : {_tile});
     features.set('quick-settings', quickSettings);
     const external = add(new (stock.get('wired').constructor)());
+    extension.featureReady = () => Promise.resolve();
     const feature = new QSIconMotionFeature(extension);
     quickSettings._extension = feature._extension;
     features.set('qs-icon-motion', feature);

@@ -571,7 +571,7 @@ class ShortcutChooserStub {
     close() { this.closed = true; }
 }
 let deleteTreeCalls = 0, rejectTargetIo = false;
-const {DesktopFeature: Host, PROPERTIES_LAUNCH} = new Function('Gio', 'GioUnix', 'GLib', 'arrange', 'enumerate', 'freeCell', 'gridSize', 'legacyGridSize', 'DESKTOP_PITCH', 'io',
+const {DesktopFeature: Host, PROPERTIES_LAUNCH} = new Function('Gio', 'GioUnix', 'GLib', 'GObject', 'arrange', 'enumerate', 'freeCell', 'gridSize', 'legacyGridSize', 'DESKTOP_PITCH', 'io',
     'keepBothName', 'overlaps', 'placeDrives', 'spans', 'desktopChanged', 'allWidgets', 'widgetDefinition', 'thirdPartyWidgets', 'providerWidgets', 'LoginManager', 'clipboardFiles', 'ATTRIBUTES',
     'Clutter', 'St', 'Main', 'global', 'unit', 'accessible', 'NOTE_COLORS', 'BALL_COLORS', 'BALL_SIZES', 'ballColor', 'ballSize',
     'PopupMenu', 'NoteColourRow', 'ItemSwitch', 'setIconCircles', 'setThemedIcons', 'DND', 'setDesktopHost', 'Mtk', 'setTimelineBezier',
@@ -585,7 +585,7 @@ const {DesktopFeature: Host, PROPERTIES_LAUNCH} = new Function('Gio', 'GioUnix',
     source.match(/const FILES_DESKTOP_ID = [\s\S]+?const LAUNCH_TIMEOUT = [^;]+;/)[0] + '\n' +
     source.slice(source.indexOf('export class DesktopFeature')).replace('export class', 'class') +
     '\nreturn {DesktopFeature, PROPERTIES_LAUNCH};')(
-    hostGio, hostGioUnix, hostGLib, arrange, hostEnumerate, freeCell, gridSize, legacyGridSize, DESKTOP_PITCH, hostIo, keepBothName, overlaps, placeDrives, spans, () => {}, () => widgets, kind => widgets.find(widget => widget.kind === kind),
+    hostGio, hostGioUnix, hostGLib, GObject, arrange, hostEnumerate, freeCell, gridSize, legacyGridSize, DESKTOP_PITCH, hostIo, keepBothName, overlaps, placeDrives, spans, () => {}, () => widgets, kind => widgets.find(widget => widget.kind === kind),
     {connectObject() {}, disconnectObject() {}, enable() {}, disable() {}, async rescan() {}, refresh() {}, cancelCommands() {}},
     {syncInstances() {}}, {getLoginManager: () => new Signals()},
     async () => clipboardUris, attributes, clutter, st, main, shell, () => themeScale, actor => actor, NOTE_COLORS,
@@ -2637,11 +2637,25 @@ for (const [press, offset] of [[[418, 250], [-98, -98]], [[350, 172], [-30, -20]
     draggable.emit('drag-end', 1, true);
     feature.disable();
 }
-// Stock owns switch clones; the overview clone owns only its two signal connections.
+// Stock owns switch clones; each clone releases its bindings on destruction.
 {
     const previousMonitor = monitor;
     monitor = {index: 1, x: 1600, y: -100, width: 1280, height: 720};
     const {feature, item} = fixture();
+    const layer = feature._layer;
+    const bindings = new Set();
+    layer.bind_property = (source, target, property, flags) => {
+        if (flags & GObject.BindingFlags.SYNC_CREATE)
+            target[property.replaceAll('-', '_')] = layer[source.replaceAll('-', '_')];
+        const binding = {
+            dup_source: () => bindings.has(binding) ? layer : null,
+            dup_target: () => bindings.has(binding) ? target : null,
+            unbind: () => bindings.delete(binding),
+        };
+        bindings.add(binding);
+        return binding;
+    };
+    layer.set({translation_x: 2, translation_y: -2});
     const geometry = {...feature._geometry(), monitor, area: {x: 1620, y: -68, width: 1240, height: 640}};
     feature._geometry = () => geometry;
     feature._render();
@@ -2650,7 +2664,7 @@ for (const [press, offset] of [[[418, 250], [-98, -98]], [[350, 172], [-30, -20]
     const prototype = {_createBackground(value) { this.add_child(new Actor({name: 'wallpaper'})); return value; }};
     const original = prototype._createBackground;
     new Function('InjectionManager', 'WorkspaceBackground', 'Clutter',
-        source.match(/        this\._injections = new InjectionManager\(\);[\s\S]*?\n        \}\);/)[0])
+        source.match(/        this\._switchClones = new Set\(\);[\s\S]*?\n        \}\);/)[0])
         .call(feature, class {
             overrideMethod(target, name, wrap) {
                 const method = target[name];
@@ -2663,9 +2677,11 @@ for (const [press, offset] of [[[418, 250], [-98, -98]], [[350, 172], [-30, -20]
     assert(retained.call(background, 42) === 42, 'workspace override preserves the original receiver and return value');
     const switchClone = background.children[1];
     background.add_child(new Actor({name: 'desktop-window'}));
-    assert(switchClone.source === feature._layer && switchClone.x === 20 && switchClone.y === 32 &&
+    assert(switchClone.source === layer && switchClone.x === 20 && switchClone.y === 32 &&
         switchClone.width === 1240 && switchClone.height === 640 && background.children[2].name === 'desktop-window',
     'switch clone sits between wallpaper and desktop windows at monitor-relative work-area bounds');
+    assert(switchClone.translation_x === 2 && switchClone.translation_y === -2 && bindings.size === 2,
+        'switch clone starts at the layer offset with both axes bound');
     for (const [enabled, visible, index] of [[true, false, 1], [false, true, 1], [true, true, 0]]) {
         feature._enabled = enabled; feature._layer.visible = visible;
         const other = new Actor({_monitor: {...monitor, index}});
@@ -2675,7 +2691,8 @@ for (const [press, offset] of [[[418, 250], [-98, -98]], [[350, 172], [-30, -20]
     }
     feature._enabled = true;
     background.destroy();
-    assert(switchClone.destroyed && !feature._layer.destroyed, 'stock background destruction releases its clone without the source');
+    assert(switchClone.destroyed && !layer.destroyed && !bindings.size,
+        'stock background destruction releases its clone and bindings');
 
     feature._pinnedLayer = new Actor({visible: false});
     const group = main.layoutManager.overviewGroup = new Actor();
@@ -2698,6 +2715,8 @@ for (const [press, offset] of [[[418, 250], [-98, -98]], [[350, 172], [-30, -20]
         clone.width === 1240 && clone.height === 640 && group.children[1] === clone && clone.opacity === 128 &&
         !feature._layer.visible && !feature._selected.size,
     'showing clears selection, hides the source and immediately fades a stage-positioned clone above its backdrop');
+    assert(clone.translation_x === 2 && clone.translation_y === -2 && bindings.size === 2,
+        'overview clone starts at the layer offset with both axes bound');
     main.overview.emit('showing');
     assert(feature._overviewClone === clone && adjustment.signals.length === 1 && backdrop.signals.length === 1,
         'repeated showing preserves one clone and one connection per source');
@@ -2707,8 +2726,12 @@ for (const [press, offset] of [[[418, 250], [-98, -98]], [[350, 172], [-30, -20]
     }
     main.overview.visible = false; main.overview.emit('hidden');
     assert(clone.destroyed && !feature._overviewClone && feature._layer.visible &&
-        !adjustment.signals.length && !backdrop.signals.length,
+        !adjustment.signals.length && !backdrop.signals.length && !bindings.size,
     'hidden destroys the clone, disconnects both sources and restores the desktop');
+    const liveBackground = new Actor({_monitor: monitor});
+    retained.call(liveBackground);
+    const liveSwitchClone = liveBackground.children[1];
+    liveSwitchClone.connect('destroy', () => assert(!layer.destroyed, 'switch clone is destroyed before its source'));
     const fullscreen = shell.display.get_monitor_in_fullscreen;
     shell.display.get_monitor_in_fullscreen = () => true;
     main.overview.visible = true; main.overview.emit('showing');
@@ -2723,11 +2746,15 @@ for (const [press, offset] of [[[418, 250], [-98, -98]], [[350, 172], [-30, -20]
         'backdrop destruction releases the overview clone and its signal connections');
     group.insert_child_below(new Actor({name: 'andromeda-desks-backdrop', x: monitor.x, y: monitor.y}), null);
     main.overview.emit('showing');
-    const disabled = feature._overviewClone, layer = feature._layer;
+    const disabled = feature._overviewClone;
     feature.disable();
     assert(disabled.destroyed && layer.destroyed && !adjustment.signals.length &&
         !main.overview.signals.length && prototype._createBackground === original,
     'disable removes the overview clone and signals, restores the injection, then destroys the source');
+    assert(liveSwitchClone.destroyed && liveBackground.children.length === 1 &&
+        !feature._switchClones.size && !bindings.size,
+    'disable removes a live switch clone and its bindings while the stock background remains');
+    liveBackground.destroy();
     const late = new Actor({_monitor: monitor});
     retained.call(late);
     assert(late.children.length === 1, 'a retained workspace override falls back to stock after disable');

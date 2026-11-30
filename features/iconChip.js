@@ -262,7 +262,7 @@ export class IconChip {
         this._laterId = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
             this._laterId = 0;
             if (this._needsReset)
-                this._reset();
+                this.reset();
             else if (this._actor && this._sourceIcon && this._state !== 'idle' && this._button.mapped)
                 this._place(false);
             return GLib.SOURCE_REMOVE;
@@ -283,7 +283,7 @@ export class IconChip {
         }
     }
 
-    _reset() {
+    reset() {
         this._needsReset = false;
         this._stopFollowing();
         this._onShown = null;
@@ -315,7 +315,7 @@ export class IconChip {
         Main.layoutManager.disconnectObject(this);
         if (!isDisposed(this._themeContext))
             this._themeContext.disconnectObject(this);
-        this._reset();
+        this.reset();
         this._unbindIcon();
         this._sourceIcon?.disconnectObject(this);
         this._pill?.disconnectObject(this);

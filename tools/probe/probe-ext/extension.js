@@ -47,6 +47,7 @@ import {soundToggles} from './soundToggles.js';
 import {appMenuProbe} from './appMenu.js';
 import {appOverride} from './appOverride.js';
 import {appWindowShape} from './appWindowShape.js';
+import {ddcBrightness} from './ddcBrightness.js';
 import {axb35PowerLook} from './axb35PowerLook.js';
 import {sessionRestore} from './sessionRestore.js';
 import {shellErrorLines, shellLogLines} from './shellLog.js';
@@ -310,23 +311,24 @@ function shaderCacheWarnings() {
 
 // "Can't update stage views" since a log offset, leaving out St's one-frame
 // St.Icon texture swap at a fractional scale (see the probe's allocation diagnostic).
-function stageViewWarningsSince(offset) {
-    let iconSwap = false;
+function stageViewWarningsSince(offset, matchesPaths = null) {
+    let paths = [];
     return readShellLogSince(offset)
         .split('\n').filter(line => {
             const diagnostic = line.match(/probe: allocation diagnostic: (\[.*\])$/);
             if (diagnostic) {
-                const paths = JSON.parse(diagnostic[1]);
-                const leaves = paths.filter(path => !paths.some(other => other.startsWith(`${path}/`)) &&
-                    path.endsWith('/Clutter_Actor'));
-                iconSwap = leaves.length > 0 && leaves.every(path => path.endsWith('/St_Icon/Clutter_Actor'));
+                paths = JSON.parse(diagnostic[1]);
                 return false;
             }
             if (!line.includes("Can't update stage views"))
                 return false;
-            const swap = iconSwap;
-            iconSwap = false;
-            return !swap;
+            const diagnosed = paths;
+            paths = [];
+            if (matchesPaths)
+                return matchesPaths(diagnosed, line);
+            const leaves = diagnosed.filter(path => !diagnosed.some(other => other.startsWith(`${path}/`)) &&
+                path.endsWith('/Clutter_Actor'));
+            return !leaves.length || leaves.some(path => !path.endsWith('/St_Icon/Clutter_Actor'));
         });
 }
 
@@ -6249,8 +6251,9 @@ async function statusIconGaps(ext, check) {
 
         const settle = async () => {
             await paintFrame();
+            const settled = await poll(() => !feature._gapLater && !feature._arrivals.size && !feature._leaves?.size);
             await paintFrame();
-            return poll(() => !feature._gapLater);
+            return settled;
         };
         const settled = await settle();
         const fixtures = [wired, bluetooth, connected, battery, percentage];
@@ -6333,9 +6336,13 @@ async function statusIconGaps(ext, check) {
         settings.set_boolean(key, false);
         check('status icons: feature disabled', await poll(() => !ext.stateObj._features.has('status-icons')));
         await paintFrame();
+        // Spec 100: while top-bar icon motion owns the indicator, its rest icon stays (spec 96 Rev 1 leaves
+        // another owner's icon alone).
+        const motionOwnsBluetooth = ext.stateObj._features.get('qs-icon-motion')?._topBarRecords?.has(bluetoothIndicator) ?? false;
         if (bluetoothIndicator)
             check('status icons: disable restores the stock Bluetooth indicator',
-                bluetoothIndicator.icon_name === 'bluetooth-active-symbolic');
+                motionOwnsBluetooth || bluetoothIndicator.icon_name === 'bluetooth-active-symbolic',
+                {icon: bluetoothIndicator.icon_name, motionOwnsBluetooth});
         const allLeaves = actor => isLeaf(actor) ? [actor] : actor.get_children().flatMap(allLeaves);
         const leaves = allLeaves(row);
         check('status icons: disable restores leaf styles and removes the spacing class',
@@ -6356,6 +6363,582 @@ async function statusIconGaps(ext, check) {
     }
     const errors = shellErrorsSince(offset, /JS ERROR|CRITICAL/);
     check('status icons: shell log clean of JS errors and criticals', errors.length === 0, errors);
+}
+
+async function statusIconArrival(ext, check) {
+    const offset = shellLogOffset();
+    const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
+    const layoutMode = Number.isInteger(requested) && requested > 1 ? 2 : null;
+    const settings = ext.stateObj._settings;
+    const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+    const motion = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.interface'});
+    const keys = [[settings, 'status-icons-enabled'], [settings, 'panel-overflow-enabled'],
+        [desktop, 'enable-animations'], [motion, 'reduced-motion']];
+    const saved = keys.map(([store, key]) => store.get_value(key));
+    const animation = St.Settings.get();
+    const setAnimations = async enabled => {
+        desktop.set_boolean('enable-animations', enabled);
+        check(`status icon arrival: animations ${enabled ? 'on' : 'off'}`, await poll(() =>
+            animation.enable_animations === enabled && animation.reducedMotion !== St.ReducedMotion.REDUCE));
+    };
+    let panelPath = '';
+    for (let actor = Main.panel; actor; actor = actor.get_parent())
+        panelPath = `/${actor.name || actor.constructor.name}${panelPath}`;
+    const panelStageWarnings = since => since === null ? [] : stageViewWarningsSince(since, (paths, line) =>
+        paths.some(path => (path === panelPath || path.startsWith(`${panelPath}/`)) &&
+            (!line.includes('actor unnamed [ClutterActor]') || path.endsWith('/Clutter_Actor'))));
+    let arrivalLogOffset = null, arrivalStageWarnings = null;
+    let group, crossGroup, nestedGroup, emptyGroup, restoreScale;
+    try {
+        if (requested !== 1)
+            restoreScale = await probeScale(check, requested, false, layoutMode);
+        settings.set_boolean('status-icons-enabled', true);
+        settings.set_boolean('panel-overflow-enabled', true);
+        await featureReady(ext);
+        await motionPreferenceSettled(ext);
+        const feature = await featureReady(ext, 'status-icons');
+        const bell = (await featureReady(ext, 'notifications'))._panel.container;
+        const panel = Main.panel;
+        const qs = panel.statusArea.quickSettings;
+        const row = qs._indicators;
+        check('status icon arrival: status row is ready', await poll(() =>
+            feature._arrivalsReady && feature._rsvg && !Main.layoutManager._startingUp &&
+            row.mapped && qs._system && bell.mapped, 5000));
+        const monitorScale = global.display.get_monitor_scale(Main.layoutManager.primaryIndex);
+        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        check('status icon arrival: requested display scale active', Math.abs(monitorScale - requested) < 0.01 &&
+            (!layoutMode || scale === requested), {requested, scale, monitorScale});
+        const rtl = row.get_text_direction() === Clutter.TextDirection.RTL;
+        const away = rtl ? 1 : -1;
+        const onePixel = 1.001 / monitorScale;
+        const rowLayout = feature._arrivalLayouts.get(row);
+        check('status icon arrival: row uses its arrival layout', rowLayout?.layout === row.layout_manager);
+
+        motion.set_string('reduced-motion', 'no-preference');
+        await setAnimations(false);
+        const icon = name => new St.Icon({icon_name: name, style_class: 'system-status-icon'});
+        const clock = icon('network-wired-symbolic');
+        const dummy = icon('bluetooth-active-symbolic');
+        const other = new St.Label({text: '98', visible: false});
+        const normalOpacity = dummy.opacity;
+        group = new SystemIndicator();
+        group.add_child(clock);
+        group.add_child(dummy);
+        group.add_child(other);
+        group.show();
+        const originalGroupLayout = group.layout_manager;
+        qs.addExternalIndicator(group);
+        await paintFrame();
+        await paintFrame();
+        const power = qs._system._indicator.mapped ? qs._system._indicator : ext.stateObj._features.get('battery')?._icon;
+        check('status icon arrival: fixtures and power icon mapped', await poll(() =>
+            dummy.mapped && dummy.has_allocation() && clock.mapped && power?.mapped));
+        // Scale and setting changes before this reload every St.Icon texture at fractional scales and log
+        // stage-view warnings on master too; only the arrivals' own window counts.
+        arrivalLogOffset = shellLogOffset();
+        const natural = dummy.get_preferred_width(-1)[1] - dummy.margin_left - dummy.margin_right;
+
+        const rect = actor => {
+            const {x1, y1, x2, y2} = actor.allocation;
+            return [x1, y1, x2, y2];
+        };
+        const paintedX = (actor, edge = false) => {
+            let x = edge && !rtl ? actor.allocation.x2 : actor.allocation.x1;
+            for (let parent = actor.get_parent(); parent; parent = parent.get_parent())
+                x += parent.allocation.x1 + parent.translation_x;
+            return x + actor.translation_x;
+        };
+        const descendants = actor => [actor, ...actor.get_children().flatMap(descendants)];
+        const isLeaf = actor => actor instanceof St.Icon || actor instanceof St.Label || actor._andromedaCreateStatusMirror;
+        const snapshot = () => ({
+            quick: rect(qs.container), width: qs.container.allocation.get_width(), edge: paintedX(qs.container, true),
+            clock: paintedX(clock), bell: paintedX(bell), power: paintedX(power),
+            dummyX: paintedX(dummy), dummyWidth: dummy.allocation.get_width(), opacity: dummy.opacity,
+            leaves: descendants(row).filter(actor => actor.mapped && isLeaf(actor)).map(actor =>
+                ({actor, rect: rect(actor), x: paintedX(actor), style: actor.style})),
+        });
+        const equalLayout = (a, b) => a.quick.every((value, i) => value === b.quick[i]) &&
+            a.leaves.length === b.leaves.length && a.leaves.every(({actor, rect: bounds, x, style}, i) =>
+                actor === b.leaves[i].actor && x === b.leaves[i].x && style === b.leaves[i].style &&
+                bounds.every((value, j) => value === b.leaves[i].rect[j]));
+        const geometry = () => new Map([qs.container, bell, ...descendants(row)]
+            .filter(actor => actor.mapped && (actor === qs.container || actor === bell || actor === row || isLeaf(actor)))
+            .map(actor => [actor, [paintedX(actor), actor.allocation.get_width(),
+                actor.allocation.y1, actor.allocation.get_height()]]));
+        const heldGeometry = (previous, current) => current && [...previous].every(([actor, bounds]) =>
+            bounds.every((value, i) => current.get(actor)?.[i] === value));
+        const firstPaint = async (change, read) => {
+            let frame;
+            const id = global.stage.connect('after-paint', () => { frame ??= read(); });
+            try {
+                change();
+                await paintFrame();
+            } finally {
+                global.stage.disconnect(id);
+            }
+            return frame;
+        };
+        const capture = async phase => {
+            if (mode === 'shots')
+                await shot(`status-icon-arrival-${phase}`, panel, 0);
+        };
+
+        dummy.hide();
+        await setAnimations(true);
+        await paintFrame();
+        // The hide may run a spec 98 leave; the baseline is the settled row.
+        await poll(() => !feature._arrivals.size && !feature._leaves.size);
+        await paintFrame();
+        await paintFrame();
+        const before = snapshot();
+        await capture('01-before');
+        const frames = [];
+        const paintId = global.stage.connect('after-paint', () => {
+            if (dummy.mapped)
+                frames.push(snapshot());
+        });
+        try {
+            dummy.show();
+            await paintFrame();
+            await capture('02-start');
+            if (mode === 'shots') {
+                await poll(() => frames.at(-1)?.opacity > 0, 1000);
+                await capture('03-fade');
+            }
+            check('status icon arrival: timeline finishes', await poll(() => !feature._arrivals.has(dummy), 4000));
+            await paintFrame();
+        } finally {
+            global.stage.disconnect(paintId);
+        }
+        await capture('04-settled');
+        const first = frames[0];
+        const final = frames.at(-1);
+        check('status icon arrival: first frame matches the collapsed width and previous positions',
+            first?.width === before.width && Math.abs(first.bell - before.bell) <= onePixel &&
+            before.leaves.every(({actor, x}) =>
+                Math.abs(first.leaves.find(leaf => leaf.actor === actor)?.x - x) <= onePixel),
+        {before: before.width, first: first?.width});
+        check('status icon arrival: power icon and pill edge stay fixed',
+            frames.every(frame => frame.power === before.power && frame.edge === before.edge));
+        for (const key of ['clock', 'bell']) {
+            const positions = [before, ...frames].map(frame => frame[key] * away);
+            check(`status icon arrival: ${key} slides away in at least three steps`,
+                new Set(positions).size >= 4 && positions.every((x, i) => !i || x >= positions[i - 1]), positions);
+        }
+        const opacity = frames.map(frame => frame.opacity);
+        check('status icon arrival: opacity waits, then rises to 255',
+            opacity[0] === 0 && opacity[1] === 0 && opacity.some(value => value > 0 && value < 255) &&
+            opacity.at(-1) === 255 && opacity.every((value, i) => !i || value >= opacity[i - 1]), opacity);
+        check('status icon arrival: dummy remains full width at its final position',
+            frames.every(frame => frame.dummyWidth === natural && frame.dummyX === final.dummyX),
+            {natural, widths: frames.map(frame => frame.dummyWidth), xs: frames.map(frame => frame.dummyX)});
+        check('status icon arrival: leaf styles stay constant from the first frame',
+            frames.every(frame => frame.leaves.length === first.leaves.length &&
+                frame.leaves.every(({actor, style}, i) => actor === first.leaves[i].actor && style === first.leaves[i].style)));
+
+        await setAnimations(false);
+        dummy.hide();
+        await paintFrame();
+        dummy.show();
+        await paintFrame();
+        check('status icon arrival: animations off reaches the same layout in one frame',
+            !feature._arrivals.has(dummy) && dummy.opacity === normalOpacity && equalLayout(snapshot(), final));
+
+        const finish = () => poll(() => !feature._arrivals.size && !feature._leaves.size);
+        const uiGroup = Main.layoutManager.uiGroup;
+        const leaveCopy = unit => feature._leaves.get(unit)?.copies.keys().next().value;
+        await setAnimations(true);
+        await paintFrame();
+        const beforeLeave = snapshot();
+        const beforeLeaveGeometry = geometry();
+        beforeLeaveGeometry.delete(dummy);
+        const leaveFrames = [];
+        const leaveOpacities = [];
+        const copyBounds = [];
+        let copy;
+        const leavePaint = global.stage.connect('after-paint', () => {
+            if (dummy.visible)
+                return;
+            leaveFrames.push(snapshot());
+            const current = leaveCopy(dummy);
+            if (!current?.mapped || current.get_parent() !== uiGroup)
+                return;
+            copyBounds.push([paintedX(current), ...rect(current)]);
+            if (!copy) {
+                copy = current;
+                leaveOpacities.push(copy.opacity);
+                copy.connect('notify::opacity', () => leaveOpacities.push(copy.opacity));
+            }
+        });
+        try {
+            const firstLeave = await firstPaint(() => dummy.hide(), geometry);
+            check('status icon leave: frame 0 holds the surviving leaves, row, pill and bell',
+                heldGeometry(beforeLeaveGeometry, firstLeave));
+            if (mode === 'shots')
+                await capture('05-leave');
+            check('status icon leave: the closing slot finishes', await finish());
+            await paintFrame();
+        } finally {
+            global.stage.disconnect(leavePaint);
+        }
+        check('status icon leave: power icon and pill edge stay fixed',
+            leaveFrames.every(frame => frame.power === beforeLeave.power && frame.edge === beforeLeave.edge));
+        for (const key of ['clock', 'bell']) {
+            const positions = [beforeLeave, ...leaveFrames].map(frame => frame[key] * away);
+            check(`status icon leave: ${key} slides toward the edge in at least three steps`,
+                new Set(positions).size >= 4 && positions.every((x, i) => !i || x <= positions[i - 1]), positions);
+        }
+        check('status icon leave: the hidden leaf copy fades to zero at its last position and is removed',
+            copy && !uiGroup.get_children().includes(copy) && copyBounds.length > 1 &&
+            copyBounds[0][0] === Math.round(beforeLeave.dummyX) &&
+            copyBounds.every(bounds => bounds.every((value, i) => value === copyBounds[0][i])) &&
+            leaveOpacities[0] === normalOpacity && leaveOpacities.at(-1) === 0 &&
+            leaveOpacities.some(value => value > 0 && value < normalOpacity) &&
+            leaveOpacities.every((value, i) => !i || value <= leaveOpacities[i - 1]), leaveOpacities);
+        const settledLeave = snapshot();
+        await setAnimations(false);
+        dummy.show();
+        await paintFrame();
+        dummy.hide();
+        await paintFrame();
+        const staticLeave = snapshot();
+        check('status icon leave: animations off reaches the same layout in one frame',
+            !feature._leaves.size && equalLayout(staticLeave, settledLeave) && staticLeave.bell === settledLeave.bell);
+        await setAnimations(true);
+        await paintFrame();
+
+        const start = async (unit = dummy) => {
+            const container = unit.get_parent();
+            unit.show();
+            await paintFrame();
+            check('status icon arrival: interruption starts with a deficit',
+                feature._arrivals.has(unit) && container.layout_manager._arrivalDeficit > 0 && unit.opacity === 0);
+        };
+        const translationsReset = () => descendants(row).every(actor => actor.translation_x === 0);
+        const groupLayout = group.layout_manager;
+        const hideFixtures = async () => {
+            dummy.hide();
+            other.hide();
+            await paintFrame();
+            check('status icon leave: fixtures settle after hiding', await finish());
+            await paintFrame();
+        };
+        const batchBefore = geometry();
+        const batchFrames = [];
+        const batchId = global.stage.connect('after-paint', () => {
+            if (dummy.mapped && other.mapped)
+                batchFrames.push([paintedX(dummy), paintedX(other), dummy.translation_x, other.translation_x]);
+        });
+        try {
+            const batchStart = await firstPaint(() => { dummy.show(); other.show(); }, geometry);
+            check('status icon arrival: same-batch first frame holds all existing geometry',
+                heldGeometry(batchBefore, batchStart));
+            check('status icon arrival: both same-batch clocks finish', await finish());
+            await paintFrame();
+        } finally {
+            global.stage.disconnect(batchId);
+        }
+        const settledBatch = batchFrames.at(-1);
+        check('status icon arrival: both new leaves stay at their final positions without translations',
+            batchFrames.length >= 2 && batchFrames.every(([a, b, at, bt]) =>
+                a === settledBatch[0] && b === settledBatch[1] && at === 0 && bt === 0), batchFrames);
+        await hideFixtures();
+
+        const running = async (unit = dummy) => {
+            await start(unit);
+            check('status icon arrival: a running clock has opened part of its slot', await poll(() => {
+                const arrival = feature._arrivals.get(unit);
+                return arrival?.elapsed >= 65 && arrival.elapsed < 150 &&
+                    arrival.container.layout_manager._arrivalDeficit > 0;
+            }));
+            return feature._arrivals.get(unit);
+        };
+        const holdFrame = async (old, change, read, records = feature._arrivals) => {
+            const timeline = old.timeline;
+            timeline.pause();
+            try {
+                await paintFrame();
+                const previous = {geometry: geometry(), opacity: old.unit.opacity};
+                return {previous, frame: await firstPaint(change, read)};
+            } finally {
+                if (records.get(old.unit) === old)
+                    timeline.start();
+            }
+        };
+        const closingArrival = await running();
+        const {previous: beforeInterrupt, frame: interrupted} = await holdFrame(closingArrival, () => dummy.hide(),
+            () => ({
+                geometry: geometry(), leave: feature._leaves.get(dummy), copyOpacity: leaveCopy(dummy)?.opacity,
+            }));
+        beforeInterrupt.geometry.delete(dummy);
+        check('status icon leave: hiding mid-arrival preserves displayed space and opacity',
+            interrupted.leave && !feature._arrivals.has(dummy) && dummy.opacity === normalOpacity &&
+            heldGeometry(beforeInterrupt.geometry, interrupted.geometry) &&
+            interrupted.copyOpacity === beforeInterrupt.opacity);
+        check('status icon leave: the interrupted arrival closes', await finish());
+        await paintFrame();
+
+        dummy.show();
+        await paintFrame();
+        check('status icon leave: the re-show fixture arrives', await finish());
+        await paintFrame();
+        dummy.hide();
+        check('status icon leave: some space has closed and the copy is still present', await poll(() => {
+            const leave = feature._leaves.get(dummy);
+            return leave?.elapsed >= 50 && leave.elapsed < 125 && leave.copies.size === 1;
+        }));
+        const closing = feature._leaves.get(dummy);
+        const closingCopy = leaveCopy(dummy);
+        const {previous: beforeReopen, frame: reopened} = await holdFrame(closing, () => dummy.show(), () => ({
+            geometry: geometry(), arrival: feature._arrivals.get(dummy), opacity: dummy.opacity,
+        }), feature._leaves);
+        check('status icon leave: re-show reopens from the current gap and removes the copy',
+            reopened.arrival && reopened.opacity === 0 && !feature._leaves.has(dummy) &&
+            !uiGroup.get_children().includes(closingCopy) && heldGeometry(beforeReopen.geometry, reopened.geometry));
+        check('status icon leave: the re-show settles', await finish());
+        await hideFixtures();
+
+        for (const action of ['remove', 'destroy', 'hide then destroy']) {
+            const leaf = icon('network-vpn-symbolic');
+            group.add_child(leaf);
+            await paintFrame();
+            check(`status icon leave: ${action} fixture arrives`, await finish());
+            await paintFrame();
+            const startLeave = await firstPaint(() => {
+                if (action === 'remove')
+                    group.remove_child(leaf);
+                else if (action === 'destroy')
+                    leaf.destroy();
+                else
+                    leaf.hide();
+            }, () => {
+                const leave = feature._leaves.get(leaf);
+                leave?.timeline.pause();
+                return {leave, copy: leaveCopy(leaf)};
+            });
+            const hiddenThenDestroyed = action === 'hide then destroy';
+            check(`status icon leave: ${action} starts a closing gap with the expected copy`,
+                startLeave.leave?.size > 0 && Boolean(startLeave.copy) === hiddenThenDestroyed);
+            if (action !== 'destroy')
+                leaf.destroy();
+            if (hiddenThenDestroyed) {
+                check('status icon leave: destroying a hidden leaf removes its copy immediately',
+                    startLeave.copy && !uiGroup.get_children().includes(startLeave.copy) &&
+                    feature._leaves.get(leaf) === startLeave.leave);
+            }
+            startLeave.leave?.timeline.start();
+            check(`status icon leave: ${action} slot closes`, await finish());
+            await paintFrame();
+        }
+
+        const overlap = async label => {
+            const old = await running();
+            const sizeBefore = old.size;
+            const timelineBefore = old.timeline;
+            const {previous, frame} = await holdFrame(old, () => other.show(), () => ({
+                geometry: geometry(), old: feature._arrivals.get(dummy), next: feature._arrivals.get(other),
+                opacity: dummy.opacity, size: feature._arrivals.get(dummy)?.size,
+            }));
+            check(`status icon arrival: ${label} holds leaf, row, pill and bell geometry on the first frame`,
+                heldGeometry(previous.geometry, frame.geometry));
+            check(`status icon arrival: ${label} keeps the running slot, alpha and clock`,
+                !!frame.next && frame.old === old && old.timeline === timelineBefore &&
+                frame.size === sizeBefore && frame.opacity === previous.opacity &&
+                dummy.translation_x === 0 && other.translation_x === 0);
+            check(`status icon arrival: ${label} settles`, await finish());
+            await hideFixtures();
+        };
+        group.set_child_below_sibling(other, dummy);
+        await overlap('new clock-side sibling');
+        group.set_child_above_sibling(other, dummy);
+        await overlap('new screen-edge sibling');
+
+        crossGroup = new SystemIndicator();
+        const crossLeaf = new St.Label({text: 'Cross'});
+        crossGroup.add_child(crossLeaf);
+        crossGroup.show();
+        qs.addExternalIndicator(crossGroup);
+        if (rtl) {
+            row.set_child_below_sibling(crossGroup, group);
+            group.set_child_above_sibling(clock, dummy);
+            group.set_child_below_sibling(other, dummy);
+        } else {
+            row.set_child_above_sibling(crossGroup, group);
+        }
+        await paintFrame();
+        check('status icon arrival: cross-container fixture settles', await finish());
+        await paintFrame();
+        await overlap('new sibling with a cross-container gap');
+        crossGroup.destroy();
+        crossGroup = null;
+        await paintFrame();
+        check('status icon leave: the cross-container fixture closes', await finish());
+
+        const resized = await running(other);
+        const resizeClock = resized.timeline;
+        const text = other.text;
+        const resize = await firstPaint(() => { other.text += '00'; }, () => feature._arrivals.get(other));
+        check('status icon arrival: a resize keeps the same record and timeline',
+            resize === resized && resize.timeline === resizeClock);
+        check('status icon arrival: the resized arrival finishes', await finish());
+        await paintFrame();
+        const resizedLayout = snapshot();
+        await setAnimations(false);
+        other.hide();
+        await paintFrame();
+        other.show();
+        await paintFrame();
+        check('status icon arrival: a resize settles to the static layout', equalLayout(snapshot(), resizedLayout));
+        await hideFixtures();
+        other.text = text;
+        await setAnimations(true);
+        await paintFrame();
+
+        nestedGroup = new SystemIndicator();
+        nestedGroup.hide();
+        const joining = new St.Label({text: 'VPN', visible: false});
+        nestedGroup.add_child(joining);
+        nestedGroup.add_child(new St.Label({text: 'Phone'}));
+        qs.addExternalIndicator(nestedGroup);
+        await paintFrame();
+        const outer = await running(nestedGroup);
+        const nestedFrames = [];
+        const nestedId = global.stage.connect('after-paint', () => {
+            if (joining.mapped)
+                nestedFrames.push({x: paintedX(joining), opacity: joining.opacity});
+        });
+        try {
+            const inner = await firstPaint(() => joining.show(), () => feature._arrivals.get(joining));
+            check('status icon arrival: a clock-side leaf starts inside an arriving group',
+                inner?.container === nestedGroup && feature._arrivals.get(nestedGroup) === outer);
+            check('status icon arrival: the group and its new leaf finish', await finish());
+            await paintFrame();
+        } finally {
+            global.stage.disconnect(nestedId);
+        }
+        check('status icon arrival: the leaf joining the arriving group keeps one painted x while fading',
+            nestedFrames.some(({opacity}) => opacity > 0 && opacity < 255) &&
+            nestedFrames.every(({x}) => x === nestedFrames[0].x), nestedFrames);
+        nestedGroup.destroy();
+        nestedGroup = null;
+        await paintFrame();
+        check('status icon leave: the nested fixture closes', await finish());
+
+        emptyGroup = new SystemIndicator();
+        emptyGroup.set_style('padding: 0 9px;');
+        emptyGroup.show();
+        qs.addExternalIndicator(emptyGroup);
+        // Put the fixture last in physical order so the insertion only changes its own width.
+        if (rtl)
+            row.set_child_below_sibling(emptyGroup, null);
+        else
+            row.set_child_above_sibling(emptyGroup, null);
+        await paintFrame();
+        check('status icon arrival: the empty group is visible and padded',
+            emptyGroup.mapped && emptyGroup.allocation.get_width() > 0);
+        const pillWidth = qs.container.allocation.get_width();
+        const firstLeaf = icon('network-wired-symbolic');
+        const emptyStart = await firstPaint(() => emptyGroup.add_child(firstLeaf), () => ({
+            width: qs.container.allocation.get_width(), arrival: feature._arrivals.get(firstLeaf),
+            opacity: firstLeaf.opacity,
+        }));
+        check('status icon arrival: the first leaf in a visible padded group holds the pill width on frame 0',
+            emptyStart.arrival?.container === emptyGroup && emptyStart.width === pillWidth && emptyStart.opacity === 0);
+        check('status icon arrival: the first leaf in the padded group finishes', await finish());
+        emptyGroup.destroy();
+        emptyGroup = null;
+        await paintFrame();
+        check('status icon leave: the padded fixture closes', await finish());
+
+        for (const [label, interrupt] of [
+            ['hide and show', () => { dummy.hide(); dummy.show(); }],
+            ['detach and reinsert', () => {
+                const index = group.get_children().indexOf(dummy);
+                group.remove_child(dummy);
+                group.insert_child_at_index(dummy, index);
+            }],
+        ]) {
+            const old = await running();
+            const timeline = old.timeline;
+            const {previous, frame: restart} = await holdFrame(old, interrupt, () => ({
+                geometry: geometry(), opacity: dummy.opacity,
+                arrival: feature._arrivals.get(dummy), elapsed: feature._arrivals.get(dummy)?.elapsed}));
+            check(`status icon arrival: same-turn ${label} gets a fresh clock and zero opacity`,
+                restart.arrival && restart.arrival !== old && restart.arrival.timeline !== timeline &&
+                restart.elapsed === 0 && restart.opacity === 0);
+            check(`status icon arrival: same-turn ${label} holds the previous geometry`,
+                heldGeometry(previous.geometry, restart.geometry));
+            await hideFixtures();
+        }
+
+        groupLayout.homogeneous = true;
+        await paintFrame();
+        dummy.show();
+        await paintFrame();
+        check('status icon arrival: a homogeneous parent snaps',
+            !feature._arrivals.has(dummy) && groupLayout._arrivalDeficit === 0 && dummy.opacity === normalOpacity);
+        groupLayout.homogeneous = false;
+        await hideFixtures();
+
+        await start();
+        const originalMenu = qs.menu;
+        const replacement = new PopupMenu.PopupMenu(qs, 0, St.Side.TOP);
+        replacement.addMenuItem(new PopupMenu.PopupMenuItem('Status icon arrival fixture'));
+        originalMenu.actor.remove_action(qs._keyController);
+        qs.menu = null;
+        try {
+            qs.setMenu(replacement);
+            replacement.open({animate: false});
+            await paintFrame();
+            check('status icon arrival: opening the replacement menu finishes the running arrival',
+                replacement.isOpen && !feature._arrivals.has(dummy) && dummy.opacity === normalOpacity &&
+                groupLayout._arrivalDeficit === 0);
+        } finally {
+            replacement.close({animate: false});
+            qs.setMenu(null);
+            qs.menu = originalMenu;
+            originalMenu.actor.add_action(qs._keyController);
+            qs._clickGesture.set_enabled(true);
+            qs.emit('menu-set');
+        }
+        await hideFixtures();
+        other.show();
+        await paintFrame();
+        check('status icon leave: disable fixture arrives', await finish());
+        await paintFrame();
+        await start();
+        const disableCopy = await firstPaint(() => other.hide(), () => {
+            feature._leaves.get(other)?.timeline.pause();
+            return leaveCopy(other);
+        });
+        check('status icon leave: a copy is in uiGroup before disable',
+            disableCopy && uiGroup.get_children().includes(disableCopy));
+        settings.set_boolean('status-icons-enabled', false);
+        check('status icon arrival: feature disabled mid-arrival',
+            await poll(() => !ext.stateObj._features.has('status-icons')));
+        await paintFrame();
+        await paintFrame();
+        arrivalStageWarnings = panelStageWarnings(arrivalLogOffset);
+        check('status icon arrival: disable clears motion and restores the stock layout managers',
+            groupLayout._arrivalDeficit === 0 && rowLayout.layout._arrivalDeficit === 0 &&
+            dummy.opacity === normalOpacity && translationsReset() &&
+            row.layout_manager === rowLayout.original && group.layout_manager === originalGroupLayout);
+        check('status icon leave: disable clears slots and removes the copy from uiGroup',
+            !feature._leaves.size && !uiGroup.get_children().includes(disableCopy));
+    } finally {
+        emptyGroup?.destroy();
+        nestedGroup?.destroy();
+        crossGroup?.destroy();
+        group?.destroy();
+        keys.forEach(([store, key], i) => store.set_value(key, saved[i]));
+        if (saved[0].get_boolean())
+            await featureReady(ext, 'status-icons');
+        await restoreScale?.();
+        await paintFrame();
+    }
+    const errors = [...shellErrorsSince(offset, /JS ERROR|CRITICAL/),
+        ...(arrivalStageWarnings ?? panelStageWarnings(arrivalLogOffset))];
+    check('status icon arrival: clean Shell log', errors.length === 0, errors);
 }
 
 async function statusHeadsetIcon(ext, check, qs) {
@@ -16506,6 +17089,227 @@ async function keyboardOsd(ext, check) {
         {errors, warnings});
 }
 
+async function sliderIconMotion(ext, check) {
+    const start = shellLogOffset();
+    const {acquireOutputIcons} = await import(`file://${ext.path}/lib/audioIcons.js`);
+    const feature = await featureReady(ext, 'quick-settings');
+    const osds = await featureReady(ext, 'osd');
+    const panel = Main.panel.statusArea.quickSettings;
+    const qs = panel.menu;
+    const brightness = panel._brightness.quickSettingsItems[0];
+    const output = panel._volumeOutput;
+    const volume = output.quickSettingsItems[0];
+    const monitor = Main.layoutManager.primaryIndex;
+    const requestedScale = Number(GLib.getenv('PROBE_SCALE') || 1);
+    const layoutMode = Number.isInteger(requestedScale) && requestedScale > 1 ? 2 : null;
+    const theme = St.ThemeContext.get_for_stage(global.stage);
+    const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+    const savedScheme = desktop.get_user_value('color-scheme');
+    const speakers = ['muted', 'low', 'medium', 'high'].map(state => `audio-volume-${state}-symbolic`);
+    const levels = [0, 0.25, 0.5, 0.9];
+    const setBrightness = value => {
+        const slider = brightness.slider;
+        const blocked = slider._blockBrightnessAdjust;
+        slider._blockBrightnessAdjust = true;
+        try {
+            slider.value = value;
+        } finally {
+            slider._blockBrightnessAdjust = blocked;
+        }
+    };
+    const setVolume = value => {
+        volume.slider.value = value;
+        volume.emit('stream-updated');
+    };
+    const checkInk = (tag, glyph, size, direction) => {
+        const area = glyph._area;
+        const ink = glyph.get_theme_node().get_foreground_color();
+        const painted = area.get_theme_node().get_foreground_color();
+        const {x1, x2, y1, y2} = area.allocation;
+        const [width, height] = glyph.allocation.get_size();
+        check(`${tag}: drawing area is centered at the scaled glyph size`,
+            area.mapped && x2 - x1 === size * theme.scale_factor && y2 - y1 === size * theme.scale_factor &&
+            Math.abs(x1 + x2 - width) <= 1 && Math.abs(y1 + y2 - height) <= 1 &&
+            area.get_text_direction() === direction, {x1, x2, y1, y2, scale: theme.scale_factor});
+        check(`${tag}: drawing inherits the slider glyph ink`, ['red', 'green', 'blue', 'alpha']
+            .every(channel => ink[channel] === painted[channel]));
+    };
+    const checkHeadphones = async (scheme, direction, animations) => {
+        const tag = `slider motion ${scheme} OSD headphones`;
+        const headphones = 'audio-headphones-symbolic';
+        const item = new ProbeVolumeSlider({iconName: speakers[2]});
+        const stubSignals = {connectObject() {}, disconnectObject() {}};
+        const stream = {...stubSignals, is_muted: false, get_ports: () => [], get_card_index: () => 0};
+        let deviceName = headphones;
+        const device = {...stubSignals, get_icon_name: () => deviceName, get_port: () => ''};
+        item.stream = stream;
+        item._control = {...stubSignals, lookup_device_from_stream: () => device, lookup_card_id: () => null};
+        item._updateIcon = () => {};
+        item.showOSD = () => {};
+        const release = acquireOutputIcons(item);
+        const previous = panel._volumeOutput;
+        panel._volumeOutput = {quickSettingsItems: [item]};
+        const osd = osds._windows[monitor];
+        const show = (level, name = speakers[2]) => Main.osdWindowManager.show(new Gio.ThemedIcon({name}), null,
+            {[monitor]: {level, maxLevel: 1}});
+        try {
+            show(0.4, speakers[0]);
+            const glyph = osd.glyph;
+            glyph.get_parent().set_text_direction(direction);
+            check(`${tag}: muted request snaps with a headphone glyph at a positive level`,
+                glyph.icon_name === headphones && glyph._target?.level === 0.4 &&
+                glyph._motion._slash?.v === 1 && !glyph._timeline);
+            item.emit('stream-updated');
+            check(`${tag}: stream unmute overrides the earlier request`,
+                glyph._target?.muted === false && !!glyph._timeline === animations);
+            check(`${tag}: unmute settles`, await poll(() => !glyph._timeline &&
+                glyph._motion._slash?.v === 0, 1200));
+            show(0.46);
+            check(`${tag}: a volume-up request starts the thump`,
+                glyph._target?.level === 0.46 && !!glyph._timeline === animations);
+            await paintFrame();
+            checkInk(tag, glyph, 24, direction);
+            stream.is_muted = true;
+            item.emit('stream-updated');
+            check(`${tag}: stream mute keeps the headphone glyph and targets the slash`,
+                glyph.icon_name === headphones && glyph._target?.muted === true);
+            deviceName = 'audio-speakers-symbolic';
+            item.emit('stream-updated');
+            check(`${tag}: a speaker switch cuts to its rest frame`,
+                glyph.icon_name === speakers[3] && glyph._target === 3 && !glyph._timeline);
+        } finally {
+            osd.hide(true);
+            panel._volumeOutput = previous;
+            release();
+            item.destroy();
+        }
+    };
+
+    const savedSliders = [brightness, volume].map(item => ({item, visible: item.visible,
+        value: item.slider.value, overlay: feature._sliders.get(item).overlay}));
+    const directions = savedSliders.map(({overlay}) => overlay.get_text_direction());
+    const savedGetIcon = Object.getOwnPropertyDescriptor(volume, 'getIcon');
+    const muteId = GObject.signal_handler_find(volume, {signalId: 'icon-clicked'});
+    check('slider motion: stock volume controls are available', !!muteId && !!volume._sliderChangedId);
+    let muted = false;
+    let restoreScale;
+    let muteProbeId;
+    try {
+        if (requestedScale !== 1) {
+            restoreScale = await probeScale(check, requestedScale, false, layoutMode);
+            await paintFrame();
+            check('slider motion: requested display scale is active', Math.abs(restoreScale?.scale - requestedScale) < 0.01 &&
+                theme.scale_factor === (layoutMode ? requestedScale : 1));
+        }
+        // Drive the native sliders and mute button even when the headless shell has no
+        // backlight or sink. Keep the real volume writer and mute handler out of the fixture.
+        volume.slider.block_signal_handler(volume._sliderChangedId);
+        volume.block_signal_handler(muteId);
+        volume.getIcon = () => speakers[muted ? 0 : Math.ceil(3 * volume.slider.value)];
+        muteProbeId = volume.connect('icon-clicked', () => {
+            muted = !muted;
+            volume.emit('stream-updated');
+        });
+        for (const [scheme, direction] of [['prefer-dark', Clutter.TextDirection.LTR],
+            ['default', Clutter.TextDirection.RTL]]) {
+            qs.close({animate: false});
+            await poll(() => !qs.actor.visible, 2000);
+            desktop.set_string('color-scheme', scheme);
+            await ext.stateObj._features.get('dynamic-color')?.whenIdle();
+            await motionPreferenceSettled(ext);
+            await paintFrame();
+            const animations = St.Settings.get().enable_animations && St.Settings.get().slow_down_factor > 0 &&
+                St.Settings.get().reducedMotion !== St.ReducedMotion.REDUCE;
+            // OSD readiness and icon names must be independent of the host's output port.
+            panel._volumeOutput = null;
+            for (const kind of ['volume', 'brightness']) {
+                const tag = `slider motion ${scheme} OSD ${kind}`;
+                const show = index => {
+                    const name = kind === 'volume' ? speakers[index] : 'display-brightness-symbolic';
+                    Main.osdWindowManager.show(new Gio.ThemedIcon({name}), null,
+                        {[monitor]: {level: levels[index], maxLevel: 1}});
+                };
+                show(0);
+                const osd = osds._windows[monitor];
+                const glyph = osd.glyph;
+                glyph.get_parent().set_text_direction(direction);
+                check(`${tag}: first state snaps`, osd.kind === kind && glyph._target === 0 && !glyph._timeline);
+                check(`${tag}: rest track ink is applied`, await poll(() => glyph.opacity === 255 &&
+                    glyph.has_style_class_name('chromeos-qs-slider-icon-rest'), 1000));
+                checkInk(`${tag} at zero`, glyph, 24, direction);
+                for (let index = 1; index < levels.length; index++) {
+                    show(index);
+                    check(`${tag}: step ${index} updates the mapped glyph`, !!glyph._timeline === animations &&
+                        glyph._target === (kind === 'volume' ? index : levels[index]));
+                    await paintFrame();
+                }
+                check(`${tag}: fill track ink is applied`, await poll(() => glyph.opacity === 255 &&
+                    !glyph.has_style_class_name('chromeos-qs-slider-icon-rest') && !glyph._timeline, 1400));
+                checkInk(`${tag} at high level`, glyph, 24, direction);
+                osd.hide(true);
+            }
+            await checkHeadphones(scheme, direction, animations);
+            panel._volumeOutput = output;
+
+            muted = false;
+            for (const {item, overlay} of savedSliders) {
+                item.show();
+                overlay.set_text_direction(direction);
+            }
+            const [sun, speaker] = [brightness, volume].map(item => item._iconButton.child);
+            setBrightness(0);
+            setVolume(0);
+            check('slider motion: closed Quick Settings snaps both glyphs',
+                [sun, speaker].every(glyph => glyph._target === 0 && !glyph._timeline));
+            qs.open({animate: false});
+            check('slider motion: Quick Settings glyphs are mapped', await poll(() => sun.mapped && speaker.mapped, 1500));
+            for (const value of levels.slice(1)) {
+                setBrightness(value);
+                setVolume(value);
+                await paintFrame();
+            }
+            volume._iconButton.emit('clicked', 1);
+            check('slider motion: Quick Settings mute draws the cross', speaker._target === 0 &&
+                speaker.icon_name === speakers[0] && !!speaker._timeline === animations);
+            volume._iconButton.emit('clicked', 1);
+            check('slider motion: Quick Settings unmute restores the waves', speaker._target === 3);
+            check('slider motion: Quick Settings glyphs settle', await poll(() => !sun._timeline && !speaker._timeline, 1400));
+            checkInk(`slider motion ${scheme} QS brightness`, sun, 20, direction);
+            checkInk(`slider motion ${scheme} QS volume`, speaker, 20, direction);
+        }
+    } finally {
+        qs.close({animate: false});
+        osds._windows.forEach(osd => osd.hide(true));
+        panel._volumeOutput = output;
+        if (muteProbeId) {
+            volume.disconnect(muteProbeId);
+            setBrightness(savedSliders[0].value);
+            volume.slider.value = savedSliders[1].value;
+            volume.slider.unblock_signal_handler(volume._sliderChangedId);
+            volume.unblock_signal_handler(muteId);
+        }
+        if (savedGetIcon)
+            Object.defineProperty(volume, 'getIcon', savedGetIcon);
+        else
+            delete volume.getIcon;
+        volume.emit('stream-updated');
+        savedSliders.forEach(({item, visible, overlay}, i) => {
+            item.visible = visible;
+            overlay.set_text_direction(directions[i]);
+        });
+        if (savedScheme)
+            desktop.set_value('color-scheme', savedScheme);
+        else
+            desktop.reset('color-scheme');
+        await ext.stateObj._features.get('dynamic-color')?.whenIdle();
+        await motionPreferenceSettled(ext);
+        await restoreScale?.();
+        await paintFrame();
+    }
+    const errors = shellErrorsSince(start, /JS ERROR|CRITICAL|Can't update stage views/);
+    check('slider motion: no Shell errors or CRITICALs', errors.length === 0, errors);
+}
+
 async function osdSliderIcons(ext, check) {
     const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
     const padding = 6 * scale;
@@ -18681,9 +19485,9 @@ async function pixelShift(ext, check) {
     const restoreScale = await probeScale(check, requestedScale, false, layoutMode);
     const theme = St.ThemeContext.get_for_stage(global.stage);
     const {panel} = Main;
-    const {dateMenu, quickSettings} = panel.statusArea;
+    const {activities, dateMenu, quickSettings} = panel.statusArea;
     const errors = /JS ERROR|CRITICAL|Can't update stage views/;
-    let feature, originalDetection, originalNow, menu;
+    let feature, originalDetection, originalNow, menu, pointer;
     try {
         const expectedScale = layoutMode ? requestedScale : 1;
         check('pixel shift: requested UI scale is active', await poll(() => theme.scale_factor === expectedScale, 3000));
@@ -18695,12 +19499,18 @@ async function pixelShift(ext, check) {
         if (!scaleMatches)
             return;
 
-        // The first Quick Settings open logs a QuickNoteToggle allocation diagnostic
-        // at fractional scale on master too (spec 76 Rev 1).
-        for (const button of [quickSettings, dateMenu]) {
-            button.menu.open({animate: false});
+        // First opens log allocation diagnostics on master too: Quick Settings' QuickNoteToggle
+        // at fractional scale (spec 76 Rev 1), and the Focus menu's switches with Large Text.
+        // Rev 3 opens every panel menu, so warm them all before counting Shell errors.
+        const warmMenus = new Set([quickSettings.menu, dateMenu.menu]);
+        for (const candidate of panel.menuManager._menus ?? []) {
+            if (!(candidate instanceof PopupMenu.PopupDummyMenu) && candidate.sourceActor?.mapped)
+                warmMenus.add(candidate);
+        }
+        for (const warmMenu of warmMenus) {
+            warmMenu.open({animate: false});
             await paintFrame();
-            button.menu.close({animate: false});
+            warmMenu.close({animate: false});
             await paintFrame();
         }
         const errorOffset = shellLogOffset();
@@ -18721,7 +19531,8 @@ async function pixelShift(ext, check) {
         await paintFrame();
         const bar = barForMonitor();
         const grid = desktop._layer;
-        const actors = [panel._leftBox, panel._centerBox, panel._rightBox, bar._content, grid];
+        const boxes = [panel._leftBox, panel._centerBox, panel._rightBox];
+        const actors = [...boxes, bar._content, grid];
         const areaBefore = workArea();
 
         menu = new PopupMenu.PopupMenu(bar.launcher, 0.5, St.Side.BOTTOM);
@@ -18752,7 +19563,7 @@ async function pixelShift(ext, check) {
         check('pixel shift: one-shot source is armed', source !== 0 && !!context.find_source_by_id(source));
 
         menu.close({animate: false});
-        const pointer = global.stage.context.get_backend().get_default_seat()
+        pointer = global.stage.context.get_backend().get_default_seat()
             .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
         const move = async (x, y) => {
             pointer.notify_absolute_motion(GLib.get_monotonic_time(), Math.round(x), Math.round(y));
@@ -18760,15 +19571,17 @@ async function pixelShift(ext, check) {
         };
         const left = primary.x;
         const right = primary.x + primary.width - 1;
-        const clickCorner = async x => {
+        const clickTopRow = async x => {
             await move(x, primary.y);
+            const bare = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, Math.round(x), primary.y) === panel;
             pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
             pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+            return bare;
         };
         const checkCorners = async state => {
             for (const [x, button, name] of [[left, dateMenu, 'top-left opens the date menu'],
                 [right, quickSettings, 'top-right opens Quick Settings']]) {
-                await clickCorner(x);
+                await clickTopRow(x);
                 const opened = await poll(() => button.menu.isOpen);
                 button.menu.close({animate: false});
                 check(`pixel shift: ${name} ${state}`, opened, {pointer: global.get_pointer().slice(0, 2)});
@@ -18784,13 +19597,151 @@ async function pixelShift(ext, check) {
         await move(primary.x + primary.width / 2, primary.y + primary.height / 2);
         forceOffset(2, 2);
         await checkCorners('at (2, 2)');
-        await clickCorner(left);
+        await clickTopRow(left);
         const dateOpened = await poll(() => dateMenu.menu.isOpen);
-        await clickCorner(right);
+        await clickTopRow(right);
         const switched = await poll(() => quickSettings.menu.isOpen && !dateMenu.menu.isOpen);
         dateMenu.menu.close({animate: false});
         quickSettings.menu.close({animate: false});
         check('pixel shift: top-right switches from the date menu to Quick Settings at (2, 2)', dateOpened && switched);
+
+        const clickItem = item => {
+            const {x, width} = allocatedBounds(item);
+            return clickTopRow(x + width / 2 - 2 * scale);
+        };
+        const checkItem = async (role, item) => {
+            const bare = await clickItem(item);
+            if (item === activities) {
+                const opened = await poll(() => Main.overview.visible);
+                Main.overview.hide();
+                const closed = await poll(() => !Main.overview.visible && !Main.overview.animationInProgress &&
+                    Main.modalCount === 0, 4000);
+                check('pixel shift: top row toggles Activities', bare && opened && closed, {bare, opened, closed});
+            } else {
+                const opened = await poll(() => item.menu?.isOpen);
+                panel.menuManager.activeMenu?.close({animate: false});
+                check(`pixel shift: top row opens ${role}`, bare && opened, {bare, opened});
+            }
+            await paintFrame();
+        };
+        await paintFrame();
+        const items = Object.entries(panel.statusArea).filter(([, item]) =>
+            paintsActor(item) && boxes.some(box => box.contains(item)));
+        const skipped = [];
+        for (const [role, item] of items) {
+            if (item !== activities && item.menu instanceof PopupMenu.PopupDummyMenu)
+                skipped.push(role);
+            else
+                await checkItem(role, item);
+        }
+        if (skipped.length)
+            log(`pixel shift: skipped action-only items ${skipped.join(', ')}`);
+
+        // Prefer the desk chip so the switch also exercises its mapped press coordinates.
+        const destination = items.find(([, item]) => item._andromedaPanelPress) ??
+            items.find(([, item]) => item !== dateMenu && item.menu instanceof PopupMenu.PopupMenu);
+        check('pixel shift: a second top-row menu is available', !!destination);
+        if (destination) {
+            const [role, item] = destination;
+            const desk = features.get('desk-label');
+            const deskContent = item === desk?._panel ? desk._content : null;
+            await clickTopRow(left);
+            const opened = await poll(() => dateMenu.menu.isOpen);
+            const bare = await clickItem(deskContent?.label ?? item);
+            const changed = await poll(() => item.menu.isOpen && !dateMenu.menu.isOpen);
+            check(`pixel shift: top row switches from the date menu to ${role}`, opened && bare && changed,
+                {opened, bare, changed});
+            if (changed && deskContent) {
+                const workspaces = global.workspace_manager;
+                const original = workspaces.get_active_workspace();
+                const added = workspaces.n_workspaces === 1
+                    ? workspaces.append_new_workspace(false, global.get_current_time()) : null;
+                const delta = original.index() > 0 ? -1 : 1;
+                const arrow = delta < 0 ? deskContent.previousArrow : deskContent.nextArrow;
+                const idle = () => !Main.wm._switchInProgress && !Main.wm._workspaceAnimation._switchData;
+                try {
+                    await paintFrame();
+                    const arrowBare = await clickItem(arrow);
+                    const switched = await poll(() => workspaces.get_active_workspace_index() === original.index() + delta);
+                    check('pixel shift: top-row arrow switches desks with the desk menu open',
+                        arrowBare && switched && item.menu.isOpen);
+                    await poll(idle, 3000);
+                    await paintFrame();
+                    const nameBare = await clickItem(deskContent.label);
+                    const closed = await poll(() => !item.menu.isOpen);
+                    check('pixel shift: top-row desk name closes its open menu', nameBare && closed);
+                } finally {
+                    item.menu.close({animate: false});
+                    if (workspaces.get_active_workspace() !== original) {
+                        original.activate(global.get_current_time());
+                        await poll(idle, 3000);
+                    }
+                    if (added)
+                        workspaces.remove_workspace(added, global.get_current_time());
+                }
+            }
+            panel.menuManager.activeMenu?.close({animate: false});
+        }
+
+        const menuButton = new PanelMenu.Button(0.5, 'Pixel shift probe menu');
+        const actionButton = new PanelMenu.Button(0.5, 'Pixel shift probe action', true);
+        try {
+            const innerButton = new St.Button({label: 'Probe', reactive: true});
+            menuButton.add_child(innerButton);
+            menuButton.menu.addMenuItem(new PopupMenu.PopupMenuItem('Probe item'));
+            actionButton.add_child(new St.Label({text: 'Action'}));
+            panel.addToStatusArea('andromeda-probe-pixel-shift-menu', menuButton, 0, 'center');
+            panel.addToStatusArea('andromeda-probe-pixel-shift-action', actionButton, 1, 'center');
+            let clicked = 0;
+            let pressed = 0;
+            innerButton.connect('clicked', (_actor, button) => {
+                if (button === Clutter.BUTTON_PRIMARY && !dateMenu.menu.isOpen)
+                    clicked++;
+            });
+            actionButton.connect('button-press-event', (_actor, event) => {
+                if (event.get_button() === Clutter.BUTTON_PRIMARY && !dateMenu.menu.isOpen)
+                    pressed++;
+                return Clutter.EVENT_STOP;
+            });
+            for (const [item, name, activations] of [[innerButton, 'inner button', () => clicked],
+                [actionButton, 'action-only item', () => pressed]]) {
+                dateMenu.menu.open({animate: false});
+                await paintFrame();
+                const opened = panel.menuManager.activeMenu === dateMenu.menu;
+                const bare = await clickItem(item);
+                await paintFrame();
+                check(`pixel shift: top row activates the ${name} with the date menu open`,
+                    opened && bare && activations() === 1 && !dateMenu.menu.isOpen && !menuButton.menu.isOpen);
+                panel.menuManager.activeMenu?.close({animate: false});
+            }
+        } finally {
+            menuButton.destroy();
+            actionButton.destroy();
+            await paintFrame();
+        }
+
+        // The desk chip normally takes Activities' place in the panel.
+        if (activities && !paintsActor(activities)) {
+            const deskKey = 'desk-label-enabled';
+            const savedDesk = settings.get_user_value(deskKey);
+            try {
+                settings.set_boolean(deskKey, false);
+                await featureReady(ext);
+                const visible = await poll(() => paintsActor(activities));
+                check('pixel shift: Activities is visible with the desk chip disabled', visible);
+                if (visible) {
+                    await paintFrame();
+                    await checkItem('activities', activities);
+                }
+            } finally {
+                if (savedDesk)
+                    settings.set_value(deskKey, savedDesk);
+                else
+                    settings.reset(deskKey);
+                await featureReady(ext);
+                await paintFrame();
+            }
+        }
 
         for (const [x, y] of [[-2, 2], [0, 0]]) {
             forceOffset(x, y);
@@ -18798,6 +19749,61 @@ async function pixelShift(ext, check) {
         }
         check('pixel shift: zero offset disconnects the panel handler', shiftedPressId !== 0 &&
             !GObject.signal_handler_is_connected(panel, shiftedPressId));
+
+        const manager = global.workspace_manager;
+        const originalDesk = manager.get_active_workspace();
+        const controller = Main.wm._workspaceAnimation;
+        const switchSettled = () => !controller._switchData && !Main.wm._switchInProgress;
+        const animation = St.Settings.get();
+        const slowdown = animation.slow_down_factor;
+        const atOffset = (actor, x, y) => actor?.translation_x === x * scale && actor.translation_y === y * scale;
+        let addedDesk;
+        try {
+            if (manager.n_workspaces === 1)
+                addedDesk = manager.append_new_workspace(false, global.get_current_time());
+            const target = manager.get_workspace_by_index(originalDesk.index() === 0 ? 1 : originalDesk.index() - 1);
+            forceOffset(2, 2);
+            animation.slow_down_factor = Math.max(2, slowdown * 2);
+            target.activate(global.get_current_time());
+            await poll(() => !!controller._switchData, 3000);
+            const switchData = controller._switchData;
+            const monitorGroup = switchData?.monitors.find(group => group.index === monitor);
+            const clonesByBackground = monitorGroup?._workspaceGroups.map(group =>
+                group._background.get_children().filter(actor => actor instanceof Clutter.Clone && actor.source === desktop._layer)) ?? [];
+            const hasExpectedClones = clonesByBackground.length > 0 && clonesByBackground.every(clones => clones.length === 1);
+            check('pixel shift: each OLED desk switch background has one desktop clone',
+                hasExpectedClones, clonesByBackground.map(clones => clones.length));
+            const checkSwitchClones = (x, y) => check(`pixel shift: desk switch clones match the layer at (${x}, ${y})`,
+                controller._switchData === switchData && hasExpectedClones &&
+                atOffset(grid, x, y) && clonesByBackground.every(([clone]) => atOffset(clone, x, y)));
+            checkSwitchClones(2, 2);
+            forceOffset(-2, -2);
+            checkSwitchClones(-2, -2);
+            forceOffset(0, 0);
+            checkSwitchClones(0, 0);
+            check('pixel shift: desk switch settles', await poll(switchSettled, 5000));
+
+            forceOffset(2, 2);
+            Main.overview.show();
+            await poll(() => !!desktop._overviewClone, 3000);
+            check('pixel shift: overview clone matches the layer at (2, 2)',
+                atOffset(grid, 2, 2) && atOffset(desktop._overviewClone, 2, 2));
+            forceOffset(0, 0);
+            check('pixel shift: overview clone matches the layer at (0, 0)',
+                atOffset(grid, 0, 0) && atOffset(desktop._overviewClone, 0, 0));
+        } finally {
+            animation.slow_down_factor = slowdown;
+            forceOffset(0, 0);
+            Main.overview.hide();
+            await poll(() => !Main.overview.visible && !Main.overview.animationInProgress, 5000);
+            await poll(switchSettled, 5000);
+            if (manager.get_active_workspace() !== originalDesk) {
+                originalDesk.activate(global.get_current_time());
+                await poll(switchSettled, 5000);
+            }
+            if (addedDesk)
+                manager.remove_workspace(addedDesk, global.get_current_time());
+        }
 
         forceOffset(2, 2);
         const rearmedPressId = panelPressId();
@@ -18813,8 +19819,11 @@ async function pixelShift(ext, check) {
         await paintFrame();
         check('pixel shift: no Shell errors or criticals', shellErrorsMatching(errorOffset, errors).length === 0);
     } finally {
+        panel.menuManager.activeMenu?.close({animate: false});
+        Main.overview.hide();
         dateMenu.menu.close({animate: false});
         quickSettings.menu.close({animate: false});
+        pointer?.run_dispose();
         menu?.destroy();
         if (originalDetection) {
             feature._detectOledMonitors = originalDetection;
@@ -26740,8 +27749,9 @@ async function snapAssist(ext, check) {
         const edgeTiling = mutter.get_user_value('edge-tiling');
         try {
             global.display.connectObject('grab-op-begin', (_display, window, op) => {
-                if (window === right)
-                    begins.push(op);
+                if (window === right) {
+                    begins.push({op, animating: Main.overview.animationInProgress, instant: ui._instantHalfExit});
+                }
             }, 'grab-op-end', (_display, window, op) => {
                 if (window === right)
                     ends.push(op);
@@ -26751,7 +27761,7 @@ async function snapAssist(ext, check) {
             const floating = right.get_frame_rect();
             const otherFrames = [left, extra].map(window => [window, window.get_frame_rect()]);
             const {MOVING} = Meta.GrabOp;
-            const dragClone = async (scenario, onGrab) => {
+            const dragClone = async (scenario, move, {moveWhileHiding = false} = {}) => {
                 await tileWithShortcut(right, 'right', scenario);
                 await until(`${scenario}: the right half picker is ready for a press`, () =>
                     ui._half?.window === right && ui._half.side === 'right' && !ui._half.pending &&
@@ -26765,15 +27775,38 @@ async function snapAssist(ext, check) {
                     await wait(40);
                     check(`${step}: ${scenario}: moving 4 dp keeps the half session open`,
                         ui._half === half && Main.overview.visible && begins.length === startCount, desktopState());
+                    const grabbed = () => begins.length === startCount + 1 && begins.at(-1).op === MOVING;
+                    const grabState = () => ({...desktopState(), begins, ends});
                     movePointer(x - 24 * scale, y);
-                    await until(`${scenario}: moving 24 dp clears the picker and starts exactly one MOVING grab`, () =>
-                        cleaned() && !group.get_children().includes(clone) &&
-                        begins.length === startCount + 1 && begins.at(-1) === MOVING,
-                    () => ({...desktopState(), begins, ends}), 500);
-                    await onGrab(x, y);
+                    const hidden = until(`${scenario}: moving 24 dp clears the picker and starts exactly one MOVING grab`, () =>
+                        cleaned() && !group.get_children().includes(clone) && grabbed(), grabState, 500);
+                    if (moveWhileHiding) {
+                        const results = await Promise.allSettled([hidden,
+                            until(`${scenario}: moving 24 dp starts the grab`, grabbed, grabState, 500)
+                                .then(() => move(x, y))]);
+                        const failed = results.find(result => result.status === 'rejected');
+                        if (failed)
+                            throw failed.reason;
+                    } else {
+                        await hidden;
+                        await move(x, y);
+                    }
                 });
             };
 
+            const dragFrames = [];
+            const previewOpacities = actor => actor instanceof WindowPreview && actor.metaWindow === right
+                ? [{mapped: actor.mapped, opacity: actor.get_paint_opacity()}]
+                : actor.get_children().flatMap(previewOpacities);
+            global.stage.connectObject('after-paint', () => {
+                if (!begins.length)
+                    return;
+                const clone = ui._half?.clone;
+                const bounds = clone?.mapped && clone.has_allocation() ? rectJson(allocatedBounds(clone)) : null;
+                dragFrames.push({bounds, opacity: clone?.get_paint_opacity(), buffer: rectJson(right.get_buffer_rect()),
+                    previews: previewOpacities(global.stage)});
+            }, grabWatch);
+            Main.overview.connectObject('hidden', () => global.stage.disconnectObject(grabWatch), grabWatch);
             let dropFrame;
             const beforeFloat = opens;
             await dragClone('drag to float', async (x, y) => {
@@ -26797,7 +27830,13 @@ async function snapAssist(ext, check) {
                 }, () => ({frame: rectJson(right.get_frame_rect()), floating: rectJson(floating), anchor,
                     pointer: global.get_pointer().slice(0, 2)}));
                 dropFrame = right.get_frame_rect();
-            });
+            }, {moveWhileHiding: true});
+            check(`${step}: drag to float starts the MOVING grab during the timed close`,
+                begins[0]?.op === MOVING && begins[0].animating && begins[0].instant === false, begins);
+            check(`${step}: every closing frame has an opaque half clone matching the buffer and no visible anchor preview`,
+                dragFrames.some(({previews}) => previews.length > 0) && dragFrames.every(({bounds, opacity, buffer, previews}) =>
+                    opacity === 255 && bounds && matches(bounds, buffer, 1) &&
+                    previews.every(preview => !preview.mapped || preview.opacity === 0)), dragFrames);
             await until('the floating drop ends the grab and leaves no picker, divider or snap preview', () =>
                 begins.length === 1 && ends.length === 1 && ends[0] === MOVING && cleaned() &&
                 opens === beforeFloat + 1 && tiling.getTile(right) === null && !tiling._dividers.has(monitor) &&
@@ -26829,6 +27868,8 @@ async function snapAssist(ext, check) {
                 tiling.getTile(right) === 'left' && matches(right.get_frame_rect(), snapped, 0), desktopState);
             await tiling.untile(right);
         } finally {
+            global.stage.disconnectObject(grabWatch);
+            Main.overview.disconnectObject(grabWatch);
             global.display.disconnectObject(grabWatch);
             if (edgeTiling)
                 mutter.set_value('edge-tiling', edgeTiling);
@@ -38232,6 +39273,251 @@ async function qsEdit(ext, check) {
     }
 }
 
+function topBarStageViewWarning(paths) {
+    const panelPaths = paths.filter(path => path.includes('/panel/') || path.endsWith('/panel'));
+    return panelPaths.some(path => !path.endsWith('/St_Icon/Clutter_Actor') &&
+        !panelPaths.some(other => other.startsWith(`${path}/`)));
+}
+
+async function topBarIconMotion(ext, check) {
+    const settings = ext.stateObj.getSettings();
+    const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+    const a11y = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.interface'});
+    const keys = [[settings, 'status-icons-enabled'], [desktop, 'enable-animations'], [a11y, 'reduced-motion']];
+    const saved = keys.map(([store, key]) => store.get_user_value(key));
+    const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
+    const layoutMode = Number.isInteger(requested) && requested > 1 ? 2 : null;
+    const st = St.Settings.get();
+    const saveShots = mode === 'shots';
+    const {panel, layoutManager} = Main;
+    const qs = panel.statusArea.quickSettings;
+    const menu = qs.menu;
+    const night = qs._nightLight;
+    const nightTile = night.quickSettingsItems[0];
+    // The D-Bus proxy's properties are non-configurable: swap in a stand-in for the step.
+    const nightProxy = night._proxy;
+    const initialNight = nightTile.checked;
+    const nightOn = on => {
+        nightTile.checked = on;
+        night._proxy.NightLightActive = on;
+        night._sync();
+    };
+    const bellSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.notifications'});
+    const savedBanners = bellSettings.get_user_value('show-banners');
+    const dnd = enabled => bellSettings.set_boolean('show-banners', !enabled);
+    const restoreSetting = (store, key, value) => value ? store.set_value(key, value) : store.reset(key);
+    const must = async (label, predicate, timeout = 2500) => {
+        const passed = await poll(predicate, timeout);
+        check(`top-bar icon motion: ${label}`, passed);
+        if (!passed)
+            throw new Error(`topBarIconMotion: ${label}`);
+    };
+    const animate = async enabled => {
+        desktop.set_boolean('enable-animations', enabled);
+        await must(`animations ${enabled ? 'on' : 'off'}`, () => st.enable_animations === enabled &&
+            st.reducedMotion !== St.ReducedMotion.REDUCE);
+    };
+    const settleLayout = async () => {
+        await paintFrame();
+        await paintFrame();
+    };
+    const rect = actor => {
+        const {x1, y1, x2, y2} = actor.allocation;
+        return [x1, y1, x2, y2];
+    };
+    const descendants = actor => [actor, ...actor.get_children().flatMap(descendants)];
+    const paintedX = actor => {
+        let x = 0;
+        for (; actor; actor = actor.get_parent())
+            x += actor.allocation.x1 + actor.translation_x;
+        return x;
+    };
+    const layout = () => JSON.stringify([rect(qs.container), ...descendants(qs._indicators)
+        .filter(actor => actor.mapped && (actor instanceof St.Icon || actor instanceof St.Label))
+        .map(actor => [paintedX(actor), rect(actor), actor.get_style()])]);
+    const width = () => qs.container.allocation.get_width();
+    let host, status, keep, keepActive, keepEnd, source, restoreScale, disabled = false;
+    let offset;
+    const film = async (label, view) => {
+        if (!saveShots)
+            return;
+        for (const [i, progress] of [0, 0.22, 0.58].entries()) {
+            if (await poll(() => view.frame && view.frame.t >= progress * view.frame.ms, 1200))
+                await shot(`topbar-icon-motion-${label}-${i}`, panel, 0);
+        }
+    };
+    const file = icon => icon.gicon?.get_file?.().get_basename();
+    try {
+        settings.set_boolean('status-icons-enabled', true);
+        restoreScale = await probeScale(check, requested, false, layoutMode);
+        await motionPreferenceSettled(ext);
+        a11y.set_string('reduced-motion', 'no-preference');
+        host = await featureReady(ext, 'qs-icon-motion');
+        status = await featureReady(ext, 'status-icons');
+        keep = await featureReady(ext, 'keep-display-on');
+        keepActive = keep._session.active;
+        keepEnd = keep._session.endTime;
+        const bell = await featureReady(ext, 'notifications');
+        const scale = global.display.get_monitor_scale(layoutManager.primaryIndex);
+        check('top-bar icon motion: requested scale active', Math.abs(scale - requested) < 0.01 &&
+            St.ThemeContext.get_for_stage(global.stage).scale_factor === (layoutMode ? requested : 1));
+        const stats = [night._indicator, keep._icon, bell._icon];
+        await must('host bindings and spec 98 ready', () => host._topBarReady && status._arrivalsReady &&
+            status._rsvg && !layoutManager._startingUp && stats.every(icon => host._topBarRecords.has(icon)));
+        const [nightRecord, keepRecord, bellRecord] = stats.map(icon => host._topBarRecords.get(icon));
+        const {view: bellView} = bellRecord;
+        const setKeep = on => {
+            // Use the real feature sync without asking the headless session to inhibit sleep.
+            keep._session.active = on;
+            keep._session.endTime = 0;
+            keep._sync();
+        };
+        night._proxy = Object.create(nightProxy, {NightLightActive: {writable: true, value: false}});
+        menu.close({animate: false});
+        await animate(false);
+        nightOn(false);
+        setKeep(false);
+        dnd(false);
+        await settleLayout();
+        await animate(true);
+        await settleLayout();
+        offset = shellLogOffset();
+
+        source = new MessageTray.Source({title: 'Top bar motion probe', iconName: 'mail-unread-symbolic'});
+        Main.messageTray.add(source);
+        source.addNotification(new MessageTray.Notification({source, title: 'Unseen', acknowledged: true}));
+        await must('unseen notification rings the bell', () => bell._chip._swingTimeline &&
+            file(bell._icon) === 'bell-dot-symbolic.svg');
+        dnd(true);
+        await must('DND on plays from the plain bell and stops the ring', () => bellView.frame?.from === 'off' &&
+            bellView.frame.to === 'on' && !bell._chip._swingTimeline && bell._chip._state === 'idle' &&
+            bell._icon.get_children().every(child => child.opacity === 0));
+        await film('bell-on', bellView);
+        await must('DND on hands back to bell-off', () => !bellView.frame && file(bell._icon) === 'bell-off-symbolic.svg');
+        dnd(false);
+        await must('DND off plays with the dot texture hidden', () => bellView.frame?.from === 'on' &&
+            bellView.frame.to === 'off' && bell._icon.get_children().every(child => child.opacity === 0));
+        await film('bell-off', bellView);
+        await must('DND off hands back to bell-dot', () => !bellView.frame && file(bell._icon) === 'bell-dot-symbolic.svg');
+
+        const arrivalOf = icon => [...status._arrivals.values()].find(record => record.actors.includes(icon));
+        const leaveOf = record => [...status._leaves.values()].find(leave => leave.motion && leave.motion === record.leave);
+        for (const [name, record, set] of [['night-light', nightRecord, nightOn], ['keep-awake', keepRecord, setKeep]]) {
+            const {icon, view} = record;
+            const before = width();
+            const initialLayout = layout();
+            const samples = [];
+            const sample = global.stage.connect('after-paint', () => {
+                if (view.frame && view.area)
+                    samples.push({alpha: view.area.opacity, width: width()});
+            });
+            try {
+                set(true);
+                await must(`${name} claims the arrival and starts its on drawing`, () =>
+                    arrivalOf(icon)?.fadeIcon && view.frame?.from === 'off' && view.frame.to === 'on');
+                if (name === 'night-light')
+                    await film('night-light-on', view);
+                await must(`${name} hands back to its static icon`, () => !view.frame && !arrivalOf(icon));
+            } finally {
+                global.stage.disconnect(sample);
+            }
+            await settleLayout();
+            const expanded = width();
+            const animatedLayout = layout();
+            check(`top-bar icon motion: ${name} starts at zero opacity and opens from the old width`,
+                samples[0]?.alpha === 0 && samples[0]?.width === before && expanded > before &&
+                samples.some(({alpha}) => alpha > 0 && alpha < 255) &&
+                samples.some(({alpha}) => alpha === 255), {before, expanded, samples});
+            if (saveShots && name === 'night-light')
+                await shot('topbar-icon-motion-night-light-on-rest', panel, 0);
+
+            set(false);
+            await must(`${name} off draws in a held slot`, () => {
+                const leave = leaveOf(record);
+                return leave?.motion.holding && leave.motion.area?.opacity === 255 && !leave.timeline &&
+                    width() === expanded;
+            });
+            const leave = leaveOf(record);
+            if (saveShots && name === 'night-light') {
+                await shot('topbar-icon-motion-night-light-off-held-0', panel, 0);
+                await wait(145);
+                if (leave.motion.holding)
+                    await shot('topbar-icon-motion-night-light-off-held-1', panel, 0);
+            }
+            await must(`${name} runs the normal leave after the off drawing`,
+                () => leave.timeline?.is_playing() && !leave.motion.holding);
+            await must(`${name} copy fades while the slot closes`,
+                () => leave.motion.area && leave.motion.area.opacity < 255 && width() < expanded);
+            await must(`${name} removes the fade copy and the held slot`, () => !leaveOf(record) && !record.leave);
+            await settleLayout();
+            const departed = layout();
+
+            await animate(false);
+            set(true);
+            await settleLayout();
+            check(`top-bar icon motion: ${name} arrival equals static layout`, layout() === animatedLayout && !view.frame);
+            set(false);
+            await settleLayout();
+            check(`top-bar icon motion: ${name} leave equals static layout`,
+                layout() === departed && departed === initialLayout && !record.leave);
+            await animate(true);
+        }
+
+        menu.open({animate: false});
+        await must('Quick Settings is open', () => menu.isOpen);
+        nightOn(true);
+        setKeep(true);
+        dnd(true);
+        await settleLayout();
+        check('top-bar icon motion: open Quick Settings suppresses all three top-bar drawings',
+            !bellView.frame && !nightRecord.view.frame && !keepRecord.view.frame && !arrivalOf(night._indicator));
+        menu.close({animate: false});
+        await must('Quick Settings has closed', () => !menu.isOpen && !menu._boxPointer.mapped);
+        nightOn(false);
+        await must('Night Light off is held before disable', () => leaveOf(nightRecord)?.motion.holding);
+        setKeep(false);
+        await must('Keep awake off is held before disable', () => leaveOf(keepRecord)?.motion.holding);
+        dnd(false);
+        await must('the bell overlay and both leave copies are live before disable',
+            () => bellView.frame && nightRecord.leave?.area && keepRecord.leave?.area);
+        const copies = [nightRecord.leave.area, keepRecord.leave.area];
+        const views = [...host._topBarRecords.values()].map(({view}) => view.wrapper);
+        disabled = true;
+        host.disable();
+        await settleLayout();
+        const panelTree = descendants(panel);
+        check('top-bar icon motion: disable removes wrappers, claims and uiGroup copies',
+            !bellView.timeline && views.every(wrapper => !panelTree.includes(wrapper)) &&
+            copies.every(copy => !layoutManager.uiGroup.get_children().includes(copy)) &&
+            ![...status._arrivals.values()].some(arrival => arrival.fadeIcon) &&
+            ![...status._leaves.values()].some(leave => leave.motion) &&
+            night._indicator.get_parent() === night && keep._icon.get_parent() === keep._indicator &&
+            bell._icon.get_parent() === bell._panel);
+        const errors = shellErrorLines(readShellLogSince(offset), /JS ERROR|CRITICAL/);
+        const warnings = stageViewWarningsSince(offset, topBarStageViewWarning);
+        check('top-bar icon motion: no Shell errors or panel stage-view warnings',
+            !errors.length && !warnings.length, {errors, warnings});
+    } finally {
+        source?.destroy();
+        menu.close({animate: false});
+        desktop.set_boolean('enable-animations', false);
+        night._proxy = nightProxy;
+        nightTile.checked = initialNight;
+        night._sync();
+        if (keep && keepActive !== undefined) {
+            keep._session.active = keepActive;
+            keep._session.endTime = keepEnd;
+            keep._session.resume();
+        }
+        restoreSetting(bellSettings, 'show-banners', savedBanners);
+        if (disabled)
+            host.enable();
+        await restoreScale?.();
+        for (const [i, [store, key]] of keys.entries())
+            restoreSetting(store, key, saved[i]);
+    }
+}
+
 async function qsIconMotion(ext, check) {
     const requestedScale = Number(GLib.getenv('PROBE_SCALE') || 1);
     const layoutMode = Number.isInteger(requestedScale) && requestedScale > 1 ? 2 : null;
@@ -38367,18 +39653,20 @@ async function qsIconMotion(ext, check) {
 
 async function quickSettingsNightLight(ext, check) {
     const settings = ext.stateObj.getSettings();
-    const qs = Main.panel.statusArea.quickSettings.menu;
+    const panel = Main.panel.statusArea.quickSettings;
+    const qs = panel.menu;
     qs.close({animate: false});
     await wait(200);
     let feature = ext.stateObj._features.get('quick-settings');
-    check('qs-teardown: Night Light pairing available', !!feature?._nightLight);
-    const {brightness, toggle, brightnessSibling} = feature._nightLight;
+    const brightness = panel._brightness.quickSettingsItems[0];
+    const toggle = panel._nightLight.quickSettingsItems[0];
     const visible = brightness.visible;
     try {
         // Headless shells have no backlight, so this path normally goes untested.
         brightness.show();
         check('qs-teardown: visible brightness removes stock tile',
-            await poll(() => !toggle.get_parent(), 2000, 20));
+            await poll(() => feature._nightLight?.brightness === brightness && !toggle.get_parent(), 2000, 20));
+        const {brightnessSibling} = feature._nightLight;
         settings.set_boolean('quick-settings-enabled', false);
         await wait(200);
         check('qs-teardown: disable restores stock tile',
@@ -38410,7 +39698,7 @@ async function quickSettingsNightLight(ext, check) {
         teardown._gridDestroying = true;
         teardown._nightLight = {toggle: orphan, brightness, button,
             sibling: feature._nightLight.sibling, brightnessSibling,
-            visibleId: brightness.connect('notify::visible', () => {}),
+            bindings: [], moved: true,
             destroyId: orphan.connect('destroy', () => teardown._unpairNightLight(orphan))};
         try {
             teardown._restoreNightLightTile();
@@ -38498,7 +39786,9 @@ async function quickSettingsTeardown(ext, check) {
     await quickSettingsNightLight(ext, check);
     await qsDetailsTeardown(ext, check);
     const feature = ext.stateObj._features.get('quick-settings');
-    const {brightness, toggle} = feature._nightLight;
+    const panel = Main.panel.statusArea.quickSettings;
+    const brightness = panel._brightness.quickSettingsItems[0];
+    const toggle = panel._nightLight.quickSettingsItems[0];
     brightness.show();
     check('qs-teardown: stock destroy starts paired', await poll(() => !toggle.get_parent(), 2000, 20));
     let gridDestroyed = false;
@@ -40343,6 +41633,11 @@ async function run() {
     }
     if ((!mode && Main.sessionMode.currentMode !== 'gdm') || only.includes('statusIconGaps'))
         await step('statusIconGaps', () => statusIconGaps(ext, check));
+    if ((!mode && Main.sessionMode.currentMode === 'user') || only.includes('statusIconArrival'))
+        await step('statusIconArrival', () => statusIconArrival(ext, check));
+    const showTopBarIconMotion = (!mode || mode === 'shots') && Main.sessionMode.currentMode === 'user';
+    if (showTopBarIconMotion || only.includes('topBarIconMotion'))
+        await step('topBarIconMotion', () => topBarIconMotion(ext, check));
     if (Main.sessionMode.currentMode === 'gdm') {
         await step('greeterCoverProbe', () => greeterCoverProbe(ext, check));
         await step('wallpaperBlurProbe', () => wallpaperBlurProbe(ext, check));
@@ -40744,7 +42039,10 @@ async function run() {
         await step('qsIconMotion', () => qsIconMotion(ext, check));
         await step('quickSettingsNightLight', () => quickSettingsNightLight(ext, check));
         await step('qsDetailsTeardown', () => qsDetailsTeardown(ext, check));
+        await step('ddcBrightness', () => ddcBrightness(ext, check,
+            {featureReady, paintFrame, poll, probeScale, shellLogOffset, shellErrorsSince}));
     }
+    await step('sliderIconMotion', () => sliderIconMotion(ext, check));
     await step('largeText', () => recentFeaturesProbe('largeText', ext, check));
     await step('previewHoverStable', () => recentFeaturesProbe('previewHoverStable', ext, check));
     await step('qsPowerMenuWidth', () => qsPowerMenuWidth(ext, check));

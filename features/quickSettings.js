@@ -1,4 +1,5 @@
 import {SliderFill, SliderOverlayLayout} from '../lib/slider.js';
+import {SliderGlyph} from '../lib/sliderGlyph.js';
 import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
@@ -20,7 +21,7 @@ import {QSDetails, launchSettingsPanel} from './qsDetails.js';
 import {QSEdit} from './qsEdit.js';
 import {QSQuickNote} from './qsQuickNote.js';
 
-import {stable} from '../lib/a11y.js';
+import {holdStable, stable} from '../lib/a11y.js';
 import {audioDeviceName} from '../lib/audioDevice.js';
 import {acquireOutputIcons} from '../lib/audioIcons.js';
 import {wrapTileLabel, restoreTileLabel, tileLabelsBox} from '../lib/labelMarquee.js';
@@ -73,6 +74,7 @@ class AllocationBindConstraint extends Clutter.Constraint {
 
 export class QuickSettingsFeature {
     static #styleWarmIdleMs = 1000;
+    static #brightnessSliders = ['BrightnessItem', 'DdcBrightnessItem'];
 
     constructor(extension, settings) {
         this._extension = extension;
@@ -95,8 +97,12 @@ export class QuickSettingsFeature {
         this._gridDestroying = false;
         // These run before Clutter destroys the children. A child's destroy
         // handler must not restore an orphaned tile into that traversal.
-        for (const actor of [this._menu.actor, this._menu.box, this._grid])
-            actor.connectObject('destroy', () => (this._gridDestroying = true), this);
+        for (const actor of [this._menu.actor, this._menu.box, this._grid]) {
+            actor.connectObject('destroy', () => {
+                this._gridDestroying = true;
+                this._restorePendingNightLightTile();
+            }, this);
+        }
         this._sliders = new Map();
         this._tiles = new Map();
         this._tileMarquees = new Set();
@@ -118,6 +124,8 @@ export class QuickSettingsFeature {
             'child-removed', (_grid, child) => {
                 if (this._pendingTileWraps.has(child))
                     queueTileLabels();
+                if (child === this._nightLight?.brightness)
+                    this._queueEdit();
             }, this);
         for (const child of this._grid.get_children())
             this._restyle(child);
@@ -518,6 +526,7 @@ export class QuickSettingsFeature {
         if (!this._enabled || this._gridDestroying ||
             (this._menu?.isOpen === false && this._menu._boxPointer?.mapped))
             return;
+        this._restorePendingNightLightTile();
         if (Main.sessionMode.currentMode === 'user') {
             if (!this._quickNote) {
                 this._quickNote = new QSQuickNote(this._menu, this._extension);
@@ -525,8 +534,10 @@ export class QuickSettingsFeature {
             }
             if (!this._edit && !this._menu?.isOpen && !this._menu?._boxPointer?.mapped) {
                 // A new editor must record the tile even if the locked view paired it.
-                if (this._nightLight)
+                if (this._nightLight) {
                     this._restoreNightLightTile();
+                    this._restoreBrightnessOrder();
+                }
                 this._edit = new QSEdit(this, this._settings, () => this._queueTileLabels());
                 this._edit.enable();
                 this._queueStyleWarmup(true);
@@ -1262,14 +1273,27 @@ export class QuickSettingsFeature {
     _pairNightLight() {
         if (this._gridDestroying || (this._menu.isOpen === false && this._menu._boxPointer?.mapped))
             return;
+        const children = this._grid.get_children();
+        const brightness = QuickSettingsFeature.#brightnessSliders.map(name => children.find(c =>
+            this._sliders.has(c) && this._alive(c) && c.constructor.name === name && c.visible)).find(Boolean);
+        if (this._nightLight?.brightness !== brightness)
+            this._unpairNightLight();
+        if (!brightness)
+            return;
+        const firstSlider = this._grid.get_children().find(c => c instanceof QuickSlider);
+        const moved = firstSlider !== brightness;
         if (this._nightLight) {
-            this._nightLight.sync();
+            const {toggle} = this._nightLight;
+            if (toggle.get_parent() === this._grid)
+                this._grid.remove_child(toggle);
+            if (moved) {
+                this._grid.set_child_below_sibling(brightness, firstSlider);
+                this._nightLight.moved = true;
+            }
             return;
         }
-        const children = this._grid.get_children();
-        const brightness = children.find(c => c.constructor.name === 'BrightnessItem');
-        const toggle = children.find(c => c.constructor.name === 'NightLightToggle');
-        if (!brightness || !toggle || !this._sliders.has(brightness))
+        const toggle = this._grid.get_children().find(c => c.constructor.name === 'NightLightToggle' && this._alive(c));
+        if (!toggle)
             return;
         const icon = new St.Icon();
         const button = new St.Button({
@@ -1280,73 +1304,97 @@ export class QuickSettingsFeature {
             y_align: Clutter.ActorAlign.CENTER,
             accessible_name: toggle.title,
         });
-        toggle.bind_property('gicon', icon, 'gicon', GObject.BindingFlags.SYNC_CREATE);
-        toggle.bind_property('checked', button, 'checked',
-            GObject.BindingFlags.SYNC_CREATE | GObject.BindingFlags.BIDIRECTIONAL);
-        toggle.bind_property('visible', button, 'visible', GObject.BindingFlags.SYNC_CREATE);
+        const bindings = [
+            toggle.bind_property('gicon', icon, 'gicon', GObject.BindingFlags.SYNC_CREATE),
+            toggle.bind_property('checked', button, 'checked',
+                GObject.BindingFlags.SYNC_CREATE | GObject.BindingFlags.BIDIRECTIONAL),
+            toggle.bind_property('visible', button, 'visible', GObject.BindingFlags.SYNC_CREATE),
+        ];
         this._sliders.get(brightness).box.add_child(button);
         // Brightness leads the sliders, above volume, as on Android.
-        const brightnessSibling = brightness.get_next_sibling();
-        const firstSlider = children.find(c => c instanceof QuickSlider);
-        if (firstSlider !== brightness)
+        const brightnessSibling = this._stockSibling(brightness);
+        const sibling = this._stockSibling(toggle);
+        if (moved)
             this._grid.set_child_below_sibling(brightness, firstSlider);
         // Keep the stock restore position when a custom layout moves the tile.
-        this._nightLight = {toggle, brightness, button, icon, sibling: toggle.get_next_sibling(), brightnessSibling};
-        this._watchActors(toggle, brightness, button, brightnessSibling, this._nightLight.sibling);
-        // The slider hides without a backlight; the tile comes back then.
-        const sync = () => {
-            if (this._gridDestroying)
-                return;
-            if (brightness.visible && toggle.get_parent() === this._grid) {
-                this._grid.remove_child(toggle);
-            } else if (!brightness.visible && !toggle.get_parent()) {
-                this._restoreNightLightTile();
-            }
-        };
-        // Explicit ids: the slider and tile restyling own other handlers on these actors.
-        this._nightLight.sync = sync;
-        this._nightLight.visibleId = brightness.connect('notify::visible', () => this._queueEdit());
+        this._nightLight = {toggle, brightness, button, icon, bindings, sibling, brightnessSibling, moved};
+        this._watchActors(toggle, brightness, button, brightnessSibling, sibling);
+        // The tile restyling owns other handlers on the toggle.
         this._nightLight.destroyId = toggle.connect('destroy', () => this._unpairNightLight(toggle));
-        sync();
+        this._grid.remove_child(toggle);
         this._extension._features?.get('qs-icon-motion')?.queueSync();
     }
 
-    _restoreNightLightTile() {
-        if (this._gridDestroying)
+    _stockSibling(item) {
+        const order = this._edit?._stockOrder;
+        const index = order?.indexOf(item) ?? -1;
+        if (index === -1)
+            return item.get_next_sibling();
+        return order.slice(index + 1).find(actor => this._alive(actor) && actor.get_parent() === this._grid);
+    }
+
+    _restoreNightLightTile({toggle, sibling} = this._nightLight) {
+        if (this._gridDestroying || !this._alive(this._grid) || !this._alive(toggle) || toggle.get_parent())
             return;
-        const {toggle, sibling} = this._nightLight;
-        if (!this._alive(toggle))
-            return;
-        if (toggle.get_parent())
-            return;
+        const visible = toggle.visible;
         if (this._alive(sibling) && sibling.get_parent() === this._grid)
             this._grid.insert_child_below(toggle, sibling);
         else
             this._grid.add_child(toggle);
+        // Clutter can show the actor when it is parented again.
+        if (toggle.visible !== visible)
+            toggle.visible = visible;
+    }
+
+    _restorePendingNightLightTile() {
+        const tile = this._pendingNightLightTile;
+        this._pendingNightLightTile = null;
+        if (!tile)
+            return;
+        const {toggle} = tile;
+        if (this._gridDestroying) {
+            if (this._alive(toggle) && !toggle.get_parent())
+                toggle.destroy();
+        } else {
+            this._restoreNightLightTile(tile);
+        }
+    }
+
+    _restoreBrightnessOrder() {
+        const {brightness, brightnessSibling, moved} = this._nightLight;
+        if (!moved || this._gridDestroying || !this._alive(brightness) || brightness.get_parent() !== this._grid)
+            return;
+        if (this._alive(brightnessSibling) && brightnessSibling.get_parent() === this._grid)
+            this._grid.set_child_below_sibling(brightness, brightnessSibling);
+        else
+            this._grid.set_child_above_sibling(brightness, null);
     }
 
     _unpairNightLight(dying = null) {
         if (!this._nightLight)
             return;
-        const {toggle, brightness, button, brightnessSibling, visibleId, destroyId} = this._nightLight;
-        if (this._alive(brightness))
-            brightness.disconnect(visibleId);
-        if (this._alive(toggle))
+        const {toggle, brightness, button, bindings, destroyId, sibling} = this._nightLight;
+        if (this._alive(toggle)) {
             toggle.disconnect(destroyId);
-        if (dying !== toggle && this._alive(toggle)) {
-            if (this._gridDestroying) {
-                if (!toggle.get_parent())
-                    toggle.destroy();
-            } else {
-                this._restoreNightLightTile();
+            if (this._alive(button)) {
+                for (const binding of bindings)
+                    binding.unbind();
             }
         }
-        if (!this._gridDestroying && dying !== brightness && this._alive(brightness) &&
-            this._alive(brightnessSibling) && brightnessSibling.get_parent() === this._grid && brightness.get_parent() === this._grid)
-            this._grid.set_child_below_sibling(brightness, brightnessSibling);
+        if (dying !== toggle && this._alive(toggle)) {
+            this._pendingNightLightTile = {toggle, sibling};
+            // menu-closed queues _syncEdit after the popup leaves the unmap stack.
+            const defer = !this._gridDestroying && dying === brightness &&
+                this._menu.isOpen === false && this._menu._boxPointer?.mapped;
+            if (!defer)
+                this._restorePendingNightLightTile();
+        }
+        if (dying !== brightness)
+            this._restoreBrightnessOrder();
         if (this._alive(button))
             button.destroy();
         this._nightLight = null;
+        this._extension?._features?.get('qs-icon-motion')?.queueSync();
     }
 
     // Android's tiles (SystemUI qs/panels/ui/compose/infinitegrid/Tile.kt): a toggle with
@@ -1666,6 +1714,16 @@ export class QuickSettingsFeature {
                 player.play_from_theme('audio-volume-change', 'Volume changed', this._volumeCancellable);
             };
         }
+        const installGlyph = kind => {
+            const saved = this._sliders.get(item);
+            saved.iconChild = icon.child;
+            const glyph = new SliderGlyph({kind, icon_size: 20, style_class: saved.iconChild?.style_class ?? null});
+            const release = holdStable(icon);
+            icon.child = glyph;
+            release();
+            this._watchActors(saved.iconChild, glyph);
+            return glyph;
+        };
         if (item.constructor.name === 'OutputStreamSlider') {
             this._sliders.get(item).releaseOutputIcons = acquireOutputIcons(item);
             const tune = new St.Button({style_class: 'icon-button flat chromeos-qs-slider-side',
@@ -1689,11 +1747,29 @@ export class QuickSettingsFeature {
             const hide = () => (item._menuButton.visible = false);
             saved.menuVisibleId = item._menuButton.connect('notify::visible', hide);
             hide();
-            saved.iconChild = icon.child;
-            icon.child = new St.Icon({icon_size: 20});
-            this._watchActors(tune, saved.iconChild, icon.child);
-            const syncIcon = () => (icon.child.icon_name = item.getIcon() ?? 'audio-volume-high-symbolic');
+            const glyph = installGlyph('volume');
+            this._watchActors(tune);
+            const syncLevel = () => {
+                if (this._alive(glyph))
+                    glyph.setLevel(Math.min(1, slider.value), !!item.stream?.is_muted);
+            };
+            const syncIcon = () => {
+                if (!this._alive(glyph))
+                    return;
+                glyph.setMuted(item.stream?.is_muted);
+                glyph.setIconName(item.getIcon() ?? 'audio-volume-high-symbolic');
+            };
+            slider.connectObject('notify::value', syncLevel, 'notify::maximum-value', syncLevel, this);
             item.connectObject('stream-updated', syncIcon, 'notify::icon-name', syncIcon, this);
+            syncLevel();
+            syncIcon();
+        } else if (item === Main.panel.statusArea.quickSettings._brightness?.quickSettingsItems[0]) {
+            const glyph = installGlyph('brightness');
+            const syncIcon = () => {
+                if (this._alive(glyph))
+                    glyph.setLevel(slider.value / slider.maximum_value);
+            };
+            slider.connectObject('notify::value', syncIcon, 'notify::maximum-value', syncIcon, this);
             syncIcon();
         }
 
@@ -1747,8 +1823,10 @@ export class QuickSettingsFeature {
             'notify::icon-name', syncMuted,
             'notify::gicon', syncMuted,
             'destroy', () => {
-                if (item === this._nightLight?.brightness)
+                if (item === this._nightLight?.brightness) {
                     this._unpairNightLight(item);
+                    this._queueEdit();
+                }
                 this._sliders.get(item).cancelLater();
                 if (this._alive(slider))
                     drag.destroy();
@@ -1757,6 +1835,8 @@ export class QuickSettingsFeature {
                     originalIcon.destroy();
                 this._sliders.delete(item);
             }, this);
+        if (QuickSettingsFeature.#brightnessSliders.includes(item.constructor.name))
+            item.connectObject('notify::visible', () => this._queueEdit(), this);
         syncMuted();
     }
 
@@ -1792,11 +1872,13 @@ export class QuickSettingsFeature {
             }
             if (this._alive(tune))
                 tune.destroy();
-            if (this._alive(icon) && this._alive(iconChild)) {
-                if (this._alive(icon.child))
-                    icon.child.destroy();
-                icon.child = iconChild;
-            }
+        }
+        if (this._alive(icon) && this._alive(iconChild)) {
+            const release = holdStable(icon);
+            if (this._alive(icon.child))
+                icon.child.destroy();
+            icon.child = iconChild;
+            release();
         }
         for (const [index, actor] of [icon, bin].entries()) {
             if (!this._alive(actor))
@@ -1875,6 +1957,11 @@ export class QuickSettingsFeature {
         if (this._alive(this._grid))
             this._grid.disconnectObject(this);
         this._unpairNightLight();
+        if (this._pendingNightLightTile) {
+            if (!this._gridDestroying && this._menu.isOpen === false && this._menu._boxPointer?.mapped)
+                this._menu.close({animate: false});
+            this._restorePendingNightLightTile();
+        }
         this._destroyMedia();
         for (const [item, saved] of this._sliders)
             this._unstyleSlider(item, saved);

@@ -42,6 +42,29 @@
       "scaled": true,
       "secs": {"statusIconGaps": 4}
     },
+    "status-icon-arrival": {
+      "globs": ["features/statusIcons.js", "lib/statusIconArrival.js", "lib/leaveCopy.js",
+        "tools/status-icon-arrival-test.js"],
+      "css": [],
+      "steps": ["statusIconArrival"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"statusIconArrival": 11}
+    },
+    "topbar-icon-motion": {
+      "globs": ["features/qsIconMotion.js", "features/iconChip.js", "features/focus.js",
+        "features/statusIcons.js", "features/panelOverflow.js", "lib/qsIconMotion.js", "lib/statusIconArrival.js",
+        "lib/statusMirror.js", "lib/topBarIconMotion.js", "tools/topbar-icon-motion-test.js",
+        "tools/qs-icon-motion-test.js", "tools/probe-helpers-test.js",
+        "docs/specs/100-topbar-icon-motion.md"],
+      "css": ["andromeda-icon-motion-wrapper"],
+      "steps": ["topBarIconMotion"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"topBarIconMotion": 12}
+    },
     "axb35-power": {
       "globs": ["features/statusIcons.js", "lib/panelOrder.js", "lib/menuOwner.js", "features/dynamicColor.js",
         "features/osd.js", "features/qsDetails.js", "features/qsIconMotion.js", "lib/unifiedMenus.js",
@@ -55,7 +78,7 @@
     },
     "panel-arrival": {
       "globs": ["features/panelOverflow.js", "features/tote.js", "features/quickSharePanelBase.js",
-        "features/quickShareNearbyChip.js", "lib/panelArrival.js", "lib/motionTimeline.js",
+        "features/quickShareNearbyChip.js", "lib/panelArrival.js", "lib/leaveCopy.js", "lib/motionTimeline.js",
         "tools/panel-arrival-test.js", "tools/panel-overflow-test.js", "tools/probe/panelArrival.js"],
       "css": [],
       "steps": ["panelArrival"],
@@ -352,6 +375,16 @@
       "scaled": false,
       "secs": {"quickSettingsTeardown": 15}
     },
+    "ddc-brightness": {
+      "globs": ["features/ddcBrightness.js", "lib/ddcBrightness.js", "features/quickSettings.js",
+        "tools/ddc-brightness-test.js", "tools/probe/probe-ext/ddcBrightness.js"],
+      "css": ["andromeda-ddc-menu"],
+      "steps": ["ddcBrightness"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"ddcBrightness": 4}
+    },
     "qs-note": {
       "globs": ["features/qsQuickNote.js"],
       "css": ["andromeda-qs-quick-note", "andromeda-qs-note", "andromeda-qs-contrast"],
@@ -631,6 +664,16 @@
       "scaled": false,
       "secs": {"osds": 48}
     },
+    "slider-icon-motion": {
+      "globs": ["features/osd.js", "features/quickSettings.js", "lib/slider.js", "lib/sliderIconMotion.js",
+        "lib/sliderGlyph.js", "lib/audioIcons.js", "lib/svgPath.js", "tools/slider-icon-motion-test.js"],
+      "css": ["chromeos-osd-slider-icon", "chromeos-qs-slider-icon-rest"],
+      "steps": ["sliderIconMotion"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"sliderIconMotion": 12}
+    },
     "capture": {
       "globs": ["features/screenCapture.js", "features/screenCaptureShelf.js", "lib/screenCapture.js", "lib/screenCaptureDrag.js", "tote-drag.js", "tools/probe/probe-ext/screenCapture.js"],
       "css": ["andromeda-capture", "andromeda-screenshot"],
@@ -872,13 +915,13 @@
       "secs": {"motion": 160}
     },
     "pixel-shift": {
-      "globs": ["features/pixelShift.js", "features/pressedPill.js"],
+      "globs": ["features/pixelShift.js", "features/pressedPill.js", "features/desktop.js", "features/deskLabel.js"],
       "css": ["andromeda-pixel-shift"],
       "steps": ["pixelShift"],
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"pixelShift": 25}
+      "secs": {"pixelShift": 40}
     },
     "glint": {
       "globs": ["features/magicPointer.js", "features/magicPointerOverlay.js", "features/magicPointerSetup.js", "lib/magicPointerDesktopEntry.js", "lib/setupIllustration.js", "lib/wiggleDetector.js", "magic-pointer-web.js", "tools/probe/magic-pointer-window.js"],

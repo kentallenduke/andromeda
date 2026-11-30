@@ -685,3 +685,12 @@ and from each other.
 Stock tile syncs (e.g. Bluetooth's `_sync`) reassign unchanged values through the edit-mode property overrides. Those
 writes still queue the override restore but no longer mark the edit page dirty, so they don't re-run its idle prebuild
 and style warm-up (found by the qs-edit probe's dirty-source stacks).
+
+## Rev — Resize handle reads on an active tile (user, 2026-11-29)
+In edit mode the resize handle bar is `onSurface` (light in dark mode), so on an active tile (accent fill) it was a
+pale bar on a pale tile. The handle is a sibling of the tile button in the preview, so CSS can't follow the tile's
+`:checked`. Whenever the preview syncs, the handle gets `andromeda-qs-edit-handle-on` when the tile's fill is the
+accent: checked, not unavailable, and not a wide dual tile (wide dual tiles keep the surface fill and only their icon
+chip turns accent). On that class the bar takes the active tile's foreground: `-st-accent-fg-color` in the static
+CSS (dark and light) and `onPrimary` in the dynamic-color rules, the same color as the active tile's icon.
+Tests: unit — the class follows checked/unavailable/dual/small; the dynamic rule uses `onPrimary`.

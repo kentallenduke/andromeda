@@ -2,7 +2,7 @@
 # Display-free JS suite. Helper modules are invoked by their owning tests.
 # No D-Bus/nested/probe tests. Includes settings-index-test.js, system-settings-test.js and
 # status-icon-gaps-test.js and fullscreen-front-test.js.
-# uninstall-test.sh isolates HOME. All tools/*-test.js files join the suite automatically.
+# uninstall-test.sh isolates HOME. The glob includes slider-icon-motion-test.js and other display-free JS tests.
 set -euo pipefail
 cd "$(dirname "$(realpath "$0")")/.."
 export GSETTINGS_BACKEND=memory

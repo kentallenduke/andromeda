@@ -122,6 +122,54 @@ with tempfile.TemporaryDirectory(prefix="andromeda-vision-fakes-") as temporary:
             assert not list(downloaded.parent.iterdir())
 print("PASS pinned downloads, NPU-first selection, CPU fallback and silent CPU-only classifier startup")
 
+rgb = (np.arange(13 * 17 * 3).reshape(13, 17, 3) % 256).astype(np.uint8)
+color = np.array([12, 127, 246], np.uint8)
+flat = np.broadcast_to(color, rgb.shape).copy()
+
+
+def check_resize_rgb():
+    resized = vision.resize_rgb(rgb, 5, 7)
+    assert resized.shape == (5, 7, 3) and resized.dtype == np.float32
+    assert 0 <= resized.min() <= resized.max() <= 255
+    resized = vision.resize_rgb(flat, 5, 7)
+    np.testing.assert_allclose(resized, np.broadcast_to(color, (5, 7, 3)), rtol=0, atol=4e-5)
+
+
+axis = np.linspace(-1, 1, 256, dtype=np.float32)
+logits = .2 - (axis[:, None] ** 2 + axis ** 2)
+numpy_logits = vision.resize(logits, 1024, 1024)
+with patch.dict(sys.modules, {"PIL": None}):
+    check_resize_rgb()
+    np.testing.assert_array_equal(vision.resize_logits(logits, 1024, 1024), numpy_logits)
+print("PASS RGB resize shape, dtype, range and flat color, and logits resize without Pillow")
+
+try:
+    from PIL import Image
+except ImportError:
+    print("SKIP Pillow RGB resize and logits comparison (Pillow unavailable)")
+else:
+    with patch.object(vision, "resize", side_effect=AssertionError("Unexpected numpy resize")):
+        check_resize_rgb()
+        pillow_logits = vision.resize_logits(logits, 1024, 1024)
+    assert pillow_logits.dtype == np.float32
+    np.testing.assert_allclose(pillow_logits, numpy_logits, rtol=0, atol=1e-6)
+    np.testing.assert_array_equal(pillow_logits > 0, numpy_logits > 0)
+    print("PASS Pillow RGB resize and logits within 1e-6 of numpy with identical positive masks")
+
+subject = vision.Vision.__new__(vision.Vision)
+with patch.object(vision, "read_png", return_value=flat), \
+        patch.object(vision, "resize_rgb", wraps=vision.resize_rgb) as resized, \
+        patch.object(subject, "encoder", create=True) as encoder, \
+        patch.object(subject, "detector", create=True) as detector:
+    encoder.return_value = {encoder.output.return_value: np.empty(0)}
+    detector.return_value = {detector.output.return_value: np.zeros((1, 1, 1, 1), np.float32)}
+    subject.encode({"path": "unused", "id": 1})
+    assert resized.call_args.args[0] is flat and resized.call_args.args[1:] == (640, 640)
+    ocr = detector.call_args.args[0]
+bgr = (np.array([246, 127, 12], np.float32) / 255 - [.485, .456, .406]) / [.229, .224, .225]
+np.testing.assert_allclose(ocr, np.broadcast_to(bgr[None, :, None, None], (1, 3, 640, 640)), rtol=0, atol=1e-6)
+print("PASS OCR resizes RGB before converting to normalized BGR")
+
 classes = json.loads((repository / "magic-pointer-classes.json").read_text())["classes"]
 names = ["math", "code", "data", "prose", "foreign", "picture", "ui"]
 assert set(classes) == set(names)

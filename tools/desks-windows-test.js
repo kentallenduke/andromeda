@@ -1073,6 +1073,35 @@ const allocatePreview = preview => preview.set_allocation(new ActorBox({x1: 0, y
     assert(stock.stockOpacityPasses === 1, 'untracked layouts use stock opacity');
 }
 {
+    const {feature, preview, layout, overview, addPreview, paintOpacity} = fixture(1);
+    const other = addPreview(layout);
+    const data = feature._previews.get(preview);
+    data.hidden = true;
+    feature._previews.get(other).hidden = true;
+    const half = {window: preview.metaWindow, dragOut: false};
+    overview._half = half;
+    layout._stateAdjustment.value = 0.5;
+    layout._syncOpacities();
+    paintOpacity();
+    const fadeOpacity = 255 * (1 - layout._stateAdjustment.value);
+    assert(preview.opacity === fadeOpacity, 'a click close still fades the anchor preview back in');
+    half.dragOut = true;
+    layout._syncOpacities();
+    paintOpacity();
+    assert(preview.opacity === 0 && data.opacityTarget === 0 && data.appliedOpacity === 0,
+        'the stage opacity pass keeps the drag-out anchor transparent at mid-close');
+    assert(other.opacity === fadeOpacity, 'other omitted previews keep fading during a drag-out close');
+    data.hidden = false;
+    layout._syncOpacities();
+    paintOpacity();
+    assert(preview.opacity === 0, 'the drag-out anchor stays transparent if its layout includes it again');
+    overview._half = null;
+    layout._stateAdjustment.value = 0;
+    layout._syncOpacities();
+    paintOpacity();
+    assert(preview.opacity === 255, 'clearing the half session restores the anchor opacity');
+}
+{
     const {feature, preview, idles, shell, laters} = fixture(1, null, true);
     shell.stage.emit('after-paint');
     assert(idles.size === 1, 'partial setup owns an idle');

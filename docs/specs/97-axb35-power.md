@@ -340,3 +340,18 @@ Power Mode page without the companion (or unlinked) keep today's look.
 - Live (logout check): the AXB35 menu's mode rows change the EC (top-bar icon plays B2, except into Power
   Saver); the QS Power Mode pills match QA with the live draw in the header; pressing P-MODE shows the S1 pill
   top right.
+
+## Rev 5 (2026-11-29): the morph follows the icon's live color
+**User report (screencast 21-13-49):** when the mode changes from the AXB35 menu, the top-bar icon is barely
+visible until the B2 morph ends. Cause: `IconOverlay.play()` (`features/qsIconMotion.js`) reads the icon's
+foreground color once, at the start. With the menu open the panel button is the light "active" pill, so the
+glyph color is dark; the menu closes during the morph and the bar goes dark, but every frame keeps the dark
+color, and the white glyph only comes back when the overlay stops.
+- `_paint()` reads `this.icon.get_theme_node().get_foreground_color()` on every paint (no color in `frame`).
+- The overlay repaints when the icon restyles (`style-changed` on the icon, connected with `connectObject(...,
+  this)` with the other icon signals), so a color change during the handoff wait after `completed` also shows.
+- The QS tile morph gets the same fix (same class): a tile toggled while its color eases.
+### Checks
+- `tools/qs-icon-motion-test.js`: a theme node whose foreground changes mid-play paints the new color on the
+  next frame, and `style-changed` queues a repaint. `tools/run-unit-tests.sh && tools/lint.sh`.
+- Live: switch modes from the AXB35 menu (menu closes mid-morph): the glyph stays legible white on the bar.

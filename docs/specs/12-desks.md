@@ -2323,3 +2323,52 @@ changing that is out of scope here.
    - Press and release on the clone with no movement still closes the overview with the window snapped (existing).
    - No JS ERROR, CRITICAL or "already disposed" lines; `disable()` during an open session with a queued later leaves
      no later behind.
+
+## *Rev 61* Dragging the snapped window out plays the back-to-desktop animation (user request 2026-11-29)
+User: "there should be a back-to-desktop animation after refusing a snap assist. As it is now, if there are two
+windows open and I snap one to the right and the snap assist kicks in, dragging the snapped window out should make the
+back-to-desktop animation, just like if i clicked on the snapped window." Rev 60 ended the session with the instant
+exit, so the other windows jumped back to their places. Supersedes the "closes with no animation" part of Rev 60's
+behavior paragraph and its item 2 hand-off steps 4–6; everything else in Rev 60 stays.
+
+**Behavior.** Dragging the snapped window 8 dp ends the session with the same timed close a click on it plays: the
+other windows fly back to their places and the overview chrome fades. The window move starts in that same frame, under
+the same press, so the snapped window follows the pointer during the whole close: it is drawn by the half clone, which
+already tracks the window's buffer rect, and after 8 dp more it takes its floating size with the title bar under the
+pointer (spec 21, as in Rev 60). At `hidden` the real window shows exactly where the clone was, with no jump. With
+animations off, reduced motion or slow-down 0 the close is instant, as for a click. Mutter accepts the grab while the
+overview's modal is still held during the close (checked 2026-11-29: `begin_grab_op` returned true with
+`animationInProgress` and `modalCount === 1`), and the window drag's grab sits above the modal.
+
+1. **Hand-off.** In `_dragHalfWindowOut`, after the existing guards: don't set `_instantHalfExit`. Call
+   `Main.activateWindow(window, time)`. If `Main.overview.visibleTarget` is still true, the hide was refused: stop.
+   Otherwise set `half.dragOut = true` and call `window.begin_grab_op(...)` as in Rev 60, whether or not the overview
+   is still visible. A false return sets `half.dragOut = false` and needs nothing more: the close finishes like a click
+   and the window stays snapped. `_pickHalfWindow` keeps its instant exit (Rev 53).
+2. **The session lasts until `hidden`.** While `half.dragOut` is set, `syncOverviewSnap` doesn't clear the session
+   when the window leaves its tile or changes monitor: clearing it there would destroy the clone and restore the hidden
+   cards' opacity mid-close, so the dragged window would vanish until `hidden` (window actors are hidden while the
+   overview is visible). The `unmanaged`, `minimized` and `workspace-changed` reverts in `_watchHalfWindow` still
+   apply. The session clears on `hidden` through the existing path.
+3. **The clone stays the dragged window.** During the close the half clone keeps opacity 255, no ease or transform from
+   the close animation, its place on top of `overviewGroup` below the cover pane (`_syncHalfChrome`), and its
+   `position-changed`/`size-changed` tracking (`_placeHalfClone`). No new actors.
+   The anchor's own workspace preview stays at opacity 0 during a drag-out close (the clone covers it after a click,
+   and it would show as a second copy after a drag).
+4. **No `windowTiling` changes.** The move is the desktop move from its `grab-op-begin` on. The layout picker (in
+   `uiGroup`) appears with the move, during the close, as on the desktop; snap previews that live in hidden window
+   groups show from `hidden` on. A release before `hidden` is an ordinary drop. A
+   drop on an edge half before `hidden` tiles the window but doesn't reopen Snap Assist (the overview is still up when
+   `tileFromUser` runs). That case needs a fast flick across the screen, so it is out of scope.
+5. **Lifecycle.** `half.dragOut` lives on the half object and goes with it. Nothing new in `disable()`.
+6. **Checks.** Unit tests (`tools/desks-overview-test.js`): the drag hand-off leaves `_instantHalfExit` false, begins
+   the grab while the overview is hiding, and a refused grab clears `dragOut`; `syncOverviewSnap` with `dragOut` set
+   and the window untiled keeps the session; it still clears it without `dragOut`. Probe step `snapAssist` at scales
+   1, 1.667 and 2, in the "drag to float" run: at 24 dp, `grab-op-begin` (MOVING) fires while
+   `Main.overview.animationInProgress` is true and `_instantHalfExit` is false. On every frame from then until
+   `hidden`, `_half` is set, its clone is mapped at opacity 255, and the clone's position equals the window's
+   `get_buffer_rect()` origin within 1 px. After the 120 dp move, the clone's size follows the floating size if the
+   close is still running. After `hidden`, there is no clone and `Main.modalCount` is 0, and the Rev 60 checks
+   (floating size, frame under the pointer, other windows' frames, left-edge re-snap, click, no errors, disable with a
+   queued later) still pass. The close takes ≤ 500 ms, so the existing 500 ms wait for `hidden` holds; raise it only if
+   the probe shows otherwise.

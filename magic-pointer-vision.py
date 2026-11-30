@@ -172,6 +172,23 @@ def resize(array, height, width):
     return top * (1 - wy) + bottom * wy
 
 
+def resize_rgb(image, height, width):
+    try:
+        from PIL import Image
+    except ImportError:
+        return resize(image, height, width)
+    return np.asarray(Image.fromarray(image).resize((width, height), Image.BILINEAR), np.float32)
+
+
+def resize_logits(logits, height, width):
+    try:
+        from PIL import Image
+    except ImportError:
+        return resize(logits, height, width)
+    image = Image.fromarray(np.asarray(logits, np.float32))
+    return np.asarray(image.resize((width, height), Image.BILINEAR))
+
+
 def components(mask):
     """8-connected row runs; no scipy/OpenCV dependency or per-pixel Python flood fill."""
     parents, bounds, previous = [], [], []
@@ -278,11 +295,31 @@ def classify_category(embedding, names, vectors, coverage):
     return category, confidence
 
 
-def npu_reason(error=""):
+def npu_vendors(root=Path("/sys/class/accel")):
+    names = {b"0x8086": "intel", b"0x1022": "amd"}
+    vendors = set()
+    for entry in root.glob("accel*"):
+        try:
+            vendor = (entry / "device/vendor").read_bytes().strip()
+        except OSError:
+            vendor = b""
+        vendors.add(names.get(vendor, "other"))
+    if not vendors and (list(Path("/dev/accel").glob("accel*")) or Path("/dev/accel0").exists()):
+        vendors.add("other")
+    return vendors
+
+
+def npu_reason(error="", vendors=None):
     if "ZE_RESULT_ERROR_UNSUPPORTED_FEATURE" in error:
         return "Intel NPU found, but its compiler isn't installed"
-    if list(Path("/dev/accel").glob("accel*")) or Path("/dev/accel0").exists():
+    if vendors is None:
+        vendors = npu_vendors()
+    if "intel" in vendors:
         return "Intel NPU found, but this OpenVINO build has no NPU support"
+    if "amd" in vendors:
+        return "AMD NPU found, but OpenVINO only supports Intel NPUs"
+    if "other" in vendors:
+        return "NPU found, but OpenVINO only supports Intel NPUs"
     return "No NPU on this device"
 
 
@@ -361,12 +398,12 @@ class Vision:
         ratio = 1024 / max(self.height, self.width)
         self.resized_h, self.resized_w = round(self.height * ratio), round(self.width * ratio)
         padded = np.zeros((1024, 1024, 3), np.float32)
-        padded[:self.resized_h, :self.resized_w] = resize(image, self.resized_h, self.resized_w)
+        padded[:self.resized_h, :self.resized_w] = resize_rgb(image, self.resized_h, self.resized_w)
         before = time.perf_counter()
         self.embedding = self.encoder({"input_image": padded})[self.encoder.output()].copy()
         encoder_ms = (time.perf_counter() - before) * 1000
         # PP-OCR's detector consumes BGR with ImageNet normalization.
-        ocr = resize(image[:, :, ::-1], 640, 640) / 255
+        ocr = resize_rgb(image, 640, 640)[:, :, ::-1] / 255
         ocr = (ocr - np.array([.485, .456, .406], np.float32)) / np.array([.229, .224, .225], np.float32)
         before = time.perf_counter()
         probability = self.detector(np.ascontiguousarray(ocr.transpose(2, 0, 1)[None]))[
@@ -451,7 +488,7 @@ class Vision:
             "orig_im_size": np.array([self.height, self.width], np.float32)})
         logits = result[self.decoder.output("low_res_masks")][0]
         scores = result[self.decoder.output("iou_predictions")][0]
-        mask = resize(logits[int(np.argmax(scores))], 1024, 1024)[:self.resized_h, :self.resized_w] > 0
+        mask = resize_logits(logits[int(np.argmax(scores))], 1024, 1024)[:self.resized_h, :self.resized_w] > 0
         ys, xs = np.nonzero(mask)
         box = None
         if len(xs):

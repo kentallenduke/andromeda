@@ -34,6 +34,7 @@ Requires:       libadwaita
 Recommends:     webkitgtk6.0
 Recommends:     fuse-sshfs
 Recommends:     nautilus-python
+Recommends:     ddcutil
 Requires:       python3
 Requires:       python3-gobject
 Requires:       polkit

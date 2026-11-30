@@ -6,6 +6,7 @@ import St from 'gi://St';
 import {BoxPointer} from 'resource:///org/gnome/shell/ui/boxpointer.js';
 import * as LoginManager from 'resource:///org/gnome/shell/misc/loginManager.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import {PopupDummyMenu} from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {parseEdid, readConnectorEdid} from '../lib/oledDetect.js';
 import {nextPixelShiftChange, pixelShiftOffset} from '../lib/pixelShiftSchedule.js';
@@ -256,7 +257,7 @@ export class PixelShiftFeature {
                 panel.connectObject('button-press-event', this._panelPress, this);
                 // The stock drag gesture can claim the press before the panel signal runs.
                 drag?.connectObject('should-handle-sequence', (_drag, event) =>
-                    event.type() !== Clutter.EventType.BUTTON_PRESS || !this._cornerButtonForPress(event), this);
+                    !this._edgeTargetForPress(event), this);
             } else {
                 panel.disconnectObject(this);
                 drag?.disconnectObject(this);
@@ -275,7 +276,7 @@ export class PixelShiftFeature {
         }
     }
 
-    cornerButtonAt(x, y) {
+    edgeTargetAt(x, y) {
         const {panel} = Main;
         const monitor = Main.layoutManager.primaryMonitor;
         if (!monitor || !this._panelPress)
@@ -292,27 +293,61 @@ export class PixelShiftFeature {
         if (!uncovered)
             return null;
 
-        const actor = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE,
-            Math.min(right - 1, Math.max(left, x + tx)), Math.min(bottom - 1, Math.max(top, y + ty)));
+        const mappedX = Math.min(right - 1, Math.max(left, x + tx));
+        const mappedY = Math.min(bottom - 1, Math.max(top, y + ty));
+        const actor = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, mappedX, mappedY);
         const boxes = [panel._leftBox, panel._centerBox, panel._rightBox];
         if (!actor || !boxes.some(box => this._actors.has(box) && box.contains(actor)))
             return null;
-        const {dateMenu, quickSettings} = panel.statusArea;
-        return [dateMenu, quickSettings].find(button => button?.contains(actor)) ?? null;
+        return {actor, x: mappedX, y: mappedY};
     }
 
-    _cornerButtonForPress(event) {
-        if (global.stage.get_event_actor(event) !== Main.panel)
+    _edgeTargetForPress(event) {
+        const {panel} = Main;
+        if (event.type() !== Clutter.EventType.BUTTON_PRESS || event.get_button() !== Clutter.BUTTON_PRIMARY ||
+            global.stage.get_event_actor(event) !== panel)
             return null;
-        return this.cornerButtonAt(...event.get_coords());
+        const target = this.edgeTargetAt(...event.get_coords());
+        if (!target)
+            return null;
+        const menu = panel.menuManager._findMenuForSource(target.actor);
+        if (!menu?.sourceActor?.reactive || !menu.sourceActor.mapped)
+            return null;
+        return {target, menu};
+    }
+
+    findInnerButton(actor, source) {
+        for (; actor && actor !== source; actor = actor.get_parent()) {
+            if (actor instanceof St.Button && actor.reactive && actor.visible)
+                return actor;
+        }
+        return null;
     }
 
     _onPanelPress(_panel, event) {
-        const button = this._cornerButtonForPress(event);
-        if (!button)
+        const press = this._edgeTargetForPress(event);
+        if (!press)
             return Clutter.EVENT_PROPAGATE;
 
-        button.menu.toggle();
+        const {target, menu} = press;
+        const source = menu.sourceActor;
+        if (source._andromedaPanelPress)
+            return source._andromedaPanelPress(event, [target.x, target.y]);
+
+        const button = this.findInnerButton(target.actor, source);
+        if (button) {
+            button.emit('clicked', Clutter.BUTTON_PRIMARY);
+            return Clutter.EVENT_STOP;
+        }
+
+        if (menu instanceof PopupDummyMenu) {
+            if (menu !== Main.panel.statusArea.activities?.menu)
+                return source.emit('button-press-event', event);
+            if (Main.overview.shouldToggleByCornerOrButton())
+                Main.overview.toggle();
+        } else {
+            menu.toggle();
+        }
         return Clutter.EVENT_STOP;
     }
 

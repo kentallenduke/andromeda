@@ -173,3 +173,63 @@ disable (no handler left). Scale 1 and 2, and 1.6666667 at 2560x1600; the step a
 requested `PROBE_SCALE` before the corner checks. No CRITICALs. Opening Quick Settings at a fractional scale logs a
 relayout-in-allocation diagnostic (`QuickNoteToggle` label) on master too (2026-11-28, not this change): the step opens
 and closes both menus once before it starts counting Shell errors, and that bug is tracked separately.
+
+## Rev 2 (2026-11-29): desk switches and the overview keep the home screen's shift
+
+User (desktop, AW2725Q OLED): switching desks, the widgets and desktop icons move up during the slide and
+drop back when it ends. Cause: the shift moves the desktop layer (`DesktopFeature._layer`) with
+`translation_x/y`, but the desk-switch animation paints the home screen through a `Clutter.Clone` of that
+layer (the `WorkspaceBackground._createBackground` override in `features/desktop.js`), and a clone paints its
+source without the source's own transform. The overview-opening clone (`_showOverviewClone`) has the same gap.
+At a non-zero offset the clone draws the grid up to 2 × scale px away from the real layer, then the real layer
+reappears at the shifted spot.
+
+- Both clones of `_layer` carry the layer's current translation: the clone's `translation_x/y` follow
+  `_layer.translation_x/y` while the clone lives (a bound property, released when the clone is destroyed),
+  so a shift step during a slow switch or an open overview moves them together.
+- Nothing else changes: no shift off a non-OLED monitor, same orbit, same actors.
+
+Checks: probe step `pixelShift`, with the probe monitor marked OLED and the offset forced to (+2, +2): start a desk
+switch with a raised slow-down factor and check every desktop clone in the switch's `WorkspaceBackground`s has
+`translation_x/y` equal to the layer's (non-zero); open the overview and check the same on the overview clone;
+a forced offset change while the switch runs updates the clone. Offset 0: clones at translation 0. Scale 1 and 2,
+and 1.6666667 at 2560x1600. No CRITICALs.
+
+## Rev 3 (2026-11-29): the screen-edge strip reaches every top bar item
+
+User (desktop, AW2725Q OLED): pushing the pointer all the way up over a top bar item and clicking only opens the
+calendar; every other item ignores the click. Cause: Rev 1 redirects the uncovered strip only to the date menu and
+Quick Settings. While `ty > 0` the top 1-2 px row (at scale 2, 2-4 px) over every other item picks bare `Main.panel`.
+
+The shift and the uncovered-strip test stay as in Rev 1. What the strip reaches changes:
+- `cornerButtonAt(x, y)` becomes `edgeTargetAt(x, y)`. Same strip test, same mapped point `(x + tx, y + ty)`
+  clamped inside the monitor, same pick, same "inside a shifted panel box" test, but no button whitelist. It
+  returns `{actor, x, y}`: the reactive actor picked at the mapped point and the mapped stage coordinates, or null.
+- A strip press is redirected only for a primary-button press. From the picked actor, find the item with
+  `Main.panel.menuManager._findMenuForSource(actor)` (it walks up the parents). No menu, or a source that isn't
+  reactive or mapped: propagate. Otherwise activate it like a direct press on the mapped point would, in this order:
+  1. The source has `_andromedaPanelPress` (the desk chip): call `_andromedaPanelPress(event, [x, y])` with the
+     mapped coordinates and return its result. The desk chip uses those coordinates instead of `event.get_coords()`,
+     so a strip press over an arrow switches desks and one over the name opens its menu.
+  2. A reactive, visible `St.Button` lies between the picked actor and the source (the picked actor itself counts,
+     the source doesn't): `emit('clicked', 1)` on the innermost one and stop. System tray icons and the media pill's
+     play/pause button work this way; a direct click on them doesn't open the surrounding item's menu either.
+  3. A `PopupDummyMenu` (action-only item): Activities toggles the overview when
+     `Main.overview.shouldToggleByCornerOrButton()`, as stock does, and stops. Any other action-only item (Glint,
+     the Swoop Share chips, the updater chip) gets `source.emit('button-press-event', event)`, and its result is
+     returned. Their handlers read only the button and event type, never the coordinates.
+  4. A real menu: `menu.toggle()` and stop, as stock's press gesture does.
+- The window-drag veto covers exactly the presses this redirects (a press that would propagate still starts a
+  window drag, as on bare panel).
+- **While a panel menu is open**, `features/pressedPill.js` `_switchOnPress` uses `edgeTargetAt` when its pick is
+  bare `Main.panel`: it takes `target.actor` as the source pick and passes the mapped `[x, y]` to
+  `_andromedaPanelPress`. Its existing switching rules then hold for every item, not just the two corner buttons.
+- Hover in the strip doesn't light the item (only presses are redirected). Taskbar and desktop grid: unchanged.
+
+Checks: probe step `pixelShift` keeps the Rev 1 corner checks and adds, with the offset forced to (+2, +2): for
+every visible item in the primary panel's left, center and right boxes, a virtual-pointer press on the monitor's
+top pixel row, at the item's horizontal center before the shift, activates it. A real menu opens (close it after);
+Activities shows the overview (hide it after); the desk chip opens its menu; action-only items whose action changes
+session state (Glint, Swoop, updater) are skipped and listed in the log. With the date menu open, a top-row press over
+another menu item switches to that item's menu. With the offset at 0 and after disable, no handler is left. Scale 1,
+2, and 1.6666667 at 2560x1600. No CRITICALs.

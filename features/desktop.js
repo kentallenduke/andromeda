@@ -908,6 +908,7 @@ export class DesktopFeature {
             this._syncStyle();
             this._queueRender();
         }, this);
+        this._switchClones = new Set();
         this._injections = new InjectionManager();
         const feature = this;
         this._injections.overrideMethod(WorkspaceBackground.prototype, '_createBackground', original => function (...args) {
@@ -915,9 +916,11 @@ export class DesktopFeature {
             const area = feature._area;
             if (feature._enabled && feature._layer?.visible && area &&
                 this._monitor.index === feature._areaMonitor?.index) {
-                this.add_child(new Clutter.Clone({source: feature._layer,
-                    x: area.x - this._monitor.x, y: area.y - this._monitor.y,
-                    width: area.width, height: area.height}));
+                const clone = feature._createLayerClone(area.x - this._monitor.x, area.y - this._monitor.y,
+                    area.width, area.height);
+                feature._switchClones.add(clone);
+                clone.connect('destroy', () => feature._switchClones.delete(clone));
+                this.add_child(clone);
             }
             return result;
         });
@@ -1418,6 +1421,20 @@ export class DesktopFeature {
             !global.display.get_monitor_in_fullscreen(monitor.index);
     }
 
+    _createLayerClone(x, y, width, height) {
+        const clone = new Clutter.Clone({source: this._layer, x, y, width, height});
+        // Clutter.Clone ignores its source's transform.
+        const bindings = ['translation-x', 'translation-y'].map(property =>
+            this._layer.bind_property(property, clone, property, GObject.BindingFlags.SYNC_CREATE));
+        clone.connect('destroy', () => {
+            for (const binding of bindings) {
+                if (binding.dup_source() && binding.dup_target())
+                    binding.unbind();
+            }
+        });
+        return clone;
+    }
+
     _showOverviewClone() {
         const area = this._area, monitor = this._areaMonitor;
         if (this._overviewClone || !area || !monitor || !this._visibleWithoutOverview())
@@ -1427,8 +1444,7 @@ export class DesktopFeature {
             actor.x === monitor.x && actor.y === monitor.y);
         if (!backdrop)
             return;
-        this._overviewClone = new Clutter.Clone({source: this._layer,
-            x: area.x, y: area.y, width: area.width, height: area.height});
+        this._overviewClone = this._createLayerClone(area.x, area.y, area.width, area.height);
         group.insert_child_above(this._overviewClone, backdrop);
         this._overviewBackdrop = backdrop;
         this._overviewAdjustment = Main.overview._overview.controls._stateAdjustment;
@@ -5422,6 +5438,9 @@ export class DesktopFeature {
         this._injections?.clear();
         this._injections = null;
         this._clearOverviewClone();
+        for (const clone of this._switchClones ?? [])
+            clone.destroy();
+        this._switchClones?.clear();
         this._clearWidgetMotion();
         this._closeFolder(false);
         this._dbus?.unexport();

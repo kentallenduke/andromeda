@@ -1556,6 +1556,8 @@ function qsEditRules(c, scheme) {
         {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
     css += rule('.andromeda-qs-edit-tile.andromeda-qs-edit-selected', {'border-color': hex(c.secondary)});
     css += rule('.andromeda-qs-edit-handle-bar', {'background-color': hex(c.onSurface)});
+    css += rule('.andromeda-qs-edit-handle.andromeda-qs-edit-handle-on .andromeda-qs-edit-handle-bar',
+        {'background-color': hex(c.onPrimary)});
     css += rule('.andromeda-qs-edit-entry-label', {'color': hex(c.onSurfaceVariant)});
     css += rule('.andromeda-qs-edit-add',
         {'background-color': hex(c.primaryContainer), 'color': hex(c.onPrimaryContainer)});
@@ -2192,6 +2194,11 @@ function extensionRoleRules(c, scheme, light, dark) {
     // round menu button are the tiles' surface. The icon is onPrimary inside the active track.
     css += rule('.chromeos-qs-slider-fill, .chromeos-qs-slider-thumb', {'background-color': hex(c.primary)});
     css += rule('.chromeos-qs-slider-rest', {'background-color': hex(tile)});
+    const ddcMenu = '.quick-toggle-menu.andromeda-ddc-menu';
+    css += rule(ddcMenu, {'background-color': hex(c.surfaceContainerHigh), 'color': ink.text});
+    // The card is already tinted, so use the shade's darker surface for the inactive track.
+    css += rule(`${ddcMenu} .chromeos-qs-slider-rest`,
+        {'background-color': scheme.isDark ? panel : layer(c.surfaceContainerHigh, panel, 0.45)});
     css += rule('.chromeos-qs-slider-fill:muted, .chromeos-qs-slider-thumb:muted',
         {'background-color': hex(c.primary)});
     css += rule('.quick-slider .chromeos-qs-slider .icon-button.flat', {'color': hex(c.onPrimary)});

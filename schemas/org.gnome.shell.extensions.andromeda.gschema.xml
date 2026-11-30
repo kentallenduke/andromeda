@@ -639,6 +639,10 @@
       <default>true</default>
       <summary>Use ChromeOS-style thick sliders in Quick Settings and a live media pill in the top bar</summary>
     </key>
+    <key name="ddc-brightness-enabled" type="b">
+      <default>true</default>
+      <summary>Show brightness controls for external DDC/CI monitors when stock brightness is unavailable</summary>
+    </key>
     <key name="qs-tiles" type="s">
       <default>''</default>
       <summary>Quick Settings tile order, sizes and known tiles as JSON</summary>

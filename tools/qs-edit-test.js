@@ -54,6 +54,7 @@ class Signals {
         this.connectObject(`notify::${property.replaceAll('_', '-')}`, sync, target);
         target.connectObject('destroy', () => this.disconnectObject(target), this);
         sync();
+        return {unbind: () => this.disconnectObject(target)};
     }
     emit(signal, ...args) {
         let result;
@@ -1045,6 +1046,39 @@ function enterEditor(test) {
     test.edit.enter();
     redraw();
     assert(test.edit.editing && !test.grid.visible, 'entry must replace the hidden stock grid with the edit page');
+}
+
+{
+    const test = fixture();
+    const {edit, wifi, night} = test;
+    enterEditor(test);
+    const handleOn = id => edit._previews.get(id)._handle.has_style_class_name('andromeda-qs-edit-handle-on');
+    assert(!handleOn('night-light'), 'an unchecked preview uses the neutral resize handle');
+    night.checked = true;
+    night.emit('notify::checked');
+    redraw();
+    assert(handleOn('night-light'), 'a checked single-target preview uses the accent foreground for its handle');
+    night.checked = false;
+    night.emit('notify::checked');
+    redraw();
+    assert(!handleOn('night-light'), 'unchecking the tile restores the neutral resize handle');
+
+    wifi.checked = true;
+    wifi.emit('notify::checked');
+    redraw();
+    assert(!handleOn('wifi'), 'a checked wide dual preview still uses the neutral resize handle');
+    edit.resize('wifi');
+    assert(handleOn('wifi'), 'a checked small dual preview uses the accent foreground for its handle');
+    wifi.hide();
+    redraw();
+    assert(edit._previews.get('wifi')._button.checked && !handleOn('wifi'),
+        'an unavailable preview uses the neutral resize handle even when checked');
+    wifi.show();
+    redraw();
+    assert(handleOn('wifi'), 'availability restores the accent foreground for a checked small preview');
+    edit.resize('wifi');
+    assert(!handleOn('wifi'), 'returning to a wide dual preview restores the neutral resize handle');
+    edit.destroy();
 }
 
 const catalogueButtons = edit => edit._available.get_children()
@@ -2329,22 +2363,21 @@ for (const raw of pairedLayouts) {
     for (const backlight of [false, true]) {
         const paired = fixture(raw, backlight);
         const {edit, owner, night, slider, grid, settings} = paired;
-        const button = owner._nightLight.button;
         const savedEntry = edit._layout.order.find(entry => entry.id === 'night-light');
         const before = JSON.stringify(edit._layout);
-        assert(button.get_parent() === paired.sliderBox && button.visible === (backlight || !!savedEntry) &&
-            night.get_parent() === (backlight ? null : grid),
-        'the brightness button must exist for default and custom layouts, including a removed Night Light tile');
+        assert(!!owner._nightLight === backlight && night.get_parent() === (backlight ? null : grid),
+            'Night Light pairs only while a brightness slider is visible');
         slider.show();
         redraw();
+        const button = owner._nightLight.button;
         enterEditor(paired);
-        assert(!night.get_parent() && button.visible && !edit._previews.has('night-light') &&
+        assert(!night.get_parent() && button.get_parent() === paired.sliderBox && button.visible && !edit._previews.has('night-light') &&
             !catalogueEntry(edit, 'Night Light') && !edit._availableOnMachine(edit._records.get(night)),
         'edit mode must keep the paired button and omit Night Light from both grids');
         slider.hide();
         assert(!night.get_parent(), 'hiding brightness must defer reparenting until after visibility notifications');
         redraw();
-        assert(night.get_parent() === grid && night.visible === !!savedEntry &&
+        assert(button.dead && night.get_parent() === grid && night.visible === !!savedEntry &&
             night.meta.columnSpan === (savedEntry?.size === 'small' ? 1 : 2) &&
             edit._previews.has('night-light') === !!savedEntry && catalogueEntry(edit, 'Night Light'),
         'without a backlight, Night Light must follow its saved size and removal state and return to the catalog');
@@ -2357,17 +2390,18 @@ for (const raw of pairedLayouts) {
         slider.show();
         assert(night.get_parent() === grid, 'showing brightness must defer removing the stock tile');
         redraw();
-        assert(owner._nightLight.button === button && button.visible && !night.get_parent() &&
+        const returnedButton = owner._nightLight.button;
+        assert(returnedButton.get_parent() === paired.sliderBox && returnedButton.visible && !night.get_parent() &&
             !edit._previews.has('night-light') && !catalogueEntry(edit, 'Night Light') &&
             !edit._selected && !edit._removeButton.reactive,
-        'a returning backlight must reuse the button even when the saved tile was removed');
+        'a returning backlight must pair again even when the saved tile was removed');
         night.hide();
         redraw();
-        assert(!button.visible, 'native Night Light availability must still control the side button');
+        assert(!returnedButton.visible, 'native Night Light availability must still control the side button');
         night.show();
         redraw();
         fireTimers(300);
-        assert(button.visible && JSON.stringify(edit._layout) === before && settings.get_string('qs-tiles') === raw &&
+        assert(returnedButton.visible && JSON.stringify(edit._layout) === before && settings.get_string('qs-tiles') === raw &&
             !settings.writes, 'pairing and visibility changes must preserve the complete saved layout without writes');
         edit.resize('wifi');
         fireTimers(300);
@@ -2375,11 +2409,11 @@ for (const raw of pairedLayouts) {
             'saving another tile must retain the paired Night Light entry, including its size or absence');
         edit.leave(false);
         redraw();
-        assert(button.visible && !night.get_parent(), 'leaving edit mode must keep Night Light beside brightness');
+        assert(returnedButton.visible && !night.get_parent(), 'leaving edit mode must keep Night Light beside brightness');
         edit.destroy();
         owner._edit = null;
         owner._unpairNightLight();
-        assert(button.dead && night.visible && night.meta.columnSpan === 1,
+        assert(returnedButton.dead && night.visible && night.meta.columnSpan === 1,
             'editor teardown and unpairing must restore stock visibility and span');
         assert(grid.get_children().every((actor, index) => actor === paired.originalOrder[index]),
             'editor teardown and unpairing must restore stock order');

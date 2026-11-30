@@ -106,6 +106,7 @@ const FEATURES = [
     ['focus', ['focus.js', 'FocusFeature'], ['user', 'unlock-dialog']],
     ['dark-theme', ['darkTheme.js', 'DarkThemeFeature'], ['user', 'unlock-dialog']],
     ['keep-display-on', ['keepDisplayOn.js', 'KeepDisplayOnFeature'], ['user', 'unlock-dialog']],
+    ['ddc-brightness', ['ddcBrightness.js', 'DdcBrightnessFeature'], ['user']],
     ['quick-share', ['quickShare.js', 'QuickShareFeature'], ['user']],
     ['updater', ['updater.js', 'UpdaterFeature'], ['user']],
     ['phone', ['phone.js', 'PhoneFeature'], ['user', 'unlock-dialog']],

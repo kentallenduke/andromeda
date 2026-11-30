@@ -1,0 +1,467 @@
+<title>Slider Icon Motion</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500&display=swap">
+<style>
+/* VOICE work: a motion review sheet, like the spec 90 reference
+   IDEA a contact sheet of looping clips, each one a real Andromeda slider being used
+   PICTURE six players: desktop scene, OSD or Quick Settings slider driven by a cursor, a loupe with the icon enlarged
+   COLOUR neutral page; the clips use Andromeda's OSD colors (#303030 / #c6c6c6, accent #a8c7fa / #0b57d0)
+   TYPE Inter, JetBrains Mono for icon names
+   LAYOUT title + controls across the top; two sections of player cards, 3 across wide, 2 at mid width, 1 on phones */
+:root{color-scheme:light dark;--bg:light-dark(#f3f4f6,#111214);--ink:light-dark(#16181c,#e6e7ea);--muted:light-dark(#5b616e,#9aa0ac);--card:light-dark(#fff,#1a1c20);--line:light-dark(#dcdfe5,#2b2e35);--chip:light-dark(#e6e9ee,#24272d);--focus:light-dark(#0b57d0,#a8c7fa);--sans:"Inter","Adwaita Sans",system-ui,sans-serif;--mono:"JetBrains Mono",ui-monospace,monospace}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 var(--sans);overflow-x:clip;margin:0}
+.wrap{max-width:1240px;margin:0 auto;padding-block:32px 56px;padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+header{display:grid;gap:12px;margin-bottom:28px}
+h1{font-size:clamp(28px,4vw,40px);line-height:1.08;letter-spacing:-.02em;margin:0;font-weight:700}
+.lede{margin:0;max-width:72ch;color:var(--muted);font-size:16px}
+.controls{display:flex;flex-wrap:wrap;gap:10px 20px;align-items:center;margin-top:4px}
+.ctl{display:flex;align-items:center;gap:8px}
+.ctl>span{font-size:13px;color:var(--muted);font-weight:500}
+.seg{display:inline-flex;background:var(--chip);border-radius:999px;padding:3px;gap:2px}
+.seg button{border:0;background:transparent;color:var(--ink);font:500 13px var(--sans);padding:6px 12px;border-radius:999px;cursor:pointer;min-height:32px}
+.seg button[aria-pressed=true]{background:var(--card);box-shadow:0 1px 2px rgb(0 0 0/.18)}
+.btn{border:1px solid var(--line);background:var(--card);color:var(--ink);font:500 13px var(--sans);padding:7px 14px;border-radius:999px;cursor:pointer;min-height:34px}
+.btn:hover{border-color:var(--muted)}
+button:focus-visible,input:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+section{margin-top:34px}
+h2{font-size:22px;letter-spacing:-.01em;margin:0 0 4px}
+.sub{margin:0 0 16px;color:var(--muted);max-width:72ch}
+.grid{display:grid;gap:18px;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr))}
+.card{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:14px;display:grid;gap:10px;align-content:start}
+.card h3{margin:0;font-size:17px;display:flex;gap:10px;align-items:baseline}
+.tag{font:500 12px var(--mono);background:var(--chip);color:var(--muted);padding:2px 8px;border-radius:6px}
+.card p{margin:0;color:var(--muted);font-size:14px;min-height:3em}
+.player{display:grid;gap:8px}
+canvas{width:100%;aspect-ratio:520/264;border-radius:14px;display:block;touch-action:none;cursor:pointer;background:#3a2fb8}
+.bar{display:flex;align-items:center;gap:10px}
+.play{width:36px;height:36px;border-radius:50%;border:0;background:var(--chip);color:var(--ink);display:grid;place-items:center;cursor:pointer;flex:none}
+.play svg{width:16px;height:16px;fill:currentColor}
+.bar input{flex:1;accent-color:var(--focus);height:28px}
+.time{font:500 12px var(--mono);color:var(--muted);white-space:nowrap;width:4.2em;text-align:right}
+.live{font-size:12px;color:var(--focus);font-weight:600;white-space:nowrap}
+.notes{margin-top:34px;display:grid;gap:6px;color:var(--muted);font-size:14px;max-width:80ch}
+.notes b{color:var(--ink);font-weight:600}
+</style>
+
+<div class="wrap">
+<header>
+  <h1>Volume and brightness icons that move with the slider</h1>
+  <p class="lede">Each clip loops the same moves: key presses, a drag to 0%, up to 100% and back, then a mute (volume) or more key presses (brightness). The square enlarges the icon exactly as it shows at that moment. <b>Drag the slider in any clip to try it</b>; tap the speaker to mute.</p>
+  <div class="controls">
+    <div class="ctl"><span>Where</span><div class="seg" id="place"><button data-v="osd" aria-pressed="true">On-screen display</button><button data-v="qs" aria-pressed="false">Quick Settings</button></div></div>
+    <div class="ctl"><span>Theme</span><div class="seg" id="mtheme"><button data-v="dark" aria-pressed="true">Dark</button><button data-v="light" aria-pressed="false">Light</button></div></div>
+    <div class="ctl"><span>Speed</span><div class="seg" id="speed"><button data-v="1" aria-pressed="true">1×</button><button data-v="0.5" aria-pressed="false">½×</button><button data-v="0.25" aria-pressed="false">¼×</button></div></div>
+    <button class="btn" id="restart">Restart all together</button>
+  </div>
+</header>
+
+<section>
+  <h2>Brightness: the sun turns with the level</h2>
+  <p class="sub">Half a turn from 0% to 100%, so brightening turns it clockwise and dimming turns it back. The eight rays repeat every 45°, so 0%, 50% and 100% show the stock icon exactly.</p>
+  <div class="grid" id="g-b"></div>
+</section>
+
+<section>
+  <h2>Volume: the waves follow the level</h2>
+  <p class="sub">Stock GNOME swaps four icons at 0, ⅓ and ⅔. These keep its shapes and thresholds but animate between them, or replace the steps with a continuous level.</p>
+  <div class="grid" id="g-v"></div>
+</section>
+
+<section>
+  <h2>Headphones: same moves, headphone icon</h2>
+  <p class="sub">With headphones or a headset as the output, the icon now stays the same at every level, and mute only grays the slider. Each option below also draws a slash on mute, which GNOME has no stock icon for. A headset would get the same treatment.</p>
+  <div class="grid" id="g-h"></div>
+</section>
+
+<div class="notes">
+  <p><b>Timing.</b> Key presses ease the slider 100 ms, as the stock OSD does. The sun follows through a critically damped spring that settles in about 150 ms, so a fast drag spins it without visible lag. Wave changes take 200 ms (ease-out cubic), and the mute X draws in over 240 ms.</p>
+  <p><b>Not shown.</b> With animations off or reduced motion the icon just swaps, as in spec 90.</p>
+</div>
+</div>
+
+<script>
+{
+const SW = 520, SH = 264, TAU = Math.PI * 2, H = 1 / 240;
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const lerp = (a, b, t) => a + (b - a) * t;
+const eoc = t => 1 - (1 - t) ** 3;
+const eio = t => t < .5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
+
+const P = {
+  body: new Path2D('M7 1.007812c-.296875-.003906-.578125.125-.769531.351563L3 5H2C.90625 5 0 5.84375 0 7v2c0 1.089844.910156 2 2 2h1l3.230469 3.640625c.210937.253906.492187.363281.769531.359375z'),
+  inner: new Path2D('M9.957031 3.988281C9.757812 4 9.5625 4.0625 9.394531 4.191406c-.441406.332032-.53125.960938-.195312 1.402344 1.074219 1.425781 1.074219 3.386719 0 4.8125-.335938.441406-.246094 1.070312.195312 1.402344.441407.332031 1.066407.242187 1.398438-.195313C11.597656 10.542969 12 9.273438 12 8s-.402344-2.542969-1.207031-3.613281c-.183594-.246094-.464844-.382813-.753907-.398438h-.085937z'),
+  outer: new Path2D('M13.460938 1.96875c-.191407-.003906-.386719.054688-.558594.167969-.457032.3125-.578125.933593-.269532 1.390625 1.824219 2.707031 1.824219 6.238281 0 8.945312-.308593.457032-.1875 1.078125.269532 1.390625.457031.308594 1.078125.1875 1.390625-.269531C15.429688 11.902344 16 9.953125 16 8s-.570312-3.902344-1.707031-5.59375c-.195313-.285156-.511719-.4375-.832031-.4375z'),
+};
+P.hp = new Path2D('M8 0C6.769531 0 5.5625.324219 4.5.9375 2.335938 2.1875 1 4.5 1 7v6s0 2 2 2h1c.554688 0 1-.445312 1-1v-4c0-.554688-.5-1-1-1 0 0-1 0-1-1V7c0-1.785156.953125-3.4375 2.5-4.332031 1.546875-.890625 3.453125-.890625 5 0C12.046875 3.5625 13 5.214844 13 7v1c0 1-1 1-1 1-.5 0-1 .445312-1 1v4c0 .554688.445312 1 1 1h1c2 0 2-2 2-2V7c0-2.5-1.335938-4.8125-3.5-6.0625C10.4375.324219 9.230469 0 8 0z');
+function slash(ctx, x) {
+  if (x <= .002) return;
+  const e = lerp(1.5, 14.5, x);
+  ctx.save(); ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(1.5, 1.5); ctx.lineTo(e, e);
+  ctx.globalCompositeOperation = 'destination-out'; ctx.lineWidth = 4.2; ctx.stroke();
+  ctx.globalCompositeOperation = 'source-over'; ctx.lineWidth = 2; ctx.stroke(); ctx.restore();
+}
+const hpMute = (st, h, i) => { twTo(st.x, i.muted || i.v < .005 ? 1 : 0, .24); twStep(st.x, h); };
+const hpInfo = (st, S) => S.muted || S.v < .005 ? 'audio-headphones · muted' : `audio-headphones · ${Math.round(S.v * 100)}%`;
+const EQ_X = [6.4, 8, 9.6], EQ_H = [2.6, 4.4, 3.2];
+const NAMES = ['muted', 'low', 'medium', 'high'];
+const level = v => v < .005 ? 0 : Math.min(3, Math.ceil(3 * v - 1e-9));
+
+function tw(v) { return {from: v, to: v, v, e: 1, d: .2}; }
+function twTo(o, to, d) { if (to !== o.to) { o.from = o.v; o.to = to; o.e = 0; o.d = d; } }
+function twStep(o, h) { o.e = Math.min(1, o.e + h / o.d); o.v = lerp(o.from, o.to, eoc(o.e)); }
+function spring(o, target, h, w) { o.vel += (w * w * (target - o.x) - 2 * w * o.vel) * h; o.x += o.vel * h; }
+
+function sun(ctx, ang, ray = 1, core = 1) {
+  ctx.save(); ctx.translate(8, 8); ctx.rotate(ang);
+  ctx.beginPath(); ctx.arc(0, 0, 4, 0, TAU);
+  if (core < .999) { ctx.moveTo((1 - core) * 2.5, 0); ctx.arc(0, 0, (1 - core) * 2.5, 0, TAU, true); }
+  ctx.fill();
+  ctx.lineCap = 'round'; ctx.lineWidth = 2; ctx.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const c = Math.cos(i * TAU / 8), s = Math.sin(i * TAU / 8), r2 = 6 + Math.max(.02, ray);
+    ctx.moveTo(c * 6, s * 6); ctx.lineTo(c * r2, s * r2);
+  }
+  ctx.stroke(); ctx.restore();
+}
+function scaled(ctx, path, a, s, ox = 7, oy = 8) {
+  if (a <= .002) return;
+  ctx.save(); ctx.globalAlpha *= a; ctx.translate(ox, oy); ctx.scale(s, s); ctx.translate(-ox, -oy); ctx.fill(path); ctx.restore();
+}
+function wedge(ctx, path, f, a) {
+  if (f <= .002 || a <= .002) return;
+  ctx.save(); ctx.globalAlpha *= a; ctx.beginPath(); ctx.moveTo(7, 8); ctx.arc(7, 8, 12, -f * 1.1, f * 1.1); ctx.closePath(); ctx.clip(); ctx.fill(path); ctx.restore();
+}
+function cross(ctx, x) {
+  if (x <= .002) return;
+  const p1 = clamp(x * 2), p2 = clamp(x * 2 - 1);
+  ctx.save(); ctx.globalAlpha *= clamp(x * 3); ctx.lineWidth = 2; ctx.lineCap = 'round'; ctx.beginPath();
+  ctx.moveTo(10, 6); ctx.lineTo(10 + 4 * p1, 6 + 4 * p1);
+  if (p2 > 0) { ctx.moveTo(14, 6); ctx.lineTo(14 - 4 * p2, 6 + 4 * p2); }
+  ctx.stroke(); ctx.restore();
+}
+function volInit(v) { const s = level(v); return {i: tw(s >= 1 ? 1 : 0), o: tw(s === 3 ? 1 : s === 2 ? .35 : 0), x: tw(s === 0 ? 1 : 0), s, kick: 1, rip: [], em: v}; }
+function volStep(st, h, inp) {
+  const s = level(inp.v);
+  twTo(st.i, s >= 1 ? 1 : 0, .2); twTo(st.o, s === 3 ? 1 : s === 2 ? .35 : 0, .2); twTo(st.x, s === 0 || inp.muted ? 1 : 0, .24);
+  twStep(st.i, h); twStep(st.o, h); twStep(st.x, h);
+}
+const volInfo = (st, S) => `audio-volume-${S.muted ? 'muted' : NAMES[level(S.v)]}`;
+const sunInfo = st => `turned ${Math.round(st.a.x * 180 / Math.PI)}°`;
+
+const CONCEPTS = [
+  {id: 'B1', kind: 'b', name: 'Turn', desc: 'Windows 11 behavior: the sun turns with the level and nothing else changes.',
+    init: v => ({a: {x: v * Math.PI, vel: 0}}), step(st, h, i) { spring(st.a, i.v * Math.PI, h, 26); },
+    draw(ctx, st) { sun(ctx, st.a.x); }, info: sunInfo},
+  {id: 'B2', kind: 'b', name: 'Turn and rays', desc: 'Turns the same way; the rays also shrink to dots as you dim, so the icon shows how bright.',
+    init: v => ({a: {x: v * Math.PI, vel: 0}, r: {x: v, vel: 0}}), step(st, h, i) { spring(st.a, i.v * Math.PI, h, 26); spring(st.r, i.v, h, 26); },
+    draw(ctx, st) { sun(ctx, st.a.x, clamp(st.r.x)); }, info: st => `${sunInfo(st)} · rays ${Math.round(clamp(st.r.x) * 100)}%`},
+  {id: 'B3', kind: 'b', name: 'Turn and core', desc: 'Turns the same way; the center hollows to a ring as you dim and fills in as you brighten.',
+    init: v => ({a: {x: v * Math.PI, vel: 0}, c: {x: v, vel: 0}}), step(st, h, i) { spring(st.a, i.v * Math.PI, h, 26); spring(st.c, i.v, h, 26); },
+    draw(ctx, st) { sun(ctx, st.a.x, 1, clamp(st.c.x)); }, info: st => `${sunInfo(st)} · core ${Math.round(clamp(st.c.x) * 100)}%`},
+  {id: 'V1', kind: 'v', name: 'Stepped waves', desc: 'Keeps the four stock icons. Waves grow out of the speaker and fade back at each step, and the mute X draws in.',
+    init: volInit, step: volStep,
+    draw(ctx, st) { const k = 1 - st.x.v; ctx.fill(P.body); scaled(ctx, P.inner, st.i.v * k, .6 + .4 * st.i.v); scaled(ctx, P.outer, st.o.v * k, .6 + .4 * clamp(st.o.v / .35)); cross(ctx, st.x.v); }, info: volInfo},
+  {id: 'V2', kind: 'v', name: 'Live waves', desc: 'No steps: each wave grows along its arc with the level, so every percent shows. Mute still draws the X.',
+    init: volInit, step: volStep,
+    draw(ctx, st, S) { const k = 1 - st.x.v; ctx.fill(P.body); wedge(ctx, P.inner, clamp(S.v * 3), k); wedge(ctx, P.outer, clamp((S.v - 1 / 3) * 1.5), k); cross(ctx, st.x.v); },
+    info: (st, S) => S.muted ? 'audio-volume-muted' : `live waves · ${Math.round(S.v * 100)}%`},
+  {id: 'V3', kind: 'v', name: 'Stepped with ripple', desc: 'V1 plus a faint ripple that leaves the speaker while the level changes, and a small kick at each step up.',
+    init: volInit,
+    step(st, h, i) {
+      volStep(st, h, i);
+      const s = level(i.v);
+      if (s > st.s && !i.muted) st.kick = 0;
+      st.s = s; st.kick = Math.min(1, st.kick + h / .26);
+      if (!i.muted && i.v > .005 && Math.abs(i.v - st.em) >= .05) { st.rip.push(0); st.em = i.v; }
+      if (i.muted) st.em = i.v;
+      for (let n = 0; n < st.rip.length; n++) st.rip[n] += h;
+      while (st.rip.length && st.rip[0] > .55) st.rip.shift();
+    },
+    draw(ctx, st) {
+      const k = 1 - st.x.v, b = 1 + .1 * Math.sin(Math.PI * st.kick);
+      ctx.save(); ctx.translate(8, 8); ctx.scale(b, b); ctx.translate(-8, -8);
+      for (const age of st.rip) { const p = age / .55; scaled(ctx, P.outer, .45 * (1 - p) ** 2 * k, 1 + .5 * p); }
+      ctx.fill(P.body); scaled(ctx, P.inner, st.i.v * k, .6 + .4 * st.i.v); scaled(ctx, P.outer, st.o.v * k, .6 + .4 * clamp(st.o.v / .35)); cross(ctx, st.x.v);
+      ctx.restore();
+    }, info: volInfo},
+  {id: 'H1', kind: 'h', layered: true, name: 'Thump', desc: 'Pairs with V1: at rest it is the stock icon. Each rise of a step (a volume-up key press, or about every 5.5% of a drag) flexes the band out once, like a bass hit.',
+    init: v => ({x: tw(v < .005 ? 1 : 0), kick: 1, em: v}),
+    step(st, h, i) {
+      hpMute(st, h, i);
+      if (!i.muted && i.v - st.em >= .055) { st.kick = 0; st.em = i.v; }
+      if (i.v < st.em) st.em = i.v;
+      st.kick = Math.min(1, st.kick + h / .24);
+    },
+    draw(ctx, st) {
+      const b = Math.sin(Math.PI * st.kick);
+      ctx.save(); ctx.translate(8, 9); ctx.scale(1 + .1 * b, 1 - .04 * b); ctx.translate(-8, -9); ctx.fill(P.hp); ctx.restore();
+      slash(ctx, st.x.v);
+    }, info: hpInfo},
+  {id: 'H2', kind: 'h', layered: true, name: 'Filling cups', desc: 'The ear cups are hollow at 0% and fill from the bottom as the level rises; full at 100% is the stock icon.',
+    init: v => ({f: {x: v, vel: 0}, x: tw(v < .005 ? 1 : 0)}),
+    step(st, h, i) { spring(st.f, i.v, h, 26); hpMute(st, h, i); },
+    draw(ctx, st) {
+      ctx.fill(P.hp);
+      const f = clamp(st.f.x), bot = lerp(14, 10, f);
+      if (bot - 10 > .01) {
+        ctx.save(); ctx.globalCompositeOperation = 'destination-out'; ctx.beginPath();
+        ctx.roundRect(2, 10, 2, bot - 10, .5); ctx.roundRect(12, 10, 2, bot - 10, .5); ctx.fill(); ctx.restore();
+      }
+      slash(ctx, st.x.v);
+    }, info: hpInfo},
+  {id: 'H3', kind: 'h', layered: true, name: 'Equalizer', desc: 'Three bars between the cups show the level, bounce while it changes and settle when you stop. Mute flattens them.',
+    init: v => ({x: tw(v < .005 ? 1 : 0), t: 0, act: 0, pv: v, b: EQ_H.map(k => ({x: .3 + v * k, vel: 0}))}),
+    step(st, h, i) {
+      hpMute(st, h, i);
+      st.t += h;
+      st.act = Math.abs(i.v - st.pv) > 1e-5 ? 1 : Math.max(0, st.act - h / .35);
+      st.pv = i.v;
+      const k = 1 - st.x.v;
+      st.b.forEach((bar, n) => {
+        const bounce = st.act * 1.6 * Math.abs(Math.sin(st.t * (11 + 4 * n) + n * 1.7));
+        spring(bar, (.3 + i.v * EQ_H[n] + bounce) * k, h, 30);
+      });
+    },
+    draw(ctx, st) {
+      ctx.fill(P.hp);
+      ctx.save(); ctx.lineWidth = 1.3; ctx.lineCap = 'round'; ctx.beginPath();
+      st.b.forEach((bar, n) => { ctx.moveTo(EQ_X[n], 14.2); ctx.lineTo(EQ_X[n], 14.2 - Math.max(.02, bar.x)); });
+      ctx.stroke(); ctx.restore();
+      slash(ctx, st.x.v);
+    }, info: hpInfo},
+];
+const tlOf = c => TL[c.kind === 'b' ? 'b' : 'v'];
+
+/* Timelines: value keyframes [t, v, how]: h/k = jump at t (k is a key press), d = drag from the previous keyframe ending at t. */
+const keysUp = [[.5, .46, 'k'], [.85, .52, 'k'], [1.2, .58, 'k'], [1.55, .64, 'k'], [1.9, .70, 'k'], [2.25, .76, 'k']];
+const TL = {
+  v: {dur: 12, show: [.1, 11.4], val: [[0, .40, 'h'], ...keysUp, [3.5, .76, 'h'], [5.0, 0, 'd'], [5.5, 0, 'h'], [7.4, 1, 'd'], [8.3, .5, 'd']],
+    cur: [[0, 'off'], [2.7, 'off'], [3.35, 'thumb'], [8.4, 'thumb'], [9.0, 'mute'], [10.4, 'mute'], [11.0, 'off']],
+    press: [[3.4, 8.35], [9.15, 9.3], [10.15, 10.3]], mute: [[9.25, 10.25]]},
+  b: {dur: 12, show: [.1, 11.4], val: [[0, .40, 'h'], ...keysUp, [3.5, .76, 'h'], [5.0, 0, 'd'], [5.5, 0, 'h'], [7.4, 1, 'd'], [8.3, .5, 'd'],
+      [9.0, .42, 'k'], [9.35, .34, 'k'], [9.7, .26, 'k'], [10.05, .34, 'k'], [10.4, .42, 'k']],
+    cur: [[0, 'off'], [2.7, 'off'], [3.35, 'thumb'], [8.4, 'thumb'], [9.0, 'off']], press: [[3.4, 8.35]], mute: []},
+};
+function evalVal(tl, t) {
+  const kf = tl.val; let i = 0;
+  while (i + 1 < kf.length && kf[i + 1][0] <= t) i++;
+  const j = kf[i + 1];
+  if (j && j[2] === 'd') return {v: lerp(kf[i][1], j[1], eio(clamp((t - kf[i][0]) / (j[0] - kf[i][0])))), drag: true};
+  return {v: kf[i][1], drag: false};
+}
+const within = (list, t) => list.some(([a, b]) => t >= a && t < b);
+
+const THEMES = {
+  dark: {bg: '#303030', ink: '#E3E3E3', accent: '#a8c7fa', on: '#062e6f', rest: 'rgba(128,128,128,.25)'},
+  light: {bg: '#c6c6c6', ink: '#1F1F1F', accent: '#0b57d0', on: '#ffffff', rest: 'rgba(128,128,128,.25)'},
+};
+let place = 'osd', mtheme = 'dark', speed = 1;
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+function geom(kind) {
+  if (place === 'osd')
+    return kind !== 'b'
+      ? {box: [86, 40, 348, 56, 28], x0: 98, x1: 378, cy: 68, btn: [406, 16, 'tune', '#d9dad3', '#1f1f1f'], size: 24, start: true}
+      : {box: [90, 40, 340, 56, 24], x0: 102, x1: 366, cy: 68, btn: [398, 20, 'moon'], size: 24, start: true};
+  return {box: [70, 36, 380, 64, 28], x0: 86, x1: 378, cy: 68, btn: [414, 20, kind !== 'b' ? 'tune' : 'moon'], size: 20, start: false, panel: true};
+}
+function layout(g, v) {
+  const tx = g.x0 + 1.5 + v * (g.x1 - g.x0 - 3), fR = tx - 7.5, rL = tx + 7.5;
+  let icx, onFill;
+  if (g.start) { icx = g.x0 + 18; onFill = fR >= g.x0 + 36; }
+  else if (g.x1 - rL >= 36) { icx = g.x1 - 18; onFill = false; }
+  else { icx = fR - 18; onFill = true; }
+  return {tx, fR, rL, icx, onFill};
+}
+
+const OC = document.createElement('canvas'), OX = OC.getContext('2d');
+function drawIcon(ctx, p, cx, cy, size, col) {
+  if (p.c.layered) {
+    // Cut-outs (mute slash gap, hollow cups) need their own layer so they don't erase the slider.
+    const pad = size * .25, px = Math.ceil((size + 2 * pad) * p.k);
+    if (OC.width < px || OC.height < px) OC.width = OC.height = Math.max(px, OC.width);
+    OX.setTransform(1, 0, 0, 1, 0, 0); OX.clearRect(0, 0, OC.width, OC.height);
+    OX.globalAlpha = 1; OX.globalCompositeOperation = 'source-over';
+    OX.setTransform(p.k * size / 16, 0, 0, p.k * size / 16, pad * p.k, pad * p.k);
+    OX.fillStyle = OX.strokeStyle = col; p.c.draw(OX, p.sim.st, p.sim);
+    ctx.drawImage(OC, 0, 0, px, px, cx - size / 2 - pad, cy - size / 2 - pad, px / p.k, px / p.k);
+    return;
+  }
+  ctx.save(); ctx.translate(cx - size / 2, cy - size / 2); ctx.scale(size / 16, size / 16);
+  ctx.fillStyle = ctx.strokeStyle = col; p.c.draw(ctx, p.sim.st, p.sim); ctx.restore();
+}
+function glyph(ctx, kind, cx, cy, col) {
+  ctx.save(); ctx.fillStyle = ctx.strokeStyle = col;
+  if (kind === 'moon') {
+    ctx.beginPath(); ctx.arc(cx, cy, 7, 0, TAU); ctx.clip();
+    ctx.beginPath(); ctx.rect(cx - 8, cy - 8, 16, 16); ctx.arc(cx + 4, cy - 3, 6, 0, TAU, true); ctx.fill();
+  } else {
+    ctx.lineWidth = 1.6; ctx.lineCap = 'round'; ctx.beginPath();
+    for (const [dy, kx] of [[-4, 3], [0, -3], [4, 1]]) { ctx.moveTo(cx - 6, cy + dy); ctx.lineTo(cx + 6, cy + dy); }
+    ctx.stroke();
+    for (const [dy, kx] of [[-4, 3], [0, -3], [4, 1]]) { ctx.beginPath(); ctx.arc(cx + kx, cy + dy, 2, 0, TAU); ctx.fill(); }
+  }
+  ctx.restore();
+}
+function cursor(ctx, x, y, pressed) {
+  ctx.save(); ctx.translate(x, y); if (pressed) ctx.scale(.88, .88);
+  ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, 16); ctx.lineTo(4.2, 12.2); ctx.lineTo(7, 18.2); ctx.lineTo(9.6, 17); ctx.lineTo(6.9, 11.2); ctx.lineTo(12.2, 11.2); ctx.closePath();
+  ctx.fillStyle = '#fff'; ctx.strokeStyle = '#111'; ctx.lineWidth = 1.2; ctx.lineJoin = 'round'; ctx.fill(); ctx.stroke(); ctx.restore();
+}
+function rr(ctx, x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); }
+
+function wallpaper(ctx) {
+  const gr = ctx.createLinearGradient(0, 0, SW, SH);
+  gr.addColorStop(0, '#2f27a6'); gr.addColorStop(1, '#6f66f4');
+  ctx.fillStyle = gr; ctx.fillRect(0, 0, SW, SH);
+  ctx.save(); ctx.globalAlpha = .14; ctx.fillStyle = '#fff'; ctx.lineJoin = 'round'; ctx.lineWidth = 40; ctx.strokeStyle = '#fff';
+  ctx.beginPath(); ctx.moveTo(330, 300); ctx.lineTo(440, 120); ctx.lineTo(560, 300); ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.globalAlpha = .1; ctx.beginPath(); ctx.moveTo(-40, 300); ctx.lineTo(60, 150); ctx.lineTo(180, 300); ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.restore();
+  ctx.fillStyle = '#fff'; ctx.font = '600 13px Inter, sans-serif'; ctx.fillText('9:41', 14, 20);
+  rr(ctx, SW - 44, 9, 28, 14, 7); ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.fill();
+}
+
+function newSim(c, v0) { return {v: v0, tgt: v0, tw: null, muted: false, st: c.init(v0)}; }
+function simStep(S, c, h, inp) {
+  if (!inp.drag && Math.abs(inp.v - S.tgt) > .015) S.tw = {from: S.v, to: inp.v, e: 0};
+  S.tgt = inp.v;
+  if (S.tw) { S.tw.to = inp.v; S.tw.e = Math.min(1, S.tw.e + h / .1); const q = S.tw.e; S.v = lerp(S.tw.from, S.tw.to, 1 - (1 - q) * (1 - q)); if (q >= 1) S.tw = null; }
+  else S.v = inp.v;
+  S.muted = !!inp.muted;
+  c.step(S.st, h, {v: S.v, muted: S.muted});
+}
+function inputAt(p, t) { const tl = tlOf(p.c), r = evalVal(tl, t); r.muted = within(tl.mute, t); return r; }
+function seek(p, t) {
+  p.t = t; p.sim = newSim(p.c, tlOf(p.c).val[0][1]);
+  for (let x = 0; x < t; x += H) simStep(p.sim, p.c, Math.min(H, t - x), inputAt(p, x));
+}
+
+function render(p) {
+  const ctx = p.ctx, T = THEMES[mtheme], g = geom(p.c.kind), S = p.sim, tl = tlOf(p.c);
+  ctx.setTransform(p.k, 0, 0, p.k, 0, 0); ctx.clearRect(0, 0, SW, SH);
+  wallpaper(ctx);
+  let op = 1;
+  if (place === 'osd' && p.mode === 'video') op = clamp((p.t - tl.show[0]) / .1) * (1 - clamp((p.t - tl.show[1]) / .1));
+  const L = layout(g, S.v);
+  if (op > 0) {
+    const [bx, by, bw, bh, br] = g.box;
+    ctx.save(); ctx.globalAlpha = op; ctx.shadowColor = 'rgba(0,0,0,.28)'; ctx.shadowBlur = 18; ctx.shadowOffsetY = 4;
+    rr(ctx, bx, by, bw, bh, br); ctx.fillStyle = T.bg; ctx.fill(); ctx.restore();
+    ctx.save(); ctx.globalAlpha = op;
+    if (L.fR - g.x0 > .5) { rr(ctx, g.x0, g.cy - 16, L.fR - g.x0, 32, [12, 2, 2, 12]); ctx.fillStyle = T.accent; ctx.fill(); }
+    if (g.x1 - L.rL > .5) { rr(ctx, L.rL, g.cy - 16, g.x1 - L.rL, 32, [2, 12, 12, 2]); ctx.fillStyle = T.rest; ctx.fill(); }
+    rr(ctx, L.tx - 1.5, g.cy - 20, 3, 40, 1.5); ctx.fillStyle = T.accent; ctx.fill();
+    const [bcx, brad, bglyph, bfill, bink] = g.btn;
+    ctx.beginPath(); ctx.arc(bcx, g.cy, brad, 0, TAU); ctx.fillStyle = bfill || T.rest; ctx.fill();
+    glyph(ctx, bglyph, bcx, g.cy, bink || T.ink);
+    drawIcon(ctx, p, L.icx, g.cy, g.size, L.onFill ? T.on : T.ink);
+    ctx.restore();
+  }
+  // Loupe: the icon enlarged on whatever it sits on right now.
+  ctx.save(); rr(ctx, 86, 116, 128, 128, 28); ctx.fillStyle = L.onFill ? T.accent : T.bg; ctx.fill(); ctx.clip();
+  drawIcon(ctx, p, 150, 180, 80, L.onFill ? T.on : T.ink); ctx.restore();
+  ctx.fillStyle = '#fff'; ctx.font = '600 32px Inter, sans-serif'; ctx.fillText(`${Math.round(S.v * 100)}%`, 234, 166);
+  ctx.font = '500 12.5px "JetBrains Mono", monospace'; ctx.fillStyle = 'rgba(255,255,255,.88)'; ctx.fillText(p.c.info(S.st, S), 234, 192);
+  ctx.font = '500 12.5px Inter, sans-serif'; ctx.fillStyle = 'rgba(255,255,255,.7)';
+  ctx.fillText(p.mode === 'live' ? 'You are driving it' : place === 'osd' ? 'Key presses, then drag' : 'Drag in Quick Settings', 234, 214);
+  if (p.mode === 'video') {
+    let i = 0; const cur = tl.cur;
+    while (i + 1 < cur.length && cur[i + 1][0] <= p.t) i++;
+    const A = anchor(cur[i][1], g, L), B = cur[i + 1] ? anchor(cur[i + 1][1], g, L) : A;
+    const q = cur[i + 1] ? eio(clamp((p.t - cur[i][0]) / (cur[i + 1][0] - cur[i][0]))) : 0;
+    const x = lerp(A[0], B[0], q), y = lerp(A[1], B[1], q);
+    if (x < SW + 4) cursor(ctx, x, y, within(tl.press, p.t));
+  }
+}
+function anchor(name, g, L) {
+  if (name === 'thumb') return [L.tx, g.cy];
+  if (name === 'mute' && place === 'qs') return [L.icx, g.cy];
+  return [SW + 30, SH - 30];
+}
+
+const players = [];
+const PLAY = '<svg viewBox="0 0 16 16"><path d="M4 2.5v11l9.5-5.5z"/></svg>', PAUSE = '<svg viewBox="0 0 16 16"><path d="M3.5 2.5h3v11h-3zM9.5 2.5h3v11h-3z"/></svg>';
+for (const c of CONCEPTS) {
+  const card = document.createElement('article'); card.className = 'card';
+  card.innerHTML = `<h3><span class="tag">${c.id}</span>${c.name}</h3><p>${c.desc}</p>
+    <div class="player"><canvas aria-label="${c.id} ${c.name} mockup"></canvas>
+    <div class="bar"><button class="play" aria-label="Play or pause"></button><input type="range" min="0" max="${tlOf(c).dur * 1000}" step="10" value="0" aria-label="${c.id} position"><span class="time">0.0 s</span><span class="live" hidden>Live</span></div></div>`;
+  document.getElementById(`g-${c.kind}`).appendChild(card);
+  const cv = card.querySelector('canvas');
+  const p = {c, cv, ctx: cv.getContext('2d'), k: 1, t: 0, mode: 'video', playing: !reduce, visible: true, live: null, press: null,
+    btn: card.querySelector('.play'), range: card.querySelector('input'), time: card.querySelector('.time'), liveTag: card.querySelector('.live')};
+  seek(p, reduce ? 6.4 : 0);
+  players.push(p);
+  const syncBtn = () => { p.btn.innerHTML = p.playing ? PAUSE : PLAY; p.liveTag.hidden = p.mode !== 'live'; };
+  p.syncBtn = syncBtn; syncBtn();
+  p.btn.addEventListener('click', () => {
+    if (p.mode === 'live') { p.mode = 'video'; p.live = null; seek(p, p.t); p.playing = true; }
+    else p.playing = !p.playing;
+    syncBtn();
+  });
+  p.range.addEventListener('input', () => { p.mode = 'video'; p.live = null; seek(p, p.range.value / 1000); syncBtn(); });
+  const toScene = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * SW / r.width, (e.clientY - r.top) * SW / r.width]; };
+  const setV = sx => { const g = geom(c.kind); p.live.v = clamp((sx - g.x0 - 1.5) / (g.x1 - g.x0 - 3)); };
+  cv.addEventListener('pointerdown', e => {
+    const [sx, sy] = toScene(e), g = geom(c.kind), L = layout(g, p.sim.v);
+    const onIcon = c.kind !== 'b' && Math.hypot(sx - L.icx, sy - g.cy) < 16;
+    if (!onIcon && !(sx > g.x0 - 8 && sx < g.x1 + 8 && Math.abs(sy - g.cy) < 26)) return;
+    if (p.mode !== 'live') { p.mode = 'live'; p.playing = false; p.live = {v: p.sim.v, muted: p.sim.muted}; syncBtn(); }
+    p.press = {sx, sy, onIcon, moved: false};
+    cv.setPointerCapture(e.pointerId);
+    if (!onIcon) setV(sx);
+  });
+  cv.addEventListener('pointermove', e => {
+    if (!p.press) return;
+    const [sx, sy] = toScene(e);
+    if (!p.press.moved && Math.hypot(sx - p.press.sx, sy - p.press.sy) > 4) p.press.moved = true;
+    if (!p.press.onIcon || p.press.moved) setV(sx);
+  });
+  const up = () => { if (p.press && p.press.onIcon && !p.press.moved) p.live.muted = !p.live.muted; p.press = null; };
+  cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', () => { p.press = null; });
+  const ro = new ResizeObserver(() => { const w = cv.clientWidth, d = devicePixelRatio || 1; cv.width = Math.round(w * d); cv.height = Math.round(w * SH / SW * d); p.k = w * d / SW; render(p); });
+  ro.observe(cv);
+  const io = new IntersectionObserver(es => { p.visible = es[0].isIntersecting; });
+  io.observe(cv);
+}
+
+function seg(id, set) {
+  const el = document.getElementById(id);
+  el.addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    for (const x of el.children) x.setAttribute('aria-pressed', x === b);
+    set(b.dataset.v);
+  });
+}
+seg('place', v => { place = v; for (const p of players) render(p); });
+seg('mtheme', v => { mtheme = v; for (const p of players) render(p); });
+seg('speed', v => { speed = +v; });
+document.getElementById('restart').addEventListener('click', () => {
+  for (const p of players) { p.mode = 'video'; p.live = null; seek(p, 0); p.playing = true; p.syncBtn(); }
+});
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(.05, (now - last) / 1000) * speed; last = now;
+  for (const p of players) {
+    if (!p.visible) continue;
+    if (p.mode === 'live') {
+      for (let x = 0; x < dt; x += H) simStep(p.sim, p.c, Math.min(H, dt - x), {v: p.live.v, drag: true, muted: p.live.muted});
+    } else if (p.playing) {
+      const dur = tlOf(p.c).dur;
+      if (p.t + dt >= dur) seek(p, 0);
+      else { for (let x = 0; x < dt; x += H) simStep(p.sim, p.c, Math.min(H, dt - x), inputAt(p, p.t + x)); p.t += dt; }
+      p.range.value = Math.round(p.t * 1000); p.time.textContent = `${p.t.toFixed(1)} s`;
+    }
+    render(p);
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+}
+</script>

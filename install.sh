@@ -32,18 +32,21 @@ run() {
 install_dependencies() {
     local packages=(meson glib2-devel python3 gjs cargo rust gcc
         python3-cairo python3-gobject librsvg2 python3-numpy python3-pillow git curl)
-    local optional=(python3-openvino)
+    local optional=(python3-openvino ddcutil)
     if ! command -v dnf >/dev/null; then
-        printf 'Install these packages, then rerun with --skip-deps.\n%s\nOptional (on-device vision): %s\n' \
+        printf 'Install these packages, then rerun with --skip-deps.\n%s\nOptional packages: %s\n' \
             "${packages[*]}" "${optional[*]}" >&2
         return 1
     fi
 
     echo 'Installing build packages'
     run sudo dnf install -y "${packages[@]}"
-    if ! run sudo dnf install -y "${optional[@]}"; then
-        echo 'Could not install python3-openvino; on-device vision stays off until you install it.' >&2
-    fi
+    local package
+    for package in "${optional[@]}"; do
+        if ! run sudo dnf install -y "$package"; then
+            printf 'Could not install optional package %s.\n' "$package" >&2
+        fi
+    done
 }
 
 checkout_source() {

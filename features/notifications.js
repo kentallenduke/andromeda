@@ -36,6 +36,7 @@ import {NotificationCardContent, NotificationIconLayout, notificationDismissButt
 import {PhoneNotificationSections} from './phone/notificationSections.js';
 import {formatPhoneNotificationBody} from '../lib/phoneNotificationSections.js';
 import {focusAllowsSource} from '../lib/focusModel.js';
+import {bellIconName} from '../lib/topBarIconMotion.js';
 import {watchAppIdentity} from '../lib/appIdentity.js';
 
 function sourceApp(source) {
@@ -750,7 +751,7 @@ export class NotificationsFeature {
     }
 
     _ring() {
-        if (!this._notificationSettings.get_boolean('show-banners') || this._panel.menu.isOpen)
+        if (this.dnd || this._panel.menu.isOpen)
             return;
         const chip = this._chip;
         chip.play(() => chip.swing(RING_ANGLES, RING_DURATIONS));
@@ -1995,17 +1996,21 @@ export class NotificationsFeature {
         return true;
     }
 
+    get dnd() {
+        return !this._notificationSettings.get_boolean('show-banners');
+    }
+
     _syncDnd() {
-        const dnd = !this._notificationSettings.get_boolean('show-banners');
+        const dnd = this.dnd;
+        if (dnd)
+            this._chip?.reset();
         this._dndButton.checked = dnd;
         this._syncIcon();
     }
 
     _syncIcon() {
-        const dnd = !this._notificationSettings.get_boolean('show-banners');
         unread &&= Main.messageTray.getSources().some(source => source.count > 0);
-        const unseen = unread;
-        this._icon.gicon = this._icons[dnd ? 'bell-off' : unseen ? 'bell-dot' : 'bell'];
+        this._icon.gicon = this._icons[bellIconName(this.dnd, unread)];
     }
 
     _restoreNotifications() {

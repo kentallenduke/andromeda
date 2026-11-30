@@ -112,6 +112,21 @@ async function main() {
     assert.deepEqual(shellErrorLines(extensionStack, /CRITICAL/), [ibusCancellation],
         'an extension frame keeps the CRITICAL actionable');
 
+    const topBarStageViewWarning = new Function(`${between('function topBarStageViewWarning(', '\nasync function topBarIconMotion(')}
+        return topBarStageViewWarning;`)();
+    const panel = '/stage/uiGroup/panel';
+    const wrapper = `${panel}/AndromedaTopBarIconWrapper`;
+    const iconTexturePath = `${wrapper}/St_Icon/Clutter_Actor`;
+    assert(!topBarStageViewWarning([panel, wrapper, `${wrapper}/St_Icon`, iconTexturePath]),
+        'panel ancestors of an icon texture are ignored');
+    assert(topBarStageViewWarning([panel, wrapper, iconTexturePath, `${wrapper}/St_DrawingArea`]),
+        'a terminal drawing area alongside the texture keeps the warning');
+    assert(topBarStageViewWarning([panel, iconTexturePath, `${iconTexturePath}/St_Widget`]),
+        'a non-texture descendant makes the icon texture path non-terminal');
+    assert(!topBarStageViewWarning([iconTexturePath, '/stage/uiGroup/St_DrawingArea']),
+        'actors outside the panel do not affect the top-bar filter');
+    assert(topBarStageViewWarning([panel]), 'a terminal panel path keeps the warning');
+
     // A native callback may finish after disposal. Diagnostics retain the
     // request identity and stack without replacing its result or exception.
     const messages = [], handlers = new Map();

@@ -152,7 +152,7 @@ export class DeskLabelFeature {
         this._panel.accessible_role = Atk.Role.MENU;
         // Stock's recognize-on-press gesture would toggle even on an arrow.
         this._panel._clickGesture.set_enabled(false);
-        this._panel._andromedaPanelPress = event => this._event(event);
+        this._panel._andromedaPanelPress = (event, coords) => this._event(event, this._panel, coords);
         this._panel.menu._keyController.set_enabled(false);
         this._panel._keyController.set_enabled(false);
         this._content = new LabelContent();
@@ -522,13 +522,13 @@ export class DeskLabelFeature {
         }
     }
 
-    _event(event, panel = this._panel) {
+    _event(event, panel = this._panel, coords = null) {
         switch (event.type()) {
         case Clutter.EventType.BUTTON_PRESS:
         case Clutter.EventType.TOUCH_BEGIN: {
             if (event.type() === Clutter.EventType.BUTTON_PRESS && event.get_button() !== Clutter.BUTTON_PRIMARY)
                 return Clutter.EVENT_PROPAGATE;
-            const target = this._target(...event.get_coords(), panel);
+            const target = this._target(...(coords ?? event.get_coords()), panel);
             if (target === null)
                 return Clutter.EVENT_PROPAGATE;
             this._hideTooltip();

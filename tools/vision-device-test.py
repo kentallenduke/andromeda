@@ -54,24 +54,77 @@ class Core:
         return target
 
 
+class NpuVendors(unittest.TestCase):
+    def test_sysfs_vendors(self):
+        for pci_id, name in (("0x8086", "intel"), ("0x1022", "amd"), ("0x1234", "other")):
+            with self.subTest(pci_id=pci_id), tempfile.TemporaryDirectory() as sysfs:
+                root = Path(sysfs)
+                vendor = root / "accel0/device/vendor"
+                vendor.parent.mkdir(parents=True)
+                vendor.write_text(pci_id + "\n")
+                self.assertEqual(vision.npu_vendors(root), {name})
+
+    def test_unreadable_sysfs_vendor(self):
+        with tempfile.TemporaryDirectory() as sysfs:
+            root = Path(sysfs)
+            vendor = root / "accel0/device/vendor"
+            vendor.parent.mkdir(parents=True)
+            vendor.write_text("0x8086\n")
+            with patch.object(Path, "read_bytes", side_effect=PermissionError):
+                self.assertEqual(vision.npu_vendors(root), {"other"})
+
+    def test_empty_sysfs_falls_back_to_dev_nodes(self):
+        glob = Path.glob
+        with tempfile.TemporaryDirectory() as sysfs:
+            root = Path(sysfs)
+            for nodes, legacy in (([], False), ([Path("/dev/accel/accel0")], False), ([], True)):
+                with self.subTest(nodes=nodes, legacy=legacy), \
+                        patch.object(Path, "glob", autospec=True,
+                                     side_effect=lambda path, pattern: iter(nodes) if path == Path("/dev/accel")
+                                     else glob(path, pattern)), \
+                        patch.object(Path, "exists", return_value=legacy):
+                    self.assertEqual(vision.npu_vendors(root), {"other"} if nodes or legacy else set())
+
+    def test_reason_precedence(self):
+        vendors = {"intel", "amd", "other"}
+        self.assertEqual(vision.npu_reason("ZE_RESULT_ERROR_UNSUPPORTED_FEATURE", vendors=vendors),
+                         "Intel NPU found, but its compiler isn't installed")
+        self.assertEqual(vision.npu_reason(vendors=vendors),
+                         "Intel NPU found, but this OpenVINO build has no NPU support")
+        self.assertEqual(vision.npu_reason(vendors={"amd", "other"}),
+                         "AMD NPU found, but OpenVINO only supports Intel NPUs")
+        self.assertEqual(vision.npu_reason(vendors={"other"}),
+                         "NPU found, but OpenVINO only supports Intel NPUs")
+        self.assertEqual(vision.npu_reason(vendors=set()), "No NPU on this device")
+
+
 class Devices(unittest.TestCase):
-    def compile(self, core, requested, accel=True):
+    def compile(self, core, requested):
         with tempfile.TemporaryDirectory() as cache, \
                 patch.dict(vision.os.environ, {"XDG_CACHE_HOME": cache}), \
                 patch.object(vision, "model_paths", return_value=[1, 2, 3]), \
-                patch.object(vision, "ov", types.SimpleNamespace(Model=lambda *_args: Model()), create=True), \
-                patch.object(Path, "glob", return_value=iter([Path("/dev/accel/accel0")] if accel else [])), \
-                patch.object(Path, "exists", return_value=accel):
+                patch.object(vision, "ov", types.SimpleNamespace(Model=lambda *_args: Model()), create=True):
             return vision.Vision(core, requested).hello
 
     def test_build_without_npu_plugin_uses_cpu(self):
-        hello = self.compile(Core(["CPU"]), "npu")
-        self.assertTrue(hello["ready"] and hello["fallback"])
-        self.assertEqual((hello["requested"], hello["device"]), ("npu", "CPU"))
-        self.assertEqual(hello["reason"], "Intel NPU found, but this OpenVINO build has no NPU support")
+        npu_vendors = vision.npu_vendors
+        for pci_id, reason in (
+                ("0x8086", "Intel NPU found, but this OpenVINO build has no NPU support"),
+                ("0x1022", "AMD NPU found, but OpenVINO only supports Intel NPUs")):
+            with self.subTest(pci_id=pci_id), tempfile.TemporaryDirectory() as sysfs:
+                root = Path(sysfs)
+                vendor = root / "accel0/device/vendor"
+                vendor.parent.mkdir(parents=True)
+                vendor.write_text(pci_id + "\n")
+                with patch.object(vision, "npu_vendors", side_effect=lambda: npu_vendors(root)):
+                    hello = self.compile(Core(["CPU"]), "npu")
+                self.assertTrue(hello["ready"] and hello["fallback"])
+                self.assertEqual((hello["requested"], hello["device"]), ("npu", "CPU"))
+                self.assertEqual(hello["reason"], reason)
 
     def test_no_hardware_is_distinct(self):
-        self.assertEqual(self.compile(Core(["CPU"]), "npu", accel=False)["reason"], "No NPU on this device")
+        with patch.object(vision, "npu_vendors", return_value=set()):
+            self.assertEqual(self.compile(Core(["CPU"]), "npu")["reason"], "No NPU on this device")
 
     def test_compiler_failure_falls_back_for_auto_and_explicit_npu(self):
         for requested in ("auto", "npu"):

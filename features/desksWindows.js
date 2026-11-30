@@ -322,11 +322,16 @@ export class DesksWindows {
             const data = feature._previews.get(preview);
             if (!data)
                 return original.call(this, preview, window);
-            // The DND actor's fade and snap-back own opacity outside the grid.
-            if (preview.inDrag && preview.get_parent() === Main.uiGroup)
-                return;
             let opacity;
-            if (data.hidden || data.wasHidden) {
+            const half = feature._feature._overview._half;
+            if (half?.dragOut && preview.metaWindow === half.window) {
+                // The half clone follows the grab and no longer covers this preview.
+                opacity = 0;
+                data.wasHidden = true;
+            } else if (preview.inDrag && preview.get_parent() === Main.uiGroup) {
+                // The DND actor's fade and snap-back own opacity outside the grid.
+                return;
+            } else if (data.hidden || data.wasHidden) {
                 const progress = this._stateAdjustment.value;
                 const input = feature._previewLookup(this).inputs.get(preview);
                 const bounds = input?.bounds ?? data.bounds;
