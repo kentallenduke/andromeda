@@ -396,6 +396,101 @@ function remove(dir) {
 }
 
 try {
+    const refreshFixture = fixture.get_child('refresh');
+    refreshFixture.make_directory(null);
+    const refreshTest = Gio.Subprocess.new(['python3', '-I', '-c', String.raw`
+from contextlib import redirect_stderr
+import io
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+from unittest.mock import patch
+
+helper, temporary = map(Path, sys.argv[1:])
+destination = temporary / 'extension'
+flags = ['--dest', str(destination), '--no-dconf', '--no-greeter']
+admin = runpy.run_path(str(helper))['main']
+paths = admin.__globals__['greeter_paths'](destination, True)
+env = {key: value for key, value in os.environ.items() if key not in ('PKEXEC_UID', 'SUDO_UID')}
+
+def run(*args):
+    return subprocess.run([sys.executable, '-I', helper, *args], env=env, text=True, capture_output=True)
+
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+def snapshot(directory):
+    return directory.stat().st_ino, {path.name: path.read_bytes() for path in directory.iterdir()}
+
+result = run('refresh-login', *flags)
+assert result.returncode == 0 and not result.stderr and not list(temporary.iterdir()), result
+assert run('refresh-login').returncode == 1
+assert run('refresh-login', 'hide-volume=false').returncode == 2
+
+write(paths.dconf, 'old dconf')
+write(paths.locks, 'old locks')
+write(paths.assets / 'palette.json', 'installed palette')
+assert json.loads(run('status', '--json', *flags).stdout)['gdmConfigured']
+result = run('refresh-login', *flags)
+assert result.returncode == 0 and not result.stderr, result
+assert paths.dconf.read_text() == 'old dconf' and not paths.operation_lock.exists()
+paths.live.symlink_to(paths.assets)
+result = run('refresh-login', *flags)
+assert result.returncode == 0 and not result.stderr and not paths.operation_lock.exists(), result
+paths.live.unlink()
+
+home = temporary / 'extension-greeter-home'
+settings = home / '.config/cursor-settings'
+write(settings, "'Session Cursor'\n36\n")
+write(home / '.local/share/icons/Session Cursor/cursors/left_ptr', 'Xcur session cursor')
+write(home / '.config/monitors.xml', '<monitors version="2"></monitors>')
+(paths.state / '.config').mkdir(parents=True)
+write(paths.live / 'palette.json', 'live palette')
+write(paths.live / 'cover.jpg', 'live cover')
+assets_before, live_before = snapshot(paths.assets), snapshot(paths.live)
+for name in ('extension.js', 'prefs.js', 'stylesheet.css', 'schemas/gschemas.compiled'):
+    write(destination / name, '')
+write(destination / 'metadata.json', json.dumps({'uuid': 'andromeda@kent', 'shell-version': ['51'],
+                                                  'settings-schema': 'org.gnome.shell.extensions.andromeda'}))
+sound = Path('sounds/andromeda-os')
+for name in ('index.theme', 'index.theme.license', 'stereo/test.oga'):
+    write(destination / sound / name, name)
+installed_inode = destination.stat().st_ino
+
+def cursor_settings(user, test_mode):
+    assert test_mode and user.pw_uid == paths.live.stat().st_uid and Path(user.pw_dir) == home
+    return settings.read_text().splitlines()
+
+with patch.dict(os.environ, env, clear=True), redirect_stderr(io.StringIO()) as stderr, \
+        patch.dict(admin.__globals__, {'read_cursor_settings': cursor_settings}):
+    assert admin(['refresh-login', *flags]) == 0
+assert not stderr.getvalue(), stderr.getvalue()
+assert "cursor-theme='Session Cursor'" in paths.dconf.read_text() and 'cursor-size=36' in paths.dconf.read_text()
+assert paths.locks.read_text().startswith('/org/gnome/shell/enabled-extensions\n')
+assert (paths.icons / 'Session Cursor/cursors/left_ptr').read_text() == 'Xcur session cursor'
+assert 'Copied by Andromeda' in (paths.state / '.config/monitors.xml').read_text()
+assert (temporary / 'extension-sound-data/usr/share' / sound / 'stereo/test.oga').is_file()
+assert snapshot(paths.assets) == assets_before and snapshot(paths.live) == live_before
+assert destination.stat().st_ino == installed_inode and not (destination / '.andromeda-admin-copy').exists()
+
+dconf_before = paths.dconf.read_bytes()
+(destination / 'metadata.json').unlink()
+(destination / 'extension.js').unlink()
+result = run('refresh-login', *flags)
+assert result.returncode == 0 and result.stderr.startswith('Warning: login screen refresh: '), result
+assert len(result.stderr.splitlines()) == 1 and 'Verification failed' in result.stderr, result.stderr
+assert paths.dconf.read_bytes() == dconf_before
+assert snapshot(paths.assets) == assets_before and snapshot(paths.live) == live_before
+`, root.get_child('helper/andromeda-admin').get_path(), refreshFixture.get_path()],
+    Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE);
+    const [, refreshOutput, refreshError] = refreshTest.communicate_utf8(null, null);
+    assert(refreshTest.get_successful(), `Login screen refresh: ${refreshOutput}${refreshError}`);
+    print('Login screen refresh: configuration gate, owner fallback, cursor and display settings, preserved assets and warning PASS');
+
     const probeExtension = fixture.get_child('probe');
     const probeHelpers = probeExtension.get_child('helper');
     GLib.mkdir_with_parents(probeHelpers.get_path(), 0o700);

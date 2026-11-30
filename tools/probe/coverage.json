@@ -12,13 +12,16 @@
       "secs": {"startupModules": 1, "animationScale": 5}
     },
     "bars": {
-      "globs": ["features/fullscreenBars.js", "features/screenCorners.js", "features/workspaceCorners.js", "tools/probe/probe-ext/lottiePixels.js"],
+      "globs": ["features/fullscreenFront.js", "features/fullscreenBars.js", "features/appDrawer.js",
+        "features/taskbar.js", "features/taskbarPreviews.js",
+        "features/screenCorners.js", "features/workspaceCorners.js", "tools/fullscreen-front-test.js", "tools/app-drawer-test.js",
+        "tools/probe/probe-ext/lottiePixels.js"],
       "css": ["andromeda-corner-"],
       "steps": ["fullscreenGuard"],
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"fullscreenGuard": 7}
+      "secs": {"fullscreenGuard": 14}
     },
     "status": {
       "globs": ["features/statusBar.js", "features/statusBarFeature.js", "features/statusIcons.js", "features/battery.js", "features/clockPosition.js", "features/panelOverflow.js"],
@@ -30,7 +33,7 @@
       "secs": {"panelOverflow": 2}
     },
     "status-icon-gaps": {
-      "globs": ["features/statusIcons.js", "lib/statusIconGaps.js", "lib/statusIconInk.js",
+      "globs": ["features/statusIcons.js", "lib/audioIcons.js", "lib/statusIconGaps.js", "lib/statusIconInk.js",
         "lib/statusMirror.js", "icons/andromeda-bluetooth-connected-symbolic.svg", "tools/status-icon-gaps-test.js"],
       "css": ["andromeda-status-indicators"],
       "steps": ["statusIconGaps"],
@@ -41,13 +44,13 @@
     },
     "axb35-power": {
       "globs": ["features/statusIcons.js", "lib/panelOrder.js", "lib/menuOwner.js", "features/dynamicColor.js",
-        "tools/probe/probe-ext/axb35PowerLook.js"],
+        "features/qsIconMotion.js", "tools/probe/probe-ext/axb35PowerLook.js"],
       "css": ["axb35-power-"],
       "steps": ["axb35PowerLook"],
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"axb35PowerLook": 12}
+      "secs": {"axb35PowerLook": 14}
     },
     "panel-arrival": {
       "globs": ["features/panelOverflow.js", "features/tote.js", "features/quickSharePanelBase.js",
@@ -318,7 +321,7 @@
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"qsIconMotion": 5}
+      "secs": {"qsIconMotion": 13}
     },
     "qs-details": {
       "globs": ["features/qsDetails.js", "features/wifiDialog.js", "features/endSessionDialog.js", "tools/probe/recentFeatures.js"],
@@ -592,13 +595,13 @@
     "peripheral-battery": {
       "globs": ["features/peripheralBattery.js", "features/quickSettings.js", "lib/batteryModel.js",
         "lib/hidppBattery.js", "lib/peripheralBattery.js", "lib/widgets/battery.js", "lib/alertSounds.js",
-        "data/70-andromeda-logitech-bolt.rules"],
+        "lib/smoothScroll.js", "data/70-andromeda-logitech-bolt.rules"],
       "css": ["andromeda-qs-peripheral"],
       "steps": ["peripheralBattery"],
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"peripheralBattery": 5}
+      "secs": {"peripheralBattery": 9}
     },
     "redundant-apps": {
       "globs": ["features/redundantApps.js", "lib/redundantApps.js", "lib/phoneConflict.js"],
@@ -619,7 +622,7 @@
       "secs": {"soundToggles": 1, "soundTheme": 1}
     },
     "osd": {
-      "globs": ["features/osd.js", "features/osdPosition.js"],
+      "globs": ["features/osd.js", "features/osdPosition.js", "lib/audioIcons.js"],
       "css": ["andromeda-osd"],
       "steps": ["osds"],
       "modes": [],
@@ -637,13 +640,13 @@
       "secs": {"screenCapture": 36}
     },
     "session": {
-      "globs": ["features/sessionRestore.js", "tools/probe/probe-ext/sessionRestore.js", "tools/probe/session-exit-window.js", "tools/probe/session-restore-window.js"],
+      "globs": ["features/endSessionDialog.js", "features/sessionRestore.js", "lib/sessionExit.js", "tools/probe/probe-ext/sessionRestore.js", "tools/probe/session-exit-window.js", "tools/probe/session-restore-window.js"],
       "css": ["andromeda-session"],
       "steps": ["sessionExit", "sessionRestore"],
       "modes": [],
       "needs": [],
       "scaled": false,
-      "secs": {"sessionExit": 72, "sessionRestore": 21}
+      "secs": {"sessionExit": 76, "sessionRestore": 21}
     },
     "lock": {
       "globs": ["features/lockScreen.js", "tools/probe/liveLockscreen.js"],
@@ -737,7 +740,7 @@
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"splitDivider": 25, "overviewSnap": 11, "snapAssist": 14}
+      "secs": {"splitDivider": 29, "overviewSnap": 11, "snapAssist": 18}
     },
     "window-menu": {
       "globs": ["features/windowMenu.js", "lib/windowMenuAnchor.js"],

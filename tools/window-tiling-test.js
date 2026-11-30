@@ -500,9 +500,9 @@ class Resize extends WindowResize {
             return {mock: true, source: copyRect(source), monitor};
         return super.prepare(window, target, source, monitor, options);
     }
-    unmaximize(window, preview, target) {
+    unmaximize(window, preview, target, native) {
         if (preview && !preview.mock || this.realRestore)
-            return super.unmaximize(window, preview, target);
+            return super.unmaximize(window, preview, target, native);
         window.unmaximize();
         return Promise.resolve();
     }
@@ -623,7 +623,7 @@ const globals = {display, window_manager: shellwm, stage, compositor,
     backend: {get_cursor_tracker: () => cursor, get_monitor_manager: () => ({get_logical_monitors: () => logicalMonitors})},
     get_pointer: () => pointer};
 Object.assign(resizeGlobals, globals);
-const Meta = {WindowType: {NORMAL: 0}, MaximizeFlags: {HORIZONTAL: 1, VERTICAL: 2},
+const Meta = {WindowType: {NORMAL: 0}, MaximizeFlags: {HORIZONTAL: 1, VERTICAL: 2, BOTH: 3},
     prefs_get_drag_threshold: () => 8,
     keybindings_set_custom_handler: (name, handler) => { assert.equal(handler, null); bindings.delete(name); },
     GrabOp: {MOVING: 1, KEYBOARD_MOVING: 2, MOVING_UNCONSTRAINED: 3},
@@ -789,6 +789,14 @@ function paintSnapshotFrame() {
     stage.emit('after-update', stageView);
 }
 
+function dividerPicks(divider) {
+    const picks = [];
+    divider.pick_box = (_context, rect) => picks.push({...rect});
+    divider._hit.pick = () => picks.push('handle');
+    divider.vfunc_pick({});
+    return picks;
+}
+
 async function testDesktopTilePreview() {
     const f = fixture(true, true);
     const {feature, window: left} = f;
@@ -846,11 +854,20 @@ async function testDesktopTilePreview() {
     flush();
     const divider = feature._dividers.get(0);
     assert(divider?.hasPair(left, right) && divider.visible, 'both requests are enough to show the divider');
-    let picks = 0, relayouts = 0;
-    divider.pick_box = divider._hit.pick = () => { picks++; };
+    let relayouts = 0;
     divider.queue_relayout = () => { relayouts++; };
-    divider.vfunc_pick({});
-    assert.equal(picks, 0, 'a pending divider picks neither the bar nor the handle');
+    const bar = {x1: 17, y1: 0, x2: 31, y2: area.height};
+    const hitY = Math.round((area.height - 80) / 2);
+    assert.deepEqual(dividerPicks(divider), [bar, {x1: 0, y1: hitY, x2: 48, y2: hitY + 80}],
+        'a pending divider picks the bar and the handle rectangle on the root');
+    for (const button of [Clutter.BUTTON_PRIMARY, 3]) {
+        for (const type of [Clutter.EventType.BUTTON_PRESS, Clutter.EventType.BUTTON_RELEASE]) {
+            const event = {type: () => type, get_button: () => button, get_time: () => 1,
+                get_coords: () => [divider._center, area.y + Math.round(area.height / 2)]};
+            assert.equal(divider.emit('captured-event', event), Clutter.EVENT_STOP, 'a pending divider swallows buttons');
+        }
+    }
+    assert(!divider._lastPress && !divider._grab && !stage.grabActor, 'pending presses record no click and acquire no grab');
     divider.setPending(true);
     assert.equal(relayouts, 0, 'unchanged pickability keeps the current layout');
     paintSnapshotFrame();
@@ -859,8 +876,8 @@ async function testDesktopTilePreview() {
         'the snapshot moves before a slow client configures');
     move(...configure);
     flush();
-    divider.vfunc_pick({});
-    assert.equal(picks, 2, 'the bar and handle resume picking as soon as the frames match');
+    assert.deepEqual(dividerPicks(divider), [bar, 'handle'],
+        'the bar and handle resume picking as soon as the frames match');
     assert(relayouts > 0, 'the pickability change queues a stationary-pointer repick');
     preview.motion.advance(preview.motion.duration);
     preview.fade.advance(preview.fade.duration);
@@ -1342,6 +1359,31 @@ for (const [phase, outcomes] of [
             stop(f);
         animationSettings.enable_animations = true;
     }
+}
+
+// A restore can land on the target while the native edge tile was out at the edge.
+for (const sameNative of [false, true]) {
+    const resize = new WindowResize();
+    resize.enable();
+    const window = new Window();
+    window.flags = Meta.MaximizeFlags.VERTICAL;
+    window.unmaximize = () => { window.flags = 0; };
+    const target = tileRect(area, 'right', {gap: 10});
+    const native = sameNative ? target : tileRect(area, 'right');
+    const restored = resize.unmaximize(window, null, target, native);
+    window.frame = copyRect(target);
+    shellwm.emit('size-changed', window.actor);
+    if (sameNative) {
+        assert(resize._waits.has(window), 'ignore the target frame when it can be the native acknowledgment');
+        window.frame.x += 2;
+        shellwm.emit('size-changed', window.actor);
+    }
+    assert(!resize._waits.has(window) && !resizeTimeouts.size, 'the restore resolves without waiting for the timeout');
+    const hold = await restored;
+    assert(hold?.actor === window.actor && window.actor.frozen, 'the completed restore hands its hold to the caller');
+    resize.releaseHold(window, hold);
+    resize.disable();
+    assert(!window.actor.frozen && !shellwm.signals.length);
 }
 
 // A move that still runs after its preview was cancelled requests a plain configure.
@@ -1845,6 +1887,7 @@ async function testSplitSwap() {
         area.width = width;
         for (const scale of [1, 2]) {
             theme.scale_factor = scale;
+            feature._removeDivider(0);
             const gap = 10 * scale;
             for (const split of [0.5, 0.3, 0.7, 33 / 128]) {
                 const divider = await formPair(split);
@@ -1863,9 +1906,17 @@ async function testSplitSwap() {
                 assert.equal(divider.transition.opacity, 0);
                 assert.equal(divider.transition.duration, 100);
                 assert(divider._veils.every(veil => !veil.visible), 'swapping does not show veils');
-                click(divider, 410, center, handleY);
-                click(divider, 420, center, handleY);
-                assert.equal(stage.grabActor ?? null, null, 'presses during a swap acquire no grab');
+                const hitY = Math.round((area.height - 80 * scale) / 2);
+                assert.deepEqual(dividerPicks(divider), [
+                    {x1: 17 * scale, y1: 0, x2: 31 * scale, y2: area.height},
+                    {x1: 0, y1: hitY, x2: 48 * scale, y2: hitY + 80 * scale},
+                ], 'a swapping divider picks the bar and the handle rectangle on the root');
+                for (const button of [Clutter.BUTTON_PRIMARY, 3]) {
+                    assert.equal(send(divider, 'BUTTON_PRESS', 410, center, handleY, button), Clutter.EVENT_STOP);
+                    assert.equal(send(divider, 'BUTTON_RELEASE', 411, center, handleY, button), Clutter.EVENT_STOP);
+                }
+                assert(!divider._lastPress && !divider._grab && !stage.grabActor,
+                    'presses during a swap record no click and acquire no grab');
                 assert.equal(feature._resize.moves.length - moves, 2);
                 flush();
                 assert.equal(feature._dividers.get(0), divider, 'sync preserves the fading divider after the sides change');
@@ -2569,7 +2620,7 @@ async function testSplitDeskSwitch() {
             assert(!copy.reactive && !copy._hit.reactive && !copy._hit.track_hover);
             assert.equal(copy.accessibleState, 1);
             assert(copy.cursorType === undefined && copy._hit.cursorType === undefined);
-            copy.vfunc_pick({});
+            assert.deepEqual(dividerPicks(copy), [], 'passive dividers pick nothing');
             const event = type => ({type: () => type, get_button: () => Clutter.BUTTON_PRIMARY, get_time: () => 1,
                 get_coords: () => [copy._center, copy.y + Math.round(copy.height / 2)]});
             copy._hit.hover = true;
@@ -2798,6 +2849,27 @@ async function run() {
             display.emit('grab-op-end', f.window, Meta.GrabOp.MOVING);
             flush(); await settle();
         }
+        stop(f);
+    }
+
+    const destination = layout.getWorkAreaForMonitor(1);
+    const stockRight = tileRect(destination, 'right');
+    for (const [flags, side, expectedNative] of [
+        [Meta.MaximizeFlags.VERTICAL, 'right', stockRight],
+        [Meta.MaximizeFlags.VERTICAL, 'top-right', stockRight],
+        [Meta.MaximizeFlags.BOTH, 'top-right', destination],
+    ]) {
+        const f = fixture(true, true);
+        const resize = f.feature._resize;
+        const unmaximize = resize.unmaximize.bind(resize);
+        let native;
+        resize.unmaximize = (window, preview, target, rect) => {
+            native = rect;
+            return unmaximize(window, preview, target, rect);
+        };
+        f.window.flags = flags;
+        assert.equal(await f.feature.tile(f.window, side, 1), true);
+        assert.deepEqual(native, expectedNative, `native configure for flags ${flags} and ${side} uses the destination monitor`);
         stop(f);
     }
 

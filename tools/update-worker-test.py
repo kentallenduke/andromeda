@@ -7,10 +7,13 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import pty
 import pwd
+import select
 import shutil
 import subprocess
 import tempfile
+import termios
 import time
 import unittest
 from unittest.mock import patch
@@ -113,6 +116,8 @@ elif name == 'pkexec':
         Path(os.environ['ANDROMEDA_UPDATE_BUILD_INFO']).write_text(json.dumps({
             'commit': os.environ.get('TEST_INSTALLED_COMMIT', build['commit'])}))
     sys.exit(status)
+elif name == 'gdbus':
+    sys.exit(int(os.environ.get('TEST_REBOOT_EXIT', '0')))
 else:
     sys.exit(f'Unexpected command: {name}')
 '''
@@ -601,7 +606,67 @@ class UpdateWorkerTest(unittest.TestCase):
         self.assertIn(f'git clone --branch stable https://github.com/kentallenduke/andromeda.git {source}', result)
         self.assertIn(f'cd -- {source}\n', result)
         self.assertNotIn(str(xdg_data), result)
+        self.assertEqual(result.splitlines()[-2:], ['Restart your computer to finish installing Andromeda.',
+                                                    'gdbus call --session --timeout 600 --dest org.gnome.SessionManager '
+                                                    '--object-path /org/gnome/SessionManager '
+                                                    '--method org.gnome.SessionManager.Reboot'])
         self.assertFalse(self.calls_file.exists())
+
+    def restart_prompt(self):
+        (self.bin / 'gdbus').symlink_to('stub')
+        (self.bin / 'ps').symlink_to(shutil.which('ps'))
+        installer, entrypoint = (REPO / 'install.sh').read_text().rstrip().rsplit('\n', 1)
+        self.assertEqual(entrypoint, '{ main "$@"; }')
+        script = f'{installer}\nset -euo pipefail\ndry_run=false\noffer_restart\n'
+        env = {**self.env, 'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/unused', 'XDG_SESSION_TYPE': 'wayland'}
+        return script, env
+
+    def test_restart_prompt_skips_without_a_controlling_terminal(self):
+        script, env = self.restart_prompt()
+        result = subprocess.run(['bash', '-c', script], env=env, start_new_session=True,
+                                input='yes\n', text=True, capture_output=True, timeout=5)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '', ''))
+        self.assertFalse(self.calls_file.exists())
+
+    def test_restart_prompt_discards_typeahead_and_reads_a_fresh_answer(self):
+        script, env = self.restart_prompt()
+        for pending, answer, accepted, reboot_status in (
+            (b'yes\n', b'yes \n', False, 0),
+            (b'n\nn', b'y\n', True, 0),
+            (b'', b'YeS\n', True, 1),
+        ):
+            with self.subTest(pending=pending, answer=answer):
+                self.calls_file.unlink(missing_ok=True)
+                master, slave = pty.openpty()
+                with os.fdopen(master, 'r+b', buffering=0) as terminal, os.fdopen(slave, 'wb') as tty:
+                    terminal.write(pending)
+                    # The PTY is the controlling terminal even though stdin is redirected.
+                    with subprocess.Popen(['bash', '-c', script], stdin=subprocess.DEVNULL, stdout=tty,
+                                          stderr=subprocess.PIPE, text=True, start_new_session=True,
+                                          preexec_fn=lambda: fcntl.ioctl(1, termios.TIOCSCTTY),
+                                          env={**env, 'TEST_REBOOT_EXIT': str(reboot_status)}) as process:
+                        try:
+                            output = b''
+                            deadline = time.monotonic() + 5
+                            while b'Restart now? [y/N] ' not in output:
+                                remaining = max(0, deadline - time.monotonic())
+                                self.assertTrue(select.select([terminal], [], [], remaining)[0], output)
+                                output += terminal.read(4096)
+                            terminal.write(answer)
+                            _, error = process.communicate(timeout=5)
+                        finally:
+                            if process.poll() is None:
+                                process.kill()
+                    self.assertEqual(process.returncode, 0, error)
+                if accepted:
+                    self.assertEqual([call[:2] for call in self.calls()], [['gdbus', [
+                        'call', '--session', '--timeout', '600', '--dest', 'org.gnome.SessionManager',
+                        '--object-path', '/org/gnome/SessionManager', '--method', 'org.gnome.SessionManager.Reboot']]])
+                else:
+                    self.assertFalse(self.calls_file.exists())
+                self.assertEqual(error, (
+                    "Restart canceled or unavailable; restart from the system menu when you're ready.\n"
+                    if reboot_status else ''))
 
 
 if __name__ == '__main__':

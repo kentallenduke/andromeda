@@ -13,7 +13,7 @@ import {adminArgv, AdminHelperError, adminHelperUpdateNotice, changeWifiDirectAc
     wifiDirectStatus, WIFI_DIRECT_MANUAL_INSTALL, WIFI_DIRECT_PACKAGE_REQUIRED, WIFI_DIRECT_TITLE} from './lib/adminHelper.js';
 import {snapAnimationScale} from './lib/animationScale.js';
 import {readDisplayEdids} from './lib/oledDetect.js';
-import {visionStatusFile, visionSubtitle} from './lib/magicPointerVision.js';
+import {visionCommand, visionRowSubtitle, visionStatusFile} from './lib/magicPointerVision.js';
 import {run as uninstall} from './lib/uninstall.js';
 import {CONNECT_BUS_NAME, CONNECT_OBJECT_PATH, CONNECT_INTERFACE, PhoneDevices} from './lib/phoneDevices.js';
 import {quickShareWifiOnlyNotice} from './lib/quickShare.js';
@@ -145,7 +145,7 @@ export class PreferencesPages {
             this._switch(settings, 'clock-left-weather', 'Weather in top bar'),
             deskLabel,
             this._switch(settings, 'status-icons-hide-volume', 'Hide volume icon',
-                'The volume slider stays in Quick Settings'),
+                'The volume slider stays in Quick Settings. A headset icon shows while headphones are connected'),
             this._switch(settings, 'media-chip-enabled', 'Media chip',
                 "Shows what's playing in the top bar, with play and pause"),
         ]));
@@ -732,6 +732,8 @@ export class PreferencesPages {
         this._gdmCleanup = null;
         this._phoneCleanup?.();
         this._phoneCleanup = null;
+        this._visionCleanup?.();
+        this._visionCleanup = null;
     }
 
     _createMagicPointerPage(settings) {
@@ -801,21 +803,70 @@ export class PreferencesPages {
             choices.push(['off', 'Off']);
         const row = this._choice(settings, 'magic-pointer-vision-device', 'Vision processor', subtitle, choices);
         const file = visionStatusFile();
+        let fresh = null;
+        let firstCheck = true;
+        let pending = null;
+        let process = null;
+        let timeout = 0;
+        const stop = () => {
+            const operation = pending;
+            pending = null;
+            operation?.cancel();
+            process?.force_exit();
+            process = null;
+            if (timeout)
+                GLib.source_remove(timeout);
+            timeout = 0;
+        };
         const sync = () => {
-            row.subtitle = subtitle;
+            const requested = settings.get_string('magic-pointer-vision-device');
+            const python = settings.get_string('magic-pointer-vision-python');
+            let saved = null;
+            if (!firstCheck && requested !== 'off') {
+                try {
+                    const [, contents] = file.load_contents(null);
+                    saved = JSON.parse(new TextDecoder().decode(contents));
+                } catch (error) {
+                    // The last helper status may not exist yet.
+                }
+            }
+            row.subtitle = saved || fresh || requested === 'off'
+                ? visionRowSubtitle(saved, fresh, requested, python)
+                : subtitle;
+        };
+        const finish = () => {
+            stop();
+            firstCheck = false;
+            sync();
+        };
+        const check = async () => {
+            stop();
+            fresh = null;
+            sync();
+            if (settings.get_string('magic-pointer-vision-device') === 'off')
+                return;
+            const operation = pending = new Gio.Cancellable();
             try {
-                const [, contents] = file.load_contents(null);
-                const status = JSON.parse(new TextDecoder().decode(contents));
-                const requested = settings.get_string('magic-pointer-vision-device');
-                row.subtitle = status.requested !== requested
-                    ? 'Applies the next time Glint opens'
-                    : visionSubtitle(status.hello, requested);
+                const child = process = Gio.Subprocess.new(visionCommand(this.path, settings, true),
+                    Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
+                timeout = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 15, () => {
+                    timeout = 0;
+                    finish();
+                    return GLib.SOURCE_REMOVE;
+                });
+                const [, stdout] = await io(child, 'communicate_utf8_async', 'communicate_utf8_finish', null, operation);
+                if (pending !== operation)
+                    return;
+                process = null;
+                fresh = JSON.parse(stdout?.split('\n', 1)[0] ?? '');
             } catch (error) {
-                // The last helper status may not exist yet.
+                // Without a hello, fall back to the saved status.
+            } finally {
+                if (pending === operation)
+                    finish();
             }
         };
-        sync();
-        const id = settings.connect('changed::magic-pointer-vision-device', sync);
+        const ids = ['device', 'python'].map(key => settings.connect(`changed::magic-pointer-vision-${key}`, check));
         let monitor = null;
         let monitorId = 0;
         try {
@@ -824,14 +875,21 @@ export class PreferencesPages {
         } catch (error) {
             // Status monitoring must never prevent opening preferences.
         }
-        row.connect('destroy', () => {
-            settings.disconnect(id);
+        const cleanup = this._visionCleanup = () => {
+            if (this._visionCleanup !== cleanup)
+                return;
+            this._visionCleanup = null;
+            stop();
+            for (const id of ids)
+                settings.disconnect(id);
             if (monitor) {
                 if (monitorId)
                     monitor.disconnect(monitorId);
                 monitor.cancel();
             }
-        });
+        };
+        row.connect('destroy', cleanup);
+        check();
         return row;
     }
 

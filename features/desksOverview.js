@@ -3,6 +3,7 @@ import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
+import Graphene from 'gi://Graphene';
 import Meta from 'gi://Meta';
 import Pango from 'gi://Pango';
 import Shell from 'gi://Shell';
@@ -3002,6 +3003,20 @@ export class DesksOverview {
                 Main.activateWindow(window);
         }, clone);
         clone.add_action(click);
+        const pan = new Clutter.PanGesture({required_button: Clutter.BUTTON_PRIMARY,
+            min_n_points: 1, max_n_points: 1, begin_threshold: 8 * unit()});
+        pan.connectObject('may-recognize', () => this._half === half && !half.pending &&
+            !this._snapAction && !!half.clone && Main.overview.visibleTarget, 'recognize', () => {
+            if (half.dragLater)
+                return;
+            // Let recognition cancel the click before destroying the clone.
+            half.dragLater = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
+                half.dragLater = 0;
+                this._dragHalfWindowOut(half, pan);
+                return GLib.SOURCE_REMOVE;
+            });
+        }, clone);
+        clone.add_action(pan);
         Main.layoutManager.overviewGroup.add_child(clone);
         this._snapTrace?.trace.mark('half.clone');
         this._announceHalfSetup();
@@ -3017,6 +3032,30 @@ export class DesksOverview {
             easeActor(clone, {opacity: 255, duration: SNAP_OUTLINE_TIME,
                 onComplete: this._snapTrace ? () => this._traceHalfSettled() : undefined}, STANDARD_DECELERATE);
         }
+    }
+
+    _dragHalfWindowOut(half, pan) {
+        const {window} = half;
+        if (this._half !== half || pan.state !== Clutter.GestureState.RECOGNIZING || !window.get_compositor_private() ||
+            !Main.overview.visibleTarget)
+            return;
+        // The first point: a later touch can join the gesture before this runs.
+        const event = pan.get_point_event(0);
+        const sprite = global.stage.get_context().get_backend().get_sprite(global.stage, event);
+        // Another held button keeps the sequence alive after primary is released.
+        if (sprite.get_role() === Clutter.SpriteRole.POINTER &&
+            !(global.get_pointer()[2] & Clutter.ModifierType.BUTTON1_MASK))
+            return;
+        const time = event.get_time();
+        const [x, y] = event.get_coords();
+        this._instantHalfExit = true;
+        Main.activateWindow(window, time);
+        if (Main.overview.visible) {
+            if (!Main.overview.closing)
+                this._instantHalfExit = false;
+            return;
+        }
+        window.begin_grab_op(Meta.GrabOp.MOVING, sprite, time, new Graphene.Point({x, y}));
     }
 
     _hideHalfActor(actor) {
@@ -3078,6 +3117,10 @@ export class DesksOverview {
         if (!half)
             return;
         this._half = null;
+        if (half.dragLater) {
+            global.compositor.get_laters().remove(half.dragLater);
+            half.dragLater = 0;
+        }
         this._syncHalfSessionBars();
         this._pauseHalfClips(Main.overview.visibleTarget);
         global.stage.disconnectObject(half);

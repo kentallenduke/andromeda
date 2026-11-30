@@ -7,6 +7,77 @@ const read = name => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
 Math.clamp ??= (value, min, max) => Math.max(min, Math.min(max, value));
 const source = read('features/appDrawer.js');
 {
+    const stage = {x1: 0, y1: 0, x2: 1600, y2: 1000};
+    const sheet = {x1: 760, y1: 840, x2: 1030, y2: 990};
+    class Widget {
+        relayouts = 0;
+        has_allocation() { return !this.relayoutPending; }
+        queue_relayout() { this.relayouts++; this.relayoutPending = true; }
+        get_children() { return [{pick: context => context.log_pick(sheet, sheet)}]; }
+        vfunc_pick(context) { context.log_pick(stage, this); }
+    }
+    const rootSource = source.slice(source.indexOf('const DrawerRoot ='), source.indexOf('const DrawerAppCaption ='));
+    const DrawerRoot = new Function('GObject', 'St', `${rootSource}\nreturn DrawerRoot;`)(
+        {registerClass: klass => klass}, {Widget});
+    const root = new DrawerRoot();
+    const newBar = box => ({visible: true, box, signals: new Map(), connectObject(...args) {
+        assert.equal(args.pop(), root);
+        for (let i = 0; i < args.length; i += 2)
+            this.signals.set(args[i], args[i + 1]);
+    }, disconnectObject(owner) {
+        assert.equal(owner, root);
+        this.signals.clear();
+    }, pick(context) {
+        if (this.visible)
+            context.log_pick(this.box, this);
+    }});
+    const picks = (x, y, box) => x >= box.x1 && x < box.x2 && y >= box.y1 && y < box.y2;
+    // The stage picks the bars first (they are stacked below the root); the last record wins.
+    const pick = (x, y, bars) => {
+        let hit = null;
+        const context = {log_pick(box, actor) {
+            if (picks(x, y, box))
+                hit = actor;
+        }};
+        for (const bar of bars)
+            bar.pick(context);
+        root.vfunc_pick(context);
+        return hit;
+    };
+    const bar = newBar({x1: 799, y1: 920, x2: 1600, y2: 970});
+    const otherBar = newBar({x1: 0, y1: 950, x2: 700, y2: 1000});
+    const topBar = newBar({x1: 0, y1: 0, x2: 1600, y2: 32});
+    const all = [topBar, bar, otherBar];
+    assert.equal(pick(1200, 945, all), root, 'without a pass-through list the root covers the bars');
+    assert.equal(pick(820, 945, all), sheet);
+    root.setPassThrough(all);
+    assert.equal(root.relayouts, 1, 'changing drawer pick geometry repicks a stationary pointer');
+    root.setPassThrough([...all]);
+    assert.equal(root.relayouts, 1, 'the same list changes nothing');
+    for (const [x, y] of [[799, 920], [820, 945], [1599, 969]])
+        assert.equal(pick(x, y, all), bar, 'the taskbar wins even under the moving sheet');
+    assert.equal(pick(100, 960, all), otherBar, "another monitor's taskbar keeps its first press");
+    assert.equal(pick(1500, 10, all), topBar, 'a top bar under the root keeps its press');
+    for (const [x, y, expected] of [[500, 945, root], [798, 945, sheet], [820, 919, sheet], [820, 970, sheet]])
+        assert.equal(pick(x, y, all), expected, 'the scrim area and sheet keep picking outside the bars');
+
+    bar.visible = false;
+    root.relayoutPending = false;
+    bar.signals.get('notify::visible')();
+    assert.equal(root.relayouts, 2);
+    assert.equal(pick(820, 945, all), sheet, 'a hidden taskbar restores the drawer pick');
+    const replacement = newBar({x1: 0, y1: 0, x2: 64, y2: 1000});
+    root.setPassThrough([replacement]);
+    assert(!bar.signals.size && !otherBar.signals.size && !topBar.signals.size);
+    assert.equal(pick(100, 960, [replacement, otherBar]), root, 'a rebuilt list releases the old bars');
+    assert.equal(pick(63, 945, [replacement]), replacement, 'the side rail is picked above the root');
+    assert.equal(root.relayouts, 2, 'a pending allocation already schedules a repick');
+    replacement.signals.get('destroy')();
+    replacement.pick = () => assert.fail('a destroyed bar is never picked');
+    assert.equal(pick(63, 945, []), root, 'destroying the rail restores the drawer pick');
+    console.log('app drawer: bars picked above the root and moving sheet PASS');
+}
+{
     const methods = ['_queueRefresh', '_buildGrid', '_refreshAppData', '_syncAppButton', '_updateScrollSections',
         '_providerKey', '_reloadProviders'].map(name => source.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]);
     const idles = new Map();
@@ -142,19 +213,47 @@ console.log('app drawer: installed-change actor reuse, app addition/removal and 
         }
     }
 }
-const methods = ['open', 'close', '_stopAnimation', '_animate', '_setOpenProgress', 'endGesture',
+const methods = ['open', 'close', 'disable', '_prepareOpen', '_onGrabRevoked', '_setWindowsHiddenFromPick', '_releaseGrab',
+    '_capturedEvent', '_setLauncherMonitor', '_hide', '_stopAnimation', '_animate', '_setOpenProgress', 'endGesture',
     '_handleEvent', '_handlePress', '_cancelHandleDrag', '_clipSheet', '_setSheetTranslation', '_setGestureProgress', '_prepareSurface', '_finishSurfaceWarm', '_releaseSurface', '_waitForPaint']
     .map(name => source.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]).join('\n');
 const {cubicBezier} = new Function(`${read('lib/easing.js').replace(/^import .*;\n/gm, '').replace(/^export /gm, '')}\nreturn {cubicBezier};`)();
 const curves = source.slice(source.indexOf('const standard ='), source.indexOf('// Clutter smooth-scroll'));
-const paints = new Map(), laters = new Map(), timers = new Map();
+const paints = new Map(), laters = new Map(), timers = new Map(), idles = new Map();
 let nextId = 1;
+let unredirectHolds = 0;
+const disconnectObject = () => {};
+class Actor {
+    constructor(parent = null, reactive = false) {
+        this.parent = parent;
+        this.reactive = reactive;
+    }
+    get_parent() { return this.parent; }
+    contains(actor) {
+        for (let parent = actor; parent; parent = parent.get_parent()) {
+            if (parent === this)
+                return true;
+        }
+        return false;
+    }
+}
+class BoxPointer extends Actor {}
+class Button extends Actor {}
+class PanelMenuButton extends Actor {}
+const uiGroup = new Actor();
+const inputPanel = new Actor();
+const inputPanelKey = new Actor(inputPanel, true);
+const compositor = {get_laters: () => later, disable_unredirect: () => unredirectHolds++,
+    enable_unredirect: () => assert(unredirectHolds-- > 0),
+    get_input_panel_group: () => inputPanel};
 const stage = {connect(_signal, call) { const id = nextId++; paints.set(id, call); return id; },
-    disconnect(id) { paints.delete(id); }, queue_redraw() {}};
+    disconnect(id) { paints.delete(id); }, disconnectObject, queue_redraw() {},
+    connectObject(_signal, callback) { this.capture = callback; },
+    get_grab_actor: () => grabs.at(-1)?.actor, get_event_actor: event => event.actor};
 const later = {add(_type, call) { const id = nextId++; laters.set(id, call); return id; },
     remove(id) { laters.delete(id); }};
 const settings = {enable_animations: true, slow_down_factor: 1, drag_threshold: 8};
-const st = {Settings: {get: () => settings}, ReducedMotion: {REDUCE: 1}};
+const st = {Button, Settings: {get: () => settings}, ReducedMotion: {REDUCE: 1}};
 class Timeline {
     constructor(options) { Object.assign(this, options); this.signals = new Map(); this.elapsed = 0; }
     connectObject(...args) {
@@ -171,27 +270,67 @@ class Timeline {
     complete() { this.signals.get('completed')(); }
 }
 stage.grab = () => ({connectObject() {}, disconnectObject() {}, is_revoked: () => false, dismiss() { this.dismissed = true; }});
-const eventTypes = {MOTION: 1, BUTTON_RELEASE: 2, KEY_PRESS: 3};
-const main = {sessionMode: {currentMode: 'user'}, layoutManager: {primaryIndex: 0}, popModal() {}};
+const eventTypes = {MOTION: 1, BUTTON_RELEASE: 2, KEY_PRESS: 3, BUTTON_PRESS: 4, TOUCH_BEGIN: 5, SCROLL: 6,
+    TOUCH_END: 7, TOUCH_CANCEL: 8};
+const cl = {Timeline, EventType: eventTypes, ModifierType: {BUTTON1_MASK: 1}, BUTTON_PRIMARY: 1,
+    KEY_Escape: 27, EVENT_STOP: true, EVENT_PROPAGATE: false};
+const grabs = [];
+const main = {uiGroup, sessionMode: {currentMode: 'user', disconnectObject}, overview: {hide() {}, disconnectObject},
+    layoutManager: {primaryIndex: 0, findIndexForActor: () => 0, disconnectObject},
+    pushModal(actor) {
+        const previous = grabs.at(-1);
+        const grab = {actor, is_revoked() { return grabs.at(-1) !== this; },
+            connectObject(_signal, notify) { this.notify = notify; }, disconnectObject() { this.notify = null; }};
+        if (!previous)
+            compositor.disable_unredirect();
+        grabs.push(grab);
+        previous?.notify?.(previous);
+        return grab;
+    },
+    popModal(grab) {
+        assert(grabs.includes(grab));
+        const wasActive = grabs.at(-1) === grab;
+        grabs.splice(grabs.indexOf(grab), 1);
+        if (!grabs.length)
+            compositor.enable_unredirect();
+        else if (wasActive)
+            grabs.at(-1).notify?.(grabs.at(-1));
+    }};
+const topBar = new Actor(uiGroup, true);
+const statusButton = new PanelMenuButton(topBar, true);
+const pillButton = new Button(topBar, true);
+const topBarActor = () => topBar;
+const windowGroups = Array.from({length: 2}, () => ({
+    hidden: false, changes: [], queue_relayout() { this.changes.push(this.hidden); },
+}));
+const shell = {ActionMode: {NORMAL: 1}, util_set_hidden_from_pick(group, hidden) {
+    assert.notEqual(group.hidden, hidden, 'change pickability only once on each transition');
+    group.hidden = hidden;
+}};
+const shellGlobal = {stage, compositor, display: {disconnectObject},
+    window_group: windowGroups[0], top_window_group: windowGroups[1]};
 const tokens = {STANDARD: [0.2, 0, 0, 1], EMPHASIZED_ACCELERATE: [0.3, 0, 0.8, 0.15]};
 const Drawer = new Function('St', 'Clutter', 'Meta', 'GLib', 'global', 'Main', 'motionTime', 'adjustAnimationTime',
-    'cubicBezier', 'STANDARD', 'EMPHASIZED_ACCELERATE', 'setTimelineBezier', 'EMPHASIZED_DECELERATE',
-    `${curves}\nreturn class {${methods}};`)(st, {Timeline, EventType: eventTypes, ModifierType: {BUTTON1_MASK: 1}, BUTTON_PRIMARY: 1,
-    EVENT_STOP: true, EVENT_PROPAGATE: false}, {LaterType: {BEFORE_REDRAW: 0}}, {
+    'cubicBezier', 'STANDARD', 'EMPHASIZED_ACCELERATE', 'setTimelineBezier', 'EMPHASIZED_DECELERATE', 'Shell', 'topBarActor',
+    'disconnectShellStyle', 'flushPendingMenus', 'BoxPointer', 'PanelMenu',
+    `${curves}\nreturn class {${methods}};`)(st, cl, {LaterType: {BEFORE_REDRAW: 0}}, {
         timeout_add(_priority, delay, callback) {
             assert.equal(delay, 250);
             const id = nextId++; timers.set(id, callback); return id;
         },
-        source_remove(id) { assert(timers.delete(id), 'remove a live paint deadline'); },
+        idle_add(_priority, callback) { const id = nextId++; idles.set(id, callback); return id; },
+        source_remove(id) { assert(timers.delete(id) || idles.delete(id), 'remove a live source'); },
     },
-    {stage, compositor: {get_laters: () => later}}, main, Math.round,
+    shellGlobal, main, Math.round,
     ms => ms * settings.slow_down_factor, cubicBezier, tokens.STANDARD, tokens.EMPHASIZED_ACCELERATE,
-    (timeline, ...curve) => { timeline.curve = curve; }, [0.05, 0.7, 0.1, 1]);
+    (timeline, ...curve) => { timeline.curve = curve; }, [0.05, 0.7, 0.1, 1], shell, topBarActor, () => {}, () => {},
+    BoxPointer, {Button: PanelMenuButton});
 const paint = () => { for (const call of [...paints.values()]) call(); };
 const redraw = () => { for (const [id, call] of [...laters]) { laters.delete(id); call(); } };
 function drawer(progress = 1) {
     const d = new Drawer();
     Object.assign(d, {_enabled: true, isOpen: true, _shiftRange: 800, _openProgress: progress,
+        launcherMonitor: 0, _extension: {_features: new Map()},
         _warmTranslation: null,
         _surface: {enabled: false, setAlpha(value) { this.alpha = value; }},
         _panel: {opacity: 255}, _sheetMotion: {translation_y: (1 - progress) * 800},
@@ -223,10 +362,184 @@ for (const factor of [0.5, 1, 4]) {
     assert(Math.abs(d._sheetMotion.translation_y - (initial[0] + (800 - initial[0]) * progress)) < 1e-10);
     assert(Math.abs(d._openProgress - 0.72 * (1 - progress)) < 1e-12);
     assert.equal(d._scrim.opacity, Math.round(255 * d._openProgress));
+    assert.equal(d.launcherMonitor, 0, 'the launcher reveals the bars through the close animation');
+    assert.equal(unredirectHolds, 1, 'the closing sheet keeps scanout inhibited');
     timeline.complete();
     assert(!d._actor.visible && !d._timeline && d._openProgress === 0);
+    assert.equal(d.launcherMonitor, -1, 'hiding the sheet ends the reveal');
+    assert.equal(unredirectHolds, 0, 'the closing sheet releases the hold');
 }
 settings.slow_down_factor = 1;
+{
+    const drainIdles = () => {
+        for (const [id, callback] of [...idles]) {
+            idles.delete(id);
+            callback();
+        }
+    };
+    const open = () => {
+        const d = drawer();
+        delete d._prepareOpen;
+        d.isOpen = false;
+        Object.assign(d, {_windowsHiddenFromPick: false, launcherMonitor: -1, _syncSearchState() {}, _position() {},
+            syncStacking() {}, _entry: {get_text: () => '', grab_key_focus() {}}, _scroll: {vadjustment: {}}});
+        Object.assign(d._actor, {show() { this.visible = true; }, contains: () => false});
+        Object.assign(d._panel, {get_transformed_position: () => [20, 30], get_transformed_size: () => [400, 500]});
+        const start = source.indexOf("        global.stage.connectObject('captured-event'");
+        const end = source.indexOf("        Main.layoutManager.connectObject('monitors-changed'", start);
+        new Function('Main', 'global', 'Clutter', source.slice(start, end)).call(d, main, shellGlobal, cl);
+        for (const group of windowGroups)
+            group.changes.length = 0;
+        const baseline = unredirectHolds;
+        d.open();
+        assert(d.isOpen && stage.get_grab_actor() === stage);
+        assert.equal(unredirectHolds, baseline + 1, 'open holds unredirect through pushModal');
+        for (const group of windowGroups)
+            assert.deepEqual(group.changes, [true], 'both window groups leave pick and queue a relayout');
+        paint(); redraw();
+        d._timeline.complete();
+        return d;
+    };
+    const checkRestored = () => {
+        for (const group of windowGroups) {
+            assert(!group.hidden);
+            assert.deepEqual(group.changes, [true, false], 'both groups restore pick and queue a relayout once');
+        }
+    };
+    const disable = d => {
+        for (const name of ['_appInfoMonitor', '_settings', '_backgroundGroup', '_themeContext', '_appSystem',
+            '_searchSettings', '_parentalControls', '_clearIcon', '_handleBand'])
+            d[name] = {disconnectObject};
+        for (const name of ['_panelKeywords', '_appButtons', '_backgroundActors', '_providerResults', '_resultRows',
+            '_resultSections', '_foreignSettings'])
+            d[name] = new Map();
+        d._entry.clutter_text = {disconnectObject};
+        d._resultButtons = [];
+        d._searchDataCancellable = {cancel() {}};
+        d._webSuggestionsClient = {destroy() {}};
+        for (const actor of [d._actor, d._wheelScroll, d._fastScroller])
+            Object.assign(actor, {destroy() {}, disconnectObject});
+        d.disable();
+    };
+
+    const baseline = unredirectHolds;
+    const d = open();
+    d.close();
+    checkRestored();
+    assert(d._closingUnredirect && d._actor.visible && !grabs.length);
+    assert.equal(unredirectHolds, baseline + 1, 'the closing hold replaces the modal hold');
+    paint(); redraw();
+    d._timeline.complete();
+    assert(!d._closingUnredirect && !d._actor.visible);
+    assert.equal(unredirectHolds, baseline, 'open and animated close balance unredirect');
+
+    const revoked = open();
+    const foreign = main.pushModal({});
+    drainIdles();
+    assert(!revoked.isOpen && !revoked._actor.visible);
+    checkRestored();
+    main.popModal(foreign);
+    assert.equal(unredirectHolds, baseline, 'a revoked drawer releases its modal hold');
+
+    const disabled = open();
+    disabled._barTouch = {slot: 0, device: {}};
+    disable(disabled);
+    assert.equal(disabled._barTouch, null, 'disabling clears any pending bar touch');
+    checkRestored();
+    assert.equal(unredirectHolds, baseline, 'disabling an open drawer releases its modal hold');
+
+    const closing = open();
+    closing.close();
+    paint(); redraw();
+    assert(closing._timeline.playing && closing._closingUnredirect);
+    disable(closing);
+    checkRestored();
+    assert(!closing._timeline && !closing._closingUnredirect);
+    assert.equal(unredirectHolds, baseline, 'disabling mid-close releases the closing hold');
+
+    const press = (actor, x = 10, y = 10, type = eventTypes.BUTTON_PRESS) =>
+        ({actor, type: () => type, get_coords: () => [x, y]});
+    const popupItem = fields => new Actor(new Actor(Object.assign(new BoxPointer(uiGroup), fields)), true);
+    const escape = {type: () => eventTypes.KEY_PRESS, get_key_symbol: () => cl.KEY_Escape, get_state: () => 0};
+    const pill = new Actor(), icon = new Actor();
+    const taskbar = {getBarActor: () => ({contains: actor => actor === pill || actor === icon,
+        launcher: {contains: actor => actor === pill}}), getPreviewsActor: () => null, setLauncherExpanded() {}};
+    {
+        const d = open();
+        d._taskbar = taskbar;
+        d._warmTranslation = 800;
+        assert.equal(stage.capture(stage, press(pill, 100, 200)), cl.EVENT_PROPAGATE);
+        assert(d.isOpen, 'the launcher pill handles its own toggle during opening');
+        d._warmTranslation = null;
+        assert.equal(stage.capture(stage, press(icon, 100, 200)), cl.EVENT_PROPAGATE);
+        assert(!d.isOpen, 'an icon press closes the drawer even inside the moving sheet bounds');
+        d.close(false);
+        checkRestored();
+    }
+    {
+        const d = open();
+        d._taskbar = taskbar;
+        const touchscreen = {};
+        const touch = (type, actor = icon, slot = 0, device = touchscreen) => {
+            assert.equal(stage.capture(stage, {...press(actor, 100, 200, type),
+                get_source_device: () => device, get_event_sequence: () => ({get_slot: () => slot})}), cl.EVENT_PROPAGATE);
+        };
+        touch(eventTypes.TOUCH_BEGIN, pill);
+        touch(eventTypes.TOUCH_END, pill);
+        assert(d.isOpen, 'the launcher pill handles its own touch');
+        touch(eventTypes.TOUCH_BEGIN);
+        assert(d.isOpen && d.launcherMonitor === 0, 'the launcher keeps the bar revealed for a possible long press');
+        touch(eventTypes.TOUCH_END, icon, 1);
+        touch(eventTypes.TOUCH_END, icon, 0, {});
+        assert(d.isOpen, 'unrelated touches leave the drawer open');
+        touch(eventTypes.TOUCH_CANCEL);
+        touch(eventTypes.TOUCH_END);
+        assert(d.isOpen, 'cancelling forgets the pending bar touch');
+        touch(eventTypes.TOUCH_BEGIN);
+        touch(eventTypes.TOUCH_END, null);
+        assert(!d.isOpen, 'ending the matching bar touch closes the drawer even away from the bar');
+        d.close(false);
+        checkRestored();
+    }
+    const outsidePresses = [
+        [escape, 'Escape'],
+        [press(new Actor(uiGroup, true)), 'an outside press'],
+        [press(popupItem({_sourceActor: statusButton, _delegate: {sourceActor: statusButton}})), 'an unrelated popup press'],
+        [press(topBar), 'an empty top-bar press'],
+        [press(new Actor(topBar), 100, 200), 'a press on a non-reactive top-bar box within the sheet bounds'],
+        [press(new Actor(new Button(topBar), true)), 'a press within a non-reactive top-bar button'],
+    ];
+    for (const [event, description] of outsidePresses) {
+        const drawer = open();
+        drawer._taskbar = {getBarActor: () => null, getPreviewsActor: () => null, setLauncherExpanded() {}};
+        const capture = event => stage.capture(stage, event);
+        assert.equal(capture(press(new Actor(statusButton, true))), cl.EVENT_PROPAGATE, 'a status item gets its press');
+        drawer._warmTranslation = 800;
+        assert.equal(capture(press(pillButton, 100, 200)), cl.EVENT_PROPAGATE,
+            'a top-bar pill under the root gets its press before the warm and bounds checks');
+        drawer._warmTranslation = null;
+        assert.equal(capture(press(inputPanelKey)), cl.EVENT_PROPAGATE);
+        assert(drawer.isOpen, 'an on-screen keyboard press outside the sheet stays with the keyboard');
+        assert.equal(capture(press(popupItem({_sourceActor: inputPanelKey}))), cl.EVENT_PROPAGATE);
+        assert(drawer.isOpen, 'a keyboard BoxPointer item press keeps the drawer open');
+        assert.equal(capture(press(popupItem({_delegate: {sourceActor: inputPanelKey}}),
+            10, 10, eventTypes.TOUCH_BEGIN)), cl.EVENT_PROPAGATE);
+        assert(drawer.isOpen, 'a keyboard menu item tap keeps the drawer open');
+        const popup = main.pushModal({_delegate: {sourceActor: statusButton}});
+        drainIdles();
+        assert(drawer.isOpen && windowGroups.every(group => group.hidden));
+        assert.equal(capture(escape), cl.EVENT_PROPAGATE, 'the popup handles Escape while it holds the grab');
+        main.popModal(popup);
+        assert(drawer.isOpen && stage.get_grab_actor() === stage);
+        assert.equal(capture(event), cl.EVENT_STOP, `the drawer consumes ${description}`);
+        assert(!drawer.isOpen, `${description} closes the drawer after the modal popup closes`);
+        drawer.close(false);
+        checkRestored();
+        assert.equal(unredirectHolds, baseline);
+    }
+    assert.equal(paints.size + laters.size + timers.size + idles.size + grabs.length, 0);
+    console.log('app drawer: modal pick, unredirect cleanup, keyboard popups, top-bar input and grab recovery PASS');
+}
 {
     const d = drawer();
     d.isOpen = false;
@@ -281,6 +594,7 @@ for (const phase of ['paint', 'later', 'running']) {
         d.close(false);
         assert(!d._surface.enabled && d._warmTranslation === null && !d._afterPaint);
         assert.equal(paints.size + laters.size + timers.size, 0);
+        assert.equal(unredirectHolds, 0, 'interrupting a close releases its hold');
     }
 }
 for (const reduced of [false, true]) {

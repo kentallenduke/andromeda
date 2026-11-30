@@ -172,3 +172,61 @@ User: "revise spec 92 and keep the exception on. Do the same for email web apps 
   their phone hides sign-in codes from KDE Connect; they can allow it with the `adb … appops set … allow` command
   above (USB debugging needed once), which lets KDE Connect, and so this computer, read those codes. `ignore` instead
   of `allow` undoes it. Never mention it in setup or in the Shell UI.
+
+## Rev 2 (2026-11-29): lowercase codes after an explicit introducer
+
+User: "The code detection … that finds the code in an email from phone link notifications isn't working … the walmart
+notification that has the return code on it. There should be a chip in there that says 'Copy [code]'."
+
+**What we measured.** A Walmart.com return email reached the Shell through Phone Link (Gmail on the phone) with
+its whole text. The code sat on its own line as `Return Code: ` followed by eight lowercase letters and digits
+(shape `0000aaaa`), below an `Order number:` line, a price and a date. `findCode` returned `null`: the code word
+and the `Code:` introducer matched, but Behavior 2 only takes letter-and-digit codes in uppercase. The same body
+with the code uppercased gave the code.
+
+**Changes to Behavior:**
+
+1. **Case-sensitive codes.** Step 2 gains a candidate kind: 6–10 characters of `A–Z`, `a–z` and `0–9`, with at
+   least one letter and at least two digits, that has at least one lowercase letter. It counts **only** when it
+   comes right after an explicit introducer from step 4 (`code is`, `code:`, `passcode is`, `PIN is`, `PIN:`,
+   `security code is`, `security code:`; any words before the code word are allowed, so `Return Code:` and `Your
+   login code is` both qualify) or right before `is your` / `is the`. Anywhere else, it isn't a candidate at all
+   (it doesn't make a tie and doesn't change which other candidate wins). All-uppercase letter-and-digit codes
+   keep the Rev 0 rule unchanged.
+2. **Copy as written.** The chip label and the copied text keep the code's case (`Copy 0919aegp`; never
+   uppercased). Such codes are often case-sensitive.
+3. Step 3 (not codes) and step 4 (choosing) apply to these candidates as to any other. A promo, discount,
+   coupon, gift card or referral code never introduces one (`Promo code: save20now` → `null`).
+4. **Promo codes are never candidates** (any kind, uppercase and digits too). Drop a candidate, before choosing,
+   when a promo phrase (the step 1 list: `promo code`, `discount code`, `coupon code`, `gift card code`,
+   `referral code`, also with `codes`) comes right before it with only `:`, `is` or spaces between, or when it is
+   followed by `is your` / `is the` and the next code word after it, counting promo phrases, is a promo phrase.
+   So `save20now is your promo code. Confirm at checkout.` → `null`, and `SAVE20NOW is your promo code. Your
+   sign-in code is 482913.` → 482913 (the promo code no longer ties with the real one).
+5. **Quotes.** A candidate in matching quotes (`"…"`, `'…'`, `“…”`, `‘…’`) is read as if the quotes weren't
+   there for the introducer, `is your` / `is the` and promo checks; the copied value never includes them. So
+   `Your login code is "a7Bq92"` → `a7Bq92` and `Promo code: "SAVE20NOW". Confirm at checkout.` → `null`.
+6. **Long numbers start and end at a token edge.** The step 3 "run of digit groups with more than 10 digits" never
+   starts or ends inside a token that has letters: `Return Code: ab12345678 123 items available` → `ab12345678`
+   (and the same with `AB12345678`).
+
+**Code and tests:**
+- `lib/copyCode.js` only; `features/copyCode.js` needs no change. Keep it pure and in the file's idiom.
+- `tools/copy-code-test.js` adds (all text made up; never paste a real email into the repo):
+  - code: a Walmart-shaped return body (title "Walmart.com"; body lines "Drop off your return in-store by Tue,
+    Dec 29", "Return Initiated: [Example Jeans]", a line of `U+200C` + space pairs, "Order number:
+    2000000-12345678", "Show the return barcode on your phone.", "Return Code: 4821kqzm", "1 item to return",
+    "Paypal", "$19.99") → `4821kqzm`; "Your login code is a7Bq92" → `a7Bq92`; "x9k2m4 is your verification code"
+    → `x9k2m4`; "Your code: 7KQ2M9" still → `7KQ2M9`;
+  - `null`: "Use code a1b2c3 at checkout" (no introducer); "Promo code: save20now"; "Your code is ready, file
+    report2026v1 attached" (not right after the introducer); "Verify with mp3player42" (no introducer).
+  - with the existing cases: "Your code is 482913, ref ab12cd34" still → 482913 (the lowercase token has no
+    introducer, so no tie).
+  - promo (item 4): "save20now is your promo code. Confirm at checkout." → `null`; "Promo code: save20now is your
+    discount code. Confirm at checkout." → `null`; "save20now is your promo code. Your sign-in code is 482913." →
+    482913; "SAVE20NOW is your promo code. Your sign-in code is 482913." → 482913; "Promo code: SAVE20NOW. Your
+    sign-in code is 482913." → 482913; title "Your sign-in code is 482913" + body "Promo code: save20now is your
+    discount code." → 482913.
+  - quotes and long numbers (items 5–6): `Your login code is "a7Bq92"` → a7Bq92; `Your code is “a7Bq92”.` → a7Bq92;
+    `Promo code: "SAVE20NOW". Confirm at checkout.` → `null`; `Your code is "482913"` still → 482913; `Return Code:
+    ab12345678 123 items available` → ab12345678; `Return Code: AB12345678 123 items available` → AB12345678.

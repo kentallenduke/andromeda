@@ -127,6 +127,8 @@ install_symlink('andromeda-admin', install_dir: libexecdir,
   pointing_to: 'andromeda/andromeda-admin')
 meson.add_install_script(python, '-I', libexecdir / 'andromeda-admin', 'migrate-wifi-direct',
   skip_if_destdir: true)
+meson.add_install_script(python, '-I', libexecdir / 'andromeda-admin', 'refresh-login',
+  skip_if_destdir: true)
 
 if not connect_option.disabled()
   if cargo.found() and have_vendor

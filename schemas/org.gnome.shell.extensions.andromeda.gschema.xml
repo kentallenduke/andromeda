@@ -408,6 +408,10 @@
       <default>true</default>
       <summary>Slide the top bar and taskbar away when a window goes fullscreen</summary>
     </key>
+    <key name="fullscreen-front-window-enabled" type="b">
+      <default>true</default>
+      <summary>Show the top bar and taskbar when a fullscreen app isn't in front or the launcher is open</summary>
+    </key>
     <key name="app-icon-circles" type="b">
       <default>true</default>
       <summary>Circles behind app icons</summary>

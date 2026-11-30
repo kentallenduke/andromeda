@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Try wiggling: live feedback</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 792px; height: 776px; box-sizing: border-box; padding: 48px; display: flex; flex-direction: column; background: {{c.cardBg}}; font-family: Inter, 'Adwaita Sans', system-ui, sans-serif">
+<div data-banner="1" onMouseMove="{{ move }}" style="width: 696px; height: 432px; flex: none; border-radius: 32px; overflow: hidden; background: {{c.surface}}">
+<svg viewBox="0 0 348 216" width="696" height="432" role="img" aria-label="Wiggle your pointer over this banner: one dot fills for each quick turn, and a sparkle blooms when Glint would start" style="display: block">
+<defs>
+<linearGradient id="wt-edge" gradientUnits="userSpaceOnUse" x1="{{e.x1}}" y1="{{e.y1}}" x2="{{e.x2}}" y2="{{e.y2}}">
+<stop offset="0" style="stop-color: {{p.c0}}"></stop>
+<stop offset="0.25" style="stop-color: {{p.c1}}"></stop>
+<stop offset="0.5" style="stop-color: {{p.c2}}"></stop>
+<stop offset="0.75" style="stop-color: {{p.c3}}"></stop>
+<stop offset="1" style="stop-color: {{p.c0}}"></stop>
+</linearGradient>
+<linearGradient id="wt-sp" x1="0" y1="0" x2="1" y2="1">
+<stop offset="0" style="stop-color: {{p.c2}}"></stop>
+<stop offset="0.5" style="stop-color: {{p.c1}}"></stop>
+<stop offset="1" style="stop-color: {{p.c0}}"></stop>
+</linearGradient>
+<radialGradient id="wt-glow" gradientUnits="userSpaceOnUse" cx="174" cy="98" r="70">
+<stop offset="0" style="stop-color: {{p.c1}}; stop-opacity: 0.42"></stop>
+<stop offset="1" style="stop-color: {{p.c1}}; stop-opacity: 0"></stop>
+</radialGradient>
+</defs>
+<circle cx="174" cy="98" r="70" fill="url(#wt-glow)" opacity="{{glowA}}"></circle>
+<g opacity="{{ghostA}}">
+<path d="{{trailD}}" fill="none" stroke="url(#wt-edge)" opacity="{{trailA}}" style="stroke-width: 3; stroke-linecap: round; stroke-linejoin: round"></path>
+<g transform="translate({{gx}} {{gy}}) scale(1.2) translate(-1.5 -4.2)">
+<path d="M1.5 4.89V19.7Q1.5 20.62 2.33 20.07L5.73 16.94L8.12 22.28Q8.49 23.01 9.23 22.64L10.7 22Q11.44 21.63 11.07 20.9L8.68 15.74H13.09Q14.1 15.74 13.37 14.92L2.6 4.34Q1.5 3.6 1.5 4.89Z" fill="#1b1b1f" stroke="#ffffff" style="stroke-width: 1.6; stroke-linejoin: round; paint-order: stroke"></path>
+</g>
+</g>
+<g transform="{{k0.t}}" opacity="{{k0.a}}">
+<circle cx="0" cy="0" r="5" fill="none" stroke="{{c.onVar}}" opacity="0.5" style="stroke-width: 1.5"></circle>
+<circle cx="0" cy="0" r="5.75" fill="url(#wt-sp)" opacity="{{k0.f}}"></circle>
+<circle cx="0" cy="0" r="5.75" fill="none" stroke="#000000" opacity="{{k0.h}}" style="stroke-width: 1"></circle>
+</g>
+<g transform="{{k1.t}}" opacity="{{k1.a}}">
+<circle cx="0" cy="0" r="5" fill="none" stroke="{{c.onVar}}" opacity="0.5" style="stroke-width: 1.5"></circle>
+<circle cx="0" cy="0" r="5.75" fill="url(#wt-sp)" opacity="{{k1.f}}"></circle>
+<circle cx="0" cy="0" r="5.75" fill="none" stroke="#000000" opacity="{{k1.h}}" style="stroke-width: 1"></circle>
+</g>
+<g transform="{{k2.t}}" opacity="{{k2.a}}">
+<circle cx="0" cy="0" r="5" fill="none" stroke="{{c.onVar}}" opacity="0.5" style="stroke-width: 1.5"></circle>
+<circle cx="0" cy="0" r="5.75" fill="url(#wt-sp)" opacity="{{k2.f}}"></circle>
+<circle cx="0" cy="0" r="5.75" fill="none" stroke="#000000" opacity="{{k2.h}}" style="stroke-width: 1"></circle>
+</g>
+<g transform="{{k3.t}}" opacity="{{k3.a}}">
+<circle cx="0" cy="0" r="5" fill="none" stroke="{{c.onVar}}" opacity="0.5" style="stroke-width: 1.5"></circle>
+<circle cx="0" cy="0" r="5.75" fill="url(#wt-sp)" opacity="{{k3.f}}"></circle>
+<circle cx="0" cy="0" r="5.75" fill="none" stroke="#000000" opacity="{{k3.h}}" style="stroke-width: 1"></circle>
+</g>
+<g transform="{{k4.t}}" opacity="{{k4.a}}">
+<circle cx="0" cy="0" r="5" fill="none" stroke="{{c.onVar}}" opacity="0.5" style="stroke-width: 1.5"></circle>
+<circle cx="0" cy="0" r="5.75" fill="url(#wt-sp)" opacity="{{k4.f}}"></circle>
+<circle cx="0" cy="0" r="5.75" fill="none" stroke="#000000" opacity="{{k4.h}}" style="stroke-width: 1"></circle>
+</g>
+<g transform="{{k5.t}}" opacity="{{k5.a}}">
+<circle cx="0" cy="0" r="5" fill="none" stroke="{{c.onVar}}" opacity="0.5" style="stroke-width: 1.5"></circle>
+<circle cx="0" cy="0" r="5.75" fill="url(#wt-sp)" opacity="{{k5.f}}"></circle>
+<circle cx="0" cy="0" r="5.75" fill="none" stroke="#000000" opacity="{{k5.h}}" style="stroke-width: 1"></circle>
+</g>
+<circle cx="174" cy="98" r="{{burstR}}" fill="none" stroke="url(#wt-sp)" opacity="{{burstA}}" style="stroke-width: 2.5"></circle>
+<g transform="translate(174 98) rotate({{br}}) scale({{bs}})">
+<path d="M0 -6.5Q1.04 -1.05 6.5 0Q1.04 1.05 0 6.5Q-1.04 1.05 -6.5 0Q-1.04 -1.05 0 -6.5Z" fill="url(#wt-sp)" stroke="{{c.surface}}" style="stroke-width: 0.8; stroke-linejoin: round; paint-order: stroke"></path>
+</g>
+<rect x="4.5" y="4.5" width="339" height="207" rx="12" fill="none" stroke="url(#wt-edge)" opacity="{{edge2}}" style="stroke-width: 3"></rect>
+<rect x="1.5" y="1.5" width="345" height="213" rx="14.5" fill="none" stroke="url(#wt-edge)" opacity="{{edgeA}}" style="stroke-width: 3"></rect>
+<g opacity="{{chipA}}">
+<rect x="84" y="12" width="180" height="40" rx="20" fill="{{c.high}}"></rect>
+<path d="M102 32 L107 37 L116 27" fill="none" stroke="{{c.on}}" style="stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round"></path>
+<text x="124" y="37" fill="{{c.on}}" style="font-size: 14px">Wiggling detected</text>
+</g>
+</svg>
+</div>
+<p style="margin: 48px 0 32px; font-size: 28px; line-height: 40px; color: {{c.body}}">Quickly move your cursor several times on your screen to test and adjust wiggling sensitivities</p>
+<div style="display: flex; align-items: center; gap: 16px">
+<button type="button" aria-label="Decrease sensitivity" onClick="{{ dec }}" style="width: 88px; height: 88px; flex: none; border: 0; border-radius: 44px; background: transparent; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0">
+<svg viewBox="0 0 48 48" width="48" height="48" aria-hidden="true"><path d="M12 24 H36" fill="none" stroke="{{c.on}}" style="stroke-width: 4; stroke-linecap: round"></path></svg>
+</button>
+<div style="flex: 1 1 0; min-width: 0; height: 88px; display: flex; align-items: center; gap: 12px">
+<div style="flex: {{actFlex}} 1 0px; min-width: 0; height: 32px; border-radius: 16px 4px 4px 16px; background: {{c.primary}}"></div>
+<div style="flex: none; width: 8px; height: 88px; border-radius: 4px; background: {{c.primary}}"></div>
+<div style="flex: {{restFlex}} 1 0px; min-width: 0; height: 32px; border-radius: 4px 16px 16px 4px; background: {{c.sec}}"></div>
+</div>
+<button type="button" aria-label="Increase sensitivity" onClick="{{ inc }}" style="width: 88px; height: 88px; flex: none; border: 0; border-radius: 44px; background: transparent; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0">
+<svg viewBox="0 0 48 48" width="48" height="48" aria-hidden="true"><path d="M12 24 H36 M24 12 V36" fill="none" stroke="{{c.on}}" style="stroke-width: 4; stroke-linecap: round"></path></svg>
+</button>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"sensitivity":{"editor":"int","min":0,"max":3,"step":1,"default":2,"section":"Detector"},"assistant":{"editor":"enum","options":["gemini","chatgpt","claude"],"default":"gemini","section":"Look"},"dark":{"editor":"boolean","default":false,"section":"Look"},"$preview":{"width":792,"height":776}}'>
+class Component extends DCLogic {
+  level() { return this._lvl ?? Math.max(0, Math.min(3, Math.round(this.props.sensitivity ?? 2))); }
+  cfg() {
+    return [{ turns: 6, stroke: 64, ms: 150 }, { turns: 5, stroke: 48, ms: 175 }, { turns: 4, stroke: 32, ms: 200 }, { turns: 3, stroke: 24, ms: 250 }][this.level()];
+  }
+  resetDet() { this._pivot = null; this._tip = null; this._prev = null; this._chain = 0; }
+  componentDidMount() {
+    this._pips = [0, 0, 0, 0, 0, 0];
+    this._chain = 0;
+    this._t0 = performance.now();
+    this._last = this._t0;
+    const tick = now => {
+      const dt = Math.min(100, now - this._last);
+      this._last = now;
+      const L = this.cfg();
+      const hitAge = this._hit == null ? 1e9 : now - this._hit;
+      const live = this._lastT != null && now - this._lastT <= L.ms + 120;
+      const target = hitAge < 1500 ? L.turns : live ? this._chain : 0;
+      for (let i = 0; i < 6; i++)
+        this._pips[i] += ((i < target ? 1 : 0) - this._pips[i]) * Math.min(1, dt / 70);
+      this.setState({ now });
+      this._raf = requestAnimationFrame(tick);
+    };
+    this._raf = requestAnimationFrame(tick);
+  }
+  componentWillUnmount() { cancelAnimationFrame(this._raf); }
+  step(d) {
+    this._lvl = Math.max(0, Math.min(3, this.level() + d));
+    this.resetDet();
+  }
+  onMove(ev) {
+    const box = ev.currentTarget && ev.currentTarget.getBoundingClientRect ? ev.currentTarget
+      : ev.target && ev.target.closest ? ev.target.closest('[data-banner]') : null;
+    if (!box) return;
+    const r = box.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    this.feed((ev.clientX - r.left) / r.width * 348, (ev.clientY - r.top) / r.height * 216, performance.now());
+  }
+  feed(x, y, t) {
+    const L = this.cfg();
+    const gap = this._lastT == null ? 0 : t - this._lastT;
+    this._lastT = t;
+    if (t < (this._cool || 0)) { this.resetDet(); return; }
+    const d2 = (m, k) => (m.x - k.x) * (m.x - k.x) + (m.y - k.y) * (m.y - k.y);
+    const s = { x, y, t }, pivot = this._pivot, tip = this._tip;
+    if (!pivot || gap > L.ms) { this.resetDet(); this._pivot = this._tip = s; return; }
+    if (d2(s, pivot) >= d2(tip, pivot)) { this._tip = s; return; }
+    if (d2(s, tip) < 16) return;
+    const dx = tip.x - pivot.x, dy = tip.y - pivot.y, len = Math.hypot(dx, dy), prev = this._prev;
+    if (len >= L.stroke / 2 && tip.t - pivot.t <= L.ms) {
+      const reverses = prev && (dx * prev.dx + dy * prev.dy) / (len * prev.len) <= -0.5;
+      this._chain = reverses ? this._chain + 1 : 1;
+      this._prev = { dx, dy, len };
+    } else {
+      this._chain = 0;
+      this._prev = null;
+    }
+    this._pivot = tip;
+    this._tip = s;
+    if (this._chain >= L.turns) {
+      this._hit = t;
+      this._cool = t + 1000;
+      this.resetDet();
+    }
+  }
+  bz(x1, y1, x2, y2) {
+    return x => {
+      if (x <= 0) return 0;
+      if (x >= 1) return 1;
+      let lo = 0, hi = 1, t = x;
+      for (let i = 0; i < 20; i++) {
+        const bx = 3 * x1 * t * (1 - t) * (1 - t) + 3 * x2 * t * t * (1 - t) + t * t * t;
+        if (bx < x) lo = t; else hi = t;
+        t = (lo + hi) / 2;
+      }
+      return 3 * y1 * t * (1 - t) * (1 - t) + 3 * y2 * t * t * (1 - t) + t * t * t;
+    };
+  }
+  renderVals() {
+    const pr = this.props, dark = pr.dark ?? false, who = pr.assistant ?? 'gemini';
+    const mounted = !!(this.state && this.state.now);
+    const now = mounted ? this.state.now : 0;
+    const cl = v => Math.max(0, Math.min(1, v));
+    const n = v => Math.round(v * 100) / 100;
+    const std = this.bz(0.2, 0, 0, 1), wig = this.bz(0.3, 0, 0.65, 1), bloom = this.bz(0.05, 0, 0.1, 1);
+    const pal = { gemini: ['#1A73E8', '#4C8DF6', '#7CB4FF', '#3367D6'], chatgpt: ['#FFFFFF', '#E6E6E6', '#F7F7F7', '#CFCFCF'], claude: ['#D97757', '#E8966F', '#C8613F', '#F0A67F'] }[who];
+    const c = dark
+      ? { cardBg: '#282b20', surface: '#12140c', on: '#e4e3d3', high: '#33362b', onVar: '#c7c8b5', body: '#c7c8b5', primary: '#bfcd70', sec: '#454b2b' }
+      : { cardBg: '#e9e9d4', surface: '#fafbe5', on: '#1b1c15', high: '#e3e3ce', onVar: '#46483b', body: '#46483b', primary: '#596400', sec: '#e2e5c2' };
+    const hair = who === 'chatgpt' && !dark ? 0.22 : 0;
+    const L = this.cfg(), N = L.turns, lvl = this.level();
+    const pips = this._pips || [0, 0, 0, 0, 0, 0];
+    const h = mounted && this._hit != null ? now - this._hit : 1e9;
+    const idle = !mounted ? 1e9 : this._lastT == null ? now - this._t0 + 1800 : now - this._lastT;
+
+    const sweep = 20 + 1.75 * L.stroke, xL = 174 - sweep / 2, xR = 174 + sweep / 2;
+    const beat = 180, cycle = N * beat + 1500;
+    const ghost = ms => {
+      const tt = ((ms % cycle) + cycle) % cycle;
+      if (tt >= N * beat) {
+        const endX = N % 2 ? xR : xL;
+        return [endX + (xL - endX) * std(cl((tt - N * beat) / 600)), 96];
+      }
+      const i = Math.floor(tt / beat), t = wig(tt / beat - i);
+      const from = i % 2 ? xR : xL, to = i % 2 ? xL : xR;
+      return [from + (to - from) * t, 96 + (i % 2 ? 4 : -4) * Math.sin(Math.PI * t)];
+    };
+    const tt = ((now % cycle) + cycle) % cycle;
+    const g = ghost(now);
+    let trailD = '';
+    for (let k = 0; k < 12; k++) {
+      const s = ghost(now - Math.min(k * 26, tt));
+      trailD += (k ? ' L' : 'M') + n(s[0]) + ' ' + n(s[1]);
+    }
+    const pip = i => {
+      const v = pips[i];
+      return {
+        t: 'translate(' + n(174 + (i - (N - 1) / 2) * 20) + ' 156) scale(' + n(1 + 0.4 * Math.sin(Math.PI * cl(v))) + ')',
+        a: i < N ? 1 : 0,
+        f: n(cl(v)),
+        h: n(hair * cl(v))
+      };
+    };
+    const bl = bloom(cl(h / 500));
+    const eb = std(cl(h / 600));
+    const a = now / 1000 * Math.PI * 2 / 4;
+    return {
+      c,
+      p: { c0: pal[0], c1: pal[1], c2: pal[2], c3: pal[3] },
+      e: { x1: n(174 - 190 * Math.cos(a)), y1: n(108 - 120 * Math.sin(a)), x2: n(174 + 190 * Math.cos(a)), y2: n(108 + 120 * Math.sin(a)) },
+      move: ev => this.onMove(ev),
+      dec: () => this.step(-1),
+      inc: () => this.step(1),
+      actFlex: lvl, restFlex: 3 - lvl,
+      ghostA: n(h < 1500 ? 0 : 0.55 * cl((idle - 1800) / 500)),
+      gx: n(g[0]), gy: n(g[1]),
+      trailD, trailA: n(tt < N * beat + 120 ? 0.9 : 0.9 * (1 - cl((tt - N * beat - 120) / 200))),
+      k0: pip(0), k1: pip(1), k2: pip(2), k3: pip(3), k4: pip(4), k5: pip(5),
+      bs: n(2.6 * bl * (1 - cl((h - 1250) / 250))), br: n(180 * bl),
+      burstR: n(10 + 54 * eb), burstA: n(h < 600 ? 0.6 * (1 - eb) : 0),
+      glowA: n(cl(h / 300) * (1 - cl((h - 1200) / 300))),
+      edgeA: n(0.8 * cl(h / 300) * (1 - cl((h - 1100) / 400))),
+      edge2: n(0.28 * cl(h / 300) * (1 - cl((h - 1100) / 400))),
+      chipA: n(cl(h / 150) * (1 - cl((h - 1350) / 150)))
+    };
+  }
+}
+</script>
+</body>
+</html>

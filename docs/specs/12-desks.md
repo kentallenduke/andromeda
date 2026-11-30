@@ -2260,3 +2260,66 @@ little jaggy. Also, on the bottom left side on a half split, there's a white are
 3. Checks: `tools/taskbar-geometry-test.js` and `tools/window-tiling-test.js` cover the open-corner rule (lone left
    half: bottom-left only; lone right half: bottom-right only; quarters: outer corner only; side bars: top corner only
    on the area's top, bottom only on its bottom) and the overshoot size and arc at scales 1, 1.667 and 2.
+
+## *Rev 60* Drag the snapped window out to end Snap Assist (user request 2026-11-29)
+User: "when initiating a snap assist, you should be able to drag the snapped window out of its snapped state to end
+the split assist." Until now the snapped window in the half overview only took a click (Rev 51 item 7): to move it
+away the user had to click, wait for the overview to close and then drag its title bar. ChromeOS and Windows 11 both
+let the snapped window be pulled away while the picker is open; the picker ends and the window follows the pointer.
+
+**Behavior.** While the half overview is open (desktop Snap Assist or a snap made inside the overview), pressing the
+snapped window and dragging 8 dp ends the session at once: the overview closes with no animation, the other windows
+are back at their real places, and the snapped window is in an ordinary window move under the same press. From there
+everything is the desktop drag of a half-tiled window (spec 21 / `windowTiling._grabBegin`): after 8 dp more it leaves
+its tile and takes its floating size with the title bar under the pointer; edge and corner snap zones work; a drop on
+an edge half opens Snap Assist again; Esc during the move puts it back on its half with no picker. The drag starts
+anywhere on the snapped window, not only on its title bar (the clone has no title bar of its own, and overview windows
+drag from anywhere). A press released without 8 dp of movement is still a click and closes the overview with the
+window snapped. Mouse buttons other than primary do nothing. A touch drag ends the session and starts the same
+window move, and then gets exactly what a touch drag of a half-tiled window's title bar gets on the desktop today
+(`windowTiling._grabBegin` leaves touchscreen moves to Mutter: no floating-size restore and no Andromeda snap zones);
+changing that is out of scope here.
+
+1. **Gesture.** `_showHalfClone` adds a `Clutter.PanGesture` to the clone beside the existing `ClickGesture`:
+   `required_button: BUTTON_PRIMARY`, one point, `begin_threshold` = `8 × scale_factor` (stage px, as
+   `windowTiling`'s 8 dp), connected with `connectObject(..., clone)`. `may-recognize` returns false unless
+   `this._half === half`, `!half.pending`, `!this._snapAction`, `half.clone` exists and `Main.overview.visibleTarget`.
+   Recognition cancels the click, as in `lib/swipeDismiss.js`.
+2. **Hand-off.** On `recognize`, don't tear anything down inside the gesture's emission: queue one
+   `Meta.LaterType.BEFORE_REDRAW` later stored as `half.dragLater` (removed in `_clearHalfSession`). The later runs
+   `_dragHalfWindowOut(half, pan)`:
+   - return if `this._half !== half`, the gesture is no longer recognizing (released or cancelled within that frame),
+     the window has no compositor actor or the overview is already on its way out (`!visibleTarget`);
+   - read the gesture's **first** point event (a second finger can join before the later runs), its sprite
+     (`backend.get_sprite(global.stage, event)`, as stock `panel.js` `_onWindowDragGestureRecognize`), its time and
+     its stage coordinates;
+   - for a pointer sprite, return if primary is no longer down (`global.get_pointer()` mask): another held button
+     keeps the sequence alive after primary is released, and a move started then has no release to end it;
+   - `this._instantHalfExit = true; Main.activateWindow(window, time);` (the `_pickHalfWindow` reveal path: instant
+     exit, window focused and raised). This clears the session and destroys the clone through `hidden`;
+   - if the overview is still visible after that call, reset `_instantHalfExit` only if the overview isn't hiding, and
+     stop (no move; the window stays snapped, as after a click);
+   - otherwise `window.begin_grab_op(Meta.GrabOp.MOVING, sprite, time, new Graphene.Point({x, y}))`. A false return
+     needs nothing more: the window stays snapped on the desktop.
+   No Andromeda state is kept past this point; `windowTiling` sees `grab-op-begin` and owns the rest.
+3. **No tile change by us.** `_dragHalfWindowOut` never calls `untile`, `move_resize_frame` or changes
+   `state.tile`. The tile is released by `windowTiling._updatePointer` exactly as for a title-bar drag, so the
+   restore size, the anchor under the pointer, Esc and re-snapping can't diverge from the desktop.
+4. **Lifecycle.** `_clearHalfSession` removes `half.dragLater`; the gesture goes with the clone. Nothing new in
+   `disable()` beyond that. The fullscreen and display-change exits (`_hideHalfForDisplayChange`) are unchanged.
+5. **Checks** (probe step `snapAssist`, scales 1, 1.667 and 2; pointer through the virtual device, never warps
+   that skip motion):
+   - Desktop Snap Assist open on the right half, accepted (`!half.pending`): press the clone's center and move 4 dp:
+     still in the session (`_half` set, overview visible). Move to 24 dp from the press: within 500 ms the overview is
+     hidden, `_half` is null, `Main.modalCount` is 0, no clone is left in `overviewGroup`, and `grab-op-begin` fired
+     once for that window with `Meta.GrabOp.MOVING`.
+   - Move 120 dp more toward the middle of the work area: the window's frame has its floating size (not the half
+     rect), `tiling.getTile(window)` is null, and the frame followed the pointer (title bar under it: frame top within
+     48 dp above the pointer, pointer x inside the frame).
+   - Release in the middle: `grab-op-end` fired, the window floats there, no Snap Assist, no divider, no snap
+     preview, no modal; the other windows' frames equal their frames from before the snap.
+   - A second run that drags the clone and releases on the left edge zone ends with the window on the left half and
+     Snap Assist open again for the right half.
+   - Press and release on the clone with no movement still closes the overview with the window snapped (existing).
+   - No JS ERROR, CRITICAL or "already disposed" lines; `disable()` during an open session with a queued later leaves
+     no later behind.

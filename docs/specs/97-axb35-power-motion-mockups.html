@@ -1,0 +1,228 @@
+<title>APU Power Mode Motion</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* Layout: one control strip, then three variant cards, each a real-size top bar over a 6x zoom of the same icon. */
+:root {
+  --bg: #eef0f4; --card: #ffffff; --ink: #1b1d22; --muted: #5d6270; --line: #d9dce4;
+  --accent: #3a5bd9; --accent-ink: #ffffff; --bar: #15171c; --bar-ink: #f3f4f7; --zoom: #f4f5f8;
+  --display: "Space Grotesk", system-ui, sans-serif; --body: "Inter", system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #111318; --card: #1b1e25; --ink: #eceef3; --muted: #9aa0ad; --line: #2c3039;
+  --accent: #8ea6ff; --accent-ink: #0f1424; --bar: #000000; --bar-ink: #f3f4f7; --zoom: #23262e; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #111318; --card: #1b1e25; --ink: #eceef3; --muted: #9aa0ad; --line: #2c3039;
+  --accent: #8ea6ff; --accent-ink: #0f1424; --bar: #000000; --bar-ink: #f3f4f7; --zoom: #23262e; color-scheme: dark }
+body { background: var(--bg); color: var(--ink); font: 14px/1.5 var(--body); }
+.wrap { max-width: 1080px; margin: 0 auto; padding-block: 28px 48px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+h1 { font: 600 26px/1.2 var(--display); margin: 0 0 6px; text-wrap: balance; }
+.lede { color: var(--muted); max-width: 68ch; margin: 0 0 20px; }
+.controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 22px; }
+.seg { display: inline-flex; background: var(--card); border: 1px solid var(--line); border-radius: 999px; padding: 3px; gap: 2px; }
+.seg button { font: 500 13px var(--body); border: 0; background: transparent; color: var(--ink); padding: 7px 14px; border-radius: 999px; cursor: pointer; }
+.seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
+.seg button:focus-visible, .play:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.play { font: 500 13px var(--body); border: 1px solid var(--line); background: var(--card); color: var(--ink); padding: 7px 14px; border-radius: 999px; cursor: pointer; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 16px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.bar { background: var(--bar); color: var(--bar-ink); height: 32px; border-radius: 10px; display: flex; align-items: center; justify-content: flex-end; padding: 0 12px; gap: 14px; }
+.ind { display: inline-flex; align-items: center; gap: 4px; font: 600 13px var(--body); font-variant-numeric: tabular-nums; }
+.bar svg { width: 16px; height: 16px; overflow: visible; }
+.dim { opacity: .9; }
+.zoom { background: var(--zoom); border-radius: 14px; display: grid; place-items: center; padding: 18px 0; color: var(--ink); }
+.zoom svg { width: 112px; height: 112px; overflow: visible; }
+.id { font: 600 12px var(--display); letter-spacing: .06em; text-transform: uppercase; color: var(--accent); }
+.name { font: 600 16px var(--display); margin: 2px 0 4px; }
+.note { color: var(--muted); margin: 0; }
+.note b { color: var(--ink); font-weight: 600; }
+.dur { font: 500 12px var(--body); color: var(--muted); font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) { .rm { display: block; } }
+.rm { display: none; color: var(--muted); font-size: 13px; margin: -10px 0 18px; }
+</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&display=swap">
+
+<div class="wrap">
+  <h1>APU Power top-bar icon: changing mode</h1>
+  <p class="lede">Pick a mode to play the change on all three bars at once. Each card shows the AXB35 Power indicator at real size in the top bar, with a 7x zoom of the same frames below it. The QS tile keeps its current motion unless you choose otherwise.</p>
+  <div class="controls">
+    <div class="seg" role="group" aria-label="Power mode">
+      <button id="m0" data-mode="0" aria-pressed="false">Power saver · 55 W</button>
+      <button id="m1" data-mode="1" aria-pressed="false">Balanced · 85 W</button>
+      <button id="m2" data-mode="2" aria-pressed="true">Performance · 120 W</button>
+    </div>
+    <div class="seg" role="group" aria-label="Speed">
+      <button id="s1" data-speed="1" aria-pressed="true">1x</button>
+      <button id="s4" data-speed="4" aria-pressed="false">4x slower</button>
+    </div>
+    <button class="play" id="cycle">Cycle all six changes</button>
+  </div>
+  <p class="rm">Your system asks for reduced motion, so the page changes icons without playing the motion. Andromeda does the same.</p>
+  <div class="grid" id="grid"></div>
+</div>
+
+<script>
+(() => {
+const NS = 'http://www.w3.org/2000/svg';
+function el(tag, attrs, parent) { const n = document.createElementNS(NS, tag); for (const k in attrs) n.setAttribute(k, attrs[k]); if (parent) parent.appendChild(n); return n; }
+function bez(x1, y1, x2, y2) {
+  const sx = t => 3 * (1 - t) * (1 - t) * t * x1 + 3 * (1 - t) * t * t * x2 + t * t * t;
+  const sy = t => 3 * (1 - t) * (1 - t) * t * y1 + 3 * (1 - t) * t * t * y2 + t * t * t;
+  return x => { if (x <= 0) return 0; if (x >= 1) return 1; let lo = 0, hi = 1, t = x;
+    for (let i = 0; i < 24; i++) { if (sx(t) < x) lo = t; else hi = t; t = (lo + hi) / 2; } return sy(t); };
+}
+const E = { std: bez(0.2, 0, 0, 1), dec: bez(0.05, 0.7, 0.1, 1), acc: bez(0.3, 0, 0.8, 0.15), io: bez(0.4, 0, 0.2, 1), lin: x => x };
+const lerp = (a, b, p) => a + (b - a) * p;
+const prog = (t, a, b, e = E.std) => t <= a ? 0 : t >= b ? 1 : e((t - a) / (b - a));
+function kf(t, f) { if (t <= f[0][0]) return f[0][1];
+  for (let i = 1; i < f.length; i++) { const [t1, v1, e] = f[i]; if (t <= t1) { const [t0, v0] = f[i - 1]; return lerp(v0, v1, (e || E.std)((t - t0) / (t1 - t0))); } }
+  return f[f.length - 1][1]; }
+function tf(node, o = {}) { const { x = 0, y = 0, r = 0, s = 1, cx = 8, cy = 8 } = o; const sx = o.sx ?? s, sy = o.sy ?? s;
+  node.setAttribute('transform', `translate(${x + cx} ${y + cy}) rotate(${r}) scale(${sx} ${sy}) translate(${-cx} ${-cy})`); }
+const op = (node, v) => node.setAttribute('opacity', Math.max(0, Math.min(1, v)).toFixed(3));
+const P = (g, d) => el('path', { d, fill: 'currentColor' }, g);
+
+// Verbatim from lib/qsIconMotion.js (Adwaita power-profile symbolic paths).
+const BAL = [
+    'M3.5 0c-.257812 0-.515625.101562-.707031.292969l-2.5 2.5c-.390625.390625-.390625 1.027343 0 1.414062l2.5 2.5c.386719.390625 1.023437.390625 1.414062 0l2.5-2.5c.386719-.386719.386719-1.023437 0-1.414062l-2.5-2.5C4.011719.101562 3.753906 0 3.5 0m0 1.996094L5.003906 3.5 3.5 5.003906 1.992188 3.5z',
+    'M12.5 0C10.566406 0 9 1.566406 9.003906 3.496094c-.003906 1.933594 1.5625 3.5 3.496094 3.5s3.5-1.566406 3.5-3.5C16 1.566406 14.433594 0 12.5 0m0 1.996094c.828125 0 1.5.671875 1.503906 1.5C14 4.328125 13.328125 5 12.5 5S11 4.328125 11 3.496094c0-.828125.671875-1.5 1.5-1.5',
+    'M7.933594 8.996094c-.335938.019531-.640625.207031-.808594.496094l-2.320312 4c-.386719.667968.089843 1.503906.863281 1.503906H10.3125c.769531 0 1.246094-.835938.863281-1.503906l-2.320312-4c-.191407-.324219-.546875-.515626-.921875-.496094',
+    'M1.996094 6.996094h12c.554687 0 1 .449218 1 1 0 .550781-.445313 1-1 1h-12c-.550782 0-1-.449219-1-1 0-.550782.449218-1 1-1',
+];
+const PERF = [
+    'M16 9.972656C16 7.117188 14.484375 4.433594 12 3 9.527344 1.570312 6.472656 1.570312 4 3 1.515625 4.433594 0 7.117188 0 9.972656c0 .550782.449219 1 1 1h1c.550781 0 1-.449218 1-1-.03125-.433594-.335938-.796875-.761719-.898437C2.523438 7.292969 3.425781 5.640625 5 4.734375c1.859375-1.074219 4.140625-1.074219 6 0 1.574219.90625 2.476562 2.558594 2.761719 4.339844-.425781.101562-.730469.464843-.761719.898437 0 .550782.449219 1 1 1h1c.550781 0 1-.449218 1-1',
+    'm11 5.667969-4.480469 4.972656c-.007812.007813-.015625.015625-.023437.027344-.125.136719-.226563.292969-.308594.460937-.472656 1-.046875 2.191406.949219 2.667969.996093.472656 2.191406.046875 2.664062-.949219.070313-.148437.121094-.304687.152344-.464844h.003906l.007813-.054687.007812-.042969c.003906-.011718.003906-.023437.003906-.035156z',
+];
+const SAVER = [
+    'm.84375 15.398438 10.5-10c.199219-.1875.207031-.503907.019531-.707032-.191406-.199218-.507812-.207031-.707031-.015625l-10.5 10c-.199219.191407-.207031.507813-.019531.707031.191406.199219.507812.207032.707031.015626',
+    'M5.5 11.039062h4c.277344 0 .5-.226562.5-.5 0-.277343-.222656-.5-.5-.5h-4c-.277344 0-.5.222657-.5.5 0 .273438.222656.5.5.5',
+    'M8 8.460938V5.539062c0-.277343-.222656-.5-.5-.5s-.5.222657-.5.5v2.921876c0 .277343.222656.5.5.5s.5-.222657.5-.5',
+    'M1 16h7c4.414062 0 8-3.585938 8-8V1c0-.550781-.449219-1-1-1H8C3.585938 0 0 3.585938 0 8v3c0 .550781.449219 1 1 1s1-.449219 1-1V8c0-3.324219 2.675781-6 6-6h7l-1-1v7c0 3.324219-2.675781 6-6 6H1c-.550781 0-1 .449219-1 1s.449219 1 1 1',
+];
+
+const WATTS = ['55 W', '85 W', '120 W'];
+const entryMs = to => to === 1 ? 880 : 640;
+
+function build(svg) {
+  const g = el('g', {}, svg);
+  const saver = el('g', {}, g), bal = el('g', {}, g), perf = el('g', {}, g);
+  const [vein, minus, plus, leaf] = SAVER.map(d => P(saver, d));
+  const [diamond, circle, tri, beam] = BAL.map(d => P(bal, d));
+  const lever = el('g', {}, bal); lever.append(beam, diamond, circle);
+  const [arc, needle] = PERF.map(d => P(perf, d));
+  return { groups: [saver, bal, perf], lever, vein, minus, plus, leaf, diamond, circle, tri, beam, arc, needle };
+}
+function reset(p) {
+  for (const n of [p.lever, p.vein, p.minus, p.plus, p.leaf, p.diamond, p.circle, p.tri, p.beam, p.arc, p.needle]) { tf(n); op(n, 1); }
+  p.groups.forEach(g => { op(g, 0); tf(g); });
+}
+// The Quick Settings entry of each mode, as shipped (spec 90 U1).
+function entry(p, to, t) {
+  op(p.groups[to], 1);
+  if (to === 2) {
+    op(p.arc, prog(t, 120, 260)); tf(p.arc, { s: kf(t, [[120, 0.8], [340, 1, E.dec]]) });
+    op(p.needle, prog(t, 160, 260)); tf(p.needle, { r: kf(t, [[0, -110], [200, -110], [480, 8, E.dec], [640, 0]]), cx: 8.4, cy: 11.9 });
+  } else if (to === 0) {
+    tf(p.leaf, { s: kf(t, [[0, 0], [140, 0], [400, 1.06, E.dec], [560, 1]]), cx: 1, cy: 15 }); op(p.leaf, t > 140 ? 1 : 0);
+    op(p.vein, prog(t, 300, 440)); op(p.minus, prog(t, 360, 500)); op(p.plus, prog(t, 360, 500));
+  } else {
+    op(p.beam, prog(t, 120, 240));
+    tf(p.lever, { r: kf(t, [[0, 0], [380, 0], [460, -7, E.io], [560, 6, E.io], [660, -3.5, E.io], [760, 1.5, E.io], [880, 0, E.io]]), cy: 8.5 });
+    op(p.diamond, prog(t, 180, 300)); tf(p.diamond, { y: kf(t, [[0, -4], [180, -4], [380, 0, E.dec]]) });
+    op(p.circle, prog(t, 240, 360)); tf(p.circle, { y: kf(t, [[0, -4], [240, -4], [440, 0, E.dec]]) });
+    op(p.tri, prog(t, 200, 320)); tf(p.tri, { y: kf(t, [[0, 4], [200, 4], [400, 0, E.dec]]) });
+  }
+}
+// B2: each mode leaves by undoing its own entry, 0-220 ms (accelerate).
+const EXIT = 220, LEAD = 160;
+function exit(p, from, t) {
+  op(p.groups[from], 1);
+  if (from === 2) {
+    tf(p.needle, { r: kf(t, [[0, 0], [EXIT, -110, E.acc]]), cx: 8.4, cy: 11.9 }); op(p.needle, 1 - prog(t, 120, EXIT, E.lin));
+    tf(p.arc, { s: kf(t, [[0, 1], [EXIT, 0.8, E.acc]]) }); op(p.arc, 1 - prog(t, 100, EXIT, E.lin));
+  } else if (from === 0) {
+    tf(p.leaf, { s: kf(t, [[0, 1], [EXIT, 0, E.acc]]), cx: 1, cy: 15 });
+    op(p.vein, 1 - prog(t, 0, 120, E.lin)); op(p.minus, 1 - prog(t, 0, 100, E.lin)); op(p.plus, 1 - prog(t, 0, 100, E.lin));
+  } else {
+    tf(p.lever, { r: kf(t, [[0, 0], [EXIT, -10, E.acc]]), cy: 8.5 });
+    tf(p.diamond, { y: kf(t, [[0, 0], [EXIT, -4, E.acc]]) }); op(p.diamond, 1 - prog(t, 60, 200, E.lin));
+    tf(p.circle, { y: kf(t, [[0, 0], [EXIT, -4, E.acc]]) }); op(p.circle, 1 - prog(t, 60, 200, E.lin));
+    tf(p.tri, { y: kf(t, [[0, 0], [EXIT, 4, E.acc]]) }); op(p.tri, 1 - prog(t, 60, 200, E.lin));
+    op(p.beam, 1 - prog(t, 100, EXIT, E.lin));
+  }
+}
+
+const VARIANTS = [
+  { id: 'B1', name: 'Same as Quick Settings', dur: (f, to) => entryMs(to),
+    note: 'The old icon shrinks to 65% and fades in the first 140 ms, then the new one plays its tile entry: the leaf grows, the scale drops its weights and rocks, the needle sweeps up. <b>Matches the tile exactly.</b>',
+    frame(p, from, to, t) { const g = p.groups[from]; const po = prog(t, 0, 140, E.acc); op(g, 1 - po); tf(g, { s: 1 - 0.35 * po }); entry(p, to, t); } },
+  { id: 'B2', name: 'Handoff: old mode exits in character', dur: (f, to) => LEAD + entryMs(to),
+    note: 'The old icon undoes its own entry first: the needle drops back to empty, the leaf folds into its stem corner, the weights lift off the scale. 60 ms before that ends, the new mode enters as on the tile. <b>About 160 ms longer than B1.</b>',
+    frame(p, from, to, t) { if (t < EXIT) exit(p, from, t); if (t >= LEAD) entry(p, to, t - LEAD); } },
+  { id: 'B3', name: 'Direction: up or down the power range', dur: (f, to) => entryMs(to),
+    note: 'More power moves up: the old icon slides up 5 px and out while the new one rises in from 5 px below. Less power moves down. Each mode still plays its own entry, clipped to the 16 px icon box. <b>Tells you which way you went.</b>',
+    clip: true,
+    frame(p, from, to, t) {
+      const dir = to > from ? -1 : 1; const g = p.groups[from]; const po = prog(t, 0, 200, E.acc);
+      op(g, 1 - prog(t, 40, 200, E.lin)); tf(g, { y: 5 * dir * po });
+      entry(p, to, t); const tg = p.groups[to];
+      tf(tg, { y: -5 * dir * (1 - prog(t, 60, 360, E.dec)) });
+    } },
+];
+
+const grid = document.getElementById('grid');
+const views = VARIANTS.map(v => {
+  const card = document.createElement('div'); card.className = 'card';
+  card.innerHTML = `<div class="bar"><span class="ind"><span class="w">120 W</span></span></div>
+    <div class="zoom"></div>
+    <div><div class="id">${v.id}</div><div class="name">${v.name}</div><p class="note">${v.note}</p></div>
+    <div class="dur"></div>`;
+  grid.appendChild(card);
+  const ind = card.querySelector('.ind');
+  const small = el('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true' }, ind);
+  const big = el('svg', { viewBox: '0 0 16 16', role: 'img', 'aria-label': `${v.id} zoomed icon` }, card.querySelector('.zoom'));
+  const pk = [build(small), build(big)];
+  if (v.clip) for (const s of [small, big]) {
+    const id = `c${v.id}${s === big ? 'b' : 's'}`; const d = el('defs', {}, s); const cp = el('clipPath', { id }, d); el('rect', { x: 0, y: 0, width: 16, height: 16 }, cp);
+    s.firstElementChild.setAttribute('clip-path', `url(#${id})`); s.appendChild(s.firstElementChild);
+  }
+  card.querySelector('.dur').textContent = 'Saver/Performance ' + v.dur(1, 0) + ' ms · Balanced ' + v.dur(0, 1) + ' ms';
+  return { v, pk, watts: card.querySelector('.w') };
+});
+
+let mode = 2, speed = 1, raf = 0, queue = [];
+const reduce = matchMedia('(prefers-reduced-motion: reduce)');
+function rest(m) { for (const view of views) { view.watts.textContent = WATTS[m]; for (const p of view.pk) { reset(p); op(p.groups[m], 1); } } }
+function play(from, to, done) {
+  cancelAnimationFrame(raf);
+  for (const view of views) view.watts.textContent = WATTS[to];
+  if (reduce.matches) { rest(to); done?.(); return; }
+  const start = performance.now();
+  const longest = Math.max(...views.map(w => w.v.dur(from, to)));
+  const tick = now => {
+    const t = (now - start) / speed;
+    for (const view of views) {
+      const T = Math.min(t, view.v.dur(from, to));
+      for (const p of view.pk) { reset(p); view.v.frame(p, from, to, T); }
+    }
+    if (t < longest) raf = requestAnimationFrame(tick); else { rest(to); done?.(); }
+  };
+  raf = requestAnimationFrame(tick);
+}
+function setMode(to, done) {
+  if (to === mode) { done?.(); return; }
+  const from = mode; mode = to;
+  document.querySelectorAll('[data-mode]').forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.mode === to)));
+  play(from, to, done);
+}
+document.querySelectorAll('[data-mode]').forEach(b => b.addEventListener('click', () => { queue = []; setMode(+b.dataset.mode); }));
+document.querySelectorAll('[data-speed]').forEach(b => b.addEventListener('click', () => {
+  speed = +b.dataset.speed; document.querySelectorAll('[data-speed]').forEach(x => x.setAttribute('aria-pressed', String(x === b))); }));
+document.getElementById('cycle').addEventListener('click', () => {
+  queue = [1, 0, 2, 0, 1, 2];
+  const next = () => { if (!queue.length) return; const m = queue.shift(); setMode(m, () => setTimeout(next, 500 * speed)); };
+  next();
+});
+rest(mode);
+})();
+</script>

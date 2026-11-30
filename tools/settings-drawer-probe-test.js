@@ -13,6 +13,8 @@ const main = {sessionMode: {currentMode: 'user'},
 const Drawer = new Function('Main', `return class {
     ${method(drawerSource, 'open')}
     ${method(drawerSource, 'close')}
+    ${method(drawerSource, '_setLauncherMonitor')}
+    ${method(drawerSource, '_hide')}
 };`)(main);
 const {taskbarEdge} = new Function(`${read('lib/taskbarGeometry.js').replace(/^export /gm, '')}\nreturn {taskbarEdge};`)();
 class Bar {
@@ -33,7 +35,7 @@ async function test() {
         const drawer = new Drawer();
         const actor = {visible: true, hide() { this.visible = false; }, get mapped() { return this.visible; }};
         Object.assign(drawer, {
-            _enabled: true, isOpen: true, _monitorIndex: 0, _actor: actor,
+            _enabled: true, isOpen: true, _monitorIndex: 0, _actor: actor, _extension: {_features: new Map()},
             _panel: {opacity: 255}, _sheetMotion: {}, _shiftRange: 800, _previous: new Map(),
             _wheelScroll: {stop() {}}, _fastScroller: {stop() {}},
             _cancelHandleDrag() {}, _closeMenu() {}, _cancelSearch() {}, _cancelResultsRender() {},

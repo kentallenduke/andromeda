@@ -1,4 +1,4 @@
-// Display-free path and frame checks for spec 90.
+// Display-free path, frame and overlay checks for specs 90 and 97.
 import Cairo from 'cairo';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -88,7 +88,7 @@ function alphaDifference(a, b) {
 const durations = {
     wifi: [360, 900], wired: [420, 560], bluetooth: [400, 860, 860],
     'nm-bluetooth': [400, 860, 860], 'quick-share': [420, 760], vpn: [480, 480],
-    mobile: [600, 540], airplane: [300, 880], 'power-mode': [640, 880, 640],
+    mobile: [600, 540], airplane: [300, 880], 'power-mode': [800, 1040, 800],
     dnd: [640, 300], focus: [380, 640], 'dark-mode': [560, 560], 'night-light': [460, 720],
     'keep-display-on': [460, 760], rotation: [420, 540], camera: [380, 600],
     microphone: [380, 640], location: [380, 660], 'high-contrast': [480, 1060], zoom: [400, 540],
@@ -206,6 +206,13 @@ try {
                 assert(peak === 0, `${label} ends at the exact rest (peak ${peak})`);
                 assert([0.25, 0.5, 0.75].some(q => alphaDifference(draw(duration * q), rest).mean > 0.5),
                     `${label} has motion`);
+                if (id === 'power-mode') {
+                    const keyframe = t => render(cr => definition.draw(cr, {from, to, t}));
+                    assert(alphaDifference(keyframe(0), rest).peak === 0, `${label} B2 exit starts at rest`);
+                    assert(alphaDifference(keyframe(duration), target).peak === 0, `${label} B2 entry ends at rest`);
+                    assert(keyframe(180).count > 0 && keyframe(220).count === 0,
+                        `${label} draws the B2 exit before the entry is visible`);
+                }
                 if (id === 'rotation' && to === 'on') {
                     const t = duration - 1;
                     const halfTurn = render(cr => definition.draw(cr, {from, to, t, fromVariant, toVariant}));
@@ -277,7 +284,7 @@ class Actor extends Signals {
 
     get_parent() { return this.parent ?? null; }
     notify(property) { this.emit(`notify::${property}`); }
-    get_paint_opacity() { return this.opacity; }
+    get_paint_opacity() { return this.opacity * (this.parent?.get_paint_opacity() ?? 255) / 255; }
     get_children() { return [...this.children]; }
     get_first_child() { return this.children[0] ?? null; }
     add_child(child) { this.insert_child_at_index(child, this.children.length); }
@@ -328,6 +335,8 @@ class Icon extends Actor {
     }
 
     get icon_name() { return iconName(this.gicon); }
+    set icon_name(name) { this.gicon = name ? Gio.ThemedIcon.new_with_default_fallbacks(name) : null; }
+    has_style_class_name(name) { return this.style_class?.split(' ').includes(name); }
     get_theme_node() {
         return {get_length: () => 16, get_foreground_color: () => ({red: 255, green: 255, blue: 255, alpha: 255})};
     }
@@ -418,7 +427,9 @@ const St = {
     Settings: {get: () => motionSettings},
 };
 const panel = {menu: new Signals({_grid: new Actor(), _boxPointer: {mapped: true}, isOpen: true})};
-const Main = {panel: {statusArea: {quickSettings: panel}}};
+const rightBox = new Actor();
+const Main = {panel: {_rightBox: rightBox, statusArea: {quickSettings: panel}}};
+const AXB35_POWER_UUID = new Function(`${plain('lib/panelOrder.js')}\nreturn AXB35_POWER_UUID;`)();
 const handoffTimers = new Map();
 let lastTimer = 0;
 const clock = {
@@ -434,10 +445,18 @@ const clock = {
 };
 let animationScale = 1;
 const {IconOverlay, QSIconMotionFeature} = new Function('Clutter', 'Gio', 'GLib', 'GObject', 'St',
-    'adjustAnimationTime', 'Main', 'QuickMenuToggle', 'holdStable', 'stable', 'ICON_MOTIONS', 'paintIconFrame', 'TILE_IDS', 'global',
+    'adjustAnimationTime', 'Main', 'QuickMenuToggle', 'holdStable', 'stable', 'ICON_MOTIONS', 'paintIconFrame',
+    'AXB35_POWER_UUID', 'TILE_IDS', 'global',
     `${plain('features/qsIconMotion.js')}\nreturn {IconOverlay, QSIconMotionFeature};`
 )(Clutter, Gio, clock, {registerClass: (_options, klass) => klass}, St, ms => ms * animationScale,
-    Main, QuickMenuToggle, () => () => {}, actor => actor, ICON_MOTIONS, paintIconFrame, TILE_IDS, {stage: {}});
+    Main, QuickMenuToggle, () => () => {}, actor => actor, ICON_MOTIONS, paintIconFrame,
+    AXB35_POWER_UUID, TILE_IDS, {stage: {}});
+
+function sync() {
+    const context = GLib.MainContext.default();
+    while (context.pending())
+        context.iteration(false);
+}
 
 const quickSettingsSource = plain('features/quickSettings.js');
 const settleShade = new Function(quickSettingsSource.slice(quickSettingsSource.indexOf('class QuickSettingsFeature')) +
@@ -522,6 +541,110 @@ animationScale = 1;
         'destroying the parent clears the timeline, textures and timer');
 }
 print('PASS: approved timeline durations, Cairo playback and immediate handoff');
+
+{
+    const profiles = ['power-saver', 'balanced', 'performance'].map(profile => `power-profile-${profile}-symbolic`);
+    const addCompanion = ({legacy = false} = {}) => {
+        const container = new Bin();
+        const button = new Actor({container});
+        const box = new Actor();
+        const icon = new Icon({icon_name: profiles[0],
+            style_class: legacy ? 'system-status-icon' : 'system-status-icon axb35-power-indicator-icon'});
+        const watts = new Actor();
+        container.child = button;
+        button.connect('destroy', () => {
+            // PanelMenu.Button disposes its status container before our destroy handler.
+            container.child = null;
+            container.destroy();
+        });
+        button.add_child(box);
+        box.add_child(watts);
+        box.add_child(icon);
+        Main.panel.statusArea[AXB35_POWER_UUID] = button;
+        rightBox.add_child(container);
+        return {button, container, box, icon};
+    };
+    const owned = (icon, profile) => icon.gicon instanceof Gio.FileIcon &&
+        icon.gicon.get_file().get_basename() === `andromeda-power-${profile}-symbolic.svg`;
+    const feature = new QSIconMotionFeature({path: '/icons-for-test', _features: new Map()});
+    panel.menu.isOpen = false;
+    const legacy = addCompanion({legacy: true});
+    feature.enable();
+    sync();
+    assert(!feature._powerRecord && legacy.icon.get_parent() === legacy.box && legacy.icon.icon_name === profiles[0],
+        'an older companion without the icon class is left alone');
+    legacy.button.destroy();
+
+    const {button, container, box, icon} = addCompanion();
+    sync();
+    const {view} = feature._powerRecord;
+    assert(view.wrapper.get_parent() === box && icon.get_parent() === view.wrapper && owned(icon, 'saver') && !view.timeline,
+        'the companion is wrapped at the initial owned rest without playing');
+    const saver = icon.load(255);
+    icon.icon_name = profiles[1];
+    sync();
+    assert(view.frame?.from === 0 && view.frame.to === 1 && view.frame.t === 0 &&
+        view.timeline.duration === 1040 && saver.opacity === 0, 'the bar plays B2 with Quick Settings closing');
+    view.timeline.emit('completed');
+    sync();
+    assert(view.finished && view.frame?.t === 1040 && saver.opacity === 0 && handoffTimers.size === 1,
+        'the completed bar motion holds until the owned glyph is ready');
+    const balanced = icon.load(255);
+    sync();
+    assert(!view.timeline && balanced.opacity === 255 && owned(icon, 'balanced') && !handoffTimers.size,
+        'the bar hands off to the owned destination glyph');
+
+    icon.icon_name = profiles[2];
+    sync();
+    const performance = view.timeline;
+    icon.icon_name = profiles[0];
+    sync();
+    assert(!performance.running && view.frame?.from === 2 && view.frame.to === 0 &&
+        view.frame.t === 0 && view.timeline.duration === 800, 'a second change restarts from the current mode rest');
+    icon.icon_name = 'image-missing-symbolic';
+    sync();
+    assert(!view.timeline && icon.icon_name === 'image-missing-symbolic' && balanced.opacity === 255,
+        'an unknown name cuts playback and shows the stock glyph');
+    icon.icon_name = profiles[2];
+    sync();
+    assert(!view.timeline && owned(icon, 'performance'), 'leaving an unknown name cuts to the owned glyph');
+
+    container.opacity = 0;
+    icon.icon_name = profiles[0];
+    sync();
+    assert(!view.timeline && owned(icon, 'saver'), 'a mapped companion in overflow updates without playing');
+    container.opacity = 255;
+    motionSettings.reducedMotion = St.ReducedMotion.REDUCE;
+    icon.icon_name = profiles[1];
+    sync();
+    assert(!view.timeline && owned(icon, 'balanced'), 'reduced motion cuts to the owned bar glyph');
+    motionSettings.reducedMotion = 0;
+    icon.icon_name = profiles[2];
+    sync();
+    const running = view.timeline;
+    assert(running?.running, 'the companion is playing before destruction');
+    button.destroy();
+    sync();
+    assert(!feature._powerRecord && !view.timeline && !running.running && !running.signals.length && !handoffTimers.size,
+        'destroying the companion mid-play releases playback and leaves a stale status entry alone');
+
+    const recreated = addCompanion();
+    sync();
+    const next = feature._powerRecord.view;
+    recreated.icon.icon_name = profiles[2];
+    sync();
+    assert(next.timeline?.running && owned(recreated.icon, 'performance'), 'the recreated companion plays');
+    panel.menu._boxPointer.mapped = false;
+    feature.disable();
+    assert(!next.timeline && !feature._powerRecord && recreated.icon.get_parent() === recreated.box &&
+        recreated.box.get_children().at(1) === recreated.icon && recreated.icon.icon_name === profiles[2] &&
+        !rightBox.signals.length && !recreated.icon.signals.length && !recreated.container.signals.length,
+    'disable stops playback, removes its signals and restores the last stock name and original position');
+    recreated.button.destroy();
+    delete Main.panel.statusArea[AXB35_POWER_UUID];
+    panel.menu.isOpen = panel.menu._boxPointer.mapped = true;
+}
+print('PASS: companion discovery, bar motion, pass-through, overflow, reduced motion, destruction and disable');
 
 {
     const grid = panel.menu._grid;
@@ -623,11 +746,6 @@ print('PASS: approved timeline durations, Cairo playback and immediate handoff')
     quickSettings._extension = feature._extension;
     features.set('qs-icon-motion', feature);
     feature.enable();
-    const sync = () => {
-        const context = GLib.MainContext.default();
-        while (context.pending())
-            context.iteration(false);
-    };
     sync();
     assert(feature._records.size === Object.keys(ICON_MOTIONS).length && !feature._records.has(external),
         'only stock and Andromeda tiles acquire overlays, even if an external tile has a stock class name');

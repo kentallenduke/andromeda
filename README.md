@@ -177,8 +177,9 @@ options aren't available, because `/usr` is read-only. Ubuntu isn't fully suppor
 curl -fsSL https://raw.githubusercontent.com/kentallenduke/andromeda/stable/install.sh | bash
 ```
 
-The installer uses `dnf` to install the build packages, checks out the `stable` branch in
-`~/.local/share/andromeda-source`, builds Andromeda and installs it to `/usr` with `sudo`.
+The installer uses `dnf` to install the build packages and tries to install OpenVINO for on-device
+vision. It checks out the `stable` branch in `~/.local/share/andromeda-source`, builds Andromeda
+and installs it to `/usr` with `sudo`.
 Run the same command again to update. It stops on atomic systems, where `/usr` is read-only.
 
 ### From a checkout
@@ -186,6 +187,7 @@ Run the same command again to update. It stops on atomic systems, where `/usr` i
 ```sh
 sudo dnf install meson glib2-devel python3 gjs cargo rust gcc \
     python3-cairo python3-gobject librsvg2 python3-numpy python3-pillow
+sudo dnf install python3-openvino   # optional: on-device vision for Magic Pointer and Glint
 tools/vendor-connect.sh
 meson setup build --prefix=/usr
 sudo meson install -C build

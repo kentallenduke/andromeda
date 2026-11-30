@@ -32,13 +32,18 @@ run() {
 install_dependencies() {
     local packages=(meson glib2-devel python3 gjs cargo rust gcc
         python3-cairo python3-gobject librsvg2 python3-numpy python3-pillow git curl)
+    local optional=(python3-openvino)
     if ! command -v dnf >/dev/null; then
-        printf 'Install these packages, then rerun with --skip-deps.\n%s\n' "${packages[*]}" >&2
+        printf 'Install these packages, then rerun with --skip-deps.\n%s\nOptional (on-device vision): %s\n' \
+            "${packages[*]}" "${optional[*]}" >&2
         return 1
     fi
 
     echo 'Installing build packages'
     run sudo dnf install -y "${packages[@]}"
+    if ! run sudo dnf install -y "${optional[@]}"; then
+        echo 'Could not install python3-openvino; on-device vision stays off until you install it.' >&2
+    fi
 }
 
 checkout_source() {
@@ -76,6 +81,40 @@ set_button_layout() {
         if ! run gsettings set org.gnome.desktop.wm.preferences button-layout 'appmenu:minimize,maximize,close'; then
             echo 'Could not set the window button layout.' >&2
         fi
+    fi
+}
+
+offer_restart() {
+    local reboot=(gdbus call --session --timeout 600 --dest org.gnome.SessionManager
+        --object-path /org/gnome/SessionManager --method org.gnome.SessionManager.Reboot)
+    if [[ $dry_run == true ]]; then
+        run "${reboot[@]}"
+        return 0
+    fi
+    if [[ -z ${DBUS_SESSION_BUS_ADDRESS:-} ||
+        ( ${XDG_SESSION_TYPE:-} != wayland && ${XDG_SESSION_TYPE:-} != x11 ) ]] ||
+        ! command -v gdbus >/dev/null; then
+        return 0
+    fi
+
+    local groups pgid tpgid
+    groups=$(ps -o pgid= -o tpgid= -p "$$" 2>/dev/null) || return 0
+    IFS=' ' read -r pgid tpgid <<< "$groups"
+    [[ $pgid == "$tpgid" && $pgid =~ ^[1-9][0-9]*$ ]] || return 0
+
+    # Under curl | bash, stdin is the installer.
+    local answer i
+    {
+        # A timed character read also drains input without a trailing newline.
+        for ((i = 0; i < 100; i++)); do
+            IFS= read -r -s -n 1000 -t 0.05 -u 3 answer || break
+        done
+        # If the drain limit was reached, input may still be queued.
+        (( i < 100 )) || return 0
+        printf 'Restart now? [y/N] ' >&3 && IFS= TMOUT=0 read -r answer <&3
+    } 2>/dev/null 3<>/dev/tty || return 0
+    if [[ ${answer,,} == y || ${answer,,} == yes ]] && ! run "${reboot[@]}" >/dev/null; then
+        echo "Restart canceled or unavailable; restart from the system menu when you're ready." >&2
     fi
 }
 
@@ -155,12 +194,13 @@ main() {
 
     echo 'Enabling Andromeda'
     if ! run gnome-extensions enable andromeda@kent; then
-        echo 'Log out and back in, then enable Andromeda in the Extensions app.'
+        echo 'Restart, then enable Andromeda in the Extensions app.'
     fi
     set_button_layout
     run python3 -c 'import json; print("Installed Andromeda " + json.load(open("metadata.json"))["version-name"])'
     run git log -1 --format='Commit %H'
-    echo 'Log out and back in'
+    echo 'Restart your computer to finish installing Andromeda.'
+    offer_restart
 }
 
 # Braces: a download cut off after "main" must not run it.

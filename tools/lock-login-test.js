@@ -678,15 +678,24 @@ print('Curtain backdrop: light/dark, card/full-screen veil at p=0/0.5/1, return,
         theme: {seed: 0xff4285f4, style: 'tonal-spot', contrast: 'standard', light: true},
         lightSurfaceContainer: '#eff2e2', lightSurfaceContainerHigh: '#e9ecdc', lightSurfaceContainerHighest: '#e3e6d7',
         lightOnSurface: '#191d14', lightOnSurfaceVariant: '#44483d', lightError: '#ba1a1a'};
-    const palette = values => {
+    const readExport = values => {
         GLib.file_set_contents(file.get_path(), JSON.stringify(values));
-        return readGreeterTheme(directory.get_path()).palette;
+        return readGreeterTheme(directory.get_path());
     };
+    const palette = values => readExport(values).palette;
     const retainsLightCard = value => value.light && value.card === data.lightSurfaceContainerHigh &&
         value.onCard === data.lightOnSurface && value.pill === data.lightSurfaceContainer;
     const retainsDarkButtons = value => value.secondaryContainer === data.secondaryContainer &&
         value.onSecondaryContainer === data.onSecondaryContainer && value.signIn === data.primary && value.onSignIn === data.onPrimary;
     try {
+        const minimal = readExport({version: 1, primary: '#b1d18a', onPrimary: '#1f3701',
+            onSurface: '#eeeeee', onSurfaceVariant: '#e0e0e0', surfaceContainerHigh: '#303030', error: '#ffb4ab'});
+        assert(minimal.exported && !minimal.palette.light && minimal.palette.pill === '#2b2b2b' &&
+            minimal.palette.signIn === '#b1d18a', 'V1 with only the required roles must keep the dark pill');
+        const dark = readExport(Object.fromEntries(Object.entries({...data, surfaceContainer: '#282a24'})
+            .filter(([role]) => !role.startsWith('light'))));
+        assert(dark.exported && dark.shellTheme.light && !dark.palette.light && dark.palette.pill === '#282a24',
+            'V1 without light roles must use the exported dark pill even in light mode');
         for (const blur of [true, false, undefined, null, 0, 1, 'false', {}, []]) {
             palette({...data, blur});
             const theme = readGreeterTheme(directory.get_path());
@@ -735,7 +744,7 @@ print('Curtain backdrop: light/dark, card/full-screen veil at p=0/0.5/1, return,
         directory.delete(null);
     }
 }
-print('Greeter palette: new light footer roles, legacy light palette, incomplete/invalid roles and dark mode PASS');
+print('Greeter palette: V1 golden exports, light footer roles, incomplete/invalid roles and dark mode PASS');
 print('Greeter blur: true/false, absent/non-boolean, missing/invalid export and install-time preservation PASS');
 
 {

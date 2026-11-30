@@ -1197,7 +1197,7 @@ class TaskbarAppButton extends St.Button {
                     this._stopNotificationGlow();
                     feature.hideTooltip();
                 }
-                feature.syncVisibility();
+                feature.menuOpenChanged(open);
                 if (menu === this._menu)
                     this.syncNotificationDot(!open);
             }, this);
@@ -2084,7 +2084,7 @@ class Taskbar extends St.Widget {
             this._phoneMenu.connectObject('open-state-changed', (_menu, open) => {
                 if (open)
                     stopNotificationGlow(this._phoneGlow);
-                this.syncVisibility();
+                this.feature.menuOpenChanged(open);
             }, this);
         }
         this._phoneMenu.actor[isLightShell()
@@ -2136,7 +2136,7 @@ class Taskbar extends St.Widget {
                 positions.push(item);
             }
             new GroupedMenu(this._menu).setGroups([[this._alwaysShowItem], positions]);
-            this._menu.connectObject('open-state-changed', () => this.syncVisibility(), this);
+            this._menu.connectObject('open-state-changed', (_menu, open) => this.feature.menuOpenChanged(open), this);
         }
         // BoxPointer reads transformed extents before reading the anchor's
         // allocation. Move the allocated anchor without invalidating its box.
@@ -2443,7 +2443,7 @@ class Taskbar extends St.Widget {
                         button._stopNotificationGlow();
                 }
                 this._overflow.setActive(open, !this._destroying);
-                this.feature.syncVisibility();
+                this.feature.menuOpenChanged(open);
             }, this);
         }
         this._overflowMenu.actor[isLightShell()
@@ -3927,10 +3927,28 @@ export class TaskbarFeature {
     syncVisibility() {
         if (!this._enabled || this._rebuilding)
             return;
+        this._extension._features.get('fullscreen-front')?.setRevealMonitors('taskbar', this.getRevealMonitors());
         if (this.held && (this._launcherExpanded || this._drawerTracking()))
             this._extension._startupChrome.cancel();
         for (const bar of this._bars ?? [])
             bar.syncVisibility();
+    }
+
+    getRevealMonitors() {
+        if (!this._enabled || this._rebuilding)
+            return [];
+        const previewBar = this._previews?.visible ? this._previews.button?._bar : null;
+        return (this._bars ?? []).filter(bar => bar.menuOpen || bar === previewBar).map(bar => bar.monitorIndex);
+    }
+
+    menuOpenChanged(open) {
+        // Set the taskbar reveal hold before closing the launcher.
+        this.syncVisibility();
+        if (!open)
+            return;
+        const drawer = this._extension._features.get('app-drawer');
+        if (drawer?.isOpen)
+            drawer.close();
     }
 
     get held() {
@@ -3973,6 +3991,10 @@ export class TaskbarFeature {
     getBarActor(monitorIndex) {
         return this._enabled && this.interactive
             ? this._bars.find(bar => bar.monitorIndex === monitorIndex) ?? null : null;
+    }
+
+    getPreviewsActor() {
+        return this._enabled && this.interactive ? this._previews : null;
     }
 
     getBottomBarSurface(monitorIndex, workAreaBottom) {
@@ -4031,6 +4053,7 @@ export class TaskbarFeature {
         this._touchSwipe?.cancel();
         this._rebuilding = true;
         try {
+            this._extension._features.get('fullscreen-front')?.setRevealMonitors('taskbar', []);
             if (this._rebuildLater)
                 global.compositor.get_laters().remove(this._rebuildLater);
             this._rebuildLater = 0;
@@ -4617,6 +4640,7 @@ export class TaskbarFeature {
         if (this._rebuildLater)
             global.compositor.get_laters().remove(this._rebuildLater);
         this._rebuildLater = 0;
+        this._extension._features.get('fullscreen-front')?.setRevealMonitors('taskbar', []);
         this.hideTooltip();
         this._cancelDrags();
         const bars = this._bars;

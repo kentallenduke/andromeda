@@ -1771,7 +1771,7 @@ function extensionRoleRules(c, scheme, light, dark) {
     const setup = selector => `${setupRoot} .andromeda-magic-setup-${selector}`;
     const setupRoles = {'background-color': hex(c.surfaceContainerHigh), 'color': hex(c.onSurface)};
     for (const role of ['primary', 'onPrimary', 'surface', 'onSurface', 'surfaceContainerHigh',
-        'surfaceContainerHighest', 'secondaryContainer', 'onSecondaryContainer', 'outline',
+        'surfaceContainerHighest', 'secondaryContainer', 'onSecondaryContainer', 'outline', 'outlineVariant',
         'surfaceVariant', 'onSurfaceVariant', 'tertiary'])
         setupRoles[`-mp-${role}`] = hex(c[role]);
     css += rule(setupRoot, setupRoles);
@@ -2001,31 +2001,46 @@ function extensionRoleRules(c, scheme, light, dark) {
     css += rule('.andromeda-unified-menu .popup-separator-menu-item .popup-separator-menu-item-separator, ' +
         '.andromeda-menus-light .andromeda-unified-menu .popup-separator-menu-item .popup-separator-menu-item-separator',
         {'background-color': ink.divider});
-    for (const prefix of ['', '.andromeda-menus-light ']) {
+    for (const [prefix, shell] of [['', '.andromeda-shell'],
+        ['.andromeda-menus-light ', '.andromeda-shell.andromeda-menus-light']]) {
         const menu = `${prefix}.andromeda-unified-menu.axb35-power-menu`;
+        const card = `${shell} .axb35-power-osd`;
         const parts = (...selectors) => selectors.map(selector => `${menu} ${selector}`).join(', ');
+        const cardParts = (...selectors) => selectors.map(selector => `${card} ${selector}`).join(', ');
         const mode = '.axb35-power-mode';
         const active = `${mode}.axb35-power-mode-active`;
-        css += rule(parts('.axb35-power-graph', '.axb35-power-graph-caption', '.axb35-power-status', mode),
-            {'background-color': tile});
-        css += rule(parts(mode, '.axb35-power-limit .axb35-power-mode-watts',
-            '.axb35-power-status .axb35-power-mode-title'), {'color': ink.text});
-        css += rule(parts('.axb35-power-header-icon'), {'background-color': iconContainer, 'color': ink.text});
-        css += rule(parts('.axb35-power-mode-icon'), {'background-color': panel, 'color': 'inherit'});
+        const cardMode = '.axb35-power-osd-mode';
+        const cardActive = `${cardMode}.axb35-power-mode-active`;
+        const settings = '.axb35-power-settings';
+        css += rule(`${menu}, ${card}`, {'background-color': panel, 'color': ink.text});
+        css += rule(`${parts('.axb35-power-graph-box', '.axb35-power-status', mode)}, ${cardParts(cardMode)}`,
+            {'background-color': tile, 'color': ink.text});
+        css += rule(parts('.axb35-power-limit .axb35-power-mode-watts', '.axb35-power-status .axb35-power-mode-title'),
+            {'color': ink.text});
+        css += rule(`${parts('.axb35-power-header-icon')}, ${cardParts('.axb35-power-header-icon')}`,
+            {'background-color': iconContainer, 'color': ink.text});
+        css += rule(`${parts('.axb35-power-mode-icon')}, ${cardParts('.axb35-power-mode-icon')}`,
+            {'background-color': panel, 'color': 'inherit'});
+        css += rule(parts('.axb35-power-graph', '.axb35-power-graph-caption'), {'background-color': tile});
+        css += rule(parts('.axb35-power-graph-box .axb35-power-graph', '.axb35-power-graph-box .axb35-power-graph-caption'),
+            {'background-color': 'transparent'});
         css += rule(parts('.axb35-power-graph'),
             {'color': hex(c.primary), '-axb35-limit-color': rgba(c.onSurfaceVariant, 0.6)});
-        css += rule(parts('.axb35-power-muted', '.axb35-power-reading-unit'), {'color': ink.textVariant});
-        css += rule(parts(active), {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
-        css += rule(parts(`${active} .axb35-power-mode-icon`),
+        css += rule(`${parts('.axb35-power-muted', '.axb35-power-reading-unit', '.axb35-power-hint-icon')}, ` +
+            cardParts('.axb35-power-muted', '.axb35-power-hint-icon', '.axb35-power-osd-label'), {'color': ink.textVariant});
+        css += rule(`${parts(active)}, ${cardParts(cardActive)}`, {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+        css += rule(`${parts(`${active} .axb35-power-mode-icon`)}, ${cardParts(`${cardActive} .axb35-power-mode-icon`)}`,
             {'background-color': rgba(c.onPrimary, 0.2), 'color': hex(c.onPrimary)});
-        css += rule(parts(`${active} .axb35-power-muted`), {'color': rgba(c.onPrimary, 0.85)});
-        css += rule(parts(`${active} .popup-menu-ornament`), {'color': hex(c.onPrimary)});
+        css += rule(`${parts(`${active} .axb35-power-muted`)}, ${cardParts(`${cardActive} .axb35-power-muted`)}`,
+            {'color': rgba(c.onPrimary, 0.85)});
         for (const [states, alpha] of [[[':hover', ':focus', ':selected', '.selected'], 0.08],
             [[':active', ':active:hover', ':active:focus'], 0.12]]) {
             css += rule(parts(...states.map(state => mode + state)),
                 {'background-color': tileLayer(tile, c.onSurface, scheme, alpha), 'color': ink.text});
             css += rule(parts(...states.map(state => active + state)),
                 {'background-color': layer(c.primary, c.onPrimary, alpha), 'color': hex(c.onPrimary)});
+            css += rule(parts(...states.map(state => settings + state)),
+                {'background-color': alpha === 0.08 ? tile : tileLayer(tile, c.onSurface, scheme, alpha), 'color': ink.text});
         }
         const details = `${prefix}.quick-toggle-menu.chromeos-details`;
         css += rule(`${details} .axb35-power-muted`, {'color': ink.textVariant});
@@ -2867,6 +2882,8 @@ export class DynamicColorFeature {
         if (this._greeter || Main.sessionMode.currentMode !== 'user')
             return;
         // Persist dark roles plus light roles for the pill, card and footer buttons.
+        // V1 only adds optional roles with reader fallbacks. Changing a role's meaning
+        // requires V2 and a reader that still accepts V1.
         const palette = {version: 1,
             blur: this._settings.get_boolean('popup-blur-enabled'),
             theme: {seed: inputs.seed, style: inputs.shellStyle, contrast: inputs.contrast, light: inputs.isLight},

@@ -23,7 +23,7 @@ import {animateChipLeave, box, canAnimateChip, easeChipWidth, label, prepareChip
     releaseChipWidth, scroll} from './quickSharePanelBase.js';
 
 const ROLE = 'andromeda-updater';
-const DAY = 24 * 60 * 60;
+const CHECK_INTERVAL = 60 * 60;
 const vertical = Clutter.Orientation.VERTICAL;
 const center = Clutter.ActorAlign.CENTER;
 const unixTime = () => Math.floor(GLib.get_real_time() / 1e6);
@@ -104,9 +104,9 @@ export class UpdaterFeature {
         const session = this._session;
         if (session.checking || !this._settings.get_boolean('update-auto-check'))
             return;
-        // If the worker couldn't write the timestamp, wait a day before retrying.
+        // If the worker couldn't write the timestamp, wait an hour before retrying.
         const last = Math.max(this._settings.get_int64('update-last-check'), session.attemptedAt ?? 0);
-        const due = session.firstCheckAt ?? last + DAY;
+        const due = session.firstCheckAt ?? last + CHECK_INTERVAL;
         this._checkSource = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT,
             Math.max(1, Math.min(0xffffffff, due - unixTime())), () => {
                 this._checkSource = 0;

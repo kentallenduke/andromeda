@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Wiggle: shake to wake</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 696px; height: 432px; overflow: hidden; background: {{c.surface}}">
+<svg viewBox="0 0 348 216" width="696" height="432" role="img" aria-label="The pointer shakes side to side, a sparkle lands on it, the screen edge lights up, the hint pill appears and follows the pointer to a photo" style="display: block; font-family: Inter, 'Adwaita Sans', system-ui, sans-serif">
+<defs>
+<linearGradient id="ww-edge" gradientUnits="userSpaceOnUse" x1="{{e.x1}}" y1="{{e.y1}}" x2="{{e.x2}}" y2="{{e.y2}}">
+<stop offset="0" style="stop-color: {{p.c0}}"></stop>
+<stop offset="0.25" style="stop-color: {{p.c1}}"></stop>
+<stop offset="0.5" style="stop-color: {{p.c2}}"></stop>
+<stop offset="0.75" style="stop-color: {{p.c3}}"></stop>
+<stop offset="1" style="stop-color: {{p.c0}}"></stop>
+</linearGradient>
+<linearGradient id="ww-sp" x1="0" y1="0" x2="1" y2="1">
+<stop offset="0" style="stop-color: {{p.c2}}"></stop>
+<stop offset="0.5" style="stop-color: {{p.c1}}"></stop>
+<stop offset="1" style="stop-color: {{p.c0}}"></stop>
+</linearGradient>
+<radialGradient id="ww-glow" gradientUnits="userSpaceOnUse" cx="{{sx}}" cy="{{sy}}" r="44">
+<stop offset="0" style="stop-color: {{p.c1}}; stop-opacity: 0.42"></stop>
+<stop offset="1" style="stop-color: {{p.c1}}; stop-opacity: 0"></stop>
+</radialGradient>
+</defs>
+<g opacity="{{scene}}">
+<rect x="0" y="0" width="348" height="216" fill="#000000" opacity="{{dim}}"></rect>
+<rect x="20" y="20" width="124" height="86" rx="14" fill="{{c.surface}}" opacity="{{cutA}}"></rect>
+<rect x="24" y="24" width="116" height="78" rx="10" fill="{{c.photo}}"></rect>
+<circle cx="116" cy="44" r="6.5" fill="{{c.onVar}}" opacity="0.55"></circle>
+<path d="M24 96 L66 72 L104 88 L140 76 V93 Q140 102 131 102 H33 Q24 102 24 93 Z" fill="{{c.onVar}}" opacity="0.3"></path>
+<path d="M24 88 L52 60 L76 82 L94 68 L140 96 Q140 102 131 102 H33 Q24 102 24 93 Z" fill="{{c.onVar}}" opacity="0.6"></path>
+<rect x="24" y="24" width="116" height="78" rx="10" fill="#000000" opacity="{{dimL}}"></rect>
+<rect x="20" y="20" width="124" height="86" rx="14" fill="{{p.c2}}" opacity="{{tintA}}"></rect>
+<rect x="208" y="110" width="116" height="82" rx="10" fill="{{c.high}}"></rect>
+<rect x="220" y="124" width="92" height="6" rx="3" fill="{{c.onVar}}" opacity="0.25"></rect>
+<rect x="220" y="138" width="76" height="6" rx="3" fill="{{c.onVar}}" opacity="0.25"></rect>
+<rect x="220" y="152" width="84" height="6" rx="3" fill="{{c.onVar}}" opacity="0.25"></rect>
+<rect x="220" y="166" width="52" height="6" rx="3" fill="{{c.onVar}}" opacity="0.25"></rect>
+<rect x="208" y="110" width="116" height="82" rx="10" fill="#000000" opacity="{{dim}}"></rect>
+<rect x="22.5" y="22.5" width="119" height="81" rx="11.5" fill="none" stroke="url(#ww-edge)" opacity="{{h1}}" style="stroke-width: 2.5"></rect>
+<rect x="25" y="25" width="114" height="76" rx="9" fill="none" stroke="url(#ww-edge)" opacity="{{h2}}" style="stroke-width: 2.5"></rect>
+<path d="M82 20 H130 A14 14 0 0 1 144 34 V92 A14 14 0 0 1 130 106 H82" pathLength="1" fill="none" stroke="url(#ww-edge)" opacity="{{ringA}}" style="stroke-width: 2; stroke-dasharray: 1; stroke-dashoffset: {{ringOff}}"></path>
+<path d="M82 20 H34 A14 14 0 0 0 20 34 V92 A14 14 0 0 0 34 106 H82" pathLength="1" fill="none" stroke="url(#ww-edge)" opacity="{{ringA}}" style="stroke-width: 2; stroke-dasharray: 1; stroke-dashoffset: {{ringOff}}"></path>
+<path d="M82 20 H130 A14 14 0 0 1 144 34 V92 A14 14 0 0 1 130 106 H82" pathLength="1" fill="none" stroke="{{c.comet}}" opacity="{{ringCrestA}}" style="stroke-width: 3.4; stroke-linecap: round; stroke-dasharray: 0.08 2; stroke-dashoffset: {{ringCrestOff}}"></path>
+<path d="M82 20 H34 A14 14 0 0 0 20 34 V92 A14 14 0 0 0 34 106 H82" pathLength="1" fill="none" stroke="{{c.comet}}" opacity="{{ringCrestA}}" style="stroke-width: 3.4; stroke-linecap: round; stroke-dasharray: 0.08 2; stroke-dashoffset: {{ringCrestOff}}"></path>
+<circle cx="{{sx}}" cy="{{sy}}" r="44" fill="url(#ww-glow)" opacity="{{glowA}}"></circle>
+<path d="{{trailD}}" fill="none" stroke="#000000" opacity="{{hairA}}" style="stroke-width: 4.6; stroke-linecap: round; stroke-linejoin: round"></path>
+<path d="{{trailD}}" fill="none" stroke="url(#ww-edge)" opacity="{{trailA}}" style="stroke-width: 2; stroke-linecap: round; stroke-linejoin: round"></path>
+<path d="{{headD}}" fill="none" stroke="url(#ww-edge)" opacity="{{headA}}" style="stroke-width: 3.6; stroke-linecap: round; stroke-linejoin: round"></path>
+<circle cx="{{sx}}" cy="{{sy}}" r="{{burstR}}" fill="none" stroke="url(#ww-sp)" opacity="{{burstA}}" style="stroke-width: 2"></circle>
+<rect x="10" y="10" width="328" height="196" rx="6" fill="none" stroke="url(#ww-edge)" opacity="{{edge3}}" style="stroke-width: 3"></rect>
+<rect x="7" y="7" width="334" height="202" rx="9" fill="none" stroke="url(#ww-edge)" opacity="{{edge2}}" style="stroke-width: 3"></rect>
+<path d="M174 4 H332 A12 12 0 0 1 344 16 V200 A12 12 0 0 1 332 212 H174" pathLength="1" fill="none" stroke="url(#ww-edge)" opacity="{{edgeGlow}}" style="stroke-width: 3.5; stroke-dasharray: 1; stroke-dashoffset: {{edgeOff}}"></path>
+<path d="M174 4 H16 A12 12 0 0 0 4 16 V200 A12 12 0 0 0 16 212 H174" pathLength="1" fill="none" stroke="url(#ww-edge)" opacity="{{edgeGlow}}" style="stroke-width: 3.5; stroke-dasharray: 1; stroke-dashoffset: {{edgeOff}}"></path>
+<path d="M174 4 H332 A12 12 0 0 1 344 16 V200 A12 12 0 0 1 332 212 H174" pathLength="1" fill="none" stroke="{{c.comet}}" opacity="{{edgeA}}" style="stroke-width: 1; stroke-dasharray: 1; stroke-dashoffset: {{edgeOff}}"></path>
+<path d="M174 4 H16 A12 12 0 0 0 4 16 V200 A12 12 0 0 0 16 212 H174" pathLength="1" fill="none" stroke="{{c.comet}}" opacity="{{edgeA}}" style="stroke-width: 1; stroke-dasharray: 1; stroke-dashoffset: {{edgeOff}}"></path>
+<path d="M174 4 H332 A12 12 0 0 1 344 16 V200 A12 12 0 0 1 332 212 H174" pathLength="1" fill="none" stroke="{{c.comet}}" opacity="{{edgeCrestA}}" style="stroke-width: 3.6; stroke-linecap: round; stroke-dasharray: 0.06 2; stroke-dashoffset: {{edgeCrestOff}}"></path>
+<path d="M174 4 H16 A12 12 0 0 0 4 16 V200 A12 12 0 0 0 16 212 H174" pathLength="1" fill="none" stroke="{{c.comet}}" opacity="{{edgeCrestA}}" style="stroke-width: 3.6; stroke-linecap: round; stroke-dasharray: 0.06 2; stroke-dashoffset: {{edgeCrestOff}}"></path>
+<g transform="translate({{px}} {{py}})" opacity="{{pillA}}">
+<rect x="-1" y="-0.5" width="{{pillW2}}" height="28.5" rx="14" fill="#000000" opacity="{{c.sh}}"></rect>
+<rect x="0" y="0" width="{{pillW}}" height="26" rx="13" fill="{{c.high}}"></rect>
+<rect x="0" y="0" width="{{pillW}}" height="26" rx="13" fill="none" stroke="#000000" opacity="{{hair}}" style="stroke-width: 1.6"></rect>
+<rect x="0" y="0" width="{{pillW}}" height="26" rx="13" fill="none" stroke="url(#ww-sp)" style="stroke-width: 1.2"></rect>
+<text x="13" y="16.6" fill="{{c.on}}" style="font-size: 10px">Point and select to ask {{name}}</text>
+</g>
+<g transform="translate({{cx}} {{cy}}) scale(1.2) translate(-1.5 -4.2)">
+<path d="M1.5 4.89V19.7Q1.5 20.62 2.33 20.07L5.73 16.94L8.12 22.28Q8.49 23.01 9.23 22.64L10.7 22Q11.44 21.63 11.07 20.9L8.68 15.74H13.09Q14.1 15.74 13.37 14.92L2.6 4.34Q1.5 3.6 1.5 4.89Z" fill="#1b1b1f" stroke="#ffffff" style="stroke-width: 1.6; stroke-linejoin: round; paint-order: stroke"></path>
+</g>
+<g transform="translate({{sx}} {{sy}}) rotate({{sr}}) scale({{ss}})">
+<path d="M0 -6.5Q1.04 -1.05 6.5 0Q1.04 1.05 0 6.5Q-1.04 1.05 -6.5 0Q-1.04 -1.05 0 -6.5Z" fill="#3F63C8" stroke="#ffffff" style="stroke-width: 1.8; stroke-linejoin: round; paint-order: stroke"></path>
+</g>
+</g>
+</svg>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"assistant":{"editor":"enum","options":["gemini","chatgpt","claude"],"default":"gemini","section":"Look"},"dark":{"editor":"boolean","default":false,"section":"Look"},"playing":{"editor":"boolean","default":true,"section":"Playback"},"speed":{"editor":"range","min":0.25,"max":2,"step":0.25,"default":1,"section":"Playback"},"frame":{"editor":"range","min":0,"max":100,"step":0.5,"unit":"%","default":84,"section":"Playback"},"$preview":{"width":696,"height":432}}'>
+class Component extends DCLogic {
+  total() { return 140; }
+  componentDidMount() {
+    this._f = 0;
+    this._last = performance.now();
+    const tick = now => {
+      const dt = Math.min(100, now - this._last);
+      this._last = now;
+      if (this.props.playing ?? true) {
+        this._f = (this._f + dt * 0.03 * (this.props.speed ?? 1)) % this.total();
+        this.setState({ f: this._f });
+      }
+      this._raf = requestAnimationFrame(tick);
+    };
+    this._raf = requestAnimationFrame(tick);
+  }
+  componentWillUnmount() { cancelAnimationFrame(this._raf); }
+  bz(x1, y1, x2, y2) {
+    return x => {
+      if (x <= 0) return 0;
+      if (x >= 1) return 1;
+      let lo = 0, hi = 1, t = x;
+      for (let i = 0; i < 20; i++) {
+        const bx = 3 * x1 * t * (1 - t) * (1 - t) + 3 * x2 * t * t * (1 - t) + t * t * t;
+        if (bx < x) lo = t; else hi = t;
+        t = (lo + hi) / 2;
+      }
+      return 3 * y1 * t * (1 - t) * (1 - t) + 3 * y2 * t * t * (1 - t) + t * t * t;
+    };
+  }
+  mx(a, b, t) {
+    const h = s => [1, 3, 5].map(i => parseInt(s.slice(i, i + 2), 16));
+    const A = h(a), B = h(b);
+    return 'rgb(' + A.map((v, i) => Math.round(v + (B[i] - v) * t)).join(',') + ')';
+  }
+  renderVals() {
+    const pr = this.props, dark = pr.dark ?? false, who = pr.assistant ?? 'gemini';
+    const T = this.total();
+    const f = (pr.playing ?? true) ? ((this.state && this.state.f) ?? 118) : (pr.frame ?? 84) / 100 * T;
+    const cl = v => Math.max(0, Math.min(1, v));
+    const P = (a, b) => cl((f - a) / (b - a));
+    const n = v => Math.round(v * 100) / 100;
+    const std = this.bz(0.2, 0, 0, 1), wig = this.bz(0.3, 0, 0.65, 1), drift = this.bz(0.4, 0, 0.2, 1), draw = this.bz(0.4, 0, 0, 0.97);
+    const back = t => 1 + 3.2 * Math.pow(t - 1, 3) + 2.2 * Math.pow(t - 1, 2);
+    const q = (a, b, c2, t) => (1 - t) * (1 - t) * a + 2 * (1 - t) * t * b + t * t * c2;
+    const pal = { gemini: ['#1A73E8', '#4C8DF6', '#7CB4FF', '#3367D6'], chatgpt: ['#FFFFFF', '#E6E6E6', '#F7F7F7', '#CFCFCF'], claude: ['#D97757', '#E8966F', '#C8613F', '#F0A67F'] }[who];
+    const name = { gemini: 'Gemini', chatgpt: 'ChatGPT', claude: 'Claude' }[who];
+    const th = dark
+      ? { surface: '#12140c', on: '#e4e3d3', high: '#33362b', onVar: '#c7c8b5' }
+      : { surface: '#fafbe5', on: '#1b1c15', high: '#e3e3ce', onVar: '#46483b' };
+    const c = { ...th, photo: this.mx(th.high, th.onVar, 0.18), comet: this.mx(pal[2], '#ffffff', 0.65), sh: dark ? 0.32 : 0.08 };
+    const hair = who === 'chatgpt' && !dark ? 0.22 : 0;
+
+    const W = [[10, 96, 124], [14.5, 186, 114], [19, 104, 126], [23.5, 180, 112], [28, 110, 122], [32.5, 172, 114], [38, 134, 118]];
+    const at = ff => {
+      let x = 134, y = 118;
+      if (ff <= 10) { x = 96; y = 124; }
+      else if (ff < 38) {
+        for (let i = 1; i < W.length; i++) {
+          if (ff <= W[i][0]) {
+            const t = wig(cl((ff - W[i - 1][0]) / (W[i][0] - W[i - 1][0])));
+            const bend = i % 2 ? -7 : 7;
+            x = q(W[i - 1][1], (W[i - 1][1] + W[i][1]) / 2, W[i][1], t);
+            y = q(W[i - 1][2], (W[i - 1][2] + W[i][2]) / 2 + bend, W[i][2], t);
+            break;
+          }
+        }
+      }
+      const d = drift(cl((ff - 72) / 28));
+      return [x - 38 * d, y - 44 * d];
+    };
+    const pt = at(f), cx = pt[0], cy = pt[1];
+    const sx = cx + 18, sy = cy - 2.4;
+    const path = count => {
+      let d = '';
+      for (let k = 0; k < count; k++) {
+        const s = at(Math.max(10, f - k * 0.8));
+        d += (k ? ' L' : 'M') + n(s[0]) + ' ' + n(s[1]);
+      }
+      return d;
+    };
+    const trail = f > 10 ? 1 - P(38, 46) : 0;
+    const scene = P(0, 6) * (1 - P(130, 140));
+    const dim = (dark ? 0.45 : 0.32) * P(36, 48);
+    const cut = P(83, 92);
+    const reveal = draw(P(83, 99));
+    const er = draw(P(36, 62));
+    const eb = std(P(34, 54));
+    const a = f * Math.PI * 2 / 119;
+    const halo = P(88, 102) * (0.8 + 0.2 * Math.cos((f - 99) * Math.PI * 2 / 55));
+    const pillW = Math.round(26 + 5.05 * ('Point and select to ask ' + name).length);
+    return {
+      c, name, hair,
+      p: { c0: pal[0], c1: pal[1], c2: pal[2], c3: pal[3] },
+      e: { x1: n(174 - 190 * Math.cos(a)), y1: n(108 - 120 * Math.sin(a)), x2: n(174 + 190 * Math.cos(a)), y2: n(108 + 120 * Math.sin(a)) },
+      scene: n(scene),
+      dim: n(dim), dimL: n(dim * (1 - cut)), cutA: n(cut), tintA: n(0.14 * cut),
+      h1: n(0.34 * halo), h2: n(0.16 * halo),
+      ringA: n(P(83, 85)), ringOff: n(1 - reveal),
+      ringCrestA: n(Math.sin(Math.PI * P(83, 101))), ringCrestOff: n(0.08 - reveal),
+      trailD: path(16), headD: path(8),
+      trailA: n(0.45 * trail), headA: n(0.95 * trail), hairA: n(hair * trail),
+      glowA: n(P(34, 46) * (0.85 + 0.15 * Math.cos((f - 46) * Math.PI * 2 / 60))),
+      burstR: n(6 + 32 * eb), burstA: n(f >= 34 ? 0.7 * (1 - eb) : 0),
+      edgeA: n(P(36, 38)), edgeGlow: n(0.5 * P(36, 38) * (0.8 + 0.2 * Math.sin(f / 14))),
+      edgeOff: n(1 - er),
+      edgeCrestA: n(Math.sin(Math.PI * P(36, 64))), edgeCrestOff: n(0.06 - er),
+      edge2: n(0.3 * P(54, 66)), edge3: n(0.12 * P(56, 68)),
+      pillA: n(P(46, 58)), pillW, pillW2: pillW + 2,
+      px: n(Math.max(12, Math.min(cx + 10, 336 - pillW))),
+      py: n(cy + 14 + 6 * (1 - std(P(46, 60)))),
+      cx: n(cx), cy: n(cy), sx: n(sx), sy: n(sy),
+      ss: n(back(P(33, 43))), sr: n(180 * (1 - std(P(33, 50))))
+    };
+  }
+}
+</script>
+</body>
+</html>

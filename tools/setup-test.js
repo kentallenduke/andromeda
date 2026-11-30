@@ -656,7 +656,7 @@ export async function setupTests() {
             theme.get_child('stereo/desktop-logout.oga').load_bytes(null)[0].equal(
                 root.get_child('sounds/andromeda-os/stereo/desktop-logout.oga').load_bytes(null)[0]),
         'fallback copy includes the original sound and ownership marker');
-        for (const name of ['index.theme', 'index.theme.license', 'stereo/trash-empty.disabled'])
+        for (const name of ['index.theme', 'index.theme.license'])
             assert(theme.get_child(name).load_bytes(null)[0].equal(
                 root.get_child(`sounds/andromeda-os/${name}`).load_bytes(null)[0]), `copy preserves ${name}`);
         theme.get_child('index.theme').replace_contents('user theme', null, false, Gio.FileCreateFlags.NONE, null);

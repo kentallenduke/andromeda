@@ -1253,7 +1253,7 @@ export class DesktopMenuFeature {
             }
             if (!state.warmPlan) {
                 const unified = this._extension._unifiedMenus;
-                unified?._watch(state.menu.box, state.menu);
+                unified?.watch(state.menu);
                 unified?._sharpenSeparators(state.menu.box);
                 const sections = [state.toggles, state.templates].filter(section => section.rowsPaintedWidth !== width);
                 const actors = [];

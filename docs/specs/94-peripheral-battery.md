@@ -173,6 +173,32 @@ and the merge drops a HID++ entry whose name or serial matches a UPower entry.
   (logical px) so it holds at scale 1, 1.667 and 2 and with Large Text.
 - The Bluetooth details page keeps its "Active, N% battery" subtitle (`features/qsDetails.js`), unchanged.
 
+### Rev 1 (2026-11-29): the chips sit in the toolbar
+User, 2026-11-29: the chip row above the toolbar looked strange. It put the least important
+information in the panel's top corner and added a row, while the toolbar below it was empty between
+Settings and the power button. Rev 1 replaces the first and fifth bullets above (the row's place
+and the viewport's width); everything else in part D holds.
+- The chip strip is a child of the toolbar row, right after the Settings button and before the
+  spacers that push the power button to the end: battery, Edit tiles, Settings, chips, space, power.
+  There is no row of its own any more, so the panel is as tall with chips as without.
+- The first chip starts 8 px after the Settings button (4 px toolbar spacing + 4 px margin on the
+  strip). Chips are centered vertically in the 36 px toolbar row and keep their look, order, cap of
+  4, states, click target and accessible names.
+- The strip takes its natural width while it fits. When the toolbar is full it shrinks to the space
+  between Settings and the power button and scrolls horizontally with the same edge fade and
+  scroll-into-view on keyboard focus. Edit tiles, Settings, the system battery and the power button
+  never move or shrink because of the chips.
+- With no peripherals the strip is hidden and the toolbar is exactly as it was before spec 94.
+- Revealing chips that don't fit (user, 2026-11-29): a touchpad or touch swipe scrolls the strip
+  sideways, as before, and a mouse wheel over the strip now scrolls it too (wheel down moves toward
+  the later chips, 200 ms ease through `lib/smoothScroll.js`). When every chip fits, the wheel event
+  passes through untouched. There is no scroll button: it would take 28 px from a strip that has
+  107 px on a laptop.
+- Accepted limit: the toolbar is 344 px wide. Without a system battery two chips fit and a third
+  starts to scroll. With the system battery shown (laptops) 107 px are left for the strip and two
+  chips need 146 (probe, 2026-11-29), so one chip fits and the second shows its icon under the
+  edge fade until it is scrolled into view.
+
 ## E. Tests and probe
 - Unit tests (`tools/`, registered in `tools/run-unit-tests.sh`): the UPower-to-peripheral mapping
   (kinds, coarse levels, power-supply exclusion, icons), the merge/dedupe, the HID++ codec (request

@@ -6,7 +6,7 @@ import {cubicBezier, rubberBand} from '../lib/easing.js';
 import {captureWorkArea, clampPosition, cleanOcrText, collisionOpacity, intersects, outputDimensions, pillPlacement, pillText, preferredEditor, SHELF_MOTION, SHELF_TIMEOUT, shelfDismisses,
     pillVisible, recordingAreaRects,
     shutterPlacement, toolbarModel, windowShutterPlacement, shelfActionTranslation, shelfAdjustedVelocity,
-    shelfDismissalFrame, shelfDismissDirection, shelfGesture, shelfOutsideMonitor, shelfPreviewFrame,
+    shelfDismissalDistance, shelfDismissalFrame, shelfDismissDirection, shelfGesture, shelfOutsideMonitor, shelfPreviewFrame,
     shelfScrollTravel, shelfSwipeTranslation, parseOcrTsv, selectWords, nearestWord,
     wordSelectionRange, textSelectionRects, assembleOcrText, textShutterModel, textToolbarOpacity} from '../lib/screenCapture.js';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
@@ -991,6 +991,7 @@ const captureClutter = {...demoClutter, Actor: CaptureActor, FixedLayout: class 
     ModifierType: {SHIFT_MASK: 1, LOCK_MASK: 2, CONTROL_MASK: 4, MOD1_MASK: 8, MOD2_MASK: 16,
         SUPER_MASK: 1 << 26, HYPER_MASK: 1 << 27, META_MASK: 1 << 28},
     Orientation: {VERTICAL: 1}, ActorAlign: {CENTER: 0, START: 1, END: 2}, TextDirection: {RTL: 1},
+    OffscreenRedirect: {AUTOMATIC_FOR_OPACITY: 2},
     GridLayout: class { attach() {} }, PanGesture: class extends CaptureActor {
         get_begin_centroid_abs() { return {x: 100}; }
         get_centroid_abs() { return {x: 0}; }
@@ -1214,6 +1215,8 @@ const repeatCapture = async () => {
 };
 await repeatCapture();
 const firstShelf = repeated._shelf;
+equal(firstShelf.offscreen_redirect, captureClutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY,
+    'the shelf fades its children as one image');
 firstShelf._shareButton.emit('clicked', 1);
 assert(firstShelf._chooser.visible && firstShelf._timeout === 0, 'first capture Share opens and pauses the chooser');
 firstShelf._closeShare();
@@ -2530,6 +2533,14 @@ equal(shelfActionTranslation(64, 500), 0, 'pill reaches destination with Y');
 for (const [v, centre, expected] of [[null, 100, -1.5], [null, 900, 1.5], [0.0049, 100, -1.5],
     [-0.0049, 900, 1.5], [0.005, 100, -1.5], [-0.005, 900, 1.5], [-3, 900, 1.5], [-3, 100, -3], [3, 900, 3]])
     equal(shelfAdjustedVelocity(v, centre, 500), expected, 'dismissal keeps the outward direction and minimum speed');
+const dismissalBox = {x1: 24, x2: 324};
+const dismissalMonitor = {x: 0, width: 1536};
+equal(shelfDismissalDistance(dismissalBox, 0, dismissalMonitor, -1), -324, 'left dismissal clears the whole shelf');
+equal(shelfDismissalDistance(dismissalBox, -50, dismissalMonitor, -1), -274, 'left dismissal accounts for the swipe offset');
+equal(shelfDismissalDistance(dismissalBox, 0, dismissalMonitor, 1), 1512, 'right dismissal clears the whole shelf');
+equal(shelfDismissalDistance({x1: 1560, x2: 1860}, 0, {x: 1536, width: 1536}, -1), -324,
+    'dismissal uses the capture monitor origin');
+equal(shelfDismissalDistance(dismissalBox, -400, dismissalMonitor, -1), 76, 'past the endpoint, distance points inward');
 for (const velocity of [-3, -1.5, 1.5, 3]) {
     const start = Math.sign(velocity) * 80;
     const end = start + Math.sign(velocity) * 180;
@@ -2601,7 +2612,8 @@ class Timeline {
 }
 const MotionShelf = new Function('GObject', 'St', 'scale', 'size', 'animations', 'inert', 'Clutter',
     'RoundedClip', 'Main', 'global', 'GLib', 'adjustAnimationTime', 'motionTime', 'SHELF_MOTION', 'fastOutSlowIn',
-    'shelfPreviewFrame', 'shelfActionTranslation', 'shelfAdjustedVelocity', 'shelfDismissalFrame', 'AnimationClock', 'captureWorkArea', 'clampPosition',
+    'shelfPreviewFrame', 'shelfActionTranslation', 'shelfAdjustedVelocity', 'shelfDismissalDistance', 'shelfDismissalFrame',
+    'AnimationClock', 'captureWorkArea', 'clampPosition',
     'shelfDismissDirection', 'shelfSwipeTranslation', 'shelfDismisses',
     shelfSource.slice(shelfSource.indexOf('export const CaptureShelf'), shelfSource.indexOf('async function restoreScreenshot'))
         .replace('export const CaptureShelf =', 'return'))(
@@ -2612,7 +2624,8 @@ const MotionShelf = new Function('GObject', 'St', 'scale', 'size', 'animations',
     {stage: {connect(_name, cb) { paintSignals.set(1, cb); return 1; }, disconnect(id) { paintSignals.delete(id); }, queue_redraw() {}}},
     {idle_add(_priority, cb) { idles.push(cb); return 1; }, get_monotonic_time: () => animationMs * 1000}, ms => ms * 2, Math.round,
     SHELF_MOTION, cubicBezier(0.4, 0, 0.2, 1), shelfPreviewFrame, shelfActionTranslation,
-    shelfAdjustedVelocity, shelfDismissalFrame, class { constructor() { this.began = animationMs; } advance() { return animationMs - this.began; } },
+    shelfAdjustedVelocity, shelfDismissalDistance, shelfDismissalFrame,
+    class { constructor() { this.began = animationMs; } advance() { return animationMs - this.began; } },
     captureWorkArea, clampPosition, shelfDismissDirection, shelfSwipeTranslation, shelfDismisses);
 const scaledPreview = new MotionShelf();
 Object.assign(scaledPreview, {_live: true, get_stage: () => true, _image: new EntryActor(),
@@ -2784,8 +2797,8 @@ captureBar.emit('notify::translation-x');
 equal(positionCallbacks.length, 1, 'a side taskbar change during dismissal queues only the existing animation tick');
 animationMs += 200;
 positionCallbacks.shift()();
-equal([placed.allocation.x1 + placed.translation_x, placed.opacity, placed._live], [-1000, 0, false],
-    'dismissal from the last allocation reaches the monitor edge at zero alpha');
+equal([placed.allocation.x2 + placed.translation_x, placed.opacity, placed._live], [-1000, 0, false],
+    'dismissal from the last allocation brings the trailing edge to the monitor edge at zero alpha');
 
 const newEntry = (flash = false) => {
     const entry = new MotionShelf();
@@ -2858,21 +2871,39 @@ assert(!reduced._entering && !reduced._flying && !reduced._flash && !paintSignal
     'reduced motion skips flash, flight and warm-up');
 motionEnabled = true;
 
+let dragSurfaceDisables = 0;
+const nonSwipeFrames = [];
+const nonSwipeDismissal = Object.assign(new MotionShelf(), {
+    _live: true, _monitorIndex: 1, _area: shelfLayout.monitors[1], _destination: {x: -988, y: 668},
+    allocation: {x1: -988, y1: 668, x2: -804, y2: 788}, measured: {width: 184, height: 120},
+    _chooser: {hide() {}}, _setInteractive() {}, _resetTimeout() {}, _after() {},
+    _dragSurface: {disable() { dragSurfaceDisables++; }},
+});
+Object.defineProperty(nonSwipeDismissal, 'translation_x', {
+    get() { return 0; },
+    set(offset) { nonSwipeFrames.push([offset, dragSurfaceDisables, this._dragSurface === null]); },
+});
+nonSwipeDismissal.dismiss();
+equal(nonSwipeFrames, [[0, 1, true]], 'non-swipe dismissal disables and clears the drag surface before the first frame');
+
 for (const [s, dir, edge, swipeOffset] of [[1, -1, 'bottom', 6], [2, 1, 'bottom', 6], [1, -1, 'left', 20]]) {
     previewScale = s;
     const monitorIndex = 1;
     const monitor = shelfLayout.monitors[monitorIndex];
     const monitorEdge = dir < 0 ? monitor.x : monitor.x + monitor.width;
     const restGap = (12 + (edge === 'left' ? BAR_HEIGHT : 0)) * s;
+    const shelfWidth = 184 * s;
+    const endOffset = restGap + shelfWidth;
     const bar = barRestingRect(monitor, edge, BAR_HEIGHT * s);
     shelfWorkArea = subtractBar({x: monitor.x, y: monitor.y + 28 * s,
         width: monitor.width, height: monitor.height - 28 * s}, bar, edge);
     placementTaskbar._bars = [new CaptureActor({monitorIndex, _edgeName: edge, translation_y: 0,
         allocation: {x1: bar.x, y1: bar.y, x2: bar.x + bar.width, y2: bar.y + bar.height}})];
     const leadingEdge = shelf => (dir < 0 ? shelf.allocation.x1 : shelf.allocation.x2) + shelf.translation_x;
+    const trailingEdge = shelf => (dir < 0 ? shelf.allocation.x2 : shelf.allocation.x1) + shelf.translation_x;
     const makeDismissal = offset => {
         const shelf = Object.assign(new MotionShelf(), {_live: true, _monitorIndex: monitorIndex, _feature: placed._feature,
-            measured: {width: 184 * s, height: 120 * s}, get_stage: () => true, get_text_direction: () => dir > 0 ? 1 : 0,
+            measured: {width: shelfWidth, height: 120 * s}, get_stage: () => true, get_text_direction: () => dir > 0 ? 1 : 0,
             paintInsets: {left: 33 * s, right: 33 * s, top: 29 * s, bottom: 37 * s},
             opacity: 255, _chooser: {visible: false, hide() {}}, _scroll: {set_style() {}},
             _setInteractive() {}, _resetTimeout() {}, ticks: [],
@@ -2896,22 +2927,23 @@ for (const [s, dir, edge, swipeOffset] of [[1, -1, 'bottom', 6], [2, 1, 'bottom'
     equal([dismissal.translation_x, dismissal.opacity, dismissal.ticks.length], [dir * swipeOffset * s, 255, 1],
         `${edge} taskbar swipe starts a fade at the current offset despite the shadow overhang`);
     // The outward swipe qualifies for dismissal and resolves to the 1.5 dp/ms minimum.
-    const started = animationMs, duration = (restGap / s - swipeOffset) / 1.5;
+    const started = animationMs, duration = (endOffset / s - swipeOffset) / 1.5;
     dismissal.commitAllocation();
     animationMs = started + duration / 2;
     dismissal.ticks.shift()();
-    assert(Math.abs(dismissal.translation_x - dir * (swipeOffset * s + restGap) / 2) < 1e-9 && dismissal.opacity === 128,
+    assert(Math.abs(dismissal.translation_x - dir * (swipeOffset * s + endOffset) / 2) < 1e-9 &&
+        Math.abs(dismissal.opacity - 127.5) <= 0.5,
         'half the duration moves and fades the shelf halfway');
     animationMs = started + Math.ceil(duration);
     dismissal.ticks.shift()();
-    equal([leadingEdge(dismissal), dismissal.opacity], [monitorEdge, 0], 'the leading allocation edge reaches the monitor edge at zero alpha');
+    equal([trailingEdge(dismissal), dismissal.opacity], [monitorEdge, 0], 'the trailing allocation edge reaches the monitor edge at zero alpha');
     assert(!dismissal._live && !dismissal.ticks.length, 'dismissal disposes at the animation endpoint');
 
-    for (const offset of [restGap / s, restGap / s + 4]) {
+    for (const offset of [endOffset / s, endOffset / s + 4]) {
         const atEdge = makeDismissal(offset);
         atEdge._endSwipe(dir);
         equal([atEdge.translation_x, atEdge.opacity, atEdge._live, atEdge.ticks.length], [dir * offset * s, 0, false, 0],
-            'a shelf whose leading allocation edge reaches or passes the monitor finishes immediately');
+            'a shelf whose trailing allocation edge reaches or passes the monitor finishes immediately');
     }
 }
 previewScale = 1;

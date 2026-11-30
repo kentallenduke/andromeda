@@ -1,7 +1,33 @@
 # 36 — Screen capture
 
-Status: Rev 18 (swipe off the monitor becomes a file drag) 2026-11-26: probed s1667 + s2 PASS, real multi-monitor drag unchecked. Rev 17 (trackpad swipe + wall) merged to master 2026-11-20 (539c4adf), probed at 1.667 (shelf PASS), real trackpad unchecked. Implemented on master through Rev 12; **Rev 13 (selectable text) + Rev 14 (toolbar fade), 2026-11-12**, merged to master (1,410 checks), unprobed and unseen in a real shell.
+Status: Rev 19 (shelf slides off the screen on dismiss) 2026-11-29. Rev 18 (swipe off the monitor becomes a file drag) 2026-11-26: probed s1667 + s2 PASS, real multi-monitor drag unchecked. Rev 17 (trackpad swipe + wall) merged to master 2026-11-20 (539c4adf), probed at 1.667 (shelf PASS), real trackpad unchecked. Implemented on master through Rev 12; **Rev 13 (selectable text) + Rev 14 (toolbar fade), 2026-11-12**, merged to master (1,410 checks), unprobed and unseen in a real shell.
 Rev 12 merged to master 2026-11-12, unprobed and unseen in a real shell.
+
+**Rev 19 — the shelf slides off the screen when it dismisses (2026-11-29, user request):** "the
+screenshot toolbar at the bottom left vanishes rather than dismisses, fix that animation." Spec 83 B4
+ended the dismissal where the shelf's *leading* edge met the monitor edge. The shelf rests about
+12-24 px from that edge, so it traveled that far in about 10 ms at 1.5 px/ms and seemed to blink out.
+Public AOSP `ScreenshotAnimationController.getSwipeDismissAnimation` (frameworks/base main, Apache-2.0)
+ends at the translation where "the visible UI is fully off the screen": `endX = -actionContainer.right`
+when moving left, `screenWidth - actionContainer.left` when moving right. This revision supersedes
+B4's endpoint, and everything else in B4 stays.
+- **Endpoint.** Use the box frozen at release (unchanged). With `dir < 0`, the end translation is
+  `monitor.x - box.x2`. With `dir > 0`, it is `monitor.x + monitor.width - box.x1`. So the *trailing*
+  edge reaches the capture monitor's edge and the whole shelf is past it. The distance is
+  `end - currentTranslation`. If `d * dir <= 0` the dismissal still finishes at once.
+- **Unchanged.** Velocity (`shelfAdjustedVelocity`, minimum 1.5 px/ms), duration `|d / velocity|`,
+  the accelerate-decelerate fraction, `alpha = 1 - fraction`, no monitor clip, and the shadow
+  overhanging while it fades all stay as before. The timeout, the close button, a swipe release past
+  the threshold, Delete and app launches all use this path. A 300 px shelf that rests 24 px from the
+  edge now travels about 324 px in about 216 ms and is visibly moving off screen while it fades.
+- **Tests.** Move the endpoint math into a pure `shelfDismissalDistance(box, offset, monitor, dir)` in
+  `lib/screenCapture.js`, and call it from `dismiss()`. In `tools/screen-capture-test.js`, a box
+  `{x1: 24, x2: 324}` on monitor `{x: 0, width: 1536}`:
+  - dir -1, offset 0 gives -324,
+  - dir -1, offset -50 gives -274,
+  - dir 1 gives 1512,
+  - a second monitor at x 1536 gives `1536 - box.x2` for dir -1,
+  - an offset already past the endpoint gives `d * dir <= 0`.
 
 **Rev 18 — drag the screenshot to another monitor (2026-11-26, user request):** "when connected
 via multi monitor, i'm able to drag photos from stash into the secondary monitor. However, I can't

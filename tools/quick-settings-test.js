@@ -7,6 +7,7 @@ import {trackSliderDrag} from '../lib/sliderDrag.js';
 import {plain as plainSource} from './widget-test-utils.js';
 
 const activateTile = new Function(`${plainSource('lib/qsTileWatch.js')}\nreturn activateTile;`)();
+const smoothWheelScroll = new Function(`${plainSource('lib/smoothScroll.js')}\nreturn smoothWheelScroll;`)();
 
 const assert = (passed, message) => {
     if (!passed)
@@ -316,6 +317,24 @@ class Widget extends Actor {
     set_allocation() {}
     get_text_direction() { return this.text_direction; }
 }
+class ScrollView extends Actor {
+    constructor({child, ...props}) {
+        super(props);
+        this.add_child(child);
+        this.hadjustment = new Actor({lower: 0, upper: 200, page_size: 100,
+            remove_transition() { this.transition = null; }});
+        this.pan = new Signals();
+    }
+    get_action(name) {
+        assert(name === 'StScrollView pan', 'look up the stock pan action by name');
+        return this.pan;
+    }
+    destroy() {
+        // St disposes the adjustment before Clutter emits the scroll view's destroy signal.
+        this.hadjustment.destroy();
+        super.destroy();
+    }
+}
 const labelSettings = new Signals();
 const themeContext = Object.assign(new Signals(), {scale_factor: 1});
 const marqueeClutter = {
@@ -341,7 +360,10 @@ const {wrapTileLabel, restoreTileLabel, tileLabelsBox} = new Function(
 let anchoredMenu = null;
 const shellStyleListeners = new Map();
 let staticColors = false;
+let peripheralBatteryReleases = 0;
 const bindings = {Main: main, QuickToggle, QuickMenuToggle, QuickSlider, trackSliderDrag, activateTile, Pango,
+    Gio, stable: actor => actor, smoothWheelScroll,
+    batteryModel: {ref: () => () => peripheralBatteryReleases++},
     connectShellStyle: (callback, owner) => shellStyleListeners.set(owner, callback),
     disconnectShellStyle: owner => shellStyleListeners.delete(owner),
     usesStaticColors: () => staticColors,
@@ -357,11 +379,13 @@ const bindings = {Main: main, QuickToggle, QuickMenuToggle, QuickSlider, trackSl
         assert(width === 90 && wrapMode === Pango.WrapMode.WORD, 'DND measures its word wrap in the label slot');
         return label.lineHeights.slice(0, maxLines).filter(height => height <= budget).at(-1) ?? 0;
     },
-    St: {Widget: StyledActor, Icon: class extends Actor {}, Side: {TOP: 0}, Button: class extends Actor {
+    St: {Widget: StyledActor, BoxLayout: Actor, ScrollView, PolicyType: {EXTERNAL: 0, NEVER: 1},
+        IconTheme: {new: () => ({has_icon: () => true})}, Icon: class extends Actor {}, Side: {TOP: 0}, Button: class extends Actor {
         constructor({child, ...props}) { super(props); this.child = child; this.add_child(child); }
     }, Settings: {get: () => ({connectObject() {}, reducedMotion: 1})}, ReducedMotion: {REDUCE: 1},
     ThemeContext: {get_for_stage: () => themeContext}},
-    Clutter: {Actor: PlainActor, ActorAlign: {CENTER: 0}, TextDirection: {RTL: 1}}, SliderFill: Actor, SliderOverlayLayout: class {
+    Clutter: {Actor: PlainActor, ActorAlign: {CENTER: 0}, Orientation: {HORIZONTAL: 0}, TextDirection: {RTL: 1}},
+    SliderFill: Actor, SliderOverlayLayout: class {
         constructor(_actors, onIconPlaced) { this.onIconPlaced = onIconPlaced; }
     },
     GObject: {signal_handler_find: () => 1, signal_handler_block() {}, signal_handler_unblock() {},
@@ -1633,6 +1657,42 @@ assert(osd.slider.value === 0.2 && !backendWrites && !streamItem._inDrag && noti
     assert(!shellStyleListeners.has(owner) && !timeouts.has(cancelled),
         'disable releases the icon warmup’s listener and pending idle');
     staticColors = false;
+}
+
+for (const first of ['toolbar', 'scroll', 'disable']) {
+    const {feature, toolbar} = fixture();
+    const releases = peripheralBatteryReleases;
+    const toolbarSignals = new Set(toolbar.signals);
+    feature._buildPeripheralBatteries(toolbar, () => {});
+    const scroll = feature._peripheralBatteryScroll;
+    const {hadjustment, pan} = scroll;
+    const cleanup = feature._releasePeripheralBatteries;
+    const toolbarCleanup = toolbar.signals.find(signal => !toolbarSignals.has(signal));
+    assert(toolbarCleanup, 'the toolbar has a peripheral battery cleanup handler');
+
+    hadjustment.transition = {};
+    pan.emit('recognize');
+    assert(!hadjustment.transition, 'pan recognition stops the wheel transition');
+
+    hadjustment.transition = {};
+    if (first !== 'scroll') {
+        hadjustment.connect('destroy', () => {
+            assert(!hadjustment.transition && hadjustment.signals.length === 1 && !toolbar.signals.includes(toolbarCleanup),
+                `${first}: cleanup stops the wheel and disconnects its handlers before adjustment disposal`);
+        });
+    }
+    if (first === 'toolbar')
+        toolbar.destroy();
+    else if (first === 'scroll')
+        scroll.destroy();
+    if (first !== 'disable') {
+        assert(!toolbar.signals.includes(toolbarCleanup) && peripheralBatteryReleases === releases + 1,
+            `${first}: destruction releases the model and disconnects the toolbar handler before disable`);
+    }
+    feature.disable();
+    cleanup();
+    assert(hadjustment.dead && !pan.signals.length && peripheralBatteryReleases === releases + 1,
+        `${first}: teardown disconnects the pan and releases the model exactly once`);
 }
 
 for (const scenario of ['menu', 'grid', 'partial']) {

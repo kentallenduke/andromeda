@@ -7,7 +7,7 @@ function assert(condition, message) {
         throw new Error(message);
 }
 
-const day = 24 * 60 * 60;
+const hour = 3600;
 let now = 100;
 let sourceId = 0;
 const timers = new Map();
@@ -29,7 +29,8 @@ const UpdaterFeature = new Function('GLib', 'Clutter', 'runUpdateWorker', `
     return new Promise(resolve => checks.push({cancellable, resolve}));
 });
 const session = {firstCheckAt: 160};
-const settings = {get_boolean: () => true, get_int64: () => 0};
+let lastCheck = 0;
+const settings = {get_boolean: () => true, get_int64: () => lastCheck};
 const createFeature = () => Object.assign(new UpdaterFeature({}, settings), {
     _session: session,
     _cancellable: new Gio.Cancellable(),
@@ -63,17 +64,23 @@ check.resolve(true);
 await done;
 assert(session.firstCheckAt === null && session.attemptedAt === now, 'A completed sign-in check consumes the attempt');
 
-({check, done} = startCheck(day));
+({check, done} = startCheck(hour));
 check.cancellable.cancel();
 check.resolve(false);
 await done;
-assert(!timers.size && session.attemptedAt === now - day, 'Locking during the daily check keeps it due');
+assert(!timers.size && session.attemptedAt === now - hour, 'Locking during the hourly check keeps it due');
 
 feature = createFeature();
 feature._scheduleCheck();
 ({check, done} = startCheck(1));
 check.resolve(false);
 await done;
-assert(session.attemptedAt === now && [...timers.values()][0].delay === day,
-    'An uncancelled worker failure counts as a completed daily attempt');
+assert(session.attemptedAt === now && [...timers.values()][0].delay === hour,
+    'An uncancelled worker failure counts as a completed hourly attempt');
+
+lastCheck = now + 10;
+now += 20;
+feature._scheduleCheck();
+assert(timers.size === 1 && now + [...timers.values()][0].delay === lastCheck + hour,
+    'The next check is scheduled 3600 seconds after the last check');
 print('Updater schedule checks passed');

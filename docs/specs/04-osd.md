@@ -173,3 +173,24 @@ targets, checks thumb/fill geometry and injects late levels during every step. B
 a plain QuickSlider; the volume fixture supplies the stream signal, icon and release feedback
 interface. Both must enable OSD interaction without forcing reactivity in the probe. No backlight
 or audio hardware is required. Runtime validation is pending outside the sandbox.
+
+## Rev 3 — Volume OSD keeps the headphone glyph from the first frame (user, 2026-11-29)
+
+Bug: with wired or Bluetooth headphones/headset as the output, pressing a volume key shows the
+speaker glyph (`audio-volume-*`) for a split second, then the headset glyph. gsd-media-keys
+always sends an `audio-volume-*` icon; `Osd.show()` puts it on the glyph and the slider's
+`stream-updated` watcher swaps in the output slider's headphone-aware `getIcon()` afterwards.
+Scrolling on the top-bar icon does the same, because `lib/audioIcons.js` hands stock
+`showOSD()` the stock icon on purpose (the OSD picks its kind from `audio-volume-*` names).
+
+Fix: in `show()`, for a volume OSD, set the glyph from the same source the `stream-updated`
+watcher uses, the output slider's headphone icon, whenever the output-icon override from
+`acquireOutputIcons` is active and reports headphones/headset for the current sink. Otherwise
+(speakers, muted, zero volume, no stream, override not acquired) keep today's glyph from the
+request's icon and level. `lib/audioIcons.js` exports one helper for this that ignores the
+`showOSD()` guard and returns null when the override isn't held, so the first frame and the
+watcher always agree (no reverse flash either). The OSD kind detection is unchanged.
+
+The volume OSD probe step adds a case: with the override held and a stub sink that reports a
+headset, a `showAll()` with `audio-volume-medium-symbolic` shows `audio-headset-symbolic` on
+the glyph at once; with a speaker sink it shows `audio-volume-medium-symbolic`.

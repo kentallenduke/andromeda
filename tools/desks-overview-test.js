@@ -1084,7 +1084,7 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
         stopRemovalAnimations() {}, _stopClips() {}, _removeSwipeFilter() {}, _hideTooltip() {}});
     const background = new Actor({opacity: 180, _backgroundGroup: {opacity: 255}});
     const workspace = new Actor({metaWorkspace: workspaces[0], monitorIndex: 0, _windows: [], _background: background});
-    p._half = {window: new Signals(), workspace: workspace.metaWorkspace, monitor: 0, chrome: new Map()};
+    const half = p._half = {window: new Signals(), workspace: workspace.metaWorkspace, monitor: 0, chrome: new Map()};
     p._pendingCards.add(workspace);
     p._syncHalfChrome();
     assert.equal(background.opacity, 0, 'the desktop half session hides the background before deferred card setup');
@@ -1133,7 +1133,9 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
         injectionsCleared = true;
         assert.equal(focusedDisplay.pseudo, 'last-child', 'disable clears the injections before restoring :focus');
     };
+    const dragLater = half.dragLater = world.compositor.get_laters().add(0, () => assert.fail('ran a disabled half drag'));
     p.disable();
+    assert(!half.dragLater && !laters.has(dragLater), 'disable removes the queued half drag');
     assert(injectionsCleared && stage.key_focus === focusedDisplay && focusedDisplay.pseudo === 'last-child focus',
         'disable restores :focus on the display that still holds key focus');
     assert.equal(controls.pseudo, 'first-child', 'disable preserves the unfocused controls pseudo classes');
@@ -1902,7 +1904,7 @@ print('desks-overview: PASS (single overflow repeat, desk pitch, end exit, sourc
     const main = {overview, panel: {}, layoutManager: {monitors: [monitor], overviewGroup, primaryIndex: 0},
         activateWindow: w => activated.push(w)};
     const deps = {...bindings, Main: main,
-        Clutter: {...Clutter, Clone, ClickGesture: Signals},
+        Clutter: {...Clutter, Clone, ClickGesture: Signals, PanGesture: Signals},
         global: {...global, workspace_manager: {get_active_workspace: () => workspace}, display, stage,
             compositor: {get_laters: () => ({add(_type, callback) { laters.set(++nextLater, callback); return nextLater; },
                 remove: id => laters.delete(id)})}},

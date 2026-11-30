@@ -12,8 +12,10 @@ import St from 'gi://St';
 import {adjustAnimationTime} from 'resource:///org/gnome/shell/misc/animationUtils.js';
 import * as ParentalControlsManager from 'resource:///org/gnome/shell/misc/parentalControlsManager.js';
 import * as SignalTracker from 'resource:///org/gnome/shell/misc/signalTracker.js';
+import {BoxPointer} from 'resource:///org/gnome/shell/ui/boxpointer.js';
 import * as DND from 'resource:///org/gnome/shell/ui/dnd.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {loadRemoteSearchProviders} from 'resource:///org/gnome/shell/ui/remoteSearch.js';
 
@@ -38,6 +40,7 @@ import {TouchSwipe} from '../lib/touchSwipe.js';
 import {TaskbarAppMenu, destroyMenuAfterPaint, flushPendingMenus} from './taskbar.js';
 import {confirmEmptyTrash} from '../lib/trash.js';
 import {taskbarEdge, sideDrawerGeometry} from '../lib/taskbarGeometry.js';
+import {topBarActor} from '../lib/topBars.js';
 import {largeTextEnabled, wholeLineHeight} from '../lib/textLayout.js';
 import {motionTime, easeActor, STANDARD, EMPHASIZED_DECELERATE, EMPHASIZED_ACCELERATE,
     STANDARD_DECELERATE, STANDARD_ACCELERATE} from '../lib/motion.js';
@@ -154,6 +157,42 @@ function label(text, styleClass = '') {
     actor.clutter_text.ellipsize = Pango.EllipsizeMode.END;
     return actor;
 }
+
+const DrawerRoot = GObject.registerClass(
+class DrawerRoot extends St.Widget {
+    // Bars and previews stacked under the scrim that keep their input, in stacking order.
+    // They share the root's parent, so their pick boxes use the same coordinates.
+    setPassThrough(actors) {
+        const current = this._passThrough ?? [];
+        if (actors.length === current.length && actors.every((actor, index) => actor === current[index]))
+            return;
+        for (const actor of current)
+            actor.disconnectObject(this);
+        this._passThrough = [...actors];
+        for (const actor of actors) {
+            actor.connectObject('notify::visible', () => this._repick(), 'destroy', () => {
+                this._passThrough = this._passThrough.filter(candidate => candidate !== actor);
+                this._repick();
+            }, this);
+        }
+        this._repick();
+    }
+
+    _repick() {
+        // A pending allocation will already repick the stationary pointer.
+        if (this.has_allocation())
+            this.queue_relayout();
+    }
+
+    vfunc_pick(context) {
+        super.vfunc_pick(context);
+        for (const child of this.get_children())
+            child.pick(context);
+        // Log these picks again, above the root and the moving sheet.
+        for (const actor of this._passThrough ?? [])
+            actor.pick(context);
+    }
+});
 
 const DrawerAppCaption = GObject.registerClass(
 class DrawerAppCaption extends St.Label {
@@ -563,6 +602,11 @@ export class AppDrawerFeature {
         this._trashCancellable = new Gio.Cancellable();
         this._trashRequest = null;
         this.isOpen = false;
+        this.launcherMonitor = -1;
+        this._grab = null;
+        this._barTouch = null;
+        this._grabRevokedId = 0;
+        this._windowsHiddenFromPick = false;
         this._desktopEntryCancellable = new Gio.Cancellable();
         Promise.all([ensureSettingsDesktopEntry(this._extension.path, this._desktopEntryCancellable),
             ensureAboutComputerDesktopEntry(this._extension.path, this._desktopEntryCancellable)]).catch(error => {
@@ -638,7 +682,7 @@ export class AppDrawerFeature {
         this._themeContext = St.ThemeContext.get_for_stage(global.stage);
         this._controls = Main.overview._overview.controls;
 
-        this._actor = new St.Widget({reactive: true, visible: false,
+        this._actor = new DrawerRoot({reactive: true, visible: false,
             accessible_name: 'App drawer'});
         this._menuManager = new PopupMenu.PopupMenuManager(this._actor);
         this._menuButton = null;
@@ -739,7 +783,6 @@ export class AppDrawerFeature {
             if (this.isOpen)
                 this._queueResultsRender();
         }, this);
-        this._actor.connectObject('captured-event', (_actor, event) => this._capturedEvent(event), this);
         Main.layoutManager.addTopChrome(this._actor);
         this.syncStacking();
         this._appSystem.connectObject('installed-changed', () => this._queueRefresh(), this);
@@ -764,9 +807,13 @@ export class AppDrawerFeature {
         this._backgroundGroup.connectObject('child-added', (_group, actor) => this._watchBackground(actor), this);
         for (const actor of this._backgroundGroup.get_children())
             this._watchBackground(actor);
-        // Continue an existing sequence if the sheet moves under the pointer;
+        // The modal grab is on the stage: a capture chain holds only reactive actors
+        // (and the stage), so a grab on uiGroup would never run this handler.
+        // Closed, continue an existing sequence if the sheet moves under the pointer;
         // rejected sequences still propagate, through their finish event.
         global.stage.connectObject('captured-event', (_stage, event) => {
+            if (this._grab && !this._grab.is_revoked())
+                return this._capturedEvent(event);
             return !this._menuButton && this._scrollSequence ? this.handleScroll(event) : Clutter.EVENT_PROPAGATE;
         }, this);
         Main.layoutManager.connectObject('monitors-changed', () => this.close(false), this);
@@ -1053,8 +1100,15 @@ export class AppDrawerFeature {
         if (!this._enabled)
             return;
         // Rebuilt taskbars also go just below the shield. Keep their corners
-        // under the scrim and sheet; the drawer's clips leave the bar exposed.
+        // under the scrim and sheet while the root's pick gives the bars input:
+        // every monitor's taskbar, and the top bars a side rail lifts the root over.
         Main.uiGroup.set_child_below_sibling(this._actor, Main.layoutManager.screenShieldGroup);
+        if (this.isOpen || this._gesture || this._actor.visible) {
+            const bars = Main.layoutManager.monitors.flatMap(({index}) =>
+                [topBarActor(index), this._taskbar?.getBarActor(index)]);
+            this._actor.setPassThrough([...bars, this._taskbar?.getPreviewsActor()]
+                .filter(actor => actor?.get_parent() === Main.uiGroup));
+        }
     }
 
     open(source = null, monitorIndex = Main.layoutManager.primaryIndex, {keepOverview = false, query = null} = {}) {
@@ -1135,18 +1189,68 @@ export class AppDrawerFeature {
         this._position();
         this.syncStacking();
         this._actor.show();
-        this._grab = Main.pushModal(this._actor, {
+        // As in the overview: revealed chrome stays inside the grab and receives real input.
+        this._grab = Main.pushModal(global.stage, {
             actionMode: this._overOverview ? Shell.ActionMode.OVERVIEW : Shell.ActionMode.NORMAL,
         });
         if (this._grab.is_revoked()) {
             this.close(false);
             return false;
         }
+        this._grab.connectObject('notify::revoked', grab => this._onGrabRevoked(grab), this);
+        this._setWindowsHiddenFromPick(true);
+        this._setLauncherMonitor(this._monitorIndex);
         this._taskbar?.setLauncherExpanded(true);
         this._entry.grab_key_focus();
         this._wheelScroll.stop();
         this._scroll.vadjustment.value = 0;
         return true;
+    }
+
+    _onGrabRevoked(grab) {
+        if (!grab.is_revoked() || this._grabRevokedId)
+            return;
+        // Let the popup or drag finish acquiring its grab before closing the drawer.
+        this._grabRevokedId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._grabRevokedId = 0;
+            if (!grab.is_revoked())
+                return GLib.SOURCE_REMOVE;
+            const actor = global.stage.get_grab_actor();
+            const source = actor?._delegate?.sourceActor;
+            // Drawer controls and menus on the drawer or bars can borrow the grab.
+            if ((actor && this._actor.contains(actor)) || (source && this._actor.contains(source)))
+                return GLib.SOURCE_REMOVE;
+            if (source) {
+                const index = Main.layoutManager.findIndexForActor(source);
+                if (topBarActor(index)?.contains(source) || this._taskbar?.getBarActor(index)?.contains(source))
+                    return GLib.SOURCE_REMOVE;
+            }
+            this.close(false);
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _setWindowsHiddenFromPick(hidden) {
+        if (this._windowsHiddenFromPick === hidden)
+            return;
+        this._windowsHiddenFromPick = hidden;
+        for (const group of [global.window_group, global.top_window_group]) {
+            Shell.util_set_hidden_from_pick(group, hidden);
+            // A stationary pointer keeps its old pick until relayout.
+            group.queue_relayout();
+        }
+    }
+
+    _releaseGrab() {
+        const grab = this._grab;
+        this._grab = null;
+        if (this._grabRevokedId)
+            GLib.source_remove(this._grabRevokedId);
+        this._grabRevokedId = 0;
+        grab.disconnectObject(this);
+        // Shell also removes revoked grabs from below an open popup.
+        Main.popModal(grab);
+        this._setWindowsHiddenFromPick(false);
     }
 
     handleScroll(event, monitorIndex = -1) {
@@ -1499,6 +1603,7 @@ export class AppDrawerFeature {
     }
 
     close(animate = true) {
+        this._barTouch = null;
         this._cancelHandleDrag(false);
         this._touchClose?.cancel();
         this._closeMenu();
@@ -1525,22 +1630,29 @@ export class AppDrawerFeature {
         this._skipSearchTransition = false;
         this._stopSearchAnimation();
         this._previous.clear();
-        this._taskbar?.setLauncherExpanded(false);
-        if (this._grab) {
-            Main.popModal(this._grab);
-            this._grab = null;
-        }
+        if (this._grab)
+            this._releaseGrab();
         this._source = null;
         this._stopAnimation();
         this._clipSheet();
         if (!animate || !this._actor.visible || this._panel.opacity === 0) {
             this._panel.opacity = 0;
             this._setOpenProgress(0);
-            this._actor.hide();
-            this._taskbar?.syncVisibility();
+            this._hide();
             return;
         }
         this._animate(false);
+    }
+
+    _setLauncherMonitor(index) {
+        this.launcherMonitor = index;
+        this._extension._features.get('fullscreen-front')?.setLauncherMonitor(index);
+    }
+
+    _hide() {
+        this._actor.hide();
+        this._setLauncherMonitor(-1);
+        this._taskbar?.setLauncherExpanded(false);
     }
 
     _closeMenu() {
@@ -1561,6 +1673,10 @@ export class AppDrawerFeature {
             this._timeline.set_actor(null);
             this._timeline = null;
         }
+        if (this._closingUnredirect) {
+            global.compositor.enable_unredirect();
+            this._closingUnredirect = false;
+        }
         this._releaseSurface();
     }
 
@@ -1575,8 +1691,13 @@ export class AppDrawerFeature {
             this._setOpenProgress(progress);
             this._sheetMotion[this._side ? 'translation_x' : 'translation_y'] = opening ? 0 : translation;
             if (!opening)
-                this._actor.hide();
+                this._hide();
             return;
+        }
+        // close() releases the modal grab while the sheet can still paint.
+        if (!opening && this.launcherMonitor >= 0) {
+            global.compositor.disable_unredirect();
+            this._closingUnredirect = true;
         }
         const start = () => {
             const fromProgress = this._openProgress;
@@ -1594,9 +1715,9 @@ export class AppDrawerFeature {
                 this._panel.opacity = 255;
                 this._setOpenProgress(progress);
                 this._sheetMotion[this._side ? 'translation_x' : 'translation_y'] = translation;
-                this._releaseSurface();
+                this._stopAnimation();
                 if (!opening)
-                    this._actor.hide();
+                    this._hide();
             }, this);
             this._timeline = timeline;
             timeline.start();
@@ -2859,22 +2980,71 @@ export class AppDrawerFeature {
     }
 
     _capturedEvent(event) {
-        // Captured events start at the modal/grab actor, so the stage cannot see pointer drags.
+        // Captured events start at the stage, the modal grab actor.
+        const type = event.type();
+        if (this._barTouch && (type === Clutter.EventType.TOUCH_END || type === Clutter.EventType.TOUCH_CANCEL) &&
+            this._barTouch.slot === event.get_event_sequence().get_slot() &&
+            this._barTouch.device === event.get_source_device()) {
+            this._barTouch = null;
+            if (type === Clutter.EventType.TOUCH_END)
+                this.close();
+            return Clutter.EVENT_PROPAGATE;
+        }
         if (this._handleDrag) {
-            if (this._handleGrab || event.type() !== Clutter.EventType.KEY_PRESS)
+            if (this._handleGrab || type !== Clutter.EventType.KEY_PRESS)
                 return this._handleEvent(event);
             // A key press drops a drag that hasn't started; Escape then closes as usual.
             this._handleDrag = null;
         }
         if (!this.isOpen || this._menuButton)
             return Clutter.EVENT_PROPAGATE;
-        // The warm card is paintable at rest but still visually absent.
-        if (this._warmTranslation !== null &&
-            [Clutter.EventType.BUTTON_PRESS, Clutter.EventType.TOUCH_BEGIN].includes(event.type()))
-            return Clutter.EVENT_STOP;
-        if (event.type() === Clutter.EventType.SCROLL)
+        if (type === Clutter.EventType.SCROLL)
             return this.handleScroll(event);
-        if ([Clutter.EventType.BUTTON_PRESS, Clutter.EventType.TOUCH_BEGIN].includes(event.type())) {
+        if (type === Clutter.EventType.BUTTON_PRESS || type === Clutter.EventType.TOUCH_BEGIN) {
+            const actor = global.stage.get_event_actor(event);
+            if (actor) {
+                const inputPanel = global.compositor.get_input_panel_group();
+                if (inputPanel.contains(actor))
+                    return Clutter.EVENT_PROPAGATE;
+                // The keyboard's NoGrabPopup actors live in top chrome.
+                for (let parent = actor; parent && parent !== Main.uiGroup; parent = parent.get_parent()) {
+                    if (!(parent instanceof BoxPointer))
+                        continue;
+                    const source = parent._sourceActor ?? parent._delegate?.sourceActor;
+                    if (source && inputPanel.contains(source))
+                        return Clutter.EVENT_PROPAGATE;
+                }
+                if (this._taskbar.getPreviewsActor()?.contains(actor)) {
+                    this.close();
+                    return Clutter.EVENT_PROPAGATE;
+                }
+            }
+            const index = actor ? Main.layoutManager.findIndexForActor(actor) : -1;
+            const bar = actor && this._taskbar.getBarActor(index);
+            // The moving sheet's bounds can overlap actors exposed by pick.
+            if (bar?.contains(actor)) {
+                if (bar.launcher.contains(actor))
+                    return Clutter.EVENT_PROPAGATE;
+                // Keep the bar revealed while the touch can still become a long press.
+                if (type === Clutter.EventType.TOUCH_BEGIN)
+                    this._barTouch = {slot: event.get_event_sequence().get_slot(), device: event.get_source_device()};
+                else
+                    this.close();
+                return Clutter.EVENT_PROPAGATE;
+            }
+            const topBar = actor && topBarActor(index);
+            if (topBar?.contains(actor)) {
+                // A status popup needs its source mapped, so leave the drawer open.
+                for (let parent = actor; parent !== topBar; parent = parent.get_parent()) {
+                    if (parent.reactive && (parent instanceof St.Button || parent instanceof PanelMenu.Button))
+                        return Clutter.EVENT_PROPAGATE;
+                }
+                this.close();
+                return Clutter.EVENT_STOP;
+            }
+            // The warm card is paintable at rest but still visually absent.
+            if (this._warmTranslation !== null)
+                return Clutter.EVENT_STOP;
             const [x, y] = event.get_coords();
             const [px, py] = this._panel.get_transformed_position();
             const [pw, ph] = this._panel.get_transformed_size();
@@ -2882,10 +3052,9 @@ export class AppDrawerFeature {
                 this.close();
                 return Clutter.EVENT_STOP;
             }
-            if (event.type() === Clutter.EventType.BUTTON_PRESS && event.get_button() === Clutter.BUTTON_PRIMARY &&
+            if (type === Clutter.EventType.BUTTON_PRESS && event.get_button() === Clutter.BUTTON_PRIMARY &&
                 !event.is_pointer_emulated() && this._canCloseGesture() && !this._touchClose._context &&
                 !this._handleDrag && this._scroll.vadjustment.value <= this._scroll.vadjustment.lower) {
-                const actor = global.stage.get_event_actor(event);
                 if (this._handleBand.contains(actor) || this._entry.contains(actor) ||
                     this._clearIcon.contains(actor) || this._fastScroller.contains(actor))
                     return Clutter.EVENT_PROPAGATE;
@@ -2897,7 +3066,7 @@ export class AppDrawerFeature {
                 return Clutter.EVENT_PROPAGATE;
             }
         }
-        if (event.type() !== Clutter.EventType.KEY_PRESS)
+        if (type !== Clutter.EventType.KEY_PRESS)
             return Clutter.EVENT_PROPAGATE;
         const key = event.get_key_symbol();
         if (key === Clutter.KEY_Escape && !(event.get_state() & (Clutter.ModifierType.SHIFT_MASK |

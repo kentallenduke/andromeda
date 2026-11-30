@@ -4,10 +4,11 @@
 import argparse
 import ast
 from collections import deque
-from contextlib import contextmanager, ExitStack, nullcontext, suppress
+from contextlib import contextmanager, ExitStack, nullcontext, redirect_stderr, suppress
 import fcntl
 import fnmatch
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -1273,7 +1274,7 @@ def write_greeter_assets(destination, palette, wallpaper):
 def copy_greeter_assets(destination):
     clear_greeter_assets(destination)
     try:
-        uid = int(os.environ.get('PKEXEC_UID') or os.environ.get('SUDO_UID') or '0')
+        uid = installing_uid()
         if uid == 0:
             print('No installing user; the greeter will use the stock background and neutral colors.')
             return
@@ -1531,27 +1532,41 @@ def update_greeter_monitors(state, record, test_mode, data=None):
         greeter_warning('Greeter displays', error)
 
 
-def read_cursor_settings(user, test_mode):
+def read_session_dconf(user, keys):
     def send(writer):
         values = []
         environment = {'HOME': user.pw_dir, 'USER': user.pw_name,
                        'XDG_CONFIG_HOME': str(greeter_config_home(user))}
-        for name in ('cursor-theme', 'cursor-size'):
+        for key in keys:
             result = subprocess.run(
-                ['/usr/bin/dconf', 'read', f'/org/gnome/desktop/interface/{name}'],
+                ['/usr/bin/dconf', 'read', key],
                 env=environment, capture_output=True, timeout=5, check=True)
             # An oversized value is invalid, rather than an unset preference.
             values.append(result.stdout.decode('utf-8').strip() if len(result.stdout) <= 256 else '\n')
         writer.write(json.dumps(values, ensure_ascii=False).encode('utf-8'))
 
-    if test_mode:
-        return '', ''
     data = read_as_installing_user(user, send, lambda reader: reader.read(4097))
     values = json.loads(data)
-    if len(data) > 4096 or not isinstance(values, list) or len(values) != 2 or \
+    if len(data) > 4096 or not isinstance(values, list) or len(values) != len(keys) or \
             any(not isinstance(value, str) or len(value) > 256 for value in values):
-        raise ValueError('invalid cursor settings from the installing user')
+        raise ValueError('invalid dconf settings from the installing user')
     return values
+
+
+def read_cursor_settings(user, test_mode):
+    if test_mode:
+        return '', ''
+    return read_session_dconf(user, ('/org/gnome/desktop/interface/cursor-theme',
+                                    '/org/gnome/desktop/interface/cursor-size'))
+
+
+def read_hide_volume(user, test_mode):
+    if test_mode:
+        return 'true'
+    value, = read_session_dconf(user, ('/org/gnome/shell/extensions/andromeda/status-icons-hide-volume',))
+    if value and value not in ('true', 'false'):
+        raise ValueError('invalid status-icons-hide-volume setting from the installing user')
+    return value or 'true'
 
 
 def cursor_leaf(name):
@@ -1852,22 +1867,39 @@ def remove_cursor_drop_in(transaction, dconf, test_mode):
         pass
 
 
-def display_cursor_user(destination, test_mode):
+def installing_uid(live_directory=None, *, owner_fallback=False, test_mode=False):
+    caller = os.environ.get('PKEXEC_UID') or os.environ.get('SUDO_UID')
+    if caller:
+        return int(caller)
+    if not owner_fallback:
+        return 0
+    live_directory = GREETER_LIVE if live_directory is None else live_directory
+    system_uid = os.geteuid() if test_mode else 0
+    try:
+        parent = live_directory.parent.lstat()
+        if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != system_uid:
+            return 0
+        live = live_directory.lstat()
+    except FileNotFoundError:
+        return 0
+    return live.st_uid if stat.S_ISDIR(live.st_mode) else 0
+
+
+def display_cursor_user(destination, test_mode, *, uid=None):
     if test_mode:
         home = destination.with_name(f'{destination.name}-greeter-home')
         if not home.is_dir():
             return None
-        user = pwd.getpwuid(os.getuid())
+        user = pwd.getpwuid(os.getuid() if uid is None else uid)
         return SimpleNamespace(pw_uid=user.pw_uid, pw_gid=user.pw_gid, pw_name=user.pw_name, pw_dir=str(home))
-    uid = int(os.environ.get('PKEXEC_UID') or os.environ.get('SUDO_UID') or '0')
+    uid = installing_uid() if uid is None else uid
     return pwd.getpwuid(uid) if uid else None
 
 
 def prepare_live_directory(transaction, directory, test_mode, *, reset=False):
     # Later exports need no privilege: only this installing user's session can
     # write here. Other users continue to see that user's wallpaper at login.
-    uid = os.getuid() if test_mode else int(os.environ.get('PKEXEC_UID') or
-                                           os.environ.get('SUDO_UID') or os.getuid())
+    uid = os.getuid() if test_mode else installing_uid() or os.getuid()
     user = pwd.getpwuid(uid)
     directory.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
     if not test_mode:
@@ -2086,10 +2118,30 @@ def wifi_direct_status(destination, test_mode):
             'shippedVersion': shipped_version, 'reason': reason}
 
 
+def greeter_paths(destination, test_mode):
+    if not test_mode:
+        return SimpleNamespace(dconf=DCONF, locks=DCONF_LOCKS, assets=GREETER_ASSETS, live=GREETER_LIVE,
+                               state=GDM_STATE, monitors=GREETER_MONITORS, operation_lock=GREETER_OPERATION_LOCK,
+                               icons=SYSTEM_DATA / 'icons')
+
+    def sibling(suffix):
+        return destination.with_name(f'{destination.name}-{suffix}')
+
+    dconf = sibling('greeter-dconf') / DCONF.name
+    return SimpleNamespace(dconf=dconf, locks=dconf.parent / 'locks' / DCONF_LOCKS.name,
+                           assets=sibling('greeter-assets'), live=sibling('greeter-live'), state=sibling('gdm'),
+                           monitors=sibling('greeter-monitors'), operation_lock=sibling('greeter.lock'),
+                           icons=sibling('icons'))
+
+
+def login_configured(paths):
+    return paths.dconf.is_file() and paths.locks.is_file() and paths.assets.is_dir()
+
+
 def status(destination, as_json, themes=PLYMOUTH_THEMES, test_mode=False):
     installed = destination.is_dir()
     helper_owned = installed and (destination / COPY_MARKER).is_file()
-    gdm_configured = DCONF.is_file() and DCONF_LOCKS.is_file() and GREETER_ASSETS.is_dir()
+    gdm_configured = login_configured(greeter_paths(destination, test_mode))
     version = None
     if installed:
         try:
@@ -2272,13 +2324,77 @@ def install_update():
             signal.signal(sig, handler)
 
 
+def prepare_login_settings(transaction, cursor_locks, paths, prepared, user, test_mode,
+                           *, hide_volume=None, refreshing=False):
+    if not verify(prepared):
+        raise ValueError('Verification failed; the installed copy was not changed')
+    displays = None
+    if user is not None:
+        try:
+            displays = read_session_monitors(user)
+        except (OSError, KeyError, ValueError, OverflowError) as error:
+            greeter_warning('Greeter displays', error)
+    cursor = prepare_greeter_cursor(transaction, cursor_locks, paths.icons, user, test_mode)
+    if refreshing:
+        hide_volume = read_hide_volume(user, test_mode)
+    elif hide_volume is None:
+        hide_volume = 'true' if test_mode else current('status-icons-hide-volume')
+    transaction.stage_file(paths.dconf, dconf_contents(hide_volume, cursor, test_mode=test_mode))
+    remove_cursor_drop_in(transaction, paths.dconf, test_mode)
+    if refreshing or not test_mode:
+        transaction.stage_file(paths.locks, '/org/gnome/shell/enabled-extensions\n'
+                               '/org/gnome/shell/disable-user-extensions\n'
+                               '/org/gnome/shell/disabled-extensions\n')
+    return displays
+
+
+def apply_login_settings(transaction, test_mode):
+    transaction.apply()
+    if not test_mode:
+        run_command(['dconf', 'update'])
+
+
+def refresh_login(destination, test_mode):
+    # Fold verification, rollback and best-effort greeter diagnostics into one
+    # line for Meson, while keeping configure's existing diagnostics.
+    with redirect_stderr(io.StringIO()) as diagnostics:
+        try:
+            paths = greeter_paths(destination, test_mode)
+            if not login_configured(paths) or not installing_uid(
+                    paths.live, owner_fallback=True, test_mode=test_mode):
+                return 0
+            with greeter_operation_lock(paths.operation_lock, test_mode):
+                if not login_configured(paths):
+                    return 0
+                uid = installing_uid(paths.live, owner_fallback=True, test_mode=test_mode)
+                user = display_cursor_user(destination, test_mode, uid=uid) if uid else None
+                if user is None:
+                    return 0
+                if test_mode:
+                    reject_linked_parents(paths.locks)
+                source = destination.resolve(strict=True)
+                with ExitStack() as cursor_locks, Transaction(update_dconf=not test_mode) as transaction:
+                    displays = prepare_login_settings(transaction, cursor_locks, paths, source, user, test_mode,
+                                                      refreshing=True)
+                    apply_login_settings(transaction, test_mode)
+                if displays is not None:
+                    update_greeter_monitors(paths.state, paths.monitors, test_mode, displays)
+                install_greeter_sound_theme(source, sound_data_roots(destination, test_mode), test_mode)
+        except Exception as error:
+            print(str(error) or type(error).__name__, file=diagnostics)
+    if warning := diagnostics.getvalue().strip():
+        greeter_warning('Warning: login screen refresh', warning)
+    return 0
+
+
 def main(argv=None, *, login_result=None, bundle_ready=False, skip_wifi_migration=False):
     argv = list(sys.argv[1:] if argv is None else argv)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', nargs='?', default='install',
                         choices=('install', 'configure', 'uninstall', 'remove', 'purge', 'status',
                                  'plymouth-enable', 'plymouth-disable', 'setup', 'packages-install',
-                                 'migrate-wifi-direct', 'wifi-direct-install', 'browser', 'install-update'))
+                                 'migrate-wifi-direct', 'wifi-direct-install', 'browser', 'install-update',
+                                 'refresh-login'))
     parser.add_argument('settings', nargs='*', metavar='ARG',
                         help='Package ids for packages-install, or KEY=true|false settings')
     parser.add_argument('--source', type=Path,
@@ -2303,6 +2419,16 @@ def main(argv=None, *, login_result=None, bundle_ready=False, skip_wifi_migratio
     has_test_flags = args.dest is not None or args.no_dconf or args.no_greeter
     if is_root and has_test_flags:
         parser.error('test flags are for unprivileged tests only')
+    destination = args.dest.absolute() if args.dest is not None else DEST
+    test_mode = args.dest is not None and args.no_dconf and args.no_greeter
+    if args.action == 'refresh-login':
+        if (not test_mode and argv != ['refresh-login']) or (test_mode and (
+                args.settings or args.source != parser.get_default('source') or args.json or args.package_erase or
+                args.login or args.packages is not None or args.plymouth or args.wifi_direct or args.grant)):
+            parser.error('refresh-login does not accept arguments')
+        if not is_root and not test_mode:
+            raise PermissionError('Administrator privileges are required (run as root through pkexec or sudo)')
+        return refresh_login(destination, test_mode)
     if PATHS:
         packaged_source = DEST.resolve()
         if args.source.resolve() != packaged_source:
@@ -2349,8 +2475,6 @@ def main(argv=None, *, login_result=None, bundle_ready=False, skip_wifi_migratio
         if key != 'hide-volume' or value not in ('true', 'false'):
             parser.error(f'Unknown option: {option}')
         settings[key] = value
-    destination = args.dest.absolute() if args.dest is not None else DEST
-    test_mode = args.dest is not None and args.no_dconf and args.no_greeter
     themes = destination.with_name(f'{destination.name}-plymouth-themes') if test_mode else PLYMOUTH_THEMES
     previous = (destination.with_name(f'{destination.name}-plymouth-state') / 'plymouth-previous-theme'
                 if test_mode else PLYMOUTH_PREVIOUS)
@@ -2364,7 +2488,6 @@ def main(argv=None, *, login_result=None, bundle_ready=False, skip_wifi_migratio
         return 0
     if args.json:
         parser.error('--json is only valid with status')
-    live_directory = destination.with_name(f'{destination.name}-greeter-live') if test_mode else GREETER_LIVE
     if not is_root and not test_mode:
         raise PermissionError('Administrator privileges are required (run as root through pkexec or sudo)')
     if has_test_flags and not test_mode:
@@ -2407,9 +2530,10 @@ def main(argv=None, *, login_result=None, bundle_ready=False, skip_wifi_migratio
         except (OSError, ValueError, RuntimeError) as error:
             print(f'WARN packages {",".join(args.packages)}: {" ".join(str(error).splitlines())}', flush=True)
         return 0
+    paths = greeter_paths(destination, test_mode)
     purging = args.action == 'purge'
     if purging:
-        purge_paths = [destination, live_directory, previous.parent, themes / 'andromeda']
+        purge_paths = [destination, paths.live, previous.parent, themes / 'andromeda']
         if remove_wifi_direct:
             purge_paths.append(wifi_direct_rule)
         if not test_mode:
@@ -2433,20 +2557,12 @@ def main(argv=None, *, login_result=None, bundle_ready=False, skip_wifi_migratio
         print('Done. The boot animation change applies on the next boot.')
         return 0
     sound_roots = sound_data_roots(destination, test_mode)
-    if test_mode:
-        gdm_state = destination.with_name(f'{destination.name}-gdm')
-        monitors_record = destination.with_name(f'{destination.name}-greeter-monitors')
-        operation_lock = destination.with_name(f'{destination.name}-greeter.lock')
-        icons = destination.with_name(f'{destination.name}-icons')
-        dconf = destination.with_name(f'{destination.name}-greeter-dconf') / DCONF.name
-    else:
-        gdm_state, icons, dconf = GDM_STATE, SYSTEM_DATA / 'icons', DCONF
-        monitors_record, operation_lock = GREETER_MONITORS, GREETER_OPERATION_LOCK
+    dconf = paths.dconf
     uninstalling = args.action == 'uninstall'
     assets_parent = None
     displays = None
     browser_removed = False
-    with greeter_operation_lock(operation_lock, test_mode), ExitStack() as system:
+    with greeter_operation_lock(paths.operation_lock, test_mode), ExitStack() as system:
         if args.action == 'configure' and not any(path.is_dir() for path in
                                                  ([destination] if test_mode else [destination, *LEGACY_DESTS])):
             raise ValueError('Not installed for the login screen')
@@ -2477,9 +2593,9 @@ def main(argv=None, *, login_result=None, bundle_ready=False, skip_wifi_migratio
             if purging and not PATHS and bundle_owned(bundle, test_mode):
                 for path in reversed(helper_paths):
                     transaction.delete(path)
-            transaction.delete(live_directory)
+            transaction.delete(paths.live)
             remove_greeter_sound_theme(transaction, sound_roots)
-            remove_greeter_cursor_themes(transaction, cursor_locks, icons, test_mode)
+            remove_greeter_cursor_themes(transaction, cursor_locks, paths.icons, test_mode)
             if (destination / COPY_MARKER).is_file():
                 transaction.delete(destination)
             if not args.no_greeter:
@@ -2522,34 +2638,24 @@ def main(argv=None, *, login_result=None, bundle_ready=False, skip_wifi_migratio
                 marker = prepared / COPY_MARKER
                 marker.write_text('Created by andromeda-admin.\n', encoding='utf-8')
                 marker.chmod(0o644)
-            if not verify(prepared):
-                raise ValueError('Verification failed; the installed copy was not changed')
             user = None
             try:
                 user = display_cursor_user(destination, test_mode)
-                if user is not None:
-                    displays = read_session_monitors(user)
-                elif not test_mode:
+                if user is None and not test_mode:
                     greeter_warning('Greeter displays', 'no installing user')
             except (OSError, KeyError, ValueError, OverflowError) as error:
                 greeter_warning('Greeter displays', error)
-            cursor = prepare_greeter_cursor(transaction, cursor_locks, icons, user, test_mode)
+            displays = prepare_login_settings(transaction, cursor_locks, paths, prepared, user, test_mode,
+                                              hide_volume=settings.get('hide-volume'))
             reset_live = False
             if not args.no_greeter:
                 assets = transaction.stage_directory(GREETER_ASSETS)
                 copy_greeter_assets(assets)
                 # A complete live export takes precedence over the installed assets.
                 reset_live = not (assets / 'wallpaper').is_file()
-            prepare_live_directory(transaction, live_directory, test_mode, reset=reset_live)
-            hide_volume = settings.get('hide-volume') or ('true' if test_mode else current('status-icons-hide-volume'))
-            transaction.stage_file(dconf, dconf_contents(hide_volume, cursor, test_mode=test_mode))
-            remove_cursor_drop_in(transaction, dconf, test_mode)
-            if not args.no_dconf:
-                transaction.stage_file(DCONF_LOCKS, '/org/gnome/shell/enabled-extensions\n'
-                                       '/org/gnome/shell/disable-user-extensions\n'
-                                       '/org/gnome/shell/disabled-extensions\n')
-                if not any(path.exists() or path.is_symlink() for path in DCONF_PROFILE_PATHS):
-                    transaction.stage_file(DCONF_PROFILE_PATH, DCONF_PROFILE_CONTENTS)
+            prepare_live_directory(transaction, paths.live, test_mode, reset=reset_live)
+            if not test_mode and not any(path.exists() or path.is_symlink() for path in DCONF_PROFILE_PATHS):
+                transaction.stage_file(DCONF_PROFILE_PATH, DCONF_PROFILE_CONTENTS)
             if bootstrap:
                 stage_bundle(transaction, helper_paths, test_mode)
         if not test_mode:
@@ -2559,9 +2665,7 @@ def main(argv=None, *, login_result=None, bundle_ready=False, skip_wifi_migratio
             for path in LEGACY_DCONFS:
                 transaction.delete(path)
                 transaction.delete(DCONF_LOCKS.parent / path.name)
-        transaction.apply()
-        if not args.no_dconf:
-            run_command(['dconf', 'update'])
+        apply_login_settings(transaction, test_mode)
         # Commit the system transaction before touching the greeter-owned
         # directory, but keep the operation lock across both updates.
         system.close()
@@ -2569,7 +2673,7 @@ def main(argv=None, *, login_result=None, bundle_ready=False, skip_wifi_migratio
             with suppress(OSError):
                 assets_parent.rmdir()
         if displays is not None or uninstalling:
-            update_greeter_monitors(gdm_state, monitors_record, test_mode, displays)
+            update_greeter_monitors(paths.state, paths.monitors, test_mode, displays)
         if args.action in ('install', 'configure') and not PATHS:
             try:
                 with Transaction() as browser_transaction:
@@ -2595,7 +2699,7 @@ def main(argv=None, *, login_result=None, bundle_ready=False, skip_wifi_migratio
             if previous.parent.is_symlink():
                 raise ValueError('The Plymouth state directory must not be a symlink')
             # The display cleanup may have kept its record for a retry.
-            if monitors_record.parent != previous.parent or not os.path.lexists(monitors_record):
+            if paths.monitors.parent != previous.parent or not os.path.lexists(paths.monitors):
                 if browser.archive.parent.parent == previous.parent and os.path.lexists(browser.archive.parent):
                     # Keep foreign files inside the browser folder; its own cleanup checked ownership.
                     for child in previous.parent.iterdir():

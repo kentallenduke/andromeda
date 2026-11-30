@@ -245,6 +245,87 @@ function scroll(e, widget, dx, dy, {finish = 0, wheel = false, discrete = false}
 }
 
 {
+    class InjectionManager {
+        constructor() { this.restore = []; }
+        overrideMethod(object, name, factory) {
+            const original = object[name];
+            this.restore.push(() => { object[name] = original; });
+            object[name] = factory(original);
+        }
+        clear() { this.restore.forEach(restore => restore()); }
+    }
+    const {acquireOutputIcons, outputHeadphoneIcon, outputHeadphoneKind} = environment().load(
+        'lib/audioIcons.js', 'acquireOutputIcons, outputHeadphoneIcon, outputHeadphoneKind',
+        {InjectionManager, streamPort: stream => stream.port});
+    const stock = 'audio-volume-medium-symbolic';
+    const headset = 'audio-headset-symbolic';
+    const headphones = 'audio-headphones-symbolic';
+    let deviceName = headset;
+    let devicePort = '';
+    let card = null;
+    const device = new Signals({get_icon_name: () => deviceName, get_port: () => devicePort});
+    const sink = new Signals({volume: 50, is_muted: false, get_card_index: () => 1});
+    const output = new Signals({
+        _control: new Signals({lookup_device_from_stream: () => device, lookup_card_id: () => card}),
+        stream: sink,
+        getIcon: () => stock,
+        _updateIcon() {},
+        showOSD() {
+            assert(this.getIcon() === stock, 'showOSD still uses the stock icon');
+            assert(outputHeadphoneKind(this) === headset, 'device kind ignores the showOSD guard');
+            return outputHeadphoneIcon(this);
+        },
+    });
+    assert(outputHeadphoneIcon(output) === null, 'headset glyph requires an acquired override');
+    assert(outputHeadphoneKind(output) === null, 'headphone kind requires an acquired override');
+    const release = acquireOutputIcons(output);
+    const releaseShared = acquireOutputIcons(output);
+    assert(outputHeadphoneIcon(output) === headset, 'acquired override reports the headset device glyph');
+    assert(output.getIcon() === headset, 'the shared override supplies the headset glyph');
+    assert(output.showOSD() === headset, 'headset glyph ignores the showOSD guard');
+    sink.is_muted = true;
+    assert(outputHeadphoneKind(output) === headset, 'muted sink keeps its device kind');
+    assert(outputHeadphoneIcon(output) === headset && output.getIcon() === headset,
+        'muted sink keeps the headset glyph');
+    sink.is_muted = false;
+    sink.volume = 0;
+    assert(outputHeadphoneKind(output) === headset, 'zero volume keeps the device kind');
+    assert(outputHeadphoneIcon(output) === headset && output.getIcon() === headset,
+        'zero volume keeps the headset glyph');
+    sink.volume = 50;
+    release();
+    assert(output.getIcon() === headset, 'the remaining user keeps the headset override active');
+    const boundGetIcon = output.getIcon.bind(output);
+    releaseShared();
+    assert(output.getIcon() === stock, 'the last release restores the stock glyph');
+    assert(boundGetIcon() === stock, 'a getIcon() bound before release falls back to the stock glyph');
+    assert(outputHeadphoneIcon(output) === null, 'released override no longer reports a headset glyph');
+    assert(outputHeadphoneKind(output) === null, 'released override no longer reports a headphone kind');
+
+    const releaseAgain = acquireOutputIcons(output);
+    deviceName = 'audio-speakers-symbolic';
+    assert(outputHeadphoneKind(output) === null, 'speakers have no headphone kind');
+    assert(outputHeadphoneIcon(output) === null && output.getIcon() === stock,
+        'speakers keep the stock glyph');
+    devicePort = 'a2dp-output-headphones';
+    assert(outputHeadphoneKind(output) === headphones, 'the UI device port identifies headphones');
+    devicePort = '';
+    sink.port = 'analog-output-lineout';
+    card = {get_ports: () => [{port: sink.port, icon_name: headphones}]};
+    assert(outputHeadphoneKind(output) === headphones, 'the active card port identifies headphones');
+    card = {get_ports: () => [], get_form_factor: () => 'headphone'};
+    sink.get_form_factor = () => 'handsfree';
+    assert(outputHeadphoneKind(output) === headset, 'the sink form factor takes priority over the card');
+    sink.get_form_factor = () => '';
+    assert(outputHeadphoneKind(output) === headphones, 'the card form factor identifies headphones');
+    output.stream = null;
+    assert(outputHeadphoneKind(output) === null, 'an absent sink has no headphone kind');
+    assert(outputHeadphoneIcon(output) === null && output.getIcon() === stock,
+        'an absent sink keeps the stock glyph');
+    releaseAgain();
+}
+
+{
     const e = mediaEnvironment();
     const a = e.player('A'), b = e.player('B');
     e.source.players = [a, b];

@@ -443,3 +443,71 @@ gnome-session (main, `gnome-session/gsm-manager.c`): a confirmed restart or shut
 
 ### Live check
 For the real case: confirm Restart and close the lid within a second. After resume and unlock, the desktop, the bars and the pointer are back. In a nested shell: confirm a restart, then call `Main.endSessionDialog.Close()` from Looking Glass once the screen is covered. The desktop comes back and takes input.
+
+## *Rev 14* The blocked dialog comes up fast for prompts inside a window (user request 2026-11-29)
+The user asked for less delay between confirming Sign out and "Apps are blocking sign out". They test it with Claude Code sessions running in Ptyxis tabs.
+
+### Cause
+Rev 9 shows the blocked state right away only when a new prompt window maps. libadwaita apps (Ptyxis "Close terminal?", Text Editor, Nautilus) show an `AdwAlertDialog` inside the existing window. No new window maps, so the user waits for the `closeTimeoutMs` cap (4 s). Today, `closeTimeoutMs` is both the cooperative cap and the force-path step-2 deadline.
+
+Mutter 51 facts (read in mutter 51.1 source):
+- `MetaWindowActor::damaged` is emitted from `meta_wayland_surface_apply_state` for any commit with surface or buffer damage, Xwayland windows included. It fires at commit time, whatever the actor's opacity or mapped state, so the 150 ms close fade doesn't hide it.
+- `window.delete()` pings the client, but a pong is not visible from JS. Only `is-alive` going false at 5 s is.
+- An in-window dialog changes no title, size or window list, so damage is the only cheap signal.
+
+### Behavior
+New hooks in `sessionExitHooks`: `promptMs: 500` and `blockedCapMs: 2000`. `closeTimeoutMs` stays 4000.
+
+1. **A window that redraws after its close request is prompting.**
+   - In `_closeWindows`, before each `window.delete()`, connect `damaged` on that window's `get_compositor_private()` actor. The handler adds the window to `_damagedWindows` and disconnects itself, so a window redrawing at 120 Hz costs one callback.
+   - Only windows that got `delete()` are watched. SIGTERM'd browsers (they can't prompt, and video damages all the time) and `nonBlocking` windows are not.
+   - The force path ignores damage.
+   - There is no grace period after the confirm: with animations off, a prompt's only damage is the 1-2 frames right after delete.
+   - Disconnect the handler in the window's `unmanaged` handler (the actor is still alive there) and in `_disconnectWindows()`. Never touch an actor after its window is gone.
+2. **Early blocked state.**
+   - In the 10 ms poll (cooperative path only), the blocked exit runs when `elapsed >= promptMs` and some pending window that is still managed and allowed is in `_damagedWindows`. It is the same exit as the cap, with the same `windows`/`prompts` lists.
+   - A first damage later than `promptMs` (for example at 1.2 s) triggers on the next tick.
+   - A new prompt window mapping still triggers at once, as in Rev 9.
+3. **Fallback cap 2 s.** The cooperative cap becomes `blockedCapMs` (2000). It now only covers windows that commit nothing after delete (hung, or silently ignoring it). The force path keeps `closeTimeoutMs`.
+4. **The exit continues by itself if the blocking windows quit soon.**
+   - A blocked state entered from a close attempt (prompt map, damage or cap, not one opened by inhibitors) carries `continueUntil = confirmedAt + closeTimeoutMs`.
+   - If the list empties with no inhibitor rows before `continueUntil`, the held-back confirm is replayed instead of returning to the default state.
+   - After `continueUntil`, Rev 9 applies as written: default state with the full countdown.
+   - Invariant: any sign out that completes today (every window gone within 4 s of the confirm) still completes without a second click.
+   - Mechanism:
+     - `sessionExit` keeps the arguments of the wrapped `_confirm` call (so the Restart variants replay the same stock signal) and the confirm time.
+     - `showBlocked(windows, prompts, {continueUntil})` gets a third argument, stored on the dialog's state.
+     - In `features/endSessionDialog.js` `_decorate`, at the `wasBlocked && !busy` transition, schedule an idle (`GLib.idle_add`, id kept and removed on cancel/close/disable) instead of `_startTimer()` while `continueUntil` hasn't passed. `_decorate` can run inside stock `_sync`/OpenAsync, so the replay never runs there.
+     - The idle rechecks before replaying: not blocked, dialog OPENED/OPENING, `!sessionExit.ending`, no pending confirmation, deadline not passed. If they hold, it calls `dialog._confirm(...savedArgs)`. `_andromedaBlocked` is false by then, so the replay is cooperative. If a check fails, do what Rev 9 does now.
+     - Apply the same rule at `_showBlocked`'s empty-list branch.
+   - At most one replay per user confirm: if the replayed attempt blocks again, it is plain Rev 9 with no `continueUntil`. Cancel, a row click and `closed` clear `continueUntil` and the idle.
+   - Rev 10 needs no change: the replay sets the pending confirmation synchronously, before its first await, so the OpenAsync calls that follow are suppressed again.
+5. **Force path unchanged.** TERM at 1.5 s, KILL at 3 s, step 2 by `closeTimeoutMs` (4 s).
+
+A false positive (an app that redraws and then quits between 0.5 s and 4 s) shows as a short blip: the windows come back, the blocked dialog fades in, then the exit continues. That is accepted.
+
+### Checks
+- `tools/session-exit-test.js`:
+  - Damage at 20 ms, window still managed: still `ending` at 499 ms; blocked at 500 ms with `continueUntil`.
+  - Damage, then unmanaged at 300 ms: step two, never blocked.
+  - No damage: blocked at 2000 ms. The existing 3999 ms test and the cap override stub move to `blockedCapMs`.
+  - A browser window emitting damage is blocked at 2000 ms, not 500 ms.
+  - First damage at 1200 ms: blocked by 1210 ms.
+  - Force: damage is ignored, and TERM, KILL and 4 s are unchanged.
+  - The actor handler is gone after its first emission, after `restore()` and after `disable()`; `disconnected()` also checks actors.
+  - Replay: same arguments, cooperative, `dialog.open()` suppressed during it; no replay after the deadline or a second time.
+  - Production values: `promptMs === 500`, `blockedCapMs === 2000`, `closeTimeoutMs === 4000`.
+- `tools/end-session-dialog-test.js`:
+  - The list empties before `continueUntil`: no `_startTimer`, one deferred continue.
+  - An inhibitor row remains: the dialog stays blocked.
+  - Past the deadline, or opened blocked by an inhibitor: Rev 9 countdown.
+  - Cancel clears the pending continue.
+- Probe `sessionExit` step, with two new modes in `tools/probe/session-exit-window.js`:
+  - `inline`: refuses close-request and changes a widget. Blocked between `promptMs` and `promptMs + 250`; the row's secondary line is the window title.
+  - `slow`: redraws continuously and quits 1 s after delete. The blocked dialog appears, then step two runs with no second confirm, `_timerId` stays 0 throughout, and there is exactly one `ConfirmedLogout`.
+  - The existing static `ignore` client is blocked by `blockedCapMs` + 2 frames. Log whether the damage or the cap path hit; a hit at 500 ms means focus churn damages windows, which is acceptable.
+  - Rev 9's "client closes itself, back to default + countdown" check: the client now closes after the 4 s deadline.
+  - Force checks unchanged. No geometry is involved, so one targeted run at 1.667 is enough.
+
+### Live check
+Sign out with a Claude Code session running in a Ptyxis tab: "Apps are blocking sign out" shows about 0.5 s after the confirm, listing Ptyxis with "Close terminal?". Repeat with unsaved Text Editor text. A sign out with only apps that close cleanly runs straight through.

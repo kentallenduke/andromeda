@@ -113,7 +113,7 @@ export async function appOverride(ext, check, {poll, shot, paintFrame, taskbarMo
         };
         drawer.open(bar().launcher);
         check('app-override: drawer is open and owns the stage grab before replacing the entry',
-            await poll(() => drawer.isOpen && drawerItem()?.mapped && global.stage.get_grab_actor() === drawer._actor, 5000));
+            await poll(() => drawer.isOpen && drawerItem()?.mapped && drawer._grab && !drawer._grab.is_revoked(), 5000));
         check('app-override: both unrelated buttons exist before replacing the entry',
             await poll(() => drawerNeighbor() && shelfNeighbor(), 5000, 25),
             {neighbor, drawer: !!drawerNeighbor(), shelf: !!shelfNeighbor()});

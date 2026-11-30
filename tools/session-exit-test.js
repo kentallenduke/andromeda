@@ -10,7 +10,13 @@ function assert(value, message) {
 }
 class Emitter {
     constructor() { this.signals = new Set(); }
-    connectObject(name, callback, owner) { this.signals.add({name, callback, owner}); }
+    connectObject(...args) {
+        const owner = args.pop();
+        while (args.length) {
+            const [name, callback] = args.splice(0, 2);
+            this.signals.add({name, callback, owner});
+        }
+    }
     disconnectObject(owner) {
         for (const signal of this.signals) {
             if (signal.owner === owner)
@@ -249,9 +255,11 @@ const requests = [];
 const requestTimes = [];
 sessionExitHooks.launch = argv => { requests.push(argv); requestTimes.push(now); };
 assert(sessionExitHooks.closeTimeoutMs === 4000, 'production cap is four seconds');
+assert(sessionExitHooks.promptMs === 500 && sessionExitHooks.blockedCapMs === 2000,
+    'production prompt and cooperative cap are 500 ms and two seconds');
 assert(sessionExitHooks.forceTermMs === 1500 && sessionExitHooks.forceKillMs === 3000,
     'production force deadlines are 1.5 and three seconds');
-function createExit(animated = true) {
+function createExit(animated = true, {showBlocked = false} = {}) {
     assert(!sources.size, 'previous exit has no leftover sources');
     if (grabs.length || uiGroup.children.length)
         throw new Error('previous exit left modal input behind');
@@ -267,6 +275,8 @@ function createExit(animated = true) {
     main.overview = {visible: false};
     const exit = new SessionExit();
     exit._dialog = new Dialog();
+    if (showBlocked)
+        exit._dialog._andromedaShowBlocked = () => {};
     exit._owners.add('test');
     exit.events = [];
     exit.phases = [];
@@ -285,7 +295,9 @@ function attachDialog(exit) {
 }
 function disconnected(exit, windows) {
     assert(!shell.window_manager.signals.size && windows.every(window => !window.signals.size) &&
-        !exit._windows.size && !exit._pendingWindows.size, 'all close signals and tracking are disconnected');
+        !exit._windows.size && !exit._pendingWindows.size && !exit._damagedWindows.size && !exit._damageActors.size &&
+        windows.every(window => ![...window.actor.signals].some(signal => signal.owner === exit._damageActors)),
+    'all window and actor close signals and tracking are disconnected');
 }
 
 let exit = createExit();
@@ -363,17 +375,20 @@ advance(1);
 assert(await promise && now === soundStarted + 1600, 'slow setup must not add to the sound deadline');
 exit.restore();
 
-exit = createExit();
+exit = createExit(true, {showBlocked: true});
 window = new Window();
 promise = exit.play();
 advance(300);
 assert(!exit.phases.length && !exit._cover && main.panel.translation_y === 0,
     'finished motion cannot hide chrome before real close');
 window.unmanage();
+assert(!exit._damageActors.has(window) && ![...window.actor.signals].some(signal => signal.name === 'damaged'),
+    'unmanaged disconnects the outstanding damage watch before the next poll');
 advance(10);
 assert(exit.phases[0].ending, 'unmanaged after motion starts step two');
 exit.restore();
-assert(!await promise && window.actor.opacity === 0, 'restore cannot reveal a closed window');
+assert(!await promise && window.actor.opacity === 0 && !window.actor.signals.size,
+    'restore disconnects the live actor without revealing an unmanaged window');
 disconnected(exit, [window]);
 
 exit = createExit();
@@ -411,23 +426,86 @@ assert(!await promise && !exit.ending && window.actor.opacity === 255 && prompt.
     !exit._cover && !exit.phases.some(event => event.ending), 'new save dialog cancels and restores remaining windows');
 disconnected(exit, [window, prompt]);
 
-exit = createExit();
+exit = createExit(true, {showBlocked: true});
 window = new Window();
 promise = exit.play();
-advance(3999);
-assert(exit.ending, 'refusing client waits until the four-second cap');
+advance(1999);
+assert(exit.ending, 'refusing client waits until the two-second cap');
 advance(1);
 assert(!await promise && window.actor.opacity === 255 && !exit.phases.some(event => event.ending),
     'cap cancels before step two and restores the refusing window');
 disconnected(exit, [window]);
 
-exit = createExit();
+exit = createExit(true, {showBlocked: true});
 window = new Window();
-sessionExitHooks.closeTimeoutMs = 30;
+sessionExitHooks.blockedCapMs = 30;
 promise = exit.play();
 advance(30);
 assert(!await promise, 'probe can override the cap');
-sessionExitHooks.closeTimeoutMs = 4000;
+sessionExitHooks.blockedCapMs = 2000;
+
+exit = createExit(false);
+window = new Window();
+const damagedDialog = attachDialog(exit);
+const continuedUntil = (now + 4000) * 1000;
+let damageReport;
+damagedDialog._andromedaShowBlocked = (windows, prompts, options) => { damageReport = {windows, prompts, options}; };
+const damagedConfirmation = damagedDialog._confirm('ConfirmedLogout');
+advance(20);
+window.actor.emit('damaged');
+assert(exit._damagedWindows.has(window) && ![...window.actor.signals].some(signal => signal.name === 'damaged'),
+    'first damage is recorded and disconnects its actor handler');
+advance(479);
+assert(exit.ending && !damageReport, 'a redrawing client is still closing at 499 ms');
+advance(1);
+await damagedConfirmation;
+assert(!exit.ending && damageReport.windows.length === 1 && damageReport.windows[0] === window &&
+    !damageReport.prompts.size && damageReport.options.continueUntil === continuedUntil,
+'inline damage blocks at 500 ms with the original four-second continuation deadline');
+disconnected(exit, [window]);
+
+exit = createExit(true, {showBlocked: true});
+window = new Window();
+window.onDelete = () => window.actor.emit('damaged');
+promise = exit.play();
+assert(exit._damagedWindows.has(window), 'the damage watch is installed before delete');
+advance(300);
+window.unmanage();
+advance(10);
+assert(exit.phases[0]?.ending && exit.ending, 'a damaged window unmanaged at 300 ms proceeds to step two');
+advance(500);
+assert(await promise, 'a window closing before the prompt threshold never blocks');
+exit.restore();
+disconnected(exit, [window]);
+
+exit = createExit(true, {showBlocked: true});
+window = new Window({wmClass: 'chromium'});
+promise = exit.play();
+advance(20);
+window.actor.emit('damaged');
+advance(1979);
+assert(exit.ending && !exit._damagedWindows.size, 'browser damage cannot block before the cap');
+advance(1);
+assert(!await promise, 'a remaining browser blocks at 2000 ms');
+disconnected(exit, [window]);
+
+exit = createExit(true, {showBlocked: true});
+window = new Window();
+promise = exit.play();
+advance(1200);
+assert(exit.ending, 'a still window remains pending beyond the prompt threshold');
+window.actor.emit('damaged');
+advance(10);
+assert(!await promise && !exit.ending, 'late damage blocks on the next poll at 1210 ms');
+disconnected(exit, [window]);
+
+exit = createExit(true, {showBlocked: true});
+window = new Window();
+promise = exit.play();
+assert([...window.actor.signals].some(signal => signal.name === 'damaged'), 'delete installs a damage watch');
+exit.restore();
+assert(!await promise, 'restore stops the close attempt before any damage');
+disconnected(exit, [window]);
 
 exit = createExit();
 const ownClients = [
@@ -472,7 +550,7 @@ const backgroundClients = [new Window({skipTaskbar: true}),
     new Window({wmClass: 'opera', type: types.UTILITY, skipTaskbar: true})];
 promise = exit.play();
 assert(backgroundClients.every(client => client.deletes === 1 && !client.signals.size) &&
-    !requests.length && !exit._windows.size && !exit._pendingWindows.size,
+    !requests.length && !exit._windows.size && !exit._pendingWindows.size && !exit._damageActors.size,
     'skip-taskbar NORMAL/UTILITY clients get delete, including browser matches, without blocking');
 advance(150);
 assert(exit.phases[0]?.ending, 'persistent skip-taskbar helpers allow step two after motion');
@@ -504,12 +582,12 @@ for (const type of [types.NORMAL, types.DIALOG, types.MODAL_DIALOG, types.UTILIT
 }
 
 for (const type of [types.DIALOG, types.MODAL_DIALOG]) {
-    exit = createExit();
+    exit = createExit(true, {showBlocked: true});
     window = new Window({type, skipTaskbar: true});
     promise = exit.play();
     assert(window.deletes === 1 && exit._pendingWindows.has(window),
         'nontransient skip-taskbar dialogs still close and block');
-    advance(4000);
+    advance(2000);
     assert(!await promise, 'a refusing skip-taskbar dialog still cancels at the cap');
     disconnected(exit, [window]);
 }
@@ -616,10 +694,11 @@ assert(!cursor.inhibits, 'a later restore outside shutdown shows the cursor');
 assert(coverActors.every(actor => actor.destroyed) && main.panel.translation_y === -main.panel.height,
     'shutdown deliberately forgets actor restores');
 
-exit = createExit();
+exit = createExit(true, {showBlocked: true});
 window = new Window();
 const disabledDialog = attachDialog(exit);
 const disabledConfirmation = disabledDialog._confirm();
+assert([...window.actor.signals].some(signal => signal.name === 'damaged'), 'disable starts with a live damage watcher');
 const [disabledGrab] = pushes;
 const boundCancel = disabledDialog.cancel.bind(disabledDialog);
 promise = exit.play();
@@ -654,10 +733,12 @@ assert(await promise && errors.pop()?.message === 'no cursor', 'a failing cursor
 exit.restore();
 assert(!cursor.inhibits && cursor.calls === 0, 'restore never uninhibits a cursor it failed to hide');
 
-exit = createExit();
+exit = createExit(true, {showBlocked: true});
 window = new Window({pid: 101});
 const forceStarted = now;
 promise = exit.play({force: true});
+window.actor.emit('damaged');
+assert(!exit._damageActors.size && !exit._damagedWindows.size, 'force ignores actor damage');
 const forcePrompt = new Window({type: types.MODAL_DIALOG, transient: window, pid: 101});
 shell.window_manager.emit('map', forcePrompt.actor);
 shell.window_manager.emit('map', forcePrompt.actor);
@@ -739,18 +820,18 @@ for (const cause of ['prompt', 'timeout']) {
     window = new Window();
     const closed = new Window({close: true});
     let report = null;
-    exit._confirmation = {};
-    promise = exit.play();
-    const [grab] = pushes;
+    exit._confirmation = {args: [], confirmedAt: now * 1000, replayed: false};
     exit._dialog._andromedaShowBlocked = (windows, prompts) => {
         assert(pops[0] === grab && grab.actor.destroyed && !grabs.length,
             `${cause}: the shield and grab are gone before the blocked dialog comes back`);
         report = {windows, prompts};
     };
+    promise = exit.play();
+    const [grab] = pushes;
     const prompt = cause === 'prompt' ? new Window({type: types.MODAL_DIALOG, transient: window}) : null;
     if (prompt)
         shell.window_manager.emit('map', prompt.actor);
-    advance(prompt ? 10 : 4000);
+    advance(prompt ? 10 : 2000);
     assert(!await promise && report && report.windows.includes(window) && !report.windows.includes(closed) &&
         (!prompt || (report.windows.includes(prompt) && report.prompts.has(prompt))),
     `${cause}: reports only remaining windows and identifies newly mapped prompts`);
@@ -767,11 +848,21 @@ const refusal = refusingDialog._confirm();
 const [refusedGrab] = pushes;
 refusingDialog.onCancel = () => assert(pops[0] === refusedGrab && refusedGrab.actor.destroyed && !grabs.length,
     'the shield and grab are gone before stock cancel');
-advance(4000);
+assert(![...window.actor.signals].some(signal => signal.name === 'damaged'),
+    'stock-only dialog installs no damage watch');
+advance(20);
+window.actor.emit('damaged');
+advance(1980);
+assert(exit.ending && managed.includes(window) && !refusingDialog.cancelled,
+    'a damaged window is still closing at two seconds with the stock dialog');
+advance(1999);
+assert(exit.ending && !refusingDialog.cancelled, 'stock dialog waits for the full four seconds');
+advance(1);
 await refusal;
-assert(refusingDialog.cancelled === 1 && !refusingDialog.confirmed &&
+assert(!exit.ending && refusingDialog.cancelled === 1 && !refusingDialog.confirmed &&
     exit.events.filter(event => !event.ending).length === 1,
-    'restore cancels stock once without re-entering or confirming');
+    'the four-second cap cancels stock once without re-entering or confirming');
+disconnected(exit, [window]);
 
 exit = createExit();
 window = new Window({pid: 801});
@@ -797,6 +888,58 @@ advance(1);
 assert(exit.phases[0]?.ending, 'an existing prompt alone proceeds after real close and motion');
 exit.restore();
 assert(!await promise, 'a prompt-only force handoff remains cancellable');
+
+for (const outcome of ['forwarded', 'blocked again', 'expired']) {
+    exit = createExit(false);
+    const window = new Window();
+    const calls = [];
+    exit._dialog._confirm = (...args) => calls.push(args);
+    const dialog = attachDialog(exit);
+    const reports = [];
+    dialog._andromedaShowBlocked = (_windows, _prompts, {continueUntil}) => {
+        reports.push(continueUntil);
+        dialog._andromedaBlocked = true;
+        dialog.open();
+    };
+    const args = ['ConfirmedReboot', {}];
+    const original = dialog._confirm;
+    let replay;
+    dialog._confirm = (...args) => { replay = original.apply(dialog, args); return replay; };
+    const confirmation = dialog._confirm(...args);
+    advance(2000);
+    await confirmation;
+    assert(reports.length === 1 && reports[0] === (now + 2000) * 1000 && !calls.length,
+        `${outcome}: cap preserves the original confirmation deadline and holds back the stock call`);
+    window.unmanage();
+    dialog._andromedaBlocked = false;
+    if (outcome === 'expired') {
+        advance(2000);
+        assert(!exit.replayConfirmation(dialog, reports[0]) && !calls.length && !exit.ending,
+            'the replay deadline is checked even when the list has emptied');
+    } else {
+        if (outcome === 'blocked again')
+            new Window();
+        assert(exit.replayConfirmation(dialog, reports[0]) && exit._confirmation && exit.ending &&
+            dialog.open() === true && !dialog._hasModal && !calls.length,
+        `${outcome}: replay sets pending confirmation before OpenAsync can reopen the dialog`);
+        if (outcome === 'forwarded') {
+            advance(50);
+            await replay;
+            assert(calls.length === 1 && calls[0].length === args.length && calls[0].every((arg, i) => arg === args[i]),
+                'replay forwards all the original arguments to the stock confirm exactly once');
+        } else {
+            advance(2000);
+            await replay;
+            assert(reports.length === 2 && !reports[1] && !calls.length && !exit.ending,
+                'replay is cooperative and a second block has no continuation');
+            dialog._andromedaBlocked = false;
+        }
+        assert(!exit.replayConfirmation(dialog, reports[0]) && !exit.replayConfirmation(dialog, 0),
+            `${outcome}: replay cannot occur twice`);
+    }
+    dialog.close();
+    exit.restore();
+}
 
 const options = {force: true};
 let forwarded = null;

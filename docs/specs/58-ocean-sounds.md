@@ -580,3 +580,20 @@ One file still serves volume up and down, and a held key still cuts each ring sh
 
 Screen recording stays silent. Candidates for a recording on / off pair (`make_theme_glass_r8.py`) were made the
 same day and declined: "lets use no sound for starting/ending screen recordings".
+
+## *Rev 13* Empty Trash plays again (user, 2026-11-29)
+User, asked which sound app uninstall should play: "use the same sound as the sound theme", then chose to turn
+`trash-empty` back on. `sounds/andromeda-os/stereo/trash-empty.disabled` is deleted (also from the theme source in
+`~/Documents/AndromedaOS/branding/sounds/andromeda-os/stereo/`), so the theme inherits freedesktop's
+`trash-empty.oga` paper crumple. Empty Trash in Files plays it, and so does an app uninstall (spec 78 Rev 3). No new
+file, no switch. A per-user copy of the theme that setup already installed (`~/.local/share/sounds/andromeda-os`) is
+not refreshed and keeps its marker; packaged installs drop it on update.
+
+## *Rev 14* Sign in and sign out in the big room, battery critical three times (user, 2026-11-29)
+The user picked round 7's take 7 for both, "Big room" (`make_theme_glass_r7.py`, `theme-candidates/glass-r7/`):
+the installed Inhale sign-in and sign-out, unchanged in their notes, in a large dark room with a longer tail
+(sign in 2.6 s, sign out 1.8 s), still at -16 LUFS. Bundled files only (`desktop-login.oga`, `desktop-logout.oga`);
+no code changes. The Inhale files are in the theme's `accepted/history/*.inhale-2026-11-29.oga`.
+Battery critical (`battery-caution`) takes round 7's take 1, "Three times": the E5 → C5 call three times instead of
+twice (1.5 s); the old file is `accepted/history/battery-caution.glass-2026-11-29.oga`. In the same review
+the user kept Empty Trash as it is now (freedesktop's paper crumple, spec 58 Rev 13), so the glass-r11 takes stay unused.

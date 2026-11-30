@@ -35,6 +35,7 @@ import {setTimelineBezier} from '../lib/easing.js';
 import {motionTime, STANDARD} from '../lib/motion.js';
 import {connectShellStyle, disconnectShellStyle, usesStaticColors} from '../lib/shellStyle.js';
 import {trackSliderDrag} from '../lib/sliderDrag.js';
+import {smoothWheelScroll} from '../lib/smoothScroll.js';
 import {largeTextEnabled, wholeLineHeight} from '../lib/textLayout.js';
 
 let mediaModule = null;
@@ -783,7 +784,6 @@ export class QuickSettingsFeature {
                 launchSettingsPanel('power');
             }
         };
-        this._buildPeripheralBatteries(container, openPower);
         const row = new St.BoxLayout({style_class: 'andromeda-qs-toolbar',
             x_expand: true, x_align: Clutter.ActorAlign.FILL});
         container.add_child(row);
@@ -848,6 +848,7 @@ export class QuickSettingsFeature {
             if (Main.sessionMode.allowSettings && item)
                 activateTile(item, 1);
         });
+        this._buildPeripheralBatteries(row, openPower);
         row.add_child(new St.Widget({x_expand: true}));
         this._toolbarEnd = new St.Widget({x_expand: true});
         row.add_child(this._toolbarEnd);
@@ -971,15 +972,27 @@ export class QuickSettingsFeature {
         sync();
     }
 
-    _buildPeripheralBatteries(container, openPower) {
+    _buildPeripheralBatteries(toolbar, openPower) {
         const row = this._peripheralBatteryRow = stable(new St.BoxLayout({
             style_class: 'andromeda-qs-peripheral-batteries', orientation: Clutter.Orientation.HORIZONTAL,
         }));
         const scroll = this._peripheralBatteryScroll = stable(new St.ScrollView({
-            style_class: 'andromeda-qs-peripheral-scroll', child: row, x_expand: true, visible: false,
+            style_class: 'andromeda-qs-peripheral-scroll', child: row, y_align: Clutter.ActorAlign.CENTER, visible: false,
             hscrollbar_policy: St.PolicyType.EXTERNAL, vscrollbar_policy: St.PolicyType.NEVER,
         }));
-        container.add_child(scroll);
+        const wheel = smoothWheelScroll(scroll, {horizontal: true});
+        const pan = scroll.get_action('StScrollView pan');
+        pan?.connectObject('recognize', wheel.stop, wheel);
+        const adjustment = scroll.hadjustment;
+        const syncMouseScrolling = () => {
+            // St consumes scroll events even when the content fits.
+            scroll.enable_mouse_scrolling = adjustment.upper - adjustment.page_size > adjustment.lower;
+        };
+        // St disposes the adjustment itself if the scroll view is destroyed first.
+        const mouseScrollingIds = ['notify::upper', 'notify::page-size', 'notify::lower']
+            .map(signal => adjustment.connect(signal, syncMouseScrolling));
+        syncMouseScrolling();
+        toolbar.add_child(scroll);
         this._watchActors(scroll, row);
         this._peripheralBatteryChips = new Map();
         this._openPeripheralPower = openPower;
@@ -988,8 +1001,23 @@ export class QuickSettingsFeature {
             ? new Gio.ThemedIcon({name: chargingIcon})
             : new Gio.FileIcon({file: Gio.File.new_for_path(
                 `${this._extension.path}/icons/andromeda-battery-category-symbolic.svg`)});
-        const release = this._releasePeripheralBatteries = batteryModel.ref(() => this._syncPeripheralBatteries());
-        scroll.connect('destroy', release);
+        const release = batteryModel.ref(() => this._syncPeripheralBatteries());
+        const cleanup = this._releasePeripheralBatteries = (scrollDestroyed = false) => {
+            if (this._releasePeripheralBatteries !== cleanup)
+                return;
+            this._releasePeripheralBatteries = null;
+            toolbar.disconnectObject(wheel);
+            pan?.disconnectObject(wheel);
+            if (!scrollDestroyed) {
+                scroll.disconnectObject(wheel);
+                for (const id of mouseScrollingIds)
+                    adjustment.disconnect(id);
+                wheel.destroy();
+            }
+            release();
+        };
+        toolbar.connectObject('destroy', () => cleanup(), wheel);
+        scroll.connectObject('destroy', () => cleanup(true), wheel);
     }
 
     _syncPeripheralBatteries() {
@@ -1023,6 +1051,7 @@ export class QuickSettingsFeature {
                 button.connectObject('clicked', this._openPeripheralPower, 'key-focus-in', () => {
                     const {x1, x2} = button.allocation;
                     const adjustment = scroll.hadjustment;
+                    adjustment.remove_transition('value');
                     const fade = scroll.get_effect('fade')?.fade_margins.left ?? 0;
                     if (row.get_text_direction() === Clutter.TextDirection.RTL)
                         adjustment.clamp_page(adjustment.upper - x2 - fade, adjustment.upper - x1 + fade);
@@ -1804,7 +1833,6 @@ export class QuickSettingsFeature {
         this._releaseBattery?.();
         this._releaseBattery = null;
         this._releasePeripheralBatteries?.();
-        this._releasePeripheralBatteries = null;
         this._mediaGeneration = null;
         this._settings.disconnectObject(this);
         this._themeContext?.disconnectObject(this);

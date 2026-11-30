@@ -330,8 +330,13 @@ const bus = {
     },
 };
 const launchContext = {};
+const sounds = [];
 const shellGlobal = {
-    stage: {}, window_group: {}, display: Object.assign(new Signals(), {list_all_windows: () => []}),
+    stage: {}, window_group: {},
+    display: Object.assign(new Signals(), {
+        list_all_windows: () => [],
+        get_sound_player: () => ({play_from_theme: name => sounds.push(name)}),
+    }),
     settings: favoriteSettings,
     window_manager: new Signals(),
     get_current_time: () => 42,
@@ -487,6 +492,7 @@ function start(result, extras = '') {
     emitted = [];
     stateChanged = [];
     notifications = [];
+    sounds.length = 0;
     const feature = new AppUninstallFeature({metadata: {name: 'Andromeda'}});
     feature.enable();
     assert(feature._backend.removed instanceof Map, 'Only the in-memory backend is enabled');
@@ -716,6 +722,7 @@ canceled.cancel();
 methods.Uninstall(flatpak);
 assert(!sources.size && methods.CanUninstall(flatpak)[0], 'Cancel cools down only D-Bus dialog requests');
 (await open(feature, system)).cancel();
+assert(!sounds.length, 'Cancel plays no sound');
 time += 3 * GLib.USEC_PER_SEC - 1;
 methods.Uninstall(flatpak);
 assert(!sources.size, 'A different D-Bus app ID cannot bypass the cooldown');
@@ -727,6 +734,7 @@ await initial.confirm(true);
 assert(initial.closed && feature._backend.removed.get(flatpak)?.deleteData &&
     notifications[0]?.title === 'Simulated uninstall of Test Flatpak' && notifications[0].isTransient &&
     emitted.join() === flatpak, 'Success records the data choice, closes, notifies and emits Uninstalled');
+assert(sounds.length === 1 && sounds[0] === 'trash-empty', 'Success plays the trash-empty theme sound once');
 assertMenu(feature, flatpak, false);
 feature.disable();
 assert(!busName && !exportedPath && !feature._source && !sources.size && !stateIdles.size &&
@@ -1342,6 +1350,7 @@ for (const [appId, finishWhileLocked] of [[flatpak, true], [rpm, false]]) {
         assert(notifications[0]?.title === "Couldn't uninstall Test Package" &&
             notifications[0].body === 'The removal failed.' && !emitted.length,
         'Report a failure after unlock without touching the disposed dialog');
+        assert(!sounds.length, 'Reporting a failure plays no sound');
     }
     (await open(afterUnlock, system, true)).cancel();
     afterUnlock.disable();

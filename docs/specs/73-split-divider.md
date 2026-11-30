@@ -175,7 +175,8 @@ double tap, and each window keeps its size. Do the same.
 - **Motion**: both windows move with the existing half-tile animation (spec 11 Rev 3
   `ToggleResizeDesktopTaskTransitionHandler`, 300 ms), passing each window's current frame as the source,
   so they slide past each other. The divider fades out over 100 ms at the start, takes no input while the
-  swap runs, and fades back in over 300 ms at the mirrored position when both resolve. No veils.
+  swap runs (Rev 10: it swallows input, it does not let it through), and fades back in over 300 ms at the mirrored position
+  when both resolve. No veils.
 - **Refusal**: reuse the commit path's retry: if a client keeps a different width, retry once at its
   actual inner edge; if that fails, break the pair as a failed commit does.
 - Not on a single half, quarters, in the overview, or while a drag or commit runs.
@@ -514,3 +515,61 @@ Brave may repaint more than once per drop (Mutter sends native half, restore and
 three `size-changed`s, avoiding the native tile is a follow-up. Fast clients now show the stretched snapshot for the full
 250 ms, as overview and picker snaps already do. The snapshot sits above `window_group` (over always-on-top windows) for
 about 350 ms. An early divider on a refused tile disappears without a fade.
+
+## *Rev 10 (2026-11-29)* Repeated clicks on the handle lose the split; re-snapping to the same side stalls (user report)
+User: "sometimes, when you repeatedly click on the split handle to move the windows to the side, andromeda loses the split
+view. In this state, things start getting a little glitchy. When trying to snap on the right side again, the window jumps
+to the bottom right while snapping."
+
+Measured with a headless probe (2560x1600 at 1.667, two GTK header-bar fixtures, animations on):
+- Six clicks 130 ms apart on the handle. Press 2 starts the swap. Press 3 arrives while `_swapping`: `vfunc_pick` picks
+  nothing, so the pointer goes to the window under the bar, on its inner resize border. The client starts a resize
+  (`grab-op-begin` RESIZING_E, then RESIZING_W on the later clicks), and `_grabBegin` clears `state.tile` and
+  `state.floating` for a resize op. The pair is gone, the divider is removed and the half-size frame becomes the window's
+  floating size. The same hole exists while the divider is `_pending` (Rev 9 B).
+- Dropping a window on the edge whose tile rect equals its frame at grab start (the untiled window above, or any right half
+  dragged away and dropped on the right edge again): Mutter edge-tiles it, `_applyTile` calls `unmaximize(window, preview,
+  rect)`, and Mutter restores the grab-start frame, which equals `rect`. The wait in `WindowResize.unmaximize` ignores a
+  `size-changed` whose frame matches the target (meant for the native tile's own acknowledgement), so it runs into its 1 s
+  timeout with the actor frozen at the drop position. With Snap Assist (no snapshot) the live window sits at the drop
+  position, usually low and to the right of its half, for a second and then jumps; without it the snapshot arrives after
+  250 ms and the tile and divider follow 750 ms later.
+
+### Part A: the divider keeps the pointer while it takes no input
+"Takes no input" (Rev 1 swap, Rev 9 B pending) means the divider swallows input, never that it lets input through.
+- `SplitDivider.vfunc_pick`: a non-passive divider always picks the bar strip (the gap plus 2 px over each window edge,
+  full height). While `_swapping` or `_pending` it also picks the handle's hit rectangle (48 × 80, where `_hit` is
+  allocated) as a second `pick_box` on the root, and does not pick `_hit`, so the cursor stays the default one and the
+  handle shows no hover. Otherwise it picks `_hit` as now. The passive overview/desk-switch copies still pick nothing.
+- `_event` already stops presses and releases while `committing` or `_pending`; keep that, and keep them from recording
+  `_lastPress`, starting a drag or starting a swap. Every button is swallowed, not only the primary one.
+- Keep the `queue_relayout()` on every `_swapping` and `_pending` change (AGENTS.md sprite re-pick rule).
+
+### Part B: `unmaximize` ends its wait on the restore, also when the restore lands on the target
+- `WindowResize.unmaximize(window, preview = null, target = null, native = null)`. `native` is the frame of Mutter's own
+  maximize or edge tile, whose acknowledgement can still be on its way. The `size-changed` handler ignores an event only
+  when `target` and `native` are both given, `native` matches `target` (tolerance 1) and the window's frame matches `target`
+  (tolerance 1): only then can that frame be the native tile's acknowledgement instead of the restore. Every other
+  `size-changed` for the window finishes the wait. `target` keeps its other meaning (the hold is handed to the caller).
+- `_applyTile` passes `native` when the window was maximized: with `Meta.MaximizeFlags.BOTH` the work area of
+  `zone.monitor` (`window.get_work_area_for_monitor`); with `VERTICAL` only, `tileRect(area, column)` with no gap, where
+  `column` is `'left'` or `'right'` taken from `zone.side` (a half, or the column of a quarter); `null` for any other side.
+- Result: with the divider on, the native half is 5 px away from our inset half, so any `size-changed` ends the wait. With
+  the divider off (gap 0) a same-side re-snap keeps the 1 s wait, and so does an off-center split whose inset half lands
+  within 1 px of the native half (bar 5 px from the middle, inside the Rev 9 detent, so only a client's own width or a
+  work-area change gets there); accepted. Telling the two apart would need the grab-start frame carried into the wait.
+
+### Tests
+- `tools/window-tiling-test.js`: a swapping divider and a pending one pick the bar strip and the hit rectangle on the root
+  and not `_hit`; an idle one picks the strip and `_hit`; a passive one picks nothing. A press during a swap or while
+  pending returns `EVENT_STOP`, leaves `_lastPress` unset and takes no grab. `unmaximize` with `target` and a `native` 5 px
+  away: a `size-changed` at the target frame resolves the wait at once with the hold. With `native` equal to `target`: a
+  `size-changed` at that frame is ignored and the next different frame resolves it. `_applyTile` passes the stock right
+  half for a `VERTICAL` window dropped on `'right'` and on `'top-right'`, and the work area for a maximized one.
+- Probe `splitDivider` (scales 1, 1.6666667 with `MONITOR=2560x1600`, 2), animations on, on the centered pair:
+  six clicks on the handle (held 20 ms, 110 ms between them) → no `grab-op-begin` on `global.display` for either window, the same
+  divider actor is still there when it stops committing, both windows hold half tiles on opposite sides and their frames
+  match them. Then, Snap Assist off and `edge-tiling` on: drag the right half by its title bar to the right monitor edge at
+  mid height and release → within 500 ms of the release `getTile` is `'right'`, the frame matches the tile rect and the
+  window actor's allocation origin is the buffer rect's (x and y; not held at the drop position); the floating frame is unchanged and the
+  divider is back for the pair.

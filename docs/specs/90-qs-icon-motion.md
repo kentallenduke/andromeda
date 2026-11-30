@@ -36,7 +36,7 @@ in words.
 | C5 | VPN | stock (network-vpn-disabled / network-vpn) |
 | C6 | Mobile Broadband | stock (network-cellular-disabled / network-cellular or stock signal icon) |
 | C7 | Airplane Mode | **Off** Adwaita `airplane-mode-disabled-symbolic` · **On** `airplane-mode-symbolic` |
-| U1 | Power Mode | stock profile icons; plays on every profile change (3 states, from→to) |
+| U1 | Power Mode | stock profile icons; plays on every profile change (3 states, from→to). **Superseded by spec 97 Rev 3 (B2 handoff), also used on the AXB35 Power top-bar icon.** |
 | U2 | Do Not Disturb | **Off** `bell-symbolic` · **On** `bell-off-symbolic` (Andromeda icons the top bar already uses) |
 | U3 | Focus | `andromeda-focus-symbolic` both states |
 | D1 | Dark Mode | **Off** `andromeda-contrast-symbolic` (filled left) · **On** new `andromeda-contrast-on-symbolic` (mirror: filled right) |

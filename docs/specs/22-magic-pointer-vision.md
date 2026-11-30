@@ -143,3 +143,42 @@ Image chip: Gemini "Edit this with Nano Banana", ChatGPT "Edit this image", Clau
 - `tools/probe/magic-pointer-vision.js` answers `classify`, with the category and delay controllable from the probe, and the probe's existing Magic Pointer vision section checks: chips hidden and unreactive before the reply; Gemini with `picture` gives the Nano Banana chip first, Claude none; `math` gives "What's the solution?"; two selections send no `classify`; a reply slower than 300 ms leaves generic chips and is ignored; a stale key is ignored; vision off reveals generic chips at once; a refresh sends no second request; the timeout is gone after close.
 
 A selection remembers the capture it came from. A draft restored before its answer arrived keeps generic chips, because the helper now holds a newer capture than the selection's pixels.
+
+## Rev 5 (2026-11-29) The Vision processor row is current
+
+On the desktop the user installed `python3-openvino`, but the Magic Pointer page's "Vision processor" row kept saying
+"OpenVINO not installed". The row only reads `$XDG_RUNTIME_DIR/andromeda/vision-status.json`, which the Shell writes
+when Glint starts the vision helper, so it shows the last result from before the install. The Shell also latches a
+failed hello (`_visionUnavailable`) for the whole session, so Glint wouldn't retry until a setting changed or the user
+logged out. The helper's `--hello-only` check (imports OpenVINO and lists devices, no models; 0.15 s here) and
+`visionCommand(path, settings, true)` already exist; the prefs row lost its caller in the preferences cleanup (84f9dba2).
+
+- **Prefs** (`prefsPages.js` `_visionDeviceRow`): run the hello-only check when the row is built and on every
+  `changed::magic-pointer-vision-device` and `changed::magic-pointer-vision-python`: `Gio.Subprocess` of
+  `visionCommand(this.path, settings, true)` with `STDOUT_PIPE | STDERR_SILENCE`, `communicate_utf8_async` with a
+  `Gio.Cancellable`. A new check cancels the previous one; row `destroy` cancels it too. Skip it while the device is `off`.
+  Parse the first stdout line as JSON; a spawn error, non-JSON or empty output counts as "no fresh result". Prefs never
+  writes the status file.
+- **Subtitle rule** as a pure exported function in `lib/magicPointerVision.js`,
+  `visionRowSubtitle(saved, fresh, requested, python)`, where `saved` is the parsed status file (or null) and `fresh`
+  the hello-only reply (or null). `sync()` and the file monitor both call it with the latest fresh result:
+  - `requested === 'off'` → `visionSubtitle({}, 'off')`.
+  - saved matches when `saved.requested === requested` and `(saved.python ?? '') === python`.
+  - fresh not ready → `visionSubtitle(fresh, requested)` (for example "OpenVINO not installed").
+  - fresh ready, saved matches and `saved.hello.ready` → `visionSubtitle(saved.hello, requested)` (the device the
+    Shell actually used, including a fallback).
+  - fresh ready, saved matches, saved not ready and its reason starts with `OpenVINO not installed` → `visionSubtitle(fresh, requested)`
+    ("Detected CPU"): that failure is out of date.
+  - fresh ready, saved matches, any other saved failure → `visionSubtitle(saved.hello, requested)`: a real runtime
+    failure (timeout, inference error) stays visible.
+  - fresh ready, saved missing or not matching → `visionSubtitle(fresh, requested)`.
+  - no fresh result → today's behavior: saved matching → `visionSubtitle(saved.hello, requested)`; saved not matching →
+    `Applies the next time Glint opens`; no saved status → the row's default subtitle.
+  The row's default subtitle stays while the first check runs.
+- **Shell** (`features/magicPointerOverlay.js`): when a hello is `ready: false` with a reason starting with
+  `OpenVINO not installed`, also set `this._visionMissing = true`. When Glint opens, if `_visionMissing` is set, clear it
+  and `_visionUnavailable` so that open tries the helper again (a fast failing Python start, only after that failure).
+  The settings-change handler clears `_visionMissing` along with `_visionUnavailable`. Other failures stay latched as today.
+- Tests: unit cases for every branch of `visionRowSubtitle` in `tools/magic-pointer-setup-test.js` (it already loads
+  `lib/magicPointerVision.js`), plus one for the Shell retry if the overlay has a test double that can reach it;
+  otherwise say so.

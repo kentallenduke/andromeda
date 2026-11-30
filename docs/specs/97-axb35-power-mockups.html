@@ -183,6 +183,25 @@ svg.g { width: 1em; height: 1em; flex: none; }
 .lv i { width: 18px; height: 6px; border-radius: 999px; background: var(--sh-btn); }
 .lv i.f { background: var(--sh-accent); }
 
+/* E1 Rev 2: front-button card (Q2 rows + Q3 header, always linked) */
+.osdc { background: var(--sh-card); color: var(--sh-fg); border-radius: 24px; width: min(100%, 318px); padding: 14px; display: grid; gap: 10px; box-shadow: 0 6px 24px rgb(0 0 0 / 0.28); }
+.osdc .glabel { padding: 0 8px; }
+.gosdc { background: var(--gn-osd); color: var(--gn-fg); border-radius: 20px; padding: 14px; display: grid; gap: 8px; width: min(100%, 300px); box-shadow: 0 2px 8px rgb(0 0 0 / 0.3); }
+.gosdc .gh { display: flex; gap: 10px; align-items: center; padding: 0 4px; }
+.gosdc .gh svg { width: 20px; height: 20px; flex: none; }
+.gosdc .gh .tx { display: grid; line-height: 1.25; }
+.gosdc .tt { font-weight: 700; font-size: 14px; }
+.gosdc .ss, .gosdc small, .gosdc .gl, .gosdc .gw, .gosdc .hint { color: var(--gn-sub); }
+.gosdc .gl { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; padding: 4px 8px 0; }
+.gosdc .row { display: grid; grid-template-columns: 18px 1fr auto; gap: 12px; align-items: center; padding: 7px 12px; border-radius: 999px; }
+.gosdc .row svg { width: 16px; height: 16px; }
+.gosdc .row .mt { font-weight: 700; font-size: 13.5px; display: grid; line-height: 1.25; }
+.gosdc .row small { font-weight: 400; font-size: 11.5px; }
+.gosdc .row .gw { font-size: 12.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.gosdc .row.on { background: var(--gn-accent); color: var(--gn-accent-fg); }
+.gosdc .row.on small, .gosdc .row.on .gw { color: var(--gn-accent-fg); opacity: 0.85; }
+.gosdc .hint { padding: 0 8px; }
+
 /* dialog */
 .dlg { background: var(--sh-card); color: var(--sh-fg); border-radius: 28px; padding: 22px 20px 16px; width: min(100%, 330px); display: grid; gap: 10px; box-shadow: 0 10px 30px rgb(0 0 0 / 0.35); }
 .dlg h3 { margin: 0; font-size: 17px; font-weight: 600; text-wrap: balance; }
@@ -516,10 +535,10 @@ svg.g { width: 1em; height: 1em; flex: none; }
         <div class="tbar"><span class="clock">10:12 Sat, Nov 29</span>
           <span class="tray"><span class="ind"><span class="w">13 W</span><svg class="g"><use href="#g-quiet"/></svg></span><svg><use href="#i-clip"/></svg><svg><use href="#i-bell"/></svg><span class="qs-pill"><svg><use href="#i-wired"/></svg><svg><use href="#i-vol"/></svg></span></span></div>
         <div class="stage center">
-          <div class="osd"><span class="oi"><svg><use href="#g-quiet"/></svg></span><span class="tx"><span class="tt">Quiet</span><span class="ss">Up to 55 W · P-MODE button</span></span><span class="lv"><i class="f"></i><i></i><i></i></span></div>
+          <div class="osdc" role="status" aria-label="Power Mode changed to Power Saver"><div class="mh"><span class="badge"><svg><use href="#i-chip"/></svg></span><span class="tx"><span class="tt">Power Mode</span><span class="ss tabnum">APU drawing 11 W now</span></span></div><div class="glabel">Power limit · P-MODE</div><div class="modes"><div class="mode" aria-pressed="false"><span class="mi"><svg><use href="#g-performance"/></svg></span><span class="mt">Performance<small>Games, local AI, builds</small></span><span class="mw">120 W</span></div><div class="mode" aria-pressed="false"><span class="mi"><svg><use href="#g-balanced"/></svg></span><span class="mt">Balanced<small>Everyday use</small></span><span class="mw">85 W</span></div><div class="mode" aria-pressed="true"><span class="mi"><svg><use href="#g-quiet"/></svg></span><span class="mt">Power Saver<small>Fans stay low</small></span><span class="mw">55 W</span></div></div><div class="hint"><svg><use href="#i-btn"/></svg>Follows the P-MODE button on the front.</div></div>
         </div>
       </div>
-      <figcaption><span class="id">E1</span><span class="name">Front button pressed</span><span class="note">Andromeda's OSD for 1.5 s, like volume. Shown only for the physical button (found by the 3 s read), not for changes you make in a menu. Hidden on a fullscreen monitor (spec 24 guard).</span></figcaption>
+      <figcaption><span class="id">E1 <span class="rec">Rev 2</span></span><span class="name">Front button pressed: the whole choice at a glance</span><span class="note">Replaces the one-line OSD (11-29 user pick): Q3's header with the live draw, then Q2's three modes as the menu's pills, the new one filled. Always linked, so one set of choices. Bottom center of every monitor for 2 s after the last press; each press moves the fill. Not reactive. Hidden on a fullscreen monitor (spec 24 guard).</span></figcaption>
     </figure>
     <figure>
       <div class="desk">
@@ -670,10 +689,10 @@ svg.g { width: 1em; height: 1em; flex: none; }
     <figure>
       <div class="gdesk"><div class="gbar"><span class="act"><i></i><i></i><i></i></span><span class="clk">Nov 29  10:12</span><span class="right"><span class="gbtn"><span class="w">13 W</span><svg><use href="#g-quiet"/></svg></span><span class="gbtn"><svg><use href="#i-wired"/></svg><svg><use href="#i-vol"/></svg></span></span></div>
         <div class="gstage center">
-          <div class="gosd"><svg><use href="#g-quiet"/></svg><span class="tt">Quiet · up to 55 W</span><span class="bar"><i style="width:0%"></i></span></div>
+          <div class="gosdc" role="status"><div class="gh"><svg><use href="#i-chip"/></svg><span class="tx"><span class="tt">Power Mode</span><span class="ss tabnum">APU drawing 11 W now</span></span></div><div class="gl">Power limit · P-MODE</div><div class="row"><svg><use href="#g-performance"/></svg><span class="mt">Performance<small>Games, local AI, builds</small></span><span class="gw">120 W</span></div><div class="row"><svg><use href="#g-balanced"/></svg><span class="mt">Balanced<small>Everyday use</small></span><span class="gw">85 W</span></div><div class="row on"><svg><use href="#g-quiet"/></svg><span class="mt">Power Saver<small>Fans stay low</small></span><span class="gw">55 W</span></div><div class="hint" style="font-size:11.5px">Follows the P-MODE button on the front.</div></div>
         </div>
       </div>
-      <figcaption><span class="id">G5</span><span class="name">Front-button OSD (E1)</span><span class="note">GNOME's standard on-screen display, the one volume and brightness use, on every monitor. The bar is the button position: empty for Quiet, half for Balanced, full for Performance.</span></figcaption>
+      <figcaption><span class="id">G5 <span class="rec">Rev 2</span></span><span class="name">Front-button card (E1) in stock style</span><span class="note">GNOME's OSD surface (<code>osd-window</code> colors and radius) holding the same content: plain rows, the new mode filled with your accent color, no pills or tinted icon circles.</span></figcaption>
     </figure>
     <figure>
       <div class="gdesk"><div class="gbar"><span class="act"><i></i><i></i><i></i></span><span class="clk">Nov 29  10:12</span><span class="right"><span class="gbtn"><span class="w">13 W</span><svg><use href="#g-performance"/></svg></span><span class="gbtn"><svg><use href="#i-wired"/></svg><svg><use href="#i-vol"/></svg></span></span></div>
@@ -698,6 +717,7 @@ svg.g { width: 1em; height: 1em; flex: none; }
     <div class="pick"><span class="n">3</span><span class="q">Power Mode: Q1 + Q2, linked</span><p>Each Power Mode choice also sets the EC budget, and the front button changes Power Mode. GNOME's icons throughout.</p></div>
     <div class="pick"><span class="n">4</span><span class="q">Write access: one-time udev rule (E2)</span><p>Installed once with your password; no prompt after that.</p></div>
     <div class="pick"><span class="n">5</span><span class="q">A new public extension</span><p>Written from scratch against the <code>ec_su_axb35</code> driver (cmetz/ec-su_axb35-linux). Laurent Payot's indicator was read for reference only. Works on plain GNOME; Andromeda adds its look.</p></div>
+    <div class="pick"><span class="n">6</span><span class="q">Rev 2 (11-29): M1 exactly as drawn, E1 becomes a card</span><p>The menu matches M1 above to the pixel: processor name in the header, chip badge, one graph tile with the midline and "dashed line =" caption, button icon on the hint, no check column on the mode pills, full-width divider, and "Power Mode settings" as a pill with a chevron. The menu keeps its shadow once it's open. The front button shows the E1 card: Q3's header and live draw over Q2's three modes as pills, always linked.</p></div>
   </div>
 </section>
 </div>

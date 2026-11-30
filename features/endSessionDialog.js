@@ -45,8 +45,10 @@ export class EndSessionDialogFeature {
             if (feature._enabled) {
                 if (this instanceof EndSessionDialog) {
                     const state = feature._dialogs.get(this);
-                    if (state && ![ModalDialog.State.OPENED, ModalDialog.State.OPENING].includes(this.state))
+                    if (state && ![ModalDialog.State.OPENED, ModalDialog.State.OPENING].includes(this.state)) {
                         feature._clearBlockingWindows(state);
+                        feature._clearContinue(this, state);
+                    }
                     feature._decorate(this);
                 } else if (this._passwordEntry && '_cookie' in this && '_identityToAuth' in this) {
                     feature._decorateAuth(this);
@@ -74,7 +76,7 @@ export class EndSessionDialogFeature {
             this._originals.set(name, original);
             EndSessionDialog.prototype[name] = function (...args) {
                 if (feature._enabled && name === '_startTimer') {
-                    if (this._andromedaBlocked) {
+                    if (this._andromedaBlocked || feature._dialogs.get(this)?.continueId) {
                         this._stopTimer();
                         return;
                     }
@@ -246,16 +248,21 @@ export class EndSessionDialogFeature {
             const section = dialog._applicationSection;
             const state = {icon, powerProxy: null, decorate: null, windows: new Map(),
                 rows: new Map(), inhibitors: new Map(), accessibleActors: new Set(), later: 0, rendering: false,
+                continueUntil: 0, continueId: 0,
                 sectionParent: section.get_parent(), sectionIndex: section.get_parent().get_children().indexOf(section)};
             this._dialogs.set(dialog, state);
             this._keepAccessible(state, section);
             this._keepAccessible(state, section.list);
             section.get_parent().remove_child(section);
             dialog._messageDialogContent.insert_child_below(section, dialog._checkBox);
-            dialog._andromedaShowBlocked = (windows, prompts) => this._showBlocked(dialog, windows, prompts);
+            dialog._andromedaShowBlocked = (windows, prompts, options) => this._showBlocked(dialog, windows, prompts, options);
+            dialog._andromedaClearContinue = () => this._clearContinue(dialog, state);
             section.list.connectObject('child-added', () => this._queueBlockers(dialog),
                 'child-removed', () => this._queueBlockers(dialog), this);
-            dialog.connectObject('closed', () => this._clearBlockingWindows(state), this);
+            dialog.connectObject('closed', () => {
+                this._clearBlockingWindows(state);
+                this._clearContinue(dialog, state);
+            }, this);
             // The singleton's constructor bound stock _sync before our patch.
             const decorate = () => this._decorate(dialog);
             state.decorate = decorate;
@@ -266,17 +273,21 @@ export class EndSessionDialogFeature {
             dialog.connectObject('destroy', () => {
                 this._disconnectSync(dialog, state, true);
                 this._clearBlockingWindows(state);
+                this._clearContinue(dialog, state);
                 this._dialogs.delete(dialog);
                 delete dialog._andromedaBlocked;
                 delete dialog._andromedaShowBlocked;
+                delete dialog._andromedaClearContinue;
             }, this);
             this._set(dialog._checkBox._box, 'y_align', Clutter.ActorAlign.CENTER);
         }
         const state = this._dialogs.get(dialog);
         if (state.loadingInhibitor)
             return;
-        if (Main.sessionMode.currentMode === 'gdm')
+        if (Main.sessionMode.currentMode === 'gdm') {
             this._clearBlockingWindows(state);
+            this._clearContinue(dialog, state);
+        }
         const {icon} = state;
         // UPower's proxy is created asynchronously; hook it on the first decorate after.
         if (!state.powerProxy && dialog._powerProxy) {
@@ -292,7 +303,7 @@ export class EndSessionDialogFeature {
             dialog._stopTimer();
         else if (wasBlocked && !sessionExit.ending &&
             [ModalDialog.State.OPENED, ModalDialog.State.OPENING].includes(dialog.state))
-            dialog._startTimer();
+            this._continueOrStartTimer(dialog, state);
         const type = dialog._type;
         const content = dialog._messageDialogContent;
         // The startup singleton has no type until its first OpenAsync call.
@@ -393,12 +404,44 @@ export class EndSessionDialogFeature {
         state.windows.clear();
     }
 
-    _showBlocked(dialog, windows, prompts) {
+    _clearContinue(dialog, state) {
+        if (state.continueId)
+            GLib.source_remove(state.continueId);
+        state.continueId = state.continueUntil = 0;
+        sessionExit.clearContinuation(dialog);
+    }
+
+    _continueOrStartTimer(dialog, state) {
+        if (state.continueId)
+            return;
+        if (state.continueUntil <= GLib.get_monotonic_time()) {
+            this._clearContinue(dialog, state);
+            dialog._startTimer();
+            return;
+        }
+        // OpenAsync can still be updating rows and buttons while _decorate runs.
+        dialog._stopTimer();
+        state.continueId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            const {continueUntil} = state;
+            state.continueId = state.continueUntil = 0;
+            if (!sessionExit.replayConfirmation(dialog, continueUntil)) {
+                sessionExit.clearContinuation(dialog);
+                if (!dialog._andromedaBlocked && !sessionExit.ending &&
+                    [ModalDialog.State.OPENED, ModalDialog.State.OPENING].includes(dialog.state))
+                    dialog._startTimer();
+            }
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _showBlocked(dialog, windows, prompts, {continueUntil = 0} = {}) {
         const state = this._dialogs.get(dialog);
         this._clearBlockingWindows(state);
         if (Main.sessionMode.currentMode !== 'gdm') {
+            state.continueUntil = continueUntil;
+            const managed = new Set(global.display.list_all_windows());
             for (const window of windows) {
-                if (!sessionExitWindowAllowed(window))
+                if (!managed.has(window) || !sessionExitWindowAllowed(window))
                     continue;
                 state.windows.set(window, prompts.has(window));
                 window.connectObject('unmanaged', () => {
@@ -416,7 +459,7 @@ export class EndSessionDialogFeature {
         dialog._setState(ModalDialog.State.FADED_OUT);
         this._originalOpen.call(dialog);
         if (!dialog._andromedaBlocked && !dialog._timerId)
-            dialog._startTimer();
+            this._continueOrStartTimer(dialog, state);
     }
 
     _syncBlockers(dialog, state) {
@@ -533,7 +576,9 @@ export class EndSessionDialogFeature {
             EndSessionDialog.prototype[name] = original;
         this._originals.clear();
         for (const [dialog, state] of this._dialogs) {
+            state.restartTimer = dialog._andromedaBlocked || !!state.continueId;
             this._clearBlockingWindows(state);
+            this._clearContinue(dialog, state);
             dialog._applicationSection.list.disconnectObject(this);
             for (const row of state.rows.values())
                 row.button.destroy();
@@ -544,9 +589,9 @@ export class EndSessionDialogFeature {
                 actor.disconnectObject(this);
             }
             state.accessibleActors.clear();
-            state.restartTimer = dialog._andromedaBlocked;
             delete dialog._andromedaBlocked;
             delete dialog._andromedaShowBlocked;
+            delete dialog._andromedaClearContinue;
         }
         for (const [actor, saved] of this._saved) {
             if (actor instanceof Clutter.Actor)

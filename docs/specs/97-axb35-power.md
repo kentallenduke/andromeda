@@ -120,3 +120,147 @@ only.
   in the same menu. Cover overflow and position restoration in the same probe.
 
 Known limit (review of Rev 1): on a panel so crowded that the linked indicator overflows, the restored stock icon widens Quick Settings, so the indicator comes back only once there is room for both (about one icon of hysteresis). Not worth a two-pass overflow measurement.
+
+## Rev 2 (2026-11-29): M1 exactly, menu shadow at rest, E1 card
+
+User, from the live desktop: the menu "is close to the mockups but not quite there, it should follow it pretty
+much exactly"; the menu's drop shadow shows while it drops down and disappears once it's fully open; the
+front-button OSD lacks the mockup's information and should be a hybrid of Q2 and Q3 without the link choice
+(always linked). Mockups updated: E1 Rev 2 / G5 Rev 2 and pick 6 in
+[97-axb35-power-mockups.html](97-axb35-power-mockups.html). The companion's side (content, new classes, the
+card itself) is its `docs/SPEC.md` "Rev 2". Exact sizes are the mockup CSS: `.menu`, `.mh`, `.big`, `.spark`,
+`.modes`/`.mode`, `.hint`, `.sep`, `.foot`, `.link`, `.osdc`, `.glabel`.
+
+Found in a nested shell at 1.667 (companion 0c2dbd6, master cd9e85c1):
+- **Shadow:** `lib/shadeReveal.js` adds its own soft shadow on the BoxPointer bin during the reveal and removes
+  it at the end, re-enabling the content's `andromeda-soft-shadow` if there is one. Our menus get a resting
+  soft shadow from their feature (`systemTray.js`, `clipboard.js`, …); nobody adds one to the companion's
+  `menu.box`, so it has no shadow at rest.
+- **Menu vs M1:** header badge is the firmware icon (companion), subtitle lacks the CPU (companion), title is
+  500 not 600; graph and caption are two separate tiles and the plot area shows the card color; no midline
+  or "dashed line =" caption (companion); mode rows keep the check ornament column (≈45 px empty inset left of
+  every icon); hint has no icon (companion); separator is inset like stock instead of `margin: 0 6px`;
+  "Power Mode settings" is a stock item with a wide left inset, no pill, no chevron; block gaps are 4 + 6 px
+  margins instead of one 10 px gap; card radius 28 instead of 24.
+
+### 1. Resting shadow (`features/statusIcons.js`)
+When the feature finds the companion button, `addSoftShadow(button.menu.box, {radius: 24})` unless the box
+already has `andromeda-soft-shadow`; remember that we added it. Remove it on disable and when the button is
+destroyed only if we added it and the box isn't disposed (AGENTS.md: destroyed with its parent → don't touch).
+Check that the reveal hands over cleanly: shadow during the drop-down, the same shadow at rest, no doubled
+shadow on the last frame and no gap frame.
+
+### 2. Menu = M1 (`stylesheet.css` static + `features/dynamicColor.js` palette, both schemes)
+- Card: radius 24 (mockup) on `.andromeda-unified-menu.axb35-power-menu`, padding 14, one 10 px gap between
+  blocks (header, reading, graph box, mode group, hint, separator, sensors, settings); 4 px between the three
+  mode rows. Replace the `spacing: 4px` + `margin-bottom: 6px` scheme.
+- Header: title 14 px **600**; 36 px badge circle (unchanged).
+- Graph: the tile (background `tile`, radius 16, padding 8 10 6, 2 px between graph and caption) moves to
+  the companion's new `.axb35-power-graph-box`; `.axb35-power-graph` and `.axb35-power-graph-caption` get
+  no background. Caption 11 px `textVariant`.
+- Mode rows: no ornament and no space for it (the active state is the fill). Padding 7 10 7 6; the 32 px icon
+  circle sits in a 36 px column (2 px side margins), 10 px to the text. Measure in a screenshot: the circle's
+  left edge is 8 px from the pill's left edge.
+- Hint: padding 0 6, 6 px icon-to-text, `.axb35-power-hint-icon` 14 px `textVariant`, text 11.5 px.
+- Separator in this menu: 1 px, `margin: 0 6px` (nearly full width), the divider color.
+- Sensors: 12 px `textVariant`, padding 0 4.
+- `.axb35-power-settings`: pill (radius 999), padding 9 12, 13 px weight 500, no ornament inset, chevron
+  (`.axb35-power-settings-chevron`) 14 px at the right; hover/focus = `tile`, active = `tileLayer` 0.12.
+
+### 3. E1 card (`.axb35-power-osd`, a uiGroup child, not in a menu)
+- **Scope class:** while Andromeda is enabled, `lib/unifiedMenus.js` keeps `andromeda-shell` on
+  `Main.layoutManager.uiGroup` (add in enable, remove in disable; restore exactly). Every card rule is the
+  companion's own selector prefixed by `.andromeda-shell` (light: `.andromeda-shell.andromeda-menus-light`),
+  so it wins by specificity in either load order. Check the companion's stylesheet for each selector it uses.
+- Card: the menu card surface color (static and palette, both schemes), radius 24, padding 14, spacing 10,
+  min-width 318, `box-shadow: 0 6px 24px rgba(0,0,0,0.28)` (a small card that never resizes while shown; no
+  full-monitor actor carries it), bottom gap 12 px above the work area (`margin-bottom`).
+- Header as M1's header (badge `iconContainer`, title 14 px 600, subtitle 12 px `textVariant`).
+- `.axb35-power-osd-label`: 11 px 600 `textVariant`, letter-spacing 0.66px, padding 0 8.
+- Rows `.axb35-power-osd-mode`: exactly M1's pill rows (tile, `primary`/`onPrimary` active, icon circle
+  `panel` / onPrimary 20%), 4 px between rows; not reactive, so no hover states.
+- Hint as M1's hint.
+- Andromeda's own `osd.js` must not touch this card (check it only handles stock `OsdWindow`s).
+- Fullscreen: the companion skips fullscreen monitors (spec 24 guard); verify only.
+
+### Checks
+- `tools/run-unit-tests.sh && tools/lint.sh`.
+- Probe `axb35PowerLook`: the fake companion's menu gets the new classes (`axb35-power-graph-box`,
+  `axb35-power-settings` + chevron, a hint icon). Check: the menu box has `andromeda-soft-shadow` after the
+  feature found the button and loses it on disable; the graph box's background is the tile color and the
+  graph's is transparent; the mode row's ornament has zero width; the settings row's background radius is a
+  pill. Add a fake card (`axb35-power-osd-container` > `axb35-power-osd` with one active and one plain
+  `axb35-power-osd-mode`) to uiGroup: card background = menu surface, active row = primary; uiGroup has
+  `andromeda-shell` while enabled and not after disable. Run at s1, s1667, s2 and Large Text.
+- Nested shell with the real companion (`tools/hw-nested.sh` with `--with-ext` pointing at the companion, `NESTED_SCALE=1.6666667`), screenshots
+  of the menu mid-reveal and at rest, the Power Mode page, and the card; compare with the mockups at the
+  logical size (multiply mockup px by 1.667).
+
+## Rev 3 (2026-11-29): the top-bar mode icon animates, B2 handoff on tile and bar
+**User request:** animate the AXB35 Power top-bar mode icon (leaf / balance / gauge) when the mode changes,
+using the Quick Settings Power Mode motion as the reference, with a real transition from the old mode to
+the new one. Mockups: [97-axb35-power-motion-mockups.html](97-axb35-power-motion-mockups.html)
+(https://claude.ai/artifact/6WQc5xyi6xEHnYFZ6V2AFR). **Chosen: B2 Handoff**, and the Quick Settings Power
+Mode tile switches to the same motion so the two match (user pick). Companion side: AXB35 Power
+`docs/SPEC.md` Rev 3 (`axb35-power-indicator-icon` class, icon written only on change).
+
+### 1. Motion: `power-mode` in `lib/qsIconMotion.js` (spec 90 U1 is superseded by this)
+Times in ms at speed 1, easings and helpers as in that file; pivots in the 16 grid.
+- `duration(to) = 160 + (to === 1 ? 880 : 640)` (Saver/Performance 800, Balanced 1040).
+- `draw(from, to, t)`: while `t < 220` draw the **exit** of `from`; from `t >= 160` draw the existing
+  tile **entry** of `to` (`drawPowerProfile(cr, to, t - 160)`, unchanged). The old "shrink to 65 % and
+  fade 0–140" goes away. No other profile is drawn.
+- **Exit** (all `E.acc` unless named; opacities `E.lin`):
+  - Performance: needle rotates 0 → −110° over 0–220 (pivot 8.4, 11.9), opacity 1 → 0 over 120–220;
+    gauge scales 1 → 0.8 over 0–220 (center 8, 8), opacity 1 → 0 over 100–220.
+  - Power saver: leaf scales 1 → 0 over 0–220 (pivot 1, 15); vein opacity 1 → 0 over 0–120; minus and
+    plus 1 → 0 over 0–100.
+  - Balanced: the lever (beam + diamond + circle, pivot 8, 8.5) rotates 0 → −10° over 0–220; inside it the
+    diamond and circle move y 0 → −4 over 0–220 with opacity 1 → 0 over 60–200; the beam's opacity
+    1 → 0 over 100–220; the triangle (outside the lever) moves y 0 → +4 over 0–220, opacity 1 → 0 over 60–200.
+- The frame at t = 0 equals `rest(from)` and the frame at the end equals `rest(to)` (raster test, as
+  spec 90 Rev 1). The mockup's `exit()`/`entry()` functions are the reference implementation.
+- Spec 90 Rev 1 rules hold unchanged (owned rest icons, timing via `adjustAnimationTime`, 250 ms
+  handoff hold, a change mid-play restarts from the current rest).
+
+### 2. Top bar: the AXB35 Power mode icon (`features/qsIconMotion.js`)
+The same `power-mode` definition and `IconOverlay` play on the companion's top-bar icon.
+- **Finding it** (user mode only, like the rest of the feature): watch `Main.panel._rightBox`
+  `child-added`/`child-removed` and look up `Main.panel.statusArea[AXB35_POWER_UUID]` (from
+  `lib/panelOrder.js`) in the existing idle `queueSync()`. The icon is the `St.Icon` descendant with the
+  style class `axb35-power-indicator-icon`. If no such child exists (an older companion), do nothing.
+  Watch the button's `destroy`; the companion can destroy and recreate the button at any time.
+- **State:** from the icon's stock name, the same `PROFILES` map the tile uses (read the `Gio.ThemedIcon`'s
+  first name or `icon_name`). Any other name (`UNKNOWN_ICON`, missing) is a pass-through: show it as stock,
+  never animate into or out of it (a cut).
+- **Rest icon:** like the tiles, Andromeda owns the rest glyph: set `icon.gicon` to the owned
+  `andromeda-power-{saver,balanced,performance}-symbolic` FileIcon and remember the last stock name it
+  replaced. React to the companion's writes through `notify::gicon` on the icon (ignore Andromeda's own
+  writes, as `record.writing` does). The companion writes only when the mode changes (its Rev 3), so there
+  is no write per power poll to fight.
+- **Play when:** the state changed, both states are owned, the icon is mapped with paint opacity > 0
+  (panel overflow sets the container's opacity to 0, the fullscreen guard hides the bar), animations are
+  enabled and reduced motion is off. Not tied to the Quick Settings menu being open. Otherwise switch
+  the rest icon with no motion.
+- **Paint room:** the top bar must not grow. The wrapper's preferred size stays the icon's; the drawing
+  area may extend past it as on small tiles, but the button's height and width don't change (check
+  allocation at s1/s1667/s2). Color: the icon's own theme-node foreground, as now.
+- **disable() / companion gone:** stop the timeline, unwrap the icon back to its original place in the
+  companion's box (if still alive), and restore the companion's last stock `icon_name`. If the button was
+  destroyed, drop the record without touching its actors. Everything connected with `connectObject(..., this)`
+  or per record.
+- Keep the tile code paths unchanged apart from the shared definition. Factor what the tile and the bar
+  share only where it stays small; the bar watcher can be its own small class in the same file.
+
+### Checks
+- `tools/run-unit-tests.sh && tools/lint.sh`. `tools/qs-icon-motion-test.js`: update the `power-mode`
+  durations (800, 1040, 800), keep the rest-frame raster match, add t = 0 = `rest(from)` for all six pairs,
+  and a fake companion button with an `axb35-power-indicator-icon` St.Icon in a fake `_rightBox`: a name
+  change plays from → to, the end rests on the owned gicon, an unknown name cuts and restores stock,
+  destroy mid-play leaves no timeline, disable restores the last stock `icon_name` and the original parent.
+- Probe: extend `axb35PowerLook`'s fake companion (give its mode icon the new class) and play B2 on it; add the
+  coverage glob for `features/qsIconMotion.js` to the axb35 entry. s1, s1667, s2. (The tile's six transitions
+  stay in the unit test: driving the Power Mode tile inside the `qsIconMotion` step left QS state that broke
+  the later details walk.)
+- Live (owed logout check): click each mode in the AXB35 menu and in Quick Settings; the bar icon and the
+  tile play B2; with Reduced Motion on, they switch with no motion.

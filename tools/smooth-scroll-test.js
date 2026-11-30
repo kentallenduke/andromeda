@@ -27,6 +27,13 @@ const smoothWheelScroll = new Function('Clutter', 'easeAdjustment', 'STANDARD_DE
 class Signals {
     signals = new Map();
 
+    connect(signal, callback) {
+        this.signals.set(signal, {callback});
+        return signal;
+    }
+
+    disconnect(signal) { this.signals.delete(signal); }
+
     connectObject(...args) {
         const owner = args.pop();
         for (let i = 0; i < args.length; i += 2)
@@ -89,6 +96,7 @@ class Adjustment extends Signals {
 const {ScrollDirection, ScrollSource, EventFlags, ModifierType, ScrollFlags, InputDeviceType} = Clutter;
 const scrollView = new Signals();
 const adjustment = scrollView.vadjustment = new Adjustment();
+const horizontalAdjustment = scrollView.hadjustment = new Adjustment();
 const wheel = smoothWheelScroll(scrollView);
 const send = ({direction = ScrollDirection.SMOOTH, source = ScrollSource.WHEEL, delta = [0, 1], flags = 0,
     modifiers = 0, scrollFlags = 0, deviceType = null} = {}) => scrollView.emit('scroll-event', {
@@ -112,6 +120,7 @@ near(first.target, 100 + step);
 assert.equal(first.duration, 200);
 assert.deepEqual(first.curve, [0, 0, 0, 1]);
 assert.equal(adjustment.value, 100, 'the wheel starts an ease');
+assert.equal(horizontalAdjustment.transition, null, 'the default wheel only moves the vertical adjustment');
 assert.equal(send({...down, flags: emulated}), Clutter.EVENT_STOP);
 assert.equal(adjustment.transition, first, 'the emulated twin does not retarget');
 adjustment.finish();
@@ -170,7 +179,7 @@ send(up);
 near(adjustment.transition.target, 108 - step);
 adjustment.setBound('page_size', 600);
 assert.equal(adjustment.transition, null, 'changing page size cancels the ease');
-send(down);
+assert.equal(send(down), Clutter.EVENT_STOP, 'the default wheel consumes the event even when the list fits');
 assert.equal(adjustment.transition, null, 'no ease when the full list fits on one page');
 assert.equal(adjustment.value, 20);
 adjustment.setBound('upper', 1500);
@@ -186,4 +195,31 @@ assert.equal(adjustment.transition, null);
 assert.equal(scrollView.signals.size, 0);
 assert.equal(adjustment.signals.size, 0);
 assert.equal(send(down), Clutter.EVENT_PROPAGATE);
-console.log('smooth wheel scroll: distance, retargeting, event filtering, bounds and cleanup PASS');
+
+const horizontalWheel = smoothWheelScroll(scrollView, {horizontal: true});
+horizontalAdjustment.value = horizontalAdjustment.lower;
+assert.equal(send(down), Clutter.EVENT_STOP);
+near(horizontalAdjustment.transition.target, horizontalAdjustment.lower + step);
+assert.equal(horizontalAdjustment.transition.duration, 200);
+assert.equal(adjustment.transition, null);
+assert.equal(send({delta: [2, 0.5]}), Clutter.EVENT_STOP);
+near(horizontalAdjustment.transition.target, horizontalAdjustment.lower + 1.5 * step);
+assert.equal(send(up), Clutter.EVENT_STOP);
+near(horizontalAdjustment.transition.target, horizontalAdjustment.lower + 0.5 * step);
+assert.equal(send({source: ScrollSource.FINGER, delta: [1, 0]}), Clutter.EVENT_PROPAGATE);
+assert.equal(horizontalAdjustment.transition, null);
+
+horizontalAdjustment.setBound('upper', horizontalAdjustment.lower + horizontalAdjustment.page_size);
+assert.equal(send(down), Clutter.EVENT_PROPAGATE, 'the horizontal wheel passes through when the strip fits');
+assert.equal(send({...down, flags: emulated}), Clutter.EVENT_PROPAGATE);
+assert.equal(horizontalAdjustment.transition, null);
+assert.equal(horizontalAdjustment.value, horizontalAdjustment.lower);
+
+horizontalAdjustment.setBound('upper', 1500);
+send(down);
+assert(horizontalAdjustment.transition);
+horizontalWheel.destroy();
+assert.equal(horizontalAdjustment.transition, null);
+assert.equal(scrollView.signals.size, 0);
+assert.equal(horizontalAdjustment.signals.size, 0);
+console.log('smooth wheel scroll: vertical and horizontal distance, retargeting, event filtering, bounds and cleanup PASS');

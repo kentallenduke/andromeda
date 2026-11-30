@@ -925,6 +925,7 @@ export class AppUninstallFeature {
             this._notify(`Couldn't uninstall ${name}`, shortReason(error.message, 'The removal failed.'));
         } else {
             this._notify(simulated ? `Simulated uninstall of ${name}` : `${name} was uninstalled`);
+            global.display.get_sound_player().play_from_theme('trash-empty', 'App uninstalled', null);
             this._dbus.emit_signal('Uninstalled', new GLib.Variant('(s)', [appId]));
         }
     }

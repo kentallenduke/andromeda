@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Point to ask: the real flow</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 696px; height: 432px; overflow: hidden; background: {{c.surface}}">
+<svg viewBox="0 0 348 216" width="696" height="432" role="img" aria-label="Glint turns on with the hint pill, the pointer highlights a photo, a click opens the prompt with three suggestions, one is tapped and the assistant window answers" style="display: block; font-family: Inter, 'Adwaita Sans', system-ui, sans-serif">
+<defs>
+<linearGradient id="pa-ring" gradientUnits="userSpaceOnUse" x1="{{g.x1}}" y1="{{g.y1}}" x2="{{g.x2}}" y2="{{g.y2}}">
+<stop offset="0" style="stop-color: {{p.c0}}"></stop>
+<stop offset="0.25" style="stop-color: {{p.c1}}"></stop>
+<stop offset="0.5" style="stop-color: {{p.c2}}"></stop>
+<stop offset="0.75" style="stop-color: {{p.c3}}"></stop>
+<stop offset="1" style="stop-color: {{p.c0}}"></stop>
+</linearGradient>
+<linearGradient id="pa-edge" gradientUnits="userSpaceOnUse" x1="{{e.x1}}" y1="{{e.y1}}" x2="{{e.x2}}" y2="{{e.y2}}">
+<stop offset="0" style="stop-color: {{p.c0}}"></stop>
+<stop offset="0.25" style="stop-color: {{p.c1}}"></stop>
+<stop offset="0.5" style="stop-color: {{p.c2}}"></stop>
+<stop offset="0.75" style="stop-color: {{p.c3}}"></stop>
+<stop offset="1" style="stop-color: {{p.c0}}"></stop>
+</linearGradient>
+<linearGradient id="pa-sp" x1="0" y1="0" x2="1" y2="1">
+<stop offset="0" style="stop-color: {{p.c2}}"></stop>
+<stop offset="0.5" style="stop-color: {{p.c1}}"></stop>
+<stop offset="1" style="stop-color: {{p.c0}}"></stop>
+</linearGradient>
+<radialGradient id="pa-glow" gradientUnits="userSpaceOnUse" cx="{{sx}}" cy="{{sy}}" r="44">
+<stop offset="0" style="stop-color: {{p.c1}}; stop-opacity: 0.42"></stop>
+<stop offset="1" style="stop-color: {{p.c1}}; stop-opacity: 0"></stop>
+</radialGradient>
+</defs>
+<g opacity="{{scene}}">
+<rect x="20" y="16" width="308" height="220" rx="12" fill="{{c.desk}}"></rect>
+<circle cx="34" cy="29" r="2.2" fill="{{c.onVar}}" opacity="0.4"></circle>
+<circle cx="42" cy="29" r="2.2" fill="{{c.onVar}}" opacity="0.4"></circle>
+<circle cx="50" cy="29" r="2.2" fill="{{c.onVar}}" opacity="0.4"></circle>
+<rect x="40" y="44" width="124" height="84" rx="10" fill="{{c.photo}}"></rect>
+<circle cx="138" cy="66" r="7" fill="{{c.onVar}}" opacity="0.55"></circle>
+<path d="M40 121 L86 97 L128 113 L164 100 V119 Q164 128 154 128 H50 Q40 128 40 119 Z" fill="{{c.onVar}}" opacity="0.3"></path>
+<path d="M40 114 L70 84 L96 107 L116 92 L164 119 Q164 128 154 128 H50 Q40 128 40 119 Z" fill="{{c.onVar}}" opacity="0.6"></path>
+<rect x="184" y="50" width="124" height="6" rx="3" fill="{{c.onVar}}" opacity="0.25"></rect>
+<rect x="184" y="64" width="108" height="6" rx="3" fill="{{c.onVar}}" opacity="0.25"></rect>
+<rect x="184" y="78" width="118" height="6" rx="3" fill="{{c.onVar}}" opacity="0.25"></rect>
+<rect x="184" y="92" width="84" height="6" rx="3" fill="{{c.onVar}}" opacity="0.25"></rect>
+<rect x="40" y="146" width="124" height="90" rx="10" fill="{{c.high}}"></rect>
+<rect x="184" y="146" width="124" height="90" rx="10" fill="{{c.high}}"></rect>
+<rect x="0" y="0" width="348" height="216" fill="#000000" opacity="{{scrimA}}"></rect>
+<g opacity="{{cutA}}">
+<rect x="35" y="39" width="134" height="94" rx="12" fill="{{c.desk}}"></rect>
+<rect x="40" y="44" width="124" height="84" rx="10" fill="{{c.photo}}"></rect>
+<circle cx="138" cy="66" r="7" fill="{{c.onVar}}" opacity="0.55"></circle>
+<path d="M40 121 L86 97 L128 113 L164 100 V119 Q164 128 154 128 H50 Q40 128 40 119 Z" fill="{{c.onVar}}" opacity="0.3"></path>
+<path d="M40 114 L70 84 L96 107 L116 92 L164 119 Q164 128 154 128 H50 Q40 128 40 119 Z" fill="{{c.onVar}}" opacity="0.6"></path>
+</g>
+<rect x="35" y="39" width="134" height="94" rx="12" fill="{{p.c2}}" opacity="{{tintA}}"></rect>
+<rect x="37.5" y="41.5" width="129" height="89" rx="9.5" fill="none" stroke="url(#pa-ring)" opacity="{{h1}}" style="stroke-width: 2.5"></rect>
+<rect x="40" y="44" width="124" height="84" rx="7" fill="none" stroke="url(#pa-ring)" opacity="{{h2}}" style="stroke-width: 2.5"></rect>
+<path d="M102 39 H157 A12 12 0 0 1 169 51 V121 A12 12 0 0 1 157 133 H102" pathLength="1" fill="none" stroke="url(#pa-ring)" opacity="{{glowA}}" style="stroke-width: 4.5; stroke-dasharray: 1; stroke-dashoffset: {{ringOff}}"></path>
+<path d="M102 39 H47 A12 12 0 0 0 35 51 V121 A12 12 0 0 0 47 133 H102" pathLength="1" fill="none" stroke="url(#pa-ring)" opacity="{{glowA}}" style="stroke-width: 4.5; stroke-dasharray: 1; stroke-dashoffset: {{ringOff}}"></path>
+<path d="M102 39 H157 A12 12 0 0 1 169 51 V121 A12 12 0 0 1 157 133 H102" pathLength="1" fill="none" stroke="url(#pa-ring)" opacity="{{ringA}}" style="stroke-width: 1.8; stroke-dasharray: 1; stroke-dashoffset: {{ringOff}}"></path>
+<path d="M102 39 H47 A12 12 0 0 0 35 51 V121 A12 12 0 0 0 47 133 H102" pathLength="1" fill="none" stroke="url(#pa-ring)" opacity="{{ringA}}" style="stroke-width: 1.8; stroke-dasharray: 1; stroke-dashoffset: {{ringOff}}"></path>
+<path d="M102 39 H157 A12 12 0 0 1 169 51 V121 A12 12 0 0 1 157 133 H102" pathLength="1" fill="none" stroke="{{c.comet}}" opacity="{{coreA}}" style="stroke-width: 0.7; stroke-dasharray: 1; stroke-dashoffset: {{ringOff}}"></path>
+<path d="M102 39 H47 A12 12 0 0 0 35 51 V121 A12 12 0 0 0 47 133 H102" pathLength="1" fill="none" stroke="{{c.comet}}" opacity="{{coreA}}" style="stroke-width: 0.7; stroke-dasharray: 1; stroke-dashoffset: {{ringOff}}"></path>
+<path d="M102 39 H157 A12 12 0 0 1 169 51 V121 A12 12 0 0 1 157 133 H102" pathLength="1" fill="none" stroke="{{c.comet}}" opacity="{{crestA}}" style="stroke-width: 3.2; stroke-linecap: round; stroke-dasharray: 0.08 2; stroke-dashoffset: {{crestOff}}"></path>
+<path d="M102 39 H47 A12 12 0 0 0 35 51 V121 A12 12 0 0 0 47 133 H102" pathLength="1" fill="none" stroke="{{c.comet}}" opacity="{{crestA}}" style="stroke-width: 3.2; stroke-linecap: round; stroke-dasharray: 0.08 2; stroke-dashoffset: {{crestOff}}"></path>
+<path d="M102 39 H157 A12 12 0 0 1 169 51 V121 A12 12 0 0 1 157 133 H47 A12 12 0 0 1 35 121 V51 A12 12 0 0 1 47 39 Z" pathLength="1" fill="none" stroke="url(#pa-ring)" opacity="{{tailA}}" style="stroke-width: 3.4; stroke-linecap: round; stroke-dasharray: 0.16 0.34; stroke-dashoffset: {{tailOff}}"></path>
+<path d="M102 39 H157 A12 12 0 0 1 169 51 V121 A12 12 0 0 1 157 133 H47 A12 12 0 0 1 35 121 V51 A12 12 0 0 1 47 39 Z" pathLength="1" fill="none" stroke="{{c.comet}}" opacity="{{cometA}}" style="stroke-width: 2.6; stroke-linecap: round; stroke-dasharray: 0.06 0.44; stroke-dashoffset: {{cometOff}}"></path>
+<circle cx="{{sx}}" cy="{{sy}}" r="44" fill="url(#pa-glow)" opacity="{{blobA}}"></circle>
+<circle cx="{{sx}}" cy="{{sy}}" r="{{burstR}}" fill="none" stroke="url(#pa-sp)" opacity="{{burstA}}" style="stroke-width: 2"></circle>
+<rect x="10" y="10" width="328" height="196" rx="6" fill="none" stroke="url(#pa-edge)" opacity="{{edge3}}" style="stroke-width: 3"></rect>
+<rect x="7" y="7" width="334" height="202" rx="9" fill="none" stroke="url(#pa-edge)" opacity="{{edge2}}" style="stroke-width: 3"></rect>
+<path d="M174 4 H332 A12 12 0 0 1 344 16 V200 A12 12 0 0 1 332 212 H174" pathLength="1" fill="none" stroke="url(#pa-edge)" opacity="{{edgeGlow}}" style="stroke-width: 3.5; stroke-dasharray: 1; stroke-dashoffset: {{edgeOff}}"></path>
+<path d="M174 4 H16 A12 12 0 0 0 4 16 V200 A12 12 0 0 0 16 212 H174" pathLength="1" fill="none" stroke="url(#pa-edge)" opacity="{{edgeGlow}}" style="stroke-width: 3.5; stroke-dasharray: 1; stroke-dashoffset: {{edgeOff}}"></path>
+<path d="M174 4 H332 A12 12 0 0 1 344 16 V200 A12 12 0 0 1 332 212 H174" pathLength="1" fill="none" stroke="{{c.comet}}" opacity="{{edgeA}}" style="stroke-width: 1; stroke-dasharray: 1; stroke-dashoffset: {{edgeOff}}"></path>
+<path d="M174 4 H16 A12 12 0 0 0 4 16 V200 A12 12 0 0 0 16 212 H174" pathLength="1" fill="none" stroke="{{c.comet}}" opacity="{{edgeA}}" style="stroke-width: 1; stroke-dasharray: 1; stroke-dashoffset: {{edgeOff}}"></path>
+<g transform="translate({{px}} {{py}})" opacity="{{pillA}}">
+<rect x="-1" y="-0.5" width="{{pillW2}}" height="28.5" rx="14" fill="#000000" opacity="{{c.sh2}}"></rect>
+<rect x="0" y="0" width="{{pillW}}" height="26" rx="13" fill="{{c.high}}"></rect>
+<rect x="0" y="0" width="{{pillW}}" height="26" rx="13" fill="none" stroke="url(#pa-sp)" opacity="0.35" style="stroke-width: 3.4"></rect>
+<rect x="0" y="0" width="{{pillW}}" height="26" rx="13" fill="none" stroke="url(#pa-sp)" style="stroke-width: 1.2"></rect>
+<text x="13" y="16.6" fill="{{c.on}}" style="font-size: 10px">Point and select to ask {{name}}</text>
+</g>
+<g transform="{{promptT}}" opacity="{{promptA}}">
+<rect x="154" y="69.5" width="180" height="64" rx="16" fill="#000000" opacity="{{c.sh1}}"></rect>
+<rect x="155" y="70" width="178" height="62.5" rx="15" fill="#000000" opacity="{{c.sh2}}"></rect>
+<rect x="156" y="70" width="176" height="60" rx="14" fill="{{c.high}}" stroke="{{c.outVar}}" style="stroke-width: 0.75"></rect>
+<rect x="163" y="77" width="28" height="28" rx="6" fill="{{c.photo}}" stroke="{{c.outVar}}" style="stroke-width: 0.75"></rect>
+<circle cx="184" cy="83.5" r="2.2" fill="{{c.onVar}}" opacity="0.55"></circle>
+<path d="M163 98 L172 88 L179 95 L184 91 L191 98 V99 Q191 105 185 105 H169 Q163 105 163 99 Z" fill="{{c.onVar}}" opacity="0.6"></path>
+<rect x="196" y="77" width="28" height="28" rx="6" fill="none" stroke="{{c.onVar}}" opacity="0.6" style="stroke-width: 1; stroke-dasharray: 3 3"></rect>
+<path d="M210 86.5 V95.5 M205.5 91 H214.5" fill="none" stroke="{{c.onVar}}" style="stroke-width: 1.3; stroke-linecap: round"></path>
+<path d="M298 87 L304 81 M299.5 81 H304 V85.5" fill="none" stroke="{{c.onVar}}" style="stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round"></path>
+<path d="M316 81 L322 87 M322 81 L316 87" fill="none" stroke="{{c.onVar}}" style="stroke-width: 1.3; stroke-linecap: round"></path>
+<rect x="166" y="113.5" width="0.9" height="11" fill="{{c.on}}" opacity="{{caretA}}"></rect>
+<text x="170" y="122.5" fill="{{c.onVar}}" style="font-size: 10px">Ask {{name}}</text>
+<path d="M312 112.5 L324 118 L312 123.5 L314.5 118 Z" fill="{{c.on}}" stroke="{{c.on}}" style="stroke-width: 0.8; stroke-linejoin: round"></path>
+</g>
+<g transform="{{chip1T}}" opacity="{{chip1A}}">
+<rect x="156" y="136" width="92" height="20" rx="10" fill="{{chip1Fill}}" stroke="{{c.outVar}}" style="stroke-width: 0.75"></rect>
+<path d="M165 143 V146 Q165 148.5 167.5 148.5 H172.5 M170.5 146 L173 148.5 L170.5 151" fill="none" stroke="{{chip1Ink}}" style="stroke-width: 1.2; stroke-linecap: round; stroke-linejoin: round"></path>
+<text x="178" y="149.3" fill="{{chip1Ink}}" style="font-size: 9.5px; font-weight: 500">What is this?</text>
+</g>
+<g transform="{{chip2T}}" opacity="{{chip2A}}">
+<rect x="156" y="160" width="86" height="20" rx="10" fill="{{c.surface}}" stroke="{{c.outVar}}" style="stroke-width: 0.75"></rect>
+<path d="M165 167 V170 Q165 172.5 167.5 172.5 H172.5 M170.5 170 L173 172.5 L170.5 175" fill="none" stroke="{{c.on}}" style="stroke-width: 1.2; stroke-linecap: round; stroke-linejoin: round"></path>
+<text x="178" y="173.3" fill="{{c.on}}" style="font-size: 9.5px; font-weight: 500">Explain this</text>
+</g>
+<g transform="{{chip3T}}" opacity="{{chip3A}}">
+<rect x="156" y="184" width="84" height="20" rx="10" fill="{{c.surface}}" stroke="{{c.outVar}}" style="stroke-width: 0.75"></rect>
+<path d="M165 191 V194 Q165 196.5 167.5 196.5 H172.5 M170.5 194 L173 196.5 L170.5 199" fill="none" stroke="{{c.on}}" style="stroke-width: 1.2; stroke-linecap: round; stroke-linejoin: round"></path>
+<text x="178" y="197.3" fill="{{c.on}}" style="font-size: 9.5px; font-weight: 500">Find similar</text>
+</g>
+<g transform="{{winT}}" opacity="{{winA}}">
+<rect x="186" y="57" width="152" height="180" rx="13" fill="#000000" opacity="{{c.sh1}}"></rect>
+<rect x="187" y="57.5" width="150" height="178" rx="12" fill="#000000" opacity="{{c.sh2}}"></rect>
+<rect x="188" y="58" width="148" height="176" rx="11" fill="{{c.surface}}" stroke="{{c.outVar}}" style="stroke-width: 0.75"></rect>
+<g transform="translate(201 72.5) scale(0.75)">
+<path d="M0 -6.5Q1.04 -1.05 6.5 0Q1.04 1.05 0 6.5Q-1.04 1.05 -6.5 0Q-1.04 -1.05 0 -6.5Z" fill="url(#pa-sp)"></path>
+</g>
+<text x="210" y="76" fill="{{c.on}}" style="font-size: 10px; font-weight: 500">{{name}}</text>
+<g transform="{{bubT}}" opacity="{{bubA}}">
+<rect x="242" y="86" width="84" height="46" rx="10" fill="{{c.sec}}"></rect>
+<rect x="290" y="91" width="30" height="20" rx="5" fill="{{c.photo}}"></rect>
+<path d="M290 106 L299 97 L306 104 L311 100 L320 107 Q320 111 316 111 H294 Q290 111 290 107 Z" fill="{{c.onVar}}" opacity="0.6"></path>
+<text x="320" y="125" fill="{{c.onSec}}" style="font-size: 9.5px; text-anchor: end">What is this?</text>
+</g>
+<g transform="translate(200 151) rotate({{ansR}}) scale({{ansS}})">
+<path d="M0 -6.5Q1.04 -1.05 6.5 0Q1.04 1.05 0 6.5Q-1.04 1.05 -6.5 0Q-1.04 -1.05 0 -6.5Z" fill="url(#pa-sp)"></path>
+</g>
+<rect x="212" y="146" width="{{l1w}}" height="5" rx="2.5" fill="url(#pa-sp)" opacity="{{l1g}}"></rect>
+<rect x="212" y="146" width="{{l1w}}" height="5" rx="2.5" fill="{{c.onVar}}" opacity="{{l1d}}"></rect>
+<rect x="212" y="157" width="{{l2w}}" height="5" rx="2.5" fill="url(#pa-sp)" opacity="{{l2g}}"></rect>
+<rect x="212" y="157" width="{{l2w}}" height="5" rx="2.5" fill="{{c.onVar}}" opacity="{{l2d}}"></rect>
+<rect x="212" y="168" width="{{l3w}}" height="5" rx="2.5" fill="url(#pa-sp)" opacity="{{l3g}}"></rect>
+<rect x="212" y="168" width="{{l3w}}" height="5" rx="2.5" fill="{{c.onVar}}" opacity="{{l3d}}"></rect>
+<rect x="212" y="179" width="{{l4w}}" height="5" rx="2.5" fill="url(#pa-sp)" opacity="{{l4g}}"></rect>
+<rect x="212" y="179" width="{{l4w}}" height="5" rx="2.5" fill="{{c.onVar}}" opacity="{{l4d}}"></rect>
+</g>
+<g transform="translate({{cx}} {{cy}}) scale({{cs}}) translate(-1.5 -4.2)">
+<path d="M1.5 4.89V19.7Q1.5 20.62 2.33 20.07L5.73 16.94L8.12 22.28Q8.49 23.01 9.23 22.64L10.7 22Q11.44 21.63 11.07 20.9L8.68 15.74H13.09Q14.1 15.74 13.37 14.92L2.6 4.34Q1.5 3.6 1.5 4.89Z" fill="#1b1b1f" stroke="#ffffff" style="stroke-width: 1.6; stroke-linejoin: round; paint-order: stroke"></path>
+</g>
+<g transform="translate({{sx}} {{sy}}) rotate({{sr}}) scale({{ss}})">
+<path d="M0 -6.5Q1.04 -1.05 6.5 0Q1.04 1.05 0 6.5Q-1.04 1.05 -6.5 0Q-1.04 -1.05 0 -6.5Z" fill="#3F63C8" stroke="#ffffff" style="stroke-width: 1.8; stroke-linejoin: round; paint-order: stroke"></path>
+</g>
+</g>
+</svg>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"assistant":{"editor":"enum","options":["gemini","chatgpt","claude"],"default":"gemini","section":"Look"},"dark":{"editor":"boolean","default":false,"section":"Look"},"playing":{"editor":"boolean","default":true,"section":"Playback"},"speed":{"editor":"range","min":0.25,"max":2,"step":0.25,"default":1,"section":"Playback"},"frame":{"editor":"range","min":0,"max":100,"step":0.5,"unit":"%","default":43.5,"section":"Playback"},"$preview":{"width":696,"height":432}}'>
+class Component extends DCLogic {
+  total() { return 216; }
+  componentDidMount() {
+    this._f = 0;
+    this._last = performance.now();
+    const tick = now => {
+      const dt = Math.min(100, now - this._last);
+      this._last = now;
+      if (this.props.playing ?? true) {
+        this._f = (this._f + dt * 0.03 * (this.props.speed ?? 1)) % this.total();
+        this.setState({ f: this._f });
+      }
+      this._raf = requestAnimationFrame(tick);
+    };
+    this._raf = requestAnimationFrame(tick);
+  }
+  componentWillUnmount() { cancelAnimationFrame(this._raf); }
+  bz(x1, y1, x2, y2) {
+    return x => {
+      if (x <= 0) return 0;
+      if (x >= 1) return 1;
+      let lo = 0, hi = 1, t = x;
+      for (let i = 0; i < 20; i++) {
+        const bx = 3 * x1 * t * (1 - t) * (1 - t) + 3 * x2 * t * t * (1 - t) + t * t * t;
+        if (bx < x) lo = t; else hi = t;
+        t = (lo + hi) / 2;
+      }
+      return 3 * y1 * t * (1 - t) * (1 - t) + 3 * y2 * t * t * (1 - t) + t * t * t;
+    };
+  }
+  mx(a, b, t) {
+    const h = s => [1, 3, 5].map(i => parseInt(s.slice(i, i + 2), 16));
+    const A = h(a), B = h(b);
+    return 'rgb(' + A.map((v, i) => Math.round(v + (B[i] - v) * t)).join(',') + ')';
+  }
+  renderVals() {
+    const pr = this.props, dark = pr.dark ?? false, who = pr.assistant ?? 'gemini';
+    const T = this.total();
+    const f = (pr.playing ?? true) ? ((this.state && this.state.f) ?? 94) : (pr.frame ?? 43.5) / 100 * T;
+    const cl = v => Math.max(0, Math.min(1, v));
+    const P = (a, b) => cl((f - a) / (b - a));
+    const n = v => Math.round(v * 100) / 100;
+    const std = this.bz(0.2, 0, 0, 1), travel = this.bz(0.24, 0, 0.6, 1), depart = this.bz(0.3, 0, 0.1, 1), draw = this.bz(0.4, 0, 0, 0.97);
+    const back = t => 1 + 3.2 * Math.pow(t - 1, 3) + 2.2 * Math.pow(t - 1, 2);
+    const dip = (a, b) => { const m = (a + b) / 2; return f < m ? P(a, m) : 1 - P(m, b); };
+    const q = (a, b, c2, t) => (1 - t) * (1 - t) * a + 2 * (1 - t) * t * b + t * t * c2;
+    const pal = { gemini: ['#1A73E8', '#4C8DF6', '#7CB4FF', '#3367D6'], chatgpt: ['#FFFFFF', '#E6E6E6', '#F7F7F7', '#CFCFCF'], claude: ['#D97757', '#E8966F', '#C8613F', '#F0A67F'] }[who];
+    const name = { gemini: 'Gemini', chatgpt: 'ChatGPT', claude: 'Claude' }[who];
+    const th = dark
+      ? { surface: '#12140c', on: '#e4e3d3', high: '#33362b', onVar: '#c7c8b5', outVar: '#55584a', primary: '#bfcd70', onPrimary: '#2d3400', sec: '#454b2b', onSec: '#e2e5c2' }
+      : { surface: '#fafbe5', on: '#1b1c15', high: '#e3e3ce', onVar: '#46483b', outVar: '#c7c8b8', primary: '#596400', onPrimary: '#ffffff', sec: '#e2e5c2', onSec: '#1a1e05' };
+    const c = {
+      ...th,
+      desk: this.mx(th.high, th.onVar, 0.14),
+      photo: this.mx(th.surface, th.high, 0.5),
+      comet: this.mx(pal[2], '#ffffff', 0.65),
+      sh1: dark ? 0.26 : 0.06,
+      sh2: dark ? 0.32 : 0.08
+    };
+
+    const out = 1 - P(126, 136);
+    const sel = P(62, 65);
+    const lit = 1 - P(64, 74);
+    const scene = P(0, 6) * (1 - P(206, 216));
+    const t1 = travel(P(18, 44)), t2 = travel(P(98, 114)), t3 = std(P(128, 148));
+    const cx = q(290, 236, 146, t1) + 68 * t2 - 48 * t3;
+    const cy = q(150, 84, 62, t1) + 86 * t2 + 22 * t3;
+    const cs = 1.2 * (1 - 0.13 * Math.max(dip(60, 66), dip(116, 122)));
+    const ss = back(P(8, 18)) * (1 - P(126, 134));
+    const a = f * Math.PI * 2 / 110;
+    const reveal = draw(P(38, 54));
+    const er = draw(P(8, 28));
+    const breathe = 0.78 + 0.22 * Math.cos((f - 54) * Math.PI * 2 / 55);
+    const halo = P(44, 58) * out * breathe * (0.7 + 0.3 * sel);
+    const ring = P(38, 40) * out * (1 - 0.25 * sel);
+    const pos = (((f - 54) / 80) % 0.5 + 0.5) % 0.5;
+    const tap = P(118, 121);
+    const line = (w, s) => ({ w: n(w * std(P(s, s + 14))), d: n(0.5 * P(s + 12, s + 22)), g: n(1 - P(s + 12, s + 22)) });
+    const L1 = line(112, 158), L2 = line(98, 164), L3 = line(106, 170), L4 = line(64, 176);
+    const chip = (x, y, s) => 'translate(' + x + ' ' + y + ') scale(' + n(0.25 + 0.75 * std(P(s, s + 10))) + ') translate(' + (-x) + ' ' + (-y) + ')';
+    const ps = n(0.9 + 0.1 * std(P(64, 74)));
+    const bs = n(0.8 + 0.2 * std(P(146, 154)));
+    const pillW = Math.round(26 + 5.05 * ('Point and select to ask ' + name).length);
+    const edge = P(8, 10) * lit * out;
+    const eb = std(P(9, 29));
+    return {
+      c, name,
+      p: { c0: pal[0], c1: pal[1], c2: pal[2], c3: pal[3] },
+      g: { x1: n(102 - 80 * Math.cos(a)), y1: n(86 - 56 * Math.sin(a)), x2: n(102 + 80 * Math.cos(a)), y2: n(86 + 56 * Math.sin(a)) },
+      e: { x1: n(174 - 190 * Math.cos(a * 0.6 + 1)), y1: n(108 - 120 * Math.sin(a * 0.6 + 1)), x2: n(174 + 190 * Math.cos(a * 0.6 + 1)), y2: n(108 + 120 * Math.sin(a * 0.6 + 1)) },
+      scene: n(scene),
+      scrimA: n((dark ? 0.45 : 0.32) * P(8, 14) * lit * out),
+      cutA: n(P(38, 46) * out),
+      tintA: n(0.14 * P(38, 46) * out),
+      h1: n(0.3 * halo), h2: n(0.14 * halo),
+      ringA: n(ring), glowA: n(0.35 * ring), coreA: n(0.85 * ring),
+      ringOff: n(1 - reveal),
+      crestA: n(Math.sin(Math.PI * P(38, 56)) * out),
+      crestOff: n(0.08 - reveal),
+      cometA: n(P(54, 62) * out),
+      tailA: n(0.55 * P(54, 62) * out),
+      cometOff: n(-pos),
+      tailOff: n(-(pos - 0.11)),
+      edgeA: n(edge), edgeGlow: n(0.5 * edge * (0.8 + 0.2 * Math.sin(f / 14))),
+      edgeOff: n(1 - er),
+      edge2: n(0.26 * P(20, 32) * lit * out),
+      edge3: n(0.1 * P(22, 34) * lit * out),
+      blobA: n(P(9, 21) * (0.85 + 0.15 * Math.cos((f - 21) * Math.PI * 2 / 60)) * (1 - P(60, 64))),
+      burstR: n(6 + 32 * eb), burstA: n(f >= 9 ? 0.7 * (1 - eb) : 0),
+      pillA: n(P(12, 22) * (1 - P(60, 64))), pillW, pillW2: pillW + 2,
+      px: n(Math.max(12, Math.min(cx + 10, 336 - pillW))),
+      py: n(Math.min(cy + 16, 178) + 6 * (1 - std(P(12, 24)))),
+      promptA: n(P(64, 72) * out),
+      promptT: 'translate(156 70) scale(' + ps + ') translate(-156 -70)',
+      caretA: Math.floor(f / 15) % 2 ? 0 : 1,
+      chip1A: n(P(72, 77) * out), chip1T: chip(202, 146, 72),
+      chip2A: n(P(76, 81) * out), chip2T: chip(199, 170, 76),
+      chip3A: n(P(80, 85) * out), chip3T: chip(198, 194, 80),
+      chip1Fill: this.mx(th.surface, th.primary, tap),
+      chip1Ink: this.mx(th.on, th.onPrimary, tap),
+      winA: n(P(130, 140)),
+      winT: 'translate(0 ' + n(36 * (1 - depart(P(130, 152)))) + ')',
+      bubA: n(P(146, 152)),
+      bubT: 'translate(326 132) scale(' + bs + ') translate(-326 -132)',
+      ansS: n(0.8 * back(P(152, 162))),
+      ansR: n(180 * std(P(152, 190))),
+      l1w: L1.w, l1d: L1.d, l1g: L1.g, l2w: L2.w, l2d: L2.d, l2g: L2.g,
+      l3w: L3.w, l3d: L3.d, l3g: L3.g, l4w: L4.w, l4d: L4.d, l4g: L4.g,
+      cx: n(cx), cy: n(cy), cs: n(cs),
+      sx: n(cx + 15 * cs), sy: n(cy - 2 * cs), ss: n(ss), sr: n(90 * (1 - std(P(8, 22))))
+    };
+  }
+}
+</script>
+</body>
+</html>

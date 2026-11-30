@@ -10,6 +10,7 @@ import {addSoftShadow, removeSoftShadow} from '../lib/softShadow.js';
 import {Slider} from 'resource:///org/gnome/shell/ui/slider.js';
 import {loadInterfaceXML} from 'resource:///org/gnome/shell/misc/fileUtils.js';
 import {SliderFill, SliderOverlayLayout, SLIDER_THUMB_HEIGHT} from '../lib/slider.js';
+import {outputHeadphoneIcon} from '../lib/audioIcons.js';
 import {AsyncProxy} from '../lib/asyncProxy.js';
 import {BAR_HEIGHT, taskbarEdge} from '../lib/taskbarGeometry.js';
 import {setTimelineBezier} from '../lib/easing.js';
@@ -102,6 +103,7 @@ class Osd {
         this.actor.destroy_all_children();
         this.contentActive = false;
         this.slider = null;
+        this._requestIcon = null;
     }
 
     show(icon, label, level, maxLevel = 1) {
@@ -170,14 +172,20 @@ class Osd {
             }
         }
         this.contentActive = true;
+        const output = kind === 'volume'
+            ? Main.panel.statusArea.quickSettings?._volumeOutput?.quickSettingsItems[0] : null;
+        const headphone = output ? outputHeadphoneIcon(output) : null;
+        this._requestIcon = icon;
         if (kind === 'volume' && names.some(n => n.startsWith('audio-output-'))) {
             // Thresholds as stock getIcon(): level is relative to 100%, whatever maxLevel is.
             const name = level <= 0 ? 'muted' : level > 1 ? 'overamplified'
                 : level <= 1 / 3 ? 'low' : level <= 2 / 3 ? 'medium' : 'high';
-            this.glyph.icon_name = `audio-volume-${name}-symbolic`;
-        } else {
-            this.glyph.gicon = icon;
+            this._requestIcon = Gio.ThemedIcon.new_with_default_fallbacks(`audio-volume-${name}-symbolic`);
         }
+        if (headphone)
+            this.glyph.icon_name = headphone;
+        else
+            this.glyph.gicon = this._requestIcon;
         if (kind === 'generic') {
             this.label.text = label ?? (hasLevel ? `${Math.round(100 * level / maxLevel)}%` : '');
             this.label.visible = !!this.label.text;
@@ -320,14 +328,15 @@ class Osd {
                 else
                     this._setLevel(target.value, target.maximum_value);
             });
-            // Dragging this slider changes the volume without a new show(); keep the speaker
-            // icon on the level.
+            // Dragging this slider changes the volume without a new show().
             if (kind === 'volume') {
                 this.watch(item, 'stream-updated', () => {
                     syncReactive();
-                    const name = item.getIcon();
+                    const name = outputHeadphoneIcon(item) ?? item.getIcon();
                     if (name)
                         this.glyph.icon_name = name;
+                    else
+                        this.glyph.gicon = this._requestIcon;
                 });
             }
             this.watch(item, 'notify::visible', syncReactive);

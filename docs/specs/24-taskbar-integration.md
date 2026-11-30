@@ -670,3 +670,127 @@ Supersedes the fill colors in A (Quick Switch "fill `surfaceBright`", title `onS
   Switch container backgrounds equal the calendar/Quick Settings panel, their plates/thumbnails equal `tile`, the
   close button idle fill equals `panel`, and the inks equal `popupInk().text`; and that the static fallbacks give the
   neutral panel/tile/ink above (extend the existing `surfaces` fallback loop).
+
+## *Rev 24* Bars return when a fullscreen app isn't in front, and with the launcher (user report 2026-11-29)
+
+User report: with an app fullscreen, the launcher key opens only the launcher; the top bar and taskbar stay hidden, so
+the user can't get out of the app short of closing it. Alt+Tab to another app doesn't bring the bars back either.
+
+Cause: the bars use stock `trackFullscreen`, which follows Mutter's `in_fullscreen`. Mutter calls a monitor fullscreen
+while *any* fullscreen window is on it, unless a **maximized** window is stacked above it (`check_fullscreen_func`).
+A normal-sized or tiled window raised by Alt+Tab leaves the monitor "in fullscreen". Stock only reveals the chrome when
+the overview hides `global.window_group`, and the launcher draws over the windows instead.
+
+ChromeOS rule (ash `GetWindowForFullscreenMode`): the shelf hides only while the **front** window on that display is
+fullscreen, and it shows while the launcher is open. Andromeda takes the same rule for the top bar and the taskbar.
+
+- **Front-window rule.** Monitor *i* counts as fullscreen only when Mutter says so (`get_monitor_in_fullscreen(i)`; we
+  only ever turn true into false) **and** the front window on *i* is fullscreen. Find the front window by walking
+  `global.display.sort_windows_by_stacking(...)` from the top. Skip a window that is hidden or minimized, not
+  `showing_on_its_workspace()`, not on the active workspace (unless on all workspaces), override-redirect, or not a
+  NORMAL / DIALOG / MODAL_DIALOG / UTILITY type. Also skip a window whose frame rect doesn't intersect the monitor, and
+  an `is_above()` window that isn't focused (PiP or always-on-top). Then walk the first window left up
+  `get_transient_for()` to its root. A root that is skip-taskbar and not fullscreen is skipped too (helper popups). The
+  first window left decides: `root.is_fullscreen()`. So a fullscreen app's own file chooser or modal keeps the bars
+  hidden, and Alt+Tab to any other app shows them. If no window is left, the monitor isn't fullscreen.
+- **Launcher.** While the launcher (`features/appDrawer.js`) is open, its monitor (`_monitorIndex`) isn't fullscreen.
+  The reveal starts when the open starts (`_prepareOpen` succeeded). It ends when the close animation has finished, not
+  when it starts, and then the front-window rule applies again. So the bars slide out after the sheet has gone. The
+  taskbar must work as it does over a non-fullscreen window while the launcher is open: icons, the launcher pill and
+  the status area. The drawer already handles this outside fullscreen; check it, don't rebuild it.
+- **One source of truth.** Every consumer reads fullscreen through `global.display.get_monitor_in_fullscreen(i)` or
+  `Main.layoutManager.monitors[i].inFullscreen` (stock `_updateFullscreen`), and reacts to `global.display`
+  `in-fullscreen-changed`. That includes stock tracked chrome, the message tray, the Rev 15 guard, the Rev 16 slide and
+  about 16 Andromeda listeners. So override `get_monitor_in_fullscreen` as an own property on the `global.display`
+  wrapper. It returns the original value AND the rule above, from a cached per-monitor array. When the computed array
+  changes and Mutter's didn't, `global.display.emit('in-fullscreen-changed')`; stock `_updateFullscreen` then refreshes
+  `inFullscreen`, and the bars hide or show through stock visibility with the Rev 16 slide. When Mutter emits it
+  itself, recompute first. Connect before the stock handler can read a stale cache (or recompute lazily inside the
+  override). `disable()` deletes the own property and emits once if any monitor's value differs from Mutter's, so stock
+  resyncs.
+- **When to recompute:** `global.display` `in-fullscreen-changed` (Mutter's), `restacked`, `notify::focus-window`,
+  `workspace-manager` `active-workspace-changed`, `monitors-changed`, and the launcher's open/closed. Coalesce them in
+  one `Meta.LaterType.BEFORE_REDRAW` later, so Alt+Tab reveals in the frame the focus moves. Emit only on a real change.
+  Don't poll. Apart from the focused window (see "Moving windows"), don't connect per-window signals: restack and
+  focus cover minimize, close and raise.
+- **Struts don't change.** The taskbar strut (Rev 15) and stock panel strut already stay while hidden, so revealing the
+  bars over a fullscreen app doesn't resize maximized windows. The bars overlap the fullscreen app, as on ChromeOS.
+- **Fullscreen guard (Rev 15):** front-window case: a window in front of the fullscreen one already stops direct scanout,
+  so no hold. Launcher case: the fullscreen window is still the top window actor. While the drawer is open, stock
+  `Main.pushModal` already holds `disable_unredirect()`. After `popModal`, the drawer's close animation holds one of its
+  own (`_closingUnredirect`) until the sheet is gone, released in `_stopAnimation()` on every path. After that, the
+  Rev 16 slide holds its own while the bars slide out. The probe checks the count is balanced.
+- **Taskbar and top bar input while the launcher is open:** presses on a revealed bar reach it (ChromeOS shelf
+  behavior). An app icon press closes the drawer and acts, the launcher pill toggles it, and a top-bar press opens its
+  menu with the drawer left open. This holds on every monitor and with a side taskbar. The drawer grabs `global.stage`,
+  as the overview does, and filters in its stage `captured-event`. A grab on `Main.uiGroup` doesn't work: Clutter 51
+  builds the capture chain only from reactive actors and the stage, and `uiGroup` isn't reactive, so the handler never
+  ran (Escape and outside presses were dead). The drawer root's pick re-picks every visible top bar and taskbar bar
+  above itself, so they take presses. Presses inside `global.compositor.get_input_panel_group()` (the on-screen
+  keyboard) pass through. While the grab lasts, `global.window_group` and `global.top_window_group` are hidden from pick
+  (then `queue_relayout()`) and restored on every path; Mutter gives Wayland clients no focus under a grab anyway.
+- **Moving windows:** also recompute when the focused window's frame moves or resizes (`position-changed` /
+  `size-changed` on `global.display.focus_window`, reconnected on `notify::focus-window`). A focused window dragged
+  from another monitor over the fullscreen one changes neither focus nor stacking.
+- **Lifecycle:** new always-on feature `features/fullscreenFront.js` (`FullscreenFrontFeature`), id
+  `fullscreen-front`, registered in `extension.js` for `['user']` **before** `taskbar` and `fullscreen-bar-slide`. Key
+  `fullscreen-front-window-enabled` (b, default **true**), summary "Show the top bar and taskbar when a fullscreen app
+  isn't in front or the launcher is open". No prefs row: list it under "Simpler preferences" in `docs/specs/README.md`.
+  The launcher tells the feature through `this._extension._features.get('fullscreen-front')?.setLauncherMonitor(index)` /
+  `(-1)`, the way the taskbar calls `fullscreen-bar-slide` today. The feature also clears it on its own disable, and
+  appDrawer clears it on its own disable.
+- **Tests:** a unit test (`tools/fullscreen-front-test.js`, added to `tools/run-unit-tests.sh`) runs the rule on window
+  doubles: fullscreen in front → true; a normal window raised above it → false; a modal transient of the fullscreen
+  window in front → true; an unfocused above (PiP) window → true; a minimized window above → true; a window on another
+  monitor → true; launcher open on that monitor → false; Mutter false → false. It also checks the override emits only
+  on a change, and that disable restores the original method.
+- **Probe** (`PROBE_MODE=fullscreen-guard`, extend it; add the new feature file to `tools/probe/coverage.json`): with a
+  fullscreen test window on the primary monitor, (1) open a second, non-maximized test window and activate it →
+  `Main.layoutManager.primaryMonitor.inFullscreen` is false, and the panel box and the primary taskbar are visible and
+  mapped; activate the fullscreen window again → both hidden. (2) Open the launcher over the fullscreen window → bars
+  visible and one unredirect hold taken; close it → hidden after the close animation, hold released. (3) The unredirect
+  hold count is balanced at the end. Run at scale 1, 1.6666667 and 2, and with Large Text.
+
+## *Rev 25* Taskbar menus and hover previews keep the bars over a fullscreen app (user report 2026-11-29)
+
+User report: with the bars revealed over a fullscreen app (Rev 24), right-clicking an app icon, especially the
+fullscreen app's, makes the taskbar, its menu and the top bar go away. And on a hover preview the "X" does nothing
+while the window is fullscreen.
+
+Cause: both happen while the launcher is what reveals the bars. The drawer's `_capturedEvent` closes the drawer on any
+bar press that isn't on the launcher pill. The right-click menu opens, the launcher's reveal ends with its close
+animation, the front window is the fullscreen app again, so both bars hide and the menu loses its source. The hover
+previews (`TaskbarPreviews`, top chrome) aren't in the drawer root's pass-through, so the drawer root picks above them,
+and a press on a card or its "X" counts as an outside press: the drawer closes and stops the event.
+
+ChromeOS rule: the shelf stays while its own context menu or a hover preview is open, and hides afterwards if the
+fullscreen app is still in front.
+
+- **Reveal holds.** `FullscreenFrontFeature` keeps a set of reveal holds instead of one launcher monitor:
+  `setRevealMonitors(owner, indices)` (an empty list clears the owner). A monitor held by any owner isn't
+  fullscreen. `setLauncherMonitor(index)` stays as the launcher's owner (`'launcher'`, -1 clears). A change queues
+  the usual recompute; no change does nothing. `disable()` clears every hold.
+- **Taskbar owner (`'taskbar'`).** The taskbar holds a bar's monitor while `bar.menuOpen` (app icon menus, the bar
+  menu, the phone and overflow menus) or while the hover previews are visible for a button on that bar
+  (`_previews.visible && _previews.button?._bar === bar`, pinned or not). Sync it from the callbacks that already
+  call `syncVisibility()` for these (menu `open-state-changed`, the previews' visibility callback), before the
+  fullscreen early return, and clear it on the taskbar's disable and when bars are rebuilt. When the menu closes or the
+  previews finish hiding, the hold ends; if the fullscreen app is in front, the bars slide out (Rev 16) as before.
+- **Launcher.** A secondary press (right button, or a touch long-press menu) on a bar icon still closes the drawer;
+  the taskbar hold keeps the bars and the menu. The hover previews go into the drawer root's pass-through after the
+  bars (top-most), so they pick above the drawer. In `_capturedEvent` a press inside the previews is treated like a
+  press on a taskbar icon: close the drawer and `EVENT_PROPAGATE`, so a card activates its window and the "X" closes it.
+  Expose the previews actor from the taskbar (`getPreviewsActor()`), the way `getBarActor()` is exposed.
+- **Fullscreen guard (Rev 15).** Menus are modal, and stock `pushModal` already holds unredirect. Hover previews
+  aren't. `FullscreenFrontFeature` takes one `global.compositor.disable_unredirect()` while any `'taskbar'` hold covers
+  a monitor Mutter calls fullscreen, and releases it when that stops and in `disable()`. Always balanced.
+- **Tests:** extend `tools/fullscreen-front-test.js`: a taskbar hold on monitor 0 → false, cleared → true again;
+  two owners on one monitor: clearing one keeps it false; setting the same holds twice doesn't emit; disable clears
+  holds and releases the unredirect hold.
+- **Probe** (`PROBE_MODE=fullscreen-guard`, extend it): with a fullscreen test window in front, (1) open the launcher,
+  right-click (secondary button press + release) the fullscreen window's taskbar icon → after the drawer's close
+  animation, the icon menu is open and the panel box and taskbar are visible and mapped; close the menu → both hide.
+  (2) Open the launcher, show the hover previews for the fullscreen app's icon, press + release on the "X" of its card
+  → the window gets a delete (it closes, or a test-window close handler records it). (3) Alt+Tab case: activate a second
+  normal window, right-click the fullscreen app's icon → bars stay while the menu is open. (4) The unredirect hold
+  count is balanced at the end. Run at scale 1, 1.6666667 and 2, and with Large Text.

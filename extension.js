@@ -112,6 +112,7 @@ const FEATURES = [
     ['calendar', ['calendar.js', 'CalendarFeature'], ['user']],
     ['desktop-menu', ['desktopMenu.js', 'DesktopMenuFeature'], ['user']],
     ['desktop', ['desktop.js', 'DesktopFeature'], ['user', 'unlock-dialog']],
+    ['fullscreen-front', ['fullscreenFront.js', 'FullscreenFrontFeature'], ['user']],
     // Keep the shelf's struts allocated across lock/unlock.
     ['taskbar', ['taskbar.js', 'TaskbarFeature'], ['user', 'unlock-dialog']],
     ['fullscreen-bar-slide', ['fullscreenBars.js', 'FullscreenBarsFeature'], ['user']],
@@ -503,6 +504,7 @@ export default class Andromeda extends Extension {
             : name === 'wallpaper-parallax' ? 'wallpaper-parallax'
             : name === 'notification-copy-code' ? 'notification-copy-code'
             : name === 'low-space-action' ? 'files-computer-enabled'
+            : name === 'fullscreen-front' ? 'fullscreen-front-window-enabled'
             : name === 'qs-icon-motion' ? 'quick-settings-enabled'
             : name === 'quick-switch' ? 'taskbar-enabled' : `${name}-enabled`;
     }

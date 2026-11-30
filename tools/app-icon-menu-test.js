@@ -1348,6 +1348,7 @@ class SwitchItem extends Item {
 const plainPopup = {...popup, PopupMenu: PlainMenu, PopupSwitchMenuItem: SwitchItem, Ornament: {HIDDEN: 'hidden'}};
 const plainGroups = new Map();
 const pendingPopupDestruction = [];
+const {menuOpenChanged} = new Function(`return {${taskbarSource.match(/^    menuOpenChanged\([\s\S]*?^    }/m)[0]}};`)();
 const barMethods = new Function('PopupMenu', 'Main', 'GroupedMenu', 'setMenuItemIcon', 'appMenuIcon', 'St', 'Clutter', 'Atk', 'Math',
     'destroyMenuAfterPaint',
     `const isLightShell = () => Main.getStyleVariant() === 'light';
@@ -1364,6 +1365,10 @@ const barFixtures = [];
 for (const edge of ['left', 'bottom', 'right']) {
     const writes = [], managed = [];
     let phoneClosed = 0, preferences = 0, turnedOff = 0, syncs = 0;
+    const drawer = {isOpen: true, close() {
+        assert(syncs > 0, 'the menu syncs bar visibility before closing the drawer');
+        this.isOpen = false;
+    }};
     const phone = {_enabled: true, close(animate) { assert(animate === false, 'phone panel closes immediately'); phoneClosed++; },
         openPreferences() { preferences++; }};
     const bar = {...barMethods, phone: new Actor(), _menuAnchor: {}, _menuSide: `side-${edge}`,
@@ -1371,12 +1376,13 @@ for (const edge of ['left', 'bottom', 'right']) {
         _edgeName: edge, _side: edge !== 'bottom', _background: new Actor({position: [1920, 132]}), x: 1920, y: 132,
         width: edge === 'bottom' ? 1920 : 56, height: edge === 'bottom' ? 56 : 1048, _alwaysShow: true,
         menuManager: {addMenu: m => managed.push(m), removeMenu: m => managed.splice(managed.indexOf(m), 1)},
-        syncVisibility() { syncs++; },
         feature: {interactive: true, hideTooltip() {}, closeMenus() {}, turnOffPhoneLink() { turnedOff++; },
-            _extension: {_features: new Map([['phone', phone]])}, _settings: {
+            menuOpenChanged, syncVisibility() { syncs++; },
+            _extension: {_features: new Map([['phone', phone], ['app-drawer', drawer]])}, _settings: {
                 set_boolean: (key, state) => writes.push([key, state]), set_string: (key, value) => writes.push([key, value]),
             }}};
     bar.popupMenu(edge === 'bottom' ? 2000 : 300);
+    assert(!drawer.isOpen, 'opening the bar menu closes the drawer');
     const m = bar._menu, grouping = plainGroups.get(m), surface = grouping.surface;
     barFixtures.push({name: `bar-${edge}`, classes: [...m.actor.styles]});
     assert(m.anchor === bar._menuAnchor && m.side === bar._menuSide && m.align === 0.5 && m.isOpen,

@@ -1,4 +1,4 @@
-// Usage: gjs -m tools/probe/session-exit-window.js close|prompt|ignore|browser
+// Usage: gjs -m tools/probe/session-exit-window.js close|prompt|inline|slow|ignore|browser
 // Closing stdin quits even a refusing client, without sending any process signals.
 import Gio from 'gi://Gio';
 import GioUnix from 'gi://GioUnix';
@@ -10,7 +10,9 @@ const mode = System.programArgs[0];
 const app = new Gtk.Application({application_id: 'org.gnome.AndromedaSessionExit',
     flags: Gio.ApplicationFlags.NON_UNIQUE});
 const input = new Gio.DataInputStream({base_stream: new GioUnix.InputStream({fd: 0, close_fd: false})});
+const inputCancel = new Gio.Cancellable();
 let closeId = 0;
+let redrawId = 0;
 let inhibitor = null;
 let inhibitorOwner = 0;
 app.connect('activate', () => {
@@ -38,16 +40,29 @@ app.connect('activate', () => {
     for (let i = 0; i < (mode === 'browser' ? 2 : 1); i++) {
         const window = new Gtk.ApplicationWindow({application: app,
             title: `Session exit ${mode} ${i}`, default_width: 360, default_height: 260});
-        window.set_child(new Gtk.Label({label: `Session exit: ${mode}`}));
+        const label = new Gtk.Label({label: `Session exit: ${mode}`});
+        window.set_child(label);
+        if (mode === 'slow') {
+            let frame = 0;
+            redrawId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 16, () => {
+                label.label = `Session exit: slow ${++frame}`;
+                return GLib.SOURCE_CONTINUE;
+            });
+        }
         let prompt = null;
         window.connect('close-request', () => {
-            if (mode === 'close' && !closeId) {
+            if ((mode === 'close' || mode === 'slow') && !closeId) {
                 // Outlast the visual close, so the probe can observe the real wait.
-                closeId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 300, () => {
+                closeId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, mode === 'slow' ? 1000 : 300, () => {
                     closeId = 0;
-                    window.destroy();
+                    if (mode === 'slow')
+                        inputCancel.cancel();
+                    else
+                        window.destroy();
                     return GLib.SOURCE_REMOVE;
                 });
+            } else if (mode === 'inline') {
+                label.label = 'Save changes?';
             } else if (mode === 'prompt' && !prompt) {
                 prompt = new Gtk.ApplicationWindow({application: app, transient_for: window,
                     modal: true, title: 'Session exit save changes', default_width: 300, default_height: 160});
@@ -58,14 +73,21 @@ app.connect('activate', () => {
         });
         window.present();
     }
-    input.read_line_async(GLib.PRIORITY_DEFAULT, null, (stream, result) => {
-        stream.read_line_finish_utf8(result);
+    input.read_line_async(GLib.PRIORITY_DEFAULT, inputCancel, (stream, result) => {
+        try {
+            stream.read_line_finish_utf8(result);
+        } catch (error) {
+            if (!error.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                throw error;
+        }
         app.quit();
     });
 });
 app.run([]);
 if (closeId)
     GLib.source_remove(closeId);
+if (redrawId)
+    GLib.source_remove(redrawId);
 inhibitor?.unexport();
 if (inhibitorOwner)
     Gio.bus_unown_name(inhibitorOwner);

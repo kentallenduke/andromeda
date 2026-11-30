@@ -192,9 +192,9 @@ New keys in the main schema (no prefs toggle beyond R1/R6 rows):
 ## Checking schedule
 
 When the receive side is on and `update-auto-check` is true: one check about 60 s after `enable()` (sign-in),
-then a daily check using a one-shot `GLib.timeout_add_seconds`. The worker writes `update-last-check` after
+then an hourly check (Rev 1; was daily) using a one-shot `GLib.timeout_add_seconds`. The worker writes `update-last-check` after
 saving a check result. The Shell remembers the completion time of each uncancelled automatic attempt,
-including failures, and schedules the daily check 24 hours after the later of these timestamps. A screen
+including failures, and schedules the next check 1 hour after the later of these timestamps. A screen
 lock cancels the in-flight automatic check and leaves it due. The check retries on unlock.
 
 ## Shell: top-bar chip (N1–N4)
@@ -234,7 +234,7 @@ Built on `lib/updateState.js` through a small view model (`lib/updateView.js`, n
 - **R1 up to date:** status row "Andromeda is up to date" / "<version-name> · <Channel> · checked 5 minutes
   ago", suffix "Check Now" (spinner while `check` runs). Rows "Update channel" (combo Stable/Dev; Branch… only
   with Developer mode on *(F)*, opening an entry row validated as above) and "Check for updates
-  automatically" (switch, subtitle "Once a day and when you sign in").
+  automatically" (switch, subtitle "Every hour and when you sign in").
 - **R2 available:** accent icon, "Update available" / "7 changes · Dev · published <relative time>", suffix
   pill "Update" (or "Switch") and "Check Now"; expander "What's new" with the folded list, "and 3 more", and the
   `installed → target` short shas + channel in a dim monospace line.
@@ -287,6 +287,15 @@ other PCs see it at their next check, or now with Check Now." + an `Adw.Toast` "
 (10 s). After Undo: toast "Publish undone".
 
 The receiver's "published <time>" uses the target commit's committer date; `publisher` stays null tonight.
+
+## Rev 1 (11-29): check every hour
+
+USER 11-29: the automatic check runs once an hour, not once a day. Only the interval changes: still one
+check about 60 s after sign-in, a one-shot timeout (no polling loop), the same lock/unlock and failure rules,
+1 hour after the later of `update-last-check` and the last uncancelled attempt. An hourly check is one
+`git ls-remote` of a single ref; it fetches only when the sha differs from the installed build. The About ›
+Updates switch subtitle reads "Every hour and when you sign in". Tests: the schedule test asserts the
+1-hour interval and that a failed or lock-cancelled check stays due as before.
 
 ## Testing
 

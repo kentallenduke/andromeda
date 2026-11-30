@@ -1,7 +1,7 @@
 #!/bin/bash
 # Display-free JS suite. Helper modules are invoked by their owning tests.
 # No D-Bus/nested/probe tests. Includes settings-index-test.js, system-settings-test.js and
-# status-icon-gaps-test.js.
+# status-icon-gaps-test.js and fullscreen-front-test.js.
 # uninstall-test.sh isolates HOME. All tools/*-test.js files join the suite automatically.
 set -euo pipefail
 cd "$(dirname "$(realpath "$0")")/.."

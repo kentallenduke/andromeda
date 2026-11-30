@@ -19,8 +19,8 @@ import {RoundedClip} from '../lib/roundedClip.js';
 import {CaptureDragSurface} from '../lib/screenCaptureDrag.js';
 import {addSoftShadow} from '../lib/softShadow.js';
 import {captureWorkArea, clampPosition, preferredEditor, SHELF_MOTION, SHELF_TIMEOUT, shelfActionTranslation,
-    shelfAdjustedVelocity, shelfDismissalFrame, shelfDismissDirection, shelfDismisses, shelfPreviewFrame,
-    shelfScrollTravel, shelfSwipeTranslation} from '../lib/screenCapture.js';
+    shelfAdjustedVelocity, shelfDismissalDistance, shelfDismissalFrame, shelfDismissDirection, shelfDismisses,
+    shelfPreviewFrame, shelfScrollTravel, shelfSwipeTranslation} from '../lib/screenCapture.js';
 import {DesktopSnackbar} from './desktopSnackbar.js';
 
 const SCROLL_END_DELAY = 150;
@@ -67,7 +67,8 @@ export const CaptureShelf = GObject.registerClass(
 class CaptureShelf extends St.BoxLayout {
     _init(feature, file, area, origin, showFlash = false) {
         super._init({style_class: 'andromeda-capture-shelf', orientation: Clutter.Orientation.VERTICAL,
-            reactive: true, track_hover: true, opacity: 0});
+            reactive: true, track_hover: true, opacity: 0,
+            offscreen_redirect: Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY});
         this.add_accessible_state(Atk.StateType.HORIZONTAL);
         this._feature = feature;
         this.file = file;
@@ -783,10 +784,12 @@ class CaptureShelf extends St.BoxLayout {
         const adjusted = box ? shelfAdjustedVelocity(velocity, ...this._shelfCentres()) : 0;
         const dir = Math.sign(adjusted);
         const {monitors, primaryIndex} = Main.layoutManager;
-        const {x, width} = monitors[this._monitorIndex] ?? monitors[primaryIndex] ?? this._area;
-        const distance = box ? (dir < 0 ? x - box.x1 : x + width - box.x2) - offset : 0;
+        const monitor = monitors[this._monitorIndex] ?? monitors[primaryIndex] ?? this._area;
+        const distance = box ? shelfDismissalDistance(box, offset, monitor, dir) : 0;
         if (this._clearSwipe()?.started)
             this._dragSurface?._finishGesture();
+        this._dragSurface?.disable();
+        this._dragSurface = null;
         this._resetTimeout();
         this._setInteractive(false);
         this._chooser.hide();

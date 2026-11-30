@@ -1,3 +1,4 @@
+import Cairo from 'cairo';
 import Clutter from 'gi://Clutter';
 import Cogl from 'gi://Cogl';
 import GdkPixbuf from 'gi://GdkPixbuf';
@@ -23,19 +24,23 @@ import {WebWindowPlacement} from '../lib/webWindowPlacement.js';
 import {handoffFailureReason} from '../lib/handoffScript.js';
 import {captureClone, PointerDrawing, pointerEase, PromptScrollView, PromptTextBuffer} from '../lib/magicPointerWidgets.js';
 import {promptHeightCap} from '../lib/magicPointerPrompt.js';
-import {ASSISTANTS} from '../lib/assistants.js';
+import {ASSISTANTS, paletteRGB} from '../lib/assistants.js';
 import {chipLabels} from '../lib/magicPointerChips.js';
 import {prepareVisionDirectory, saveVisionStatus, visionCommand} from '../lib/magicPointerVision.js';
 import {MagicPointerSetup} from './magicPointerSetup.js';
 import {AnimationClock, easeActor, STANDARD_DECELERATE, motionTime, STANDARD_ACCELERATE} from '../lib/motion.js';
+import {motionTimeline, stopMotionTimeline} from '../lib/motionTimeline.js';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {topBarRect} from '../lib/topBars.js';
 
 const fadeIn = cubicBezier(...STANDARD_DECELERATE);
 const fadeOut = cubicBezier(...STANDARD_ACCELERATE);
+const burstEase = cubicBezier(0.2, 0, 0, 1);
 const PREFIX = 'andromeda-magic';
 const MAX_SELECTIONS = 10;
 const SPARKLE_ANGLE = -180;
+const SPARKLE_LAND_DELAY = 33;
+const SPARKLE_GLOW_FADE = 400;
 
 function contains(rect, x, y) {
     return rect && x >= rect.x && y >= rect.y && x < rect.x + rect.width && y < rect.y + rect.height;
@@ -72,6 +77,10 @@ export class MagicPointerOverlay {
             const [content, scale] = await new Shell.Screenshot().screenshot_stage_to_content();
             if (serial !== this._serial)
                 return false;
+            if (this._visionMissing) {
+                this._visionMissing = false;
+                this._visionUnavailable = false;
+            }
             const needsSetup = !this._settings.get_boolean('magic-pointer-setup-done');
             if (!needsSetup)
                 this._queueCapture(content, scale);
@@ -104,6 +113,7 @@ export class MagicPointerOverlay {
                 this._settings.connectObject(`changed::magic-pointer-vision-${key}`, () => {
                     this._stopVision();
                     this._visionUnavailable = false;
+                    this._visionMissing = false;
                     this._updateHover();
                     this._beginVision();
                 }, this);
@@ -329,7 +339,7 @@ export class MagicPointerOverlay {
         this._hover.add_child(this._hoverLight);
         this._hoverEnergy = this._addEnergy(this._hoverLight, {kind: 'hover', x: outset, y: outset,
             width: 0, height: 0, radius: 12, depth: 64, band: true});
-        this._hint = stable(new St.Widget({style_class: `${PREFIX}-hint-slot`,
+        this._hint = stable(new St.Widget({style_class: `${PREFIX}-hint-slot`, visible: !needsSetup,
             layout_manager: new Clutter.BinLayout()}));
         this._hintSurface = stable(new St.Widget({style_class: `${PREFIX}-hint`, x_expand: true, y_expand: true}));
         this._hintContent = stable(new St.BoxLayout({style_class: `${PREFIX}-hint`,
@@ -351,7 +361,7 @@ export class MagicPointerOverlay {
         try {
             this._cursorSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
             const file = Gio.File.new_for_path(`${this._extension.path}/icons/magic-pointer-sparkle.svg`);
-            this._sparkle = new St.Icon({gicon: new Gio.FileIcon({file}), reactive: false});
+            this._sparkle = new St.Icon({gicon: new Gio.FileIcon({file}), reactive: false, visible: false});
             const sparkle = stable(this._sparkle);
             sparkle.set_pivot_point(0.5, 0.5);
             const syncSize = () => {
@@ -360,22 +370,115 @@ export class MagicPointerOverlay {
             };
             syncSize();
             this._root.add_child(sparkle);
-            if (St.Settings.get().enable_animations) {
-                const duration = motionTime(250);
-                sparkle.set_scale(0.05, 0.05);
-                sparkle.ease({scale_x: 1, scale_y: 1, duration, mode: Clutter.AnimationMode.EASE_OUT_BACK});
-                sparkle.ease({rotation_angle_z: SPARKLE_ANGLE, duration, mode: Clutter.AnimationMode.EASE_OUT_CUBIC});
-            }
             this._cursorSettings.connectObject('changed::cursor-size', () => {
                 syncSize();
+                this._sizeSparkleEffects();
+                this._sparkleGlow?.queue_repaint();
                 this._movePointer(...global.get_pointer());
             }, this);
+            this._sparkleEntrancePending = true;
         } catch (error) {
             logError(error, 'Glint sparkle');
             this._cursorSettings?.disconnectObject(this);
             this._sparkle?.destroy();
             this._sparkle = this._cursorSettings = this._cursorUnit = null;
+            return;
         }
+        this._buildSparkleGlow();
+    }
+
+    _buildSparkleGlow() {
+        try {
+            const glow = this._sparkleGlow = new St.DrawingArea({reactive: false, visible: false});
+            stable(glow);
+            this._sizeSparkleEffects();
+            glow.connectObject('repaint', actor => {
+                const [width] = actor.get_surface_size();
+                const center = width / 2;
+                const radius = 59 * this._cursorUnit * this._scale;
+                const rgb = paletteRGB(this._provider)[1];
+                const cr = actor.get_context();
+                try {
+                    const gradient = new Cairo.RadialGradient(center, center, 0, center, center, radius);
+                    gradient.addColorStopRGBA(0, ...rgb, 0.42);
+                    gradient.addColorStopRGBA(1, ...rgb, 0);
+                    cr.setSource(gradient);
+                    cr.paint();
+                } finally {
+                    cr.$dispose();
+                }
+            }, this);
+            this._root.insert_child_below(glow, this._hint);
+        } catch (error) {
+            logError(error, 'Glint sparkle glow');
+            this._sparkleGlow?.disconnectObject(this);
+            this._sparkleGlow?.destroy();
+            this._sparkleGlow = null;
+        }
+    }
+
+    _startSparkleBurst() {
+        try {
+            const burst = this._sparkleBurst = new St.DrawingArea({reactive: false, opacity: 0});
+            stable(burst);
+            this._sizeSparkleEffects();
+            let progress = 0;
+            burst.connectObject('repaint', actor => {
+                const [width] = actor.get_surface_size();
+                const center = width / 2;
+                const radius = (8 + 42 * progress) * this._cursorUnit * this._scale;
+                const start = center - radius;
+                const end = center + radius;
+                const colors = paletteRGB(this._provider);
+                const cr = actor.get_context();
+                try {
+                    const gradient = new Cairo.LinearGradient(start, start, end, end);
+                    gradient.addColorStopRGB(0, ...colors[2]);
+                    gradient.addColorStopRGB(0.5, ...colors[1]);
+                    gradient.addColorStopRGB(1, ...colors[0]);
+                    cr.setSource(gradient);
+                    cr.setLineWidth(2 * this._scale);
+                    cr.arc(center, center, radius, 0, 2 * Math.PI);
+                    cr.stroke();
+                } finally {
+                    cr.$dispose();
+                }
+            }, this);
+            // The glow is immediately below the hint, so insert between them.
+            this._root.insert_child_below(burst, this._hint);
+            this._sparkleBurstTimeline = motionTimeline(this._root, {duration: 667, delay: SPARKLE_LAND_DELAY,
+                update: value => {
+                    progress = burstEase(value);
+                    burst.opacity = Math.round(255 * 0.7 * (1 - progress));
+                    burst.queue_repaint();
+                },
+                complete: () => this._destroySparkleBurst()}, this);
+            this._sparkleBurstTimeline.start();
+        } catch (error) {
+            logError(error, 'Glint sparkle burst');
+            this._destroySparkleBurst();
+        }
+    }
+
+    _destroySparkleBurst() {
+        const timeline = this._sparkleBurstTimeline;
+        const burst = this._sparkleBurst;
+        this._sparkleBurstTimeline = this._sparkleBurst = null;
+        try {
+            stopMotionTimeline(timeline, this);
+        } finally {
+            burst?.disconnectObject(this);
+            burst?.remove_all_transitions();
+            burst?.destroy();
+        }
+    }
+
+    _sizeSparkleEffects() {
+        const unit = this._cursorUnit * this._scale;
+        const glowSize = Math.round(2 * 59 * unit);
+        const burstSize = Math.round(2 * 50 * unit + 4 * this._scale);
+        this._sparkleGlow?.set_size(glowSize, glowSize);
+        this._sparkleBurst?.set_size(burstSize, burstSize);
     }
 
     _raiseSparkle() {
@@ -398,30 +501,79 @@ export class MagicPointerOverlay {
         if (this._fan?.visible)
             this._fan.set_position(x - this._monitor.x + 16 * this._scale, y - this._monitor.y + 26 * this._scale);
         const sparkle = this._sparkle;
+        const setup = this._setup;
         if (!sparkle || !this._tracker || this._root.opacity === 0)
             return;
-        const setup = this._setup;
+        const entering = this._sparkleEntrancePending;
+        // Decide once the card covering the pointer, if any, has its opening geometry.
+        if (entering && (this._draft || this._promptLayoutLater || (setup && !setup.has_allocation())))
+            return;
+        this._sparkleEntrancePending = false;
+        const started = entering ? this._energyElapsed() : null;
+        if (entering)
+            this._sparkleGlowBreathStart = started + motionTime(SPARKLE_LAND_DELAY) + motionTime(SPARKLE_GLOW_FADE);
         const visible = contains(this._monitor, x, y) && this._tracker.get_pointer_visible() &&
             (this._drag || (!this._over(this._prompt, null, x, y) &&
                 (!setup || setup.has_allocation() && !this._over(setup, null, x, y))));
         if (visible) {
             const unit = this._cursorUnit * this._scale;
-            sparkle.set_position(Math.round(x - this._monitor.x) + Math.round(9 * unit),
-                Math.round(y - this._monitor.y) - Math.round(4.5 * unit));
+            const left = Math.round(x - this._monitor.x) + Math.round(9 * unit);
+            const top = Math.round(y - this._monitor.y) - Math.round(4.5 * unit);
+            sparkle.set_position(left, top);
             if (!sparkle.visible) {
                 const animate = St.Settings.get().enable_animations;
-                sparkle.opacity = animate ? 0 : 255;
+                sparkle.opacity = animate && !entering ? 0 : 255;
                 sparkle.show();
-                if (animate)
+                if (animate && entering) {
+                    sparkle.set_scale(0.05, 0.05);
+                    sparkle.ease({scale_x: 1, scale_y: 1, duration: motionTime(333), mode: Clutter.AnimationMode.EASE_OUT_BACK});
+                    sparkle.ease({rotation_angle_z: SPARKLE_ANGLE, duration: motionTime(567), mode: Clutter.AnimationMode.EASE_OUT_CUBIC});
+                    this._startSparkleBurst();
+                } else if (animate) {
                     sparkle.ease({opacity: 255, duration: motionTime(100), mode: Clutter.AnimationMode.EASE_OUT_CUBIC});
+                }
+                this._syncSparkleGlow(started);
+            }
+            const halfIcon = sparkle.icon_size * this._scale / 2;
+            for (const actor of [this._sparkleGlow, this._sparkleBurst]) {
+                if (actor) {
+                    actor.set_position(Math.round(left + halfIcon - actor.width / 2),
+                        Math.round(top + halfIcon - actor.height / 2));
+                }
             }
         } else if (sparkle.visible) {
             const angle = sparkle.get_transition('rotation-angle-z') ? SPARKLE_ANGLE : sparkle.rotation_angle_z;
             sparkle.hide();
+            this._destroySparkleBurst();
+            this._syncSparkleGlow();
             sparkle.remove_all_transitions();
             sparkle.set_scale(1, 1);
             sparkle.rotation_angle_z = angle;
         }
+    }
+
+    _setHintVisible(visible) {
+        if (this._hint)
+            this._hint.visible = visible;
+        this._syncSparkleGlow();
+    }
+
+    _syncSparkleGlow(entrance = null) {
+        const glow = this._sparkleGlow;
+        const visible = !!(this._hint?.visible && this._sparkle?.visible);
+        if (!glow || glow.visible === visible)
+            return;
+        this._sparkleGlowFade = null;
+        if (visible) {
+            const animated = St.Settings.get().enable_animations;
+            if (animated) {
+                this._sparkleGlowFade = entrance === null
+                    ? {start: this._energyElapsed(), duration: motionTime(150)}
+                    : {start: entrance + motionTime(SPARKLE_LAND_DELAY), duration: motionTime(SPARKLE_GLOW_FADE)};
+            }
+            glow.opacity = animated ? 0 : Math.round(255 * 0.85);
+        }
+        glow.visible = visible;
     }
 
     _syncScrim() {
@@ -502,6 +654,7 @@ export class MagicPointerOverlay {
             this._energyTimeline.start();
         } else {
             this._stopEnergyTimeline();
+            this._destroySparkleBurst();
             if (this._sparkle) {
                 this._sparkle.remove_all_transitions();
                 this._sparkle.set_scale(1, 1);
@@ -556,6 +709,15 @@ export class MagicPointerOverlay {
         }
         // Fade the hint in before the first AOI using the shared prompt's 150ms duration.
         this._hint.opacity = animated ? Math.round(255 * fadeIn(elapsed / motionTime(150))) : 255;
+        if (this._sparkleGlow?.visible) {
+            const fade = this._sparkleGlowFade;
+            const progress = animated && fade ? Math.max(0, Math.min(1, (elapsed - fade.start) / fade.duration)) : 1;
+            if (progress === 1)
+                this._sparkleGlowFade = null;
+            const age = Math.max(0, elapsed - this._sparkleGlowBreathStart);
+            const breath = animated ? 0.85 + 0.15 * Math.cos(2 * Math.PI * age / motionTime(2000)) : 0.85;
+            this._sparkleGlow.opacity = Math.round(255 * progress * breath);
+        }
         if (this._hover.visible) {
             const progress = animated ? (this._hoverAlphaTo > this._hoverAlphaFrom ? fadeIn : fadeOut)(
                 (elapsed - this._hoverAlphaStarted - this._hoverAlphaDelay) / motionTime(300)) : 1;
@@ -638,7 +800,10 @@ export class MagicPointerOverlay {
     _syncAssistant() {
         if (!this._root || this._tearingDown)
             return;
+        const previous = this._provider;
         this._provider = ASSISTANTS.find(provider => provider.id === this._settings.get_string('magic-pointer-assistant')) ?? ASSISTANTS[0];
+        if (this._provider !== previous)
+            this._sparkleGlow?.queue_repaint();
         const neutral = this._provider.id === 'claude';
         const light = Main.sessionMode.colorScheme !== 'force-dark' &&
             St.Settings.get().color_scheme !== St.SystemColorScheme.PREFER_DARK;
@@ -725,7 +890,7 @@ export class MagicPointerOverlay {
                     this._cancelHoverDelay();
                 this._drag.moved = true;
                 this._selectionDim = true;
-                this._hint.hide();
+                this._setHintVisible(false);
                 this._hidePrompt(50);
                 this._syncScrim();
                 this._movePointer(x, y);
@@ -927,7 +1092,7 @@ export class MagicPointerOverlay {
         this._adding = false;
         this._cancelHoverDelay();
         this._hideFan();
-        this._hint.hide();
+        this._setHintVisible(false);
         this._hover.hide();
         this._refreshPrompt();
         const output = Gio.MemoryOutputStream.new_resizable();
@@ -996,7 +1161,7 @@ export class MagicPointerOverlay {
     }
 
     _showFan() {
-        this._hint.hide();
+        this._setHintVisible(false);
         if (!this._fan) {
             this._fan = stable(new St.Widget({width: 72 * this._scale, height: 60 * this._scale}));
             this._root.add_child(this._fan);
@@ -1030,7 +1195,7 @@ export class MagicPointerOverlay {
                 return;
             this._fan?.hide();
             if (!this._selections.length && !this._setup)
-                this._hint?.show();
+                this._setHintVisible(true);
         };
         if (this._fan?.visible)
             pointerEase(this._fan, {opacity: 0, scale_x: 0.9, scale_y: 0.9, duration: 100,
@@ -1056,7 +1221,7 @@ export class MagicPointerOverlay {
             this._entry.set_text(draftText);
             this._entry.clutter_text.set_selection(-1, -1);
         }
-        this._hint.hide();
+        this._setHintVisible(false);
         this._hover.hide();
         stableTree(this._thumbnails);
         this._thumbnails.destroy_all_children();
@@ -1267,7 +1432,7 @@ export class MagicPointerOverlay {
             if (this._selections.length) {
                 this._refreshPrompt();
             } else {
-                this._hint.show();
+                this._setHintVisible(true);
                 this._root.grab_key_focus();
                 const [x, y] = global.get_pointer();
                 this._hoverAt(x, y);
@@ -1279,7 +1444,6 @@ export class MagicPointerOverlay {
         if (this._sparkle) {
             // Wait for the card allocation before checking whether it covers
             // the pointer. Reading its height here would measure the cold layout.
-            this._sparkle.hide();
             this._setup.connectObject('notify::allocation', () => {
                 this._sparkleLater ||= global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
                     this._sparkleLater = 0;
@@ -1290,7 +1454,7 @@ export class MagicPointerOverlay {
         }
         this._raiseSparkle();
         this._hover.hide();
-        this._hint.hide();
+        this._setHintVisible(false);
     }
 
     _showSetup() {
@@ -1987,6 +2151,7 @@ export class MagicPointerOverlay {
         if (this._visionCommand !== command) {
             this._stopVision();
             this._visionUnavailable = false;
+            this._visionMissing = false;
             this._visionCommand = command;
         }
         if (this._visionUnavailable ||
@@ -2058,6 +2223,7 @@ export class MagicPointerOverlay {
                     this._saveVisionStatus(reply);
                     if (!reply.ready) {
                         this._visionUnavailable = true;
+                        this._visionMissing = reply.reason?.startsWith('OpenVINO not installed') ?? false;
                         this._stopVision();
                         this._updateHover();
                         return;
@@ -2438,6 +2604,11 @@ export class MagicPointerOverlay {
         step(() => this._cursorSettings?.disconnectObject(this));
         step(() => this._setup?.disconnectObject(this));
         step(() => this._sparkle?.remove_all_transitions());
+        step(() => this._destroySparkleBurst());
+        step(() => this._sparkleGlow?.disconnectObject(this));
+        step(() => this._sparkleGlow?.remove_all_transitions());
+        step(() => this._sparkleGlow?.destroy());
+        this._sparkleGlow = null;
         step(() => St.ThemeContext.get_for_stage(global.stage).disconnectObject(this));
         step(() => this._cancelHoverDelay());
         step(() => this._hint?.remove_all_transitions());
@@ -2561,6 +2732,9 @@ export class MagicPointerOverlay {
         this._background = this._cutout = this._cutoutEffect = null;
         this._fan = this._chips = null;
         this._sparkle = this._cursorSettings = this._cursorUnit = null;
+        this._sparkleGlow = this._sparkleBurst = this._sparkleBurstTimeline = null;
+        this._sparkleGlowFade = this._sparkleGlowBreathStart = null;
+        this._sparkleEntrancePending = false;
         this._scrim = this._hover = this._hint = this._prompt = this._card = this._entry = null;
         this._entryScroll = this._promptAbove = null;
         this._hintSurface = this._hintContent = null;

@@ -301,8 +301,8 @@ radius 20, 14 px weight 500, row right-aligned, gap 12. Hover/pressed: `onPrimar
    24; Don't allow / Allow. [Settings] is `primary`, underlined, opens the extension's prefs.
 4. **Try wiggling your cursor**: title; 20; banner (wiggle scene, no pill); 24; body "Quickly move
    your cursor several times on your screen to test and adjust wiggling sensitivities"; 16; slider
-   row; 24; Back / Done. A detected wiggle shows a "✓ Wiggling detected" chip centered at the
-   banner's top for **1500 ms** (height 40, radius 20, padding 0 16, `surfaceContainerHighest`,
+   row; 24; Back / Done. A detected wiggle shows a "✓ Wiggling detected" chip horizontally centered
+   12 px below the banner's top edge for **1500 ms** (height 40, radius 20, padding 0 16, `surfaceContainerHighest`,
    `onSurface`, 14 px) and restarts the scene. No text swap in the body.
    Slider row: [− icon button] gap 8 [slider] gap 8 [+ icon button], accessible names "Decrease
    sensitivity"/"Increase sensitivity". The label row "Cursor wiggling sensitivity" is removed;
@@ -1476,3 +1476,138 @@ reads as a blob at 16 px, the 2 px frame already matches the chevron, Wi-Fi arcs
 
 - Shortcut migration replaces the unlocalized `Icon` key only; Andromeda never writes localized `Icon[xx]` keys. A hand-added one survives the icon pass in WebKit mode, but the Chromium refresh regenerates the whole file and drops it.
 - If GIO reports `WRONG_ETAG` (the shortcut changed on disk since it was read), that run stops with a warning and the remaining shortcuts migrate on the next login. An edit saved after GIO's etag check but before its rename is overwritten.
+
+## *Rev AS* The sparkle lands with a burst and a glow (user request 2026-11-29)
+"With wiggle A, the animation that plays with the sparkle and glow should also apply to the real cursor and sparkle as
+well." Wiggle A is the approved setup board of Rev AT (`13-glint-onboarding-reference/WiggleA.dc.html`, frames 33–54:
+`ss`, `sr`, `burstR`, `burstA`, `glowA`). Rev AP's sparkle keeps its asset, size, position and show/hide rules. This
+changes its entrance and adds two actors beside it, in `features/magicPointerOverlay.js`. It plays on every open
+(wiggle, Super + G, the top bar button).
+
+Units: `u` = `this._cursorUnit × this._scale` (0.75 logical px at the default cursor size). `C` is the sparkle's
+center (its position plus half its size). Every duration goes through `motionTime()`.
+
+### Entrance (once per open; replaces the first bullet of Rev AP's Motion)
+- Scale 0.05 → 1 over 333 ms, `EASE_OUT_BACK` (was 250 ms).
+- Rotation 0 → `SPARKLE_ANGLE` over 567 ms, `EASE_OUT_CUBIC` (was 250 ms). It still ends upright.
+
+### Burst (once per open, with the entrance)
+- A ring centered on `C`: radius 8u → 50u (6 → 37.5 px by default), stroke 2 px × scale, over 667 ms, starting 33 ms
+  after the entrance. Radius progress `e` uses cubic-bezier(0.2, 0, 0, 1) (`cubicBezier` in `lib/easing.js`); the
+  ring's opacity is `0.7 × (1 − e)`.
+- Color: a linear gradient from the ring box's top left to its bottom right, `paletteRGB(this._provider)` stops
+  [2] at 0, [1] at 0.5, [0] at 1.
+- One small `St.DrawingArea` (side `2 × 50u + 4 × scale`, whole px), not reactive, centered on `C` and moved with the
+  sparkle in `_movePointer` (no easing). Repaint it per frame from one `Clutter.Timeline({actor})`; when the timeline
+  completes, destroy both. It never plays again in that open, including when the sparkle comes back after hiding.
+- Skip it when the sparkle is hidden at open (pointer over the setup card, outside the monitor, touch input).
+
+### Glow (while pointing)
+- A disc centered on `C`, radius 59u (44 px by default): radial gradient, palette [1] at alpha 0.42 in the center to
+  alpha 0 at the rim. One `St.DrawingArea`, painted once and repainted only when the provider, cursor size or scale
+  changes; not reactive; moved with the sparkle in `_movePointer` (no easing).
+- Stacking in `_root`: directly below `this._hint` (above the scrim, the hover cut-out and the edges; below the hint,
+  prompt, fan and sparkle). The burst sits directly above the glow.
+- Shown exactly while the hint pill is shown and the sparkle is visible: show and hide it at the hint's call sites,
+  and hide it wherever `_movePointer` hides the sparkle. So it leaves when a selection opens the prompt and never
+  shows during setup.
+- Opacity: at open, 0 → 1 linearly over 400 ms starting 33 ms after the entrance, then it breathes between 1.0 and
+  0.7 with a 2 s period (`0.85 + 0.15 × cos(2π × t / 2 s)`, `t` from the end of the fade). Set the breath from the
+  existing energy frame callback (`_energyFrame`); no extra timeline and no repeating ease. When it comes back with
+  the hint later: 0 → current breath value over 150 ms.
+
+### Animations off
+Sparkle as in Rev AP. Glow static at opacity 0.85, no fade. No burst.
+
+### Cleanup
+The two actors and the burst timeline are destroyed in teardown with `step(...)` like the sparkle, their transitions
+removed and their fields nulled in the final reset list. A failure while building them must not break the overlay:
+log and go on without them.
+
+### Tests
+Probe (`tools/probe/probe-ext/extension.js`, in the Glint step that already checks `overlay._sparkle`'s layer): the
+glow exists; its center is the sparkle's center ± 1 px; in `_root`'s child order it is above the scrim and below the
+hint; the burst actor is gone 1 s after open; the glow is hidden once a selection opens the prompt; with animations
+off its opacity is 217 ± 2 and no burst actor is ever created. Codex doesn't run the probe.
+
+## *Rev AT* Setup banners redrawn from the real Glint (user request 2026-11-29)
+"I want you to rework the Glint onboarding animations." Rev B's banners were schematic; the new ones show what Glint
+really does. Approved boards on the "Glint onboarding animations" canvas, in light and dark: **Point · A** (screen 1),
+**Wiggle · A** (screen 3) and **Wiggle · C** (screen 4). Their sources are in
+`docs/specs/13-glint-onboarding-reference/` (`PointA.dc.html`, `WiggleA.dc.html`, `WiggleC.dc.html`).
+
+This replaces Rev B's "Pointer scene" and "Wiggle scene" and the way Rev C item 5 colors them. The card, screens,
+texts, buttons, slider, the banner's play/pause button and the "✓ Wiggling detected" chip widget stay as they are.
+
+### How to read the reference
+Each file is an SVG template plus a `renderVals()` that computes every `{{hole}}` for a frame `f` (30 fps, float).
+The SVG `viewBox` is the banner's 348 × 216 space and child order is paint order. Port each scene to Cairo in
+`lib/setupIllustration.js` 1:1: the same shapes, coordinates, frame numbers, easings, opacities and stroke widths.
+In the reference: `P(a, b)` is the clamped progress of `f` from a to b; `bz(...)` is `cubicBezier`; `back` is the
+overshoot ease; `dip(a, b)` goes 0 → 1 → 0. Not ported: `<helmet>`, the tweak props (`playing`, `speed`, `frame`
+become the banner's own clock and `drawFrame`; `dark` and `assistant` come from the card), and in WiggleC the mouse
+handler, the card around the banner and its − / + buttons (the real card has them).
+
+SVG to Cairo:
+- `pathLength="1"` with `stroke-dasharray` / `stroke-dashoffset`: compute the path's real length (lines plus arcs) and
+  call `cr.setDash` in px. Dash `1` with offset `1 − reveal` draws the first `reveal` of the path. Dash `0.06 0.44`
+  with offset `−pos` is two comets half a lap apart with a head at `pos`.
+- `paint-order: stroke` means stroke first, then fill.
+- A `<g>` or shape with `opacity`: skip it at 0; paint it directly at 1; in between, a single shape takes the alpha
+  in its source color, and a group uses `pushGroup` / `popGroupToSource` / `paintWithAlpha`. Same for the whole-scene
+  fade (`scene`).
+- Gradients: `Cairo.LinearGradient` / `Cairo.RadialGradient` with the same endpoints and stops. The `*-sp` gradients
+  have no `gradientUnits`: they run from the painted shape's bounding box top left to its bottom right.
+- Text: a Pango layout in the card's font at the reference's px size (10, 9.5) and weight; `x` is the text start and
+  `y` the baseline (`text-anchor: end` is right aligned at `x`). The picture doesn't follow the text scaling factor.
+  Pill and chip widths are the reference's numbers; if a measured text is wider than its box minus its padding, widen
+  the box.
+
+### Colors
+`c.*` are the setup roles from `setupColors`: `surface`, `on` = onSurface, `high` = surfaceContainerHighest,
+`onVar` = onSurfaceVariant, `primary`, `onPrimary`, `sec` = secondaryContainer, `onSec` = onSecondaryContainer, and a
+new role `outVar` = outlineVariant. Add `-mp-outlineVariant` to `.andromeda-magic-setup` (`#c7c8b8`) and to its dark
+rule (`#55584a`), to `SETUP_ROLES`, and to anything else that defines the setup card's other `-mp-*` roles.
+Derived, as in each reference: `desk`, `photo`, `comet`, `sh`/`sh1`/`sh2`, `hair`. `p.c0`–`p.c3` are
+`paletteRGB(provider)`. The cursor (`#1b1b1f`, white rim) and its sparkle (`#3F63C8`, white rim) are the same in both
+themes. Dark is the card's `andromeda-magic-setup-dark` state (the scrim is 0.45 instead of 0.32 and the shadows are
+stronger, as the reference's `dark` branches say).
+
+### Scenes
+| Screen | Scene | Reference | Length | Rest frame (animations off) |
+|---|---|---|---|---|
+| 1 Point to ask | `pointer` | PointA | 216 frames | f94 |
+| 3 Allow wiggling | `wiggle` (always with the pill; the `pill` argument goes) | WiggleA | 140 frames | f118 |
+| 4 Try wiggling | `try` | WiggleC | live, in ms | ghost cursor at rest, empty dots |
+
+### Screen 4 is live
+The reference demo listens to the mouse over the banner; the real banner listens to the setup's `WiggleDetector`.
+- `lib/wiggleDetector.js` gains read-only `chain` (the current count), `turns` (the count needed at the current level
+  for the device type of the last sample; the mouse table before any sample), `strokeMs` (that level's `ms`) and
+  `lastSampleTime`. Detection doesn't change.
+- `SetupIllustration` gets `setDetector(detector)`. Each frame the number of filled dots is: `turns` for 1500 ms after
+  `triggered`; else `chain` while the last sample is younger than `strokeMs + 120` ms; else 0. Each dot moves toward
+  filled or empty by `min(1, dt / 70 ms)` and pops as the reference's `pip` does. Dot count is `turns` (3–6): a
+  sensitivity change shows on the next frame.
+- The idle ghost (the cursor shaking by itself at 55% with its trail, `ghost`, `trailD`) shows from the start of the
+  screen, hides while pointer samples are arriving and comes back 1800 ms after the last one, never in the 1500 ms
+  after a hit. Its sweep uses the mouse table's `stroke`.
+- A hit plays the bloom, burst ring, glow and edge light (`h` = ms since the hit) and shows the existing
+  "✓ Wiggling detected" St chip for 1500 ms. The reference's SVG chip is that widget: don't draw it in Cairo.
+  `showDetected()` no longer restarts the scene.
+- The timeline runs for as long as the screen shows; pause still pauses it (the dots then hold).
+
+### Kept from Rev B
+The banner class, 348:216 aspect, radius 16 clip, play/pause button, `drawFrame`, `setProvider`, start/stop/destroy
+rules and paint timing fields. With animations off: the rest frames above and no button. Per-frame paint stays under
+8 ms at scale 1.667: don't build gradients or groups for anything at opacity 0, and use `pushGroup` only while an
+alpha is strictly between 0 and 1.
+
+### Tests
+- `tools/magic-pointer-setup-test.js`: new scene names and lengths; the detector's `chain` / `turns` / `strokeMs` for
+  each level and device; the dot rule (hit window, stale sample, live chain).
+- Probe (`mp-setup` steps in `tools/probe/probe-ext/extension.js`): banner shots at pointer f20, f50, f94, f170;
+  wiggle f24, f44, f118; try idle, after a fed 4-turn wiggle below the trigger count, and after `triggered`; light and
+  dark, scale 1 and 1.667. Checks: lengths 216 / 140, timeline running on screens 1, 3 and 4 and stopped after close,
+  rest frames with animations off, max paint under 8 ms, the chip shows then hides after 1500 ms, no JS ERROR or
+  CRITICAL. Codex doesn't run the probe.

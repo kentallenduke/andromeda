@@ -9,6 +9,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {QuickMenuToggle} from 'resource:///org/gnome/shell/ui/quickSettings.js';
 
 import {holdStable, stable} from '../lib/a11y.js';
+import {AXB35_POWER_UUID} from '../lib/panelOrder.js';
 import {ICON_MOTIONS, paintIconFrame} from '../lib/qsIconMotion.js';
 import {TILE_IDS} from '../lib/qsTiles.js';
 
@@ -50,6 +51,28 @@ function tileIcon(tile) {
     return (tile instanceof QuickMenuToggle ? tile._box.get_first_child() : tile)._icon;
 }
 
+function powerIndicatorIcon(actor) {
+    if (actor instanceof St.Icon && actor.has_style_class_name('axb35-power-indicator-icon'))
+        return actor;
+    for (const child of actor.get_children()) {
+        const icon = powerIndicatorIcon(child);
+        if (icon)
+            return icon;
+    }
+    return null;
+}
+
+const PowerIndicatorWrapper = GObject.registerClass({GTypeName: 'AndromedaPowerIndicatorWrapper'},
+class PowerIndicatorWrapper extends St.Widget {
+    vfunc_get_preferred_width(forHeight) {
+        return this.get_first_child()?.get_preferred_width(forHeight) ?? [0, 0];
+    }
+
+    vfunc_get_preferred_height(forWidth) {
+        return this.get_first_child()?.get_preferred_height(forWidth) ?? [0, 0];
+    }
+});
+
 const IconMotionArea = GObject.registerClass({GTypeName: 'AndromedaQSIconMotionArea'},
 class IconMotionArea extends St.DrawingArea {
     vfunc_allocate(box) {
@@ -65,21 +88,22 @@ class IconMotionArea extends St.DrawingArea {
 });
 
 class IconOverlay {
-    constructor(icon, definition, queue, iconDestroyed, wrapperDestroyed) {
+    constructor(icon, definition, queue, iconDestroyed, wrapperDestroyed,
+        wrapper = new St.Widget({layout_manager: new Clutter.BinLayout()})) {
         this.icon = icon;
         this.definition = definition;
         this.textures = new Map();
         this._textureIcons = new WeakMap();
         this.parent = icon.get_parent();
         this.single = this.parent instanceof St.Bin;
-        this.wrapper = stable(new St.Widget({layout_manager: new Clutter.BinLayout()}));
+        this.wrapper = stable(wrapper);
         this.area = stable(new IconMotionArea({x_expand: true, y_expand: true}));
         this.parent.connectObject('destroy', () => (this.parent = null), this);
         this.wrapper.connectObject('destroy', () => {
             if (this.icon?.get_parent() === this.wrapper)
-                iconDestroyed();
+                iconDestroyed?.();
             this.wrapper = null;
-            wrapperDestroyed();
+            wrapperDestroyed?.();
             this.destroy(true);
             queue();
         }, this);
@@ -90,7 +114,7 @@ class IconOverlay {
         this._queue = queue;
         icon.connectObject('destroy', () => {
             this.icon = null;
-            iconDestroyed();
+            iconDestroyed?.();
             queue();
         }, 'notify::mapped', () => {
             if (!icon.mapped)
@@ -273,6 +297,7 @@ export class QSIconMotionFeature {
         this._records = new Map();
         this._deadTiles = new WeakSet();
         this._deadIcons = new WeakSet();
+        this._deadPowerButtons = new WeakSet();
         this._icons = new Map();
         this._enabled = true;
         this._motion = St.Settings.get();
@@ -281,6 +306,10 @@ export class QSIconMotionFeature {
             'notify::opacity', queue, 'destroy', () => this._disable(true), this);
         this._menu.connectObject('open-state-changed', queue, 'menu-closed', queue, this);
         this._motion.connectObject('notify::enable-animations', queue, 'notify::reduced-motion', queue, this);
+        this._rightBox = Main.panel._rightBox;
+        this._rightBox.connectObject('child-added', queue, 'child-removed', queue, 'destroy', () => {
+            this._rightBox = null;
+        }, this);
         this.queueSync();
     }
 
@@ -304,6 +333,7 @@ export class QSIconMotionFeature {
     }
 
     _sync() {
+        this._syncPowerIndicator();
         if (this._shadeClosing) {
             // The shade keeps isOpen set until its reverse finishes.
             for (const record of this._records.values())
@@ -346,6 +376,93 @@ export class QSIconMotionFeature {
                 this._addView(record, nightLight.icon);
             this._syncTile(record);
         }
+    }
+
+    _syncPowerIndicator() {
+        const button = Main.panel.statusArea[AXB35_POWER_UUID];
+        const container = button && !this._deadPowerButtons.has(button) ? button.container : null;
+        const present = this._rightBox?.get_children().includes(container);
+        let record = this._powerRecord;
+        if (record && (!present || record.button !== button || !record.icon || !record.view.wrapper || !record.view.area)) {
+            this._dropPowerIndicator();
+            record = null;
+        }
+        if (!record) {
+            const icon = present ? powerIndicatorIcon(button) : null;
+            if (!icon)
+                return;
+            record = this._watchPowerIndicator(button, container, icon);
+        }
+
+        const {icon, view, state: from} = record;
+        const {definition} = view;
+        const to = Object.hasOwn(PROFILES, record.stockName) ? PROFILES[record.stockName] : null;
+        const canPlay = !view.interrupted && icon.mapped && icon.get_paint_opacity() > 0 &&
+            this._motion.enable_animations && this._motion.reducedMotion !== St.ReducedMotion.REDUCE;
+        const changed = from !== to;
+        record.state = to;
+        view.interrupted = false;
+        if (changed || !canPlay || to === null)
+            view.stop();
+        if (to === null)
+            return;
+
+        const variant = definition.variant(to);
+        const target = this._getIcon(definition.icon(to, variant));
+        record.owned = target;
+        if (!icon.gicon?.equal(target)) {
+            record.writing = true;
+            try {
+                icon.gicon = target;
+            } finally {
+                record.writing = false;
+            }
+        }
+        if (changed && from !== null && canPlay)
+            view.play(from, to, definition.variant(from), variant, target);
+        view.updateRest();
+    }
+
+    _watchPowerIndicator(button, container, icon) {
+        const queue = () => this.queueSync();
+        const wrapper = new PowerIndicatorWrapper({
+            style_class: 'andromeda-icon-motion-wrapper', layout_manager: new Clutter.BinLayout()});
+        const view = new IconOverlay(icon, ICON_MOTIONS['power-mode'], queue, null, null, wrapper);
+        const readName = () => stockName({gicon: icon.gicon, name: icon.icon_name});
+        const record = {button, container, icon, view, stockName: readName(), state: null};
+        this._powerRecord = record;
+
+        icon.connectObject('notify::gicon', () => {
+            if (!record.writing)
+                record.stockName = readName();
+        }, 'destroy', () => {
+            record.icon = null;
+        }, record);
+        container.connectObject('notify::opacity', queue, 'destroy', () => {
+            record.container = null;
+        }, record);
+        button.connectObject('destroy', () => {
+            // The overlay's own destroy handlers clean up playback as the actor tree dies.
+            this._deadPowerButtons.add(button);
+            this._powerRecord = null;
+            queue();
+        }, record);
+        return record;
+    }
+
+    _dropPowerIndicator() {
+        const record = this._powerRecord;
+        this._powerRecord = null;
+        if (!record)
+            return;
+        const {button, container, icon, view} = record;
+        button.disconnectObject(record);
+        container?.disconnectObject(record);
+        icon?.disconnectObject(record);
+        if (record.owned && icon?.gicon?.equal(record.owned))
+            icon.icon_name = record.stockName;
+        if (view.wrapper)
+            view.destroy();
     }
 
     _watch(tile, id) {
@@ -515,6 +632,9 @@ export class QSIconMotionFeature {
         this._menu._grid.disconnectObject(this);
         this._menu.disconnectObject(this);
         this._motion.disconnectObject(this);
+        this._rightBox?.disconnectObject(this);
+        this._rightBox = null;
+        this._dropPowerIndicator();
         if (!gridDying && (this._shadeClosing || (!this._menu.isOpen && this._menu._boxPointer.mapped)))
             // disable() runs outside any unmap callback; finish now so no actor is restored under the shade.
             this._menu.close({animate: false, deferForUnmap: false});

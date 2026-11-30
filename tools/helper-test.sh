@@ -78,8 +78,8 @@ def clean_staging(parent):
 
 def read_status(destination):
     output = io.StringIO()
-    with patch('sys.stdout', output):
-        admin.status(destination, True, test_mode=True)
+    with patch('sys.stdout', output), patch.object(admin, 'wifi_direct_status', return_value={}):
+        admin.status(destination, True, themes=admin.PLYMOUTH_THEMES)
     return json.loads(output.getvalue())
 
 
@@ -222,8 +222,7 @@ with tempfile.TemporaryDirectory(prefix='andromeda-helper-test-') as temporary:
     print('PASS: --package-erase is hidden and is valid only with purge')
     absent = json.loads(command(helper, 'status', '--json', *flags).stdout)
     assert absent.pop('wifiDirect')['helperVersion'] is None
-    assert absent == {'installed': False,
-                      'gdmConfigured': admin.DCONF.is_file() and admin.DCONF_LOCKS.is_file() and admin.GREETER_ASSETS.is_dir(),
+    assert absent == {'installed': False, 'gdmConfigured': False,
                       'helperOwned': False, 'version': None, 'treeHash': None, 'path': str(destination),
                       'plymouth': admin.plymouth_status(temporary / 'installed-plymouth-themes')}
     assert all(isinstance(value, bool) for value in absent['plymouth'].values())
@@ -1696,6 +1695,37 @@ theme.add_search_path(`${this.path}/missing-icons`);
             clean_staging(packaged_locks.parent)
             clean_staging(packaged_profile.parent)
 
+        live_owner = packaged_live.stat().st_uid
+        lstat = Path.lstat
+
+        def greeter_lstat(path):
+            if path == packaged_live.parent:
+                return SimpleNamespace(st_uid=0, st_mode=stat.S_IFDIR)
+            return lstat(path)
+
+        root_user = admin.pwd.getpwuid(0)
+        env = {key: value for key, value in os.environ.items() if key not in ('PKEXEC_UID', 'SUDO_UID')}
+        with patch.dict(os.environ, env, clear=True), \
+                patch.object(Path, 'lstat', autospec=True, side_effect=greeter_lstat), \
+                patch.object(admin.os, 'getuid', return_value=0), \
+                patch.object(admin.pwd, 'getpwuid', side_effect={0: root_user}.__getitem__) as caller, \
+                patch.object(admin, 'run_command') as run:
+            with patch.object(admin, 'prepare_login_settings') as prepare, patch('sys.stderr', io.StringIO()) as output:
+                assert admin.main(['refresh-login']) == 0
+            caller.assert_called_once_with(live_owner)
+            prepare.assert_not_called()
+            run.assert_not_called()
+            diagnostic = output.getvalue().splitlines()
+            assert not diagnostic or (len(diagnostic) == 1 and
+                                      diagnostic[0].startswith('Warning: login screen refresh: ')), diagnostic
+
+            caller.reset_mock()
+            with patch.object(admin, 'copy_greeter_assets', copy_greeter_assets):
+                assert admin.main(['configure', '--source', str(destination), 'hide-volume=true']) == 0
+            caller.assert_called_once_with(0)
+            run.assert_called_once_with(['dconf', 'update'])
+        print('PASS: refresh-login skips a deleted greeter owner, and configure uses the root shell UID')
+
         live_palette = json.dumps(dict.fromkeys(admin.GREETER_ROLES, '#1a2b3c') | {'version': 1})
         greeter_environment = {**os.environ, 'PROBE_OUT': str(temporary), 'PROBE_SESSION': 'gdm',
                                'ANDROMEDA_PROBE_GREETER_DIR': str(packaged_assets),
@@ -2163,13 +2193,14 @@ theme.add_search_path(`${this.path}/missing-icons`);
         assert os.getpid() != parent_pid
         assert argv[:2] == ['/usr/bin/dconf', 'read']
         assert options['env']['HOME'] == str(rev_home) and options['env']['XDG_CONFIG_HOME'] == str(rev_config)
-        value = {'cursor-theme': b"'Test Cursor'\n", 'cursor-size': b'42\n'}
+        value = {'cursor-theme': b"'Test Cursor'\n", 'cursor-size': b'42\n', 'status-icons-hide-volume': b'false\n'}
         return subprocess.CompletedProcess(argv, 0, value[argv[-1].rsplit('/', 1)[1]], b'')
 
     with patch.dict(os.environ, {'XDG_CONFIG_HOME': str(rev_forwarded_config)}), \
             patch.object(admin.subprocess, 'run', side_effect=fake_user_dconf):
         assert admin.read_cursor_settings(cursor_user, False) == ["'Test Cursor'", '42']
         assert admin.read_cursor_settings(cursor_user, True) == ('', '')
+        assert admin.read_hide_volume(cursor_user, False) == 'false'
     print('PASS: the dconf child uses the installing user\'s ~/.config despite forwarded XDG_CONFIG_HOME')
 
     system_theme = rev_icons / 'System Cursor+'
@@ -2380,6 +2411,7 @@ theme.add_search_path(`${this.path}/missing-icons`);
         write(assets / 'palette.json', 'old palette')
         write(assets / 'wallpaper', 'old wallpaper')
         with patch.dict(os.environ, environment, clear=True), \
+                patch.object(admin, 'GREETER_LIVE', temporary / 'absent-greeter-live'), \
                 patch.object(admin, 'read_greeter_assets_as_user') as read, patch('sys.stdout', io.StringIO()) as output:
             admin.copy_greeter_assets(assets)
             read.assert_not_called()

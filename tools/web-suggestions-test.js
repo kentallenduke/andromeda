@@ -279,6 +279,8 @@ const tileRows = () => systemActors.map(actor => ({id: actor.tileId, actor, titl
     iconName: actor.iconName, gicon: actor.gicon}));
 const eventFlags = {FLAG_SYNTHETIC: 1, FLAG_REPEATED: 4};
 const uiGroup = new Actor();
+const windowGroup = {queue_relayout() {}};
+const topWindowGroup = {queue_relayout() {}};
 const overview = {visible: false, visibleTarget: false, hide() { this.visible = this.visibleTarget = false; }};
 const actionModes = {NORMAL: 1, OVERVIEW: 2};
 let lightShell = false;
@@ -304,7 +306,8 @@ const AppDrawerFeature = new Function('Gio', 'GLib', 'St', 'Clutter', 'Atk', 'la
         EventType: {KEY_PRESS: 1}, EventFlags: eventFlags, KEY_Down: 2, KEY_Up: 3, KEY_Return: 4, KEY_space: 5,
         EVENT_STOP: true, EVENT_PROPAGATE: false, TextDirection: {RTL: 1}},
     {Role: {TOGGLE_BUTTON: 2, COMBO_BOX: 3}, StateType: {HORIZONTAL: 1, CHECKED: 2}}, text => new Actor({text}), class {},
-    {stage, display: {get_current_monitor: () => 0}, compositor: {get_laters: () => laters},
+    {stage, window_group: windowGroup, top_window_group: topWindowGroup,
+        display: {get_current_monitor: () => 0}, compositor: {get_laters: () => laters},
         create_app_launch_context() {}, get_current_time: () => 0},
     150, SEARCH_ENGINES, 'org.gnome.Settings.desktop', 'org.gnome.Nautilus.desktop', GioUnix, SETTINGS_INDEX,
     () => new Promise(resolve => { resolveNautilusPython = resolve; }), appIcon,
@@ -316,10 +319,10 @@ const AppDrawerFeature = new Function('Gio', 'GLib', 'St', 'Clutter', 'Atk', 'la
         tileChanged = callback;
         return {source: {rows: tileRows}, destroy() {}};
     }, activateTile, SYSTEM_TOGGLES, {uiGroup, overview, sessionMode: {currentMode: 'user'},
-        layoutManager: {primaryIndex: 0}, pushModal: (_actor, {actionMode}) => ({actionMode, is_revoked: () => false}),
+        layoutManager: {primaryIndex: 0}, pushModal: (_actor, {actionMode}) => new Actor({actionMode, is_revoked: () => false}),
         popModal() {}, panel: {statusArea: {quickSettings: {menu: {open: () => quickSettingsOpens++}}}}},
     () => lightShell, menu => { menu.shadow = true; }, (menu, owner) => pendingMenuDestruction.push({menu, owner}),
-    {EllipsizeMode: {NONE: 0}}, {LaterType: {BEFORE_REDRAW: 0}}, {ActionMode: actionModes});
+    {EllipsizeMode: {NONE: 0}}, {LaterType: {BEFORE_REDRAW: 0}}, {ActionMode: actionModes, util_set_hidden_from_pick() {}});
 const settings = new Settings([['drawer-web-suggestions', false], ['drawer-web-suggestions-asked', false],
     ['drawer-search-engine', 'duckduckgo'], ['screen-corners-enabled', true], ['dark-theme-schedule', 'sunset']]);
 const drawer = new AppDrawerFeature({path: root.get_path()}, settings);

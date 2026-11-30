@@ -1,13 +1,15 @@
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
 import Meta from 'gi://Meta';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-import {acquireOutputIcons} from '../lib/audioIcons.js';
+import {acquireOutputIcons, outputHeadphoneKind} from '../lib/audioIcons.js';
 import {AXB35_POWER_UUID, placeInStatusArea} from '../lib/panelOrder.js';
+import {addSoftShadow} from '../lib/softShadow.js';
 import {statusBoxGap, visibleStatusLeaves} from '../lib/statusIconGaps.js';
 import {loadStatusIconRenderer, measureStatusSvg, NO_ICON_INK_INSETS} from '../lib/statusIconInk.js';
 
@@ -21,7 +23,10 @@ export class StatusIconsFeature {
         this._actors = new Set();
         this._deadActors = new WeakSet();
         this._actorOwner = {};
-        this._signal = this._settings.connect('changed::status-icons-hide-volume', () => this._sync());
+        this._signal = this._settings.connect('changed::status-icons-hide-volume', () => {
+            this._refreshVolumeIndicator();
+            this._syncVolumeIcon();
+        });
         this._companionSession = Main.sessionMode;
         this._companionSession.connectObject('updated', () => this._watchCompanion(), this);
         this._watchCompanion();
@@ -69,23 +74,66 @@ export class StatusIconsFeature {
             this._patchBluetooth(qs._bluetooth._indicator);
         if (qs?._powerProfiles && !this._powerIndicator)
             this._patchPowerProfiles(qs._powerProfiles);
-        if (!qs?._volumeOutput || !qs._volumeOutput.get_parent() && !this._hidden)
+        if (!qs?._volumeOutput?.get_parent())
             return false;
-        if (!this._releaseOutputIcons)
-            this._releaseOutputIcons = acquireOutputIcons(qs._volumeOutput._output);
-        if (this._settings.get_boolean('status-icons-hide-volume')) {
-            if (!this._hidden && qs._volumeOutput.get_parent() === qs._indicators) {
-                const children = qs._indicators.get_children();
-                const index = children.indexOf(qs._volumeOutput);
-                this._hidden = {actor: qs._volumeOutput, parent: qs._indicators,
-                    index, following: children.slice(index + 1)};
-                this._watchActors(qs._volumeOutput, ...this._hidden.following);
-                qs._indicators.remove_child(qs._volumeOutput);
-            }
-        } else {
-            this._restore();
-        }
+        this._patchVolume(qs._volumeOutput);
         return true;
+    }
+
+    _patchVolume(volume) {
+        this._volumeOutput = volume;
+        const {_output: output, _indicator: indicator} = volume;
+        this._watchActors(volume, output, indicator);
+        this._releaseOutputIcons = acquireOutputIcons(output);
+        const sync = () => this._syncVolumeIcon();
+        output.connectObject('stream-updated', sync, GObject.ConnectFlags.AFTER, this);
+        sync();
+    }
+
+    _refreshVolumeIndicator() {
+        const {_output: output, _indicator: indicator} = this._volumeOutput ?? {};
+        if (!this._alive(output) || !this._alive(indicator))
+            return;
+        const icon = output.getIcon();
+        if (icon)
+            indicator.icon_name = icon;
+        indicator.visible = icon !== null;
+    }
+
+    _syncVolumeIcon() {
+        const {_output: output, _indicator: indicator} = this._volumeOutput ?? {};
+        if (!this._alive(output) || !this._alive(indicator))
+            return;
+        const hide = this._settings.get_boolean('status-icons-hide-volume');
+        const headphone = hide ? outputHeadphoneKind(output) : null;
+        if (headphone) {
+            indicator.icon_name = headphone;
+            indicator.visible = true;
+        }
+        this._hideVolume = hide && !headphone;
+        if (this._volumeLater || this._hideVolume === !!this._hidden)
+            return;
+        this._volumeLater = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
+            this._volumeLater = 0;
+            this._syncVolumePosition();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _syncVolumePosition() {
+        if (!this._hideVolume) {
+            this._restore();
+            return;
+        }
+        const actor = this._volumeOutput;
+        const parent = this._indicators;
+        if (this._hidden || !this._alive(actor) || !this._alive(parent) || actor.get_parent() !== parent)
+            return;
+        const children = parent.get_children();
+        const index = children.indexOf(actor);
+        this._hidden = {actor, parent, index, following: children.slice(index + 1)};
+        this._watchActors(...this._hidden.following);
+        parent.remove_child(actor);
     }
 
     _startGaps() {
@@ -365,9 +413,20 @@ export class StatusIconsFeature {
                 this._companionNext = container.get_next_sibling();
                 placeInStatusArea(companion, 'axb35-power');
                 companion.add_style_class_name('chromeos-compact-button');
+                const menuBox = companion.menu?.box;
+                // The first reveal reads the menu radius before calling PopupMenu.open().
+                if (menuBox?.has_style_class_name('axb35-power-menu'))
+                    this._extension._unifiedMenus?.watch(companion.menu);
+                if (menuBox && !menuBox.get_effect('andromeda-soft-shadow')) {
+                    addSoftShadow(menuBox, {radius: 24});
+                    this._companionShadow = {box: menuBox, effect: menuBox.get_effect('andromeda-soft-shadow')};
+                    // PanelMenu.Button destroys its menu before our button destroy handler runs.
+                    menuBox.connectObject('destroy', () => { this._companionShadow = null; }, this);
+                }
                 const queue = () => this._queueCompanionSync();
                 container.connectObject('notify::opacity', queue, this);
                 companion.connectObject('notify::visible', queue, 'notify::style-class', queue, 'destroy', () => {
+                    this._removeCompanionShadow();
                     delete container._chromeosPanelRole;
                     this._companion = this._companionNext = null;
                     queue();
@@ -377,10 +436,22 @@ export class StatusIconsFeature {
         this._syncPowerProfiles();
     }
 
+    _removeCompanionShadow() {
+        const shadow = this._companionShadow;
+        this._companionShadow = null;
+        if (shadow) {
+            const {box, effect} = shadow;
+            box.disconnectObject(this);
+            if (box.get_effect('andromeda-soft-shadow') === effect)
+                box.remove_effect(effect);
+        }
+    }
+
     _clearCompanion() {
         const companion = this._companion;
         const next = this._companionNext;
         this._companion = this._companionNext = null;
+        this._removeCompanionShadow();
         if (companion) {
             const {container} = companion;
             const box = this._companionBox;
@@ -468,6 +539,20 @@ export class StatusIconsFeature {
         this._hidden = null;
     }
 
+    _unpatchVolume() {
+        if (this._volumeLater)
+            global.compositor.get_laters().remove(this._volumeLater);
+        this._volumeLater = 0;
+        const output = this._volumeOutput?._output;
+        if (this._alive(output))
+            output.disconnectObject(this);
+        this._restore();
+        this._releaseOutputIcons?.();
+        this._releaseOutputIcons = null;
+        this._refreshVolumeIndicator();
+        this._volumeOutput = null;
+    }
+
     disable() {
         if (this._retryId)
             GLib.source_remove(this._retryId);
@@ -476,10 +561,8 @@ export class StatusIconsFeature {
         this._companionSession?.disconnectObject(this);
         this._companionSession = null;
         this._unwatchCompanion();
-        this._releaseOutputIcons?.();
-        this._releaseOutputIcons = null;
         this._stopGaps();
-        this._restore();
+        this._unpatchVolume();
         if (this._alive(this._indicators))
             this._indicators.remove_style_class_name('andromeda-status-indicators');
         this._indicators = null;

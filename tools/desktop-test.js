@@ -6640,7 +6640,7 @@ try {
     warmMenu.box.add_child(warmState.templates.actor);
     const unifiedCalls = [];
     const warmFeature = new Menu({_unifiedMenus: {
-        _watch: (...args) => unifiedCalls.push(['watch', ...args]),
+        watch: (...args) => unifiedCalls.push(['watch', ...args]),
         _sharpenSeparators: (...args) => unifiedCalls.push(['separators', ...args]),
     }}, new Signals());
     Object.assign(warmFeature, {_enabled: true, _desktopReady: true, _menus: new Map([[warmMenu, warmState]]),

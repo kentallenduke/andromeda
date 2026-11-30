@@ -140,8 +140,8 @@ export class MagicPointerSetup {
             row.add_child(this._button(text, action));
     }
 
-    _illustration(scene, pill = false) {
-        this._banner = new SetupIllustration(scene, this._contentWidth, pill, this._provider);
+    _illustration(scene) {
+        this._banner = new SetupIllustration(scene, this._contentWidth, this._provider, this.actor);
         this._content.add_child(this._banner);
     }
 
@@ -240,12 +240,14 @@ export class MagicPointerSetup {
 
     _sensitivity() {
         this._detector = new WiggleDetector(this._settings.get_int('magic-pointer-sensitivity'));
+        this._banner.setDetector(this._detector);
         this._detector.connect('triggered', () => this._banner.showDetected());
         const row = box({style_class: `${PREFIX}-slider-row`});
         this._slider = new SetupSlider(this._settings.get_int('magic-pointer-sensitivity'));
         this._slider.connectObject('notify::level', () => {
             this._settings.set_int('magic-pointer-sensitivity', this._slider.level);
             this._detector.setSensitivity(this._slider.level);
+            this._banner.setDetector(this._detector);
         }, this);
         for (const [name, icon, delta] of [['Decrease sensitivity', 'list-remove-symbolic', -1],
             ['Increase sensitivity', 'list-add-symbolic', 1]]) {
@@ -349,7 +351,7 @@ export class MagicPointerSetup {
             this._gap(24);
             this._actions([['Skip', () => this._screen(3)], ['Sign in', () => this.dismiss(false, false, false, true)]]);
         } else if (step === 3) {
-            this._illustration('wiggle', true);
+            this._illustration('wiggle');
             this._gap(24);
             this._settingsText();
             this._gap(24);
@@ -361,7 +363,7 @@ export class MagicPointerSetup {
                 this._screen(4);
             }]]);
         } else {
-            this._illustration('wiggle');
+            this._illustration('try');
             this._gap(24);
             this._status = this._label('Quickly move your cursor several times on your screen to test and adjust wiggling sensitivities');
             this._content.add_child(this._status);

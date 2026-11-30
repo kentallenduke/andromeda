@@ -210,6 +210,7 @@ These features stay, with no row in preferences, and all but Light overview are 
 - Appearance (spec 73): `window-tiling-divider`.
 - Appearance (spec 12 Rev 50): `window-tiling-overview-snap`.
 - Top Bar and Taskbar (spec 24 Rev 16): `fullscreen-bar-slide-enabled`.
+- Top Bar and Taskbar (spec 24 Rev 24): `fullscreen-front-window-enabled`.
 - Extension guard (spec 77): `extension-guard-enabled`.
 - Top Bar (spec 84): `secondary-top-bar-enabled`.
 - Performance (spec 23 Rev 5): `gc-pacing-enabled`.

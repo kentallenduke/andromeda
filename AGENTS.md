@@ -92,6 +92,9 @@ Specs and the per-spec workflow are in `docs/specs/README.md`.
 - `has-pointer` is true only on the deepest picked actor, never on its ancestors: a reactive child (a
   header, a close button) makes the parent's `has-pointer` false. For "pointer is over this widget or its
   children" use St's `track_hover` + `hover`/`notify::hover` (it tests `contains()` on the device actor).
+- An actor that stops picking hands the pointer to whatever is under it. A shield or handle that must "take no input" keeps
+  picking and stops the events: the split divider picked nothing during a swap, so the next click started a client resize
+  on the window edge below and dropped its tile.
 - Never filter crossing (ENTER/LEAVE) events for St widgets: St keeps a private enter count that `sync_hover()` reads, so
   swallowed crossings leave `hover` wrong for good. To stop hover restyles during motion, turn `track_hover` off and set
   `actor.hover` from your own enter/leave handlers (notifications.js `_ownHover`).

@@ -220,3 +220,10 @@ prompt again right after the feature returns.
 returns. Turning Andromeda off clears queued results and cancels work still safe to stop, including PackageKit
 preparation before `RemovePackages` is sent. A submitted PackageKit removal or a started Flatpak process can
 settle, and its result is discarded even if Andromeda is enabled again.
+
+## Rev 3 — the trash sound on uninstall (2026-11-29, user request)
+User: uninstall should "use the same sound as the sound theme" (Empty Trash). When a removal succeeds (Flatpak,
+PackageKit or browser web app, real or simulated), `_reportRemoval` in `features/appUninstall.js` plays the theme's
+`trash-empty` event once, with the "<name> was uninstalled" notification: `global.display.get_sound_player()
+.play_from_theme('trash-empty', 'App uninstalled', null)`. Nothing plays on failure or cancel. Meta's sound player
+already honors `event-sounds`, so no switch. The theme marker that silenced `trash-empty` is removed (spec 58 Rev 13).

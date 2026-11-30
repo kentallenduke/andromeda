@@ -109,3 +109,72 @@ Bluetooth tile rests on when connected, spec 01), like Android's connected Bluet
   is on and `bluetooth-active-symbolic` after the feature is disabled. Also assert the connected
   SVG measures wider ink than `bluetooth-active-symbolic` (fixture icon), so the gap code sees
   the dots.
+
+## Rev 2 (2026-11-29, user): headset icon in the top bar while headphones are the output
+
+With "Hide volume icon" (`status-icons-hide-volume`, default on) the top bar shows no audio icon,
+so nothing tells you a wired headphone or a Bluetooth headset is where the sound goes. Like
+Android's headset status icon: while the default output is headphones or a headset, the volume
+indicator stays in the top bar showing only the device glyph; on speakers it stays hidden.
+
+- Part of `status-icons` (`features/statusIcons.js`); no new key, no new row. Modes unchanged.
+- Hide on: the volume indicator (`qs._volumeOutput`) is in `_indicators` exactly while the default
+  sink is headphones/headset, with `_indicator.icon_name` set to `audio-headset-symbolic` or
+  `audio-headphones-symbolic`. It shows that glyph whatever the level: muted or at 0 still shows
+  the headset, never `audio-volume-muted`. On speakers, no sink, or unknown, it's hidden as today.
+- Hide off: unchanged (the level glyph, headset glyph when headphones and not muted).
+- Detection is the same rule as `lib/audioIcons.js` `outputIcon()` (UI device icon/port, card port,
+  sink form factor, card), minus its mute/zero check. Split that rule into one exported helper
+  (e.g. `outputHeadphoneKind(output)` → headset/headphones name or null) and use it from
+  `outputIcon()`, so the OSD (spec 04 Rev 3), Quick Settings and the top bar never disagree.
+  Like `outputHeadphoneIcon()`, it must ignore the `showOSD()` guard.
+- Trigger: the output slider's `stream-updated` (`acquireOutputIcons` already emits it on default
+  sink, port, device and card changes). Connect after the stock OutputIndicator handler so the
+  stock handler's `icon_name`/`visible` write is overridden in the same emission, then apply
+  the hide/show reparent in one coalesced idle or Meta later, never inside the signal. Reuse
+  `_hidden`/`_restore()` so the restored position is GNOME's. No polling.
+- The stock handler sets `_indicator.visible = icon !== null`; keep the indicator visible while
+  shown for headphones.
+- Gaps (this spec) must remeasure when the indicator appears, leaves or changes glyph; the
+  secondary display's `StatusMirror` must show the same icon (check it follows `icon_name`
+  changes and the indicator's reparenting).
+- Scrolling on the icon changes the volume and shows the OSD, as stock does.
+- disable(): restore today's stock state (indicator back in place, stock `getIcon()` glyph via
+  `output._updateIcon()` + `stream-updated`, as the override's release already does). Remove
+  every idle/later.
+- Prefs: the "Hide volume icon" row subtitle (`prefsPages.js` Bar group) becomes
+  "The volume slider stays in Quick Settings. A headset icon shows while headphones are connected".
+- Checks: probe step `statusIconGaps` (or a new step listed in `tools/probe/coverage.json`) stubs the
+  output slider's stream/control like the `osds` step's headset case and, with hide on, asserts:
+  headset sink → indicator in `_indicators`, visible, `audio-headset-symbolic`; same while muted;
+  speaker sink → not in `_indicators`; hide off → back with the level glyph. Restore the real
+  stream/control after. Unit test the split helper in `tools/media-widgets-test.js`.
+
+## Rev 3 (2026-11-29, user): muting keeps the headset glyph everywhere
+
+Bug: with headphones or a headset as the output, muting turns the Quick Settings volume slider's
+icon into the speaker with an X (`audio-volume-muted-symbolic`); the volume OSD does the same on a
+mute request. The user wants the headset glyph to stay, as the top bar already does with "Hide
+volume icon" on.
+
+- Rule: while the default sink is headphones/headset (`outputHeadphoneKind()`), every surface that
+  shows the output's icon shows `audio-headset-symbolic` / `audio-headphones-symbolic` whatever the
+  mute state or level: the QS output slider's icon button, the QS toolbar/detail icons that use
+  `getIcon()` (`features/quickSettings.js`, `features/qsDetails.js`), the top-bar volume indicator
+  with "Hide volume icon" on or off, the secondary-bar mirror, and the volume OSD glyph (spec 04).
+  The slider at 0 and the stock "Unmute" icon label still tell the mute state.
+- Speakers, unknown devices and no sink are unchanged (stock level/muted glyphs).
+- `lib/audioIcons.js`: `outputIcon()` drops its mute/zero check, so the `getIcon()` override and
+  `outputHeadphoneIcon()` return the device glyph while muted. The `showOSD()` guard stays (the OSD
+  still picks its kind from the stock `audio-volume-*` name).
+- `features/osd.js` `show()`: a volume request shows the headset glyph when the sink is headphones,
+  also for a mute request (`audio-volume-muted-symbolic`) or level 0; the `stream-updated` watcher
+  agrees, so there's no flash either way. Speakers keep the request glyph.
+- The volume mixer rows (`lib/widgets/volumeMixer.js`) keep their separate mute control's
+  `audio-volume-muted-symbolic`; that button is the mute state, not the device.
+- Hide-volume off with headphones now shows the headset glyph while muted too (Rev 2 said "level
+  glyph when muted"); with speakers it's still the stock level glyph.
+- Checks: update the unit asserts in `tools/media-widgets-test.js` (muted sink → headset from
+  `getIcon()` and `outputHeadphoneIcon()`), the `osds` probe headset case (mute request and level 0
+  with a headset sink → headset glyph; with a speaker sink → muted glyph), and the status-icons
+  probe case (hide off + muted headset → headset glyph; hide off + muted speaker → muted glyph).

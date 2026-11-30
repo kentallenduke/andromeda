@@ -383,7 +383,8 @@ assert(!dialog._timerId, 'stock OpenAsync cannot start a countdown while blocked
 row.button.emit('clicked');
 assert(dialog.cancelled === 1 && main.activated === prompt && !dialog._hasModal,
     'row activation cancels normally and activates the prompt');
-assert([first, second, prompt].every(window => !window.signals.size), 'cancel disconnects blocked window signals');
+assert([first, second, prompt].every(window => !window.signals.size) &&
+    !mainFeature._dialogs.get(dialog).continueUntil, 'row activation clears blocker signals and the continuation');
 cleanup(f);
 
 f = fixture();
@@ -423,7 +424,7 @@ for (const [type, action, label] of [[0, 'sign out', 'Sign out'], [1, 'power off
     // Buttons close the modal before the _confirm wrapper is called.
     dialog.close();
     confirmation = dialog._confirm('ConfirmedLogout');
-    advance(4000);
+    advance(2000);
     await confirmation;
     assert(dialog._andromedaBlocked && !dialog.cancelled && rows(dialog)[0].item.description === 'Unfinished document' &&
         dialog._messageDialogContent.title === `Apps are blocking ${action}` &&
@@ -457,6 +458,89 @@ assert(!dialog._andromedaBlocked && !rows(dialog).length && dialog._timerId && d
     dialog._messageDialogContent.title === 'Sign out?' && dialog.buttonLayout.children[1].label === 'Sign out',
     'last window gone restores default text and restarts the full countdown');
 cleanup(f);
+
+for (const outcome of ['replay', 'empty on show', 'expired', 'expires in idle', 'inhibitor loading',
+    'inhibitor arrives', 'cancel', 'closed', 'disable']) {
+    f = fixture(2);
+    dialog = f.dialog;
+    mainFeature = f.feature;
+    const window = new Window(editor, 'Closing editor');
+    const state = mainFeature._dialogs.get(dialog);
+    const starts = dialog.timerStarts;
+    if (outcome === 'empty on show') {
+        const showBlocked = dialog._andromedaShowBlocked;
+        dialog._andromedaShowBlocked = (...args) => {
+            window.unmanage();
+            showBlocked(...args);
+        };
+    }
+    const confirmArgs = ['ConfirmedReboot'];
+    confirmation = dialog._confirm(...confirmArgs);
+    advance(2000);
+    await confirmation;
+    assert(state.continueUntil === (now + 2000) * 1000 && !dialog._timerId && !dialog.confirmed,
+        `${outcome}: the close attempt keeps the continuation and stops the timer`);
+    let continued = 0;
+    dialog._confirm = (...args) => {
+        assert(args[0] === confirmArgs[0] && !dialog._andromedaBlocked && !dialog._timerId,
+            'the deferred confirmation uses the saved restart signal with no countdown');
+        continued++;
+    };
+    if (outcome === 'expired')
+        advance(2000);
+    else if (outcome === 'expires in idle')
+        advance(1998);
+    if (outcome === 'inhibitor loading')
+        dialog._applications.push({}); // OpenAsync queues the proxy before its row loads.
+    if (outcome !== 'empty on show') {
+        window.unmanage();
+        advance(1);
+    }
+    if (outcome === 'expired') {
+        assert(!state.continueId && !state.continueUntil, 'an expired blocker queues no replay');
+    } else {
+        dialog._startTimer(); // The stock call at the end of OpenAsync.
+        assert(state.continueId && !dialog._applicationSection.list.get_children().length &&
+            !dialog._andromedaBlocked && !continued && !dialog._timerId && dialog.timerStarts === starts,
+            `${outcome}: an empty blocker list queues one idle and skips the countdown during OpenAsync`);
+    }
+    if (outcome === 'inhibitor arrives') {
+        const inhibitor = {GetAppIdSync: () => [editor.get_id()], GetReasonSync: () => ['Saving']};
+        dialog._applications.push(inhibitor);
+        dialog._onInhibitorLoaded(inhibitor);
+    } else if (outcome === 'cancel') {
+        const close = dialog.close;
+        dialog.close = () => dialog._setState(State.CLOSING);
+        dialog.cancel();
+        dialog.close = close;
+        assert(!state.continueId && !state.continueUntil,
+            'Cancel removes the replay immediately while the close animation is still running');
+    } else if (outcome === 'closed') {
+        dialog.close();
+    } else if (outcome === 'disable') {
+        mainFeature.disable();
+    }
+    advance(1);
+    assert(!state.continueId && !state.continueUntil, `${outcome}: no continuation remains after dispatch or cleanup`);
+    if (outcome === 'replay' || outcome === 'empty on show') {
+        assert(continued === 1 && !dialog._timerId && dialog.timerStarts === starts,
+            `${outcome}: the confirmation continues once from the idle`);
+    } else if (['expired', 'expires in idle', 'inhibitor loading', 'disable'].includes(outcome)) {
+        assert(!continued && dialog._timerId && dialog._secondsLeft === 60 && dialog.timerStarts === starts + 1,
+            `${outcome}: the dialog restarts the full countdown`);
+    } else {
+        assert(!continued && !dialog._timerId && dialog.timerStarts === starts &&
+            (outcome !== 'inhibitor arrives' || (dialog._andromedaBlocked && rows(dialog)[0].item.description === 'Saving')),
+        `${outcome}: the dialog skips replay and leaves the countdown stopped`);
+    }
+    if (outcome === 'disable') {
+        dialog._stopTimer();
+        dialog.close();
+        assert(!sources.size && !sessionExit._owners.size, 'disable removes the queued idle');
+    } else {
+        cleanup(f);
+    }
+}
 
 f = fixture();
 dialog = f.dialog;
@@ -525,13 +609,14 @@ assert(dialog._andromedaBlocked && !dialog._timerId && rows(dialog).length === 1
     'an asynchronously loaded stock inhibitor immediately blocks the countdown');
 const inhibited = new Window(editor, 'Draft');
 const savePrompt = new Window(editor, 'Close editor?');
-dialog._andromedaShowBlocked([inhibited, savePrompt], new Set([savePrompt]));
+dialog._andromedaShowBlocked([inhibited, savePrompt], new Set([savePrompt]),
+    {continueUntil: glib.get_monotonic_time() + 4_000_000});
 assert(rows(dialog).length === 1 && rows(dialog)[0].item.description === 'Saving your document',
     'inhibitor and window rows merge by app, with the inhibitor reason taking priority');
 inhibited.unmanage();
 savePrompt.unmanage();
 advance(1);
-assert(rows(dialog).length === 1 && dialog._andromedaBlocked && !dialog._timerId,
+assert(rows(dialog).length === 1 && dialog._andromedaBlocked && !dialog._timerId && !mainFeature._dialogs.get(dialog).continueId,
     'inhibitor remains when its windows disappear');
 rows(dialog)[0].button.emit('clicked');
 assert(editor.activated === 1 && dialog.cancelled === 1, 'an inhibitor-only row cancels and activates the app');

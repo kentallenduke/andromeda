@@ -1656,8 +1656,8 @@ export class WindowTilingFeature {
                 if (source)
                     source = copyRect(source);
             }
-            const wasMaximized = window.get_maximize_flags() !== 0;
-            const originalFrame = zone.snap && (!wasMaximized || zone.preview) ? copyRect(window.get_frame_rect()) : null;
+            const maximizeFlags = window.get_maximize_flags();
+            const originalFrame = zone.snap && (!maximizeFlags || zone.preview) ? copyRect(window.get_frame_rect()) : null;
             const geometry = zone.side === 'full' ? null
                 : requested ?? this._tileGeometry(window, zone.side, zone.monitor, zone.split);
             const desktopPreview = !zone.preview && !zone.snap && !zone.paired && !zone.pendingGeometry && !!source;
@@ -1683,8 +1683,15 @@ export class WindowTilingFeature {
                     this._queueDividers();
                 }
             }
-            if (wasMaximized)
-                hold = await this._resize.unmaximize(window, preview, geometry?.rect);
+            if (maximizeFlags) {
+                let native = null;
+                const column = QUARTERS.includes(zone.side) ? zone.side.split('-')[1] : zone.side;
+                if (maximizeFlags === Meta.MaximizeFlags.BOTH)
+                    native = window.get_work_area_for_monitor(zone.monitor);
+                else if (maximizeFlags === Meta.MaximizeFlags.VERTICAL && HALVES.includes(column))
+                    native = tileRect(window.get_work_area_for_monitor(zone.monitor), column);
+                hold = await this._resize.unmaximize(window, preview, geometry?.rect, native);
+            }
             if (hold === false || hold?.cancelled || !valid() || window.get_maximize_flags() !== 0)
                 return;
             if (zone.pendingGeometry) {
