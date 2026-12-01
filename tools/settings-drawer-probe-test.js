@@ -7,11 +7,11 @@ const read = name => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
 const method = (source, name) => source.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0];
 const drawerSource = read('features/appDrawer.js');
 const taskbarSource = read('features/taskbar.js');
-const rebuildSignals = method(taskbarSource, 'enable').match(/^        const rebuild = \(\) => \{[\s\S]*?(?=^        connectShellStyle)/m)[0];
+const rebuildSignals = method(taskbarSource, 'enable').match(/^        let alignmentOrigins = null;[\s\S]*?(?=^        connectShellStyle)/m)[0];
 const probe = read('tools/probe/probe-ext/extension.js').split('async function settingsDrawer(ext, check) {')[1];
 const openSource = probe.match(/^    const openDrawer = async \(\) => \{[\s\S]*?^    };/m)[0];
 const main = {sessionMode: {currentMode: 'user'},
-    layoutManager: {primaryIndex: 0, monitors: [{}], findIndexForActor: () => 0, panelBox: {connectObject() {}}}};
+    layoutManager: {primaryIndex: 0, monitors: [{index: 0}], findIndexForActor: () => 0, panelBox: {connectObject() {}}}};
 const Drawer = new Function('Main', `return class {
     ${method(drawerSource, 'open')}
     ${method(drawerSource, 'close')}
@@ -24,9 +24,10 @@ const Drawer = new Function('Main', `return class {
 };`)(main);
 const {taskbarEdge} = new Function(`${read('lib/taskbarGeometry.js').replace(/^export /gm, '')}\nreturn {taskbarEdge};`)();
 class Bar {
-    constructor(owner) {
+    constructor(owner, _monitor, origin) {
         this._edgeName = taskbarEdge(owner._settings);
         this._centered = owner._settings.get_boolean('taskbar-centered');
+        this.origin = origin;
         this.launcher = {bar: this};
     }
     destroy() { this.destroyed = true; }
@@ -42,19 +43,23 @@ const laters = {
         assert.fail('the scheduled callback clears its later before rebuilding');
     },
 };
-const Taskbar = new Function('Main', 'Taskbar', 'taskbarEdge', 'Shell', 'global', 'Meta', 'GLib', `return class {
-    connectRebuildSignals() {
-        ${rebuildSignals}
-    }
-    ${method(taskbarSource, '_rebuild')}
-};`)(main, Bar, taskbarEdge, {AppState: {RUNNING: 1}}, {compositor: {get_laters: () => laters}},
+const Taskbar = new Function('Main', 'Taskbar', 'taskbarEdge', 'Shell', 'global', 'Meta', 'GLib', `
+    const St = {Settings: {get: () => ({enable_animations: true})}, ReducedMotion: {REDUCE: 1}};
+    const ALIGNMENT_DURATION = 500, motionTime = ms => ms, adjustAnimationTime = ms => ms;
+    return class {
+        connectRebuildSignals() {
+            ${rebuildSignals}
+        }
+        ${method(taskbarSource, '_rebuild')}
+    };
+`)(main, Bar, taskbarEdge, {AppState: {RUNNING: 1}}, {compositor: {get_laters: () => laters}},
     {LaterType: {BEFORE_REDRAW: 0}}, {SOURCE_REMOVE: false});
 
 async function test() {
     for (const [before, after, wasCentered = true, alignments = []] of [
         ['left', 'bottom'], ['bottom', 'left'], ['right', 'bottom'], ['bottom', 'right'],
         ['bottom', 'bottom', true, [false]], ['right', 'right', false, [true]],
-        ['bottom', 'bottom', true, [false, true]],
+        ['bottom', 'bottom', true, [false, true]], ['bottom', 'left', true, [false]],
     ]) {
         const drawer = new Drawer();
         const actor = {visible: true, hide() { this.visible = false; }, get mapped() { return this.visible; }};
@@ -73,6 +78,7 @@ async function test() {
         const taskbar = new Taskbar();
         const handlers = new Map();
         let edge = before, centered = wasCentered;
+        const origin = {start: 132, length: 200, rtl: false};
         Object.assign(taskbar, {
             _rebuildLater: 0, _alignmentChangePending: false,
             _settings: {
@@ -83,7 +89,7 @@ async function test() {
                         handlers.set(args[i], args[i + 1]);
                 },
             },
-            _bars: [{_edgeName: before, _centered: wasCentered, destroy() {
+            _bars: [{_edgeName: before, _centered: wasCentered, monitorIndex: 0, _alignmentOrigin: () => origin, destroy() {
                 assert(!drawer.isOpen, 'drawer closes before the old launcher is destroyed');
                 this.destroyed = true;
             }}],
@@ -124,6 +130,7 @@ async function test() {
         assert.equal(drawer._resultRows.get('quick-settings:bluetooth'), row);
         assert(oldBar.destroyed);
         assert.equal(taskbar._bars[0]._centered, centered);
+        assert.equal(taskbar._bars[0].origin, before === after && wasCentered !== centered ? origin : undefined);
 
         // Repeat the same pending change with the real probe helper.
         actor.visible = drawer.isOpen = true;

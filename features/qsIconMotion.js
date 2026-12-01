@@ -368,13 +368,6 @@ export class QSIconMotionFeature {
         Main.panel.connectObject('notify::mapped', queue, 'notify::opacity', queue,
             'notify::translation-y', queue, this);
         global.display?.connectObject('in-fullscreen-changed', queue, this);
-        this._panel.connectObject('menu-set', () => {
-            this._topBarMenu?.disconnectObject(this);
-            const menu = this._panel.menu;
-            this._topBarMenu = menu === this._menu ? null : menu;
-            this._topBarMenu?.connectObject('open-state-changed', queue, this);
-            queue();
-        }, this);
         const records = this._topBarRecords;
         const ready = () => {
             if (this._enabled && this._topBarRecords === records)
@@ -624,8 +617,7 @@ export class QSIconMotionFeature {
 
     _canPlayTopBar() {
         return this._enabled && this._topBarReady && !this._settleTopBar && !Main.layoutManager._startingUp &&
-            Main.sessionMode.currentMode === 'user' && canAnimateChip() && this._motion.slow_down_factor > 0 &&
-            !this._panel.menu.isOpen && !this._shadeClosing;
+            Main.sessionMode.currentMode === 'user' && canAnimateChip() && this._motion.slow_down_factor > 0;
     }
 
     _syncTopBar() {
@@ -806,31 +798,28 @@ export class QSIconMotionFeature {
         const record = this._focusRecord(container);
         const icon = record?.icon;
         const button = record?.button;
-        if (!button || !icon?.get_stage())
+        const slotBox = container.get_parent();
+        if (!button || !icon?.get_stage() || !slotBox)
             return null;
-        const {uiGroup} = Main.layoutManager;
-        let x = 0, y = 0, glyphOffset;
+        let x = 0, y = 0;
         const {allocation: glyph} = icon;
-        for (let actor = icon; actor !== uiGroup; actor = actor.get_parent()) {
+        for (let actor = icon; actor !== button; actor = actor.get_parent()) {
             if (!actor)
                 return null;
-            if (actor === button)
-                glyphOffset = {x, y};
             x += actor.allocation.x1 + actor.translation_x;
             y += actor.allocation.y1 + actor.translation_y;
         }
         const width = Math.round(button.allocation.get_width());
         const height = Math.round(button.allocation.get_height());
-        const opacity = Math.ceil(icon.get_paint_opacity() * 255 / uiGroup.get_paint_opacity());
-        if (glyphOffset && opacity && width > 0 && height > 0) {
-            const center = {x: glyphOffset.x + glyph.get_width() / 2, y: glyphOffset.y + glyph.get_height() / 2};
-            return this._makeTopBarLeave(record, {x: x - glyphOffset.x, y: y - glyphOffset.y,
-                width, height, opacity, center}, queue);
+        const opacity = Math.ceil(icon.get_paint_opacity() * 255 / slotBox.get_paint_opacity());
+        if (opacity && width > 0 && height > 0) {
+            const center = {x: x + glyph.get_width() / 2, y: y + glyph.get_height() / 2};
+            return this._makeTopBarLeave(record, {opacity, center}, queue, slotBox);
         }
         return null;
     }
 
-    _makeTopBarLeave(record, bounds, queue) {
+    _makeTopBarLeave(record, bounds, queue, slotBox = null) {
         if (!this._canPlayTopBar() || Main.layoutManager.primaryMonitor?.inFullscreen ||
             !record.icon || !record.view.area || !record.source || !this._readTopBarIcon(record))
             return null;
@@ -844,14 +833,18 @@ export class QSIconMotionFeature {
         let frame = displayed;
         const {uiGroup, panelBox} = Main.layoutManager;
         const color = icon.get_theme_node().get_foreground_color();
-        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         const {center} = bounds;
-        const width = center ? bounds.width : Math.max(bounds.width, 44 * scale);
-        const height = center ? bounds.height : Math.max(bounds.height, 44 * scale);
+        let fixedBounds;
+        if (!slotBox) {
+            const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+            const width = Math.max(bounds.width, 44 * scale);
+            const height = Math.max(bounds.height, 44 * scale);
+            fixedBounds = {x: Math.round(bounds.x + (bounds.width - width) / 2),
+                y: Math.round(bounds.y + (bounds.height - height) / 2), width, height};
+        }
         const opacity = Math.round(bounds.opacity * (displayed?.opacity ?? view.area.opacity) / 255);
         const area = stable(new St.DrawingArea({reactive: false, opacity, accessible_role: Atk.Role.REDUNDANT_OBJECT,
-            x: Math.round(bounds.x + (bounds.width - width) / 2),
-            y: Math.round(bounds.y + (bounds.height - height) / 2), width, height}));
+            ...fixedBounds}));
         const leave = record.leave = {area, holding: false, to};
         let timeline;
         area.connectObject('repaint', () => paintMotionArea(area, definition, frame, color, center),
@@ -867,7 +860,12 @@ export class QSIconMotionFeature {
             }, leave);
         icon.connectObject('destroy', () => area.destroy(), leave);
         view.stop();
-        uiGroup.insert_child_above(area, panelBox);
+        if (slotBox) {
+            area._andromedaPanelLeaveCopy = true;
+            slotBox.add_child(area);
+        } else {
+            uiGroup.insert_child_above(area, panelBox);
+        }
         area.queue_repaint();
         leave.play = (start, end) => {
             stopMotionTimeline(timeline, leave);
@@ -1073,14 +1071,12 @@ export class QSIconMotionFeature {
         this._idle = 0;
         this._menu._grid.disconnectObject(this);
         this._menu.disconnectObject(this);
-        this._topBarMenu?.disconnectObject(this);
-        this._topBarMenu = null;
         this._motion.disconnectObject(this);
         this._rightBox?.disconnectObject(this);
         this._rightBox = null;
         this._statusRow?.disconnectObject(this);
         this._statusRow = null;
-        for (const source of [Main.panel, Main.layoutManager, Main.sessionMode, global.display, this._panel]) {
+        for (const source of [Main.panel, Main.layoutManager, Main.sessionMode, global.display]) {
             if (!isDisposed(source))
                 source.disconnectObject(this);
         }

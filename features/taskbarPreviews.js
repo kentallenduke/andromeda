@@ -105,6 +105,8 @@ class TaskbarPreviews extends St.BoxLayout {
     showFor(button, windows, getWindows, {pinned = false, keyboard = false} = {}) {
         if (this._destroyed || (this._pinned && !pinned) || !Main.layoutManager.monitors[button._bar.monitorIndex])
             return;
+        if (pinned || keyboard)
+            button._bar._finishAlignmentSlide();
         const side = button._bar._side;
         const flow = side ? 'translation_y' : 'translation_x';
         const wasVisible = this.visible;
@@ -389,7 +391,7 @@ class TaskbarPreviews extends St.BoxLayout {
             node.get_border_width(St.Side.LEFT) + node.get_border_width(St.Side.RIGHT);
         const height = contentHeight + node.get_vertical_padding() +
             node.get_border_width(St.Side.TOP) + node.get_border_width(St.Side.BOTTOM);
-        const [x, y] = this._button.get_transformed_position();
+        const [x, y] = bar._restingButtonPosition(this._button);
         const inset = 8 * scale;
         let left = Math.round(Math.clamp(x + this._button.width / 2 - width / 2,
             monitor.x + inset, monitor.x + monitor.width - width - inset));

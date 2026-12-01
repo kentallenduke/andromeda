@@ -1,15 +1,40 @@
 // Run with: gjs -m tools/login-grid-test.js
-import {loginBackTarget, loginGridColumns, loginGridGeometry, loginGridKeyTarget, loginGridSlideOffset,
-    loginPages, loginRepack} from '../lib/loginGrid.js';
+import Gio from 'gi://Gio';
+import Pango from 'gi://Pango';
+import PangoCairo from 'gi://PangoCairo';
+
+import {loginBackTarget, loginGridColumns, loginGridFitsWide, loginGridGeometry, loginGridKeyTarget, loginGridMetrics,
+    loginGridSlideOffset, loginPages, loginRepack} from '../lib/loginGrid.js';
 
 function assert(condition, message) {
     if (!condition)
         throw new Error(message);
 }
 
+assert(!loginGridFitsWide({width: 1920, height: 1080}, 2), '1920x1080 at scale 2 uses the compact grid');
+assert(loginGridFitsWide({width: 2560, height: 1440}, 1), '2560x1440 at scale 1 uses the wide grid');
+assert(!loginGridFitsWide({width: 3200, height: 1799}, 2), 'wide grid requires enough height at scale 2');
+assert(!loginGridFitsWide({width: 3199, height: 1800}, 2), 'wide grid requires enough width at scale 2');
+assert(loginGridFitsWide({width: 3200, height: 1800}, 2), 'wide grid accepts both thresholds at scale 2');
+
 for (const scale of [1, 2]) {
     for (const [width, expected] of [[500, 3], [761, 3], [762, 4], [800, 4], [913, 4], [914, 5], [1536, 5]])
-        assert(loginGridColumns(width * scale, scale) === expected, `columns at width ${width} and scale ${scale}`);
+        assert(loginGridColumns(width * scale, scale, false) === expected, `sheet columns at width ${width} and scale ${scale}`);
+    for (const width of [800, 1600, 2560])
+        assert(loginGridColumns(width * scale, scale, true) === 5, `wide columns at width ${width} and scale ${scale}`);
+}
+
+const modes = [
+    {wide: false, widths: [700, 800, 1027], small: [200, 38], many: [130, 22], rowGap: 32, arrowGap: 24, dotsGap: 24, dotSpacing: 8},
+    {wide: true, widths: [1600, 2560], small: [280, 40], many: [200, 40], rowGap: 48, arrowGap: 40, dotsGap: 40, dotSpacing: 12},
+];
+for (const {wide, small, many, rowGap, arrowGap, dotsGap, dotSpacing} of modes) {
+    for (const [isMany, [slot, gap]] of [[false, small], [true, many]]) {
+        const expected = {slot, gap, rowGap, arrowGap, arrowMargin: 24, dotsGap, dotSpacing};
+        const metrics = loginGridMetrics(isMany, wide);
+        assert(Object.entries(expected).every(([key, value]) => metrics[key] === value),
+            `grid metrics for many=${isMany}, wide=${wide}`);
+    }
 }
 
 const items14 = Array.from({length: 14}, (_, i) => i);
@@ -38,42 +63,49 @@ for (const [count, expected] of [[0, []], [1, [1]], [3, [3]], [9, [9]], [14, [10
     const pages = loginPages(items, 5);
     assert(pages.map(page => page.length).join() === expected.join(), `page sizes for ${count}`);
     assert(pages.flat().join() === items.join(), 'page order must match stock');
-    for (const scale of [1, 2]) {
-        for (const textScale of [1, 1.5, 2]) {
-            for (const rtl of [false, true]) {
-                for (const logicalWidth of [700, 800, 1027]) {
-                    const width = logicalWidth * scale, height = 671 * scale;
-                    const columns = loginGridColumns(width, scale);
-                    const many = items.length >= 4;
-                    for (const page of loginPages(items, columns)) {
-                        const avatar = (many ? 120 : 190) * scale;
-                        const heights = page.map((_, i) => avatar + Math.round((24 + i % 2) * scale * textScale));
-                        const {bounds, slots} = loginGridGeometry(heights, width, height, scale, many, rtl, columns);
-                        const extras = page.map((_, i) => i % columns === 0 ? 8 * scale : 0);
-                        const withIndicator = loginGridGeometry(heights, width, height, scale, many, rtl, columns, extras);
-                        assert(JSON.stringify(withIndicator.bounds) === JSON.stringify(bounds), 'indicator leaves block bounds unchanged');
-                        assert(withIndicator.slots.every((slot, i) => slot.x === slots[i].x && slot.y === slots[i].y &&
-                            slot.width === slots[i].width && slot.height === slots[i].height + extras[i]),
-                        'indicator extends only its own slot');
-                        assert(Math.abs(bounds.y + bounds.height / 2 - height / 2) <= 0.5, 'block center at each scale');
-                        const rows = [...new Set(slots.map(slot => slot.y))];
-                        assert(rows.length === Math.ceil(page.length / columns), 'row count follows the column count');
-                        const first = slots.filter(slot => slot.y === rows[0]);
-                        if (rows.length === 2)
-                            assert(rows[1] + 5 * scale - rows[0] - Math.max(...first.map(slot => slot.height)) === 32 * scale, 'row gap');
-                        assert(rows[0] === bounds.y - 5 * scale, 'center the face rather than the focus ring');
-                        for (const y of rows) {
-                            const row = slots.filter(slot => slot.y === y);
-                            const left = rtl ? row.at(-1) : row[0], right = rtl ? row[0] : row.at(-1);
-                            assert(Math.abs((left.x + right.x + right.width) / 2 - width / 2) <= 0.5, 'each row centers');
-                            for (const [i, slot] of row.entries()) {
-                                assert(slot.width === avatar + 10 * scale, 'slot contains face plus focus ring');
-                                if (i)
-                                    assert(Math.abs(slot.x - row[i - 1].x) - avatar === (many ? 32 : 48) * scale, 'face gap');
-                            }
-                        }
-                    }
-                }
+    for (const mode of modes) {
+        for (const scale of [1, 2])
+            for (const textScale of [1, 1.5, 2])
+                for (const rtl of [false, true])
+                    for (const logicalWidth of mode.widths)
+                        for (const page of loginPages(items, loginGridColumns(logicalWidth * scale, scale, mode.wide)))
+                            checkGeometry(page, count, logicalWidth, scale, textScale, rtl, mode);
+    }
+}
+
+function checkGeometry(page, count, logicalWidth, scale, textScale, rtl, mode) {
+    const many = count >= 4;
+    const metrics = loginGridMetrics(many, mode.wide);
+    const [slotWidth, gap] = many ? mode.many : mode.small;
+    const width = logicalWidth * scale, height = (mode.wide ? 901 : 671) * scale;
+    const columns = loginGridColumns(width, scale, mode.wide);
+    const avatar = many ? 120 : 190;
+    const heights = page.map((_, i) => avatar * scale + Math.round((i === 0 ? 48 : 24) * scale * textScale));
+    const {bounds, slots} = loginGridGeometry(heights, width, height, scale, metrics, rtl, columns);
+    const extras = page.map((_, i) => i % columns === 0 ? 8 * scale : 0);
+    const withIndicator = loginGridGeometry(heights, width, height, scale, metrics, rtl, columns, extras);
+    assert(JSON.stringify(withIndicator.bounds) === JSON.stringify(bounds), 'indicator leaves block bounds unchanged');
+    assert(withIndicator.slots.every((slot, i) => slot.x === slots[i].x && slot.y === slots[i].y &&
+        slot.width === slots[i].width && slot.height === slots[i].height + extras[i]),
+    'indicator extends only its own slot');
+    assert(Math.abs(bounds.y + bounds.height / 2 - height / 2) <= 0.5 &&
+        Math.abs(bounds.x + bounds.width / 2 - width / 2) <= 0.5, 'block center at each scale');
+    const rows = [...new Set(slots.map(slot => slot.y))];
+    assert(rows.length === Math.ceil(page.length / columns), 'row count follows the column count');
+    if (rows.length === 2) {
+        const first = slots.filter(slot => slot.y === rows[0]);
+        assert(rows[1] + 5 * scale - rows[0] - Math.max(...first.map(slot => slot.height)) === mode.rowGap * scale, 'row gap');
+    }
+    assert(rows[0] === bounds.y - 5 * scale, 'center the face rather than the focus ring');
+    for (const y of rows) {
+        const row = slots.filter(slot => slot.y === y);
+        const left = rtl ? row.at(-1) : row[0], right = rtl ? row[0] : row.at(-1);
+        assert(Math.abs((left.x + right.x + right.width) / 2 - width / 2) <= 0.5, 'each row centers');
+        for (const [i, slot] of row.entries()) {
+            assert(slot.width === slotWidth * scale, 'slot width follows the layout mode');
+            if (i) {
+                const step = (slot.x - row[i - 1].x) * (rtl ? -1 : 1);
+                assert(step - avatar * scale === (slotWidth + gap - avatar) * scale, 'face gap and reading order');
             }
         }
     }
@@ -109,4 +141,44 @@ for (const [page, several, selected, expected] of [
 ])
     assert(loginBackTarget(page, several, selected) === expected, `Back from ${page}, several=${several}, selected=${selected}`);
 
-print('Login grid: width, page splits, centering, gaps, scales, slides, keyboard targets in LTR/RTL, and Back targets PASS');
+// Use the real Pango height calculation without loading St or starting Shell.
+const layoutFile = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent()
+    .resolve_relative_path('lib/textLayout.js');
+const layoutSource = new TextDecoder().decode(layoutFile.load_contents(null)[1]);
+const heightSource = layoutSource.split('export function wholeLineHeight')[1].split('export const TextRow')[0];
+const wholeLineHeight = new Function('Pango', `return function wholeLineHeight${heightSource}`)(Pango);
+const name = 'ኃይለ ሥላሴ ተፈሪ መኮንን ወልደ ሚካኤል';
+const context = PangoCairo.FontMap.get_default().create_context();
+const font = Pango.FontDescription.from_string('Adwaita Sans');
+font.set_absolute_size(15 * 96 / 72 * 1.5 * Pango.SCALE);
+const width = 130;
+for (const scale of [1, 2]) {
+    const createLayout = text => {
+        const layout = Pango.Layout.new(context);
+        layout.set_text(text, -1);
+        return layout;
+    };
+    const label = {text: name, get_theme_node: () => ({get_font: () => font}),
+        clutter_text: {get_resource_scale: () => scale, create_pango_layout: createLayout}};
+    const height = wholeLineHeight(label, width, Infinity, 2, Pango.WrapMode.WORD_CHAR, Pango.EllipsizeMode.END);
+    assert(wholeLineHeight(label, width, height, 2, Pango.WrapMode.WORD_CHAR, Pango.EllipsizeMode.END) === height,
+        'the preferred height fits the allocation budget');
+
+    // ClutterText uses the allocated size in render pixels for wrap + ellipsis.
+    const painted = createLayout(name);
+    const attrs = new Pango.AttrList();
+    attrs.insert(Pango.attr_scale_new(scale));
+    painted.set_attributes(attrs);
+    painted.set_font_description(font);
+    painted.set_wrap(Pango.WrapMode.WORD_CHAR);
+    painted.set_ellipsize(Pango.EllipsizeMode.END);
+    painted.set_width(Math.round(width * scale) * Pango.SCALE);
+    painted.set_height(Math.round(height * scale) * Pango.SCALE);
+    assert(painted.get_line_count() === 2 && painted.is_ellipsized(),
+        `Ethiopic name paints two lines at ${width} px, text scale 1.5 and resource scale ${scale} (height ${height})`);
+    const [ink, logical] = painted.get_extents();
+    assert(Math.max(ink.y + ink.height, logical.y + logical.height) <= painted.get_height(),
+        'both lines fit inside the allocated height');
+}
+
+print('Login grid: geometry, paging, navigation, Back targets and tall-script wrapping PASS');

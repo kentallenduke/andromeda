@@ -6,6 +6,7 @@ import Shell from 'gi://Shell';
 import Gdm from 'gi://Gdm';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
+import Pango from 'gi://Pango';
 import St from 'gi://St';
 import Gettext from 'gettext';
 
@@ -38,8 +39,9 @@ import {addWallpaperBlur, removeWallpaperBlur} from '../lib/wallpaperBlur.js';
 import {PowerSaverWatch} from '../lib/powerSaver.js';
 import {motionTime, easeActor, easeAdjustment, EMPHASIZED_DECELERATE,
     STANDARD_ACCELERATE, STANDARD_DECELERATE} from '../lib/motion.js';
-import {loginBackTarget, loginGridColumns, loginGridGeometry, loginGridKeyTarget, loginGridSlideOffset,
-    loginRepack, PAGE_ARROW_SIZE, PAGE_ARROW_GAP, PAGE_ARROW_MARGIN} from '../lib/loginGrid.js';
+import {loginBackTarget, loginGridColumns, loginGridFitsWide, loginGridGeometry, loginGridKeyTarget, loginGridMetrics,
+    loginGridSlideOffset, loginRepack, PAGE_ARROW_SIZE, PAGE_DOT_SIZE} from '../lib/loginGrid.js';
+import {wholeLineHeight} from '../lib/textLayout.js';
 
 const shellText = text => Gettext.dgettext('gnome-shell', text);
 const PANEL_LIGHT = 'chromeos-status-bar-light';
@@ -116,6 +118,25 @@ class UserSelectionLayout extends Clutter.LayoutManager {
             login._allocateSelection(width, height);
     }
 }
+
+const LoginNameLabel = GObject.registerClass(
+class LoginNameLabel extends St.Label {
+    vfunc_get_preferred_height(width) {
+        const node = this.get_theme_node();
+        const height = wholeLineHeight(this, node.adjust_for_width(width), Infinity, 2,
+            Pango.WrapMode.WORD_CHAR, Pango.EllipsizeMode.END);
+        return node.adjust_preferred_height(height, height);
+    }
+
+    vfunc_allocate(box) {
+        this.set_allocation(box);
+        const content = this.get_theme_node().get_content_box(box);
+        const height = wholeLineHeight(this, content.get_width(), content.get_height(), 2,
+            Pango.WrapMode.WORD_CHAR, Pango.EllipsizeMode.END);
+        content.y2 = content.y1 + height;
+        this.clutter_text.allocate(content);
+    }
+});
 
 // A stock LoginDialog with new allocations and decoration. No verifier or PAM calls live here.
 export class LoginScreen {
@@ -507,7 +528,7 @@ export class LoginScreen {
     _syncGrid() {
         const items = this._grid.get_children();
         const width = this._gridWidth ?? Main.layoutManager.primaryMonitor?.width ?? global.stage.width;
-        const columns = loginGridColumns(width, scale());
+        const columns = loginGridColumns(width, scale(), this._wideGrid);
         const oldItems = this._pages.flat();
         if (!this._gridDirty && columns === this._gridColumns && items.length === oldItems.length &&
             items.every((item, i) => item === oldItems[i]))
@@ -573,10 +594,11 @@ export class LoginScreen {
         const bounds = this._gridBounds;
         if (!bounds)
             return;
+        const metrics = loginGridMetrics(this._manyUsers, this._wideGrid);
         const rtl = this._grid.get_text_direction() === Clutter.TextDirection.RTL;
         const arrowSize = PAGE_ARROW_SIZE * s;
-        const arrowGap = PAGE_ARROW_GAP * s;
-        const arrowMargin = PAGE_ARROW_MARGIN * s;
+        const arrowGap = metrics.arrowGap * s;
+        const arrowMargin = metrics.arrowMargin * s;
         for (const [i, arrow] of this._pageArrows.entries()) {
             if (!arrow.visible)
                 continue;
@@ -586,21 +608,23 @@ export class LoginScreen {
             allocate(arrow, x, Math.round(bounds.y + (bounds.height - arrowSize) / 2), arrowSize, arrowSize);
         }
         if (this._pageDots.visible) {
-            const dots = this._pageDots.get_children();
-            const w = (16 * dots.length - 8) * s;
-            allocate(this._pageDots, Math.round((width - w) / 2), bounds.y + bounds.height + 24 * s, w, 8 * s);
+            const dotCount = this._pageDots.get_n_children();
+            const w = ((PAGE_DOT_SIZE + metrics.dotSpacing) * dotCount - metrics.dotSpacing) * s;
+            allocate(this._pageDots, Math.round((width - w) / 2), bounds.y + bounds.height + metrics.dotsGap * s,
+                w, PAGE_DOT_SIZE * s);
         }
     }
 
     _allocateGrid(width, height) {
         const s = scale();
         const rtl = this._grid.get_text_direction() === Clutter.TextDirection.RTL;
-        const itemWidth = (this._manyUsers ? 130 : 200) * s;
+        const metrics = loginGridMetrics(this._manyUsers, this._wideGrid);
+        const itemWidth = metrics.slot * s;
         this._gridSlots = new Map();
         this._gridBounds = null;
         const itemsInOrder = this._grid.get_children();
         const children = new Set(itemsInOrder);
-        const columns = loginGridColumns(width, s);
+        const columns = loginGridColumns(width, s, this._wideGrid);
         const repacked = columns !== this._gridColumns
             ? loginRepack(itemsInOrder, columns, this._gridPage, this._gridAnchor(children)) : null;
         const currentPage = repacked?.page ?? this._gridPage;
@@ -616,7 +640,7 @@ export class LoginScreen {
                 return indicator.visible ? Math.ceil(indicator.get_preferred_height(itemWidth)[1]) : 0;
             });
             const heights = items.map((item, i) => Math.ceil(item.get_preferred_height(itemWidth)[1]) - extras[i]);
-            const {bounds, slots} = loginGridGeometry(heights, width, height, s, this._manyUsers, rtl, columns, extras);
+            const {bounds, slots} = loginGridGeometry(heights, width, height, s, metrics, rtl, columns, extras);
             if (page === currentPage)
                 this._gridBounds = bounds;
             const offset = (page - currentPage) * width * (rtl ? -1 : 1);
@@ -863,8 +887,15 @@ export class LoginScreen {
             this._finishUsersFade();
             this._finishPageSlide();
             const {primaryMonitor} = Main.layoutManager;
-            sizeCurtain(this._curtain, primaryMonitor, scale());
+            const s = scale();
+            sizeCurtain(this._curtain, primaryMonitor, s);
             syncBouncerCard(this._card, primaryMonitor, this._noBlur);
+            const wide = !!this._card._geometry && loginGridFitsWide(primaryMonitor, s);
+            if (this._wideGrid !== wide) {
+                this._wideGrid = wide;
+                setClass(dialog, 'andromeda-login-wide', wide);
+                dialog.queue_relayout();
+            }
             this._syncSceneBlur();
             syncCurtainVeil(this._veil, this._sceneChange?.outgoingPalette ?? this.theme.palette, this._card._geometry);
             // Let a sheet-to-card resize hand the banner back at its current opacity.
@@ -1855,8 +1886,9 @@ export class LoginScreen {
         const clone = new Clutter.Clone({source});
         Object.assign(transition, {clone, from, to, target});
         dialog.insert_child_below(clone, this.backButton);
-        const controls = [prompt._inputWell, prompt._userWell.child._label,
-            this.backButton, this.signInButton, this._card];
+        const widget = prompt._userWell.child;
+        const nameLabel = this._promptUsers.get(widget)?.labelActor ?? widget._label;
+        const controls = [prompt._inputWell, nameLabel, this.backButton, this.signInButton, this._card];
         for (const actor of [source, target, ...controls])
             transition.faded.push([actor, actor.opacity]);
         source.opacity = target.opacity = 0;
@@ -2315,13 +2347,23 @@ export class LoginScreen {
             return;
         const widget = item._userWidget;
         const avatar = widget._avatar;
-        const labels = [widget._label, widget._label._realNameLabel, widget._label._userNameLabel];
+        const stockLabel = widget._label;
+        const nameLabel = new LoginNameLabel({style_class: 'user-widget-label', x_expand: true});
+        nameLabel.clutter_text.set({line_wrap: true, line_wrap_mode: Pango.WrapMode.WORD_CHAR,
+            ellipsize: Pango.EllipsizeMode.END});
         const saved = {orientation: widget.orientation, style_class: widget.style_class,
             x_expand: item.x_expand, x_align: item.x_align, widgetAlign: widget.x_align,
-            labels: labels.map(label => [label, {x_align: label.x_align, x_expand: label.x_expand}])};
+            nameLabel, restoreLabelAccessible: holdStable(stockLabel)};
         this._items.set(item, saved);
         const user = item.user;
-        user.connectObject('changed', () => this.queueSync(), this);
+        const syncName = () => {
+            nameLabel.text = user.is_loaded ? user.get_real_name() || user.get_user_name() : '';
+        };
+        syncName();
+        user.connectObject('changed', () => {
+            syncName();
+            this.queueSync();
+        }, 'notify::is-loaded', syncName, this);
         item.connectObject('destroy', () => {
             user.disconnectObject(this);
             this._items.delete(item);
@@ -2334,11 +2376,11 @@ export class LoginScreen {
         widget.orientation = Clutter.Orientation.VERTICAL;
         widget.style_class = 'user-widget vertical';
         widget.x_align = Clutter.ActorAlign.FILL;
-        widget._label.set({x_align: Clutter.ActorAlign.FILL, x_expand: true});
-        for (const label of labels.slice(1))
-            label.set({x_align: Clutter.ActorAlign.CENTER, x_expand: true});
+        stockLabel.hide();
+        widget.insert_child_at_index(nameLabel, widget.get_children().indexOf(stockLabel));
+        item.label_actor = nameLabel;
         this._dressAvatar(avatar);
-        // The 200px ring encloses the 190px avatar; 38px between rings gives 48px between faces.
+        // Center the ring inside the slot so narrower faces stay centered in wide slots.
         const index = widget.get_children().indexOf(avatar);
         widget.remove_child(avatar);
         const ring = new St.Bin({style_class: 'andromeda-login-avatar-ring', child: avatar,
@@ -2761,14 +2803,17 @@ export class LoginScreen {
             widget.orientation = saved.orientation;
             widget.style_class = saved.style_class;
             widget.x_align = saved.widgetAlign;
-            for (const [label, props] of saved.labels)
-                label.set(props);
+            widget._label.show();
+            item.label_actor = widget.label_actor;
+            destroyFromStockParent(saved.nameLabel);
+            saved.restoreLabelAccessible();
             item.x_expand = saved.x_expand;
             item.x_align = saved.x_align;
         }
         dialog.remove_style_class_name('andromeda-login');
         dialog.remove_style_class_name('andromeda-login-light');
         dialog.remove_style_class_name('andromeda-login-many');
+        dialog.remove_style_class_name('andromeda-login-wide');
         dialog._bottomButtonGroup.style = this._bottomStyle;
         dialog.style = this._style;
         this._restoreUserGrid();

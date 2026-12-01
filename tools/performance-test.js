@@ -9,7 +9,8 @@ import GObject from 'gi://GObject';
 import {deleteFile, identity, identitySync, io, RELOAD_ICON_THEME, isChromiumWindowClass, reloadIconThemeText,
     parseReloadIconTheme, readReloadIconTheme, writeReloadIconTheme, restoreReloadIconTheme,
     removeReloadIconTheme} from '../lib/appColors.js';
-import {tintAdwaitaSvg} from '../lib/adwaitaTint.js';
+import {tintAdwaitaSvg, tintAppColorSvg} from '../lib/adwaitaTint.js';
+import {ABOUT_ICON_PATH, setAppColorIconSessionCheck, syncAppColorIcons, SETTINGS_ICON_PATH} from '../lib/appColorIcons.js';
 import {ADWAITA_TINT_MARKER} from '../lib/adwaitaTintMarker.js';
 import {WINDOW_FILE, RESTORE_FILE, gtk3WindowCss, gtk4WindowCss, restoreGlyphSvg} from '../lib/appWindowShape.js';
 import {Hct} from '../lib/material-color-utilities/hct/hct.js';
@@ -90,10 +91,11 @@ const loaderSource = extensionSource.replace(/^import[\s\S]*?;\n/gmu, '')
         'let runtimeError = null;\nlet greeterCoverModule = {createGreeterCover};\n' +
         'let runtime = {DesktopStartup, wallpaperBlur, SessionCleanup, sessionExit, ' +
         'PowerSaverWatch, PowerSaverAnimations, WindowMenuAnchor, UnifiedMenus, batteryModel, clearBlurSurfaces, clearWallpaperCache, ' +
-        'createGreeterCover, restoreDesksSettings, syncFilesComputer, trackHiddenPlayerWindows() {}, untrackHiddenPlayerWindows() {}};\n')
+        'createGreeterCover, restoreDesksSettings, syncFilesComputer, trackHiddenPlayerWindows() {}, untrackHiddenPlayerWindows() {}, ' +
+        'setAppColorIconSessionCheck() {}, queueStockAppColorIcons: async () => {}, IconThemeReload, removeReloadIconTheme};\n')
     .replace('export default class Andromeda', 'return class Andromeda')
     .replace('import(`./features/${path}`)', 'loadFeature(path)');
-function loaderFixture(mode, cover = null) {
+function loaderFixture(mode, cover = null, IconThemeReload = null) {
     const requests = [];
     const enabled = [];
     const disabled = [];
@@ -128,11 +130,12 @@ function loaderFixture(mode, cover = null) {
         'clearBlurSurfaces', 'clearWallpaperCache', 'PowerSaverWatch', 'PowerSaverAnimations', 'sessionExit', 'DesktopStartup', 'WindowMenuAnchor', 'UnifiedMenus',
         'SessionCleanup', 'loadFeature', 'logError', 'wallpaperBlur', 'batteryModel', 'createGreeterCover', 'restoreDesksSettings', 'AnimationScale',
         'releaseGreeterSoundTheme', 'soundThemeWrapper', 'syncFilesComputer', 'shouldDisableCursorShake',
+        'IconThemeReload', 'removeReloadIconTheme',
         loaderSource)(Gio, {Settings: {get: () => ({})}}, Base, main, {DEACTIVATING: 7},
         () => {}, () => {}, Helper, Apps, sessionExit, Helper, Helper, Helper, Helper, loadFeature, error => errors.push(error),
         {enable() {}, disable() {}}, {disable() { disabled.push('battery-model'); }}, () => cover, () => {},
         class { enable() {} disable() {} }, () => {}, {enable() {}, disable() {}, sync() {}}, syncFilesComputer,
-        shouldDisableCursorShake);
+        shouldDisableCursorShake, IconThemeReload, removeReloadIconTheme);
     const extension = new ExtensionClass();
     const resolve = request => {
         const entry = registry.find(item => item.path === request.path);
@@ -318,6 +321,9 @@ print('Material imports: PASS (27 modules, exports resolve, preferences load non
 
 // Pause actual _apply/_applyShell file reads, change inputs, then resolve them.
 const colorSource = read('features/dynamicColor.js');
+const appColorSource = read('lib/appColors.js');
+const iconThemeReloadSource = appColorSource.slice(
+    appColorSource.indexOf('export class IconThemeReload'), appColorSource.indexOf('export async function removeReloadIconTheme'));
 const colorHelpers = colorSource.slice(colorSource.indexOf('const RUNTIME_DIR'), colorSource.indexOf('// GNOME 47'));
 const colorQueues = colorSource.slice(colorSource.indexOf('let appReachWrites'), colorSource.indexOf('const seedCache'));
 const generatorFiles = new Function(colorHelpers.slice(colorHelpers.indexOf('const GENERATOR_FILES'),
@@ -479,7 +485,7 @@ function colorFixture(holdWrites = false) {
         return target[name];
     }}), Main: main, Config: config, LoginManager: {getLoginManager: () => login},
         global: {stage: {}, get_window_actors: () => windows.map(wmClass => ({meta_window: {get_wm_class: () => wmClass}}))},
-        deleteFile, identity, io, resolveWallpaper, wallpaperSlideTimeout, cancelImage,
+        deleteFile, identity, io, resolveWallpaper, wallpaperSlideTimeout, cancelImage, colorWrites: {pending: Promise.resolve()},
         RELOAD_ICON_THEME, isChromiumWindowClass, writeReloadIconTheme, restoreReloadIconTheme, removeReloadIconTheme,
         readReloadIconTheme: async () => {
             const theme = await readReloadIconTheme();
@@ -518,13 +524,16 @@ function colorFixture(holdWrites = false) {
         },
         recolorRules: value => value, extensionRoleRules: roles => roles.primary, dashRule: () => '',
     };
+    deps.IconThemeReload = new Function('GLib', 'RELOAD_ICON_THEME', 'writeReloadIconTheme', 'restoreReloadIconTheme',
+        iconThemeReloadSource.replace('export class', 'return class'))(
+        deps.GLib, RELOAD_ICON_THEME, writeReloadIconTheme, restoreReloadIconTheme);
     const {Feature, isLightShell, generatorIdentity, seedCache, colorIdle} = new Function(...Object.keys(deps),
         shellStyleBindings + 'setDynamicShell(true);\n' +
         colorQueues +
         'const seedCache = new Map();\n' +
         colorHelpers + colorSource.slice(colorSource.indexOf('export class DynamicColorFeature'))
             .replace('export class DynamicColorFeature', 'class DynamicColorFeature') +
-        '\nreturn {Feature: DynamicColorFeature, isLightShell, generatorIdentity, seedCache, colorIdle: () => colorWrites};')(...Object.values(deps));
+        '\nreturn {Feature: DynamicColorFeature, isLightShell, generatorIdentity, seedCache, colorIdle: () => colorWrites.pending};')(...Object.values(deps));
     const apps = [];
     const extension = {uuid: 'fixture', path: root.get_path(), metadata: {version: 1}};
     const newFeature = () => {
@@ -550,7 +559,7 @@ function colorFixture(holdWrites = false) {
         assert(callback() === GLib.SOURCE_REMOVE, 'app reload timers run once');
     };
     return {feature, newFeature, requests, writeRequests, writes, css, stats, values, settings,
-        settingWrites, reloadTimers, reloadIo, windows, runReloadTimer, motionSettings,
+        settingWrites, reloadTimers, reloadIo, windows, runReloadTimer, motionSettings, timerGLib: deps.GLib,
         apps, ctx, stock, stockFiles, config, main, system, put, directory, runtime, cache,
         wallpaper, darkWallpaper, dot, otherDot, isLightShell, seedCache, colorIdle,
         generatorIdentity: () => generatorIdentity(extension)};
@@ -1520,7 +1529,6 @@ print('Chromium color-scheme reload: PASS (300 ms and 2000 ms flips, window and 
 
 // Exercise the real async app I/O in an isolated data/config tree. Hold a producer
 // and then the Flatpak write to reproduce idle between invalidated generations.
-const appColorSource = read('lib/appColors.js').replace(/^import[^;]+;\n/gmu, '').replaceAll('export ', '');
 const reachDirectory = Gio.File.new_for_path(GLib.dir_make_tmp('andromeda-app-reach-XXXXXX'));
 const iconSources = ['system', 'fallback'].map(name => reachDirectory.get_child(name));
 const reachGLib = new Proxy(GLib, {get(target, name) {
@@ -1528,33 +1536,37 @@ const reachGLib = new Proxy(GLib, {get(target, name) {
         return () => reachDirectory.get_path();
     if (name === 'get_system_data_dirs')
         return () => iconSources.map(dir => dir.get_path());
+    if (name === 'timeout_add' || name === 'source_remove')
+        return reload.timerGLib[name];
     return target[name];
 }});
 const reachSettings = {apps: true, accent: 'red', get_boolean() { return this.apps; },
     get_string() { return this.accent; }, set_string(_key, value) { this.accent = value; return true; }, disconnectObject() {}};
 const reachTheme = {unload_stylesheet() {}};
-const ReachFeature = new Function('Gio', 'GLib', 'St', 'Main', 'nearestAccent', 'gtk3Css', 'gtk4Css',
+let iconRescans = 0;
+const {ReachFeature, ReachIconThemeReload} = new Function('Gio', 'GLib', 'St', 'Main', 'nearestAccent', 'gtk3Css', 'gtk4Css',
     'WINDOW_FILE', 'RESTORE_FILE', 'gtk3WindowCss', 'gtk4WindowCss', 'restoreGlyphSvg', 'global', 'cancelImage',
-    'buildScheme', 'tintAdwaitaSvg', 'ADWAITA_TINT_MARKER',
+    'buildScheme', 'tintAdwaitaSvg', 'ADWAITA_TINT_MARKER', 'tintAppColorSvg', 'syncAppColorIcons',
     shellStyleBindings + colorHelpers + colorQueues +
-    appColorSource + '\n' +
+    appColorSource.replace(/^import[^;]+;\n/gmu, '').replaceAll('export ', '') + '\n' +
     colorSource.slice(colorSource.indexOf('export class DynamicColorFeature'))
-        .replace('export class', 'return class'))(Gio, reachGLib,
+        .replace('export class', 'class') +
+    '\nreturn {ReachFeature: DynamicColorFeature, ReachIconThemeReload: IconThemeReload};')(Gio, reachGLib,
     {Settings: {get: () => ({disconnectObject() {}})}, ThemeContext: {get_for_stage: () => ({get_theme: () => reachTheme})},
-        TextureCache: {get_default: () => ({rescan_icon_theme() {}})}},
+        TextureCache: {get_default: () => ({rescan_icon_theme() { iconRescans++; }})}},
     {sessionMode: {disconnectObject() {}}, layoutManager: {disconnectObject() {}}, loadTheme() {}}, () => 'yellow', () => 'gtk3 colors', () => 'gtk4 colors',
     WINDOW_FILE, RESTORE_FILE, gtk3WindowCss, gtk4WindowCss, restoreGlyphSvg, {stage: {}}, cancelImage,
     (seed, isDark, style, contrast) => {
         assert(!isDark && style === 'standard' && contrast === 'standard', 'icons use the light Standard palette');
         return {scheme: new SchemeTonalSpot(Hct.fromInt(seed), isDark, 0, '2025', 'phone')};
-    }, tintAdwaitaSvg, ADWAITA_TINT_MARKER);
+    }, tintAdwaitaSvg, ADWAITA_TINT_MARKER, tintAppColorSvg, syncAppColorIcons);
 const deferred = () => {
     let resolve;
     const promise = new Promise(done => (resolve = done));
     return {promise, resolve};
 };
-const reachFixture = () => {
-    const feature = new ReachFeature({}, reachSettings);
+const reachFixture = (owner = {_reloadRestoredAppIcons: async () => {}}) => {
+    const feature = new ReachFeature(owner, reachSettings);
     Object.assign(feature, {_enabled: true, _seed: 1, _interface: reachSettings,
         _background: reachSettings, _themeContext: {disconnectObject() {}},
         _wallpaperUri: () => 'file:///fixture', _setLightOverview() {}, appsStyle: 'standard',
@@ -1594,6 +1606,15 @@ Gio.File.prototype.replace_contents_bytes_async = function (...args) {
 for (const directory of colorDirectories)
     removeTree(directory);
 try {
+    assert(GLib.get_user_data_dir() === fixture, 'App icon writes must stay inside the isolated data directory');
+    setAppColorIconSessionCheck(() => true);
+    const appIcons = [SETTINGS_ICON_PATH, ABOUT_ICON_PATH].map(path => {
+        const file = Gio.File.new_for_path(fixture).resolve_relative_path(path);
+        return {file, stock: read(`icons/${file.get_basename()}`)};
+    });
+    const iconScheme = new SchemeTonalSpot(Hct.fromInt(0xff327f0e), false, 0, '2025', 'phone');
+    const iconsMatch = (style = null) => appIcons.every(({file, stock}) =>
+        reachRead(file) === (style ? tintAppColorSvg(stock, style, iconScheme) : stock));
     const probeSource = read('tools/probe/probe-ext/extension.js').split('async function appThemingReach(')[1];
     const readerFailures = [];
     const readers = new Function('Gio', 'GLib', 'global', 'state', 'check',
@@ -1655,10 +1676,12 @@ try {
         reachRead(documents) === reachRead(computer) &&
         reachRead(tintManifest) === 'scalable/devices/computer.svg\nscalable/places/folder-documents.svg\n',
     'apply retints and adopts the marker-only orphan, uses the first system source and preserves the user override');
-    assert(JSON.stringify(feature.reloads) === '[[true,true]]', 'GTK CSS and tinted icons request one shared reload');
+    assert(iconsMatch('standard') && JSON.stringify(feature.reloads) === '[[true,true]]' && iconRescans === 1,
+        'GTK CSS, folder icons and both Andromeda icons request one shared reload');
 
     const manifestIdentity = identitySync(tintManifest);
     const computerIdentity = identitySync(computer);
+    const appIconIdentities = appIcons.map(({file}) => identitySync(file));
     const applyAgain = async () => {
         feature._queueApply();
         await feature.whenIdle();
@@ -1667,12 +1690,23 @@ try {
     readers.write(stagingFile, 'leftover icon write');
     await applyAgain();
     assert(!stagingFile.query_exists(null), 'an unchanged apply removes a leftover staging file');
-    assert(feature.reloads.length === 1 && identitySync(tintManifest) === manifestIdentity &&
-        identitySync(computer) === computerIdentity, 'unchanged SVGs and manifest are reused without a reload');
+    assert(feature.reloads.length === 1 && iconRescans === 1 && identitySync(tintManifest) === manifestIdentity &&
+        identitySync(computer) === computerIdentity &&
+        appIcons.every(({file}, index) => identitySync(file) === appIconIdentities[index]),
+    'unchanged SVGs and manifest are reused without a reload');
     feature.appsStyle = 'vivid';
     await applyAgain();
     assert(JSON.stringify(feature.reloads) === '[[true,true],[false,true]]' && reachRead(computer) === tintedIcon('#5a9b3d'),
         'an icon-only change triggers the shared reload');
+    assert(iconsMatch('vivid'), 'both Andromeda icons follow the apps palette style');
+    for (const {file, stock} of appIcons) {
+        const reloads = feature.reloads.length;
+        readers.write(file, stock);
+        await applyAgain();
+        assert(iconsMatch('vivid') && JSON.stringify(feature.reloads.at(-1)) === '[false,true]' &&
+            feature.reloads.length === reloads + 1 && iconRescans === reloads + 1,
+        `a change to ${file.get_basename()} alone triggers one reload`);
+    }
 
     // An old instance's undo and a newly enabled instance share the write queues.
     feature.disable();
@@ -1706,6 +1740,7 @@ try {
     assert(reachRead(folder) === 'user folder' && !computer.get_parent().query_exists(null) &&
         !documents.query_exists(null) && !tintManifest.query_exists(null),
     'disable removes manifested icons and empty directories while preserving the user override');
+    assert(iconsMatch(), 'dynamic color disable restores the bundled bytes at both stable paths');
 
     readers.write(computer, tintedIcon('#438de6'));
     reachSettings.apps = false;
@@ -1715,7 +1750,64 @@ try {
     assert(!computer.get_parent().query_exists(null) && !tintManifest.query_exists(null) && reachRead(folder) === 'user folder',
         'teardown removes the marker-only orphan and its empty directory without a manifest');
     assert(!removing.reloads.length, 'icon-only teardown requests no settings round trip');
+    for (const {file, stock} of appIcons)
+        readers.write(file, tintAppColorSvg(stock, 'neutral', iconScheme));
+    removing._queueApply();
+    await removing.whenIdle();
+    assert(iconsMatch() && JSON.stringify(removing.reloads) === '[[false,true]]',
+        'apps theming off restores and reloads both stock icons in one apply');
+
+    const restoreAlias = reachDirectory.resolve_relative_path(`icons/${RELOAD_ICON_THEME}/index.theme`);
+    for (const scenario of ['restore', 'extension disable', 'unchanged', 'absent', 'shutdown']) {
+        const {extension} = loaderFixture('user', null, ReachIconThemeReload);
+        Object.assign(extension, {_features: new Map(), _loadingFeatures: new Map(), _loadGeneration: {},
+            _runtimeEnabled: true, _shuttingDown: scenario === 'shutdown'});
+        const restoring = reachFixture(extension);
+        restoring._interface = reload.settings;
+        reload.values.set('icon-theme', 'MoreWaita');
+        reload.settingWrites.length = 0;
+        for (const {file, stock} of appIcons) {
+            const contents = scenario === 'absent' ? null : scenario === 'unchanged' ? stock :
+                tintAppColorSvg(stock, 'vivid', iconScheme);
+            readers.write(file, contents);
+        }
+        const identities = scenario === 'unchanged' ? appIcons.map(({file}) => identitySync(file)) : null;
+        const flips = scenario === 'restore' || scenario === 'extension disable';
+        restoring.disable();
+        const idle = restoring.whenIdle();
+        if (flips) {
+            // Either the alias starts, or teardown incorrectly settles without a flip.
+            await Promise.race([until(() => reload.reloadTimers.size > 0), idle]);
+            assert(iconsMatch() && fileText(restoreAlias) === moreWaitaAlias,
+                'both stock SVGs must be written before selecting the alias that inherits the user theme');
+            expectReloadWrites(iconFlip.slice(0, 1), `${scenario}: the alias is selected once`);
+            assert(reload.reloadTimers.size === 1, `${scenario}: one icon theme hold is scheduled`);
+            if (scenario === 'extension disable') {
+                extension.disable();
+                expectReloadWrites(iconFlip, 'extension disable restores the user theme synchronously');
+                assert(!reload.reloadTimers.size, 'extension disable cancels the pending hold');
+            } else {
+                reload.runReloadTimer();
+            }
+        }
+        await idle;
+        expectReloadWrites(flips ? iconFlip : [], `${scenario}: expected icon theme writes`);
+        assert(reload.settings.get_string('icon-theme') === 'MoreWaita' &&
+            !reload.reloadTimers.size && !extension._restoredAppIconsReload && !restoreAlias.query_exists(null),
+        `${scenario}: the user theme is restored and no timer or alias is left`);
+        if (scenario === 'absent')
+            assert(appIcons.every(({file}) => !file.query_exists(null)), 'restore leaves missing stock files absent');
+        else
+            assert(iconsMatch(), `${scenario}: both icons have their stock bytes`);
+        if (identities)
+            assert(appIcons.every(({file}, index) => identitySync(file) === identities[index]), 'unchanged files are reused');
+    }
+    print('stock app icon reload: PASS (one flip, extension disable, unchanged or missing SVGs, shutdown)');
+    setAppColorIconSessionCheck(() => false);
+    assert(!await syncAppColorIcons(svg => tintAppColorSvg(svg, 'standard', iconScheme)) && iconsMatch(),
+        'lock and greeter paths leave both initialized icons alone');
 } finally {
+    setAppColorIconSessionCheck(() => false);
     holdReach = false;
     Object.defineProperty(Gio.File.prototype, 'replace_contents_bytes_async', replaceReach);
     removeTree(reachDirectory);

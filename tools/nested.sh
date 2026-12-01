@@ -45,6 +45,7 @@
 # nobody is watching, which a devkit window stops doing once the host stops drawing it).
 # NESTED_SCALE=<n> sets the single monitor's logical scale (1–4, e.g. 1.6666667), temporarily on the private bus.
 # Uses an advertised scale; devkit/windowed mode works only if DisplayConfig allows it, otherwise keeps the default.
+# With NESTED_HEADLESS=WxH the shell starts at that scale (monitors.xml in the throwaway home), as a real session does.
 # NESTED_TEXT_SCALE=<f> sets text-scaling-factor (0.5–3, e.g. 1.25) in the private settings keyfile.
 # NESTED_HOME_BASE=<dir> puts the throwaway home there instead of /tmp (Flatpak apps see your home, never the host /tmp).
 # Probe example: tools/nested.sh --probe overview-perf --probe-out /tmp/nested-probe
@@ -414,6 +415,47 @@ if [ -n "${NESTED_PREPARE:-}" ]; then
   HOME="$H" XDG_DATA_HOME="$H/.local/share" XDG_CONFIG_HOME="$H/.config" XDG_CACHE_HOME="$H/.cache" $NESTED_PREPARE
 fi
 if [ -n "${NESTED_SCALE:-}" ]; then
+  # Start the headless shell at this scale. A scale applied after start leaves every actor built before it
+  # with a stale resource scale, and stock Quick Settings then logs "Can't update stage views" when it first opens.
+  # Mutter only takes a scale that gives a whole logical size, so write width / logical width in full precision.
+  # The helper below still runs: it reports the scale, and applies it if Mutter did not take this file.
+  if [[ "${NESTED_HEADLESS:-}" =~ ^([0-9]+)x([0-9]+)$ ]] && [ ! -e "$H/.config/monitors.xml" ] &&
+      START_SCALE=$(LC_ALL=C awk -v width="${BASH_REMATCH[1]}" -v height="${BASH_REMATCH[2]}" -v scale="$NESTED_SCALE" 'BEGIN {
+        logical = int(width / scale + 0.5)
+        if (logical < 1) exit 1
+        rows = height * logical / width
+        if (rows != int(rows)) exit 1
+        printf "%.17g", width / logical
+      }'); then
+    mkdir -p "$H/.config"
+    # Connector, vendor, product and serial of Mutter's first --virtual-monitor.
+    cat > "$H/.config/monitors.xml" <<XML
+<monitors version="2">
+  <configuration>
+    <layoutmode>logical</layoutmode>
+    <logicalmonitor>
+      <x>0</x>
+      <y>0</y>
+      <scale>$START_SCALE</scale>
+      <primary>yes</primary>
+      <monitor>
+        <monitorspec>
+          <connector>Meta-0</connector>
+          <vendor>MetaVendor</vendor>
+          <product>MetaVirtualMonitor</product>
+          <serial>0x00</serial>
+        </monitorspec>
+        <mode>
+          <width>${BASH_REMATCH[1]}</width>
+          <height>${BASH_REMATCH[2]}</height>
+          <rate>60.000</rate>
+        </mode>
+      </monitor>
+    </logicalmonitor>
+  </configuration>
+</monitors>
+XML
+  fi
   # Run only inside dbus-run-session below, never on the parent session bus.
   cat > "$H/nested-scale.js" <<'JS'
 import Gio from 'gi://Gio';

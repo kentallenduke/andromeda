@@ -200,15 +200,20 @@ assert(drawingTags.length === 2 && drawingTags.every(tag => /^<path\s/.test(tag)
     !/\bstroke\b/.test(svg), 'restore glyph uses only filled paths');
 assert(RESTORE_FILE === 'andromeda-window-restore-symbolic.svg', 'restore glyph uses the symbolic filename');
 const recoloredGlyph = `-gtk-recolor(url("${RESTORE_FILE}"))`;
-for (const [toolkit, css] of [['GTK 4', gtk4], ['GTK 3', gtk3]])
+for (const [toolkit, css] of [['GTK 4', gtk4], ['GTK 3', gtk3], ['GTK 3 dark', gtk3Dark]]) {
     assert(css.includes(recoloredGlyph) && !css.replaceAll(recoloredGlyph, '').includes(RESTORE_FILE),
         `${toolkit} references the restore glyph only through -gtk-recolor()`);
+    assert(!/-gtk-icon-size\s*:\s*0(?:px)?\s*;/.test(css), `${toolkit} has no zero-sized icons`);
+}
 const chromiumRestoreButton = '.background.chromium.maximized windowcontrols > button.maximize';
 const gtk4RestoreSelectors = gtk4Rules.filter(([, body]) => body.includes(RESTORE_FILE)).flatMap(([selectors]) => selectors);
 assert(gtk4RestoreSelectors.join() === [
     'window.maximized windowcontrols > button.maximize > image', chromiumRestoreButton,
 ].join(), 'GTK 4 scopes the restore glyph to maximized window images and Chromium buttons');
 const gtk4RestoreIndex = gtk4Rules.findIndex(([selectors]) => selectors.includes(gtk4RestoreSelectors[0]));
+assert(gtk4RestoreIndex >= 0 && gtk4Rules[gtk4RestoreIndex][1].includes('-gtk-icon-size: 20px;') &&
+    gtk4Rules[gtk4RestoreIndex][1].includes('-gtk-icon-filter: opacity(0);'),
+    'GTK 4 hides only the theme restore glyph while keeping its 20 px icon size');
 assert(gtk4RestoreIndex >= 0 && gtk4Rules.some(([selectors, body], index) =>
     index > gtk4RestoreIndex &&
     selectors.includes(`${chromiumRestoreButton} > image`) &&

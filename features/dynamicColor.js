@@ -13,11 +13,12 @@ import {exportGreeterBlur, LiveGreeterExport} from '../lib/greeterExport.js';
 import {resolveWallpaper, wallpaperSlideTimeout} from '../lib/wallpaper.js';
 import {cancelImage, decodeImage} from '../lib/widgets/imageData.js';
 import {pixbufFromImage, samplePixbufFallback, withImageFallback} from '../lib/widgets/imagePixbuf.js';
-import {GTK_FILE, GTK_BLOCK_START, GTK_BLOCK_END, LEGACY_GTK_FILES, RELOAD_ICON_THEME,
+import {GTK_FILE, GTK_BLOCK_START, GTK_BLOCK_END, LEGACY_GTK_FILES, RELOAD_ICON_THEME, IconThemeReload, colorWrites,
     io, identity, identitySync, deleteFile, readTextWithEtag, readText, writeText,
     syncAppReach, syncAdwaitaTint, stripAppBlocks, isChromiumWindowClass, readReloadIconTheme,
     writeReloadIconTheme, restoreReloadIconTheme, removeReloadIconTheme} from '../lib/appColors.js';
-import {tintAdwaitaSvg} from '../lib/adwaitaTint.js';
+import {tintAdwaitaSvg, tintAppColorSvg} from '../lib/adwaitaTint.js';
+import {syncAppColorIcons} from '../lib/appColorIcons.js';
 import {WINDOW_FILE, RESTORE_FILE, gtk4WindowCss, gtk3WindowCss, restoreGlyphSvg} from '../lib/appWindowShape.js';
 
 import {Contrast} from '../lib/material-color-utilities/contrast/contrast.js';
@@ -52,7 +53,7 @@ const SHELL_SETTINGS = [
 
 // Kept in sync with the local import graph by tools/performance-test.js.
 const GENERATOR_FILES = [
-    'features/dynamicColor.js', 'lib/adwaitaTint.js', 'lib/adwaitaTintMarker.js', 'lib/appColors.js',
+    'features/dynamicColor.js', 'lib/adwaitaTint.js', 'lib/adwaitaTintMarker.js', 'lib/appColorIcons.js', 'lib/appColors.js',
     'lib/appWindowShape.js', 'lib/greeterExport.js',
     'lib/desktopActions.js', 'lib/desktopStore.js', 'lib/noteColors.js', 'lib/notesFormatting.js', 'lib/notesModel.js',
     'lib/greeterScheme.js', 'lib/greeterTheme.js', 'lib/shellStyle.js', 'lib/wallpaper.js', 'lib/wallpaperSlides.js',
@@ -171,7 +172,6 @@ const DESKTOP_ACCENTS = Object.entries({
 }).map(([name, color]) => [name, Hct.fromInt(color).hue]);
 // An old instance's undo must finish before a re-enabled instance applies its theme.
 let appReachWrites = Promise.resolve();
-let colorWrites = Promise.resolve();
 let snapshotWrites = Promise.resolve();
 const seedCache = new Map();
 const schemeCache = new Map();
@@ -1036,7 +1036,8 @@ function desktopIconRules(c, scheme) {
     {'background-color': hex(c.secondaryContainer), 'color': hex(c.onSecondaryContainer)});
     css += rule(`${menu} .andromeda-desktop-expand, ${appMenu} .andromeda-desktop-expand`,
         {'background-color': hex(c.surfaceContainerHighest), 'color': ink.textVariant});
-    css += rule(`${appMenu} .andromeda-app-menu-check`, {'color': hex(c.primary)});
+    css += rule(`${appMenu} .andromeda-app-menu-check, ` +
+        '.andromeda-taskbar-menu.andromeda-drawer-sort-menu .andromeda-app-menu-check', {'color': hex(c.primary)});
     const appSwitch = `${appMenu} .toggle-switch.andromeda-app-menu-switch`;
     css += rule(appSwitch, {'background': hex(c.surfaceContainerHighest), 'border-color': hex(c.outline)});
     css += rule(`${appSwitch} .handle`, {'background': hex(c.outline)});
@@ -1842,11 +1843,18 @@ function extensionRoleRules(c, scheme, light, dark) {
     const taskbarSurface = argbOf(layer(c.surface, c.primary, 0.08));
     css += rule(taskbar('.andromeda-taskbar-surface'),
         {'background-color': hex(taskbarSurface)});
-    const focusedWindow = '.andromeda-taskbar-window.window-focused';
+    const windowButton = '.andromeda-taskbar-window';
+    const focusedWindow = `${windowButton}.window-focused`;
+    const windowStyle = selector => `${taskbar(selector)}, ${taskbar(selector, '.andromeda-taskbar-light')}`;
+    const windowLabel = '.andromeda-taskbar-window-label';
+    const indicator = '.andromeda-taskbar-indicator';
     css += rule(taskbar('.andromeda-taskbar-launcher-pill'),
         {'background-color': hex(launcherPill), 'box-shadow': 'none'});
-    css += rule(taskbar(focusedWindow), {'background-color': hex(launcherPill)});
-    css += rule(taskbar('.andromeda-taskbar-window-label'), {'color': hex(c.onSurface)});
+    css += rule(windowStyle(focusedWindow), {'background-color': hex(c.secondaryContainer)});
+    css += rule(windowStyle(`${focusedWindow}:hover`), {'background-color': hover(c.secondaryContainer, c.onSecondaryContainer)});
+    css += rule(windowStyle(`${focusedWindow}:active`), {'background-color': pressed(c.secondaryContainer, c.onSecondaryContainer)});
+    css += rule(windowStyle(`${windowButton} ${windowLabel}`), {'color': hex(c.onSurfaceVariant)});
+    css += rule(windowStyle(`${focusedWindow} ${windowLabel}`), {'color': hex(c.onSecondaryContainer)});
     css += rule(launcher('pill', true),
         {'background-color': hex(c.primary), 'box-shadow': 'none'});
     for (const [checked, base, fg] of [[false, launcherPill, c.onSurfaceVariant], [true, c.primary, c.onPrimary]]) {
@@ -1890,6 +1898,9 @@ function extensionRoleRules(c, scheme, light, dark) {
     css += rule(taskbar('.andromeda-taskbar-indicator'), {'background-color': hex(c.tertiary)});
     css += rule(taskbar('.andromeda-taskbar-indicator.andromeda-taskbar-minimized'),
         {'background-color': hex(c.outline)});
+    css += rule(windowStyle(`${windowButton} ${indicator}`), {'background-color': hex(c.outline)});
+    css += rule(windowStyle(`${focusedWindow} ${indicator}`), {'background-color': hex(c.primary)});
+    css += rule(windowStyle(`${windowButton} ${indicator}.andromeda-taskbar-minimized`), {'background-color': hex(c.outline)});
     for (const [state, tone] of [['', 90], ['.andromeda-taskbar-light', 80]]) {
         css += rule(taskbar('.andromeda-taskbar-notification-dot', state),
             {'background-color': hex(scheme.tertiaryPalette.tone(tone)), 'border-color': '#ffffff'});
@@ -1903,8 +1914,6 @@ function extensionRoleRules(c, scheme, light, dark) {
     for (const [state, alpha] of [['hover', 0.08], ['active', 0.12]]) {
         css += rule(taskbar(`.andromeda-taskbar-app:${state}`),
             {'background-color': rgba(c.onSurface, alpha)});
-        css += rule(`${taskbar(`${focusedWindow}:${state}`)}, ${taskbar(`${focusedWindow}:${state}`, '.andromeda-taskbar-light')}`,
-            {'background-color': hex(layer(launcherPill, c.onSurface, alpha))});
         for (const checked of [false, true]) {
             css += rule(launcher('pill', checked, `:${state}`),
                 {'background-color': hex(layer(checked ? c.primary : launcherPill, c.onSurface, alpha))});
@@ -2646,7 +2655,12 @@ function gtk3Css(c, isDark) {
         borders: c.outlineVariant, unfocused_borders: c.outlineVariant,
     };
     const lines = Object.entries(colors).map(([name, value]) => `@define-color ${name} ${hex(value)};`);
-    return `/* Generated by Andromeda from the wallpaper; rewritten on every change. */\n${lines.join('\n')}\n`;
+    return `/* Generated by Andromeda from the wallpaper; rewritten on every change. */
+${lines.join('\n')}
+
+.background.chromium textview.view { background-color: ${hex(isDark ? c.surfaceContainerLow : c.surfaceContainerHigh)}; }
+.background.chromium headerbar { background-color: ${hex(c.chromiumFrame)}; background-image: none; }
+`;
 }
 
 export class DynamicColorFeature {
@@ -2858,9 +2872,9 @@ export class DynamicColorFeature {
                 this[done] = null;
                 if (!retry)
                     this._applyRetried = false;
-                colorWrites = colorWrites.then(() => this._enabled && this._apply())
+                colorWrites.pending = colorWrites.pending.then(() => this._enabled && this._apply())
                     .catch(e => console.error(`andromeda: can't apply dynamic color: ${e.message}`));
-                resolve(colorWrites);
+                resolve(colorWrites.pending);
                 return GLib.SOURCE_REMOVE;
             });
         }));
@@ -2877,10 +2891,10 @@ export class DynamicColorFeature {
     // resolves. Follow the producers and cross-instance write queues to idle.
     async whenIdle() {
         for (;;) {
-            const colors = colorWrites;
+            const colors = colorWrites.pending;
             const reach = appReachWrites;
             await Promise.all([colors, reach, ...(this._pendingWork ?? [])]);
-            if (!this._pendingWork?.size && colors === colorWrites && reach === appReachWrites)
+            if (!this._pendingWork?.size && colors === colorWrites.pending && reach === appReachWrites)
                 return;
         }
     }
@@ -3270,7 +3284,7 @@ export class DynamicColorFeature {
         this._runtimePruneQueued = true;
         // Serialize pruning with runtime writes. Synchronous theme swaps can
         // only select a set already protected here or one from the disk cache.
-        colorWrites = colorWrites.then(async () => {
+        colorWrites.pending = colorWrites.pending.then(async () => {
             this._runtimePruneQueued = false;
             if (!this._enabled)
                 return;
@@ -3390,7 +3404,7 @@ export class DynamicColorFeature {
                 this._prepareId = 0;
                 this._resolvePrepare = null;
                 const cancellable = this._prepareCancellable = new Gio.Cancellable();
-                colorWrites = colorWrites.then(async () => {
+                colorWrites.pending = colorWrites.pending.then(async () => {
                     const variants = inputs.highContrast ? [inputs.isLight, !inputs.isLight] : [!inputs.isLight];
                     for (const isLight of variants) {
                         try {
@@ -3404,7 +3418,7 @@ export class DynamicColorFeature {
                     if (this._prepareCancellable === cancellable)
                         this._prepareCancellable = null;
                 });
-                resolve(colorWrites);
+                resolve(colorWrites.pending);
                 return GLib.SOURCE_REMOVE;
             });
         }));
@@ -3519,7 +3533,11 @@ export class DynamicColorFeature {
                 try {
                     const {seed, appsStyle, wallpaperKey} = inputs;
                     const {scheme} = buildScheme(seed, false, 'standard', 'standard', wallpaperKey);
-                    iconsChanged = await syncAdwaitaTint(svg => tintAdwaitaSvg(svg, appsStyle, scheme));
+                    iconsChanged = await syncAppColorIcons(svg => tintAppColorSvg(svg, appsStyle, scheme));
+                    if (this._current(inputs)) {
+                        const foldersChanged = await syncAdwaitaTint(svg => tintAdwaitaSvg(svg, appsStyle, scheme));
+                        iconsChanged ||= foldersChanged;
+                    }
                 } catch (e) {
                     console.error(`andromeda: can't write the Adwaita icon overlay: ${e.message}`);
                 }
@@ -3534,11 +3552,11 @@ export class DynamicColorFeature {
     _prepareReloadIconTheme() {
         const settings = this._interface;
         const canPrepare = () => this._enabled && this._interface === settings &&
-            Main.sessionMode.currentMode === 'user' && !this._appReload?.restoreIconTheme;
+            Main.sessionMode.currentMode === 'user' && !this._appReload?.iconTheme?.active;
         if (!canPrepare())
             return;
         // Serialize with the previous instance's alias write and cleanup.
-        this._trackWork(colorWrites = colorWrites.then(async () => {
+        this._trackWork(colorWrites.pending = colorWrites.pending.then(async () => {
             if (!canPrepare())
                 return;
             if (settings.get_string('icon-theme') === RELOAD_ICON_THEME) {
@@ -3643,34 +3661,15 @@ export class DynamicColorFeature {
         }
         // GTK refreshes its icons and Chromium clears its cached GTK colors on the same flip.
         // Run it after GTK has reread the palette and keep the alias on disk while in use.
-        this._trackWork(colorWrites = colorWrites.then(async () => {
-            if (!canFlip())
-                return;
-            const settings = this._interface;
-            const iconTheme = settings.get_string('icon-theme');
-            if (iconTheme === RELOAD_ICON_THEME)
-                return;
-            await writeReloadIconTheme(iconTheme);
-            if (!canFlip() || settings.get_string('icon-theme') !== iconTheme)
-                return;
-            const userTheme = settings.get_user_value('icon-theme')?.deep_unpack() ?? null;
-            reload.restoreIconTheme = () => restoreReloadIconTheme(settings, userTheme);
-            if (!settings.set_string('icon-theme', RELOAD_ICON_THEME)) {
-                reload.restoreIconTheme = null;
-                return;
-            }
-            if (this._appReload !== reload)
-                return;
-            this._appReloadId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 150, () => {
-                this._appReloadId = 0;
-                reload.restoreIconTheme();
-                this._finishAppReload(reload);
-                return GLib.SOURCE_REMOVE;
-            });
-        }).catch(e => console.warn(`andromeda: can't reload the icon theme: ${e.message}`)).finally(() => {
-            if (!this._appReloadId)
-                this._finishAppReload(reload);
-        }));
+        const iconTheme = reload.iconTheme = new IconThemeReload(this._interface);
+        const finish = () => this._finishAppReload(reload);
+        this._trackWork(colorWrites.pending = colorWrites.pending
+            .then(() => iconTheme.start(canFlip, finish))
+            .catch(e => console.warn(`andromeda: can't reload the icon theme: ${e.message}`))
+            .then(started => {
+                if (!started)
+                    finish();
+            }));
     }
 
     _resumeAppReload() {
@@ -3699,7 +3698,7 @@ export class DynamicColorFeature {
         this._resumeAppReload();
     }
 
-    async _removeApps() {
+    async _removeApps(generation = this._extension._loadGeneration) {
         if (this._greeter)
             return;
         await this._queueAppReach(null);
@@ -3725,17 +3724,20 @@ export class DynamicColorFeature {
                 console.error(`andromeda: can't remove the app color theme: ${e.message}`);
             }
         }
-        let iconsChanged = false;
+        const appIconChanged = await syncAppColorIcons();
+        let foldersChanged = false;
         try {
-            iconsChanged = await syncAdwaitaTint(null);
+            foldersChanged = await syncAdwaitaTint(null);
         } catch (e) {
             console.error(`andromeda: can't remove the Adwaita icon overlay: ${e.message}`);
         }
-        if (iconsChanged && !this._extension._shuttingDown)
+        if ((appIconChanged || foldersChanged) && !this._extension._shuttingDown)
             St.TextureCache.get_default().rescan_icon_theme();
-        // GTK notices the removed overlay on its next rescan. Only CSS removal needs the app reload.
-        if (gtk4Changed)
-            this._reloadRunningApps();
+        // GTK notices the removed folder overlay on its next rescan.
+        if (this._enabled && (gtk4Changed || appIconChanged))
+            this._reloadRunningApps({gtk4Changed, iconsChanged: appIconChanged});
+        else if (appIconChanged && !this._extension._shuttingDown)
+            await this._extension._reloadRestoredAppIcons(this._interface, generation);
     }
 
     _queueAppReach(accent) {
@@ -3767,7 +3769,7 @@ export class DynamicColorFeature {
         this._appReloadId = 0;
         if (reload && reload.reducedMotion !== null)
             this._motionSettings.set_string('reduced-motion', reload.reducedMotion);
-        reload?.restoreIconTheme?.();
+        reload?.iconTheme?.cancel();
         this._motionSettings = null;
         this._greeterThemePending = false;
         this._liveGreeter?.disable();
@@ -3816,7 +3818,8 @@ export class DynamicColorFeature {
         this._preparedSets.clear();
         // Serialize teardown with in-flight writes and the next instance's enable.
         const interfaceSettings = this._interface;
-        this._applyWrite = this._trackWork(colorWrites = colorWrites.then(async () => {
+        const generation = this._extension._loadGeneration;
+        this._applyWrite = this._trackWork(colorWrites.pending = colorWrites.pending.then(async () => {
             if (!this._extension._shuttingDown) {
                 await snapshotWrites;
                 try {
@@ -3826,7 +3829,7 @@ export class DynamicColorFeature {
                 }
             }
             if (!this._greeter) {
-                await this._removeApps();
+                await this._removeApps(generation);
                 await removeReloadIconTheme(interfaceSettings);
             }
         }).catch(e => console.warn(`andromeda: can't remove dynamic color files: ${e.message}`)));

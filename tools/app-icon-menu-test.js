@@ -1375,6 +1375,7 @@ for (const edge of ['left', 'bottom', 'right']) {
     const phone = {_enabled: true, close(animate) { assert(animate === false, 'phone panel closes immediately'); phoneClosed++; },
         openPreferences() { preferences++; }};
     const bar = {...barMethods, phone: new Actor(), _menuAnchor: {}, _menuSide: `side-${edge}`,
+        _finishAlignmentSlide() {},
         _phoneGlow: new Actor({visible: true, opacity: 255}),
         _phoneAlertFill: new Actor({visible: true, opacity: 255}),
         _edgeName: edge, _side: edge !== 'bottom', _background: new Actor({position: [1920, 132]}), x: 1920, y: 132,
@@ -1831,7 +1832,10 @@ function previews() {
 const windows = Array.from({length: 3}, () => new Actor({get_frame_rect: () => ({width: 800, height: 600}),
     get_compositor_private: () => null, located_on_workspace: w => w === workspace, delete() { this.closed = true; }}));
 const app = new Actor({get_name: () => 'Test app'});
-const button = new Actor({app, accessible_name: 'Test app', mapped: true, width: 48, _bar: {monitorIndex: 0, y: 1024}});
+const {_restingButtonPosition} = new Function(
+    `return {${taskbarSource.match(/^    _restingButtonPosition\([\s\S]*?^    }/m)[0]}};`)();
+const previewBar = {monitorIndex: 0, y: 1024, _restingButtonPosition, _finishAlignmentSlide() {}};
+const button = new Actor({app, accessible_name: 'Test app', mapped: true, width: 48, _bar: previewBar});
 const key = (p, symbol, state = 0) => p._keyPress({get_key_symbol: () => symbol, get_state: () => state});
 {
     const p = previews();
@@ -1919,13 +1923,60 @@ const key = (p, symbol, state = 0) => p._keyPress({get_key_symbol: () => symbol,
     open();
     assert(!p._rebuild(windows.slice(0, 1)) && !p.visible && !p.fade && pops === 6,
         'dropping to one window closes without activation');
+    const finishSlide = previewBar._finishAlignmentSlide;
+    let slideFinishes = 0;
+    previewBar._finishAlignmentSlide = () => { slideFinishes++; };
     p.showFor(button, windows, () => windows);
+    assert(slideFinishes === 0, 'hover previews never finish the alignment slide');
     stage.emit('after-paint');
     p._cards[0].emit('clicked', clutter.BUTTON_PRIMARY);
     assert(activated === 2 && !p.visible && !p.fade, 'clicking a hover preview card still dismisses immediately');
     open();
+    assert(slideFinishes === 1, 'pinned previews can finish the alignment slide');
+    previewBar._finishAlignmentSlide = finishSlide;
     p.destroy();
     assert(!p._grab && !p.fade && pops === 7 && activated === 2, 'destroy releases a pinned grab without activating');
+}
+{
+    const names = ['queueTooltip', 'queueTooltipHide', '_resumeTooltip', '_cancelTooltipSource', '_clearTooltip'];
+    const methods = names.map(name => taskbarSource.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]);
+    const sources = new Map();
+    let nextSource = 0;
+    const schedule = (_priority, callback) => { sources.set(++nextSource, callback); return nextSource; };
+    const feature = new Function('GLib', 'Main', 'previewWindows', `const LABEL_DELAY = 300; return {${methods}};`)(
+        {idle_add: schedule, timeout_add: (priority, _delay, callback) => schedule(priority, callback),
+            source_remove: id => sources.delete(id), SOURCE_REMOVE: false},
+        main, () => windows);
+    const bar = {monitorIndex: 0};
+    const hovered = {app, hover: true, mapped: true, _bar: bar};
+    const flush = () => {
+        const id = feature._tooltipId;
+        const callback = sources.get(id);
+        sources.delete(id);
+        assert(callback() === false, 'the tooltip source runs once');
+    };
+    const shown = [];
+    Object.assign(feature, {_enabled: true, interactive: true, _bars: [bar], _blocksTooltip: () => false,
+        syncVisibility() {}, _tooltip: {visible: false}, _previews: {cancelHide() {}, queueHide() {},
+            showFor(anchor) { shown.push(anchor); }}});
+    for (const phase of ['_alignmentFrom', '_alignmentTimeline']) {
+        bar[phase] = {};
+        feature.queueTooltip(hovered);
+        flush();
+        assert(!shown.length && !sources.size, 'a hover delay expiring during alignment waits without opening');
+        feature._tooltip = null;
+        if (phase === '_alignmentFrom')
+            feature.queueTooltipHide(hovered);
+        bar[phase] = null;
+        feature._resumeTooltip(bar);
+        if (phase === '_alignmentFrom')
+            assert(!sources.size, 'leaving the button cancels the delayed preview');
+        else
+            flush();
+        feature._tooltip = {visible: false};
+    }
+    assert(shown.length === 1 && shown[0] === hovered,
+        'the preview opens when alignment settles and the button stays hovered');
 }
 {
     clutter.get_current_event = () => currentEvent;
@@ -1999,7 +2050,7 @@ const key = (p, symbol, state = 0) => p._keyPress({get_key_symbol: () => symbol,
     Object.assign(feature, {_previews: popup, hideTooltip, _clearTooltip() {}, syncVisibility() {}});
     const anchors = ['First', 'Second'].map(name => new Actor({
         app: new Actor({get_id: () => `${name}.desktop`, get_windows: () => windows, activate() { appActivations++; }}),
-        accessible_name: name, mapped: true, width: 48, _bar: {...bar, monitorIndex: 0, y: 1024},
+        accessible_name: name, mapped: true, width: 48, _bar: {...bar, ...previewBar},
     }));
     const iconPress = anchor => ({type: () => clutter.EventType.BUTTON_PRESS,
         get_button: () => clutter.BUTTON_PRIMARY, actor: anchor});

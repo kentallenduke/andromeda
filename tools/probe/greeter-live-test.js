@@ -25,6 +25,7 @@ if (GLib.get_user_cache_dir() !== `${root}/cache`)
 GLib.setenv('PROBE_OUT', root, true);
 GLib.setenv('PROBE_SESSION', 'user', true);
 GLib.setenv('ANDROMEDA_PROBE_GREETER_LIVE_DIR', `${root}/live`, true);
+GLib.setenv('ANDROMEDA_PROBE_GREETER_USERS_DIR', `${root}/missing-users`, true);
 GLib.mkdir_with_parents(`${root}/live`, 0o755);
 const palette = {version: 1, ...NEUTRAL_GREETER_PALETTE,
     lightBackFill: '#c4c6a2', lightOnBackFill: '#1b1e05',

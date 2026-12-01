@@ -387,8 +387,13 @@
     </key>
     <key name="drawer-layout" type="s">
       <default>''</default>
-      <summary>App drawer custom order and folders</summary>
-      <description>The app drawer writes its custom app order and folders as JSON.</description>
+      <summary>Current app drawer order and folders</summary>
+      <description>The app drawer writes its current app order and folders as JSON.</description>
+    </key>
+    <key name="drawer-layout-custom" type="s">
+      <default>''</default>
+      <summary>Last custom app drawer order and folders</summary>
+      <description>The app drawer saves this arrangement to restore it after sorting by name.</description>
     </key>
     <key name="drawer-show-recent" type="b">
       <default>true</default>

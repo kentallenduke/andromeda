@@ -56,8 +56,8 @@ message. Wi-Fi/wired/mobile play only on the tile's on/off transitions, never on
    motion drawing (not a `Clutter.Clone`, since the source is hidden), non-reactive, no accessible role.
 4. **Not played** (the icon just changes or uses plain spec 98 arrive/leave): whenever spec 90 or spec 98
    wouldn't animate: animations off or reduced motion, the top bar not on screen or moving, startup, the
-   session-mode turn after unlock, Quick Settings open (the tile animates there instead), the icon not
-   mapped. An icon that arrives for another reason than its toggle turning on (a Bluetooth device
+   session-mode turn after unlock, the icon not mapped. An icon that arrives for another reason than
+   its toggle turning on (a Bluetooth device
    connecting while Bluetooth was already on; a VPN reconnect) also plays the motion if its `from` state
    is defined by the tile's motion; otherwise it uses the plain spec 98 fade.
 5. **Interruptions** follow spec 90: a new state change mid-motion stops the old one and starts from the
@@ -97,8 +97,9 @@ message. Wi-Fi/wired/mobile play only on the tile's on/off transitions, never on
   ends on bell-off; off with unseen notifications ends on bell-dot), Night Light on (space opens, overlay
   plays `night-light` on, opacity rises during the first 250 ms, final layout = static), Night Light off
   (space held while the off motion plays, then spec 98's leave; final layout = static), Keep display on
-  the same, and Quick Settings open → no top-bar motion. Disable mid-motion leaves no overlay, copy or
-  uiGroup child. No `JS ERROR`, CRITICAL or panel stage-view warnings while motions run. Existing steps
+  the same. With Quick Settings open, all three top-bar icon motions play and closing the menu lets
+  them finish. Disable mid-motion leaves no overlay, copy or uiGroup child.
+  No `JS ERROR`, CRITICAL or panel stage-view warnings while motions run. Existing steps
   `statusIconArrival` and the Power Mode motion step still pass.
 - Run at `PROBE_SCALE=1`, `1.6666667` and `2` with `MONITOR=2560x1600`; `PROBE_MODE=shots` filmstrip of
   the bell and Night Light.
@@ -131,3 +132,7 @@ the rfkill toggle changes, so those ghosts stayed.
   enable and after a disable and enable cycle, the stock Night Light and Airplane indicators are
   hidden, their wrappers are hidden, no `notify::visible` reported `true` for them, and the pill
   width equals the width without them.
+
+## Rev 2 — Quick Settings open (user, 2026-11-30)
+Spec 98 Rev 3: "Quick Settings open → no top-bar motion" is dropped. With the menu open the top-bar icon plays its
+tile motion at the same time as the tile, and its space opens or closes per spec 98.

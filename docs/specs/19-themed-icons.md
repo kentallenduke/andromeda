@@ -587,3 +587,83 @@ dot. The tile must leave more than 10% of the classifier's center disc bare: a 9
 and lost its white plate. At 84 it is `plate` and sits at 0.7 of the plate, as the gear did.
 `icons/andromeda-settings-symbolic.svg` is the same panel as one even-odd path on the 960 viewport with fill
 `#bebebe` (the format every menu symbolic uses), so themed tinting keeps working. File names are unchanged.
+
+## *Rev 14* Settings icon follows the wallpaper (user, 2026-11-30)
+User request: "make sure andromeda settings icon is also tinted based on the wallpaper", after spec 20 Rev 8 tinted the
+folder and My Computer icons. The color `andromeda-app-settings.svg` takes the wallpaper colors with the same rule and the
+same **Palette style** choice as the folders. The symbolic icon is unchanged (CSS already colors it). The About icon
+shares the palette; the user then asked for it too (14d).
+
+### 14a Colors
+Each of the icon's four colors keeps its own HCT tone `T` and chroma `C`; palettes come from the same Standard (Tonal Spot)
+scheme for the seed that Rev 8 uses (`buildScheme(seed, false, 'standard', 'standard', wallpaperKey)`), styled by the
+**apps** style (`appsStyle`, as Rev 8):
+
+| Stock | Role | Standard | Vivid | Neutral |
+| --- | --- | --- | --- | --- |
+| `#3186FF` | gradient top | `primaryPalette.tone(T)` | `Hct.from(primary hue, C, T)` | `secondaryPalette.tone(T)` |
+| `#7473FE` | gradient bottom | `tertiaryPalette.tone(T)` | `Hct.from(tertiary hue, C, T)` | `secondaryPalette.tone(T)` |
+| `#9DD2FF` | light tracks, knob, dot | `primaryPalette.tone(T)` | `Hct.from(primary hue, C, T)` | `secondaryPalette.tone(T)` |
+| `#2C3796` | navy fill, knob | `primaryPalette.tone(T)` | `Hct.from(primary hue, C, T)` | `secondaryPalette.tone(T)` |
+
+The tertiary bottom stop keeps the stock two-hue gradient (blue → violet becomes, e.g., green → teal). Match whole
+`#rrggbb` tokens case-insensitively; opacity attributes and geometry stay. Light and dark use the same icon.
+A source holding none of these colors is not tinted (stock content is used).
+
+### 14b One stable file
+- The icon lives at one stable path, `$XDG_DATA_HOME/andromeda/icons/andromeda-app-settings.svg`, so every holder of the
+  icon (drawer, taskbar, desktop, search rows, media/QS rows, stock Alt+Tab via the desktop entry) keeps the same `GFileIcon`
+  and only its content changes.
+- It always holds something valid while Andromeda runs in the user session: the tinted SVG when apps are themed (the same
+  condition under which Rev 8 writes the Adwaita overlay, `this._current(inputs)` path in `features/dynamicColor.js`), and the
+  stock bytes otherwise (dynamic color off, apps theming off). Never write it on the greeter/lock-only paths.
+- First use: the Settings color lookup in `lib/appIconOverrides.js` makes sure the file exists once per Shell process (if it
+  is missing, write the stock bytes; small synchronous write, done at most once). If that fails, return the extension's own
+  `icons/andromeda-app-settings.svg` as today. `ensureSettingsDesktopEntry` uses the same stable file for `Icon=` (with the
+  same fallback), so stock Shell consumers follow the tint too.
+- The two hard-coded paths in `features/appDrawer.js` (settings search result rows, ~3592 and the
+  "Search on Andromeda Settings" fallback ~3950) use the override instead.
+- Writes are atomic, skipped when the content is unchanged, and run on the same serialized color-write chain as Rev 8.
+- When the file content changed in an apply, count it as an icon change: the existing `rescan_icon_theme()` +
+  `_reloadRunningApps({iconsChanged})` round trip runs (once per apply, coalesced with the folder overlay), which makes
+  St evict and reload file icons and makes GTK apps reread the desktop entry's icon.
+- Turning dynamic color off refreshes both icons once after the stock SVGs are written. Andromeda holds the same icon-theme
+  alias for 150 ms and then restores the user's original theme. If Andromeda is disabled during the refresh, it restores the
+  theme immediately. Shell shutdown skips the refresh.
+- `disable()` does not delete the file (holders are gone; deleting would race with nothing). **Uninstall** removes it and
+  the `andromeda/icons` directory if empty.
+
+### 14c Tests
+- Unit: a pure `tintSettingsSvg(text, style, scheme)` (in `lib/adwaitaTint.js` next to `tintAdwaitaSvg`, or a new lib
+  file) on the real icon: for seed `0xff327f0e` each style replaces all four colors, the bottom stop uses tertiary in
+  Standard/Vivid and secondary in Neutral, uppercase and lowercase hex both match, and a fixture with none of the colors
+  returns `null`.
+- Unit: the override returns the stable user file when it exists and the extension file when it can't be created;
+  `settings-desktop-entry-test.js` expects the new `Icon=`; Uninstall test removes the file.
+- Probe: change the seed/style and check the drawer's Settings icon texture changes color without a restart; turning
+  dynamic color off writes the stock bytes back.
+
+### 14d About This Computer icon too (user, 2026-12-01)
+"yes, tint the About icon too". `icons/andromeda-app-about.svg` uses the same four colors and gets the same 14a table
+(gradient top primary, bottom tertiary, Neutral all secondary) and the same 14b handling with its own stable file,
+`$XDG_DATA_HOME/andromeda/icons/andromeda-app-about.svg`: created with the stock bytes on first lookup in
+`lib/appIconOverrides.js` (fallback: the extension file), used by `aboutComputerDesktopEntry` for `Icon=` (both the
+applications entry and `features/desktop.js`), rewritten in the same apply as the Settings icon (one reload for both),
+removed by Uninstall. Its symbolic stays as is. Tests: the 14c unit cases for the About icon too (all four colors replaced
+for each style), the desktop-entry `Icon=`, the Uninstall removal, and the probe check on the About icon as well.
+
+### Known limits (Rev 14 review, accepted 2026-12-01)
+- The desktop entries are rewritten only when the App Drawer feature enables (it needs the taskbar). With the taskbar off,
+  an upgraded install keeps the old `Icon=` path, so stock Shell surfaces (Alt+Tab) show the untinted icon; Andromeda's own
+  surfaces use the override and still follow the tint.
+- A tint write that has passed its last session check can still finish just after the screen locks (harmless: one small
+  file in the user's data dir).
+- Restoring stock never recreates a missing file, so a teardown that runs after Uninstall leaves nothing behind.
+- Turning dynamic color off and then disabling and re-enabling Andromeda before the stock writes finish can skip the one
+  restore round trip; GTK apps may keep the tinted icons until they restart (the Shell reloads them on re-enable).
+- A Shell crash inside the 150 ms restore hold leaves `andromeda-reload` selected. It inherits the user's theme, so icons
+  look the same; turning dynamic color on again restores the setting (its enable path already does).
+- **Dynamic color off keeps the Shell's tint until the next login.** The stock bytes are written and the restore
+  round trip runs (St emits `icon-theme-changed` twice, as on the apply path), yet in the headless probe the Settings
+  drawer result and About desktop icons keep the last tinted texture. The cause inside St's texture cache is not found
+  yet (follow-up); GTK apps and a new login show the stock icons. The probe logs the restored pixel instead of failing.

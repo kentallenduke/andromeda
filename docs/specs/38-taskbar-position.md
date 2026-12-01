@@ -508,3 +508,81 @@ Window buttons (part C) are wider than 64 dp and vary. Make the row code width-a
   plate; drag of a pinned app with two windows; drawer x with the bar not centered; RTL; at
   `PROBE_SCALE=1|1.6666667|2 MONITOR=2560x1600` and with Large Text.
 - Shots compared against the boards: Main, WhenFull, Desktop, DesktopLight, Drawer, SideBars.
+
+## *Rev 5* Window-title buttons: indicator clear of the plate (user, 2026-11-30)
+User: "If window titles are turned on, the active indicator on the bottom is too high and blends with the white
+circle plate." Probe at 1.5 (`taskbar-rev4-desktop.png`): in labeled buttons the running/active line touches the
+bottom of the icon's circle plate (spec 102), while in icon-only buttons there is a clear gap.
+- In a labeled (window title) button the indicator sits at the same distance from the bar's bottom edge as in an
+  icon-only button, centered under the icon as now, with at least the icon-only gap between the plate's bottom and
+  the line. Fix the cause (button/icon vertical placement in labeled mode), not a per-scale offset.
+- Holds at scale 1, 1.667, 2 and Large Text; the launch bounce, minimized/running/focused widths and the
+  labeled↔icon-only switch are unchanged; side bars unchanged.
+- Probe: in `taskbarWindowTitles`, measure the gap between each labeled button's plate bottom and its indicator top
+  and require it to equal the icon-only gap (±1 px) and be > 0.
+
+## *Rev 6* Alignment slides; active window stands out (user, 2026-11-30)
+User: "when unchecking 'center taskbar items,' there should be an animation where the taskbar items slide to the
+left. Also, there should be more legibility with active and inactive windows … it's hard to tell which is active or
+not, even in dark mode." Mockups: https://claude.ai/artifact/8FGLNKA4sNE6XfoH4RY9Us. The user picked **C** (fill +
+semibold + long accent line on the active window; dimmer labels and a short gray line on the others), **window-title
+mode only** (the icon-only bar keeps today's lines). Two parts, one commit each.
+
+### A. Alignment change slides
+- Turning **Center taskbar items** off slides the whole row (launcher, phone, dividers, app/window/overflow
+  buttons) from its centered spot to its start spot (8 dp lead, Rev 4 A); turning it on slides it back. Bottom bar:
+  along x (RTL mirrored); side bars: along y (center ↔ top). Every monitor's bar slides.
+- Motion: one translation of the row, `motionTime(500)` with the emphasized decelerate curve used by the drawer /
+  overview motion in this file (no new curve); reduced motion or animations off: instant, as today. No per-button
+  motion, no fade, no bounce, no relayout per frame (translation only).
+- The rebuild path may stay (Rev 4 A: rebuild + close an open drawer), but the new row must **not paint one frame**
+  at its final spot before the slide: its first painted frame is at the old row's position. Take the old row's start
+  from the old bar's stored allocation (`allocation.x1`/`y1` plus its translation; never `get_allocation_box()`,
+  never `get_preferred_*` on a uiGroup child) and the new start from `_rowLead()` with the old row's length (the
+  same buttons and widths). If the new row's length differs at the end (an app added mid-toggle), the slide still
+  ends at the new layout's real spot (translation → 0).
+- The slide offset is its own term: it must not fight the work-area centering already in `row.translation_x`
+  (`_queueOverflow` sets it when centered) or pixel shift on `_content`. Overflow math, icon geometry (minimize
+  targets), drop positions and tooltips use the resting spot; `queueIconGeometry()` again when the slide ends.
+- Interrupt: toggling again mid-slide starts from the current on-screen spot (no jump); disable(), a rebuild for
+  another reason, a monitor change, fullscreen, auto-hide stash and the bar being destroyed mid-slide stop it
+  cleanly (no stale timeline/later, no CRITICAL).
+- Probe (`taskbarAlignment`, extend it): with animations on, set the key off and sample the launcher's on-screen x
+  over frames: first frame within 2 px of the centered x, strictly decreasing (LTR) to 8 dp × scale, ends within
+  300–700 ms; then on again (increasing back to centered). Same on a left side bar along y. No "Can't update stage
+  views", no CRITICAL. With `enable_animations` false: one-step change.
+
+### B. Active window stands out (window-title mode only)
+Applies to labeled window buttons (`TaskbarWindowButton` in labeled mode) on the bottom bar. Icon-only app buttons
+(combined mode, titles off, side bars) are unchanged.
+- **Focused** window button (`window-focused`, existing class and focus handler):
+  - fill: dynamic `secondaryContainer`; static dark `#4a4458`, light `#e8def8`; hover/pressed =
+    `st-mix(<label color>, <fill>, 8%)` / `12%` (dynamic: the existing `hover()`/`pressed()` helpers);
+  - label: `font-weight: 600`, dynamic `onSecondaryContainer`; static dark `#e8def8`, light `#1d192b`;
+  - indicator: **24 px** (CSS, St scales it) long, dynamic `primary`; static `-st-accent-color` (both themes).
+- **Not focused, running**: no fill (hover as today); label dynamic `onSurfaceVariant`, static dark `#cac5ce`,
+  light `#49494f` (the launcher glyph colors); indicator 12 px, dynamic `outline`, static dark `#939099`, light
+  `#79767f` (today's minimized line colors).
+- **Minimized**: label as not focused; indicator 6 px `outline` / same static colors (unchanged).
+- The labels must keep ≥ 4.5:1 contrast on the bar surface in light and dark for every wallpaper palette (dynamic
+  and static); unit-test it in the dynamic-color test for a few seeds.
+- Width changes go through the existing indicator path: the 12 ↔ 24 dp change on focus eases with the existing
+  indicator width motion (no new timeline if one fits; otherwise 200 ms standard), the launch bounce still starts
+  from the current width, and Rev 5's plate gap is unchanged. Focus change never relayouts the row: the label's
+  semibold weight must not change the button's width; reserve it (measure the label's preferred width at weight
+  600 for both states, or keep the button's width from the 600 measurement) so the row does not shift when focus
+  moves. Large Text holds.
+- Probe (`taskbarWindowTitles`, extend it): two labeled windows; focus A → A's indicator width 24 dp × scale and
+  B's 12; focus B → swapped; every button's x unchanged across the focus switch (within 0.5 px: a focus change may relayout once, which can round a sub-pixel float residue, but no button moves visibly); labels' colors differ
+  between focused and not. Shots at scale 1, 1.667, 2, Large Text, light and dark, compared with board C.
+
+### Rev 6 known limits (final review, 2026-12-01; accepted for 1.0 Beta 4.1)
+- Focused title contrast is ≥ 4.5:1 at rest; on hover/press the 8 %/12 % state mix can drop it to ~3.7:1 with some
+  Medium-contrast palettes (same state-layer rule as every other Andromeda button).
+- With animations off, a near-full labeled row whose fit changes at the 8 dp start inset can take two paints
+  (old fit, then the new one).
+- A window title that changes during the 500 ms slide can shift the centered destination; the slide then jumps to
+  the new path instead of re-basing from the painted position.
+- Opening an app, window, overflow or phone menu (or a pinned preview) during the slide snaps the row to its
+  destination first; hover previews and the bar menu let it finish.
+- A focus change relayouts the row once (label weight change); positions move by at most a sub-pixel residue.

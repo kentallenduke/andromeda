@@ -1334,3 +1334,34 @@ Each part below is one commit, in order.
   one app; Sort by name sorts inside), plus disable with the drawer open, a folder panel open and a drag in progress:
   no JS ERROR or CRITICAL.
 - Run at `PROBE_SCALE=1`, `1.6666667 MONITOR=2560x1600`, `2`, and with Large Text; bottom and side taskbar.
+
+## Rev — Sort menu shows which order is on (user, 2026-11-30)
+User: "we need to redesign this so it's clear if it's sorted alphabetically or by your own." The empty-space menu
+showed one "Sort by name" row (insensitive when already sorted, no icon, out of line with the recent-apps row), so
+the current order was invisible. Mockups https://claude.ai/artifact/XZx6hS4XRs6PveaBFH4w6T; user picked **A**.
+- **Menu (top to bottom):** "Your own order" (6-dot drag-handle icon), "Name, A to Z" (A→Z sort icon), a separator,
+  then "Show recent apps" (clock icon + switch, unchanged). Every row has a leading 20 px icon, so the labels line up.
+  The row for the current order has a trailing check (`andromeda-check-symbolic`, accent color, the same check
+  style the taskbar/desktop menus use if they have one). Current = **Name, A to Z** when `isSorted(layout)`, else
+  **Your own order**. The check is also exposed to assistive tech (checked state on the row).
+- **Name, A to Z** when the layout is unsorted: the existing Sort by name action (saves for Undo, sorts, snackbar
+  "Apps are sorted by name" + Undo, unchanged). When already sorted: it just closes the menu.
+- **Your own order** restores your last own arrangement: new key `drawer-layout-custom` (`s`, default `''`, data only,
+  no prefs row). Every layout write whose result is unsorted also stores that layout there (moves, folders, rename,
+  Undo, reconcile with `changed`). Picking it while sorted parses + reconciles the stored layout (as Undo does, same
+  parental-controls guard), writes it as `drawer-layout`, dismisses a sort snackbar, and cells move with the order ease
+  as Sort by name does. When already in your own order it just closes the menu. With nothing stored (never arranged
+  by hand) the row is insensitive.
+- Dragging an app while sorted switches to your own order as today (and stores it).
+- New icons: add symbolic SVGs `icons/andromeda-drag-handle-symbolic.svg` (2×3 dots) and
+  `icons/andromeda-sort-alpha-symbolic.svg` (A→Z), drawn on the 16 px grid like the other andromeda-*-symbolic icons.
+- Light menu variant, Large Text and all scales as the existing drawer menu. Keyboard: menu key / arrows unchanged.
+- Uninstall/reset: clear `drawer-layout-custom` wherever `drawer-layout` is cleared.
+- Known limits (review 2026-12-01, accepted): an own order saved before this Rev is classified only against the apps
+  the drawer currently shows (a parental-controls-hidden app can make it look sorted, so it isn't backed up); a
+  hand-edited `[]`/invalid `drawer-layout-custom` blocks that one-time backup; a saved order whose apps were all
+  uninstalled keeps "Your own order" enabled (picking it changes nothing).
+- Probe (2026-12-01, Beta 4.1 LT sweep): `drawerDragReorder` and `drawerFolder` pointed 3 px above a cell's bottom edge.
+  At Large Text 1.25 the icon sits 4 px higher, so that point was 36 px from the next row's icon center, inside the
+  38 px folder radius, and the drawer (correctly) offered a folder instead of a slot. Probes now use
+  `drawerSlotPoint()`: half a cell height below the icon center (half a row from each icon). No runtime change.

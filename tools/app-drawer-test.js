@@ -78,7 +78,8 @@ const source = read('features/appDrawer.js');
     console.log('app drawer: bars picked above the root and moving sheet PASS');
 }
 {
-    const methods = ['_queueRefresh', '_readLayout', '_writeLayout', '_buildGrid', '_syncGridButtons',
+    const methods = ['_queueRefresh', '_readLayout', '_writeLayout', '_storeCustomLayout', '_restoreGridLayout',
+        '_syncGridMenuOrder', '_buildGrid', '_syncGridButtons',
         '_gridButton', '_addGridButton', '_buildMissingGridButtons',
         '_shouldShowApp', '_visibleApps', '_refreshAppData', '_syncAppButton', '_attachGridButton', '_updateGridLayout', '_updateScrollSections',
         '_syncKeyboardLayout', '_moveFocusedGridEntry', '_adjacentSlot', '_moveGridEntry',
@@ -109,10 +110,19 @@ const source = read('features/appDrawer.js');
     const watch = new Function('Shell', 'appIcon', `${identitySource}\nreturn watchAppIdentity;`)(
         {AppSystem: {get_default: () => system}}, info => info.get_icon());
     const drawer = new RefreshDrawer();
-    let storedLayout = '';
+    let storedLayout = '', storedCustom = '';
     Object.assign(drawer, {_apps: [], _appButtons: new Map(), _folderButtons: new Map(),
         _providers: [], _previous: new Map(), _terms: [],
-        _settings: {get_string: () => storedLayout, set_string(_key, value) { storedLayout = value; return true; }},
+        _settings: {
+            get_string: key => key === 'drawer-layout' ? storedLayout : storedCustom,
+            set_string(key, value) {
+                if (key === 'drawer-layout')
+                    storedLayout = value;
+                else
+                    storedCustom = value;
+                return true;
+            },
+        },
         _appSystem: system, _parentalControls: {initialized: true, shouldShowApp: () => true},
         _themeContext: {scale_factor: 1}, _columns: 6,
         _providerResults: new Map(), _panelKeywords: new Map(), _indexApps() {},
@@ -144,6 +154,7 @@ const source = read('features/appDrawer.js');
     assert.equal(drawer._appButtons.size, 0, 'loading the search data creates no grid actors');
     providers = [provider('/Search')];
     refresh();
+    assert.equal(storedCustom, '', 'an alphabetical layout does not seed custom order');
     const button = drawer._appButtons.get(original.get_id());
     const neighborButton = drawer._appButtons.get(neighbor.get_id());
     assert(button && neighborButton, 'the first grid refresh builds actors for indexed apps');
@@ -192,8 +203,37 @@ const source = read('features/appDrawer.js');
     refresh();
     assert.deepEqual(JSON.parse(storedLayout), [{app: neighbor.get_id()}], 'automatic pruning writes the surviving apps');
     assert.equal(dismissals, 0, 'automatic pruning keeps Sort Undo available');
-    drawer._writeLayout([{app: added.get_id()}, {app: neighbor.get_id()}]);
+    installed = [neighbor, added];
+    refresh();
+    const customOrder = [{app: neighbor.get_id()}, {app: added.get_id()}];
+    drawer._writeLayout(customOrder);
     assert.equal(dismissals, 1, 'a user layout write dismisses Sort Undo');
+    assert.deepEqual(JSON.parse(storedCustom), customOrder, 'a shuffled layout write also saves the custom order');
+    drawer._writeLayout([...customOrder].reverse());
+    assert.deepEqual(JSON.parse(storedCustom), customOrder, 'an alphabetical write keeps the saved custom order');
+    drawer._parentalControls.initialized = false;
+    installed = [neighbor];
+    drawer._restoreGridLayout(customOrder);
+    assert.deepEqual(JSON.parse(storedLayout), customOrder, 'restoring before parental controls are ready keeps the saved apps');
+    drawer._parentalControls.initialized = true;
+    drawer._restoreGridLayout(customOrder);
+    assert.deepEqual(JSON.parse(storedLayout), customOrder.slice(0, 1), 'restoring reconciles the saved order with the visible apps');
+    assert.deepEqual(JSON.parse(storedCustom), customOrder, 'a custom order that reconciles to alphabetical is still saved');
+
+    installed = [neighbor, added];
+    refresh();
+    const legacyOrder = [customOrder[0], {app: 'removed.desktop'}, customOrder[1]];
+    storedLayout = JSON.stringify(legacyOrder);
+    storedCustom = '';
+    drawer._parentalControls.initialized = false;
+    drawer._readLayout();
+    assert.equal(storedCustom, '', 'an early layout read waits for parental controls before seeding');
+    drawer._parentalControls.initialized = true;
+    assert.deepEqual(drawer._readLayout().entries, customOrder, 'the grid receives the reconciled layout');
+    assert.equal(storedCustom, JSON.stringify(legacyOrder), 'the first ready read saves the stored order before reconciliation');
+    storedLayout = JSON.stringify(customOrder);
+    drawer._readLayout();
+    assert.equal(storedCustom, JSON.stringify(legacyOrder), 'later reads keep an existing custom order');
 
     const extra = app('extra.desktop', 'Extra', 'extra-icon');
     const ids = [added, neighbor, original, extra].map(info => info.get_id());
@@ -216,6 +256,7 @@ const source = read('features/appDrawer.js');
     drawer._moveFocusedGridEntry(neighborButton, clutter.KEY_Right, false);
     assert.deepEqual(JSON.parse(storedLayout), [first, targetId, sourceId, last].map(topLevel),
         'Ctrl+Right uses the focused app’s slot in the external layout before the refresh runs');
+    assert.equal(storedCustom, storedLayout, 'a keyboard shuffle updates the saved custom order');
     assert.equal(revealed, neighborButton);
     assert(drawer._gridBuildId && !drawer._appButtons.has(targetId), 'the keyboard move keeps missing cells in the idle build');
 

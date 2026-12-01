@@ -76,6 +76,24 @@ for (const shape of ICON_SHAPES) {
 }
 console.log('App icon shapes: bounds, symmetry, area, diagonal edges and dot positions PASS');
 
+const circleSize = 72;
+const circleMask = generateIconShapeMask('circle', circleSize);
+const radius = circleSize / 2;
+// Integral of the circle's horizontal chord width at height y from its center.
+const circleAreaThrough = y => y * Math.sqrt(radius ** 2 - y ** 2) + radius ** 2 * Math.asin(y / radius);
+for (let y = 0; y < circleSize; y++) {
+    let coverage = 0;
+    for (let x = 0; x < circleSize; x++) {
+        const alpha = circleMask[y * circleSize + x];
+        coverage += alpha / 255;
+        assert(alpha === circleMask[(y + 1) * circleSize - 1 - x], `72px circle: horizontal symmetry at ${x},${y}`);
+        assert(alpha === circleMask[(circleSize - 1 - y) * circleSize + x], `72px circle: vertical symmetry at ${x},${y}`);
+    }
+    const expected = circleAreaThrough(y + 1 - radius) - circleAreaThrough(y - radius);
+    assert(Math.abs(coverage - expected) <= 1, `72px circle: coverage within 1px in row ${y}`);
+}
+console.log('72px circle mask: symmetry and row coverage within 1px PASS');
+
 // Locate the half-alpha contour along a corner normal using bilinear sampling.
 function arcRadius(mask, size, cx, cy, dx, dy, radius) {
     const alpha = (x, y) => x >= 0 && x < size && y >= 0 && y < size ? mask[y * size + x] : 0;

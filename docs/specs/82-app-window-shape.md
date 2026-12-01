@@ -591,3 +591,20 @@ Shell code doesn't paint window shadows; overview previews show the app's own (n
 - **Test:** collect every GTK 4 rule (top level and inside `@media`) that sets `box-shadow` or `outline`; apart from the
   Chromium button rules from Revs 2 and 5, they must be exactly the six window rules. Likewise in GTK 3, apart from the
   title-button rules: exactly the two `> decoration` rules.
+
+## Rev 7 (2026-12-01): restore glyph without a size-0 theme icon
+Bug (probe, Beta 4.1 prep): the GTK 4 maximized rule hides the theme's restore icon with `-gtk-icon-size: 0`. GTK asks
+the icon theme for a 0 px icon on every redraw of a maximized GTK 4 window and logs two Gtk-CRITICALs each time
+(`gtk_icon_theme_lookup_by_gicon: assertion 'size > 0' failed`, `gtk_icon_paintable_is_symbolic: assertion
+'GTK_IS_ICON_PAINTABLE (icon)' failed`): ~900 lines in the taskbar probe step at 1.667 and in every real app's log.
+
+- GTK 4 general maximized rule: keep the image at the normal `-gtk-icon-size: 20px` (drop the `0`) and hide only the
+  theme glyph with `-gtk-icon-filter: opacity(0)`. The image's `background-image` (our recolored restore SVG) and the
+  8%/16% hover/press circle (the image's `background-color`) are unaffected, so the button looks exactly as before.
+- The Chromium maximized rules stay as they are (they already hide the image with `color: transparent`), but check
+  that the general rule's filter doesn't change Chromium's glyph.
+- GTK 3 (`-gtk-icon-transform: scale(0)`) logs nothing; leave it unless a GTK 3 window shows the same CRITICAL.
+- **Tests:** app-window-shape-test asserts no `-gtk-icon-size: 0` in either sheet and the `opacity(0)` filter on the
+  GTK 4 maximized image. Probe: the s1667 `taskbar` step (it maximizes a libadwaita fixture window) logs no
+  Gtk-CRITICAL. Look: a maximized libadwaita window and a maximized plain GTK 4 HeaderBar window show only our
+  two-squares glyph at 20 px, hover circle intact, light and dark.

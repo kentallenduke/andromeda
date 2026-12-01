@@ -1,5 +1,5 @@
 // No display, Shell or session bus: node tools/dynamic-color-test.js (or gjs -m).
-import {tintAdwaitaSvg} from '../lib/adwaitaTint.js';
+import {tintAdwaitaSvg, tintAppColorSvg} from '../lib/adwaitaTint.js';
 import {buildScheme as createScheme, GOOGLE_BLUE, MIN_CHROMA, ROLES as schemeRoles} from '../lib/greeterScheme.js';
 
 /* global process */
@@ -14,6 +14,7 @@ if (typeof process !== 'undefined' && process.versions?.node) {
 const {default: Gio} = await import('gi://Gio');
 const {default: GLib} = await import('gi://GLib');
 const {default: GdkPixbuf} = await import('gi://GdkPixbuf');
+const {readText, syncAdwaitaTint, writeText} = await import('../lib/appColors.js');
 const {imageByteLimit, sampleDimensions} = await import('../lib/widgets/imageSizing.js');
 const {pixbufFromImage} = await import('../lib/widgets/imagePixbuf.js');
 
@@ -54,6 +55,67 @@ for (const [style, colors] of Object.entries({
 }
 assert(tintAdwaitaSvg(svg(['#77767b', '#438de600']), 'standard', folderScheme) === null,
     'Adwaita icons without a matching blue are skipped');
+
+{
+    const fixture = GLib.dir_make_tmp('andromeda-folder-tint-XXXXXX');
+    const userTheme = Gio.File.new_for_path(`${fixture}/user/icons/Adwaita`);
+    const systemTheme = Gio.File.new_for_path(`${fixture}/system/icons/Adwaita`);
+    const folderPath = 'scalable/places/folder.svg';
+    const directoryPath = 'scalable/mimetypes/inode-directory.svg';
+    const otherPath = 'scalable/mimetypes/text-plain.svg';
+    const directory = userTheme.resolve_relative_path(directoryPath);
+    const manifest = userTheme.get_child('.andromeda-tint');
+    const {get_user_data_dir: userDataDir, get_system_data_dirs: systemDataDirs} = GLib;
+    const apply = () => syncAdwaitaTint(text => tintAdwaitaSvg(text, 'standard', folderScheme));
+    GLib.get_user_data_dir = () => `${fixture}/user`;
+    GLib.get_system_data_dirs = () => [`${fixture}/system`];
+    try {
+        for (const path of [folderPath, directoryPath, otherPath])
+            await writeText(systemTheme.resolve_relative_path(path), folderFixture);
+
+        assert(await apply(), 'A new icon overlay reports a tint change');
+        const tintedFolder = await readText(userTheme.resolve_relative_path(folderPath));
+        assert(tintedFolder && await readText(directory) === tintedFolder &&
+            await readText(manifest) === `${directoryPath}\n${folderPath}\n` &&
+            await readText(userTheme.resolve_relative_path(otherPath)) === null,
+        'The directory MIME icon uses the folder tint and is the only MIME icon in the manifest');
+        assert(!await apply(), 'Unchanged icons do not request a reload');
+
+        await writeText(directory, folderFixture);
+        assert(await apply() && await readText(directory) === tintedFolder,
+            'A manifest-owned directory icon is retinted and requests a reload even without a marker');
+        assert(await syncAdwaitaTint(null) && !userTheme.query_exists(null),
+            'Turning off tint removes the directory icon and the empty overlay');
+    } finally {
+        GLib.get_user_data_dir = userDataDir;
+        GLib.get_system_data_dirs = systemDataDirs;
+        Gio.Subprocess.new(['rm', '-rf', '--', fixture], Gio.SubprocessFlags.NONE).wait_check(null);
+    }
+}
+
+const appColors = ['#3186FF', '#7473FE', '#9DD2FF', '#2C3796'];
+for (const name of ['settings', 'about']) {
+    const stock = read(`icons/andromeda-app-${name}.svg`);
+    const lowerCaseSvg = appColors.reduce((text, color) => text.replaceAll(color, color.toLowerCase()), stock);
+    for (const style of ['standard', 'vivid', 'neutral']) {
+        let expected = stock;
+        for (const [index, color] of appColors.entries()) {
+            const {Hct, hexFromArgb} = deps;
+            const {chroma, tone} = Hct.fromInt(Number.parseInt(color.slice(1), 16) + 0xff000000);
+            const palette = style === 'neutral' ? folderScheme.secondaryPalette :
+                index === 1 ? folderScheme.tertiaryPalette : folderScheme.primaryPalette;
+            const argb = style === 'vivid' ? Hct.from(palette.hue, chroma, tone).toInt() : palette.tone(tone);
+            const tinted = hexFromArgb(argb);
+            assert(stock.includes(color) && tinted !== color.toLowerCase(), `${style} replaces ${name} color ${color}`);
+            expected = expected.replaceAll(color, tinted);
+        }
+        assert(tintAppColorSvg(stock, style, folderScheme) === expected &&
+            tintAppColorSvg(lowerCaseSvg, style, folderScheme) === expected,
+        `${style} ${name} colors preserve geometry and opacity and use the correct palettes in both hex cases`);
+    }
+}
+assert(tintAppColorSvg(svg(['#77767b', '#3186ff00', '#7473fe-extra']), 'standard', folderScheme) === null,
+    'App icon sources without matching whole hex tokens use stock colors');
 
 function rules(css) {
     return [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)]
@@ -134,6 +196,43 @@ function assertWindowButtonStyles(sheet, menuLight, {primary, onPrimary, hover, 
 }
 
 const fallbackRules = rules(fallback);
+function assertTaskbarLabels(sheet, light, colors, tag) {
+    const bar = actor(`andromeda-taskbar${light ? ' andromeda-taskbar-light' : ''}`);
+    const bg = computed(actor('andromeda-taskbar-surface', bar), sheet)['background-color'];
+    assert(bg === colors.surface, `${tag}: taskbar uses the expected surface ${colors.surface}`);
+    const button = actor('andromeda-taskbar-app andromeda-taskbar-window', bar);
+    const label = actor('andromeda-taskbar-window-label', button);
+    const line = actor('andromeda-taskbar-indicator', button);
+    const tone = color => deps.lstarFromArgb(parseInt(color.slice(1), 16));
+    const contrast = (fg, bg) => deps.Contrast.ratioOfTones(tone(fg), tone(bg));
+    for (const [color, weight, indicator] of [
+        [colors.label, '500', colors.outline], [colors.active, '600', colors.accent],
+    ]) {
+        if (weight === '600')
+            button.classes.add('window-focused');
+        const text = computed(label, sheet);
+        const stroke = computed(line, sheet);
+        assert(text.color === color && text['font-weight'] === weight && contrast(color, bg) >= 4.5,
+            `${tag}: taskbar label weight ${weight} keeps 4.5:1 contrast on ${bg}`);
+        assert(stroke.width === '24px' && stroke['background-color'] === indicator,
+            `${tag}: taskbar line at weight ${weight} keeps its allocation and uses its state color`);
+    }
+    const fill = computed(button, sheet)['background-color'];
+    assert(fill === colors.fill && contrast(colors.active, fill) >= 4.5,
+        `${tag}: focused label keeps 4.5:1 contrast on the focused fill`);
+    line.classes.add('andromeda-taskbar-minimized');
+    const minimized = computed(line, sheet);
+    assert(minimized.width === '24px' && minimized['background-color'] === colors.outline,
+        `${tag}: minimized labeled line keeps its allocation and outline color`);
+    const iconOnly = computed(actor('andromeda-taskbar-indicator', actor('andromeda-taskbar-app', bar)), sheet);
+    assert(iconOnly.width === '12px' && iconOnly['background-color'] === colors.icon,
+        `${tag}: running icon-only line keeps its width and color`);
+}
+assertTaskbarLabels(fallbackRules, false, {surface: '#222129', label: '#cac5ce', active: '#e8def8', fill: '#4a4458',
+    outline: '#939099', accent: '-st-accent-color', icon: '#e2bada'}, 'static dark');
+assertTaskbarLabels(fallbackRules, true, {surface: '#eeecf4', label: '#49494f', active: '#1d192b', fill: '#e8def8',
+    outline: '#79767f', accent: '-st-accent-color', icon: '#795474'}, 'static light');
+
 assertWindowButtonStyles(fallbackRules, false, {primary: '#d0bcff', onPrimary: '#381e72',
     hover: '#c4aff4', pressed: '#bea9ee', secondary: '#ccc2dc'});
 assertWindowButtonStyles(fallbackRules, true, {primary: '#6750a4', onPrimary: '#ffffff',
@@ -245,8 +344,26 @@ for (const isDark of [false, true]) {
         assert(headerbarInk === deps.hexFromArgb(roles.onSurface) &&
             deps.Contrast.ratioOfTones(tone(headerbarInk), tone(chromiumHeaderbarColor)) >= 4.5,
         `GTK 4 ${mode} Chromium tab strip keeps at least 4.5:1 contrast with onSurface ink`);
-        const gtk3 = Object.fromEntries([...gtk3Css(roles, isDark).matchAll(/^@define-color (\w+) (#[0-9a-f]{6});$/gm)]
+        const gtk3Sheet = gtk3Css(roles, isDark);
+        const defineColor = /^@define-color (\w+) (#[0-9a-f]{6});$/gm;
+        const gtk3 = Object.fromEntries([...gtk3Sheet.matchAll(defineColor)]
             .map(([, name, color]) => [name, color]));
+        const gtk3Rules = rules(gtk3Sheet.replace(defineColor, ''));
+        const gtk3Chromium = gtk3Rules.find(({selector}) => selector === '.background.chromium textview.view')?.declarations;
+        const gtk3ChromiumColor = gtk3Chromium?.['background-color'];
+        assert(gtk3ChromiumColor === chromiumColor && gtk3ChromiumColor === chromium?.['background-color'],
+            `GTK 3 ${mode} Chromium text fields match the GTK 4 color (${chromiumColor})`);
+        assert(gtk3ChromiumColor !== gtk3.window_bg_color,
+            `GTK 3 ${mode} Chromium location bar differs from the window background`);
+        const gtk3Headerbar = gtk3Rules.find(({selector}) => selector === '.background.chromium headerbar')?.declarations;
+        const gtk3HeaderbarColor = gtk3Headerbar?.['background-color'];
+        assert(gtk3HeaderbarColor === deps.hexFromArgb(scheme.primaryPalette.tone(frameTone)) &&
+            gtk3HeaderbarColor === chromiumHeaderbarColor,
+        `GTK 3 ${mode} Chromium tab strip matches the GTK 4 primary tone ${frameTone} (${frameColor})`);
+        assert(gtk3HeaderbarColor !== gtk3.window_bg_color,
+            `GTK 3 ${mode} Chromium tab strip differs from the window background`);
+        assert(gtk3Headerbar?.['background-image'] === 'none',
+            `GTK 3 ${mode} Chromium tab strip clears the headerbar gradient`);
         const backgrounds = {
             'window-bg': page, 'view-bg': page, 'headerbar-bg': page, 'headerbar-backdrop': page,
             'sidebar-bg': sidebar, 'sidebar-backdrop': sidebar, 'popover-bg': popover,
@@ -590,6 +707,12 @@ for (const wallpaper of [seed, 0xff4285f4, 0xfffbbc04, 0xff6750a4, 0xff993333, 0
             const tag = `${deps.hexFromArgb(wallpaper)} ${style} ${scheme.isDark ? 'dark' : 'light'}`;
             const css = shellRoleRules(roles, scheme, style) + extensionRoleRules(roles, scheme, light.roles, dark.roles);
             const sheet = rules(css.replace(/:(checked|hover|active)\b/g, '.test-$1'));
+            const {hexFromArgb: hex} = deps;
+            assertTaskbarLabels([...fallbackRules, ...sheet], !scheme.isDark,
+                {surface: layer(roles.surface, roles.primary, 0.08),
+                    label: hex(roles.onSurfaceVariant), active: hex(roles.onSecondaryContainer),
+                    fill: hex(roles.secondaryContainer), outline: hex(roles.outline), accent: hex(roles.primary),
+                    icon: hex(roles.tertiary)}, tag);
             const menu = actor('andromeda-owned-menu');
             const split = actor('quick-toggle-has-menu chromeos-qs-dual', menu);
             const grid = actor('quick-settings-grid', actor('andromeda-runtime', menu));

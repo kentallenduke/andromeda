@@ -1,14 +1,19 @@
 // No display, user files or session bus: gjs -m tools/settings-desktop-entry-test.js
+import {settingsIconFixture as temporary, cleanSettingsIconFixture} from './settings-icon-test-utils.js';
 import Gio from 'gi://Gio';
 import GioUnix from 'gi://GioUnix';
 import GLib from 'gi://GLib';
 import {appIcon} from '../lib/appIconOverrides.js';
+import {ABOUT_ICON_NAME, ABOUT_ICON_PATH, appColorIconPath, setAppColorIconSessionCheck,
+    SETTINGS_ICON_NAME, SETTINGS_ICON_PATH} from '../lib/appColorIcons.js';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 
 const assert = (value, message) => { if (!value) throw new Error(message); };
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const read = file => new TextDecoder().decode(file.load_contents(null)[1]);
-const temporary = Gio.File.new_for_path(GLib.dir_make_tmp('andromeda-settings-entry-XXXXXX'));
+setAppColorIconSessionCheck(() => true);
+const iconFile = temporary.resolve_relative_path(SETTINGS_ICON_PATH);
+const aboutIconFile = temporary.resolve_relative_path(ABOUT_ICON_PATH);
 let writes = 0;
 const tokens = [];
 const wrap = file => new Proxy(file, {get(target, key) {
@@ -28,8 +33,10 @@ const gio = new Proxy(Gio, {get(target, key) {
 const glib = Object.create(GLib, {get_user_data_dir: {value: () => temporary.get_path()}});
 const source = read(root.resolve_relative_path('lib/settingsDesktopEntry.js'));
 const {ensureSettingsDesktopEntry: ensure, ensureAboutComputerDesktopEntry: ensureAbout} = new Function('Gio', 'GLib',
+    'appColorIconPath', 'SETTINGS_ICON_NAME', 'ABOUT_ICON_NAME',
     source.replace(/^import[^;]+;\n/gmu, '').replace(/^export /gmu, '') +
-    '\nreturn {ensureSettingsDesktopEntry, ensureAboutComputerDesktopEntry};')(gio, glib);
+    '\nreturn {ensureSettingsDesktopEntry, ensureAboutComputerDesktopEntry};')(gio, glib,
+    appColorIconPath, SETTINGS_ICON_NAME, ABOUT_ICON_NAME);
 const metadataFile = temporary.get_child('metadata.json');
 const entryFile = temporary.resolve_relative_path('applications/org.gnome.Andromeda.Settings.desktop');
 const aboutId = 'org.gnome.Andromeda.AboutComputer.desktop';
@@ -42,7 +49,7 @@ try {
     entry.load_from_file(entryFile.get_path(), GLib.KeyFileFlags.NONE);
     for (const [key, value] of [
         ['Name', 'Andromeda Settings'], ['Exec', 'gnome-extensions prefs renamed@example'],
-        ['Icon', `${temporary.get_path()}/icons/andromeda-app-settings.svg`],
+        ['Icon', iconFile.get_path()],
         ['Keywords', 'andromeda;settings;preferences;options;features;extension;'],
         ['StartupNotify', 'false'], ['TryExec', 'gnome-extensions'], ['OnlyShowIn', 'GNOME;'],
     ]) assert(entry.get_string('Desktop Entry', key) === value, `desktop entry has ${key}`);
@@ -60,9 +67,9 @@ try {
     }
     assert(rejected && writes === 2, 'cancelled enable does no write');
     const app = {get_id: () => 'org.gnome.Andromeda.Settings.desktop'};
-    assert(appIcon(app).get_file().equal(root.resolve_relative_path('icons/andromeda-app-settings.svg')) &&
+    assert(appIcon(app).get_file().equal(iconFile) &&
         appIcon(app, {symbolic: true}).get_file().equal(root.resolve_relative_path('icons/andromeda-settings-symbolic.svg')),
-    'Andromeda Settings uses the existing color and symbolic cog');
+    'Andromeda Settings uses the user color icon and bundled symbolic icon');
     print('PASS: Settings desktop entry uses metadata UUID, low-priority cancellable IO, writes only changes and has a themed icon');
 
     const extensionPath = `${temporary.get_path()}/fixture's path 100%f " \` $ \\`;
@@ -72,7 +79,7 @@ try {
     about.load_from_file(aboutFile.get_path(), GLib.KeyFileFlags.NONE);
     for (const [key, value] of [
         ['Type', 'Application'], ['Name', 'About This Computer'], ['Comment', 'Device details and technical specs'],
-        ['Icon', `${extensionPath}/icons/andromeda-app-about.svg`], ['Terminal', 'false'],
+        ['Icon', aboutIconFile.get_path()], ['Terminal', 'false'],
         ['StartupNotify', 'true'], ['NoDisplay', 'true'], ['OnlyShowIn', 'GNOME;'],
     ]) assert(about.get_string('Desktop Entry', key) === value, `About desktop entry has ${key}`);
     const info = GioUnix.DesktopAppInfo.new_from_filename(aboutFile.get_path());
@@ -85,20 +92,21 @@ try {
     await ensureAbout(extensionPath, cancellable);
     assert(writes === 3, 'identical About contents are not rewritten');
     await ensureAbout(`${extensionPath}/moved`, cancellable);
-    assert(writes === 4 && read(aboutFile).includes('/moved/icons/andromeda-app-about.svg'),
-        'moving the extension updates the About entry');
-    const aboutApp = {get_id: () => aboutId};
-    assert(appIcon(aboutApp).get_file().equal(root.resolve_relative_path('icons/andromeda-app-about.svg')) &&
-        appIcon(aboutApp, {symbolic: true}).get_file().equal(root.resolve_relative_path('icons/andromeda-about-symbolic.svg')),
-    'About uses its own color and symbolic icons');
-    print('PASS: About desktop entry is hidden, uses the bundled icons and writes only changes');
+    about.load_from_file(aboutFile.get_path(), GLib.KeyFileFlags.NONE);
+    assert(writes === 4 && about.get_string('Desktop Entry', 'Exec').includes('/moved/nautilus') &&
+        about.get_string('Desktop Entry', 'Icon') === aboutIconFile.get_path(),
+    'moving the extension updates the About command and keeps its stable icon path');
+    assert(info.get_icon().get_file().equal(aboutIconFile) && appIcon(info).get_file().equal(aboutIconFile) &&
+        appIcon(info, {symbolic: true}).get_file().equal(root.resolve_relative_path('icons/andromeda-about-symbolic.svg')),
+    'About uses its own stable color icon and bundled symbolic icon');
+    print('PASS: About desktop entry is hidden, uses the stable color icon and writes only changes');
 } finally {
     if (entryFile.query_exists(null)) entryFile.delete(null);
     if (aboutFile.query_exists(null)) aboutFile.delete(null);
     const applications = temporary.get_child('applications');
     if (applications.query_exists(null)) applications.delete(null);
     metadataFile.delete(null);
-    temporary.delete(null);
+    cleanSettingsIconFixture();
 }
 
 const taskbar = read(root.resolve_relative_path('features/taskbar.js'));

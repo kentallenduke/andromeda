@@ -174,9 +174,9 @@ print('Login grid reset: callback guard, disabled list and IM-safe cleanup PASS'
     const actor = () => ({visible: true, mapped: true, opacity: 255,
         show() { this.shownOpacity = this.opacity; this.visible = true; }, hide() { this.visible = false; },
         remove_transition() {}, ease(params) { eases.push({actor: this, ...params}); }});
-    const name = actor();
+    const name = actor(), stockName = actor();
     const prompt = {...actor(), visible: false, _inputWell: actor(),
-        _userWell: {child: {_avatar: actor(), _label: name}}, _entry: {}};
+        _userWell: {child: {_avatar: actor(), _label: stockName}}, _entry: {}};
     const selection = actor();
     const item = {_userWidget: {_avatar: actor()}, user: {get_user_name: () => 'alex'}};
     const dialog = new FadeActor({_authPrompt: prompt, _userSelectionBox: selection, _bottomButtonGroup: actor(),
@@ -185,6 +185,7 @@ print('Login grid reset: callback guard, disabled list and IM-safe cleanup PASS'
         _bannerLabel: {}, _hideBannerView() {}, _fadeInBannerView() { banners++; }});
     const login = new LoginScreen(dialog, {});
     Object.assign(login, {_enabled: true, backButton: actor(), signInButton: actor(), _card: actor(),
+        _promptUsers: new Map([[prompt._userWell.child, {labelActor: name}]]),
         _items: new Map([[item, {}]]), _pages: [[item]], _otherReactive: true, _preselectedItem: () => item,
         _syncGrid: () => {}, _syncGridPage: () => {}, queueSync: () => {}, sync: () => dressed++,
         _syncBackdrop: () => {}, _syncProgress: () => { prompt.opacity = 255; },
@@ -233,6 +234,9 @@ print('Login grid reset: callback guard, disabled list and IM-safe cleanup PASS'
             assert(timeline.duration === duration && clone.source === item._userWidget._avatar &&
                 eases.at(-1).duration === 120 && eases.at(-2).duration === 150 && eases.at(-2).delay === 120,
             'glide forward with the 120 ms grid fade and the delayed 150 ms controls fade');
+            assert(eases.slice(before).some(ease => ease.actor === name) &&
+                !eases.slice(before).some(ease => ease.actor === stockName),
+            'the glide fades the dressed password name');
             timeline.complete();
         } else {
             assert(eases.slice(before).length === 5 && eases.slice(before).every(
@@ -1330,7 +1334,8 @@ print('Greeter snapshots: safe disposal after external cleanup or a deletion err
     const warnings = [];
     const writer = new LiveGreeterExport(message => warnings.push(message));
     const overrides = {PROBE_OUT: directory.get_path(), PROBE_SESSION: 'gdm',
-        ANDROMEDA_PROBE_GREETER_LIVE_DIR: directory.get_path()};
+        ANDROMEDA_PROBE_GREETER_LIVE_DIR: directory.get_path(),
+        ANDROMEDA_PROBE_GREETER_USERS_DIR: directory.get_child('missing-users').get_path()};
     const previous = Object.keys(overrides).map(name => [name, GLib.getenv(name)]);
     for (const [name, value] of Object.entries(overrides))
         GLib.setenv(name, value, true);
@@ -1452,6 +1457,7 @@ print('Live greeter export: oversize wallpaper publishes its palette without wri
     const main = {sessionMode: {currentMode: 'user'},
         layoutManager: {primaryMonitor: {width: 1366, height: 768}, primaryIndex: 0}};
     const Feature = new Function('Gio', 'GLib', 'Main', 'global', 'greeterPaletteData', 'writeText', 'exportGreeterBlur',
+        'const colorWrites = {pending: Promise.resolve()};\n' +
         source.slice(source.indexOf('let appReachWrites'), source.indexOf('const seedCache')) +
         `return class {${source.slice(source.indexOf('    _trackWork('), source.indexOf('    async _apply()'))}
         ${source.slice(source.indexOf('    async _exportGreeterPalette('), source.indexOf('    // Custom gives'))}};`)(
@@ -1987,7 +1993,7 @@ class ActorBox {
 let nameScale = 1;
 const NameLayout = new Function('Clutter', 'GObject', 'St', 'global',
     bouncerSource.slice(bouncerSource.indexOf('class NameLayout '),
-        bouncerSource.indexOf('export function dressBouncerUser(')) + '\nreturn NameLayout;')(
+        bouncerSource.indexOf('function nameTexts(')) + '\nreturn NameLayout;')(
     {LayoutManager: class {}, ActorBox, TextDirection: {RTL: 1}}, {registerClass() {}},
     {ThemeContext: {get_for_stage: () => ({scale_factor: nameScale})}}, {stage: {}});
 const nameLayout = new NameLayout();

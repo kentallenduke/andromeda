@@ -1,11 +1,13 @@
 // Headless, offline checks: gjs -m tools/web-suggestions-test.js
+import {settingsIconFixture, cleanSettingsIconFixture} from './settings-icon-test-utils.js';
 import Gio from 'gi://Gio';
 import GioUnix from 'gi://GioUnix';
 import GLib from 'gi://GLib';
 import Soup from 'gi://Soup?version=3.0';
 
 import {SEARCH_ENGINES, WebSuggestions} from '../lib/webSuggestions.js';
-import {appIcon} from '../lib/appIconOverrides.js';
+import {appIcon, settingsIcon} from '../lib/appIconOverrides.js';
+import {setAppColorIconSessionCheck, SETTINGS_ICON_PATH} from '../lib/appColorIcons.js';
 import {compareNames} from '../lib/drawerLayout.js';
 import {Dictionary, parseDictionaryQuery} from '../lib/dictionary.js';
 import {SETTINGS_INDEX} from '../lib/settingsIndex.js';
@@ -13,6 +15,8 @@ import {SYSTEM_TOGGLES} from '../lib/systemSettings.js';
 import {plain, read} from './widget-test-utils.js';
 
 const activateTile = new Function(`${plain('lib/qsTileWatch.js')}\nreturn activateTile;`)();
+setAppColorIconSessionCheck(() => true);
+const settingsIconFile = settingsIconFixture.resolve_relative_path(SETTINGS_ICON_PATH);
 
 Math.clamp ??= (value, min, max) => Math.max(min, Math.min(max, value));
 
@@ -320,7 +324,8 @@ const [DrawerDictionary, DrawerDictionaryCard] = new Function('Clutter', 'Gio', 
         ClipboardType: {CLIPBOARD: 1}, Clipboard: {get_default: () => ({set_text: (_type, text) => copies.push(text)})}},
     actor => actor, Dictionary, parseDictionaryQuery);
 const AppDrawerFeature = new Function('Gio', 'GLib', 'St', 'Clutter', 'Atk', 'label', 'ResultTextLayout', 'global',
-    'SEARCH_DELAY', 'SEARCH_ENGINES', 'SETTINGS_ID', 'FILES_ID', 'GioUnix', 'SETTINGS_INDEX', 'hasNautilusPythonAsync', 'appIcon', 'PopupMenu', 'stableTree',
+    'SEARCH_DELAY', 'SEARCH_ENGINES', 'SETTINGS_ID', 'FILES_ID', 'GioUnix', 'SETTINGS_INDEX', 'hasNautilusPythonAsync',
+    'appIcon', 'settingsIcon', 'PopupMenu', 'stableTree',
     'loadRemoteSearchProviders', 'watchTiles', 'activateTile', 'SYSTEM_TOGGLES', 'Main',
     'isLightShell', 'addGroupedMenuShadow', 'destroyMenuAfterPaint', 'Pango', 'Meta', 'Shell', 'compareNames',
     'DrawerDictionaryCard', 'parseDictionaryQuery',
@@ -339,7 +344,7 @@ const AppDrawerFeature = new Function('Gio', 'GLib', 'St', 'Clutter', 'Atk', 'la
         display: {get_current_monitor: () => 0}, compositor: {get_laters: () => laters},
         create_app_launch_context() {}, get_current_time: () => 0},
     150, SEARCH_ENGINES, 'org.gnome.Settings.desktop', 'org.gnome.Nautilus.desktop', GioUnix, SETTINGS_INDEX,
-    () => new Promise(resolve => { resolveNautilusPython = resolve; }), appIcon,
+    () => new Promise(resolve => { resolveNautilusPython = resolve; }), appIcon, settingsIcon,
     {Switch: class extends Actor { constructor(state) { super({reactive: true}); this.state = state; } },
         PopupMenu: Menu, PopupMenuItem: MenuItem, Ornament: {NONE: 0, CHECK: 1}},
     actor => actor.add_accessible_state(1), () => loadedProviders,
@@ -879,8 +884,8 @@ assert(JSON.stringify(launcherNames()) === JSON.stringify(['Search on DuckDuckGo
     [...drawer._resultRows.keys()].filter(key => key.startsWith('launch:') && key !== launcherKey).length === 5,
     'Andromeda follows Settings without using one of the five provider launchers');
 assert(settingsLauncher.children[0].children[0].gicon instanceof Gio.FileIcon &&
-    settingsLauncher.children[0].children[0].gicon.get_file().get_path() === `${root.get_path()}/icons/andromeda-app-settings.svg`,
-    'a missing Andromeda app uses the bundled FileIcon');
+    settingsLauncher.children[0].children[0].gicon.get_file().equal(settingsIconFile),
+    'a missing Andromeda app uses the shared user FileIcon');
 settingsLauncher.grab_key_focus();
 drawer._renderResults();
 assert(drawer._resultRows.get(launcherKey) === settingsLauncher && stage.key_focus === settingsLauncher,
@@ -953,8 +958,8 @@ assert(corners?.accessible_name === 'Rounded screen corners, Andromeda · Appear
     drawer._results.get_children().filter(actor => actor._drawerSectionTitle)
         .map(actor => actor._drawerSectionTitle).join(',') === 'Settings,Web Search,Search in Apps',
     'Andromeda Settings section appears before Web Search without a GNOME provider');
-assert(corners.children[0].children[0].gicon === `${root.get_path()}/icons/andromeda-app-settings.svg`,
-    'Andromeda settings search rows use the existing blue cog');
+assert(corners.children[0].children[0].gicon.get_file().equal(settingsIconFile),
+    'Andromeda settings search rows use the shared user FileIcon');
 corners.grab_key_focus();
 drawer._renderResults();
 assert(drawer._resultRows.get(cornersKey) === corners && stage.key_focus === corners,
@@ -1623,4 +1628,5 @@ assert(query === 'display' && cursor === -1 && stage.key_focus === drawer._entry
 assert(drawer._results.get_child_at_index(0)._drawerSectionTitle === 'Apps' &&
     drawer._resultButtons[0].app === displayApp, 'a seeded open with no app data shows Apps in its first render');
 drawer.close(false);
+cleanSettingsIconFixture();
 print('Drawer search: overview seed shows local results on the opening frame PASS');

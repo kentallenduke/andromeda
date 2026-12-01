@@ -168,10 +168,13 @@ const barClass = source.slice(source.indexOf('class Taskbar extends'), source.in
 // initial app syncs can run before the bottom bar receives its first allocation.
 const reflowLaters = new Map();
 const removedSources = [];
+const overflowIdles = new Map();
+const menuPaints = new Map();
 let reflowId = 0, allocating = false, workArea;
 const monitor = {x: 0, y: 0, width: 2560, height: 1600};
-const reflowMethods = ['vfunc_allocate', '_queueOverflow', '_rowBudget', '_rowCapacity', '_titleBudget', '_dividerWidth', '_syncOverflow',
-    '_cancelPhoneAlertTimeout', '_stopPhoneAlert', 'destroy']
+const reflowMethods = ['vfunc_allocate', '_finishAlignmentSlide', '_releaseRowFit', '_queueOverflow', '_rowBudget', '_rowCapacity',
+    '_titleBudget', '_dividerWidth', '_syncOverflow',
+    '_queueOverflowIconPhase', '_cancelPhoneAlertTimeout', '_stopPhoneAlert', 'destroy']
     .map(name => barClass.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))?.[0] ?? '').join('\n');
 const dropReserve = barClass.match(/^    get _dropReserve\([\s\S]*?^    }/m)[0];
 const dropPitch = barClass.match(/^    get _dropPitch\([\s\S]*?^    }/m)[0];
@@ -183,13 +186,24 @@ class AllocatedActor {
     get_allocation_box() { assert.fail('overflow must not force allocation from its later'); }
     destroy() { this.destroyed = true; }
 }
-const ReflowBar = new Function('Actor', 'Main', 'St', 'global', 'Meta', 'GLib', 'appDragActive', 'TASKBAR_START_INSET', `
+const menuCleanup = plain(source.slice(source.indexOf('const pendingMenus'), source.indexOf('function getAppFromSource')));
+const {ReflowBar, flushPendingMenus} = new Function('Actor', 'Main', 'St', 'global', 'Meta', 'GLib', 'appDragActive', 'TASKBAR_START_INSET', `
     const ROW_START = 76, APP_PITCH = 64, DIVIDER_A_WIDTH = 32, DIVIDER_B_WIDTH = 32;
     ${source.match(/^function stopNotificationGlow\([\s\S]*?^}/m)[0]}
-    return class extends Actor {${reflowMethods}${dropReserve}${dropPitch}${allButtons}};`)(AllocatedActor,
+    ${menuCleanup}
+    return {ReflowBar: class extends Actor {${reflowMethods}${dropReserve}${dropPitch}${allButtons}}, flushPendingMenus};`)(AllocatedActor,
     {layoutManager: {monitors: [monitor], getWorkAreaForMonitor: () => workArea}},
     {ThemeContext: {get_for_stage: () => ({scale_factor: 1})}},
-    {stage: {}, compositor: {get_laters: () => ({
+    {stage: {
+        connect(signal, callback) {
+            assert.equal(signal, 'after-paint');
+            const id = ++reflowId;
+            menuPaints.set(id, callback);
+            return id;
+        },
+        disconnect(id) { assert(menuPaints.delete(id)); },
+        queue_redraw() {},
+    }, compositor: {get_laters: () => ({
         add(type, callback) {
             assert.equal(type, 'before-redraw');
             const id = ++reflowId;
@@ -198,7 +212,14 @@ const ReflowBar = new Function('Actor', 'Main', 'St', 'global', 'Meta', 'GLib', 
         },
         remove(id) { reflowLaters.delete(id); },
     })}}, {LaterType: {BEFORE_REDRAW: 'before-redraw'}},
-    {SOURCE_REMOVE: false, source_remove: id => removedSources.push(id)}, b => b.dragging, TASKBAR_START_INSET);
+    {SOURCE_REMOVE: false,
+        idle_add(_priority, callback) {
+            const id = ++reflowId;
+            overflowIdles.set(id, callback);
+            return id;
+        },
+        source_remove(id) { removedSources.push(id); overflowIdles.delete(id); },
+    }, b => b.dragging, TASKBAR_START_INSET);
 const shelfApps = Array.from({length: 49}, (_, i) => ({get_id: () => `shelf${i}`, is_window_backed: () => false}));
 function makeBar(edge, phoneVisible = true) {
     const row = {translation_x: 0, add_child(slot) { slot.parent = this; },
@@ -285,6 +306,30 @@ noPhone._syncOverflow();
 assert.equal(noPhone._rowBudget(), noPhone._rowBudget(32), 'the budget defaults to the current divider');
 assert.equal(noPhone._rowCapacity(32), 38, 'hidden Phone Link reserves no slot');
 assert.equal(shownApps(noPhone), noPhone._rowCapacity(32) - 1, 'hidden Phone Link reserves no slot');
+{
+    workArea = {x: 0, y: 36, width: 1008, height: 1508};
+    const centered = makeBar('bottom', false);
+    const start = makeBar('bottom', false);
+    for (const bar of [centered, start]) {
+        bar._orderedApps = shelfApps.slice(0, 14);
+        bar.buttons = new Map([...bar.buttons].slice(0, 14));
+    }
+    centered._syncOverflow();
+    assert.equal(shownApps(centered), 14);
+    start._centered = false;
+    start._rowFitPaintId = ++reflowId;
+    menuPaints.set(start._rowFitPaintId, () => {});
+    start._syncOverflow(false, false, false, {capacity: centered._overflowCapacity});
+    start._syncOverflow(); // A second app sync can arrive before the first paint.
+    assert.equal(shownApps(start), 14, 'the start-aligned row initially retains the centered fit');
+    assert.equal(start._overflowSlot.get_parent(), undefined);
+    start._releaseRowFit();
+    assert.equal(shownApps(start), 14, 'releasing the fit only queues the overflow reflow');
+    flushReflow();
+    assert.equal(shownApps(start), 12, 'the new fit makes room for the overflow button');
+    assert.equal(start._overflowSlot.get_parent(), start.row);
+    workArea = {x: 0, y: 36, width: 2560, height: 1508};
+}
 {
     const full = makeBar('bottom');
     const capacity = full._rowCapacity(32);
@@ -451,7 +496,8 @@ const showFor = read('features/taskbarPreviews.js').match(/^    showFor\([\s\S]*
 new Function('Main', `return {${showFor}};`)(Main).showFor({_bar: {monitorIndex: 1}});
 console.log('stale monitors: taskbar sync/capacity/overflow, drawer layout and previews return before lookup PASS');
 
-const syncGrid = barClass.match(/^    _syncOverflowGrid\([\s\S]*?^    }/m)[0];
+const popupMethods = ['_openOverflow', '_syncOverflowGrid']
+    .map(name => barClass.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]).join(',\n');
 let destroyed = [];
 class PopupButton {
     constructor(bar, app, inOverflow) { Object.assign(this, {app, _side: bar._side, _inOverflow: inOverflow}); }
@@ -461,28 +507,95 @@ class PopupButton {
     _destroyMenu() { destroyed.push('menu'); }
     _finishBounce() { destroyed.push('bounce'); }
 }
-class Cell {
-    constructor(params) { Object.assign(this, params); this.child.parent = this; }
+class PopupSignals {
+    signals = new Map();
+
+    connectObject(...args) {
+        this.signalOwner = args.pop();
+        for (let i = 0; i < args.length; i += 2)
+            this.signals.set(args[i], args[i + 1]);
+    }
+
+    disconnectObject(owner) {
+        assert.equal(owner, this.signalOwner);
+        this.signals.clear();
+    }
+}
+class Cell extends PopupSignals {
+    constructor(params) { super(); Object.assign(this, params); this.child.parent = this; }
     get_parent() { return this.parent; }
     show() { this.visible = true; }
-    destroy() { destroyed.push('cell'); this.parent.remove_child(this); }
+    destroy() {
+        if (this.signalOwner._destroying)
+            assert.equal(this.signals.size, 0, 'disconnect cell allocation before destroying the cell');
+        destroyed.push('cell');
+        this.parent.remove_child(this);
+    }
     add_accessible_state() {}
 }
-const entries = new Function('Main', 'St', 'global', 'TaskbarAppButton', 'overflowLayout', 'appDragActive',
-    `return {${syncGrid}};`)(
-    {layoutManager: {monitors: [{}], getWorkAreaForMonitor: () => ({width: 512, height: 512})}},
-    {Bin: Cell, ThemeContext: {get_for_stage: () => ({scale_factor: 2})}}, {stage: {}},
-    PopupButton, overflowLayout, button => button.dragging);
+class PopupGrid {
+    children = [];
+
+    constructor({layout_manager}) {
+        this.layout_manager = layout_manager;
+        layout_manager.attach = (cell, column, row) => {
+            this.children.push(cell);
+            cell.parent = this;
+            cell.meta = {column, row};
+        };
+    }
+
+    remove_child(cell) { this.children.splice(this.children.indexOf(cell), 1); cell.parent = null; }
+    add_accessible_state() {}
+}
+const offscreenRedirect = {ALWAYS: 'always', AUTOMATIC_FOR_OPACITY: 'automatic-for-opacity'};
+class OverflowMenu extends PopupSignals {
+    actor = Object.assign(new PopupSignals(), {offscreen_redirect: offscreenRedirect.ALWAYS,
+        add_style_class_name() {}, remove_style_class_name() {}, hide() { this.visible = false; },
+        get_allocation_box() { this.layoutFlushed = true; }});
+    _boxPointer = this.actor;
+    box = {set_style(style) { this.style = style; }};
+
+    addMenuItem() {}
+    open() {
+        this.isOpen = this.actor.visible = true;
+        this.actor.signals.get('notify::mapped')();
+    }
+    close({animate}) {
+        assert.equal(animate, false);
+        assert.equal(this.actor.signals.size, 0, 'disconnect popup signals before closing');
+        assert.equal(this.signals.size, 0, 'disconnect the bar from the closing menu');
+        this.isOpen = false;
+    }
+    destroy() { this.destroyed = true; }
+}
+const entries = new Function('Main', 'St', 'global', 'Clutter', 'PopupMenu', 'addGroupedMenuShadow', 'isLightShell',
+    'TaskbarAppButton', 'overflowLayout', 'appDragActive', `return {${popupMethods}};`)(
+    {layoutManager: {monitors: [{}], getWorkAreaForMonitor: () => ({width: 512, height: 512})}, uiGroup: {add_child() {}}},
+    {Widget: PopupGrid, Bin: Cell, ThemeContext: {get_for_stage: () => ({scale_factor: 2})}}, {stage: {}},
+    {OffscreenRedirect: offscreenRedirect, GridLayout: class {}},
+    {PopupMenu: OverflowMenu, PopupBaseMenuItem: class {
+        _ornamentIcon = {hide() {}};
+        add_style_class_name() {}
+        add_accessible_state() {}
+        add_child() {}
+    }}, () => {}, () => false, PopupButton, overflowLayout, button => button.dragging);
 for (const side of [false, true]) {
     const apps = Array.from({length: 6}, (_, i) => ({get_id: () => `app${i}`}));
-    const grid = {children: [], remove_child(cell) { this.children.splice(this.children.indexOf(cell), 1); cell.parent = null; }};
-    grid.layout_manager = {attach(cell, column, row) {
-        grid.children.push(cell); cell.parent = grid; cell.meta = {column, row};
-    }};
-    const bar = {...entries, _side: side, monitorIndex: 0, _monitor: {width: 512, height: 512},
-        _length: side ? 'height' : 'width', _hiddenApps: apps, _overflowButtons: new Map(), _overflowGrid: grid,
-        feature: {interactive: true}, _overflowMenu: {box: {set_style(style) { this.style = style; }}}};
-    bar._syncOverflowGrid();
+    const bar = Object.assign(makeBar(side ? 'left' : 'bottom'), entries, {_monitor: {width: 512, height: 512},
+        _length: side ? 'height' : 'width', _hiddenApps: apps,
+        menuManager: {addMenu(menu) { this.menu = menu; }, removeMenu(menu) {
+            assert.equal(menu, this.menu);
+            assert(!menu.isOpen);
+            this.menu = null;
+        }}});
+    Object.assign(bar.feature, {interactive: true, closeMenus() {}});
+    Object.assign(bar._overflow, {mapped: true, _hasValidAllocation: true, _restLength: 128, has_allocation: () => true});
+    Object.assign(bar._overflowSlot, {[bar._length]: 128, has_allocation: () => true, get_transition: () => null});
+    bar._openOverflow();
+    const {_overflowMenu: menu, _overflowGrid: grid, _overflowIconPhaseIdle: idle} = bar;
+    assert.equal(menu.actor.offscreen_redirect, offscreenRedirect.AUTOMATIC_FOR_OPACITY);
+    assert.deepEqual([...menu.actor.signals.keys()], ['notify::allocation', 'notify::mapped', 'transitions-completed']);
     assert.equal(grid.children.length, 6);
     const capacity = 4; // (512 / 2 - 32) / 56
     apps.forEach((app, i) => {
@@ -512,8 +625,25 @@ for (const side of [false, true]) {
     bar._hiddenApps = [];
     bar._syncOverflowGrid();
     assert.equal(grid.children.length, 2, 'drag sources survive until drag-end queues another sync');
+
+    assert(overflowIdles.has(idle), 'opening the popup queued a snap idle');
+    assert(grid.children.every(cell => cell.signals.has('notify::allocation')));
+    bar.destroy();
+    assert(!bar._overflowIconPhaseIdle && !overflowIdles.has(idle), 'teardown cancels the snap idle');
+    assert(!menu.actor.visible && !menu.isOpen && !bar.menuManager.menu && !menu.destroyed,
+        'teardown hides and unmanages the popup before its deferred destruction');
+    assert.equal(menuPaints.size, 1);
+    if (side) {
+        flushPendingMenus();
+        assert(menu.actor.layoutFlushed, 'disable flushes layout before destroying the popup');
+    } else {
+        for (const paint of menuPaints.values())
+            paint();
+    }
+    assert(menu.destroyed && !menuPaints.size, 'deferred cleanup destroys the popup and disconnects after-paint');
 }
 console.log('overflow popup actors: scaled targets, ordered attachments, side buttons, reuse, disposal and drag protection PASS');
+console.log('overflow popup: opacity-only offscreen redirect, snap cleanup, after-paint destruction and disable flush PASS');
 
 class MiniLayer {
     constructor(params) { Object.assign(this, params); this.children = []; }

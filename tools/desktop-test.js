@@ -1,8 +1,10 @@
 // Exercise the real host model and Gio file operations without loading Shell UI.
 // Run without a display or session bus: gjs -m tools/desktop-test.js
+import {settingsIconFixture, cleanSettingsIconFixture} from './settings-icon-test-utils.js';
 import {appIcon} from '../lib/appIconOverrides.js';
+import {ABOUT_ICON_PATH, setAppColorIconSessionCheck, SETTINGS_ICON_PATH} from '../lib/appColorIcons.js';
 import {ABOUT_COMPUTER_DESKTOP_ID, aboutComputerDesktopEntry} from '../lib/settingsDesktopEntry.js';
-import {ICON_SHAPES, iconShapeOutline} from '../lib/iconShapeGeometry.js';
+import {ICON_SHAPES, iconShapeOutline, iconShapeRadii} from '../lib/iconShapeGeometry.js';
 import {FOLDER_DISSOLVE_DURATION, FOLDER_ICON_SIZE, FOLDER_ICON_STYLE, folderPreview} from '../lib/folderPreview.js';
 import {SETTINGS_INDEX} from '../lib/settingsIndex.js';
 import {shellStyleBindings} from './shell-style-test-utils.js';
@@ -436,11 +438,12 @@ const plateSt = {...st, SystemColorScheme: {PREFER_DARK: 2}, ThemeContext: {get_
 // Keep decoding queued: exercise the real plate construction, classification kinds and
 // live circles switch without loading Shell's icon theme or a display.
 const plates = new Function('Atk', 'Clutter', 'Cogl', 'Gio', 'GdkPixbuf', 'GLib', 'GObject', 'St', 'global', 'Main', 'appIcon',
-    'currentApp', 'watchAppIdentity', 'cancelImage',
+    'currentApp', 'watchAppIdentity', 'cancelImage', 'iconShapeRadii',
     shellStyleBindings + plateSource.replace(/^import .*;$/gmu, '').replace(/^export /gmu, '') +
     '\nreturn {IconPlate, IconPlateBackground, setIconCircles, setIconShape, setThemedIcons};')(
     {StateType: {HORIZONTAL: 0}}, {...clutter, ContentGravity: {RESIZE_FILL: 1}}, {}, Gio, {},
-    {idle_add: () => 1, source_remove() {}}, {registerClass: klass => klass}, plateSt, shell, main, appIcon, app => app, () => {}, token => token.cancel());
+    {idle_add: () => 1, source_remove() {}}, {registerClass: klass => klass}, plateSt, shell, main, appIcon, app => app, () => {},
+    token => token.cancel(), iconShapeRadii);
 let dialogTypes;
 const busRequests = [];
 const busReplies = [];
@@ -1744,6 +1747,8 @@ for (const [type, width, col, anchor, savedCol] of [
 
 // Andromeda artwork reaches shortcuts and folder miniatures; GNOME keeps its icon.
 {
+    setAppColorIconSessionCheck(() => true);
+    const settingsFile = settingsIconFixture.resolve_relative_path(SETTINGS_ICON_PATH);
     const {feature} = fixture();
     delete feature.content; delete feature.name;
     const app = {get_id: () => 'org.gnome.Andromeda.Settings.desktop', get_name: () => 'Andromeda Settings',
@@ -1754,7 +1759,7 @@ for (const [type, width, col, anchor, savedCol] of [
         const content = feature.content(item), icon = content.children[0];
         const plate = item.type === 'folder' ? icon.children[0] : icon;
         assert(plate instanceof plates.IconPlate && plate._plateGicon.equal(appIcon(app)) &&
-            plate._icon.gicon.get_file().get_basename() === 'andromeda-app-settings.svg',
+            plate._icon.gicon.get_file().equal(settingsFile),
         'Andromeda Settings desktop shortcut and folder miniature resolve through the shared override');
         content.destroy();
     }
@@ -8384,6 +8389,8 @@ try {
             assert(appInfo.get_name() === 'About This Computer' && appInfo.get_nodisplay() &&
                 keyfile.get_boolean('Desktop Entry', 'StartupNotify') && !files.length && context === launchContext,
             'About uses a hidden desktop entry with startup notification and the Shell launch context');
+            assert(appInfo.get_icon().get_file().equal(settingsIconFixture.resolve_relative_path(ABOUT_ICON_PATH)),
+                'the in-memory About launcher uses the stable About color icon');
 
             const notices = notifications.length;
             installed = true;
@@ -10559,4 +10566,5 @@ for (const kind of ['system-monitor', 'disk-space']) {
     }
 }
 
+cleanSettingsIconFixture();
 print(`desktop-host: ${checks} checks passed`);

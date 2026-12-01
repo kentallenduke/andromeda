@@ -3568,21 +3568,28 @@
 .andromeda-taskbar-window:rtl { padding: 0 4px 0 16px; }
 .andromeda-taskbar-window-content { spacing: 10px; }
 .andromeda-taskbar-window-label {
-    min-width: 0; max-width: 11.43em; font-size: 10.5pt; font-weight: 500; color: #e5e1e6;
+    min-width: 0; max-width: 11.43em; font-size: 10.5pt; font-weight: 500; color: #cac5ce;
 }
-.andromeda-taskbar-light .andromeda-taskbar-window-label { color: #222226; }
-.andromeda-taskbar-window.window-focused { background-color: #35343a; }
-.andromeda-taskbar-light .andromeda-taskbar-window.window-focused { background-color: #e2e2e9; }
-.andromeda-taskbar-window.window-focused:hover { background-color: st-mix(#e5e1e6, #35343a, 8%); }
-.andromeda-taskbar-window.window-focused:active { background-color: st-mix(#e5e1e6, #35343a, 12%); }
-.andromeda-taskbar-light .andromeda-taskbar-window.window-focused:hover { background-color: st-mix(#222226, #e2e2e9, 8%); }
-.andromeda-taskbar-light .andromeda-taskbar-window.window-focused:active { background-color: st-mix(#222226, #e2e2e9, 12%); }
+.andromeda-taskbar-light .andromeda-taskbar-window-label { color: #49494f; }
+.andromeda-taskbar-window.window-focused .andromeda-taskbar-window-label { font-weight: 600; color: #e8def8; }
+.andromeda-taskbar-light .andromeda-taskbar-window.window-focused .andromeda-taskbar-window-label { color: #1d192b; }
+.andromeda-taskbar-window.window-focused { background-color: #4a4458; }
+.andromeda-taskbar-light .andromeda-taskbar-window.window-focused { background-color: #e8def8; }
+.andromeda-taskbar-window.window-focused:hover { background-color: st-mix(#e8def8, #4a4458, 8%); }
+.andromeda-taskbar-window.window-focused:active { background-color: st-mix(#e8def8, #4a4458, 12%); }
+.andromeda-taskbar-light .andromeda-taskbar-window.window-focused:hover { background-color: st-mix(#1d192b, #e8def8, 8%); }
+.andromeda-taskbar-light .andromeda-taskbar-window.window-focused:active { background-color: st-mix(#1d192b, #e8def8, 12%); }
 .andromeda-taskbar-indicator {
     width: 12px; height: 2px; border-radius: 1px; background-color: #e2bada;
 }
 .andromeda-taskbar-light .andromeda-taskbar-indicator { background-color: #795474; }
 .andromeda-taskbar-indicator.andromeda-taskbar-minimized { width: 6px; background-color: #939099; }
 .andromeda-taskbar-light .andromeda-taskbar-indicator.andromeda-taskbar-minimized { background-color: #79767f; }
+.andromeda-taskbar-window .andromeda-taskbar-indicator { width: 24px; background-color: #939099; }
+.andromeda-taskbar-light .andromeda-taskbar-window .andromeda-taskbar-indicator { background-color: #79767f; }
+.andromeda-taskbar-window.window-focused .andromeda-taskbar-indicator { background-color: -st-accent-color; }
+.andromeda-taskbar-window .andromeda-taskbar-indicator.andromeda-taskbar-minimized { background-color: #939099; }
+.andromeda-taskbar-light .andromeda-taskbar-window .andromeda-taskbar-indicator.andromeda-taskbar-minimized { background-color: #79767f; }
 .andromeda-taskbar-notification-dot {
     background-color: #ffd6f7; border-color: #ffffff;
 }
@@ -3616,6 +3623,7 @@
 .andromeda-taskbar-menu.andromeda-drawer-choice-menu .popup-menu-item .popup-menu-ornament {
     width: 16px; min-width: 16px;
 }
+.andromeda-drawer-sort-menu .andromeda-desktop-menu-icon { icon-size: 20px; width: 20px; }
 .andromeda-taskbar-overflow-content { padding: 0; spacing: 0; min-height: 0; }
 .andromeda-taskbar-menu .andromeda-taskbar-overflow-content {
     min-height: 0; padding: 0; spacing: 0;
@@ -3650,7 +3658,8 @@
 .andromeda-window-menu .andromeda-menu-group-separator {
     height: 0; min-height: 0; margin: 0; padding: 0; background-color: transparent;
 }
-.andromeda-taskbar-app-menu .andromeda-app-menu-check {
+.andromeda-taskbar-app-menu .andromeda-app-menu-check,
+.andromeda-drawer-sort-menu .andromeda-app-menu-check {
     icon-size: 20px; color: #d0bcff;
 }
 /* St dimensions exclude the border: 48 + 4 by 28 + 4 gives a 52 by 32 track.
@@ -3670,7 +3679,8 @@
 .andromeda-taskbar-app-menu .toggle-switch.andromeda-app-menu-switch:checked .handle {
     width: 24px; height: 24px; margin: 0 4px; background: #381e72;
 }
-.andromeda-menus-light .andromeda-taskbar-app-menu .andromeda-app-menu-check { color: #6750a4; }
+.andromeda-menus-light .andromeda-taskbar-app-menu .andromeda-app-menu-check,
+.andromeda-drawer-sort-menu.andromeda-taskbar-light .andromeda-app-menu-check { color: #6750a4; }
 .andromeda-menus-light .andromeda-taskbar-app-menu .toggle-switch.andromeda-app-menu-switch {
     background: #e6e0e9; border-color: #79747e; color: #49454f;
 }
@@ -5258,6 +5268,8 @@
 .andromeda-login.andromeda-login-many .login-dialog-user-list-item .user-widget.vertical { spacing: 5px; }
 .andromeda-login.andromeda-login-many .login-dialog-user-list-item .user-widget.vertical .user-widget-label { font-size: 15pt; }
 .andromeda-login.andromeda-login-many .login-dialog-user-list-item { width: 130px; }
+.andromeda-login.andromeda-login-wide .login-dialog-user-list-item { width: 280px; }
+.andromeda-login.andromeda-login-wide.andromeda-login-many .login-dialog-user-list-item { width: 200px; }
 .andromeda-login .login-dialog-user-list-item .user-widget.vertical .user-widget-label {
     font-size: 18pt; font-weight: 400; background-color: transparent; padding: 0; margin: 0;
     color: inherit; text-align: center;
@@ -5286,11 +5298,13 @@
 .andromeda-login .andromeda-login-page-arrow:active { background-color: rgba(255, 255, 255, 0.32); }
 .andromeda-login .andromeda-login-page-arrow:focus { box-shadow: inset 0 0 0 2px #e0e0e0; }
 .andromeda-login .andromeda-login-page-dots { spacing: 8px; }
+.andromeda-login-wide .andromeda-login-page-dots { spacing: 12px; }
 .andromeda-login .andromeda-login-page-dot {
     width: 8px; height: 8px; border-radius: 4px; background-color: rgba(255, 255, 255, 0.38);
 }
 .andromeda-login .andromeda-login-page-dot.current { background-color: #ffffff; }
-.andromeda-login-prompt .andromeda-login-plain-name .user-widget-label { text-align: center; max-width: 248px; }
+.andromeda-login-prompt .andromeda-login-plain-name .user-widget-label { text-align: center; }
+.andromeda-login-typed-name .user-widget-label { max-width: 248px; }
 .andromeda-login .login-dialog-not-listed-button,
 .andromeda-login .login-dialog-not-listed-button:hover,
 .andromeda-login .login-dialog-not-listed-button:focus {

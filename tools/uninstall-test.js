@@ -12,6 +12,7 @@ import {syncBrowserHosts} from '../lib/browserHost.js';
 import {STASH_BUS_NAME} from '../lib/toteDownloads.js';
 import {WINDOW_FILE, RESTORE_FILE} from '../lib/appWindowShape.js';
 import {phoneSettings} from '../lib/phoneDevices.js';
+import {ABOUT_ICON_PATH, APP_COLOR_ICON_DIR, SETTINGS_ICON_PATH} from '../lib/appColorIcons.js';
 import {EXTENSION_NAMES, LEGACY_SCRIPT_NAMES, syncDesktop, syncFilesComputer, syncQuickShare, uninstallLegacyScripts,
     installStash, refreshStash, stashInstalled, uninstallStash} from '../lib/toteScripts.js';
 
@@ -343,6 +344,8 @@ print('PASS: all four Python providers install and remove independently and resp
 
 reset();
 link(extension, worktree);
+settings.set_string('drawer-layout', '[{"app":"alpha.desktop"},{"app":"beta.desktop"}]');
+settings.set_string('drawer-layout-custom', '[{"app":"beta.desktop"},{"app":"alpha.desktop"}]');
 settings.set_string('desks-saved-dynamic', 'false');
 settings.set_int('desks-saved-count', 7);
 mutter.set_boolean('dynamic-workspaces', true);
@@ -404,21 +407,34 @@ const reloadTheme = `${data}/icons/${RELOAD_ICON_THEME}`;
 const adwaitaOverlay = `${data}/icons/Adwaita`;
 const tintManifest = `${adwaitaOverlay}/.andromeda-tint`;
 const listedIcon = 'scalable/places/folder.svg';
+const directoryIcon = 'scalable/mimetypes/inode-directory.svg';
+const listedIcons = [directoryIcon, listedIcon];
+const tintManifestText = `${listedIcons.join('\n')}\n`;
 const orphanIcon = 'scalable/devices/computer.svg';
 const userIcon = `${adwaitaOverlay}/scalable/places/folder-documents.svg`;
 const manifestStaging = `${adwaitaOverlay}/.andromeda-tint-stale`;
 const placeStaging = `${adwaitaOverlay}/scalable/places/.andromeda-tint-stale`;
 const deviceStaging = `${adwaitaOverlay}/scalable/devices/.andromeda-tint-stale`;
+const mimetypeStaging = `${adwaitaOverlay}/scalable/mimetypes/.andromeda-tint-stale`;
 const stagingLink = `${adwaitaOverlay}/scalable/places/.andromeda-tint-link`;
 const stagingDir = `${adwaitaOverlay}/scalable/places/.andromeda-tint-dir`;
 const similarFile = `${adwaitaOverlay}/scalable/places/.andromeda-tint`;
 const userSvg = '<svg><!-- user icon --></svg>\n';
 function seedFolderTint() {
-    write(`${adwaitaOverlay}/${listedIcon}`, '<svg></svg>\n');
+    for (const path of listedIcons)
+        write(`${adwaitaOverlay}/${path}`, '<svg></svg>\n');
     write(`${adwaitaOverlay}/${orphanIcon}`, '<svg><!-- andromeda-tint --></svg>\n');
-    write(tintManifest, `${listedIcon}\n`);
+    write(tintManifest, tintManifestText);
 }
 seedFolderTint();
+const settingsIcon = `${data}/${SETTINGS_ICON_PATH}`;
+const aboutIcon = `${data}/${ABOUT_ICON_PATH}`;
+const appIconsDir = `${data}/${APP_COLOR_ICON_DIR}`;
+function seedAppIconTints() {
+    write(settingsIcon, '<svg><!-- tinted Settings --></svg>');
+    write(aboutIcon, '<svg><!-- tinted About --></svg>');
+}
+seedAppIconTints();
 write(userIcon, userSvg);
 write(similarFile, 'user file');
 link(stagingLink, userIcon);
@@ -564,11 +580,14 @@ for (const gtk of ['gtk-3.0', 'gtk-4.0']) {
 }
 assert(read(userStyle) === 'user style', 'Uninstall changed a user file beside the window shapes');
 assert(iface.get_string('icon-theme') === 'OriginalIcons' && !exists(reloadTheme), 'Icon theme was not restored and removed');
-assert(!exists(`${adwaitaOverlay}/${listedIcon}`) && !exists(`${adwaitaOverlay}/${orphanIcon}`) && !exists(tintManifest),
+assert([...listedIcons, orphanIcon].every(path => !exists(`${adwaitaOverlay}/${path}`)) && !exists(tintManifest),
     'Uninstall must remove manifest-listed and marker-only tint SVGs and the manifest');
 assert(exists(`${adwaitaOverlay}/scalable/places`) && read(userIcon) === userSvg,
     'Uninstall must preserve the user SVG and its directories');
-assert(!exists(`${adwaitaOverlay}/scalable/devices`), 'Uninstall must remove the empty devices directory');
+assert(['devices', 'mimetypes'].every(dir => !exists(`${adwaitaOverlay}/scalable/${dir}`)),
+    'Uninstall must remove empty icon directories');
+assert(!exists(settingsIcon) && !exists(aboutIcon) && !exists(appIconsDir),
+    'Uninstall removes the Settings and About tints and their empty directory');
 for (const entry of [phone, device]) {
     for (const key of entry.settings_schema.list_keys())
         assert(entry.get_user_value(key) === null, `Legacy phone setting was not reset: ${key}`);
@@ -591,6 +610,14 @@ print('PASS: best-effort daemon stop precedes deletion; state, window shapes, re
 
 const second = await run({settings, path: worktree}, stubs());
 assert(!second.failures.length && !second.packageOwned, `Second run failed: ${second.failures}`);
+const neighboringIcon = `${appIconsDir}/other.svg`;
+seedAppIconTints();
+write(neighboringIcon, userSvg);
+assert(!(await restoreFixture()).length && !exists(settingsIcon) && !exists(aboutIcon) && read(neighboringIcon) === userSvg,
+    'Uninstall preserves a nonempty app icon directory and its unrelated icon');
+removeFixture(neighboringIcon);
+assert(!(await restoreFixture()).length && !exists(appIconsDir),
+    'A later uninstall removes the app icon directory when it is empty');
 removeFixture(userIcon);
 assert(read(similarFile) === 'user file' && exists(stagingLink) && exists(stagingDir),
     'Staging cleanup must preserve the exact manifest basename, symlinks and directories');
@@ -600,30 +627,33 @@ seedFolderTint();
 assert(!(await restoreFixture()).length && !exists(adwaitaOverlay),
     'Uninstall must remove the Adwaita overlay when it contains only generated files');
 
-write(manifestStaging, `${listedIcon}\n`);
+write(manifestStaging, tintManifestText);
 assert(!(await restoreFixture()).length && !exists(adwaitaOverlay),
     'Uninstall must remove an Adwaita overlay containing only a staged manifest');
 
-for (const path of [placeStaging, deviceStaging])
+for (const path of [placeStaging, deviceStaging, mimetypeStaging])
     write(path, 'leftover icon write');
 assert(!(await restoreFixture()).length && !exists(adwaitaOverlay),
     'Uninstall must sweep staging files and remove an overlay containing only those files');
 
-const userFolder = `${adwaitaOverlay}/${listedIcon}`;
 const latin1Svg = Uint8Array.from('<?xml version="1.0" encoding="ISO-8859-1"?>\n' +
     '<svg xmlns="http://www.w3.org/2000/svg"><title>Café</title></svg>\n', char => char.charCodeAt(0));
-write(userFolder, latin1Svg);
-assert(!(await restoreFixture()).length, 'Strict uninstall must succeed with a non-UTF-8 user folder icon');
-const [, remainingSvg] = Gio.File.new_for_path(userFolder).load_contents(null);
-assert(remainingSvg.length === latin1Svg.length && latin1Svg.every((byte, i) => byte === remainingSvg[i]),
-    'Uninstall must preserve the bytes of the user folder icon');
-removeFixture(userFolder);
+for (const path of listedIcons)
+    write(`${adwaitaOverlay}/${path}`, latin1Svg);
+assert(!(await restoreFixture()).length, 'Strict uninstall must succeed with non-UTF-8 user folder icons');
+for (const path of listedIcons) {
+    const userFolder = `${adwaitaOverlay}/${path}`;
+    const [, remainingSvg] = Gio.File.new_for_path(userFolder).load_contents(null);
+    assert(remainingSvg.length === latin1Svg.length && latin1Svg.every((byte, i) => byte === remainingSvg[i]),
+        `Uninstall must preserve the bytes of the user icon at ${path}`);
+    removeFixture(userFolder);
+}
 
 seedFolderTint();
-for (const path of [placeStaging, deviceStaging])
+for (const path of [placeStaging, deviceStaging, mimetypeStaging])
     write(path, 'leftover icon write');
-write(manifestStaging, `${listedIcon}\n`);
-const blockedTintPaths = [`${adwaitaOverlay}/${listedIcon}`, placeStaging, manifestStaging];
+write(manifestStaging, tintManifestText);
+const blockedTintPaths = [...listedIcons.map(path => `${adwaitaOverlay}/${path}`), placeStaging, mimetypeStaging, manifestStaging];
 const deleteAsync = Object.getOwnPropertyDescriptor(Gio.File.prototype, 'delete_async');
 Gio.File.prototype.delete_async = function (...args) {
     if (blockedTintPaths.includes(this.get_path()))
@@ -636,7 +666,7 @@ try {
         blockedTintPaths.every(path => failures[0].includes(path) && exists(path)),
     'Strict folder tint removal must report all failed paths as one uninstall failure');
     assert(!exists(`${adwaitaOverlay}/${orphanIcon}`) && !exists(deviceStaging) &&
-        read(tintManifest) === `${listedIcon}\n`, 'Strict removal cleans up other files and retains ownership for retry');
+        read(tintManifest) === tintManifestText, 'Strict removal cleans up other files and retains ownership for retry');
 } finally {
     Object.defineProperty(Gio.File.prototype, 'delete_async', deleteAsync);
 }

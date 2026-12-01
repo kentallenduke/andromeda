@@ -1936,6 +1936,7 @@ export async function setupTests() {
             wallpaperBlur: feature, sessionExit: feature, batteryModel: feature,
             clearWallpaperCache() {}, syncFilesComputer: () => true,
             trackHiddenPlayerWindows() {}, untrackHiddenPlayerWindows() {},
+            setAppColorIconSessionCheck() {}, queueStockAppColorIcons: async () => false,
         };
         const Gate = inPlace ? sessionGateClass(main) : SetupGate;
         const Andromeda = await evaluate(Extension, main, gio, glib,

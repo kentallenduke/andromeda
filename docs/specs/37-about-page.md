@@ -212,3 +212,13 @@ a version name, a git tag (Claude adds it after the merge; not part of this comm
   `version-name`, so they show "1.0 Beta 4" with no code change. The `Beta` pills (`RELEASE_TAG`) stay as they are.
 - Git tag `v1.0-beta4` on the stable commit that carries this change.
 - **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 4`.
+
+## *Rev 8* 1.0 Beta 4.1 (user request 2026-12-01)
+
+- **metadata.json:** `"version": 6`, `"version-name": "1.0 Beta 4.1"`, fixes and small features on top of Beta 4 (specs
+  07 Rev 35, 10 sort menu option A, 19 Rev 14 + 14d, 20 Rev 8b and Rev 10, 38 Rev 5-6, 82 Rev 7, 98 Rev 3 + 100 Rev 2,
+  102 Rev 3, 104 Rev 2, and the greeter tests never writing the real per-user login folder). About › Version, the
+  updater rows and install.sh read `version-name`, so they show "1.0 Beta 4.1" with no code change. The `Beta` pills
+  (`RELEASE_TAG`) stay as they are.
+- Git tag `v1.0-beta4.1` on the stable commit that carries this change.
+- **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 4.1`.

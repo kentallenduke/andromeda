@@ -115,6 +115,13 @@ const reverse = (a, b, idA, idB) => compareEnglish(b, a, idB, idA);
 }
 
 {
+    assert(isSorted(apps('a', 'missing', 'b'), nameOf), 'an unknown app is skipped when checking sorted order');
+    assert(!isSorted(apps('b', 'missing', 'a'), nameOf), 'an unknown app does not hide a shuffled pair');
+    assert(!isSorted([folder('folder-1', 'Tools', 'b', 'missing', 'a')], nameOf),
+        'the sorted check also skips unknown members inside a folder');
+}
+
+{
     const unnamed = folder('folder-1', '', 'b', 'c');
     const entries = freezeLayout([app('alpha'), unnamed]);
     const sorted = [...apps('alpha', 'tango'), unnamed, app('victor')];

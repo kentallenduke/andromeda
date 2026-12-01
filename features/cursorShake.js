@@ -91,6 +91,8 @@ export class CursorShakeFeature {
             const [x, y] = global.get_pointer();
             if (Main.layoutManager.findMonitorForPoint(x, y)?.inFullscreen)
                 this.stop();
+            else if (this._state?.active)
+                this._clipSprite();
         }, this);
         Main.layoutManager.connectObject('monitors-changed', () => {
             this._monitor = null;
@@ -165,6 +167,10 @@ export class CursorShakeFeature {
                 return;
             }
             this._placeSprite();
+            // Chrome added while the copy shows (a modal's Lightbox, a popup) would cover it.
+            const uiGroup = Main.layoutManager.uiGroup;
+            if (uiGroup.get_last_child() !== this._actor)
+                uiGroup.set_child_above_sibling(this._actor, null);
         }
         if (motion && this._deviceAllowed && !buttonPressed && !this._grabActive) {
             const scale = this._theme.scale_factor;
@@ -210,6 +216,28 @@ export class CursorShakeFeature {
         this._actor.set_translation(
             x + Math.round((this._x - x - this._hotX) * scale) / scale,
             y + Math.round((this._y - y - this._hotY) * scale) / scale, 0);
+        this._clipSprite();
+    }
+
+    _setScale(scale) {
+        this._actor.set_scale(scale, scale);
+        this._clipSprite();
+    }
+
+    // Keep an enlarged copy off a fullscreen window on a neighboring monitor (fullscreen guard).
+    _clipSprite() {
+        const actor = this._actor;
+        const scale = actor.scale_x;
+        if (!this._monitor || scale <= 1 ||
+            !Main.layoutManager.monitors.some(monitor => monitor !== this._monitor && monitor.inFullscreen)) {
+            if (actor.has_clip)
+                actor.remove_clip();
+            return;
+        }
+        // The copy is placed by translation only and scaled around the hotspot.
+        const {x, y, width, height} = this._monitor;
+        actor.set_clip(this._hotX + (x - actor.translation_x - this._hotX) / scale,
+            this._hotY + (y - actor.translation_y - this._hotY) / scale, width / scale, height / scale);
     }
 
     _start() {
@@ -222,7 +250,7 @@ export class CursorShakeFeature {
         try {
             this._actor.show();
             this._updateSprite(sprite);
-            this._actor.set_scale(1, 1);
+            this._setScale(1);
             this._placeSprite();
             Main.layoutManager.uiGroup.set_child_above_sibling(this._actor, null);
             global.compositor.disable_unredirect();
@@ -235,6 +263,12 @@ export class CursorShakeFeature {
             this._spriteSignal = this._tracker.connect('cursor-changed', () => {
                 this._spriteDirty = true;
                 this._queueUpdate();
+            });
+            // Chrome added or raised over the copy: restack from the later, never inside the notify
+            // (it can fire during another actor's map).
+            this._childSignal = Main.layoutManager.uiGroup.connect('notify::last-child', uiGroup => {
+                if (uiGroup.get_last_child() !== this._actor)
+                    this._queueUpdate();
             });
             this._visibilitySignal = this._tracker.connect('visibility-changed', () => {
                 if (!this._tracker.get_pointer_visible())
@@ -275,7 +309,7 @@ export class CursorShakeFeature {
     _ease({scale, duration}, mode, done) {
         this._cancelEase();
         if (!duration) {
-            this._actor.set_scale(scale, scale);
+            this._setScale(scale);
             done?.();
             return;
         }
@@ -284,10 +318,10 @@ export class CursorShakeFeature {
         timeline.set_progress_mode(mode);
         timeline.connectObject('new-frame', () => {
             const size = from + (scale - from) * timeline.get_progress();
-            this._actor.set_scale(size, size);
+            this._setScale(size);
         }, 'completed', () => {
             this._cancelEase();
-            this._actor.set_scale(scale, scale);
+            this._setScale(scale);
             done?.();
         }, this);
         timeline.start();
@@ -314,8 +348,11 @@ export class CursorShakeFeature {
             this._tracker.disconnect(this._spriteSignal);
         if (this._visibilitySignal)
             this._tracker.disconnect(this._visibilitySignal);
-        this._spriteSignal = this._visibilitySignal = 0;
+        if (this._childSignal)
+            Main.layoutManager.uiGroup.disconnect(this._childSignal);
+        this._spriteSignal = this._visibilitySignal = this._childSignal = 0;
         this._actor.hide();
+        this._actor.remove_clip();
         this._actor.content.setTexture(null);
         if (this._visibilityInhibited) {
             this._visibilityInhibited = false;

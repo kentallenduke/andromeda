@@ -29,6 +29,8 @@ async function loadRuntime() {
         import('./lib/sessionCleanup.js'),
         import('./lib/toteScripts.js'),
         import('./lib/hiddenWindows.js'),
+        import('./lib/appColorIcons.js'),
+        import('./lib/appColors.js'),
     ]);
     return Object.assign({}, ...modules);
 }
@@ -453,6 +455,29 @@ export default class Andromeda extends Extension {
         const {DesktopStartup, wallpaperBlur, SessionCleanup, sessionExit,
             PowerSaverWatch, PowerSaverAnimations, WindowMenuAnchor} = runtime;
         this._runtimeEnabled = true;
+        runtime.setAppColorIconSessionCheck(() => Main.sessionMode.currentMode === 'user');
+        const settings = this._settings;
+        // Dynamic color can be off at login or turned off while the session is locked.
+        const restoreStockAppColorIcons = () => {
+            const generation = this._loadGeneration;
+            const shouldRestore = () => this._runtimeEnabled && this._loadGeneration === generation &&
+                Main.sessionMode.currentMode === 'user' && !settings.get_boolean('dynamic-color-enabled');
+            if (shouldRestore()) {
+                runtime.queueStockAppColorIcons(shouldRestore, async changed => {
+                    if (changed && !this._shuttingDown)
+                        St.TextureCache.get_default().rescan_icon_theme();
+                    if (changed || this._restoredAppIconsPending) {
+                        const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+                        await this._reloadRestoredAppIcons(iface, generation);
+                        await runtime.removeReloadIconTheme(iface);
+                    }
+                }).catch(logError);
+            } else if (Main.sessionMode.currentMode === 'user') {
+                this._restoredAppIconsPending = false;
+            }
+        };
+        let sessionMode = Main.sessionMode.currentMode;
+        restoreStockAppColorIcons();
         // Features that only query window visibility share the runtime's ownership.
         runtime.trackHiddenPlayerWindows(this);
         soundThemeWrapper.enable(this._settings, this._soundSettings,
@@ -487,6 +512,10 @@ export default class Andromeda extends Extension {
         }
         this._syncFeatures();
         Main.sessionMode.connectObject('updated', () => {
+            if (sessionMode !== Main.sessionMode.currentMode) {
+                sessionMode = Main.sessionMode.currentMode;
+                restoreStockAppColorIcons();
+            }
             this._syncFeatures();
             this._setupGate?.syncSessionMode();
             this._resumeSetupQuickShareVisibility();
@@ -501,6 +530,35 @@ export default class Andromeda extends Extension {
         }
         this._windowMenuAnchor = new WindowMenuAnchor();
         this._windowMenuAnchor.enable();
+    }
+
+    async _reloadRestoredAppIcons(settings, generation) {
+        const canFlip = () => {
+            if (!generation || this._loadGeneration !== generation || !this._runtimeEnabled || this._shuttingDown)
+                return false;
+            if (Main.sessionMode.currentMode === 'user')
+                return true;
+            this._restoredAppIconsPending = true;
+            return false;
+        };
+        if (!canFlip())
+            return;
+        this._restoredAppIconsPending = false;
+        // This runs on the color write queue so a re-enable waits for the stock icon refresh.
+        const reload = this._restoredAppIconsReload = new runtime.IconThemeReload(settings);
+        try {
+            await new Promise((resolve, reject) => {
+                reload.start(canFlip, resolve).then(started => {
+                    if (!started)
+                        resolve();
+                }, reject);
+            });
+        } catch (e) {
+            console.warn(`andromeda: can't reload the restored app icons: ${e.message}`);
+        } finally {
+            if (this._restoredAppIconsReload === reload)
+                this._restoredAppIconsReload = null;
+        }
     }
 
     _featureKey(name) {
@@ -728,6 +786,9 @@ export default class Andromeda extends Extension {
     }
 
     _disableRuntime() {
+        this._restoredAppIconsReload?.cancel();
+        this._restoredAppIconsReload = null;
+        this._restoredAppIconsPending = false;
         this._setupVisibilityCancellable?.cancel();
         this._setupVisibilityCancellable = null;
         if (this._runtimeStyle)

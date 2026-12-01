@@ -15,6 +15,20 @@ enlarged copy while the shake lasts, growing with the shake and easing back when
 Magnifier does the same hide-and-draw for its zoomed pointer (`ui/magnifier.js`: `MouseSpriteContent`,
 `hideSystemCursor`/`showSystemCursor`). We follow the stock Magnifier's APIs; no KWin code is ported.
 
+## Rev 2 (2026-12-01): up to 5x
+
+**User request:** "Instead of 3x, lets do 5x. Keep the existing mechanisms as is." Only the cap changes
+from 3x to **5x**: trigger 2x, +0.25x per further qualifying reversal (12 more reversals reach 5x),
+same easing, hold and shrink; reduced motion jumps to 5x. Where Rev 1 below says 3x, read 5x.
+The copy scales the current sprite texture, so it is softer at 5x than at 3x (see Not in scope).
+While another monitor is in fullscreen, the enlarged copy is clipped to the pointer's monitor so it never
+paints over that fullscreen window (fullscreen guard; at 5x an arrow reaches ~100 px past the pointer).
+The copy stays the top child of `uiGroup` while it shows: chrome added during the effect (a modal dialog's
+Lightbox, a popup) or existing chrome raised during it (the volume OSD) would otherwise draw over it.
+`notify::last-child` on `uiGroup` (connected only while shown, covers adds and restacks) and pointer motion
+queue the per-frame later, which raises the copy if it isn't the last child. Never restack
+from the signal itself (it can fire inside another actor's map).
+
 ## Behavior
 
 - **Trigger:** the same wiggle gesture Glint uses (`lib/wiggleDetector.js`), at fixed level 2 (Medium:
@@ -22,7 +36,7 @@ Magnifier does the same hide-and-draw for its zoomed pointer (`ui/magnifier.js`:
   Mouse and touchpad only (a tablet pen has its own sprite in Mutter).
 - **Grow:** on trigger the cursor eases from 1x to **2x** in 200 ms (`EASE_OUT_QUAD`). Every further
   qualifying reversal while it's enlarged adds 0.25x, capped at **3x**, each step easing in 120 ms. So a
-  short shake gives 2x and a sustained shake reaches 3x after four more reversals.
+  short shake gives 2x and a sustained shake reaches 3x after four more reversals (Rev 2: 5x after twelve).
 - **Hold and shrink:** it stays at its size while reversals keep coming. 500 ms after the last
   qualifying reversal it eases back to 1x in 300 ms (`EASE_IN_OUT_QUAD`), then the real cursor shows again
   and the copy hides. Ordinary pointer motion after the shake doesn't extend the hold.
@@ -131,13 +145,13 @@ user had.
   unredirect released), destroy the actor, disconnect everything.
 
 ## Testing
-- Unit: `tools/cursor-shake-test.js` for `lib/cursorShake.js` (trigger → 2x; four reversals → 3x cap;
+- Unit: `tools/cursor-shake-test.js` for `lib/cursorShake.js` (trigger → 2x; four reversals → 3x cap, Rev 2: twelve → 5x;
   hold 500 ms then shrink; reduced motion jumps) and `tools/wiggle-detector-test.js` additions for
   `'reversal'` and `cooldownMs` (Glint's default behavior unchanged). Run
   `tools/run-unit-tests.sh && tools/lint.sh` and `glib-compile-schemas --strict --dry-run schemas/`.
 - Probe step `cursorShake` (add it and the new files to `tools/probe/coverage.json`): with defaults
   (shake on), a virtual-pointer shake over a client window shows the copy and
-  inhibits cursor visibility; its scale reaches 3x after a sustained shake; ~800 ms after the shake
+  inhibits cursor visibility; its scale reaches 3x (Rev 2: 5x) after a sustained shake; ~800 ms after the shake
   the copy is hidden and visibility is no longer inhibited. The same shake with a button held over
   the client leaves the copy hidden. With shake on and Glint enabled, the same shake doesn't open
   Glint; with shake off it does. Turning the key off mid-effect restores the cursor.

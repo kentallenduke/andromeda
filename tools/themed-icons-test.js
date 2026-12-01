@@ -1,7 +1,10 @@
 // No display, Shell or session bus: gjs -m tools/themed-icons-test.js
+import {settingsIconFixture, cleanSettingsIconFixture} from './settings-icon-test-utils.js';
 import {withImageFallback} from '../lib/widgets/imagePixbuf.js';
 import {appIcon} from '../lib/appIconOverrides.js';
-import {generateIconShapeMask, iconShapeRadii} from '../lib/iconShapeGeometry.js';
+import {ABOUT_ICON_PATH, setAppColorIconSessionCheck, SETTINGS_ICON_PATH} from '../lib/appColorIcons.js';
+import {ABOUT_COMPUTER_DESKTOP_ID} from '../lib/settingsDesktopEntry.js';
+import {generateIconShapeMask, ICON_SHAPES, iconShapeRadii} from '../lib/iconShapeGeometry.js';
 import {shellStyleBindings} from './shell-style-test-utils.js';
 import GdkPixbuf from 'gi://GdkPixbuf';
 import Gio from 'gi://Gio';
@@ -25,12 +28,28 @@ function assert(value, message) {
 const settingsInfo = {get_id: () => 'org.gnome.Andromeda.Settings.desktop',
     get_icon: () => new Gio.ThemedIcon({name: 'org.gnome.Settings'})};
 const settingsApp = {get_id: settingsInfo.get_id, get_app_info: () => settingsInfo,
-    create_icon_texture() { throw new Error('Andromeda Settings must use the bundled icon override'); }};
+    create_icon_texture() { throw new Error('Andromeda Settings must use the shared icon override'); }};
+const userSettingsFile = settingsIconFixture.resolve_relative_path(SETTINGS_ICON_PATH);
+const bundledSettingsFile = root.resolve_relative_path('icons/andromeda-app-settings.svg');
+const aboutInfo = {get_id: () => ABOUT_COMPUTER_DESKTOP_ID};
+const aboutApp = {get_id: aboutInfo.get_id, get_app_info: () => aboutInfo};
+const userAboutFile = settingsIconFixture.resolve_relative_path(ABOUT_ICON_PATH);
+const bundledAboutFile = root.resolve_relative_path('icons/andromeda-app-about.svg');
+assert(appIcon(settingsInfo).get_file().equal(bundledSettingsFile) && !userSettingsFile.query_exists(null),
+    'a greeter or lock-only Settings lookup uses the bundled color icon without writing');
+assert(appIcon(aboutInfo).get_file().equal(bundledAboutFile) && !userAboutFile.query_exists(null),
+    'a greeter or lock-only About lookup uses the bundled color icon without writing');
+setAppColorIconSessionCheck(() => true);
 const settingsColor = appIcon(settingsInfo), settingsSymbolic = appIcon(settingsApp, {symbolic: true});
-assert(settingsColor instanceof Gio.FileIcon && settingsColor.get_file().equal(root.resolve_relative_path('icons/andromeda-app-settings.svg')) &&
-    appIcon(settingsApp).equal(settingsColor), 'Andromeda Settings Shell.App and AppInfo use the same bundled full-color icon');
+assert(settingsColor instanceof Gio.FileIcon && settingsColor.get_file().equal(userSettingsFile) &&
+    appIcon(settingsApp) === settingsColor, 'Andromeda Settings Shell.App and AppInfo share one stable FileIcon');
 assert(settingsSymbolic.get_file().equal(root.resolve_relative_path('icons/andromeda-settings-symbolic.svg')),
     'Andromeda Settings themed mode uses the bundled symbolic control panel');
+assert(appIcon(aboutApp, {symbolic: true}).get_file().equal(root.resolve_relative_path('icons/andromeda-about-symbolic.svg')) &&
+    !userAboutFile.query_exists(null), 'the About symbolic icon uses the bundled file without creating a color icon');
+const aboutColor = appIcon(aboutInfo);
+assert(aboutColor instanceof Gio.FileIcon && aboutColor.get_file().equal(userAboutFile) &&
+    appIcon(aboutApp) === aboutColor, 'About Shell.App and AppInfo share one stable FileIcon');
 const gnomeSettingsIcon = new Gio.ThemedIcon({name: 'org.gnome.Settings'});
 const gnomeSettingsInfo = {get_id: () => 'org.gnome.Settings.desktop', get_icon: () => gnomeSettingsIcon};
 const gnomeSettingsApp = {get_id: gnomeSettingsInfo.get_id, get_app_info: () => gnomeSettingsInfo};
@@ -47,6 +66,11 @@ for (const source of [new Gio.ThemedIcon({name: 'test-app'}), new Gio.FileIcon({
 assert(appIcon(null) === null && appIcon({get_id: () => 'unknown.desktop'}) === null,
     'missing apps and icons preserve the caller fallback');
 const settingsSvg = new TextDecoder().decode(settingsColor.get_file().load_contents(null)[1]);
+assert(settingsSvg === new TextDecoder().decode(bundledSettingsFile.load_contents(null)[1]),
+    'first Settings color lookup initializes the user file with the bundled bytes');
+assert(new TextDecoder().decode(userAboutFile.load_contents(null)[1]) ===
+    new TextDecoder().decode(bundledAboutFile.load_contents(null)[1]),
+    'first About color lookup initializes the user file with the bundled bytes');
 assert((settingsSvg.match(/<rect\b/gu) ?? []).length === 1 && (settingsSvg.match(/<path\b/gu) ?? []).length === 3 &&
     (settingsSvg.match(/<linearGradient\b/gu) ?? []).length === 1 && (settingsSvg.match(/<circle\b/gu) ?? []).length === 3 &&
     settingsSvg.includes('viewBox="0 0 108 108"') && settingsSvg.includes('rx="25"') && !settingsSvg.includes('<use') &&
@@ -1010,13 +1034,14 @@ async function streamPlate(file, width, height) {
 const source = new TextDecoder().decode(root.resolve_relative_path('lib/iconPlate.js').load_contents(null)[1]);
 const code = source.replace(/^import .*;\n/gm, '').replaceAll('export function ', 'function ')
     .replaceAll('export const IconPlate', 'const IconPlate');
+const RESIZE_FILL = 1;
 const {IconPlate, IconPlateBackground, setThemedIcons, setIconCircles, setIconShape, classifyIcon} = new Function(
     'Atk', 'Clutter', 'Cogl', 'Gio', 'GdkPixbuf', 'GLib', 'GObject', 'St', 'Main', 'global', 'generateThemedMask',
     'io', 'findChromiumMonochrome', 'isWebApp', 'shippedThemedIcon', 'themedIconNames', 'appIcon', 'currentApp', 'watchAppIdentity',
     'cancelImage', 'decodeImage', 'pixbufFromImage', 'streamPixbufFallback', 'withImageFallback', 'generateIconShapeMask', 'iconShapeRadii',
     `${shellStyleBindings}\nsetDynamicShell(true);\n${code}\nreturn {IconPlate, IconPlateBackground, setThemedIcons, setIconCircles, setIconShape, classifyIcon};`)(
     {StateType: {HORIZONTAL: 1}}, {BinLayout: class {}, FixedLayout: class {}, Actor, ActorAlign: {CENTER: 1},
-        ContentGravity: {RESIZE_FILL: 1}}, {PixelFormat: {RGBA_8888: 1, RGB_888: 2}}, Gio, GdkPixbuf, glib,
+        ContentGravity: {RESIZE_FILL}}, {PixelFormat: {RGBA_8888: 1, RGB_888: 2}}, Gio, GdkPixbuf, glib,
     {registerClass: klass => klass, BindingFlags: {SYNC_CREATE: 1}},
     {Widget: Actor, Icon, ThemeContext: {get_for_stage: () => context},
         Settings: {get: () => stSettings}, SystemColorScheme: {PREFER_DARK: 1}, TextureCache: {get_default: () => textureCache},
@@ -1423,10 +1448,25 @@ const folder = new IconPlateBackground(48, {width: 48, height: 48, mapped: true}
 const desktopLayer = new Actor();
 desktopLayer.add_child(folder);
 shaped._plate.mapped = true;
+const circleFallback = 'border-radius: 24px 24px 24px 24px;';
+assert(!folder.content && folder.style === circleFallback,
+    'a newly created Circle has a CSS fallback before its first mask upload');
 await flush();
+assert(folder.content && folder.style === 'background-color: transparent;',
+    'the first Circle mask replaces the CSS fill');
+monitorScales = [1, 1.6666667];
+layoutManager.emit('monitors-changed');
+assert(!folder.content && !folder._shapeContentKey && folder.style === circleFallback,
+    'a larger monitor clears the smaller mask and restores the Circle fallback immediately');
+shaped.setDeviceScale(1);
+await flush();
+assert(shaped._plate.content.pixels.length === 48 ** 2 * 4, 'the device scale supplies the smaller Circle mask');
+shaped.setDeviceScale(1.6666667);
+assert(!shaped._plate.content && !shaped._plate._shapeContentKey && shaped._plate.style === circleFallback,
+    'a larger device scale restores the Circle fallback before the next upload');
+shaped.setDeviceScale(null);
 shaped.setKind('full');
 setIconShape('cookie7');
-monitorScales = [1, 1.6666667];
 await flush();
 const sharedShape = shaped._plate.content;
 assert(shaped.kind === 'full' && shaped._plate.visible && shaped._icon.icon_size === 34 &&
@@ -1454,11 +1494,12 @@ assert(folder.content === sharedShape, 'the idle recolors the plate visible thro
 desktopLayer.mappedClone = false;
 folder.mapped = true;
 setIconCircles(false);
-assert(!shaped._plate.visible && !folder.content && folder.style === null, 'the backgrounds switch makes the shape inactive');
+assert(!shaped._plate.visible && !folder.content && folder.style === 'border-radius: 24px 24px 24px 24px;',
+    'turning app backgrounds off hides the app plate and resets the folder to its Circle fallback');
 setIconCircles(true);
 setIconShape('circle');
-assert(!shaped._plate.visible && shaped._icon.icon_size === 48 && shaped._plate.style === null,
-    'Circle restores the original full artwork size without texture or inline CSS');
+assert(!shaped._plate.visible && !shaped._plate.content && shaped._icon.icon_size === 48,
+    'Circle restores the original full artwork size and hides its plate');
 setIconShape('cookie4');
 assert(shaped._plate._shapeColorIdle && folder._shapeColorIdle, 'cookie uploads are queued');
 shaped.destroy();
@@ -1473,54 +1514,71 @@ const edge = taskbarPlate._plateEdge;
 const front = taskbarPlate._plate;
 assert(taskbarPlate._plateLayer.children[0] === edge && taskbarPlate._plateLayer.children[1] === front,
     'the edge sits immediately under the plate in the same motion layer');
+const ringShapes = ['arch', 'cookie4', 'cookie7'];
 for (const enabled of [false, true]) {
     setIconCircles(enabled);
-    for (const shape of ['circle', 'square', 'arch', 'cookie4', 'cookie7']) {
+    for (const shape of ICON_SHAPES) {
         setIconShape(shape);
-        assert(edge.visible === (enabled && ['arch', 'cookie4', 'cookie7'].includes(shape)),
+        assert(front._masked && edge._masked, `${shape}: plates use physical-pixel masks`);
+        assert(edge.visible === (enabled && ringShapes.includes(shape)),
             `${shape}: edge visibility with backgrounds ${enabled ? 'on' : 'off'}`);
     }
 }
-front.mapped = edge.mapped = true;
-const cssArch = new IconPlateBackground(40, {});
-cssArch.mapped = true;
-for (const [scale, stScale] of [[1, 1], [1.6666667, 1], [2, 2]]) {
+front.mapped = true;
+const folderSurface = new IconPlateBackground(40, {mapped: true, width: 40, height: 32});
+const fallbackStyles = {
+    circle: 'border-radius: 20px 20px 20px 20px;',
+    square: 'border-radius: 10px 10px 10px 10px;',
+    arch: 'border-radius: 20px 20px 4.4px 4.4px;',
+};
+for (const [scale, stScale] of [[1, 1], [1.5, 1], [1.6666667, 1], [2, 2]]) {
+    monitorScales = [scale];
     context.scale_factor = stScale;
     context.emit('notify::scale-factor');
     taskbarPlate.setDeviceScale(scale);
     const size = Math.round(40 * scale), w = Math.max(1, Math.round(scale));
-    const extent = (size + 2 * w) / scale * stScale;
+    const extent = size / scale * stScale;
     const centered = (40 * stScale - extent) / 2;
-    for (const shape of ['arch', 'cookie7']) {
-        setIconShape(shape);
-        await flush();
-        assert(edge.width === extent && edge.height === extent && edge.x === centered && edge.y === edge.x &&
-            Math.abs((front.x - edge.x) * scale / stScale - w) < 1e-6,
-        `${shape}: taskbar plate and edge are centered with a ${w}px physical inset at scale ${scale}`);
-        for (const [actor, grow] of [[front, 0], [edge, w]]) {
-            const mask = generateIconShapeMask(shape, size, grow);
-            assert(actor.style === 'background-color: transparent;' && actor.content.pixels.length === mask.length * 4 &&
-                mask.every((alpha, i) => actor.content.pixels[i * 4 + 3] === alpha),
-            `${shape}: taskbar plate and edge upload their masks at scale ${scale}`);
-        }
-        if (shape === 'arch') {
-            assert(cssArch.style === 'border-radius: 20px 20px 4.4px 4.4px;' && !cssArch.content,
-                'Arch plates outside the taskbar keep CSS radii');
-        }
-    }
     taskbarPlate._plateLayer.translation_y = 3;
-    taskbarPlate.setPlateAlignmentOffset(0.25, -0.5);
-    assert(edge.x === centered + 0.25 && edge.y === centered - 0.5 &&
-        Math.abs((front.y - edge.y) * scale / stScale - w) < 1e-6 && taskbarPlate._plateLayer.translation_y === 3,
-    'the plate and edge receive the same alignment offset inside their motion layer');
-    setIconShape('square');
-    assert(front.x === 0 && front.y === 0 && !edge.visible && !front.content && !edge.content,
-        'returning to a CSS plate clears the alignment offset and both masks');
+    for (const shape of ICON_SHAPES) {
+        setIconShape(shape);
+        edge.mapped = edge.visible;
+        edge.emit('notify::mapped');
+        const fallback = fallbackStyles[shape] ?? 'background-color: transparent;';
+        assert([front, folderSurface].every(actor => !actor.content && actor.style === fallback),
+            `${shape}: switching shapes clears stale masks and restores the fallback before upload`);
+        await flush();
+        assert(front.width === extent && front.height === extent && front.x === centered && front.y === centered,
+            `${shape}: the taskbar plate is centered at its physical size at scale ${scale}`);
+        taskbarPlate.setPlateAlignmentOffset(0.25, -0.5);
+        assert(front.x === centered + 0.25 && front.y === centered - 0.5 && taskbarPlate._plateLayer.translation_y === 3,
+            `${shape}: the plate takes the alignment offset inside its motion layer`);
+        const layers = [[front, 0], [folderSurface, 0]];
+        if (ringShapes.includes(shape)) {
+            const edgeExtent = (size + 2 * w) / scale * stScale;
+            assert(edge.width === edgeExtent && edge.height === edgeExtent &&
+                [front.x - edge.x, front.y - edge.y].every(delta => Math.abs(delta * scale / stScale - w) < 1e-6),
+            `${shape}: the edge shares the offset and is centered with a ${w}px physical inset at scale ${scale}`);
+            layers.push([edge, w]);
+        } else {
+            assert(!edge.visible && !edge.content, `${shape}: there is no visible edge or stale edge mask`);
+        }
+        for (const [actor, grow] of layers) {
+            const mask = generateIconShapeMask(shape, size, grow);
+            assert(actor.style === 'background-color: transparent;' && actor.content?.pixels.length === mask.length * 4 &&
+                mask.every((alpha, i) => actor.content.pixels[i * 4 + 3] === alpha),
+            `${shape}: plate layers upload their physical-pixel masks at scale ${scale}`);
+        }
+        taskbarPlate.setPlateAlignmentOffset(0, 0);
+    }
 }
-cssArch.destroy();
+assert(folderSurface.content_gravity === RESIZE_FILL && folderSurface.width === 40 && folderSurface.height === 32,
+    'folder masks fill a non-square allocation');
+folderSurface.destroy();
 taskbarPlate.destroy();
 setIconShape('circle');
 await flush();
 assert(edge.dead && !idles.size && !context.signals.size && !layoutManager.signals.size && !textureCache.signals.size,
     'destroying the taskbar plate destroys its edge and releases scale and theme signals');
+cleanSettingsIconFixture();
 print(`Themed icons: ${checks} checks passed; ${installed} installed icons rendered without a display.`);

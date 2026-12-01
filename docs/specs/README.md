@@ -97,7 +97,7 @@ Spec 82 (2026-11-22) gives GTK 4 (libadwaita) and GTK 3 apps Googlebook window s
 
 [Spec 102](102-icon-shapes.md) (2026-11-30) lets the plate behind app icons take one of five shapes, picked like the Pixel's Shape tab: Circle (default), Square, 4-sided cookie, 7-sided cookie and Arch, on the desktop, taskbar, app drawer and widget picker, with themed icons too. Cookies are drawn as cached physical-px masks; "full" icons sit on the shaped plate outside Circle. Key `app-icon-shape`, row "Icon shape"; the circles switch becomes "App icon backgrounds".
 
-[Spec 104](104-shake-to-find-cursor.md) (2026-11-30) adds KDE-style shake to find cursor: shaking the pointer hides the real cursor and draws a copy that grows to 2x, then up to 3x while the shake continues, and eases back 500 ms after it stops. Session and lock screen; skipped in fullscreen and while Zoom or Glint is open. Key `cursor-shake-enabled` (row on the Glint page) is on by default unless the user chose Allow on Glint setup's wiggle screen; while it is on, Glint's Wiggle to start is off.
+[Spec 104](104-shake-to-find-cursor.md) (2026-11-30) adds KDE-style shake to find cursor: shaking the pointer hides the real cursor and draws a copy that grows to 2x, then up to 5x (Rev 2; was 3x) while the shake continues, and eases back 500 ms after it stops. Session and lock screen; skipped in fullscreen and while Zoom or Glint is open. Key `cursor-shake-enabled` (row on the Glint page) is on by default unless the user chose Allow on Glint setup's wiggle screen; while it is on, Glint's Wiggle to start is off.
 
 Spec 29 (first-run setup) covers `tools/andromeda-test`, a fake setup flow that changes nothing, and since Rev 2 the real setup and its gate in Andromeda.
 

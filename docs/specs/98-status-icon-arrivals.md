@@ -64,7 +64,6 @@ the ones toward the clock slide away from the screen edge.
      `_canAnimateArrivals()`: locked, top bar unmapped, slid or faded by the fullscreen bar slide);
    - Andromeda or the Shell is starting up, or the change comes in the same main-loop turn as a
      `Main.sessionMode` `updated` (unlock), exactly like spec 88 Behavior 6;
-   - Quick Settings' menu is open or opening (the pill is pressed/highlighted).
    - the row itself has `translation_x !== 0` or `opacity !== 255` (`features/battery.js` animates
      both for the charging chip; never touch the row's own values).
 8. **Leaving** (user 2026-11-29: "also animate icons sliding out when they leave") is the reverse of an arrival.
@@ -198,8 +197,24 @@ the ones toward the clock slide away from the screen edge.
   - resizing an arriving leaf keeps the same record and timeline and settles to the static layout;
   - a leaf joining an arriving group on its clock side keeps one painted x while fading;
   - the first leaf in a visible padded empty group leaves the pill width unchanged on frame 0;
-  - a homogeneous box snaps, and opening a replacement Quick Settings menu settles motion;
+  - a homogeneous box snaps.
+  - with Quick Settings open, arrivals and leaves animate over several frames while the menu holds its
+    position and size. Opening and closing the menu mid-arrival preserves the running motion.
   - no Shell `JS ERROR` or CRITICAL lines, and no "Can't update stage views" lines diagnosed under
     `Main.panel`.
   `PROBE_MODE=shots` saves a filmstrip.
 - Run at `PROBE_SCALE=1`, `1.6666667` and `2` with `MONITOR=2560x1600`.
+
+## Rev 3 — Animate while Quick Settings is open (user, 2026-11-30)
+User: "the animations on the top bar is missing (when activating caffeine or other top bar items occupy)". Turning
+Keep display on, Bluetooth, Focus, etc. on from Quick Settings is the common case, and Behavior 7's "Quick Settings'
+menu is open or opening" made every one of those snap. User picked **animate live** over "play when it closes".
+- Behavior 7: drop the Quick Settings bullet. With the menu open or opening, status row arrivals and leaves animate
+  exactly as with it closed. All other no-animation conditions stay (animations off, reduced motion, bar off screen or
+  moving, startup/unlock turn, row translated or faded).
+- The same goes for spec 88's right-box items (the Focus chip's `_canAnimateItem` QS check in
+  `features/panelOverflow.js`) and spec 100's top-bar icon motion: with QS open the icon plays its tile motion in the
+  top bar at the same time as the tile.
+- The Quick Settings menu must not move or resize while the pill narrows or widens under it; if it is anchored to
+  the pill, keep its position for the open menu.
+- Opening or closing the menu mid-animation no longer settles it.

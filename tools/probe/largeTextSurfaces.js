@@ -446,8 +446,11 @@ export async function largeTextSurfaces(ext, check, api) {
                     return !!button;
                 })) {
                     const originalName = button.accessible_name;
+                    // The preview names the app by appName (custom names, spec 74) before accessible_name.
+                    const originalAppName = button._appName;
                     const longName = 'Remote Desktop Viewer for Engineering';
                     button.accessible_name = longName;
+                    button._appName = longName;
                     try {
                         await paintFrame();
                         const [x, y, x2, y2] = bounds(button);
@@ -469,6 +472,7 @@ export async function largeTextSurfaces(ext, check, api) {
                         }
                     } finally {
                         button.accessible_name = originalName;
+                        button._appName = originalAppName;
                         move(monitor.x + monitor.width / 2, monitor.y + monitor.height / 2);
                         taskbar.hideTooltip();
                         taskbar._previews.dismiss();

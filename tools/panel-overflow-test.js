@@ -1,7 +1,7 @@
 // No display, Shell or session bus: gjs -m tools/panel-overflow-test.js
 import Gio from 'gi://Gio';
 
-import {dropTranslation, outerSlotNeighbors, slotWidth, withClosingSlots,
+import {arrivalDelay, dropTranslation, outerSlotNeighbors, slotWidth, withClosingSlots,
     DROP_DELAY, DROP_DURATION, LEAVE_FADE_DURATION, SLOT_DURATION} from '../lib/panelArrival.js';
 import {panelOverflow} from '../lib/panelOverflow.js';
 
@@ -145,7 +145,7 @@ const PanelLeaveCopy = new Function('Clutter', 'GObject',
 const {PanelOverflowLayout, PanelOverflowFeature} = new Function('Clutter', 'Gio', 'GObject', 'St', 'Main', 'global',
     'Meta', 'GLib', 'panelOverflow', 'PopupMenu', 'removeSoftShadow', 'slotWidth', 'withClosingSlots',
     'outerSlotNeighbors', 'Atk', 'motionTimeline', 'stopMotionTimeline', 'STANDARD', 'LEAVE_FADE_DURATION', 'SLOT_DURATION',
-    'dropTranslation', 'DROP_DELAY', 'DROP_DURATION', 'PanelLeaveCopy', readSource('features/panelOverflow.js') +
+    'dropTranslation', 'DROP_DELAY', 'DROP_DURATION', 'PanelLeaveCopy', 'arrivalDelay', readSource('features/panelOverflow.js') +
     '\nreturn {PanelOverflowLayout, PanelOverflowFeature};')(clutter, {Settings: Actor}, gobject,
 {Widget: Actor, Button, DirectionType: {TAB_FORWARD: 1},
     ThemeContext: {get_for_stage: () => theme}, Settings: {get: () => settings}},
@@ -156,7 +156,7 @@ main, globals, {LaterType: {BEFORE_REDRAW: 1}}, {SOURCE_REMOVE: false}, panelOve
         timeline.running = false;
         timeline.stopped = true;
     }
-}, [], LEAVE_FADE_DURATION, SLOT_DURATION, dropTranslation, DROP_DELAY, DROP_DURATION, PanelLeaveCopy);
+}, [], LEAVE_FADE_DURATION, SLOT_DURATION, dropTranslation, DROP_DELAY, DROP_DURATION, PanelLeaveCopy, arrivalDelay);
 
 for (const rtl of [false, true]) {
     panel.rtl = rtl;
@@ -305,6 +305,39 @@ for (const rtl of [false, true]) {
     layout.vfunc_allocate(box, rect);
     assert(middle.allocation.get_width() === 0, 'a visible bin with a hidden button still gets a zero-width box');
 
+    const area = Object.assign(new Actor(184), {_andromedaPanelLeaveCopy: true, opacity: 255});
+    const motion = {area, holding: true};
+    feature._extension._features = new Map([['qs-icon-motion', {claimFocusIconLeave: item => {
+        assert(item === middle, 'the departing button claims its icon motion');
+        box.add_child(area);
+        layout.vfunc_allocate(box, rect);
+        assert(area.allocations === 1 && area.allocation.get_width() === 0,
+            'an attached motion copy gets an allocation before its slot is registered');
+        return motion;
+    }}]]);
+    button.visible = middleRecord.visible = true;
+    layout.vfunc_allocate(box, rect);
+    button.visible = false;
+    feature._markArrival(middleRecord);
+    runLaters();
+    const motionLeave = feature._leaves.get(middle);
+    layout.vfunc_allocate(box, rect);
+    assert(!motionLeave.slot && !motionLeave.fade && area.allocations === 2 &&
+        area.allocation.x1 === middleStart + buttonBounds.x1 && area.allocation.get_width() === buttonBounds.get_width(),
+        'the motion copy sits in the full-width slot before closing');
+    motion.holding = false;
+    feature._queueArrivals();
+    runLaters();
+    motionLeave.slot.update(0.5);
+    motionLeave.fade.update(127.5);
+    layout.vfunc_allocate(box, rect);
+    assert(area.allocations === 3 && area.allocation.x1 === middleStart + buttonBounds.x1 + (rtl ? -50 : 50) &&
+        area.allocation.get_width() === buttonBounds.get_width(), 'the motion copy centers and keeps its size as the slot closes');
+    assert(motionLeave.fade.duration === 100 && motionLeave.fade.mode === clutter.AnimationMode.LINEAR && area.opacity === 128,
+        'the motion copy uses the 100 ms linear fade');
+    feature._finishLeave(middle);
+    feature._extension._features.delete('qs-icon-motion');
+
     button.visible = true;
     middleRecord.visible = true;
     layout.vfunc_allocate(box, rect);
@@ -346,6 +379,7 @@ for (const rtl of [false, true]) {
     const focus = button.container = new Actor(40);
     const neighbor = new Actor(32);
     const box = new Actor();
+    box.get_theme_node = () => ({get_content_box: allocation => allocation});
     box.add_child(focus);
     box.add_child(neighbor);
     focus.add_child(button);
@@ -356,7 +390,9 @@ for (const rtl of [false, true]) {
     const overflow = Object.assign(new PanelOverflowFeature(extension), {
         _enabled: true, _rightBox: box, _dots: {container: new Actor()}, _hidden: [], _pendingHidden: [],
         _canAnimateArrivals: () => true,
+        _layout: {measure: () => ({items: [focus], widths: [40], hidden: new Set()})},
     });
+    globals.stage.queue_redraw = () => {};
     overflow._enableArrivals();
     await Promise.resolve();
     runLaters();
@@ -370,13 +406,16 @@ for (const rtl of [false, true]) {
     setFocusVisible(true);
     setMenuOpen(false); // The Focus tile closes Quick Settings after showing the chip.
     runLaters();
-    assert(!record.arrival && !focus.translation_y && !box.has_clip,
-        'Focus skips the fallback drop when started from stock Quick Settings before it closes');
+    globals.stage.emit('after-paint');
+    assert(record.arrival?.drop.running && focus.translation_y < 0 && box.has_clip,
+        'starting Focus from Quick Settings runs the fallback drop through the menu close');
+    overflow._finishArrival(record);
     record.lastSlot = lastSlot;
     setMenuOpen(true);
     setFocusVisible(false);
     runLaters();
-    assert(!overflow._leaves.has(focus), 'Focus skips the fallback leave when the stock Quick Settings menu is open');
+    assert(overflow._leaves.get(focus)?.slot.running, 'Focus runs the fallback leave with Quick Settings open');
+    overflow._finishLeave(focus);
 
     setMenuOpen(false);
     button.visible = record.visible = true;
@@ -390,9 +429,11 @@ for (const rtl of [false, true]) {
     assert(drop.running && focus.translation_y !== 0 && box.has_clip, 'the fallback drop is in progress');
     setMenuOpen(true);
     runLaters();
-    assert(!record.arrival && slot.stopped && drop.stopped && focus.translation_y === 0 && other.arrival?.drop.running,
-        'opening stock Quick Settings settles the Focus drop while its neighbor keeps arriving');
+    assert(record.arrival?.slot === slot && slot.running && drop.running && focus.translation_y !== 0 &&
+        other.arrival?.drop.running, 'opening Quick Settings preserves both running drops');
     overflow._finishArrival(other);
+    assert(box.has_clip, 'the clip stays while the Focus drop runs');
+    overflow._finishArrival(record);
     assert(!box.has_clip, 'settling the drop releases the clip when the last drop ends');
 
     setMenuOpen(false);
@@ -406,11 +447,12 @@ for (const rtl of [false, true]) {
     qs.emit('menu-set');
     setMenuOpen(false);
     runLaters();
-    assert(!overflow._leaves.has(focus) && copy.gone && fade.stopped && leave.slot.stopped && !stockMenu.signals.length,
-        'an open replacement menu settles the Focus leave even if it closes before redraw');
+    assert(overflow._leaves.get(focus) === leave && !copy.gone && fade.running && leave.slot.running &&
+        !stockMenu.signals.length, 'opening and closing a replacement menu preserves a running Focus leave');
     overflow._disableArrivals();
+    assert(copy.gone && fade.stopped && leave.slot.stopped, 'disabling arrivals settles the Focus leave');
     assert(!qs.menu.signals.length && !qs.signals.length && !focusIcon.signals.length && !globals.display.signals.length,
-        'disabling arrivals disconnects the Focus and Quick Settings observers');
+        'disabling arrivals disconnects the Focus observers');
 }
 
 const feature = new PanelOverflowFeature({});

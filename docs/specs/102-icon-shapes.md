@@ -115,3 +115,35 @@ nearly invisible. Those shapes get a thin edge in place of the shadow:
 - Desktop, drawer and widget picker plates don't change, and neither do Circle and Square.
 - Check: in screenshots at 1, 1.667 and 2, light and dark, each of Arch, cookie4 and cookie7 on the taskbar
   shows an even ring with no gap or doubled edge at the plate's border.
+
+## *Rev 3* Circle and Square plates as physical-pixel masks (user, 2026-12-01)
+User report: on the desktop at a fractional scale (1.5 on the AW2725Q, 1.667 on the laptop) the white
+circle plates, most visibly Andromeda Settings, aren't round. Each edge is stair-stepped and lumpy.
+Cause: Circle and Square still draw from the CSS `border-radius`. St rasterizes it with Cairo at the
+integer resource scale (2) and Mutter resamples that texture to 1.5/1.667 with no mipmaps. Cookies
+and Arch already use the physical-pixel masks and look clean.
+- Every shape (Circle, Square, Arch, cookie4, cookie7) uses the mask path from *Drawing* in every
+  `IconPlateBackground`: desktop, drawer, widget picker, taskbar, folder backgrounds and their minis.
+  Same mask size rule (`round(d × deviceScale)`, otherwise `round(d × max(scale_factor, every monitor
+  scale))`), same caches and the same `-andromeda-plate-color`. Circle is the mask with radii
+  `[0.5, 0.5, 0.5, 0.5]` and Square uses `[0.25, ...]` from `radiusFractions` (lib/iconShapeGeometry.js), both via
+  `generateIconShapeMask`.
+- **No empty first frame.** The mask is set from an idle, so until a view's mask content is set, its
+  CSS background stays and paints the plate: no `background-color: transparent` before then. For Circle
+  and Square, the inline `border-radius` from `iconShapeRadii` stays as the fallback until the mask
+  arrives. Then the background goes transparent in the same idle that sets `content`. Arch and the cookies
+  keep their current behavior (Arch's CSS fallback is fine too; cookies show nothing until the mask is
+  ready, as today).
+- When the shape changes to Circle or Square, the content and fallback style switch the same way.
+  Switching back from a masked shape never leaves a square CSS background or a stale content.
+- The Rev 2 taskbar edge ring stays limited to Arch, cookie4 and cookie7. Circle and Square keep the
+  soft `_iconShadow` and no edge (taskbar.js:906 unchanged). The edge actor's visibility must not
+  follow the new "masked" flag; give it its own condition.
+- On the taskbar (pixel-aligned) plate, Circle and Square get the same pixel snap as Arch:
+  `extent = physicalSize / scale × stScale`, centered, with the mask origin on whole physical pixels.
+- Folder backgrounds whose box isn't d × d (desktop `_folderBackground` during animations) keep stretching
+  the content with `RESIZE_FILL` as Cookies do now.
+- Check: unit tests + lint; probe screenshots of desktop, drawer and taskbar at 1, 1.5, 1.667 and 2.
+  The plate's edge is smooth with no flat runs or stair steps. A white Circle plate measured
+  row by row matches a circle of diameter `round(48 × scale)` to ±1 px. There's no blank frame
+  when the drawer opens or a desktop icon is added.

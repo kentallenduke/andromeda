@@ -457,7 +457,7 @@ class QuickMenuToggle extends QuickToggle {
     }
 }
 
-const motionSettings = new Signals({enable_animations: true, reducedMotion: 0});
+const motionSettings = new Signals({enable_animations: true, reducedMotion: 0, slow_down_factor: 1});
 const Clutter = {
     Actor, BinLayout: class {},
     Timeline: class extends Signals {
@@ -729,7 +729,10 @@ print('PASS: companion discovery, bar motion, pass-through, overflow, reduced mo
     feature._icons = new Map();
     feature._deadIcons = new WeakSet();
     feature._topBarRecords = new Map();
-    feature._canPlayTopBar = () => true;
+    feature._enabled = feature._topBarReady = true;
+    feature._motion = motionSettings;
+    feature._panel = panel;
+    feature.queueSync = () => {};
     const watch = binding => {
         const record = feature._watchTopBarIcon(binding);
         feature._topBarRecords.set(binding.icon, record);
@@ -792,7 +795,7 @@ print('PASS: companion discovery, bar motion, pass-through, overflow, reduced mo
     const overflowSource = plain('features/panelOverflow.js');
     const stage = new Signals();
     stage.connect_after = stage.connect.bind(stage);
-    const PanelOverflowFeature = new Function('motionTimeline', 'stopMotionTimeline', 'SLOT_DURATION',
+    const PanelOverflowFeature = new Function('motionTimeline', 'stopMotionTimeline', 'SLOT_DURATION', 'STANDARD',
         'panelSlotProgress', 'Main', 'global', `${overflowSource.slice(overflowSource.indexOf('class PanelOverflowFeature'))}
         return PanelOverflowFeature;`)((_actor, options) => Object.assign(new Clutter.Timeline(options), {
         start() {
@@ -803,7 +806,7 @@ print('PASS: companion discovery, bar motion, pass-through, overflow, reduced mo
     }), (timeline, owner) => {
         timeline?.disconnectObject(owner);
         timeline?.stop();
-    }, SLOT_DURATION, panelSlotProgress, Main, {stage});
+    }, SLOT_DURATION, [], panelSlotProgress, Main, {stage});
     const focus = new Icon({gicon: feature._getIcon('andromeda-focus-symbolic')});
     box.add_child(focus);
     const button = new Actor({container: box});
@@ -846,16 +849,26 @@ print('PASS: companion discovery, bar motion, pass-through, overflow, reduced mo
     panel.menu.isOpen = true;
     overflow._syncArrivals();
     waitingSlot.emit('started');
-    assert(!item.arrival && !waitingSlot.running && !waitingIcon.running && !focusView.frame && focusTexture.opacity === 255,
-        'opening Quick Settings during the stagger cancels the prepared Focus frame and the pending slot');
-    panel.menu.isOpen = false;
+    assert(item.arrival?.slot === waitingSlot && waitingSlot.running && waitingIcon.running &&
+        focusView.frame && focusTexture.opacity === 0,
+    'opening Quick Settings during the stagger preserves the prepared Focus frame and its slot');
+    waitingSlot.complete();
+    focusView.stop();
 
     const slot = startFocus();
-    panel.menu.isOpen = true;
+    const iconTimeline = focusView.timeline;
+    extension._features.set('quick-settings', {_shadeReveal: {closing: true}});
     overflow._syncArrivals();
-    assert(!slot.running && !focusView.timeline && focusTexture.opacity === 255 && focusView.area.opacity === 255,
-        'opening Quick Settings mid-arrival settles the claimed slot and restores the static Focus texture');
+    feature._syncTopBarIcon(feature._topBarRecords.get(focus), feature._canPlayTopBar());
+    assert(item.arrival?.slot === slot && slot.running && focusView.timeline === iconTimeline && iconTimeline.running,
+        'the closing shade leaves the running Focus slot and icon timeline in place');
+    extension._features.delete('quick-settings');
     panel.menu.isOpen = false;
+    overflow._syncArrivals();
+    assert(item.arrival?.slot === slot && slot.running && focusView.timeline === iconTimeline && iconTimeline.running,
+        'closing Quick Settings leaves the running Focus slot and icon timeline in place');
+    slot.complete();
+    focusView.stop();
 
     const completed = startFocus();
     completed.update(SLOT_DURATION);
@@ -878,25 +891,27 @@ print('PASS: companion discovery, bar motion, pass-through, overflow, reduced mo
     focus.mapped = false;
     assert(!overflow._canAnimateItem(item, true), 'an unmapped Focus glyph skips the opening slot');
     focus.mapped = true;
-    panel.menu.isOpen = true;
+    Main.layoutManager.primaryMonitor = {inFullscreen: true};
     assert(!overflow._canAnimateItem(item, true) && !overflow._canAnimateItem(item) &&
-        overflow._canAnimateItem({item: new Actor()}, true), 'a Focus motion exclusion leaves other panel items animatable');
+        overflow._canAnimateItem({item: new Actor()}, true), 'fullscreen excludes Focus motion only');
     item.lastSlot = {span: 48};
     item.visible = true;
     overflow._canStartPanelMotion = () => true;
     overflow._markDeparture(item);
     assert(!item.departure, 'an excluded Focus departure reserves no gap ahead of the first frame');
+    delete Main.layoutManager.primaryMonitor;
 
     const destroyedCopy = {motion: {area: null}, progress: 1};
-    overflow._closeFocusLeave(destroyedCopy);
-    destroyedCopy.slot.update(SLOT_DURATION / 2);
-    assert(destroyedCopy.progress > 0 && destroyedCopy.progress < 1,
+    overflow._closeLeave(destroyedCopy);
+    destroyedCopy.slot.update(0.5);
+    assert(destroyedCopy.slot.running && destroyedCopy.progress === 0.5 && !destroyedCopy.fade,
         'destroying the off-motion drawing still lets the gap close smoothly');
     feature._dropTopBarIcon(feature._topBarRecords.get(focus));
 }
-print('PASS: top-bar glyph ownership, Bluetooth handoff and Focus arrival cancellation');
+print('PASS: top-bar glyph ownership, Bluetooth handoff and Focus arrival continuity');
 
 {
+    panel.menu.isOpen = true;
     const grid = panel.menu._grid;
     const add = tile => {
         grid.add_child(tile);

@@ -16,7 +16,6 @@ import {motionTimeline, stopMotionTimeline} from '../lib/motionTimeline.js';
 import {arrivalDelay, dropTranslation, outerSlotNeighbors, panelSlotProgress, slotWidth, withClosingSlots,
     DROP_DELAY, DROP_DURATION, LEAVE_FADE_DURATION, SLOT_DURATION} from '../lib/panelArrival.js';
 import {panelOverflow} from '../lib/panelOverflow.js';
-import {statusLeaveFrame} from '../lib/statusIconArrival.js';
 import {addSoftShadow, removeSoftShadow} from '../lib/softShadow.js';
 import {canAnimateChip} from './quickSharePanelBase.js';
 
@@ -34,7 +33,8 @@ class PanelOverflowLayout extends Clutter.BoxLayout {
 
     _items(container) {
         return container.get_children().filter(child =>
-            child !== this._feature._dots.container && !(child instanceof PanelLeaveCopy)).reverse();
+            child !== this._feature._dots.container && !child._andromedaPanelLeaveCopy &&
+            !(child instanceof PanelLeaveCopy)).reverse();
     }
 
     _isVisible(child) {
@@ -102,6 +102,7 @@ class PanelOverflowLayout extends Clutter.BoxLayout {
             return x1;
         };
         const indices = new Map(items.map((item, index) => [item, index]));
+        const copyBoxes = new Map();
         const order = this._slotOrder = closing.size ? withClosingSlots(children, this._slotOrder, closing) : children;
         for (const child of order) {
             const leave = closing.get(child);
@@ -117,12 +118,13 @@ class PanelOverflowLayout extends Clutter.BoxLayout {
                 if (copy) {
                     // The clone paints even a hidden source. Give it back its
                     // stored allocation when normal layout skipped it.
-                    const source = copy.source;
+                    const source = sourceBox ? copy.source : null;
                     if (attached && source?.get_parent() && !source.has_allocation())
                         source.allocate(sourceBox);
                     const x1 = x + copyBounds.x;
                     const y1 = Math.round(box.y1 + copyBounds.y);
-                    copy.allocate(new Clutter.ActorBox({x1, x2: x1 + copyBounds.width, y1, y2: y1 + copyBounds.height}));
+                    copyBoxes.set(copy, new Clutter.ActorBox({x1, x2: x1 + copyBounds.width,
+                        y1, y2: y1 + copyBounds.height}));
                 }
                 continue;
             }
@@ -151,12 +153,19 @@ class PanelOverflowLayout extends Clutter.BoxLayout {
         const dotsX = hidden.size ? position(dotsWidth, dotsWidth, dotsWidth + this.spacing) : outer;
         if (hidden.size)
             dots.allocate(new Clutter.ActorBox({x1: dotsX, x2: dotsX + dotsWidth, y1: box.y1, y2: box.y2}));
-        // Overflow previews keep their natural width. Every other skipped
-        // visible child still needs a box, even if its inner button is hidden.
-        for (const child of children) {
+        // Overflow previews keep their natural width and leave copies follow
+        // their closing slots. Even a copy added before it has a slot needs a box.
+        for (const child of container.get_children()) {
+            if (!child.visible || child === dots)
+                continue;
+            const copyBox = copyBoxes.get(child);
+            if (copyBox) {
+                child.allocate(copyBox);
+                continue;
+            }
             const index = indices.get(child);
             const width = widths[index] ?? 0;
-            if (!child.visible || closing.has(child) || (width > 0 && !hidden.has(index)))
+            if (closing.has(child) || (width > 0 && !hidden.has(index)))
                 continue;
             const x1 = Math.round(dotsX + (dotsWidth - width) / 2);
             child.allocate(new Clutter.ActorBox({x1, x2: x1 + width, y1: box.y1, y2: box.y2}));
@@ -247,12 +256,11 @@ export class PanelOverflowFeature {
 
     _enableArrivals() {
         const {layoutManager, panel, sessionMode} = Main;
-        const qs = panel.statusArea.quickSettings;
         const settings = St.Settings.get();
         const theme = St.ThemeContext.get_for_stage(global.stage);
         const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
         const sources = this._arrivalSources = [this._rightBox, panel, layoutManager.panelBox,
-            layoutManager, sessionMode, settings, theme, desktop, qs, global.display];
+            layoutManager, sessionMode, settings, theme, desktop, global.display];
         this._arrivalItems = new Map();
         this._leaves = new Map();
         this._arrivalsReady = false;
@@ -278,14 +286,6 @@ export class PanelOverflowFeature {
                 this._queueArrivals();
             }
         };
-        const watchMenu = () => {
-            this._arrivalMenu?.disconnectObject(this);
-            this._arrivalMenu = qs.menu;
-            this._arrivalMenu?.connectObject('open-state-changed', checkFocusMotion, this);
-            checkFocusMotion();
-        };
-        qs.connectObject('menu-set', watchMenu, this);
-        watchMenu();
         global.display.connectObject('in-fullscreen-changed', checkFocusMotion, this);
         // Defer settlement out of map/unmap and coalesce visibility changes
         // on either side of the session's updated signal into the same batch.
@@ -310,7 +310,7 @@ export class PanelOverflowFeature {
     }
 
     _watchArrivalItem(item, added = false) {
-        if (item === this._dots.container || item._andromedaOwnArrival || item instanceof PanelLeaveCopy)
+        if (item === this._dots.container || item._andromedaOwnArrival || item._andromedaPanelLeaveCopy || item instanceof PanelLeaveCopy)
             return;
         let record = this._arrivalItems.get(item);
         if (record) {
@@ -376,8 +376,6 @@ export class PanelOverflowFeature {
         if (!record.isFocus)
             return true;
         return Main.sessionMode.currentMode === 'user' && !Main.layoutManager.primaryMonitor?.inFullscreen &&
-            !Main.panel.statusArea.quickSettings.menu?.isOpen &&
-            !this._extension._features?.get('quick-settings')?._shadeReveal?.closing &&
             (!requireMapped || record.focusIcon?.mapped === true);
     }
 
@@ -433,10 +431,10 @@ export class PanelOverflowFeature {
                 if (!leave && record.departure?.current)
                     box.queue_relayout();
             } else if (leave) {
-                if (leave.copy && (!record.attached || !leave.copy.source))
+                if (leave.copy && (!record.attached || (leave.sourceBox && !leave.copy.source)))
                     leave.copy.destroy();
                 if (leave.motion && !leave.slot && !leave.motion.holding)
-                    this._closeFocusLeave(leave);
+                    this._closeLeave(leave);
             } else if (record.departure) {
                 this._startLeave(record);
                 if (copyFocusFrame)
@@ -549,13 +547,15 @@ export class PanelOverflowFeature {
         const leave = departure;
         this._leaves.set(item, leave);
         const box = this._rightBox;
-        const motion = attached && this._extension._features?.get('qs-icon-motion')?.claimFocusIconLeave(item,
+        const motion = attached && button && this._extension._features?.get('qs-icon-motion')?.claimFocusIconLeave(item,
             () => this._queueArrivals());
         if (motion) {
             leave.motion = motion;
-            box.queue_relayout();
-            if (!motion.holding)
-                this._closeFocusLeave(leave);
+            this._setLeaveCopy(leave, motion.area, button, true);
+            if (motion.holding)
+                box.queue_relayout();
+            else
+                this._closeLeave(leave);
             return;
         }
         // Clutter maps the clone source for painting, but skips any child
@@ -568,29 +568,39 @@ export class PanelOverflowFeature {
             leave.sourceBox = new Clutter.ActorBox({x1: bounds.x1 - source.margin_left,
                 x2: bounds.x2 + source.margin_right, y1: bounds.y1 - source.margin_top,
                 y2: bounds.y2 + source.margin_bottom});
-            const isButton = source === button;
-            leave.copyBounds = {x: isButton ? Math.round(bounds.x1) : 0,
-                y: leave.y + (isButton ? Math.round(bounds.y1) : 0),
-                width: isButton ? Math.round(bounds.get_width()) : leave.width,
-                height: isButton ? Math.round(bounds.get_height()) : leave.height};
             // The copy inherits the box's opacity, just as the source did.
             const opacity = Math.ceil(paintOpacity * 255 / box.get_paint_opacity());
-            const copy = leave.copy = new PanelLeaveCopy({source, opacity, reactive: false, accessible_role: Atk.Role.REDUNDANT_OBJECT,
+            const copy = new PanelLeaveCopy({source, opacity, reactive: false, accessible_role: Atk.Role.REDUNDANT_OBJECT,
                 offscreen_redirect: Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY});
             copy.add_accessible_state(Atk.StateType.HORIZONTAL);
             copy.remove_accessible_state(Atk.StateType.FOCUSABLE);
-            copy.connectObject('destroy', () => {
-                leave.copy = null;
-                stopMotionTimeline(leave.fade, leave);
-                leave.fade = null;
-            }, leave);
-            leave.fade = motionTimeline(box, {duration: LEAVE_FADE_DURATION, mode: Clutter.AnimationMode.LINEAR,
-                from: opacity, to: 0, update: value => {
-                    if (leave.copy)
-                        leave.copy.opacity = Math.round(value);
-                }}, leave);
+            this._setLeaveCopy(leave, copy, source, source === button);
             box.add_child(copy);
-            leave.fade?.start();
+        }
+        this._closeLeave(leave);
+    }
+
+    _setLeaveCopy(leave, copy, source, isButton) {
+        const bounds = source.allocation;
+        leave.copyBounds = {x: isButton ? Math.round(bounds.x1) : 0,
+            y: leave.y + (isButton ? Math.round(bounds.y1) : 0),
+            width: isButton ? Math.round(bounds.get_width()) : leave.width,
+            height: isButton ? Math.round(bounds.get_height()) : leave.height};
+        leave.copy = copy;
+        copy.connectObject('destroy', () => {
+            leave.copy = null;
+            stopMotionTimeline(leave.fade, leave);
+            leave.fade = null;
+        }, leave);
+    }
+
+    _closeLeave(leave) {
+        const box = this._rightBox;
+        const {copy} = leave;
+        if (copy) {
+            leave.fade = motionTimeline(box, {duration: LEAVE_FADE_DURATION, mode: Clutter.AnimationMode.LINEAR,
+                from: copy.opacity, to: 0, update: value => { copy.opacity = Math.round(value); }}, leave);
+            leave.fade.start();
         }
         leave.slot = motionTimeline(box, {duration: SLOT_DURATION, curve: STANDARD, from: 1, to: 0,
             update: progress => {
@@ -601,22 +611,6 @@ export class PanelOverflowFeature {
                 this._queueArrivals();
             }}, leave);
         box.queue_relayout();
-        leave.slot.start();
-    }
-
-    _closeFocusLeave(leave) {
-        const opacity = leave.motion.area?.opacity ?? 0;
-        leave.slot = motionTimeline(this._rightBox, {duration: SLOT_DURATION, from: 0, to: SLOT_DURATION,
-            update: elapsed => {
-                leave.progress = 1 - panelSlotProgress(elapsed);
-                if (leave.motion.area)
-                    leave.motion.area.opacity = statusLeaveFrame(elapsed, 0, opacity).opacity;
-                this._rightBox.queue_relayout();
-            }, complete: () => {
-                leave.done = true;
-                this._queueArrivals();
-            }}, leave);
-        this._rightBox.queue_relayout();
         leave.slot.start();
     }
 
@@ -642,8 +636,6 @@ export class PanelOverflowFeature {
         this._leaves.delete(item);
         stopMotionTimeline(leave.slot, leave);
         leave.copy?.destroy();
-        if (leave.motion?.area)
-            leave.motion.area.destroy();
         this._rightBox.queue_relayout();
     }
 
@@ -653,8 +645,6 @@ export class PanelOverflowFeature {
         for (const source of this._arrivalSources)
             source.disconnectObject(this);
         this._arrivalSources = null;
-        this._arrivalMenu?.disconnectObject(this);
-        this._arrivalMenu = null;
         for (const record of this._arrivalItems.values()) {
             this._finishArrival(record);
             this._finishLeave(record.item);

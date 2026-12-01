@@ -54,7 +54,7 @@
     },
     "status-icon-arrival": {
       "globs": ["features/statusIcons.js", "lib/statusIconArrival.js", "lib/leaveCopy.js",
-        "tools/status-icon-arrival-test.js"],
+        "tools/status-icon-arrival-test.js", "docs/specs/98-status-icon-arrivals.md"],
       "css": [],
       "steps": ["statusIconArrival"],
       "modes": [],
@@ -147,11 +147,11 @@
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"taskbarPosition": 24, "taskbarAlignment": 8}
+      "secs": {"taskbarPosition": 24, "taskbarAlignment": 14}
     },
     "taskbar-titles": {
-      "globs": [],
-      "css": [],
+      "globs": ["features/dynamicColor.js", "tools/dynamic-color-test.js"],
+      "css": ["andromeda-taskbar-window", "andromeda-taskbar-indicator"],
       "steps": ["taskbarWindowTitles"],
       "modes": ["taskbar-titles"],
       "needs": [],
@@ -211,6 +211,7 @@
     "drawer": {
       "globs": ["features/appDrawer.js", "features/desktopSnackbar.js", "lib/drawerLayout.js", "lib/drawerReorder.js",
         "lib/appDrag.js", "lib/folderPreview.js", "lib/itemSwitch.js", "lib/smoothScroll.js", "tools/app-drawer-reorder-test.js",
+        "icons/andromeda-drag-handle-symbolic.svg", "icons/andromeda-sort-alpha-symbolic.svg", "tools/app-drawer-test.js",
         "features/drawerDictionary.js", "lib/dictionary.js", "data/dictionary/oewn-2025.bin", "tools/gen-dictionary-data.py",
         "tools/dictionary-test.js", "tools/data/dictionary-normalization.json"],
       "css": ["andromeda-drawer", "andromeda-app-drawer"],
@@ -223,13 +224,15 @@
         "drawerFolder": 45, "drawerOpenTrace": 14, "drawerWheelScroll": 35, "drawerFilletsUndimmed": 22}
     },
     "settings-drawer": {
-      "globs": ["lib/settingsIndex.js", "features/appDrawer.js"],
+      "globs": ["lib/settingsIndex.js", "features/appDrawer.js", "features/dynamicColor.js", "lib/adwaitaTint.js",
+        "lib/appColorIcons.js", "lib/appColors.js", "lib/appIconOverrides.js", "lib/settingsDesktopEntry.js",
+        "icons/andromeda-app-settings.svg", "icons/andromeda-app-about.svg"],
       "css": ["andromeda-settings-search", "andromeda-drawer-settings"],
-      "steps": ["settingsDrawer"],
+      "steps": ["settingsDrawer", "settingsIconTint"],
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"settingsDrawer": 24}
+      "secs": {"settingsDrawer": 24, "settingsIconTint": 18}
     },
     "app-menu": {
       "globs": ["features/appUninstall.js", "tools/probe/probe-ext/appMenu.js"],

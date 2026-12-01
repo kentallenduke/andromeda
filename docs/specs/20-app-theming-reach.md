@@ -458,3 +458,50 @@ and the schedule only write `color-scheme`).
 - Manual (manager): the nested Brave check above with the 1 s pause: Brave returns to light within ~2.5 s of the switch.
   Live (after logout): Power Saver on then off, and Dark Style on then off, with Brave in GTK 4 mode and vertical tabs: the
   rail and toolbar return to light.
+
+## Rev 8b (2026-11-30): plain folders too
+User: "the new accent colors on nautilus didn't apply to all of the folders ... only the main folders are tinted,
+but folders (like root) are not". GIO gives every ordinary directory (`/`, `/usr`, any plain subfolder) the icon list
+`inode-directory, folder, ...`, and Adwaita 51 ships `scalable/mimetypes/inode-directory.svg` (byte-identical to
+`places/folder.svg`), so the stock blue file wins before the tinted `folder`.
+- Tint `scalable/mimetypes/inode-directory.svg` too, with the folder mapping, in the same overlay
+  (`~/.local/share/icons/Adwaita/scalable/mimetypes/`), the same manifest, reload, removal (`_removeApps()`, feature
+  off) and Uninstall sweep as the Rev 8 files. Nothing else in `mimetypes/` is tinted.
+- Tests: extend the Rev 8 tests (dynamic-color, uninstall) to cover the new path.
+
+## Rev 10 (2026-12-01): Chromium in GTK 3 mode gets the tab strip and location bar colors
+User report (Chromium 158 Flatpak, GTK theme, horizontal tabs, desktop): the selected tab is hard to tell apart from
+the others, and the location bar (omnibox) can't be seen.
+
+**Cause.** The Flatpak `org.chromium.Chromium` runs on `org.freedesktop.Platform` 25.08, which ships GTK 3 only, so
+Chromium uses its GTK 3 backend. The Rev 4/5 location bar rule and the Rev 6/7 frame rule live only in `gtk4Css()`;
+`gtk3Css()` maps window, view and headerbar all to the page color, so the strip, the selected tab, the toolbar and the
+location bar paint one color (nested at 1.667: strip, toolbar and location bar all `#f9faf1`). Chromium's GTK 3 path
+uses the same selectors as GTK 4 (`ui/gtk/gtk_util.cc` adds the `chromium` class to every node it builds under
+`window.background`; `ui/gtk/gtk_color_mixers.cc` reads `headerbar.header-bar.titlebar` for the frame and
+`textview.view` for the location bar). Nested proof: appending the two rules below to `~/.config/gtk-3.0/gtk.css`
+tinted the strip, made the selected tab stand out and gave the location bar its fill.
+
+### 10a The same two rules in `gtk3Css()`
+- `gtk3Css(c, isDark)` appends, after the `@define-color` lines, the colors of the variant it is written for:
+  ```
+  .background.chromium textview.view { background-color: <isDark ? c.surfaceContainerLow : c.surfaceContainerHigh>; }
+  .background.chromium headerbar { background-color: <c.chromiumFrame>; background-image: none; }
+  ```
+  These are exactly the GTK 4 values of that mode (Rev 5b location bar, Rev 7 frame: light primary tone 90, dark
+  primary tone 30), so Chromium looks the same in GTK 3 and GTK 4 mode. GTK 3 has no media queries, so there is no
+  dark block; the file already follows the desktop variant.
+- GTK 3 apps never carry `.chromium`, so their headerbars and views keep the `@define-color` values. The
+  `@define-color` lines don't change.
+- Unchanged: `gtk4Css()`, `lib/appWindowShape.js`, the reload logic (Revs 2, 4, 9).
+- Known limit (unchanged from Rev 2): GTK 3 reads the user `gtk.css` once at startup, so Chromium in GTK 3 mode picks
+  up a new wallpaper or light/dark variant only after a restart.
+
+### Tests (Rev 10)
+- Unit (`tools/dynamic-color-test.js`, next to the Rev 7 GTK 4 assertions): for seed `0xff233b03`, `gtk3Css()` for
+  light carries `.background.chromium textview.view` with `#e7eadb` and `.background.chromium headerbar` with
+  `primaryPalette.tone(90)`; for dark `#12140e` and `tone(30)`; each equals the GTK 4 rule of the same mode, differs
+  from that mode's `window_bg_color`, and the headerbar rule has `background-image: none`. The `@define-color`
+  assertions stay as they are.
+- Manual (manager): nested at 1.667, Flatpak Chromium (GTK 3), light and dark: tinted strip, selected tab stands out,
+  location bar filled.

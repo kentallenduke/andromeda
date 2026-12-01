@@ -19,7 +19,7 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {loadRemoteSearchProviders} from 'resource:///org/gnome/shell/ui/remoteSearch.js';
 
-import {appIcon} from '../lib/appIconOverrides.js';
+import {appIcon, settingsIcon} from '../lib/appIconOverrides.js';
 import {stableTree} from '../lib/a11y.js';
 import {ensureAboutComputerDesktopEntry, ensureSettingsDesktopEntry} from '../lib/settingsDesktopEntry.js';
 import {SETTINGS_INDEX} from '../lib/settingsIndex.js';
@@ -34,6 +34,7 @@ import {addSoftShadow} from '../lib/softShadow.js';
 import {DrawerSurface} from '../lib/drawerSurface.js';
 import {DrawerMotionTrace} from '../lib/drawerMotionTrace.js';
 import {guardAppDrag} from '../lib/appDrag.js';
+import {appMenuIcon} from '../lib/appIconMenu.js';
 import {addGroupedMenuShadow, setMenuItemIcon} from '../lib/groupedMenu.js';
 import {MAX_FOLDER_APPS, MAX_FOLDER_NAME, UNNAMED_FOLDER, addToFolder, canPersistReconciledLayout, compareNames, createFolder,
     entryId, isSorted, knownRecent, move, moveFolderApp, parseLayout, pushRecent, reconcile, removeFromFolder,
@@ -932,7 +933,8 @@ export class AppDrawerFeature {
                 return;
             this._sortSnackbar?.dismiss();
             this._queueRefresh();
-        }, 'changed::drawer-show-recent', () => this._syncRecentSetting(true),
+        }, 'changed::drawer-layout-custom', () => this._syncGridMenuOrder(),
+        'changed::drawer-show-recent', () => this._syncRecentSetting(true),
         'changed::drawer-recent-apps', () => {
             if (this._settings.get_boolean('drawer-show-recent'))
                 this._syncRecentRow();
@@ -1108,13 +1110,20 @@ export class AppDrawerFeature {
     }
 
     _readLayout() {
-        return reconcile(parseLayout(this._settings.get_string('drawer-layout')), this._apps);
+        const stored = parseLayout(this._settings.get_string('drawer-layout'));
+        // Preserve orders saved before the custom key was introduced, before reconciliation can change them.
+        if (canPersistReconciledLayout(this._parentalControls.initialized, this._apps) &&
+            !this._settings.get_string('drawer-layout-custom') &&
+            !isSorted(stored, id => this._appsById.get(id)?.get_name()))
+            this._storeCustomLayout(serializeLayout(stored));
+        return reconcile(stored, this._apps);
     }
 
-    _writeLayout(entries, {automatic = false} = {}) {
+    _writeLayout(entries, {automatic = false, sorted = null} = {}) {
         const serialized = serializeLayout(entries);
         if (serialized === this._settings.get_string('drawer-layout'))
             return false;
+        sorted ??= isSorted(entries, id => this._appsById.get(id)?.get_name());
         this._writingLayout = serialized;
         let written;
         try {
@@ -1122,9 +1131,18 @@ export class AppDrawerFeature {
         } finally {
             this._writingLayout = null;
         }
-        if (written && !automatic)
-            this._sortSnackbar?.dismiss();
+        if (written) {
+            if (!sorted)
+                this._storeCustomLayout(serialized);
+            if (!automatic)
+                this._sortSnackbar?.dismiss();
+        }
         return written;
+    }
+
+    _storeCustomLayout(serialized) {
+        return serialized === this._settings.get_string('drawer-layout-custom') ||
+            this._settings.set_string('drawer-layout-custom', serialized);
     }
 
     _syncRecentSetting(animate = false) {
@@ -1332,7 +1350,6 @@ export class AppDrawerFeature {
                 buttons.push(button);
         }
         this._gridButtons = buttons;
-        this._grid._menu?.sortItem.setSensitive(!this._layoutSorted);
         this._fastScroller?.queueSync();
         if (missing.length)
             this._buildMissingGridButtons(missing, scale);
@@ -1702,7 +1719,6 @@ export class AppDrawerFeature {
         const next = cancel ? null : this._changeFolderLayout(entries => renameFolder(entries, view.id, view.entry.text));
         if (next) {
             this._updateGridLayout(next);
-            this._grid._menu?.sortItem.setSensitive(!this._layoutSorted);
             this._fastScroller.queueSync();
         }
         const folder = this._gridEntries.find(entry => entry.folder === view.id);
@@ -1756,8 +1772,9 @@ export class AppDrawerFeature {
 
     _updateGridLayout(entries) {
         this._gridEntries = entries;
-        this._layoutSorted = isSorted(entries, id => this._appsById.get(id).get_name());
+        this._layoutSorted = isSorted(entries, id => this._appsById.get(id)?.get_name());
         this._updateScrollSections();
+        this._syncGridMenuOrder();
     }
 
     _moveGridEntry(from, to) {
@@ -1791,7 +1808,6 @@ export class AppDrawerFeature {
                 this._gridButtons.push(button);
             }
         }
-        this._grid._menu?.sortItem.setSensitive(!this._layoutSorted);
         this._fastScroller.queueSync();
         return true;
     }
@@ -2836,14 +2852,31 @@ export class AppDrawerFeature {
         if (!this._grid._menu) {
             const menu = new PopupMenu.PopupMenu(this._gridMenuAnchor, 0, St.Side.TOP);
             this._grid._menu = menu;
-            for (const name of ['andromeda-desktop-menu', 'andromeda-taskbar-menu', 'andromeda-drawer-menu'])
+            for (const name of ['andromeda-desktop-menu', 'andromeda-taskbar-menu', 'andromeda-drawer-menu',
+                'andromeda-drawer-sort-menu'])
                 menu.actor.add_style_class_name(name);
             addGroupedMenuShadow(menu);
-            menu.sortItem = new PopupMenu.PopupMenuItem('Sort by name');
-            menu.sortItem.connectObject('activate', () => this._sortGridByName(), this);
-            menu.addMenuItem(menu.sortItem);
+            const checkIcon = appMenuIcon('check');
+            menu.sortItems = [
+                [false, 'Your own order', 'drag-handle', () => this._restoreCustomGridLayout()],
+                [true, 'Name, A to Z', 'sort-alpha', () => this._sortGridByName()],
+            ].map(([sorted, label, icon, activate]) => {
+                const item = new PopupMenu.PopupMenuItem(label);
+                item.accessible_role = Atk.Role.RADIO_MENU_ITEM;
+                item.label.x_expand = true;
+                item.label.clutter_text.set({line_wrap: true, line_wrap_mode: Pango.WrapMode.WORD_CHAR,
+                    ellipsize: Pango.EllipsizeMode.NONE});
+                setMenuItemIcon(item, appMenuIcon(icon), 20);
+                const check = new St.Icon({gicon: checkIcon, icon_size: 20, style_class: 'andromeda-app-menu-check',
+                    opacity: 0, y_align: Clutter.ActorAlign.CENTER});
+                item.add_child(check);
+                item.connectObject('activate', activate, this);
+                menu.addMenuItem(item);
+                return {item, check, sorted};
+            });
+            menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
             const recent = new ItemSwitch('Show recent apps', this._settings.get_boolean('drawer-show-recent'));
-            setMenuItemIcon(recent, new Gio.ThemedIcon({name: 'preferences-system-time-symbolic'}));
+            setMenuItemIcon(recent, new Gio.ThemedIcon({name: 'preferences-system-time-symbolic'}), 20);
             this._settings.bind('drawer-show-recent', recent, 'state', Gio.SettingsBindFlags.DEFAULT);
             recent.connect('destroy', () => Gio.Settings.unbind(recent, 'state'));
             menu.addMenuItem(recent);
@@ -2858,7 +2891,7 @@ export class AppDrawerFeature {
             }, this);
         }
         const menu = this._grid._menu;
-        menu.sortItem.setSensitive(!this._layoutSorted);
+        this._syncGridMenuOrder();
         menu.actor[isLightShell()
             ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-taskbar-light');
         this._gridMenuAnchor.set_position(x, y);
@@ -2870,12 +2903,32 @@ export class AppDrawerFeature {
         return true;
     }
 
+    _syncGridMenuOrder() {
+        const menu = this._grid._menu;
+        if (!menu)
+            return;
+        const hasCustom = !this._layoutSorted || parseLayout(this._settings.get_string('drawer-layout-custom')).length > 0;
+        for (const {item, check, sorted} of menu.sortItems) {
+            const checked = sorted === this._layoutSorted;
+            const opacity = checked ? 255 : 0;
+            if (check.opacity !== opacity) {
+                check.opacity = opacity;
+                if (checked)
+                    item.add_accessible_state(Atk.StateType.CHECKED);
+                else
+                    item.remove_accessible_state(Atk.StateType.CHECKED);
+            }
+            item.setSensitive(sorted || hasCustom);
+        }
+    }
+
     _destroyGridMenu() {
         const menu = this._grid._menu;
         if (!menu)
             return;
         this._grid._menu = null;
-        menu.sortItem.disconnectObject(this);
+        for (const {item} of menu.sortItems)
+            item.disconnectObject(this);
         menu.disconnectObject(this);
         this._menuManager.removeMenu(menu);
         destroyMenuAfterPaint(menu, this);
@@ -2885,21 +2938,17 @@ export class AppDrawerFeature {
         const {entries} = this._readLayout();
         const names = new Map(this._apps.map(app => [app.get_id(), app.get_name()]));
         const nameOf = id => names.get(id);
-        if (isSorted(entries, nameOf) || !this._writeLayout(sortByName(entries, nameOf)))
+        if (isSorted(entries, nameOf) || !canPersistReconciledLayout(this._parentalControls.initialized, this._apps))
+            return;
+        if (!this._storeCustomLayout(serializeLayout(entries)) || !this._writeLayout(sortByName(entries, nameOf), {sorted: true}))
             return;
         this._queueRefresh();
 
         this._sortSnackbar?.destroy();
         this._sortUndo = {entries, installedIds: new Set(this._appSystem.get_installed().map(info => info.get_id()))};
         const snackbar = new DesktopSnackbar('Apps are sorted by name', () => {
-            if (!this._sortUndo)
-                return;
-            const {entries: saved} = this._sortUndo;
-            const apps = this._visibleApps();
-            const restored = canPersistReconciledLayout(this._parentalControls.initialized, apps)
-                ? reconcile(saved, apps).entries : saved;
-            if (this._writeLayout(restored))
-                this._queueRefresh();
+            if (this._sortUndo)
+                this._restoreGridLayout(this._sortUndo.entries);
         }, () => {
             this._sortUndo = null;
             const focus = global.stage.key_focus;
@@ -2910,6 +2959,30 @@ export class AppDrawerFeature {
         snackbar.connect('destroy', () => { this._sortSnackbar = null; });
         snackbar.open(Main.layoutManager.getWorkAreaForMonitor(this._monitorIndex), this._themeContext.scale_factor);
         Main.uiGroup.set_child_above_sibling(snackbar, this._actor);
+    }
+
+    _restoreCustomGridLayout() {
+        const {entries} = this._readLayout();
+        if (!isSorted(entries, id => this._appsById.get(id)?.get_name()))
+            return;
+        const saved = parseLayout(this._settings.get_string('drawer-layout-custom'));
+        if (saved.length)
+            this._restoreGridLayout(saved);
+    }
+
+    _restoreGridLayout(saved) {
+        const apps = this._visibleApps();
+        let entries = saved;
+        let sorted = false;
+        if (canPersistReconciledLayout(this._parentalControls.initialized, apps)) {
+            entries = reconcile(saved, apps).entries;
+            const names = new Map(apps.map(app => [app.get_id(), app.get_name()]));
+            sorted = isSorted(entries, id => names.get(id));
+        }
+        if (this._writeLayout(entries, {sorted}))
+            this._queueRefresh();
+        else
+            this._sortSnackbar?.dismiss();
     }
 
     _stopAnimation() {
@@ -3589,7 +3662,7 @@ export class AppDrawerFeature {
 
     _settingRow(entry) {
         const row = this._resultRow(entry.title, this._resultIcon(new St.Icon({icon_size: 40,
-            gicon: Gio.icon_new_for_string(`${this._extension.path}/icons/andromeda-app-settings.svg`)})),
+            gicon: settingsIcon()})),
         `Andromeda · ${entry.pageTitle}`, () => this._openSetting(entry));
         if (entry.aboutSection || !entry.key || !entry.choices && !['switch', 'expander'].includes(entry.kind))
             return row;
@@ -3947,7 +4020,7 @@ export class AppDrawerFeature {
         actions.splice(andromedaIndex, 0, reuse('launch:andromeda-settings',
             JSON.stringify([settingsApp?.get_name(), appIcon(settingsApp)?.to_string()]), () =>
                 this._resultRow(`Search on ${settingsApp?.get_name() ?? 'Andromeda Settings'}`, this._resultIcon(settingsApp ? null : new St.Icon({
-                    gicon: new Gio.FileIcon({file: Gio.File.new_for_path(`${this._extension.path}/icons/andromeda-app-settings.svg`)}),
+                    gicon: settingsIcon(),
                     icon_size: 40,
                 }), settingsApp), '', () => {
                     this._settings.reset('prefs-initial-page');

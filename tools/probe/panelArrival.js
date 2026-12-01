@@ -5,6 +5,7 @@ import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import St from 'gi://St';
 
+import {adjustAnimationTime} from 'resource:///org/gnome/shell/misc/animationUtils.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 
@@ -32,7 +33,7 @@ export async function panelArrivalProbe(ext, check, {paintFrame, poll, shot, mod
     const bell = (await runtime.featureReady('notifications'))._panel.container;
     const panel = Main.panel;
     const box = panel._rightBox;
-    const quick = panel.statusArea.quickSettings.container;
+    const {container: quick, menu} = panel.statusArea.quickSettings;
     const chip = focus._panel.container;
     const originalTranslation = chip.translation_y;
     const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
@@ -79,7 +80,10 @@ export async function panelArrivalProbe(ext, check, {paintFrame, poll, shot, mod
             inner = fixture.container;
         }
         await setAnimations(true);
+        menu.open({animate: false});
         await paintFrame();
+        await paintFrame();
+        check('panel arrivals: the Quick Settings menu is open', menu.isOpen && menu._boxPointer.mapped);
         check('panel arrivals: Focus starts unpinned and the bar is unclipped',
             !focus._panel.visible && chip.translation_y === 0 && !box.has_clip && !box.clip_to_allocation);
         const boxes = () => [quick, bell, inner, chip].map(rect);
@@ -142,12 +146,25 @@ export async function panelArrivalProbe(ext, check, {paintFrame, poll, shot, mod
         const observeLeave = async (item, hide, label, source = null, phase = null, playsOff = false) => {
             const frames = [{boxes: neighbors()}];
             const bounds = source?.allocation;
+            const startPosition = playsOff ? source.get_transformed_position() : null;
             const copyFor = leave => leave?.copy ?? leave?.motion?.area;
             const offset = shellLog.query_info('standard::size', Gio.FileQueryInfoFlags.NONE, null).get_size();
             const watch = {};
             global.stage.connectObject('after-paint', () => {
                 const leave = overflow._leaves.get(item);
-                frames.push({boxes: neighbors(), opacity: copyFor(leave)?.opacity, holding: leave?.motion?.holding});
+                const copy = copyFor(leave);
+                const frame = {boxes: neighbors(), opacity: copy?.opacity, holding: leave?.motion?.holding};
+                if (playsOff && copy) {
+                    const {fade} = leave;
+                    frame.position = copy.get_transformed_position();
+                    frame.content = leave.current?.content;
+                    frame.shrink = leave.content - frame.content;
+                    if (fade) {
+                        frame.fade = {duration: fade.duration, mode: fade.get_progress_mode(),
+                            elapsed: fade.is_playing() ? fade.get_elapsed_time() : fade.duration};
+                    }
+                }
+                frames.push(frame);
             }, watch);
             try {
                 hide();
@@ -191,6 +208,20 @@ export async function panelArrivalProbe(ext, check, {paintFrame, poll, shot, mod
                     check(`${label}: Focus off motion paints at full opacity while the gap holds`,
                         witness?.painted && repainted && held.length >= 2 && held.every(frame => frame.opacity === 255 &&
                             JSON.stringify(frame.boxes) === JSON.stringify(frames[0].boxes)), held);
+                    const copies = frames.filter(frame => frame.position);
+                    check(`${label}: the Focus copy stays centered in the closing slot`,
+                        copies.some(frame => frame.shrink > 0 && frame.opacity > 0) &&
+                        copies.every(({position: [x, y], shrink}) =>
+                            Math.abs(x - (startPosition[0] - edgeDirection * Math.round(-shrink / 2))) < 0.5 &&
+                            Math.abs(y - startPosition[1]) < 0.5), copies);
+                    const fading = copies.filter(frame => frame.fade);
+                    const fadeDuration = Math.floor(adjustAnimationTime(100));
+                    check(`${label}: the Focus copy fades linearly over 100 ms while the slot closes`,
+                        fading.some(frame => frame.opacity > 0 && frame.opacity < 255) &&
+                        fading.some(frame => frame.opacity === 0 && frame.content > 0) &&
+                        fading.every(({opacity, fade}) => fade.duration === fadeDuration &&
+                            fade.mode === Clutter.AnimationMode.LINEAR &&
+                            Math.abs(opacity - Math.round(255 * (1 - fade.elapsed / fade.duration))) <= 1), fading);
                 }
             } finally {
                 global.stage.disconnectObject(watch);
@@ -214,6 +245,8 @@ export async function panelArrivalProbe(ext, check, {paintFrame, poll, shot, mod
         };
 
         await observeLeave(chip, () => focus.finish(), 'panel leaving: unpinned Focus', focus._panel, '06-leaving', true);
+        check('panel arrivals: Quick Settings stays open through the Focus arrival and leave', menu.isOpen);
+        menu.close({animate: false});
         const closed = neighbors();
         await capture('07-closed');
 
@@ -264,7 +297,7 @@ export async function panelArrivalProbe(ext, check, {paintFrame, poll, shot, mod
         check('panel leaving: Focus restarts its on motion and opens from a partial gap',
             focus._panel.mapped && focusView()?.frame?.from === 'off' && focusView()?.frame?.to === 'on' &&
             chip.translation_y === 0 && !box.has_clip && !overflow._leaves.has(chip) &&
-            !!copy && !Main.layoutManager.uiGroup.get_children().includes(copy) &&
+            !!copy && !box.get_children().includes(copy) && !Main.layoutManager.uiGroup.get_children().includes(copy) &&
             reopened === closingSpan && reopened > 0 && reopened < leaving.span);
         const restartSettled = await poll(() => !arrivalRunning(), 4000);
         await paintFrame();
@@ -326,6 +359,7 @@ export async function panelArrivalProbe(ext, check, {paintFrame, poll, shot, mod
         await paintFrame();
         check('panel arrivals: disabled timelines leave Focus at rest', chip.translation_y === fractionalBase && !box.has_clip);
     } finally {
+        menu.close({animate: false});
         if (focusWitness)
             focusIcon.remove_effect(focusWitness);
         focusIcon.gicon = originalIcon;

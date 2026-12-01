@@ -328,3 +328,26 @@ linear curve, ~3 px per frame.
   parent change, removal). Probe `notificationBanners`: with the banner shown, set its opacity to 150 and translation_x
   to 40 px; the flatten is enabled, the stock redirect is back, and a shot `notif-banner-fade` shows a soft shadow; opacity
   255 turns the flatten off again. PROBE_SCALE 1, 1.6666667 and 2.
+
+## Probe (2026-12-01): hover timing starts after dynamic color settles
+Beta 4.1 sweep: `notifications: hover updates exactly one of 50 groups` failed at s1/s1667 (updated 50, groupCalls
+300-350) only when `wallpaperBlurProbe` ran just before it. A debug build showed 7 `St.ThemeContext` `changed`
+emissions inside the hover window (one from dynamic color `_setTheme`, one from the app-reach write, five from the
+icon-theme rescan / reload alias flip of spec 20 Rev 8), each of which queues a full tray sync. The step measured the
+previous step's async work, not hover.
+
+- `notificationPerformance` waits, before `prepareTimedWindow()` and the hover: dynamic color `whenIdle()`, then
+  `!_appReload && !_appReloadPending` (poll 3000 ms, 16 ms), then a quiet window with no `St.ThemeContext` `changed`
+  for 500 ms (give up after 5000 ms). New check `notifications: theme settled before hover timing` (the quiet window
+  was reached). The hover checks are unchanged.
+- Follow-up (not in this fix, spec 20): one wallpaper change restyles the whole Shell about 7 times over a few
+  seconds through the icon overlay rescan and the reload alias flip; worth coalescing.
+- Known limits (review 2, accepted): a theme change that lands during the hover sample itself is reported in the
+  hover check's `themeChanges` detail rather than retried; a session lock during the settle wait isn't handled (no
+  probe step locks mid-step); a settle timeout fails its own check and skips the tray-close source assertion for that run.
+
+## Probe (2026-12-01): banner hover waits for the dismiss button's allocation
+Beta 4.1 sweep: `banner hover keeps the dismiss button flush with the top-right corner` failed (hoverButtonRect null) at
+s2 and s1667, and on reruns of every commit back to Beta 4 about 2 runs in 3 under load: the check sampled one painted
+frame after the hover made the button visible, before its queued relayout. The step now polls (1000 ms, 5 ms) for the
+button to be mapped and allocated, logs the wait (10-21 ms in 4 runs), then measures. No runtime change.

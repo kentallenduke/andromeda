@@ -363,12 +363,7 @@ export class StatusIconsFeature {
         };
         row.connectObject('notify::mapped', checkMotion, 'notify::translation-x', checkMotion,
             'notify::opacity', checkMotion, this);
-        const watchMenu = () => {
-            this._arrivalMenu?.disconnectObject(this);
-            this._arrivalMenu = qs.menu;
-            this._arrivalMenu?.connectObject('open-state-changed', checkMotion, this);
-            checkMotion();
-        };
+        const watchMenu = () => this._anchorArrivalMenu(qs);
         qs.connectObject('menu-set', watchMenu, this);
         watchMenu();
         panel.connectObject('notify::mapped', checkMotion, 'notify::translation-y', checkMotion,
@@ -397,8 +392,64 @@ export class StatusIconsFeature {
         const row = this._indicators;
         return Main.sessionMode.currentMode === 'user' && this._alive(row) && row.mapped &&
             row.translation_x === 0 && row.opacity === 255 &&
-            !Main.panel.statusArea.quickSettings?.menu?.isOpen &&
             canAnimateChip() && St.Settings.get().slow_down_factor > 0;
+    }
+
+    _anchorArrivalMenu(qs) {
+        this._releaseArrivalMenu?.();
+        this._releaseArrivalMenu = null;
+        const menu = qs.menu;
+        const pointer = menu?._boxPointer;
+        if (!pointer)
+            return;
+
+        const original = Object.hasOwn(pointer, '_reposition') ? pointer._reposition : null;
+        const prototype = Object.getPrototypeOf(pointer);
+        const owner = {};
+        let active = true;
+        let edgeOffset;
+        let previousDirection;
+        menu.connectObject('open-state-changed', (_menu, open) => {
+            if (open)
+                edgeOffset = undefined;
+        }, owner);
+        const reposition = function (box, ...args) {
+            const place = original ?? prototype._reposition;
+            if (!active || this._sourceActor !== qs || Main.sessionMode.currentMode !== 'user' || !qs.has_allocation())
+                return place.call(this, box, ...args);
+
+            const direction = qs.get_text_direction();
+            const edge = direction === Clutter.TextDirection.RTL ? 0 : 1;
+            const width = qs.get_theme_node().get_content_box(qs.allocation).get_width();
+            if (width <= 0)
+                return place.call(this, box, ...args);
+
+            // Keep the initial arrow target relative to the pill's fixed screen edge.
+            // BoxPointer still places and sizes the menu normally for that target.
+            const alignment = this._sourceAlignment;
+            if (edgeOffset === undefined || previousDirection !== direction) {
+                edgeOffset = (alignment - edge) * width;
+                previousDirection = direction;
+            }
+            // Bias toward the same floored pixel if the ratio rounds differently at a new width.
+            this._sourceAlignment = edge + (edgeOffset + 1e-7) / width;
+            try {
+                return place.call(this, box, ...args);
+            } finally {
+                this._sourceAlignment = alignment;
+            }
+        };
+        pointer._reposition = reposition;
+        this._releaseArrivalMenu = () => {
+            active = false;
+            menu.disconnectObject(owner);
+            if (pointer._reposition === reposition) {
+                if (original)
+                    pointer._reposition = original;
+                else
+                    delete pointer._reposition;
+            }
+        };
     }
 
     _queueArrivalSettlement() {
@@ -843,8 +894,8 @@ export class StatusIconsFeature {
             if (this._alive(source))
                 source.disconnectObject(this);
         }
-        this._arrivalMenu?.disconnectObject(this);
-        this._arrivalMenu = null;
+        this._releaseArrivalMenu?.();
+        this._releaseArrivalMenu = null;
         this._arrivalSources = null;
         this._iconMotion?.settleStatusIconMotions();
         this._previousStatusNodes = null;

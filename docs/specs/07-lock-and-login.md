@@ -1087,3 +1087,99 @@ env override) with two covers: cross-fade reaches the picked user's texture, sha
 owned files, Other user keeps shared, sign-in keeps the picked one, main-thread block bounds; D avatar well transform
 and opacity unchanged across the username → password step; F lock and login sheet colors at 1366x768 light and dark.
 Helper tests (`tools/helper-test.sh`): directory creation, ownership, pruning, no-follow, uninstall.
+
+## *Rev 35* Long names and a roomier grid on large displays (user request 2026-11-30)
+User, after trying 20 accounts in a nested login screen: "If the display is large enough (same size as when it'll use a
+card and unblurs the entire screen), the user accounts, paginated buttons on the bottom, and the left/right arrows
+should be further apart to make use of the extra space." And: "For long names ... two lines and then truncate, or ... a
+ticker ... When selecting the account with the long name, it should have more characters before truncating." The user
+approved the recommendation below (two lines, no ticker; wider 1-3 user row on large displays; R3's known limit).
+Amends Rev 34 A3/A4 sizes on large displays only; the sheet layout keeps Rev 34's values.
+
+Background: stock `UserWidgetLabel.vfunc_allocate` (ui/userWidget.js) paints the login name instead of the real name
+whenever the real name's natural width exceeds its allocation, and the list item's accessible label follows it. So today
+a long real name shows as "samantha" in the grid, and screen readers read the login name.
+
+### A. Grid names: two lines, then an ellipsis (`features/loginScreen.js`, `stylesheet.css`)
+1. Every grid item (1-3 user row and the 4+ grid) shows the user's real name, or the login name when the real name is
+   empty, centered, on up to 2 lines: wrap `Pango.WrapMode.WORD_CHAR` (a word with no break point breaks inside it),
+   `Pango.EllipsizeMode.END` on the second line. Never the stock real-name -> login-name swap. No ticker or marquee.
+2. The name is a new `LoginNameLabel` (St.Label subclass, `GObject.registerClass`) modeled on `CatalogLabel`
+   (`features/qsEdit.js`), always on (not only with Large Text): preferred height and allocation come from
+   `wholeLineHeight(this, width, height, 2, Pango.WrapMode.WORD_CHAR)` (`lib/textLayout.js`), never from 2 x a constant,
+   so Large Text and tall scripts (CJK, Arabic fallback fonts) grow the row. Measure the same layout that paints:
+   width = slot, `WORD_CHAR` wrap, `EllipsizeMode.END`, `set_height(-2)` (at most 2 lines), taking the ink and logical
+   extents of the ellipsized result, so a fallback glyph on the ellipsized line can't paint below the row. Label width = slot width. Keep
+   `text-align: center` in CSS (St resets `line_alignment` from it on restyle); RTL ellipsizes at the logical end.
+3. Dressing (`_dressItem`): hide the stock `widget._label` (give it a persistent accessible state per AGENTS.md), insert
+   the new label at its index with style class `user-widget-label` so the existing font rules apply, and update its
+   text on the user's `changed` and `notify::is-loaded`. `item.label_actor` = the new label, so the accessible name is
+   the full real name. Undress (disable): destroy the new label, show the stock one, restore
+   `item.label_actor = widget.label_actor`.
+4. Rows: a row is as tall as its tallest item; names hang top-aligned under the avatars; the row gap is measured from
+   the tallest item (`loginGridGeometry` already takes per-item heights). Rev 34 A2 centering (within 1 px) holds with
+   mixed one- and two-line rows. Arrows and dots follow the current page's block as today.
+5. Rev 34 B is unchanged: names fade with the selection box; the clone is the avatar only.
+
+### B. Password step name (`lib/bouncer.js`, `stylesheet.css`)
+The prompt is two equal columns (user well on the start half, input on the end half, `dressBouncerPrompt`), so the name
+column is half the prompt content (`min(922, cardWidth - 64)`, about 461 px at 922) in both card and sheet layouts.
+The chosen listed user's plain name (`dressBouncerUser(..., {plainLabel: true})`) shows the real name (login name only
+when the real name is empty) on one line with an end ellipsis at that column's width: about 40 characters instead of
+~20 at 248 px. Never stock's real-name -> login-name swap: like A3, hide the stock `UserWidgetLabel` (persistent
+accessible state), insert an own single-line label with the same style class, point the accessible label at it, and
+restore all of it in undress. One line keeps the avatar, title and field positions independent of the name, so the
+Rev 34 B glide target stays stable. The listed-user label has no `max-width` (the column bounds it). The typed-username
+(Other user) label keeps its 248 px cap through a class only that path adds (`andromeda-login-typed-name` on the user
+widget, rule `.andromeda-login-typed-name .user-widget-label { max-width: 248px; }`), never matching the listed-user
+label. The lock screen's 248 px name pill is unchanged.
+Known limit: Christopher-length names (about 490 px at Large Text 1.0) end in an ellipsis on this step.
+Known limit: the user well is centered with the name's height, so an AccountsService name change during the 300 ms
+glide can move the avatar a few px off the clone's end point; the clone lands and the real avatar shows at its slot.
+
+### C. Large displays (`lib/loginGrid.js`, `features/loginScreen.js`, `stylesheet.css`)
+"Large" = `bouncerCardGeometry(primaryMonitor)` non-null (the card layout: >= 1600x900 logical), read from the monitor
+in `size()` next to `syncBouncerCard`, never from an allocation, AND the monitor is at least 1600 x 900 in UI px:
+`monitor.width >= 1600 * s && monitor.height >= 900 * s` with `s` = St `scale_factor` (in Mutter's physical layout mode
+a 1920x1080 monitor at scale 2 passes the card check but would clip 5 wide columns). The card check itself is unchanged. Toggle class `andromeda-login-wide` on the dialog, mark
+the grid dirty and queue a relayout; remove the class in disable next to `andromeda-login-many`.
+
+| logical px | sheet (Rev 34, unchanged) | large |
+|---|---|---|
+| 4+ users: slot / column gap (avatar 120) | 130 / 22 | 200 / 40 |
+| 4+ users: row gap | 32 | 48 |
+| 1-3 users: slot / gap (avatar 190) | 200 / 38 | 280 / 40 |
+| page arrow: size / gap from widest row / edge margin | 40 / 24 / 24 | 40 / 40 / 24 |
+| page dots: below the block / between dots (dot 8) | 24 / 8 | 40 / 12 |
+
+- Large mode always has 5 columns x 2 rows (10 per page): 5 x 200 + 4 x 40 = 1160, plus arrows 2 x (40 + 40 + 24) =
+  1368 < 1600. Page membership and keyboard navigation don't change between sheet and large monitors except through
+  the existing column fallback on narrow sheets.
+- `lib/loginGrid.js`: add `loginGridMetrics(many, wide)` returning slot, gap, rowGap, arrowGap, arrowMargin, dotsGap,
+  dotSpacing; `loginGridColumns(width, scale, wide)` and `loginGridGeometry(..., metrics)` consume it. Remove the
+  hard-coded 130/200, 22/38, 32 and the `(16n - 8)` dots width (it becomes `(dot + spacing) * n - spacing`).
+- CSS: item `width` 200 (`.andromeda-login-wide.andromeda-login-many`) and 280 (`.andromeda-login-wide`), placed after
+  the existing width rules; `.andromeda-login-wide .andromeda-login-page-dots { spacing: 12px; }`.
+- A sheet <-> card monitor change moves the grid slots too; `size()` already finishes a glide or page slide first.
+
+### Known limits
+- R3: a 720-high sheet with Large Text and two-line tall-script names in both rows can push the page dots into the
+  Other user button. Accepted (user 2026-11-30).
+- Grid names are limited to 2 lines through the allocated pixel height (ClutterText passes Pango a pixel height, not a
+  line count). With an unusual greeter font (e.g. Noto Sans Arabic as the UI font) Pango can still fit a third line
+  that paints ~3 px into the row gap. Follow-up: a label that paints its own explicitly 2-line layout (Fable, after
+  Beta 4.1).
+- The password-step probe derives its ellipsis expectation from a measurement, so a font regression that makes a
+  normal fixture overflow passes as an ellipsis. Follow-up together with the item above.
+- Users sharing a long prefix can look alike past the ellipsis; the avatar and the full name on the password step
+  tell them apart.
+
+### Tests and probe
+- `tools/login-grid-test.js`: metrics for wide and sheet at scales 1 and 2, LTR and RTL; the row gap / face gap /
+  `slot.width === avatar + 10` assertions become per-mode.
+- Probe (`tools/probe/probe-ext/extension.js`, gdm mode): the Rev 34 grid steps (1, 3, 9, 14 fake users) with long real
+  names added (e.g. "Samantha Elizabeth Worthington-Blackwood", "Wolfeschlegelsteinhausenbergerdorff", an Arabic and a
+  CJK name). `MONITOR=2560x1600 PROBE_SCALE=1` is large; 1.6666667 (1536x960) and 2 (1280x800) are the sheet. Assert:
+  at most 2 lines per name, the name label width equals the slot, the label shows the real name (never the login-name
+  fallback), A2 centering within 1 px with mixed row heights, large-mode gaps/arrow/dot positions from the table, the
+  password-step name not ellipsized for the test set, the accessible name equals the real name. Repeat with Large Text.

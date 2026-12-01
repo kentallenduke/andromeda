@@ -29,6 +29,10 @@ assert.equal(select(2, 548, 1).mode, 'combined');
 assert.equal(select(1, 548, 2, 'combined').mode, 'labeled', 'desk switch bypasses hysteresis');
 assert.equal(select(1, 611, 1, 'combined').mode, 'combined');
 assert.equal(select(1, 612, 1, 'combined').mode, 'labeled', 'same desk needs one whole icon of headroom');
+assert.equal(layout(apps, desks, 1, 612, {mode: 'combined', pitch: 64, keepMode: true}).mode, 'combined',
+    'alignment rebuild keeps a combined row for the first paint even when it could already expand');
+assert.deepEqual([...layout(apps, desks, 1, 547, {mode: 'labeled', pitch: 64, keepMode: true}).groups], groups,
+    'alignment rebuild keeps a labeled row for the first paint even under a tighter budget');
 assert.deepEqual(select(2, 1500).groups.get('pinned'), ['window1'], 'the sticky slot belongs to both desks');
 const short = new Map([[1, new Map([['pinned', [windowSlot(1, 90)]]])]]);
 assert.equal(layout(apps, short, 1, 300, {pitch: 64}).mode, 'combined', 'the minimum row must leave a full gap');
@@ -46,6 +50,26 @@ assert.deepEqual(squeeze(widths.map(({rest, minimum}) => ({rest: 2 * rest, minim
 const source = read('features/taskbar.js');
 const windowSource = source.slice(source.indexOf('class TaskbarWindowButton'), source.indexOf('const TaskbarOverflowButton'));
 const method = (body, name) => body.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0];
+const newlineTitle = 'Inbox\nReports';
+const titleFont = {set_weight(weight) { assert.equal(weight, 600); }};
+const titleLayout = {
+    set_single_paragraph_mode(mode) { this.singleParagraph = mode; },
+    set_font_description(font) { assert.equal(font, titleFont); },
+    set_attributes() {},
+    get_size() { return [(this.singleParagraph ? 96 : 52) * 1024]; },
+};
+const newlineLabel = {text: newlineTitle,
+    get_theme_node: () => ({get_font: () => ({copy: () => titleFont}),
+        adjust_preferred_width: (minimum, natural) => [minimum, natural]}),
+    clutter_text: {get_resource_scale: () => 1, create_pango_layout(text) {
+        assert.equal(text, newlineTitle);
+        return titleLayout;
+    }}};
+const measureTitle = new Function('Pango', `return {${method(windowSource, '_measureTitle')}}._measureTitle;`)(
+    {Weight: {SEMIBOLD: 600}, SCALE: 1024, AttrList: class { insert() {} }, attr_scale_new: scale => scale});
+measureTitle.call({_titleLabel: newlineLabel});
+assert.equal(newlineLabel.natural_width, 96, 'reserve the full single-paragraph width of a title with a newline');
+
 const global = {display: {focus_window: null}, workspace_manager: {get_active_workspace: () => 1}};
 const calls = [];
 const clicked = new Function('global', 'Clutter', 'Main', `return {${method(windowSource, 'vfunc_clicked')}};`)(

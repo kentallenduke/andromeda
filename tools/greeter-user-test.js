@@ -73,6 +73,12 @@ let writer;
 try {
     GLib.setenv('PROBE_OUT', root.get_path(), true);
     GLib.setenv('PROBE_SESSION', 'gdm', true);
+    GLib.unsetenv('ANDROMEDA_PROBE_GREETER_LIVE_DIR');
+    GLib.unsetenv('ANDROMEDA_PROBE_GREETER_USERS_DIR');
+    for (const directory of [greeterUsersDirectory(), liveGreeterDirectory()]) {
+        assert(directory.startsWith(`${root.get_path()}/`) && !GLib.file_test(directory, GLib.FileTest.EXISTS),
+            `A probe without greeter overrides must use missing directories under PROBE_OUT, got ${directory}`);
+    }
     GLib.setenv('ANDROMEDA_PROBE_GREETER_LIVE_DIR', live.get_path(), true);
     GLib.setenv('ANDROMEDA_PROBE_GREETER_USERS_DIR', users.get_path(), true);
     for (const directory of [live, users, user, foreign])

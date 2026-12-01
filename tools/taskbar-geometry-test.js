@@ -95,6 +95,7 @@ for (const [monitorScale, scale] of scales) {
 Math.clamp ??= (value, min, max) => Math.max(min, Math.min(max, value));
 const source = read('features/taskbar.js');
 const taskbar = source.slice(source.indexOf('class Taskbar extends'), source.indexOf('export class TaskbarFeature'));
+const snapIconPlate = source.match(/^function snapIconPlate\([\s\S]*?^}/m)[0];
 {
     class DrawingArea {
         constructor(props) { Object.assign(this, props); }
@@ -133,13 +134,18 @@ const taskbar = source.slice(source.indexOf('class Taskbar extends'), source.ind
     }
 }
 const methods = ['_rowLead', '_rowBudget', '_rowCapacity', '_rowOffsets', '_iconBounds', '_appSlots', 'syncIconPhase',
-    '_dropPosition', '_syncContentStyle'].map(name =>
+    '_dropPosition', '_syncContentStyle', '_rowStart', '_alignmentOrigin', '_setAlignmentOffset',
+    '_startAlignmentSlide', '_finishAlignmentSlide', '_releaseRowFit'].map(name =>
     taskbar.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]).join('\n');
 let area, rowScale = 1;
 const fractionalScale = 1.6666667;
 const Bar = new Function('St', 'global', 'Main', 'getAppFromSource', 'visibleApp', 'TASKBAR_START_INSET', `
     const ROW_START = 76, APP_PITCH = 64, APP_ICON_SIZE = 40, APP_BUTTON_SIZE = 48;
+    const ALIGNMENT_DURATION = 500, EMPHASIZED_DECELERATE = [0.05, 0.7, 0.1, 1];
+    const motionTimeline = (_actor, options) => ({...options, start() {}});
+    const stopMotionTimeline = timeline => { timeline.stopped = true; };
     const Clutter = {TextDirection: {RTL: 1}};
+    ${snapIconPlate}
     return class {${methods}};`)(
     {ThemeContext: {get_for_stage: () => ({scale_factor: rowScale})}},
     {stage: {}, settings: {is_writable: () => true},
@@ -151,12 +157,53 @@ const app = {is_window_backed: () => false, get_id: () => 'fixture'};
 const launcher = slot(68, 68), margin = slot(8, 5), divider = slot(32, 32), icon = slot(64, 64, app);
 const button = icon.child;
 Object.assign(button, {_slot: icon, get_preferred_width: () => [48, 48], get_preferred_height: () => [48, 48]});
+for (const [side, rtl] of [[false, false], [false, true], [true, false]]) {
+    let geometryUpdates = 0;
+    const property = side ? 'translation_y' : 'translation_x';
+    const makeBar = ({left, top, length, centering}) => Object.assign(new Bar(), {
+        mapped: true, _monitor: {}, _side: side, _rowTranslation: property, [property]: 0,
+        allocation: {x1: 600, y1: 100}, _content: {allocation: {x1: left, y1: top}, [property]: 2},
+        row: {allocation: {x1: 0, x2: length, y1: 0, get_width: () => length, get_height: () => length},
+            [property]: centering, get_text_direction: () => Number(rtl)},
+        feature: {queueIconGeometry() { geometryUpdates++; }, _resumeTooltip() {}},
+    });
+    const centered = makeBar({left: 280, top: 160, length: 220, centering: side ? 0 : 12});
+    const start = makeBar({left: rtl ? 760 : 8, top: 40, length: 232, centering: 0});
+    const restingStart = start._rowStart(rtl);
+    const origin = centered._alignmentOrigin();
+    assert.equal(origin.start, side ? 262 : rtl ? 1114 : 894);
+    assert.equal(origin.length, 220);
+    start._alignmentFrom = origin;
+    start._setAlignmentOffset(origin.start - restingStart);
+    start._startAlignmentSlide();
+    const slide = start._alignmentTimeline;
+    assert.equal(slide.duration, 500);
+    slide.update(0);
+    assert.equal(start._rowStart(rtl), origin.start, 'the replacement starts at the old painted edge');
+    slide.update(0.5);
+    const midway = start._alignmentOrigin();
+    assert.equal(midway.start, restingStart + Math.round((origin.start - restingStart) / 2));
+
+    centered._alignmentFrom = midway;
+    centered._setAlignmentOffset(midway.start - origin.start);
+    centered._startAlignmentSlide();
+    assert.equal(centered._rowStart(rtl), midway.start, 'reversal starts from the in-flight position');
+    const reversal = centered._alignmentTimeline;
+    centered._finishAlignmentSlide();
+    assert.equal(centered._rowStart(rtl), origin.start, 'cancellation restores work-area centering');
+    assert(reversal.stopped && !centered._alignmentTimeline && !centered._alignmentFrom);
+
+    slide.update(1);
+    slide.complete();
+    assert.equal(start._rowStart(rtl), restingStart, 'completion uses the final allocation');
+    assert.equal(geometryUpdates, 2);
+}
 {
     const bar = new Bar();
     const slotWithTitle = slot(149, 48, app);
     const titleButton = Object.assign(slotWithTitle.child, {_window: {}, _slot: slotWithTitle,
         get_preferred_width: () => [141, 141], get_preferred_height: () => [48, 48],
-        _iconPlate: {_diameter: 40, setDeviceScale(scale) { this.deviceScale = scale; }}});
+        _iconPlate: {_diameter: 40, setDeviceScale(scale) { this.deviceScale = scale; }, setPlateAlignmentOffset() {}}});
     const children = [launcher, margin, divider, slotWithTitle];
     Object.assign(bar, {monitorIndex: 1, _side: false, _centered: true, _monitor: {x: 10, y: 0},
         x: 0, y: 0, _restingRect: {x: 10, y: 100}, width: 1001, height: 56, _length: 'width', _contentInset: 0,
@@ -273,11 +320,18 @@ for (const edge of ['bottom', 'left', 'right']) {
 }
 {
     const syncPhase = taskbar.match(/^    syncIconPhase\([\s\S]*?^    }/m)[0];
+    const queueOverflowPhase = taskbar.match(/^    _queueOverflowIconPhase\([\s\S]*?^    }/m)[0];
     for (const [scale, stScale] of [[1, 1], [1.25, 1], [1.5, 1], [1.6666667, 1], [2, 2]]) {
-        const bar = new Function('St', 'global', `return {${syncPhase}};`)(
+        const monitor = {index: 1, x: -1600, y: 240};
+        const popup = {mapped: true, has_allocation: () => true, get_transition: () => null};
+        let idle, scaleIndex;
+        const bar = new Function('St', 'global', 'Main', 'GLib', `
+            ${snapIconPlate}
+            return {${syncPhase}, ${queueOverflowPhase}};`)(
             {ThemeContext: {get_for_stage: () => ({scale_factor: stScale})}},
-            {display: {get_n_monitors: () => 1, get_monitor_scale: () => scale}});
-        const monitor = {x: -1600, y: 240};
+            {display: {get_n_monitors: () => 2, get_monitor_scale(index) { scaleIndex = index; return scale; }}},
+            {layoutManager: {findMonitorForActor(actor) { assert.equal(actor, popup); return monitor; }}},
+            {idle_add(_priority, callback) { idle = callback; return 1; }});
         const bounds = {x: monitor.x + 137, y: monitor.y + 91, width: 48 * stScale, height: 48 * stScale};
         const phaseScale = scale / stScale;
         const aligned = origin => Math.abs(origin - Math.round(origin)) < 1e-6;
@@ -297,22 +351,34 @@ for (const edge of ['bottom', 'left', 'right']) {
             for (const [axis, translation] of [plate.translation_x, plate.translation_y].entries()) {
                 const center = centers[axis] + translation;
                 assert(aligned(center * phaseScale - iconSize / 2), `${shape} at ${scale}: artwork origin on axis ${axis}`);
-                if (plate._plateEdge.visible) {
-                    const origin = (center + plate.offset[axis]) * phaseScale - plateSize / 2;
-                    assert(aligned(origin), `${shape} at ${scale}: plate origin on axis ${axis}`);
-                    assert(Math.abs(plate.offset[axis] * phaseScale) <= 0.5 + 1e-6,
-                        `${shape} at ${scale}: plate moves at most half a physical pixel on axis ${axis}`);
-                } else {
-                    assert.equal(plate.offset, null, `${shape} at ${scale}: no adjustment to the CSS plate`);
-                }
+                assert(plate.offset, `${shape} at ${scale}: plate receives an alignment adjustment`);
+                const origin = (center + plate.offset[axis]) * phaseScale - plateSize / 2;
+                assert(aligned(origin), `${shape} at ${scale}: plate origin on axis ${axis}`);
+                assert(Math.abs(plate.offset[axis] * phaseScale) <= 0.5 + 1e-6,
+                    `${shape} at ${scale}: plate moves at most half a physical pixel on axis ${axis}`);
             }
         }
         bar._iconBounds = () => null;
         bar.syncIconPhase();
         assert.deepEqual([plate.translation_x, plate.translation_y, ...plate.offset], [0, 0, 0, 0]);
+
+        Object.assign(plate, {mapped: true, offset: null, has_allocation: () => true,
+            get_transformed_position: () => [bounds.x, bounds.y], get_transformed_size: () => [bounds.width, bounds.height],
+            setPlateDeviceScale(deviceScale) { this.maskScale = deviceScale; },
+            setDeviceScale() { assert.fail('overflow must preserve the artwork device scale'); }});
+        bar._overflowMenu = {actor: popup, isOpen: true};
+        bar._overflowButtons = bar.buttons;
+        bar._queueOverflowIconPhase();
+        assert.equal(plate.offset, null, 'overflow alignment waits for the idle');
+        idle();
+        assert.equal(scaleIndex, monitor.index, 'overflow uses the popup monitor');
+        assert.equal(plate.maskScale, scale);
+        assert.deepEqual([plate.translation_x, plate.translation_y], [0, 0], 'overflow keeps the artwork in place');
+        assert(centers.every((center, axis) => aligned((center + plate.offset[axis]) * phaseScale - plateSize / 2)),
+            `overflow plate origin is aligned at ${scale}`);
     }
 }
-console.log('taskbar icon phase: artwork and outlined plates align at five monitor scales PASS');
+console.log('taskbar icon phase: bar artwork and bar and overflow plate masks align at five monitor scales PASS');
 
 for (const scale of [1, 2]) {
     rowScale = scale;
@@ -352,12 +418,22 @@ for (const scale of [1, 2]) {
 }
 rowScale = 1;
 // Use the actual bounce frame, including its indicator sizing and edge direction.
-const bounce = source.match(/^    _startBounce\([\s\S]*?^    }/m)[0];
+const bounce = ['_startBounce', '_stopBounce', '_finishBounce', '_restingIndicatorScale', 'syncFocus'].map(name =>
+    source.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]).join(',\n');
+const bounceOffsets = source.match(/^const APP_(?:INDICATOR|BOUNCE)_OFFSET = \d+;$/gm).join('\n');
+const bounceSettings = {enable_animations: true, reducedMotion: 0};
 const bounceMethods = new Function('St', 'global', 'adjustAnimationTime', 'motionTime', 'springDuration',
-    'spring', 'scaleStiffness', 'Clutter', `return {${bounce}};`)(
-    {Settings: {get: () => ({enable_animations: true})}, ThemeContext: {get_for_stage: () => ({scale_factor: 1})}},
-    {stage: {}}, x => x, x => x, () => 100, () => [1], x => x,
-    {Timeline: class { connectObject(_signal, frame) { this.frame = frame; } start() {} }});
+    'spring', 'scaleStiffness', 'Clutter', 'easeActor', 'STANDARD', `${bounceOffsets}\nreturn {${bounce}};`)(
+    {Settings: {get: () => bounceSettings}, ReducedMotion: {REDUCE: 1},
+        ThemeContext: {get_for_stage: () => ({scale_factor: 1})}},
+    {stage: {}}, x => x, x => x, () => 100, (_stiffness, _damping, elapsed) => [elapsed > 0 ? 1 : 0], x => x,
+    {Timeline: class {
+        connectObject(_signal, frame, _completed, complete) { this.frame = frame; this.complete = complete; }
+        disconnectObject() {}
+        start() {}
+        stop() {}
+        set_actor() {}
+    }}, (actor, {scale_x: target}) => { actor.targetScale = target; }, []);
 for (const edge of ['left', 'right', 'bottom']) {
     for (const minimized of [false, true]) {
         const b = {...bounceMethods, mapped: true, _side: edge !== 'bottom', _bar: {_edgeName: edge},
@@ -370,12 +446,57 @@ for (const edge of ['left', 'right', 'bottom']) {
         assert.equal(b._plateLayer[axis], b._icon[axis]);
         assert.equal(b._notificationDot[axis], b._icon[axis]);
         assert.equal(b._notificationGlow[axis], b._icon[axis]);
+        assert.equal(b._indicator[axis], b._icon[axis] + (edge === 'left' ? -2 : 2));
         if (minimized) assert.equal(b._indicator[edge === 'bottom' ? 'width' : 'height'], 20);
         b._bounceTimeline.frame(null, 116);
         assert(b._icon[axis] === 0);
         assert.equal(b._indicator[edge === 'bottom' ? 'width' : 'height'], minimized ? 6 : 12);
     }
 }
+{
+    const b = {...bounceMethods, mapped: true, _side: false, _bar: {}, _window: {}, _runningState: 'minimized',
+        _icon: {}, _plateLayer: {}, _iconShadow: {}, _notificationDot: {}, _notificationGlow: {},
+        _indicator: {get_theme_node: () => ({get_width: () => 24})}};
+    b._startBounce(17);
+    assert.equal(b._indicator.scale_x * 24, 17, 'a labeled bounce starts from the last painted width');
+    b._bounceTimeline.frame(null, 16);
+    assert.equal(b._indicator.scale_x * 24, 20);
+    b._bounceTimeline.frame(null, 116);
+    assert.equal(b._indicator.scale_x * 24, 6, 'the minimized line scales to 6px within its fixed allocation');
+    assert.equal(b._indicator.width, undefined);
+}
+for (const focused of [true, false]) {
+    const b = {...bounceMethods, mapped: true, _side: false, _bar: {_canAnimateApps: () => true},
+        _window: {}, _runningState: 'running', focused: !focused, _icon: {}, _plateLayer: {}, _iconShadow: {},
+        _notificationDot: {}, _notificationGlow: {},
+        _indicator: {get_theme_node: () => ({get_width: () => 24}), remove_transition() {}},
+        has_style_class_name() { return this.focused; },
+        add_style_class_name() { this.focused = true; },
+        remove_style_class_name() { this.focused = false; }};
+    b._startBounce(6);
+    const timeline = b._bounceTimeline;
+    timeline.frame(null, 16);
+    b.syncFocus(focused);
+    assert.equal(b._bounceTimeline, timeline, 'a focus change keeps the restore spring running');
+    assert.equal(b._icon.translation_y, -4);
+    assert.equal(b._indicator.targetScale, undefined, 'the spring still controls the indicator');
+    timeline.frame(null, 116);
+    timeline.complete();
+    assert.equal(b._bounceTimeline, null);
+    assert.equal(b._icon.translation_y, 0);
+    assert.equal(b._indicator.scale_x, focused ? 0.5 : 1, 'the ease starts at the last painted width');
+    assert.equal(b._indicator.targetScale, focused ? 1 : 0.5, 'the indicator settles at the latest focus width');
+}
+const restingButton = {...bounceMethods, mapped: true, _bar: {}};
+for (const phase of ['_alignmentFrom', '_alignmentTimeline']) {
+    restingButton._bar = {[phase]: {}};
+    restingButton._startBounce(12);
+    assert(!restingButton._bounceTimeline, `an alignment slide with ${phase} skips bounce startup`);
+}
+restingButton._bar = {};
+bounceSettings.reducedMotion = 1;
+restingButton._startBounce(12);
+assert(!restingButton._bounceTimeline, 'reduced motion skips the bounce even when animations are enabled');
 console.log('taskbar geometry: edges, panel insets, nonzero origins, strut subtraction, row capacity, icon/drop targets and bounce PASS');
 
 const swipeSource = read('lib/touchSwipe.js');
@@ -577,6 +698,7 @@ for (const edge of ['bottom', 'left', 'right']) {
         _side: edge !== 'bottom', _edgeName: edge, _menuSide: edge, _menuAnchor: {}, _alwaysShow: true, _centered: true,
         _background: {get_transformed_position: () => [1920, 132]},
         menuManager: {addMenu() {}}, syncVisibility() {},
+        _finishAlignmentSlide() { assert.fail('the stationary bar menu must leave the alignment slide running'); },
         feature: {interactive: true, hideTooltip() {}, closeMenus() {}, _settings: {set_string(key, value) {
             assert.equal(key, 'taskbar-position'); selected = value;
         }}}};
