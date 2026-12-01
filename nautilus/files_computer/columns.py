@@ -1,8 +1,12 @@
 """Finder-style columns for guarded Files 51 slots."""
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, replace
 from itertools import zip_longest
-from math import ceil
+import logging
+from math import ceil, isfinite
+from queue import Queue
 import sys
+from threading import Lock, Thread
 from unicodedata import normalize
 
 import gi
@@ -11,13 +15,15 @@ gi.require_version('Gdk', '4.0')
 gi.require_version('Graphene', '1.0')
 gi.require_version('Gsk', '4.0')
 gi.require_version('Gtk', '4.0')
-from gi.repository import Gdk, Gio, GLib, Graphene, Gsk, Gtk, Pango
+from gi.repository import Gdk, Gio, GLib, GObject, Graphene, Gsk, Gtk, Pango
 
 from . import guard, selectors as ui
 from .apps_location import is_apps_location
 from .callbacks import Signals, guarded, log_once
 from .column_actions import ColumnActions
-from .column_operations import FileOperations, file_list_provider
+from .column_operations import (
+    _CLIPBOARD_MIME, FileOperations, file_list_provider, normalized_file_uri, parse_clipboard_payload,
+)
 from .directory_model import DirectoryModel
 from .item_menu import place_item_menu
 from .settings import COLUMNS_ACTIVE_KEY as ACTIVE_KEY, COLUMNS_ENABLED_KEY as ENABLED_KEY
@@ -31,22 +37,34 @@ PAGE_NAME = 'andromeda-columns'
 COLUMN_CLASS = 'andromeda-files-column'
 PREVIEW_CLASS = 'andromeda-files-preview'
 TEXT_CLASS = 'andromeda-files-preview-text'
+PDF_PAGE_CLASS = 'andromeda-files-preview-pdf-page'
 DEFAULT_WIDTH_CHARS = 24
 _DEFAULT_PREVIEW_WIDTH_CHARS = 32
 MIN_WIDTH_CHARS = 12
 MAX_WIDTH_CHARS = 80
 _MAX_AUTO_FIT_CHARS = 48
 _HANDLE_WIDTH = 6
+_CUT_ICON = 'cut-symbolic'
+_CLIPBOARD_TIMEOUT_MS = 2000
+_CREATE_FOLDER_TIMEOUT_SECONDS = 10
 _SCROLL_SETTLE_MS = 150
 NAVIGATION_DELAY_MS = 150
 _HISTORY_LIMIT = 50
 _TEXT_LIMIT = 64 * 1024
+_PDF_LIMIT_MB = 200
+_PDF_GAP = 12
+_PDF_PADDING = 12
+_PDF_BORDER = 1
+_PDF_TEXTURE_LIMIT = 12
+_PDF_RASTER_LIMIT = 8192
+_PDF_RESIZE_SETTLE_MS = 150
 _PRIORITY = GLib.PRIORITY_LOW
 _BLOCKED_SCHEMES = {'computer', 'recent', 'starred', 'network', 'x-network-view', 'x-nautilus-search'}
 _DIRECTORY_ATTRS = ('standard::name,standard::display-name,standard::type,standard::icon,'
                     'standard::is-hidden,standard::is-backup,standard::fast-content-type,access::can-read')
 _SHORTCUT_MODIFIERS = (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK
                        | Gdk.ModifierType.SUPER_MASK | Gdk.ModifierType.META_MASK | Gdk.ModifierType.HYPER_MASK)
+_open_fallback_logged = False
 
 
 def eligible(location, searching, *, apps_file=None):
@@ -126,19 +144,21 @@ class _LocationCoupling:
     def __init__(self, open_location):
         self.open_location = open_location
         self.confirmed = self.sent = self.target = None
+        self.target_snapshot = self.sent_snapshot = None
         self.source = 0
 
-    def request(self, location):
+    def request(self, location, *, snapshot=None):
         self.cancel()
         if not _same_file(location, self.sent or self.confirmed):
             self.target = location
+            self.target_snapshot = snapshot
             self.source = GLib.timeout_add(NAVIGATION_DELAY_MS, self._send)
 
     def cancel(self):
         if self.source:
             GLib.source_remove(self.source)
             self.source = 0
-        self.target = None
+        self.target = self.target_snapshot = None
 
     def flush(self):
         if self.source:
@@ -150,7 +170,7 @@ class _LocationCoupling:
         own = _same_file(self.sent, location)
         self.confirmed = location
         if own or not renamed:
-            self.sent = None
+            self.sent = self.sent_snapshot = None
         if not own and not renamed:
             self.cancel()
         elif self.sent is None and self.target is not None and not self.source:
@@ -163,9 +183,20 @@ class _LocationCoupling:
         self.source = 0
         if self.sent is None and self.target is not None:
             self.sent, self.target = self.target, None
+            snapshot, self.target_snapshot = self.target_snapshot, None
+            self.sent_snapshot = snapshot() if snapshot is not None else None
             if not self.open_location(self.sent):
-                self.sent = None
+                self.sent = self.sent_snapshot = None
         return GLib.SOURCE_REMOVE
+
+
+def _poppler():
+    try:
+        gi.require_version('Poppler', '0.18')
+        from gi.repository import Poppler
+    except (ImportError, ValueError):
+        return None
+    return Poppler
 
 
 def preview_content(count, file_type=None, content_type=None):
@@ -175,8 +206,11 @@ def preview_content(count, file_type=None, content_type=None):
         return 'multiple'
     if file_type == Gio.FileType.DIRECTORY:
         return 'folder'
-    if file_type == Gio.FileType.REGULAR and content_type and Gio.content_type_is_a(content_type, 'text/plain'):
-        return 'text'
+    if file_type == Gio.FileType.REGULAR and content_type:
+        if Gio.content_type_is_a(content_type, 'application/pdf') and _poppler() is not None:
+            return 'pdf'
+        if Gio.content_type_is_a(content_type, 'text/plain'):
+            return 'text'
     return 'file'
 
 
@@ -481,8 +515,10 @@ class _Column:
         self.signals = Signals()
         self.idle = 0
         self.path_name = self.pending_reveal = self.rename_names = None
-        self.selected_names = frozenset()
+        self.selected_names = self.user_names = frozenset()
         self.selecting = self.selection_dirty = False
+        self.model_changes = 0
+        self.created_name, self.created_timeout = None, 0
         self.show_hidden = slot.hidden.get_boolean('show-hidden')
         self.directory_list = self.list_view = self.selection = None
         self.rows = {}
@@ -519,7 +555,7 @@ class _Column:
         self.filtered = Gtk.FilterListModel(model=self.directory_list.store, filter=self.filter, incremental=True)
         self.sorted = Gtk.SortListModel(model=self.filtered, sorter=Gtk.CustomSorter.new(_compare_files),
                                         incremental=True)
-        self.selection = Gtk.MultiSelection(model=self.sorted)
+        self.selection = self._track_selection(self.sorted)
         factory = Gtk.SignalListItemFactory()
         self.signals.connect(factory, 'setup', self._setup_row)
         self.signals.connect(factory, 'bind', self._bind_row)
@@ -538,8 +574,7 @@ class _Column:
         self.focus_controller = focus
         self.signals.connect(self.list_view, 'activate', self._activate)
         self.signals.connect(self.list_view, 'map', self._mapped)
-        self.signals.connect(self.selection, 'selection-changed', self._user_selection_changed)
-        self.signals.connect(self.selection, 'items-changed', self._items_changed)
+        self.signals.connect(self.selection, 'items-changed', self._loading_changed)
         self.signals.connect(self.scroll.get_vadjustment(), 'value-changed', self._scrolled)
         for model in (self.filtered, self.sorted):
             self.signals.connect(model, 'notify::pending', self._loading_changed)
@@ -581,14 +616,23 @@ class _Column:
         self._status('Unable to read this folder.' if error else 'Loading…' if loading
                      else 'This folder is empty.' if empty else '', loading)
         self.scroll.set_visible(not (loading or error) or size > 0)
-        self._queue_reveal()
+        self._queue_selection()
         self._queue_fit()
         self.slot.column_loading_changed(self)
 
-    @guarded
-    def _items_changed(self, *_args):
-        self._queue_selection()
-        self._loading_changed()
+    def _track_selection(self, model):
+        # Bracket the model's propagation through MultiSelection and the list view.
+        self.signals.connect(model, 'items-changed', self._model_changing)
+        selection = Gtk.MultiSelection(model=model)
+        self.signals.connect(selection, 'selection-changed', self._user_selection_changed)
+        self.signals.connect(model, 'items-changed', self._model_changed, after=True)
+        return selection
+
+    def _model_changing(self, *_args):
+        self.model_changes += 1
+
+    def _model_changed(self, *_args):
+        self.model_changes -= 1
 
     @guarded
     def _mapped(self, _view):
@@ -654,9 +698,11 @@ class _Column:
         row, info = item.get_child(), item.get_item()
         folder = _is_folder(info)
         name = _display_name(info)
-        icon = info.get_icon() or Gio.ThemedIcon.new('folder' if folder else 'text-x-generic')
-        row.get_first_child().set_from_gicon(icon)
-        label = row.get_first_child().get_next_sibling()
+        image = row.get_first_child()
+        cut_uris = self.slot.cut_uris
+        cut = bool(cut_uris) and self._row_uri(info) in cut_uris
+        self._set_row_icon(image, info, cut)
+        label = image.get_next_sibling()
         label.set_label(name)
         label.set_tooltip_text(name)
         arrow = row.get_last_child()
@@ -664,6 +710,27 @@ class _Column:
         arrow.set_visible(folder)
         _widget, drop, _signals = self.rows[item][-1]
         drop.set_actions(Gdk.DragAction.COPY if folder else Gdk.DragAction(0))
+
+    def _set_row_icon(self, image, info, cut):
+        if cut:
+            image.set_from_icon_name(_CUT_ICON)
+            image.update_property([Gtk.AccessibleProperty.LABEL], ['Cut'])
+        else:
+            icon = info.get_icon() if info.has_attribute(Gio.FILE_ATTRIBUTE_STANDARD_ICON) else None
+            if icon is None:
+                icon = Gio.ThemedIcon.new('folder' if _is_folder(info) else 'text-x-generic')
+            image.set_from_gicon(icon)
+            image.reset_property(Gtk.AccessibleProperty.LABEL)
+
+    def _row_uri(self, info):
+        return normalized_file_uri(self.directory.get_child(info.get_name()).get_uri())
+
+    def refresh_cut_icons(self, changed_uris):
+        for item in self.rows:
+            if (info := item.get_item()) is not None:
+                uri = self._row_uri(info)
+                if uri in changed_uris:
+                    self._set_row_icon(item.get_child().get_first_child(), info, uri in self.slot.cut_uris)
 
     @guarded
     def _unbind_row(self, _factory, item):
@@ -712,9 +779,11 @@ class _Column:
             self.selection.unselect_all()
         elif item.get_item() is not None and not self.selection.is_selected(item.get_position()):
             self.select(item.get_position(), focus=True)
-        self.flush_selection()
+        # An ancestor column's menu acts on that column while the deeper folders stay open.
+        navigate = self is self.slot.columns[-1]
+        self.flush_selection(navigate=navigate)
         if item is None:
-            self.slot.selection_changed(self, ())
+            self.slot.selection_changed(self, (), model_only=not navigate)
         if self in self.slot.columns:
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)
             self.slot.actions.menu(self, gesture.get_widget(), x, y)
@@ -749,10 +818,46 @@ class _Column:
             folder = _same_file(files[0], navigation.target or navigation.sent or navigation.confirmed)
         return infos, files, folder
 
-    def flush_selection(self):
+    def flush_selection(self, *, navigate=True):
         if self.idle:
             GLib.source_remove(self.idle)
-            self._selection_changed()
+            self._selection_changed(navigate=navigate)
+
+    def select_created_folder(self, name):
+        if self not in self.slot.columns:
+            return
+        self._clear_created_folder()
+        self.created_name = name
+        self.created_timeout = GLib.timeout_add_seconds(_CREATE_FOLDER_TIMEOUT_SECONDS, self._created_folder_expired)
+        self._queue_selection()
+
+    def _clear_created_folder(self):
+        if self.created_timeout:
+            GLib.source_remove(self.created_timeout)
+            self.created_timeout = 0
+        self.created_name = None
+
+    def _created_folder_expired(self):
+        self.created_timeout = 0
+        self._clear_created_folder()
+        return GLib.SOURCE_REMOVE
+
+    def _apply_created_folder(self):
+        name = self.created_name
+        if name is None or name not in self.directory_list.infos:
+            return
+        for position, info in enumerate(self.selection):
+            if info.get_name() == name and _is_folder(info):
+                self._clear_created_folder()
+                self.path_name = None
+                self.selecting = True
+                try:
+                    self.select(position)
+                    self.selected_names = frozenset({name})
+                finally:
+                    self.selecting = False
+                self.slot.selection_changed(self, (info,), model_only=True)
+                break
 
     def rename_row(self, file, info):
         for item in self.rows:
@@ -894,9 +999,11 @@ class _Column:
 
     @guarded
     def _user_selection_changed(self, *_args):
-        if not self.selecting:
+        if not self.selecting and not self.model_changes:
             self.selection_dirty = True
+            self.user_names = frozenset(info.get_name() for info in self.selected())
             self.rename_names = None
+            self._clear_created_folder()
             self.slot._cancel_selection_reveal()
             self._queue_selection()
 
@@ -906,22 +1013,43 @@ class _Column:
             self.idle = GLib.idle_add(self._selection_changed)
 
     @guarded
-    def _selection_changed(self):
+    def _selection_changed(self, *, navigate=True):
         self.idle = 0
-        changed, self.selection_dirty = self.selection_dirty, False
+        changed = self.selection_dirty
         selected = self.selected()
         names = frozenset(info.get_name() for info in selected)
+        expected = self.user_names if changed else self.selected_names
+        if names != expected and expected and self.rename_names is None and self.pending_reveal is None:
+            if self.filtered.get_pending() or self.sorted.get_pending():
+                # Incremental sorting can split a replacement across multiple signals.
+                return GLib.SOURCE_REMOVE
+            matches = Gtk.Bitset.new_empty()
+            for position, info in enumerate(self.selection):
+                if info.get_name() in expected:
+                    matches.add(position)
+                    if matches.get_size() == len(expected):
+                        break
+            self.selecting = True
+            try:
+                self.selection.set_selection(matches, Gtk.Bitset.new_range(0, self.selection.get_n_items()))
+            finally:
+                self.selecting = False
+            selected = self.selected()
+            names = frozenset(info.get_name() for info in selected)
+            changed = changed and names == expected
+        self.selection_dirty = False
         if self.path_name is not None and not names and not changed:
             # The path row may still be loading or may have been filtered out.
             self._select_path()
         elif names != self.selected_names and self.rename_names is None:
             self.path_name = None
             self.selected_names = names
-            self.slot.selection_changed(self, selected, model_only=not changed)
+            self.slot.selection_changed(self, selected, model_only=not (changed and navigate))
         if not self.scroll.get_visible() and self.selection.get_n_items():
             self.scroll.set_visible(True)
         if self.pending_reveal is not None or self.rename_names is not None:
             self._apply_reveal()
+        self._apply_created_folder()
         return GLib.SOURCE_REMOVE
 
     @guarded
@@ -941,6 +1069,7 @@ class _Column:
             self.list_view.remove_tick_callback(self.rename_tick)
             self.rename_tick = 0
         self.rename_pending = None
+        self._clear_created_folder()
         self._remove_controllers(self.controllers)
         self.controllers.clear()
         for controllers in self.rows.values():
@@ -982,6 +1111,11 @@ _PREVIEW_STYLE = '''
     color: #202124;
     font-family: monospace;
     font-size: 0.7em;
+}
+.andromeda-files-preview-pdf-page {
+    background-color: white;
+    border: 1px solid alpha(currentColor, 0.15);
+    border-radius: 4px;
 }
 .andromeda-files-preview-thumbnail {
     border-radius: 6px;
@@ -1027,6 +1161,20 @@ def _selection_caption(count, size, incomplete=False):
 def _thumbnail_allowed(mode, limit_mb, native, size):
     return (mode != 'never' and (mode != 'local-only' or native)
             and size is not None and size <= limit_mb * 1_000_000)
+
+
+def _pdf_allowed(mode, native, size):
+    return _thumbnail_allowed('local-only' if mode == 'local-only' else 'always', _PDF_LIMIT_MB, native, size)
+
+
+def _pdf_page_window(starts, ends, value, page_size):
+    first = max(0, bisect_right(ends, value) - 1)
+    stop = min(len(starts), bisect_left(starts, value + page_size) + 1)
+    if stop - first > _PDF_TEXTURE_LIMIT:
+        middle = bisect_right(ends, value + page_size / 2)
+        first = max(first, min(middle - _PDF_TEXTURE_LIMIT // 2, stop - _PDF_TEXTURE_LIMIT))
+        stop = first + _PDF_TEXTURE_LIMIT
+    return range(first, stop)
 
 
 def _preview_settings(schema_id, *keys):
@@ -1137,6 +1285,268 @@ class _DockLayout(Gtk.LayoutManager):
         self.visibility_changed = self.focus_lost = False
 
 
+class _PdfPreview:
+    def __init__(self, file, token, scroll, show, fallback):
+        self.token, self.scroll, self.show, self.fallback = token, scroll, show, fallback
+        self.adjustment = scroll.get_vadjustment()
+        self.widget = self.thumbnail = self.surface = None
+        self.signals, self.surface_signals = Signals(), Signals()
+        self.requests = Queue()
+        self.handoffs, self.handoff_lock = set(), Lock()
+        self.stopped = self.pending = False
+        self.tick = self.idle = self.delay = 0
+        self.size = self.next_size = self.geometry = None
+        self.wanted = range(0)
+        self.rendered, self.failed = set(), set()
+        Thread(target=self._work, args=(file,), daemon=True).start()
+
+    def _handoff(self, callback, *args):
+        def dispatch():
+            with self.handoff_lock:
+                self.handoffs.remove(source)
+            return callback(*args)
+
+        # Publish the source ID before dispatch or stop can take it.
+        with self.handoff_lock:
+            if not self.stopped and not self.token.is_cancelled():
+                source = GLib.idle_add(dispatch)
+                self.handoffs.add(source)
+
+    def _work(self, file):
+        try:
+            import cairo
+            gi.require_foreign('cairo')
+        except ImportError:
+            self._handoff(self._failed)
+            return
+        errors = (GLib.Error, cairo.Error, ValueError, OverflowError, MemoryError)
+        try:
+            if self.stopped or self.token.is_cancelled():
+                return
+            poppler = _poppler()
+            if poppler is None:
+                raise ValueError('Poppler unavailable')
+            document = poppler.Document.new_from_gfile(file, None, self.token)
+            sizes = []
+            for index in range(document.get_n_pages()):
+                if self.stopped or self.token.is_cancelled():
+                    return
+                page = document.get_page(index)
+                if page is None:
+                    raise ValueError('Missing PDF page')
+                width, height = page.get_size()
+                if not (0 < width < float('inf') and 0 < height < float('inf') and isfinite(height / width)):
+                    raise ValueError('Invalid PDF page size')
+                sizes.append((width, height))
+            if not sizes:
+                raise ValueError('Empty PDF')
+        except errors:
+            self._handoff(self._failed)
+            return
+        self._handoff(self._loaded, sizes)
+
+        # The main loop requests one page at a time so completed textures cannot pile up.
+        while (request := self.requests.get()) is not None:
+            if self.stopped or self.token.is_cancelled():
+                return
+            index, size, height = request
+            try:
+                texture = self._render_page(cairo, document, index, sizes[index], size, height)
+            except errors:
+                texture = None
+            self._handoff(self._finished, index, size, texture)
+            del texture
+
+    def _render_page(self, cairo, document, index, page_size, size, height):
+        width, scale = size
+        width, height = width * scale, height * scale
+        reduction = min(1, _PDF_RASTER_LIMIT / max(width, height))
+        width, height = width * reduction, height * reduction
+        image = cairo.ImageSurface(cairo.FORMAT_ARGB32, max(1, round(width)), max(1, round(height)))
+        context = cairo.Context(image)
+        context.set_source_rgb(1, 1, 1)
+        context.paint()
+        page_width, page_height = page_size
+        context.scale(width / page_width, height / page_height)
+        page = document.get_page(index)
+        if page is None:
+            raise ValueError('Missing PDF page')
+        page.render(context)
+        image.flush()
+        if self.stopped or self.token.is_cancelled():
+            return None
+        return Gdk.MemoryTexture.new(image.get_width(), image.get_height(), Gdk.MemoryFormat.B8G8R8A8_PREMULTIPLIED,
+                                     GLib.Bytes.new(image.get_data()), image.get_stride())
+
+    @guarded
+    def _loaded(self, sizes):
+        if self.stopped or self.token.is_cancelled():
+            return GLib.SOURCE_REMOVE
+        count = len(sizes)
+        self.widget = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=_PDF_GAP, margin_top=40,
+                              margin_start=_PDF_PADDING, margin_end=_PDF_PADDING)
+        self.caption = Gtk.Label(label=f'{count:,} ' + ('page' if count == 1 else 'pages'))
+        self.caption.add_css_class('caption')
+        self.caption.add_css_class('dim-label')
+        self.widget.append(self.caption)
+        self.ratios = [height / width for width, height in sizes]
+        self.pictures, self.placeholders = [], []
+        for index in range(count):
+            picture = Gtk.Picture(alternative_text=f'Page {index + 1} of {count}', can_shrink=True,
+                                  content_fit=Gtk.ContentFit.CONTAIN)
+            # Give the overlay a fixed page height independent of its texture's intrinsic size.
+            placeholder = Gtk.Box()
+            frame = Gtk.Overlay(child=placeholder, overflow=Gtk.Overflow.HIDDEN)
+            frame.add_css_class(PDF_PAGE_CLASS)
+            frame.add_overlay(picture)
+            frame.set_clip_overlay(picture, True)
+            self.widget.append(frame)
+            self.pictures.append(picture)
+            self.placeholders.append(placeholder)
+        self.pictures[0].set_paintable(self.thumbnail)
+        self.signals.connect(self.adjustment, 'value-changed', self.queue_update)
+        self.signals.connect(self.adjustment, 'changed', self.queue_update)
+        self.signals.connect(self.widget, 'map', self.queue_update)
+        self.show(self.widget)
+        self._layout(self._page_width())
+        self.queue_update()
+        return GLib.SOURCE_REMOVE
+
+    def set_thumbnail(self, texture):
+        self.thumbnail = texture
+        if self.widget is not None and 0 not in self.rendered and 0 not in self.failed:
+            self.pictures[0].set_paintable(texture)
+
+    def queue_update(self, *_args):
+        if self.widget is not None and not self.stopped and not (self.tick or self.idle):
+            self.tick = self.widget.add_tick_callback(self._on_tick)
+
+    @guarded
+    def _on_tick(self, _widget, _clock):
+        self.tick = 0
+        # Read the viewport and adjustment once the frame's layout has run.
+        self.idle = GLib.idle_add(self._update)
+        return GLib.SOURCE_REMOVE
+
+    @guarded
+    def _update(self):
+        self.idle = 0
+        if not self.widget.get_mapped():
+            return GLib.SOURCE_REMOVE
+        native = self.widget.get_native()
+        surface = native.get_surface() if native is not None else None
+        if surface != self.surface:
+            self.surface_signals.clear()
+            self.surface = surface
+            if surface is not None:
+                self.surface_signals.connect(surface, 'notify::scale', self.queue_update)
+        width = self._page_width()
+        size = width, surface.get_scale() if surface is not None else 1
+        if size != self.next_size:
+            self.next_size = size
+            if self.delay:
+                GLib.source_remove(self.delay)
+                self.delay = 0
+            if size != self.size:
+                self.delay = GLib.timeout_add(_PDF_RESIZE_SETTLE_MS, self._resize)
+        # The placeholders follow the width at once, so the scroll height is right. Only rendering waits.
+        self._layout(width)
+        if self.delay:
+            return GLib.SOURCE_REMOVE
+        value, page_size = self.adjustment.get_value(), self.adjustment.get_page_size()
+        self.center = value + page_size / 2
+        self.wanted = _pdf_page_window(self.starts, self.ends, value, page_size)
+        self._render_next()
+        return GLib.SOURCE_REMOVE
+
+    @guarded
+    def _resize(self):
+        self.delay = 0
+        self.size = self.next_size
+        for index in tuple(self.rendered):
+            self._evict(index)
+        if 0 in self.failed:
+            self.pictures[0].set_paintable(self.thumbnail)
+        self.failed.clear()
+        self.queue_update()
+        return GLib.SOURCE_REMOVE
+
+    def _page_width(self):
+        # The viewport's width accounts for any space used by the scrollbar.
+        return max(1, self.scroll.get_child().get_width() - 2 * (_PDF_PADDING + _PDF_BORDER))
+
+    def _layout(self, width):
+        first_y = (self.widget.get_margin_top() + _PDF_GAP
+                   + self.caption.measure(Gtk.Orientation.VERTICAL, width)[1])
+        if (width, first_y) == self.geometry:
+            return
+        self.geometry = width, first_y
+        self.starts, self.ends, self.heights = [], [], []
+        y = first_y
+        for ratio, placeholder in zip(self.ratios, self.placeholders):
+            height = max(1, round(width * ratio))
+            placeholder.set_size_request(-1, height)
+            self.heights.append(height)
+            self.starts.append(y)
+            y += height + 2 * _PDF_BORDER
+            self.ends.append(y)
+            y += _PDF_GAP
+
+    def _render_next(self):
+        if self.pending or self.tick or self.idle or self.delay or not self.widget.get_mapped():
+            return
+        for index in self.wanted:
+            if index not in self.rendered and index not in self.failed:
+                self.pending = True
+                self.requests.put((index, self.size, self.heights[index]))
+                break
+
+    def _evict(self, index):
+        self.pictures[index].set_paintable(self.thumbnail if index == 0 else None)
+        self.rendered.remove(index)
+
+    @guarded
+    def _finished(self, index, size, texture):
+        if self.stopped or self.token.is_cancelled():
+            return GLib.SOURCE_REMOVE
+        self.pending = False
+        if size == self.size and texture is None:
+            self.failed.add(index)
+            self.pictures[index].set_paintable(None)
+        elif size == self.size and index in self.wanted and self.widget.get_mapped():
+            if len(self.rendered) == _PDF_TEXTURE_LIMIT:
+                farthest = max(self.rendered - set(self.wanted),
+                               key=lambda i: abs((self.starts[i] + self.ends[i]) / 2 - self.center))
+                self._evict(farthest)
+            self.pictures[index].set_paintable(texture)
+            self.rendered.add(index)
+        self._render_next()
+        return GLib.SOURCE_REMOVE
+
+    @guarded
+    def _failed(self):
+        if not self.stopped and not self.token.is_cancelled():
+            self.fallback()
+        return GLib.SOURCE_REMOVE
+
+    def stop(self):
+        with self.handoff_lock:
+            if self.stopped:
+                return
+            self.stopped = True
+            handoffs = tuple(self.handoffs)
+            self.handoffs.clear()
+        self.requests.put(None)
+        if self.tick:
+            self.widget.remove_tick_callback(self.tick)
+        for source in (self.idle, self.delay, *handoffs):
+            if source:
+                GLib.source_remove(source)
+        self.tick = self.idle = self.delay = 0
+        self.surface_signals.clear()
+        self.signals.clear()
+
+
 class _Preview:
     _providers = {}  # display -> (provider, number of visible previews)
 
@@ -1144,6 +1554,7 @@ class _Preview:
         self._activate = activate
         self._display = None
         self._delay = 0
+        self._pdf = None
         self._details = self._toggle = None
         self.widget = Gtk.Box()
         self.widget.add_css_class(PREVIEW_CLASS)
@@ -1161,7 +1572,10 @@ class _Preview:
                             margin_start=16, margin_end=16, margin_top=40, margin_bottom=16)
         self.hero = Gtk.Box()
         self.body.append(self.hero)
-        main.set_child(_scroller(self.body))
+        self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.content.append(self.body)
+        self.scroll = _scroller(self.content)
+        main.set_child(self.scroll)
         main.add_overlay(self.button)
         self.token = self.key = None
         self._signals = Signals()
@@ -1200,6 +1614,7 @@ class _Preview:
             self._delay = 0
         if self.token is not None:
             self.token.cancel()
+        self._close_pdf()
         self.token = self.key = None
         self._details = self._toggle = None
 
@@ -1409,20 +1824,56 @@ class _Preview:
             self.body.append(button)
         if kind == 'text':
             file.read_async(_PRIORITY, token, self._opened, token)
-        elif kind == 'file':
+        elif kind in ('file', 'pdf'):
             paths = [path for attr in _THUMBNAILS if (path := info.get_attribute_byte_string(attr))]
             if paths:
                 self._load_cached_thumbnail(iter(paths), token)
             mime_type = (Gio.content_type_get_mime_type(content_type) or content_type) if content_type else ''
             image = mime_type.startswith('image/')
             settings = self._thumbnail_settings
+            mode = settings.get_string('show-image-thumbnails') if settings is not None else 'local-only'
             generate = (mime_type and not paths and info.get_file_type() == Gio.FileType.REGULAR and settings is not None
-                        and _thumbnail_allowed(settings.get_string('show-image-thumbnails'),
-                                               settings.get_uint64('thumbnail-limit'), file.is_native(), size))
-            if generate or image:
-                modified = info.get_modification_date_time()
-                mtime = modified.to_unix() if modified is not None else 0
-                self._delay = GLib.timeout_add(250, self._load_media, file, mime_type, mtime, generate, image, rows, token)
+                        and _thumbnail_allowed(mode, settings.get_uint64('thumbnail-limit'), file.is_native(), size))
+
+            def thumbnail():
+                if generate or image:
+                    modified = info.get_modification_date_time()
+                    mtime = modified.to_unix() if modified is not None else 0
+                    self._delay = GLib.timeout_add(250, self._load_media, file, mime_type, mtime, generate, image,
+                                                   rows, token)
+
+            if kind == 'pdf' and _pdf_allowed(mode, file.is_native(), size):
+                def fallback():
+                    self._close_pdf()
+                    thumbnail()
+
+                self._pdf = _PdfPreview(file, token, self.scroll, self._show_pdf, fallback)
+            else:
+                thumbnail()
+
+    def _show_pdf(self, widget):
+        self.hero.hide()
+        self.body.set_margin_top(_PDF_GAP)
+        self.content.prepend(widget)
+        self.scroll.get_vadjustment().set_value(0)
+
+    def _close_pdf(self):
+        pdf, self._pdf = self._pdf, None
+        if pdf is not None:
+            pdf.stop()
+            if pdf.widget is not None:
+                self.content.remove(pdf.widget)
+                self.body.set_margin_top(40)
+                self.hero.show()
+                self.scroll.get_vadjustment().set_value(0)
+
+    def resize_pdf(self):
+        if self._pdf is not None:
+            self._pdf.queue_update()
+
+    def _cached_picture(self, texture):
+        if self._picture(Gtk.Picture.new_for_paintable(texture)) and self._pdf is not None:
+            self._pdf.set_thumbnail(texture)
 
     def _load_cached_thumbnail(self, paths, token):
         path = next(paths, None)
@@ -1459,7 +1910,7 @@ class _Preview:
             except GLib.Error:
                 self._load_cached_thumbnail(paths, token)
             else:
-                self._picture(Gtk.Picture.new_for_paintable(texture))
+                self._cached_picture(texture)
 
     @guarded
     def _cached_bytes(self, file, result, data):
@@ -1495,7 +1946,7 @@ class _Preview:
             except GLib.Error:
                 self._load_cached_thumbnail(paths, token)
             else:
-                self._picture(Gtk.Picture.new_for_paintable(texture))
+                self._cached_picture(texture)
 
     @guarded
     def _load_media(self, file, mime_type, mtime, generate, image, rows, token):
@@ -1668,6 +2119,7 @@ class _ColumnSnapshot:
     active_index: int
     names: tuple[str, ...]
     offset: float
+    from_action: bool = False
 
     def renamed(self, old, new):
         path = renamed_chain(self.path, old, new) or self.path
@@ -1696,14 +2148,14 @@ class _ColumnHistory:
                 if entry.snapshot is not None:
                     entry.snapshot = entry.snapshot.renamed(old, new)
 
-    def observe(self, location, own, snapshot_for):
+    def observe(self, location, own, snapshot_for, *, action_snapshot=None):
         if location is None or location.has_uri_scheme('x-nautilus-search'):
             return
         if self.current is not None:
             if _same_file(self.current.location, location):
                 return
             if own:
-                self.current.snapshot = None
+                self.current.snapshot = action_snapshot
             else:
                 self.current.snapshot = snapshot_for(self.current.location) or self.current.snapshot
                 for direction, source, destination in (('back', self.back, self.forward),
@@ -1724,10 +2176,10 @@ class _ColumnHistory:
         self.current = _HistoryEntry(location)
         self.direction = 'new'
 
-    def take_snapshot(self, location):
-        if self.direction in ('back', 'forward'):
+    def take_snapshot(self, location, *, in_chain):
+        if self.direction in ('back', 'forward') and _same_file(location, self.current.location):
             saved = self.current.snapshot
-            if saved is not None and _same_file(location, saved.path[-1]):
+            if saved is not None and (saved.from_action or (not in_chain and _same_file(location, saved.path[-1]))):
                 self.current.snapshot = None
                 return saved
         return None
@@ -1747,6 +2199,12 @@ class ColumnSlot:
         self.scroller = self.viewport = self.strip = None
         self.actions = None
         self.operations = None
+        self.cut_uris = frozenset()
+        self.clipboard_read = None
+        self.clipboard_timeout = 0
+        self.clipboard_revision = 0
+        self.clipboard_has_files = False
+        self.clipboard_payload = None
         self.keys = None
         self.reveal_tick = self.reveal_idle = 0
         self.reveal_target = self.reveal_offset = None
@@ -1849,6 +2307,135 @@ class ColumnSlot:
         self.preview_frame.set_visible(False)
         self.page.append(self.preview_frame)
         stack.add_named(self.page, PAGE_NAME)
+        clipboard = stack.get_display().get_clipboard()
+        self.signals.connect(clipboard, 'changed', self._clipboard_changed)
+        self._clipboard_changed(clipboard)
+
+    def _take_clipboard_read(self):
+        if self.clipboard_timeout:
+            GLib.source_remove(self.clipboard_timeout)
+            self.clipboard_timeout = 0
+        token, self.clipboard_read = self.clipboard_read, None
+        return token
+
+    def _cancel_clipboard_read(self):
+        if (token := self._take_clipboard_read()) is not None:
+            token.cancel()
+
+    def _clipboard_expired(self):
+        self.clipboard_timeout = 0
+        self._cancel_clipboard_read()
+        self.queue()
+        return GLib.SOURCE_REMOVE
+
+    @guarded
+    def _clipboard_changed(self, clipboard):
+        self._cancel_clipboard_read()
+        self.clipboard_revision += 1
+        self.clipboard_payload = None
+        self._set_cut_uris(frozenset())
+        self.clipboard_has_files = clipboard.get_formats().contain_mime_type(_CLIPBOARD_MIME)
+        self.ensure_clipboard_read(clipboard)
+        self.queue()
+
+    def ensure_clipboard_read(self, clipboard):
+        if not self.clipboard_has_files or self.clipboard_read is not None or self.clipboard_payload is not None:
+            return
+        token = self.clipboard_read = Gio.Cancellable()
+        self.clipboard_timeout = GLib.timeout_add(_CLIPBOARD_TIMEOUT_MS, self._clipboard_expired)
+        if clipboard.is_local():
+            self._read_local_clipboard(clipboard, token)
+        else:
+            clipboard.read_async([_CLIPBOARD_MIME], _PRIORITY, token, self._clipboard_opened, token)
+
+    def _read_local_clipboard(self, clipboard, token):
+        # GTK's local MIME read uses a pipe. A synchronous serializer can fill it
+        # before the async reader gets the other end.
+        provider = clipboard.get_content()
+        if provider is not None:
+            formats = provider.ref_formats()
+            if formats.contain_mime_type(_CLIPBOARD_MIME):
+                output = Gio.MemoryOutputStream.new_resizable()
+                provider.write_mime_type_async(_CLIPBOARD_MIME, output, _PRIORITY, token,
+                                               self._clipboard_written, (token, output))
+                return
+            types = Gdk.ContentFormats.new([_CLIPBOARD_MIME]).union_serialize_gtypes()
+            value_type = formats.match_gtype(types)
+            if value_type != GObject.TYPE_INVALID:
+                # Stock Nautilus supplies the value directly. Serialize it into memory ourselves.
+                clipboard.read_value_async(value_type, _PRIORITY, token, self._clipboard_value, (token, value_type))
+                return
+        self._finish_clipboard_read(token)
+
+    @guarded
+    def _clipboard_value(self, clipboard, result, data):
+        token, value_type = data
+        if token is not self.clipboard_read:
+            return
+        try:
+            value = clipboard.read_value_finish(result)
+            if not isinstance(value, GObject.Value):
+                value = GObject.Value(value_type, value)
+            output = Gio.MemoryOutputStream.new_resizable()
+            Gdk.content_serialize_async(output, _CLIPBOARD_MIME, value, _PRIORITY, token,
+                                        self._clipboard_written, (token, output))
+        except GLib.Error:
+            self._finish_clipboard_read(token)
+
+    @guarded
+    def _clipboard_written(self, provider, result, data):
+        token, output = data
+        if token is not self.clipboard_read:
+            return
+        try:
+            if provider is None:
+                Gdk.content_serialize_finish(result)
+            else:
+                provider.write_mime_type_finish(result)
+            output.close()
+        except GLib.Error:
+            self._finish_clipboard_read(token)
+        else:
+            self._finish_clipboard_read(token, output.steal_as_bytes().get_data())
+
+    @guarded
+    def _clipboard_opened(self, clipboard, result, token):
+        try:
+            stream, _mime_type = clipboard.read_finish(result)
+        except GLib.Error:
+            self._finish_clipboard_read(token)
+            return
+        if token is not self.clipboard_read:
+            _close(stream)
+            return
+        output = Gio.MemoryOutputStream.new_resizable()
+        flags = Gio.OutputStreamSpliceFlags.CLOSE_SOURCE | Gio.OutputStreamSpliceFlags.CLOSE_TARGET
+        output.splice_async(stream, flags, _PRIORITY, token, self._clipboard_read_done, token)
+
+    @guarded
+    def _clipboard_read_done(self, output, result, token):
+        if token is not self.clipboard_read:
+            return
+        try:
+            output.splice_finish(result)
+        except GLib.Error:
+            self._finish_clipboard_read(token)
+        else:
+            self._finish_clipboard_read(token, output.steal_as_bytes().get_data())
+
+    def _finish_clipboard_read(self, token, data=None):
+        if token is self.clipboard_read:
+            self._take_clipboard_read()
+            payload = self.clipboard_payload = parse_clipboard_payload(data) if data is not None else None
+            self._set_cut_uris(frozenset(payload[1]) if payload is not None and payload[0] == 'cut' else frozenset())
+            self.queue()
+
+    def _set_cut_uris(self, uris):
+        changed = self.cut_uris ^ uris
+        self.cut_uris = uris
+        if changed:
+            for column in self.columns:
+                column.refresh_cut_icons(changed)
 
     def _scrolled(self, _adjustment):
         self.scroll_at = GLib.get_monotonic_time()
@@ -1895,7 +2482,7 @@ class ColumnSlot:
                 saved, self.search_snapshot = self.search_snapshot, None
                 if saved is None or not _same_file(confirmed, saved.path[-1]):
                     keep, path = reconcile_chain(self._directories(), confirmed)
-                    saved = self.history.take_snapshot(confirmed) if not keep else None
+                    saved = self.history.take_snapshot(confirmed, in_chain=bool(keep))
                 if saved is not None:
                     self._restore_snapshot(saved)
                 else:
@@ -1936,9 +2523,10 @@ class ColumnSlot:
         previous, self.previous_location = self.previous_location, None
         saved, self.search_reveal_names = self.search_reveal_names, None
         self.selection_reveal_pending = False
-        names = names or saved
+        # An action can leave the slot in an ancestor. Its stock selection belongs to that folder.
+        names = (names or saved) if _same_file(location, column.directory) else saved
         if names:
-            column.reveal(location, names, previous, keep_chain=saved is not None)
+            column.reveal(column.directory, names, previous, keep_chain=saved is not None)
 
     def _cancel_selection_reveal(self):
         self.selection_reveal_pending = False
@@ -1954,6 +2542,11 @@ class ColumnSlot:
 
     def _directories(self):
         return tuple(column.directory for column in self.columns)
+
+    def action_snapshot(self):
+        if self.columns and (saved := self._snapshot_for(self.columns[-1].directory)) is not None:
+            return replace(saved, from_action=True)
+        return None
 
     def _snapshot_for(self, location):
         if self.page is None:
@@ -1980,7 +2573,13 @@ class ColumnSlot:
         return _ColumnSnapshot(path[:index + 1], min(active_index, index), names, offset)
 
     def _restore_snapshot(self, saved):
-        self._set_chain(0, saved.path)
+        keep = 0
+        if saved.from_action:
+            for column, directory in zip(self.columns, saved.path):
+                if not column.directory.equal(directory):
+                    break
+                keep += 1
+        self._set_chain(keep, saved.path)
         self.active = (self.columns[saved.active_index]
                        if saved.active_index < len(self.columns) else self.columns[-1])
         self._request_selection_reveal(search_names=saved.names)
@@ -2049,6 +2648,8 @@ class ColumnSlot:
         self.history.remap_rename(old, new)
         if self.search_snapshot is not None:
             self.search_snapshot = self.search_snapshot.renamed(old, new)
+        if (saved := self.navigation.sent_snapshot) is not None:
+            self.navigation.sent_snapshot = saved.renamed(old, new)
 
     def child_renamed(self, old, new):
         confirmed = self.rename_confirmation or self.navigation.confirmed
@@ -2135,8 +2736,9 @@ class ColumnSlot:
             self.navigation.observe(location, renamed=True)
             self._confirm_location_rename(location, *rename)
             return
+        saved = self.navigation.sent_snapshot
         own = self.navigation.observe(location)
-        self._accept_location(location, previous, own)
+        self._accept_location(location, previous, own, action_snapshot=saved if own else None)
 
     def _followed_rename(self, location, previous):
         if _same_file(location, self.navigation.sent) or not eligible(location, False, apps_file=self.apps_file):
@@ -2159,9 +2761,9 @@ class ColumnSlot:
         self.rename_confirmation = self.location_load = location
         self.needs_location = not self.columns
 
-    def _accept_location(self, location, previous, own):
+    def _accept_location(self, location, previous, own, *, action_snapshot=None):
         self.rename_confirmation = self.location_rename = None
-        self.history.observe(location, own, self._snapshot_for)
+        self.history.observe(location, own, self._snapshot_for, action_snapshot=action_snapshot)
         if own:
             # Selection already reconciled the chain. It may now contain newer local intent.
             self._cancel_selection_reveal()
@@ -2288,12 +2890,11 @@ class ColumnSlot:
                           keep_active=False):
         if column not in self.columns or not self.selected or not self.page.get_mapped():
             return
-        if model_only and (self.selection_reveal_pending or self.columns[-1].pending_reveal is not None):
-            # A row replacement can drop GTK's selection without user input.
+        if model_only:
+            if (not self.selection_reveal_pending and self.columns[-1].pending_reveal is None
+                    and column in (self.active, self.search_preview_column)):
+                self._sync_preview()
             self.queue()
-            return
-        if model_only and column is self.search_preview_column:
-            self._sync_preview()
             return
         if not revealed:
             self._cancel_selection_reveal()
@@ -2324,9 +2925,13 @@ class ColumnSlot:
                 self.strip.insert_child_after(self.unreadable.widget, column.widget)
                 target = self.unreadable.widget
         else:
-            self._set_chain(index + 1, self._directories()[:index + 1])
-            self.navigation.request(directory)
             target = column.widget
+            # An earlier column stays open as a paste destination while a file transfer is available.
+            if (revealed or index == len(self.columns) - 1
+                    or not (self.clipboard_has_files
+                            or (self.actions is not None and self.actions.pending_clipboard_write() is not None))):
+                self._set_chain(index + 1, self._directories()[:index + 1])
+                self.navigation.request(directory)
         self._sync_preview()
         self._reveal(self.active.widget if keep_active else target)
         if self.actions is not None:
@@ -2348,11 +2953,26 @@ class ColumnSlot:
         if _is_folder(info):
             self._enter_folder(column, info)
         else:
-            self._open_file(column.directory.get_child(info.get_name()))
+            column.flush_selection()
+            if column in self.columns:
+                self._open_file(column.directory.get_child(info.get_name()), column)
 
-    def _open_file(self, file):
+    def _open_file(self, file, column=None):
+        column = column or self.search_preview_column or self.active
+        if column is not None:
+            infos, files, _ = column.operation_selection()
+            to_open = tuple(child for info, child in zip(infos, files) if not _is_folder(info))
+            selected = any(child.get_uri() == file.get_uri() for child in to_open)
+            self.actions.open_files(column, to_open if selected else (file,), files)
+
+    def launch_open_fallback(self, uris):
+        global _open_fallback_logged
+        if not _open_fallback_logged:
+            _open_fallback_logged = True
+            logging.getLogger(__name__).debug('Stock Open unavailable, launching the default application')
         context = self.page.get_display().get_app_launch_context()
-        Gio.AppInfo.launch_default_for_uri_async(file.get_uri(), context, None, self._launched)
+        for uri in uris:
+            Gio.AppInfo.launch_default_for_uri_async(uri, context, None, self._launched)
 
     @staticmethod
     @guarded
@@ -2469,6 +3089,8 @@ class ColumnSlot:
             self._queue_focus()
         if visibility_changed:
             self._sync_preview()
+        if self.preview is not None:
+            self.preview.resize_pdf()
         if self.columns:
             self._reveal((self.active or self.columns[-1]).widget)
 
@@ -2555,7 +3177,7 @@ class ColumnSlot:
         self.location_load = None
         self.location_rename = self.rename_confirmation = None
         self.navigation.cancel()
-        self.navigation.sent = self.navigation.confirmed = None
+        self.navigation.sent = self.navigation.sent_snapshot = self.navigation.confirmed = None
         if self.page is None:
             return
         if self.actions is not None:
@@ -2583,6 +3205,10 @@ class ColumnSlot:
         self.search_snapshot = None
         self.history = _ColumnHistory()
         self.signals.clear()
+        self._cancel_clipboard_read()
+        self.cut_uris = frozenset()
+        self.clipboard_has_files = False
+        self.clipboard_payload = None
         if self.operations is not None:
             self.operations.stop()
             self.operations = None

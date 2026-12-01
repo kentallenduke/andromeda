@@ -3,6 +3,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import {QuickToggle} from 'resource:///org/gnome/shell/ui/quickSettings.js';
 
 import {startDecodeHeartbeat} from './wallpaperDecodeGap.js';
 
@@ -13,6 +14,7 @@ export async function greeterUserScenes(ext, check,
     const {_userList: list, _authPrompt: prompt} = dialog;
     const {paletteFromData, greeterUsersDirectory} = await import(`file://${ext.path}/lib/greeterTheme.js`);
     const {deriveGreeterPaletteData} = await import(`file://${ext.path}/lib/greeterScheme.js`);
+    const {buildScheme} = await import(`file://${ext.path}/features/dynamicColor.js`);
     const {bouncerCardStyle, bouncerInk} = await import(`file://${ext.path}/lib/bouncer.js`);
     const {BOUNCER_DIM, curtainDim, curtainScrimOpacity} = await import(`file://${ext.path}/lib/lockCurtainDim.js`);
     const {GreeterCover, rememberGreeterUid} = await import(`file://${ext.path}/lib/greeterCover.js`);
@@ -22,7 +24,7 @@ export async function greeterUserScenes(ext, check,
     const coverStripe = 0xfa9660ff;
     const fixtures = [
         {name: 'Scene-light', uid, time: 2, seed: 0xff2b6b31, light: true, color: 0x293d56ff},
-        {name: 'Scene-dark', uid: uid + 1, time: 1, seed: 0xffbb324c, light: false, color: 0x27193aff},
+        {name: 'Scene-dark', uid: uid + 1, time: 1, seed: 0xff7542be, light: false, color: 0x27193aff},
         {name: 'Scene-invalid', uid: uid + 2, time: 0, invalid: true},
         {name: 'Scene-foreign', uid: uid + 3, time: 0, foreign: true},
         {name: 'Scene-missing', uid: uid + 4, time: 0, missing: true},
@@ -43,6 +45,37 @@ export async function greeterUserScenes(ext, check,
     const savedContrast = accessibility.get_boolean('high-contrast');
     const savedBlur = login.theme.blur;
     const savedRead = login._scenes._read;
+    const colorsFeature = ext.stateObj._features.get('dynamic-color');
+    const savedDeviceTheme = colorsFeature._shellTheme;
+    const deviceTheme = savedDeviceTheme && !fixtures.some(fixture => fixture.seed === savedDeviceTheme.seed)
+        ? savedDeviceTheme : {seed: 0xff275bb4, style: 'standard', contrast: 'standard', light: false};
+    const qs = Main.panel.statusArea.quickSettings.menu;
+    const toggle = new QuickToggle({title: 'Menu tint probe', icon_name: 'emblem-ok-symbolic',
+        toggle_mode: true, checked: true});
+    const fills = new Map();
+    const installedSeed = () => colorsFeature._installedSet?.data.seed;
+    const sampleToggle = async theme => {
+        const ready = await poll(() => installedSeed() === theme.seed, 4500);
+        qs.open({animate: false});
+        try {
+            const mapped = await poll(() => toggle.mapped);
+            await paintFrame();
+            const {red, green, blue, alpha} = toggle.get_theme_node().get_background_color();
+            const fill = (red << 16) | (green << 8) | blue;
+            const expected = buildScheme(theme.seed, !theme.light, theme.style, theme.contrast, 'greeter').roles.primary & 0xffffff;
+            fills.set(theme.seed, fill);
+            check(`greeter menu tint: seed ${theme.seed.toString(16)} paints the checked Quick Settings toggle`,
+                ready && mapped && alpha === 255 && fill === expected, {ready, mapped, fill, expected, alpha});
+        } finally {
+            qs.close({animate: false});
+            await poll(() => !qs.actor.mapped);
+        }
+    };
+    let frame = 0;
+    const installs = [];
+    const install = colorsFeature._installShell;
+    let paintId = 0;
+    let finishSceneTiming = null;
     let releaseCold;
     let stalledRead;
     const coldGate = new Promise(resolve => { releaseCold = resolve; });
@@ -53,7 +86,7 @@ export async function greeterUserScenes(ext, check,
             await coldGate;
         const fixture = fixtures.find(candidate => candidate.uid === id);
         if (fixture?.sameAsShared)
-            return {sameAsShared: true, palette: fixture.palette};
+            return {sameAsShared: true, palette: fixture.palette, theme: fixture.theme};
         return savedRead(id, ...args);
     };
     const savedPower = login._powerSaving;
@@ -456,6 +489,30 @@ export async function greeterUserScenes(ext, check,
                 lastUid.delete(null);
         }
 
+        // A default probe profile has no device export. Supply its theme inputs
+        // in that case and use the same preparation and install path as an export.
+        qs.addItem(toggle);
+        colorsFeature._shellTheme = deviceTheme;
+        colorsFeature.queueGreeterTheme();
+        paintId = global.stage.connect('after-paint', () => frame++);
+        colorsFeature._installShell = function (...args) {
+            const moving = !!(login._sceneChange?.started || login._userTransition?.running || login._pageSlide ||
+                login._curtainSwiping || login._returning || login._progress.get_transition('value') ||
+                login._signingIn || login._usernameFade?.started ||
+                [...login._items.values()].some(({ring}) => ring.get_transition('opacity')));
+            const menu = this._greeterMenusOpen();
+            // The settled stylesheet install has its own budget, even if it
+            // lands before the scene-settled poll wakes up.
+            finishSceneTiming?.();
+            const started = GLib.get_monotonic_time();
+            try {
+                return install.apply(this, args);
+            } finally {
+                installs.push({frame, moving, menu, ms: (GLib.get_monotonic_time() - started) / 1000});
+            }
+        };
+        await sampleToggle(fixtures[0].theme);
+
         const curtainTexture = login._background.content;
         const firstClock = login._curtain.digits.get_first_child().style;
         login.raiseCurtain();
@@ -495,6 +552,14 @@ export async function greeterUserScenes(ext, check,
             }
             const fixture = fixtures[target];
             check(`${label}: focus prefetch prepares ${fixture.name}`, await focus(target));
+            const holdMenu = target === 1;
+            let beforePick;
+            if (holdMenu) {
+                await poll(() => installedSeed() === fixtures[0].seed, 4500);
+                beforePick = installedSeed();
+                qs.open({animate: false});
+                await poll(() => qs.actor.mapped);
+            }
             const changes = [];
             const watched = [login._card, prompt, login.backButton, login.signInButton];
             const ids = watched.map((actor, index) => actor.connect('style-changed', () => {
@@ -536,11 +601,13 @@ export async function greeterUserScenes(ext, check,
             }
             const stop = startDecodeHeartbeat();
             let settled, worst;
+            finishSceneTiming = () => { worst ??= stop(); };
             try {
                 pick(target);
                 settled = await settle();
             } finally {
-                worst = stop();
+                finishSceneTiming();
+                finishSceneTiming = null;
                 for (const [object, method] of patches)
                     delete object[method];
                 global.stage.disconnect(frames);
@@ -560,6 +627,14 @@ export async function greeterUserScenes(ext, check,
             check(`${label}: ${fixture.name} pick main-thread blocks stay within 50 ms and 80 ms total`,
                 measured.every(ms => ms <= 50) &&
                 worst <= 50 && totalMs <= 80, {worst, totalMs, timings}, true);
+            if (holdMenu) {
+                check(`${label}: open Quick Settings defers the committed theme`,
+                    qs.actor.mapped && installedSeed() === beforePick, {beforePick, installed: installedSeed()});
+                qs.close();
+                check(`${label}: the new theme installs after Quick Settings closes`,
+                    await poll(() => !qs.actor.mapped && installedSeed() === fixture.seed, 4500));
+            }
+            await sampleToggle(fixture.theme);
             if (target === 1) {
                 darkTexture = login._background.content;
                 check(`${label}: clock ink sampled again for the selected wallpaper`,
@@ -615,12 +690,16 @@ export async function greeterUserScenes(ext, check,
                 prepared && await settle() && login._scene?.uid === sceneUid && login._scene.source === null &&
                 login._background.content === login._sharedBackdrop.content && login.theme.palette === palette &&
                 login._sceneBlurEffects().every(effect => effect._source === null && effect.sourceReady(null)));
+            check(`${label}: ${fixtures[target].name} keeps the device menu theme`,
+                await poll(() => installedSeed() === deviceTheme.seed, 4500));
             login.goBack();
             await settle();
         }
         const otherFade = await sharedFade(() => dialog._notListedButton.emit('clicked', 1));
         const username = otherFade && login.page === 'bouncer' && prompt._entry === prompt._textEntry;
         check(`${label}: Other user takes the shared wallpaper`, username && shared());
+        await sampleToggle(deviceTheme);
+        check(`${label}: green, violet and device toggle fills differ`, new Set(fills.values()).size === 3);
         if (username) {
             prompt._entry.grab_key_focus();
             prompt._entry.text = users[1].get_user_name();
@@ -662,6 +741,7 @@ export async function greeterUserScenes(ext, check,
         check(`${label}: dark scene is ready before stalling Back`, await focus(1));
         pick(1);
         await settle();
+        await poll(() => installedSeed() === fixtures[1].seed, 4500);
         stallPreselected();
         let started = GLib.get_monotonic_time();
         login.goBack();
@@ -669,6 +749,7 @@ export async function greeterUserScenes(ext, check,
         let elapsed = (GLib.get_monotonic_time() - started) / 1000;
         check(`${label}: Back starts within the navigation deadline plus a paint frame`,
             backOnTime && await settle() && login.page === 'users' && shared(), {elapsed});
+        await sampleToggle(deviceTheme);
         check(`${label}: the late Back scene is cached while the users page stays shared`,
             await releaseStall() && await settle() && shared());
 
@@ -707,12 +788,14 @@ export async function greeterUserScenes(ext, check,
         await focus(1);
         pick(1);
         await settle();
+        const chosenTheme = await poll(() => installedSeed() === fixtures[1].seed, 4500);
         const texture = login._background.content;
         login.startSession('probe-user-scene');
         check(`${label}: sign-in keeps the selected texture at the GDM handoff`,
             await poll(() => sessions.length === 1, 2500) && texture && texture !== curtainTexture &&
             sessions[0].service === 'probe-user-scene' && sessions[0].uid === fixtures[1].uid &&
-            sessions[0].content === texture && login._background.content === texture && !!darkTexture);
+            sessions[0].content === texture && login._background.content === texture && !!darkTexture &&
+            chosenTheme && installedSeed() === fixtures[1].seed);
 
         login.restoreSession();
         await settle();
@@ -728,7 +811,20 @@ export async function greeterUserScenes(ext, check,
         check(`${label}: monitor change during preparation hands sign-in to GDM once`,
             pending && handedOff && sessions.length === 2 && sessions[1].service === 'probe-monitors-changed' &&
             !login._pendingSession && !login._pendingSessionWatchdog && !login._sessionWatchdog);
+        check(`${label}: no stylesheet installs during motion or an open menu`,
+            installs.length >= 3 && installs.every(({moving, menu}) => !moving && !menu), {installs});
+        check(`${label}: at most one stylesheet install per frame and at most 200 ms per install`,
+            new Set(installs.map(entry => entry.frame)).size === installs.length &&
+            installs.every(({ms}) => ms <= 200), {installs}, true);
     } finally {
+        if (paintId) {
+            global.stage.disconnect(paintId);
+            delete colorsFeature._installShell;
+        }
+        qs.close({animate: false});
+        toggle.destroy();
+        colorsFeature._shellTheme = savedDeviceTheme;
+        colorsFeature.queueGreeterTheme();
         releaseCold();
         stalledRead?.release();
         login._scenes._read = savedRead;

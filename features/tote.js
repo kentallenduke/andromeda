@@ -17,10 +17,10 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {placeInStatusArea} from '../lib/panelOrder.js';
 import {addSoftShadow, removeSoftShadow} from '../lib/softShadow.js';
 import {refreshStash} from '../lib/toteScripts.js';
-import {syncBrowserHosts} from '../lib/browserHost.js';
+import {syncBrowserHosts, watchBrowserInstalls} from '../lib/browserHost.js';
 import {ToteDragSurface} from '../lib/toteDragSurface.js';
 import {motionTimeline, stopMotionTimeline} from '../lib/motionTimeline.js';
-import {DownloadStore, downloadStatus, isDownloadPlaceholder, PARTIAL_DOWNLOAD_SOURCE, PartialDownloadTracker,
+import {DownloadRates, DownloadStore, downloadStatus, isDownloadPlaceholder, PARTIAL_DOWNLOAD_SOURCE, PartialDownloadTracker,
     partialDownloadSuffix, setToteDownloadSink, STASH_BUS_NAME, STASH_INTERFACE, STASH_INTERFACE_XML, STASH_PATH,
     unpackDownloadSnapshot} from '../lib/toteDownloads.js';
 import {quickShareAvailable, shareWithQuickShare} from '../lib/quickShareEntry.js';
@@ -173,6 +173,9 @@ const INTERFACE = `<node><interface name="${TOTE_INTERFACE}">
     <method name="Unpin"><arg type="as" direction="in" name="uris"/></method>
 </interface></node>`;
 const downloadRowKey = item => `downloads:progress:${item.order}`;
+const downloadRateKey = item => item.key === PARTIAL_DOWNLOAD_SOURCE
+    ? `${item.path}${item.partialSuffix}` : `${item.key}/${item.id}`;
+const tracksDownloadRate = item => item.state === 'active' && !item.origin.startsWith('From ');
 
 export class ToteFeature {
     constructor(extension, settings) {
@@ -207,7 +210,9 @@ export class ToteFeature {
             this._thumbnailFactory = null;
         }
         this._rows = new Map();
-        this._downloads = new DownloadStore(rowsChanged => this._downloadsChanged(rowsChanged));
+        this._downloadRates = new DownloadRates();
+        this._downloads = new DownloadStore(rowsChanged => this._downloadsChanged(rowsChanged),
+            (source, items, observedPath) => this._sampleDownloads(source, items, observedPath));
         this._partialDownloads = new PartialDownloadTracker();
         this._partialUpdate = Infinity;
         this._partialUpdateId = 0;
@@ -354,12 +359,16 @@ export class ToteFeature {
             return;
         const cancellable = new Gio.Cancellable();
         this._browserHostsCancellable = cancellable;
-        this._browserHostsIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
-            this._browserHostsIdle = 0;
+        const sync = () => {
             void syncBrowserHosts(this._extension.path, cancellable).catch(error => {
                 if (!cancellable.is_cancelled())
                     logError(error, 'Setting up Andromeda Stash browser downloads');
             });
+        };
+        this._stopBrowserInstalls = watchBrowserInstalls(sync);
+        this._browserHostsIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._browserHostsIdle = 0;
+            sync();
             return GLib.SOURCE_REMOVE;
         });
     }
@@ -496,10 +505,26 @@ export class ToteFeature {
         this._syncPartialDownloads();
     }
 
+    _sampleDownloads(source, items, observedPath) {
+        if (!source.includes('\n') && !observedPath)
+            return false;
+        const now = GLib.get_monotonic_time() / 1000;
+        let sampled = false;
+        for (const item of items) {
+            const key = downloadRateKey(item);
+            if (tracksDownloadRate(item) && (!observedPath || observedPath === key)) {
+                this._downloadRates.sample(key, item.received, now);
+                sampled = true;
+            }
+        }
+        return sampled;
+    }
+
     _downloadsChanged(rowsChanged) {
         if (!this._enabled)
             return;
         const items = this._downloads.items();
+        this._downloadRates.retain(new Set(items.filter(tracksDownloadRate).map(downloadRateKey)));
         if (rowsChanged) {
             this._syncDownloadTerminals(items);
             this._queueRefresh({downloads: true});
@@ -957,13 +982,21 @@ export class ToteFeature {
         this._query(file, info => {
             const received = info?.get_file_type() === Gio.FileType.REGULAR ? info.get_size() : null;
             if (read.complete(received))
-                this._syncPartialDownloads();
+                this._syncPartialDownloads(file.get_path());
             this._schedulePartialUpdate();
         }, read.start);
     }
 
     _schedulePartialUpdate() {
-        const next = Math.min(this._partialDownloads.nextExpiry(), this._partialDownloads.nextRead());
+        const now = GLib.get_monotonic_time();
+        let next = Math.min(this._partialDownloads.nextExpiry(), this._partialDownloads.nextRead());
+        for (const item of this._downloads.items()) {
+            if (item.key !== PARTIAL_DOWNLOAD_SOURCE)
+                continue;
+            const expiry = Math.ceil(this._downloadRates.rateExpiry(downloadRateKey(item)) * 1000);
+            if (expiry > now || this._rows.get(downloadRowKey(item))?._tote.showsRate)
+                next = Math.min(next, expiry);
+        }
         if (this._partialUpdate === next)
             return;
         if (this._partialUpdateId)
@@ -978,6 +1011,14 @@ export class ToteFeature {
             this._partialUpdate = Infinity;
             if (this._partialDownloads.expire())
                 this._syncPartialDownloads();
+            const current = GLib.get_monotonic_time() / 1000;
+            for (const item of this._downloads.items()) {
+                if (item.key !== PARTIAL_DOWNLOAD_SOURCE)
+                    continue;
+                const row = this._rows.get(downloadRowKey(item));
+                if (row?._tote.showsRate && this._downloadRates.rateExpiry(downloadRateKey(item)) <= current)
+                    this._syncDownloadStatus(row, item);
+            }
             for (const [path, read] of this._partialDownloads.dueReads())
                 this._readPartial(Gio.File.new_for_path(path), read);
             this._schedulePartialUpdate();
@@ -985,7 +1026,7 @@ export class ToteFeature {
         });
     }
 
-    _syncPartialDownloads() {
+    _syncPartialDownloads(observedPath = null) {
         if (!this._enabled)
             return;
         const dbus = this._downloads.items().filter(({key}) =>
@@ -996,7 +1037,8 @@ export class ToteFeature {
             if (partial)
                 completing.push(partial);
         }
-        this._downloads.setSource(PARTIAL_DOWNLOAD_SOURCE, this._partialDownloads.items(dbus, completing));
+        this._downloads.setSource(PARTIAL_DOWNLOAD_SOURCE, this._partialDownloads.items(dbus, completing), null, observedPath);
+        this._schedulePartialUpdate();
     }
 
     _watch(file, changed) {
@@ -1608,7 +1650,7 @@ export class ToteFeature {
         const label = new St.Label({style_class: 'chromeos-tote-name'});
         label.clutter_text.ellipsize = Pango.EllipsizeMode.MIDDLE;
         const status = new St.Label({style_class: 'chromeos-tote-download-status'});
-        status.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        status.clutter_text.set({ellipsize: Pango.EllipsizeMode.END, line_wrap_mode: Pango.WrapMode.WORD_CHAR});
         const bar = new DownloadBar();
         for (const actor of [label, status, bar])
             body.add_child(actor);
@@ -1631,6 +1673,23 @@ export class ToteFeature {
         return row;
     }
 
+    _syncDownloadStatus(row, item) {
+        const data = row._tote;
+        const rate = tracksDownloadRate(item) ? this._downloadRates.rateOf(downloadRateKey(item)) : null;
+        const showsRate = rate > 0;
+        if (Boolean(data.showsRate) !== showsRate) {
+            data.showsRate = showsRate;
+            data.status.clutter_text.set({line_wrap: showsRate,
+                ellipsize: showsRate ? Pango.EllipsizeMode.NONE : Pango.EllipsizeMode.END});
+        }
+        const status = downloadStatus(item, rate);
+        if (data.status.text !== status)
+            data.status.text = status;
+        const name = `${item.name}, ${status}`;
+        if (row.accessible_name !== name)
+            row.accessible_name = name;
+    }
+
     _syncDownloadRow(row, item) {
         const data = row._tote;
         if (data.label.text !== item.name || data.mime !== item.mime) {
@@ -1644,12 +1703,7 @@ export class ToteFeature {
                 icon.append_name('text-x-generic-symbolic');
             data.image.gicon = icon;
         }
-        const status = downloadStatus(item);
-        if (data.status.text !== status)
-            data.status.text = status;
-        const name = `${item.name}, ${status}`;
-        if (row.accessible_name !== name)
-            row.accessible_name = name;
+        this._syncDownloadStatus(row, item);
         const failed = item.state === 'failed';
         const progress = !failed && item.state !== 'done';
         if (failed !== data.failed) {
@@ -2011,6 +2065,8 @@ export class ToteFeature {
         if (this._browserHostsIdle)
             GLib.source_remove(this._browserHostsIdle);
         this._browserHostsIdle = 0;
+        this._stopBrowserInstalls?.();
+        this._stopBrowserInstalls = null;
         this._browserHostsCancellable?.cancel();
         this._browserHostsCancellable = null;
         setToteDownloadSink(null);
@@ -2060,7 +2116,7 @@ export class ToteFeature {
             '_contextAnchor', '_closingContexts',
             '_pinned', '_recent', '_sources', '_rows', '_blocks', '_pinList', '_pinPrompt',
             '_captureBlock', '_captureList', '_downloadBlock', '_downloadList', '_downloads', '_downloadSenders', '_downloadCalls',
-            '_doneDownloads', '_completedDownloadUris', '_failedDownloads', '_downloadRing', '_partialDownloads',
+            '_doneDownloads', '_completedDownloadUris', '_failedDownloads', '_downloadRing', '_partialDownloads', '_downloadRates',
             '_previewAction', '_themeContext', '_thumbnailFactory', '_settings', '_extension'])
             this[field] = null;
     }

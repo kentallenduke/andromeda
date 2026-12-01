@@ -2438,6 +2438,8 @@ print('Other user: hidden-entry wait and immediate cleanup for button, choice li
         dialog._startSession = () => 'patched';
         dialog._greeter = handoff && {call_start_session_when_ready() { attempts++; return handoff(); }};
         const login = new LoginScreen(dialog, {});
+        let bannerDisconnected = false;
+        dialog._bannerView.disconnectObject = owner => { bannerDisconnected = owner === login; };
         const gestureDisconnects = [];
         dialog.disconnect = id => gestureDisconnects.push(id);
         const swipe = id => ({...actor(), _panGesture: {
@@ -2475,6 +2477,7 @@ print('Other user: hidden-entry wait and immediate cleanup for button, choice li
         `${label} must restore methods, stop timelines and disconnect all stage work`);
         assert(['curtain pan', 'grid pan', 1, 2].every(id => gestureDisconnects.includes(id)),
             `${label} must disconnect both pan guards and scroll handlers`);
+        assert(bannerDisconnected, `${label} must disconnect the banner signals`);
         assert(attempts === Number(!dying) && handoffErrors.length === errors + Number(!dying),
             `${label} must skip or contain the handoff`);
         assert(backdropDestroys === Number(!dying), `${label} must leave the fallback layer to a dying dialog`);

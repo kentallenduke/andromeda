@@ -4,6 +4,7 @@ import Gio from 'gi://Gio';
 import Pango from 'gi://Pango';
 import {noteAttributes} from '../lib/notesRender.js';
 import {quickNotePlacement} from '../lib/quickNotePlacement.js';
+import {widgetDefinition as earlyWidgetDefinition} from '../lib/widgetDefinitions.js';
 
 const assert = (value, message) => { if (!value) throw new Error(message); };
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -132,6 +133,26 @@ const main = {sessionMode: Object.assign(new Signals(), {currentMode: 'user'}), 
 main.layoutManager.monitors = [main.layoutManager.primaryMonitor];
 const display = new Signals();
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
+for (const entry of ['features/qsQuickNote.js', 'lib/widgets/noteViews.js']) {
+    const seen = new Set();
+    const visit = (file, chain = []) => {
+        const path = root.get_relative_path(file);
+        if (seen.has(path))
+            return;
+        seen.add(path);
+        const route = [...chain, path];
+        assert(!['features/clipboard.js', 'features/media.js'].includes(path), route.join(' -> '));
+        const source = new TextDecoder().decode(file.load_contents(null)[1]);
+        const imports = source.matchAll(/(?:\b(?:import|export)\s+[^;]*?\bfrom\s+|\bimport\s*)['"](\.[^'"]+)['"]/gu);
+        for (const [, relative] of imports)
+            visit(file.get_parent().resolve_relative_path(relative), route);
+    };
+    visit(root.resolve_relative_path(entry));
+}
+assert(earlyWidgetDefinition('sleepy-cat').maxCopies === 1,
+    'Quick Note preserves the single-cat layout cap before Desktop loads');
+print('Quick note: greeter static imports and early widget lookup PASS');
+
 const source = new TextDecoder().decode(root.resolve_relative_path('features/qsQuickNote.js').load_contents(null)[1]);
 const Feature = new Function('env', `const {Atk, Clutter, Gio, GLib, GObject, Pango, St, Main,
     QuickToggle, NotesWidget, followInk, desktopStore, widgetDefinition, noteSurface, noteAttributes, quickNotePlacement, addSoftShadow,

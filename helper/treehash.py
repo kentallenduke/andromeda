@@ -9,6 +9,7 @@ import stat
 
 EXCLUDES = [
     '.*', 'docs', 'tools', 'helper', 'packaging', 'connect', 'data/dbus-1', 'data/systemd', '*.zip',
+    'data/backgrounds', 'data/gnome-background-properties',  # System wallpaper and picker data.
     'AGENTS.md', 'install.sh', 'meson.build', 'meson.options', 'cursors', 'build',
     'schemas/gschemas.compiled', '__pycache__',
     'gdm-helper-path', 'paths.json', 'build-info.json',  # Meson-generated, not portable extension content.

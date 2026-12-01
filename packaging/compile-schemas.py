@@ -1,4 +1,4 @@
-"""Finalize the package-owned extension tree, including DESTDIR."""
+"""Finalize the package-owned install trees, including DESTDIR."""
 
 import errno
 import json
@@ -58,13 +58,14 @@ def prune(tree, destdir, expected, directories, ancestors):
 
 
 compiler = sys.argv[1]
-extension, sound_theme = map(Path, sys.argv[2:])
+extension, sound_theme, wallpaper = map(Path, sys.argv[2:])
 destdir = os.environ.get('DESTDIR', '')
 installed = Path(destdir + str(extension))
 try:
     expected, directories = installed_files(extension, sound_theme)
     required = {extension / 'metadata.json', extension / 'extension.js',
-                extension / 'build-info.json', sound_theme / 'index.theme'}
+                extension / 'build-info.json', sound_theme / 'index.theme',
+                wallpaper / 'andromeda-prism-ember.xml'}
     if not required <= expected:
         raise ValueError('Missing required install destinations')
 except (KeyError, OSError, TypeError, ValueError, subprocess.CalledProcessError):
@@ -73,8 +74,8 @@ else:
     expected.update({extension / 'schemas/gschemas.compiled',
                      extension / '.andromeda-admin-copy', sound_theme / '.andromeda-managed'})
     ancestors = {parent for path in expected | directories for parent in path.parents}
-    prune(extension, destdir, expected, directories, ancestors)
-    prune(sound_theme, destdir, expected, directories, ancestors)
+    for tree in (extension, sound_theme, wallpaper):
+        prune(tree, destdir, expected, directories, ancestors)
 
 destination = installed / 'schemas'
 subprocess.run([compiler, '--strict', str(destination)], check=True)

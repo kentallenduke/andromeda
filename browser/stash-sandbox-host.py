@@ -108,8 +108,10 @@ def validate_downloads(message):
 
 
 def browser_for(args, flatpak_id):
-    if flatpak_id == "org.mozilla.firefox":
+    if flatpak_id == "org.mozilla.firefox" or "andromeda-stash@kentallenduke.github.io" in args:
         return "Firefox", ".part"
+    if flatpak_id == "org.chromium.Chromium":
+        return "Chromium", ".crdownload"
     if any(arg.startswith("chrome-extension://") for arg in args):
         return "Browser", ".crdownload"
     if any(arg.endswith(".json") and args[index + 1] for index, arg in enumerate(args[:-1])):
@@ -202,8 +204,9 @@ class StashHost:
 
 
 def run():
-    label, suffix = browser_for(sys.argv[1:], os.environ.get("FLATPAK_ID"))
-    source = f"{label}:flatpak:{os.getpid()}"
+    flatpak_id = os.environ.get("FLATPAK_ID")
+    label, suffix = browser_for(sys.argv[1:], flatpak_id)
+    source = f"{label}:{'flatpak' if flatpak_id else 'host'}:{os.getpid()}"
     bus = stashbus.Bus.connect(os.environ.get("DBUS_SESSION_BUS_ADDRESS", ""))
     try:
         bus.request("AddMatch", "s", (OWNER_MATCH,))

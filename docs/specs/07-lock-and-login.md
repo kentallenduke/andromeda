@@ -1232,6 +1232,12 @@ Amends Rev 34 A2/A4 for grids with more than one page; a single-page grid is unc
   row-1 avatar y is identical on both full pages; ring layer opacity reaches 255 within 200 ms of key focus and 0 within
   200 ms of losing it, with intermediate values seen when motion is on.
 
+**Fix (2026-12-01).** The Rev 36 probe compares the hidden fixture with its second-row peers.
+At Large Text 1.25 the old comparison included a 241 px first-row item and rejected the
+233 px fixture even though the controls and row tops stayed fixed throughout paging. The
+probe now also checks that the second-row height reserved before paging equals the fixture's
+slot height once it maps.
+
 ## *Rev 37* Drag or swipe between user pages (user request 2026-12-01)
 User: "allow swiping or mouse drag to cycle between pages." Rev 34 A4 lists swipe, but the horizontal `_gridSwipe`
 (`SwipeTracker`, `allowScroll: false`) only handles `begin`/`end`: nothing follows the finger, two-finger touchpad
@@ -1277,3 +1283,51 @@ scrolling is off, and a mouse drag doesn't page in practice. Applies to the user
   press-release on an account still opens it; during the drag the grid's `translation_x` tracks the pointer within
   2 px; arrows and dots stay put on every frame; touchpad two-finger horizontal scroll (synthesized smooth scroll
   events) changes page.
+
+## *Rev 38* Login-screen menus take the shown user's colors (user request 2026-12-01)
+User, with a screenshot of green Quick Settings over a violet user wallpaper on the nested login screen: "why is the
+quick settings green? If it's not possible to tint on the fly, use the colors from the stock andromeda wallpaper as
+default." Cause: the greeter's Shell stylesheet (Quick Settings, session/accessibility/power menus, the keyboard) is
+generated once at startup in `features/dynamicColor.js` from the shared greeter theme (`readGreeterTheme().shellTheme`,
+i.e. the wallpaper of the account that ran `gdm-install configure`), and Rev 34 G kept menus on that device theme
+while each user's wallpaper changes. Tinting on the fly is possible with the same generator; this revision does it.
+Amends Rev 34 G's "Device theme stays: menus ..." line.
+
+### A. Which theme
+1. The greeter Shell theme follows the scene on screen: the preselected user's per-user theme while their wallpaper is
+   on the curtain or users page, the chosen user's on the password step, and the device (shared) theme whenever the
+   shared wallpaper shows (Other user, typed username, disabled list, high contrast, an invalid or missing per-user
+   theme, Rev 34 G's all-or-nothing fallbacks).
+2. A per-user theme is the `theme` (seed, style, contrast, light) already validated from the user's `state`
+   (`readGreeterUserTheme`); a seed equal to the installed one changes nothing.
+
+### B. When (no restyle during motion)
+1. Prepare: generate that theme's stylesheet set at idle when the scene is prefetched (Rev 34 C prefetch order; reuse
+   `_preparedSets`, at most the preselected user, the current page's next likely pick and the device theme kept).
+2. Apply (install the prepared stylesheet) only when all of these hold: the scene change has finished
+   (`_finishSceneChange` committed), no Rev 34 B glide, page slide or curtain motion is running, and no menu (Quick
+   Settings, its submenus, session, accessibility, power, keyboard) is open. Otherwise defer and apply when the last
+   condition clears. Coalesce: only the latest target is applied; a pick then a quick Back applies nothing.
+3. One apply per settled scene. Never during the 300 ms wallpaper fade or the 120 ms ring fade. The login screen's own
+   per-user colors (Rev 34 G: card, field, buttons, ink) are unchanged by this revision.
+4. Sign-in keeps the chosen user's theme until the session starts. Disable restores the device theme state exactly as
+   today's teardown.
+
+### C. Cost (probe)
+- Main-thread block per apply <= 200 ms at 2560x1600 scale 1.667; zero stylesheet installs while any fade or slide runs
+  (count installs per frame); after picking a user with a fixture theme, Quick Settings opened afterwards uses that
+  user's primary color (sample the QS toggle fill); after Back to a shared-wallpaper state, the device primary returns.
+- Probe in gdm mode with two per-user fixtures of clearly different seeds (violet and green), scales 1, 1.667, 2.
+
+### Review fixes and known limits (2026-12-01)
+- High contrast: turning it on removes the generated stylesheet at once, even with a menu open (as before Rev 38); the
+  menu guard applies only to wallpaper-driven theme changes.
+- The motion guard also waits for a mapped login banner's opacity transition and for mapped on-screen-keyboard accent
+  popups (`.keyboard-subkeys-boxpointer`) to finish, with the same retry when they stop.
+- Known limits: a sign-in that succeeds before the chosen user's theme installs keeps the previous theme during the
+  sign-in fade (no menu is visible then); the chosen user's prepared set can be evicted during the glide and is
+  prepared again after the scene commits.
+
+**Fix (2026-12-01).** The GDM keyboard-focus probe checks that the separate Rev 36 ring is mapped,
+fully opaque, and paints a 3 px border in the greeter's primary color. The avatar's immediate
+parent is now the inset that holds the avatar.

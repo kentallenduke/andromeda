@@ -2676,12 +2676,13 @@ export class DynamicColorFeature {
         this._greeter = Main.sessionMode.currentMode === 'gdm';
         const highContrast = St.Settings.get().high_contrast;
         setDynamicShell(!this._greeter && !highContrast);
-        this._shellTheme = this._greeter ? readGreeterTheme().shellTheme : null;
-        if (this._shellTheme && !knownScheme(this._shellTheme.style, this._shellTheme.contrast))
-            this._shellTheme = null;
-        this._greeterThemePending = !!this._shellTheme && !highContrast;
-        if (this._greeter && !this._shellTheme)
-            return;
+        const deviceTheme = this._greeter ? readGreeterTheme().shellTheme : null;
+        this._shellTheme = deviceTheme && knownScheme(deviceTheme.style, deviceTheme.contrast) ? deviceTheme : null;
+        this._greeterThemePending = this._greeter && !highContrast && !!(this._shellTheme || this._greeterLogin());
+        if (this._greeter) {
+            this._greeterActors = new Set();
+            Main.keyboard?.connectObject('visibility-changed', () => this.queueGreeterTheme(), this);
+        }
         if (!this._greeter) {
             this._liveGreeter = new LiveGreeterExport();
             this._exportMode = Main.sessionMode.currentMode;
@@ -2762,6 +2763,152 @@ export class DynamicColorFeature {
 
     get greeterThemePending() {
         return this._greeterThemePending;
+    }
+
+    _greeterLogin() {
+        const login = this._extension._features?.get('login-screen')?._dialogs.get(Main.screenShield?._dialog);
+        return login?._enabled ? login : null;
+    }
+
+    // Scene, animation and menu callbacks only wake this idle. Read the current
+    // state there so navigation can replace a target while its files are written.
+    queueGreeterTheme() {
+        if (!this._enabled || !this._greeter || this._applyId)
+            return;
+        if (this._greeterThemeWork) {
+            this._greeterThemeDirty = true;
+            return;
+        }
+        this._applyWrite = this._trackWork(new Promise(resolve => {
+            this._resolveApply = resolve;
+            this._applyId = GLib.idle_add(GLib.PRIORITY_LOW, () => {
+                this._resolveApply = null;
+                this._applyId = 0;
+                this._greeterThemeWork = true;
+                colorWrites.pending = colorWrites.pending.then(() => this._enabled && this._applyGreeterTheme())
+                    .catch(error => {
+                        this._greeterThemePending = false;
+                        console.error(`andromeda: can't apply the greeter theme: ${error.message}`);
+                    }).then(prepared => {
+                        const again = prepared || this._greeterThemeDirty;
+                        this._greeterThemeWork = this._greeterThemeDirty = false;
+                        if (again)
+                            this.queueGreeterTheme();
+                    });
+                resolve(colorWrites.pending);
+                return GLib.SOURCE_REMOVE;
+            });
+        }));
+    }
+
+    _greeterMenusOpen() {
+        const dialog = Main.screenShield?._dialog;
+        const panelMenus = Object.values(Main.panel?.statusArea ?? {}).map(indicator => indicator?.menu);
+        const power = this._extension._features?.get('quick-settings')?._powerMenu;
+        const menus = [...panelMenus, power, dialog?._authMenuButton?._menu, dialog?._a11yMenuButton?._menu];
+        const keyboard = Main.keyboard?.keyboardActor;
+        const cover = this._extension._greeterCover;
+        const accents = Main.layoutManager.uiGroup.get_children().filter(actor =>
+            actor.has_style_class_name?.('keyboard-subkeys-boxpointer'));
+        const actors = new Set([...menus.map(menu => menu?.actor), Main.layoutManager.keyboardBox,
+            keyboard?._languagePopup?.actor, cover?.actor, ...accents].filter(Boolean));
+        for (const actor of this._greeterActors) {
+            if (!actors.has(actor)) {
+                actor.disconnectObject(this);
+                this._greeterActors.delete(actor);
+            }
+        }
+        for (const actor of actors) {
+            if (!this._greeterActors.has(actor)) {
+                this._greeterActors.add(actor);
+                actor.connectObject('notify::mapped', () => this.queueGreeterTheme(), 'destroy', () => {
+                    this._greeterActors.delete(actor);
+                    this.queueGreeterTheme();
+                }, this);
+            }
+        }
+        // Quick Settings submenus are descendants of its actor. The power menu is a separate popup.
+        // The keyboard box can be mapped at startup with the keyboard below the screen.
+        return menus.some(menu => menu?.isOpen || menu?.actor?.mapped) || accents.some(actor => actor.mapped) ||
+            keyboard?._languagePopup?.actor?.mapped || (keyboard?.mapped && (keyboard.visible ||
+                keyboard._gestureInProgress || keyboard.translation_y < 0 || keyboard.get_transition('translation-y'))) ||
+            (cover?._fading && cover.actor?.mapped);
+    }
+
+    async _applyGreeterTheme() {
+        const login = this._greeterLogin();
+        const highContrast = St.Settings.get().high_contrast;
+        const target = highContrast ? null : login?.greeterShellTheme ?? this._shellTheme;
+        const {stylesheetName} = Main.sessionMode;
+        const key = theme => JSON.stringify([stylesheetName, theme.seed, theme.style, theme.contrast, theme.light]);
+        const prev = this._themeContext.get_theme();
+        const installed = prev === this._installedTheme ? this._installedSet : null;
+        const installedSeed = installed && installed.data.config.stylesheetName === stylesheetName ? installed.data.seed : null;
+        const sameSeed = target && installedSeed === target.seed;
+        const set = target && this._preparedSets.get(key(target));
+        if (!highContrast && !this._greeterMenusOpen() && !login?.greeterThemeMotion) {
+            if (!target)
+                this._removeGreeterTheme();
+            else if (set && !sameSeed)
+                this._installShell(prev, set, Main.extensionManager.lookup(this._extension.uuid)?.stylesheet);
+            if (!target || sameSeed || set)
+                this._greeterThemePending = false;
+        }
+
+        // Prioritize the committed scene, then keep the device theme and prefetch in login's order.
+        const wanted = new Map();
+        for (const theme of [target, this._shellTheme, ...(login?.greeterThemePrefetch ?? [])]) {
+            if (theme && wanted.size < 3)
+                wanted.set(key(theme), theme);
+        }
+        for (const cached of this._preparedSets.keys()) {
+            if (!wanted.has(cached)) {
+                this._preparedSets.delete(cached);
+                this._queueRuntimePrune();
+            }
+        }
+        if (highContrast)
+            return false;
+        for (const [id, theme] of wanted) {
+            if (this._preparedSets.has(id) || installedSeed === theme.seed)
+                continue;
+            const inputs = {
+                ...this._shellInputs(theme.light),
+                generation: this._applyGeneration = {},
+                seed: theme.seed, wallpaperKey: 'greeter', shellStyle: theme.style, contrast: theme.contrast,
+            };
+            const light = buildScheme(inputs.seed, false, inputs.shellStyle, inputs.contrast, inputs.wallpaperKey);
+            const dark = buildScheme(inputs.seed, true, inputs.shellStyle, inputs.contrast, inputs.wallpaperKey);
+            const generated = await this._buildShell(inputs.isLight ? light : dark, light.roles, dark.roles, inputs);
+            const prepared = generated && await this._writeShellSet(generated, inputs);
+            if (!this._current(inputs))
+                return false;
+            if (!prepared) {
+                if (theme === target)
+                    this._greeterThemePending = false;
+                return false;
+            }
+            this._preparedSets.set(id, prepared);
+            this._queueRuntimePrune();
+            return true;
+        }
+        return false;
+    }
+
+    _removeGreeterTheme() {
+        if (!this._installedSet)
+            return;
+        // GNOME's reload copies custom sheets from the previous theme.
+        this._installing = true;
+        try {
+            if (this._themeContext.get_theme() === this._installedTheme)
+                Main.loadTheme();
+            this._themeContext.get_theme().unload_stylesheet(this._installedSet.extension);
+            setShellVariant(null);
+            this._installedTheme = this._installedSet = null;
+        } finally {
+            this._installing = false;
+        }
     }
 
     _wallpaperUri(dark = this._interface?.get_string('color-scheme') === 'prefer-dark') {
@@ -2852,7 +2999,11 @@ export class DynamicColorFeature {
     // St.Settings and Main's own theme reload), and each rebuild parses the whole shell theme,
     // so they're gathered into one. The theme context handler covers the async rebuild.
     _queueApply() {
-        if (!this._enabled || this._greeter && !this._shellTheme)
+        if (this._greeter) {
+            this.queueGreeterTheme();
+            return;
+        }
+        if (!this._enabled)
             return;
         this._applyGeneration = {};
         this._cancelPrepare();
@@ -2903,11 +3054,10 @@ export class DynamicColorFeature {
         return this._enabled && this._applyGeneration === inputs.generation;
     }
 
-    _shellInputs() {
+    _shellInputs(isLight = this._isLight()) {
         const {stylesheetName} = Main.sessionMode;
         const highContrast = St.Settings.get().high_contrast;
         const ownSheet = Main.extensionManager.lookup(this._extension.uuid)?.stylesheet;
-        const isLight = this._isLight();
         const variant = isLight ? 'light' : 'dark';
         const wallpaperUri = this._wallpaperUri();
         const lightOverview = !this._greeter && this._settings.get_boolean('dynamic-color-light-overview');
@@ -2918,25 +3068,23 @@ export class DynamicColorFeature {
     }
 
     async _apply() {
-        if (this._greeter && !this._shellTheme)
-            return;
         // Every palette, cache key and stylesheet must describe the same inputs,
         // even when settings or wallpaper extraction change during file I/O.
         const inputs = {
             generation: this._applyGeneration = {},
             ...this._shellInputs(),
-            apps: !this._greeter && this._settings.get_boolean('dynamic-color-apps'),
-            seed: this._greeter ? this._shellTheme.seed : this._seed,
-            wallpaperKey: this._greeter ? 'greeter' : this._wallpaperKey,
+            apps: this._settings.get_boolean('dynamic-color-apps'),
+            seed: this._seed,
+            wallpaperKey: this._wallpaperKey,
             wallpaper: this._wallpaper,
             shellStyle: this._style('shell'),
             appsStyle: this._style('apps'),
-            contrast: this._greeter ? this._shellTheme.contrast : this._settings.get_string('dynamic-color-contrast'),
-            gtk3Dark: !this._greeter && (this._interface.get_string('color-scheme') === 'prefer-dark' ||
-                this._interface.get_string('gtk-theme').toLowerCase().includes('dark')),
+            contrast: this._settings.get_string('dynamic-color-contrast'),
+            gtk3Dark: this._interface.get_string('color-scheme') === 'prefer-dark' ||
+                this._interface.get_string('gtk-theme').toLowerCase().includes('dark'),
         };
         inputs.windowShape = inputs.apps && this._settings.get_boolean('app-window-shape');
-        if (!this._greeter && !inputs.apps)
+        if (!inputs.apps)
             await this._removeApps();
         if (!this._current(inputs) || inputs.seed === null)
             return;
@@ -2953,10 +3101,9 @@ export class DynamicColorFeature {
                 inputs, shellKey);
             if (applied && this._current(inputs)) {
                 this._shellKey = shellKey;
-                if (!this._greeter)
-                    this._queuePrepare(inputs);
+                this._queuePrepare(inputs);
             }
-        } else if (!this._greeter) {
+        } else {
             this._queuePrepare(inputs);
         }
         if (!this._current(inputs))
@@ -3008,8 +3155,6 @@ export class DynamicColorFeature {
 
     // Custom gives the shell and apps their own styles; the others apply to both.
     _style(target) {
-        if (this._greeter)
-            return this._shellTheme?.style;
         const style = this._settings.get_string('dynamic-color-style');
         return style === 'custom' ? this._settings.get_string(`dynamic-color-${target}-style`) : style;
     }
@@ -3026,6 +3171,17 @@ export class DynamicColorFeature {
         const highContrast = St.Settings.get().high_contrast;
         setDynamicShell(!this._greeter && !highContrast);
         const ctx = this._themeContext;
+        if (this._greeter) {
+            if (highContrast) {
+                this._removeGreeterTheme();
+                this._greeterThemePending = false;
+            }
+            const theme = ctx.get_theme();
+            if (theme !== this._installedTheme)
+                this._stockSheet = theme.default_stylesheet;
+            this.queueGreeterTheme();
+            return;
+        }
         const theme = ctx.get_theme();
         if (highContrast) {
             this._installing = true;
@@ -3040,7 +3196,6 @@ export class DynamicColorFeature {
                 this._highContrastLight = this._isLight();
                 this._stockThemeChanged = false;
                 this._setLightOverview(false);
-                this._greeterThemePending = false;
             } finally {
                 this._installing = false;
             }
@@ -3128,7 +3283,7 @@ export class DynamicColorFeature {
         try {
             let set = this._installedSet;
             const data = set?.data;
-            const sameStock = data && (!this._stockThemeChanged || this._greeter || this._matchesStock(set, inputs));
+            const sameStock = data && (!this._stockThemeChanged || this._matchesStock(set, inputs));
             const sameInputs = sameStock && JSON.stringify(data.config) === JSON.stringify(inputs.config) &&
                 JSON.stringify(data.wallpaper) === JSON.stringify(inputs.wallpaper) &&
                 data.seed === inputs.seed && data.ownIdentity === inputs.ownIdentity;
@@ -3165,8 +3320,6 @@ export class DynamicColorFeature {
                 this._applyRetried = true;
                 this._scheduleApply(true);
             }
-        } finally {
-            this._greeterThemePending = false;
         }
         return false;
     }
@@ -3376,10 +3529,12 @@ export class DynamicColorFeature {
         this._setTheme(this._createShellTheme(prev, set.shell, set.extension, ownSheet), set);
         this._installedSet = set;
         this._stockThemeChanged = false;
-        this._preparedSets.delete(set.data.variant);
-        if (previous && previous.data.variant !== set.data.variant &&
-            !this._preparedSets.has(previous.data.variant))
-            this._preparedSets.set(previous.data.variant, previous);
+        if (!this._greeter) {
+            this._preparedSets.delete(set.data.variant);
+            if (previous && previous.data.variant !== set.data.variant &&
+                !this._preparedSets.has(previous.data.variant))
+                this._preparedSets.set(previous.data.variant, previous);
+        }
         if (previous?.shell.equal(set.shell) !== true)
             this._shellKey = null;
     }
@@ -3772,6 +3927,10 @@ export class DynamicColorFeature {
         reload?.iconTheme?.cancel();
         this._motionSettings = null;
         this._greeterThemePending = false;
+        Main.keyboard?.disconnectObject(this);
+        for (const actor of this._greeterActors ?? [])
+            actor.disconnectObject(this);
+        this._greeterActors?.clear();
         this._liveGreeter?.disable();
         this._applyGeneration = null;
         this._cancelPrepare();
@@ -3812,7 +3971,7 @@ export class DynamicColorFeature {
             this._themeContext.get_theme().unload_stylesheet(this._installedSet.extension);
         this._setLightOverview(false);
         // At logout nothing paints again: skip the full St restyle of the stock theme.
-        if (!this._extension._shuttingDown)
+        if (!this._extension._shuttingDown && (!this._greeter || this._installedSet))
             Main.loadTheme();
         this._installedTheme = this._installedSet = this._highContrastSheet = null;
         this._preparedSets.clear();

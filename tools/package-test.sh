@@ -63,6 +63,14 @@ for relative in ('icons/stale-test-symbolic.svg', 'stale-dir/old.js'):
 outside = temporary / 'outside-stage.js'
 outside.write_text('outside the staging tree')
 (extension / 'stale-link.js').symlink_to(outside)
+datadir = extension.parents[2]
+wallpaper = datadir / 'backgrounds/andromeda'
+wallpaper.mkdir(parents=True)
+(wallpaper / 'stale-wallpaper.jxl').write_text('stale file')
+(wallpaper.parent / 'unrelated.jpg').write_text('unrelated wallpaper')
+picker = datadir / 'gnome-background-properties'
+picker.mkdir()
+(picker / 'unrelated.xml').write_text('unrelated picker entry')
 PY
 if ! meson install -C "$TEMP/build" --destdir "$TEMP/stage" >"$TEMP/install.log" 2>&1; then
     cat "$TEMP/install.log" >&2
@@ -133,6 +141,9 @@ if options['cursors'] == 'enabled' or theme.exists():
     print(f'PASS: staged cursor theme keeps {len(aliases)} relative alias symlinks')
 themed = Path('icons/themed/google-photos-symbolic.svg')
 assert (extension / themed).read_bytes() == (source / themed).read_bytes()
+for name in ('andromeda-apps.svg', 'andromeda-quick-share.svg'):
+    icon = Path('icons') / name
+    assert (extension / icon).read_bytes() == (source / icon).read_bytes(), icon
 sound_theme = Path('sounds/andromeda-os')
 packaged_sound = staged(datadir / sound_theme)
 assert (packaged_sound / 'stereo').is_symlink()
@@ -156,6 +167,35 @@ assert (extension / 'schemas/gschemas.compiled').is_file()
 assert not (packaged_sound / '.andromeda-managed').exists()
 assert not (extension / '.andromeda-admin-copy').exists(), 'Package installs must never claim helper ownership'
 
+wallpaper_dir = Path('backgrounds/andromeda')
+slideshow = wallpaper_dir / 'andromeda-prism-ember.xml'
+picker = Path('gnome-background-properties/andromeda.xml')
+slides = {wallpaper_dir / f'{art}-{variant}.jxl'
+          for art in ('prism', 'ember') for variant in ('light', 'dark')}
+wallpaper_files = slides | {slideshow, picker}
+for relative in wallpaper_files:
+    wallpaper = staged(datadir / relative)
+    assert wallpaper.read_bytes() == (source / 'data' / relative).read_bytes(), relative
+    assert stat.S_IMODE(wallpaper.stat().st_mode) == 0o644, relative
+assert set(staged(datadir / wallpaper_dir).iterdir()) == {
+    staged(datadir / relative) for relative in slides | {slideshow}}
+assert staged(datadir / 'backgrounds/unrelated.jpg').read_text() == 'unrelated wallpaper'
+assert staged(datadir / picker.parent / 'unrelated.xml').read_text() == 'unrelated picker entry'
+picker_xml = ET.parse(staged(datadir / picker)).getroot()
+assert picker_xml.tag == 'wallpapers' and len(picker_xml.findall('wallpaper')) == 1
+assert picker_xml.findtext('wallpaper/name') == 'Andromeda Prism & Ember'
+assert staged(picker_xml.findtext('wallpaper/filename')) == staged(datadir / slideshow)
+slideshow_xml = ET.parse(staged(datadir / slideshow)).getroot()
+assert slideshow_xml.tag == 'background'
+assert {staged(element.text) for element in slideshow_xml.iter() if element.tag in ('file', 'from', 'to')} == {
+    staged(datadir / relative) for relative in slides}
+manifest = command('python3', '-I', source / 'packaging/extension-files.py', source)
+for relative in (Path('backgrounds'), picker.parent):
+    directory = Path('data') / relative
+    assert not (extension / directory).exists(), directory
+    assert all(not Path(line.split('\t')[1]).is_relative_to(directory) for line in manifest.splitlines()), directory
+print('PASS: only Prism & Ember is staged, its XML references resolve, and the extension manifest excludes it')
+
 override_destination = datadir / 'glib-2.0/schemas/20_andromeda.gschema.override'
 override = staged(override_destination)
 assert override.is_file() and stat.S_IMODE(override.stat().st_mode) == 0o644, override
@@ -163,22 +203,29 @@ assert override.read_bytes() == (
     b"# Googlebook windows have minimize, maximize and close. A user's own choice still wins.\n"
     b"[org.gnome.desktop.wm.preferences]\n"
     b"button-layout='appmenu:minimize,maximize,close'\n"
+    b"\n[org.gnome.desktop.background]\n"
+    b"picture-uri='file:///usr/share/backgrounds/andromeda/andromeda-prism-ember.xml'\n"
+    b"picture-uri-dark='file:///usr/share/backgrounds/andromeda/andromeda-prism-ember.xml'\n"
+    b"\n[org.gnome.desktop.screensaver]\n"
+    b"picture-uri='file:///usr/share/backgrounds/andromeda/andromeda-prism-ember.xml'\n"
 ), override
 assert not (override.parent / 'gschemas.compiled').exists(), 'DESTDIR must skip system schema compilation'
-print('PASS: DESTDIR stages the system window button override with mode 0644')
+print('PASS: DESTDIR stages the system window button and wallpaper defaults with mode 0644')
 
 stock_schemas = Path('/usr/share/glib-2.0/schemas')
-wm_schema = stock_schemas / 'org.gnome.desktop.wm.preferences.gschema.xml'
-if wm_schema.is_file():
+schema_files = [stock_schemas / name for name in (
+    'org.gnome.desktop.enums.xml', 'org.gnome.desktop.wm.preferences.gschema.xml',
+    'org.gnome.desktop.background.gschema.xml', 'org.gnome.desktop.screensaver.gschema.xml')]
+missing = [str(file) for file in schema_files if not file.is_file()]
+if not missing:
     schemas = temporary / 'system-schemas'
     schemas.mkdir()
-    # The stock window preferences schema references the desktop enums.
-    for file in (wm_schema, stock_schemas / 'org.gnome.desktop.enums.xml', override):
+    for file in (*schema_files, override):
         (schemas / file.name).write_bytes(file.read_bytes())
     command('glib-compile-schemas', '--strict', '--dry-run', schemas)
-    print('PASS: the override compiles with the stock window preferences schema')
+    print('PASS: the override compiles with the stock window, background and screensaver schemas')
 else:
-    print(f'SKIP: {wm_schema} is absent')
+    print(f'SKIP: missing stock schemas: {", ".join(missing)}')
 
 # Exercise the finalizer with only build-info.json missing from the install list.
 build = temporary / 'build'
@@ -195,7 +242,7 @@ try:
                                         if dest != build_info_destination}))
     result = subprocess.run(
         [sys.executable, '-I', source / 'packaging/compile-schemas.py', 'glib-compile-schemas',
-         paths['extension'], datadir / sound_theme],
+         paths['extension'], datadir / sound_theme, datadir / wallpaper_dir],
         env={**os.environ, 'DESTDIR': str(stage), 'MESON_BUILD_ROOT': str(build),
              'MESON_SOURCE_ROOT': str(source)}, capture_output=True, text=True)
 finally:
@@ -219,6 +266,7 @@ assert stat.S_IMODE(staged(host_path).stat().st_mode) == 0o755
 for directory, allow_key, allow_value in (
     ('/etc/chromium/native-messaging-hosts', 'allowed_origins', f'chrome-extension://{CHROMIUM_ID}/'),
     ('/etc/opt/chrome/native-messaging-hosts', 'allowed_origins', f'chrome-extension://{CHROMIUM_ID}/'),
+    ('/etc/opt/edge/native-messaging-hosts', 'allowed_origins', f'chrome-extension://{CHROMIUM_ID}/'),
     (prefix / options['libdir'] / 'mozilla/native-messaging-hosts', 'allowed_extensions', firefox_id),
 ):
     target = staged(directory) / f'{host_name}.json'
@@ -228,7 +276,8 @@ for directory, allow_key, allow_value in (
         'path': host_path, 'type': 'stdio', allow_key: [allow_value],
     }
 crx = staged('/usr/share/andromeda/browser') / CRX_NAME
-xpi = staged('/usr/share/mozilla/extensions/{ec8030f7-c20a-464f-9b0e-13a3a9e97384}') / f'{firefox_id}.xpi'
+xpi = staged('/usr/share/andromeda/browser') / XPI_NAME
+assert not staged('/usr/share/mozilla/extensions').exists(), 'Firefox is installed through policy only'
 for name, target in ((CRX_NAME, crx), (XPI_NAME, xpi)):
     original = source / 'browser' / name
     if original.is_file():
@@ -236,7 +285,7 @@ for name, target in ((CRX_NAME, crx), (XPI_NAME, xpi)):
         assert stat.S_IMODE(target.stat().st_mode) == 0o644
     else:
         assert not target.exists(), target
-for directory in ('chromium', 'google-chrome'):
+for directory in ('chromium', 'google-chrome', 'microsoft-edge'):
     external = staged(f'/usr/share/{directory}/extensions/{CHROMIUM_ID}.json')
     if crx.exists():
         assert stat.S_IMODE(external.stat().st_mode) == 0o644
@@ -246,11 +295,22 @@ for directory in ('chromium', 'google-chrome'):
         }
     else:
         assert not external.exists(), external
-print('PASS: staged Stash hosts, browser manifests, and available signed add-ons')
+policy_path = '/etc/firefox/policies/policies.json'
+policy = staged(policy_path)
+if xpi.exists():
+    assert stat.S_IMODE(policy.stat().st_mode) == 0o644
+    assert json.loads(policy.read_text()) == {'policies': {'ExtensionSettings': {firefox_id: {
+        'installation_mode': 'normal_installed',
+        'install_url': f'file:///{xpi.relative_to(stage)}',
+    }}}}
+else:
+    assert not policy.exists()
+assert f'%config(noreplace) {policy_path}' in (source / 'packaging/andromeda.spec').read_text()
+print('PASS: staged Stash hosts, browser manifests, Firefox policy, and available signed add-ons')
 assert paths['greeter-assets'] == '/usr/share/andromeda/greeter', paths
 greeter_parent = staged(paths['greeter-assets']).parent
 assert greeter_parent.is_dir() and {child.name for child in greeter_parent.iterdir()} == (
-    {'browser'} if crx.exists() else set())
+    {'browser'} if crx.exists() or xpi.exists() else set())
 assert stat.S_IMODE(greeter_parent.stat().st_mode) == 0o755
 assert stat.S_IMODE(staged('/var/lib/andromeda').stat().st_mode) == 0o755
 users = staged('/var/lib/andromeda/greeter-users')
@@ -272,6 +332,8 @@ assert 'Requires(postun): firewalld-filesystem' in recipe.splitlines()
 rpm_files = recipe.split('\n%files -f browser-files.list\n', 1)[1].splitlines()
 assert '%dir %{_datadir}/andromeda' in rpm_files
 assert f'%{{_datadir}}/{override_destination.relative_to(datadir)}' in rpm_files
+assert f'%{{_datadir}}/{wallpaper_dir}/' in rpm_files
+assert f'%{{_datadir}}/{picker}' in rpm_files
 
 
 def scriptlet(name):
@@ -290,6 +352,25 @@ def record_reloads(body, log):
 def run_scriptlet(body, *arguments, **kwargs):
     assert '%{' not in body, body
     subprocess.run(['bash', '-eu', '-s', '--', *arguments], input=body, text=True, check=True, **kwargs)
+
+
+browser_file_list = ': > browser-files.list\n' + recipe.split(': > browser-files.list\n', 1)[1].split(
+    'tools/connect-licenses.sh --install', 1)[0]
+for artifacts in ((), (CRX_NAME,), (XPI_NAME,), (CRX_NAME, XPI_NAME)):
+    rpm_stage = temporary / f'rpm-browser-{len(artifacts)}-{CRX_NAME in artifacts}'
+    (rpm_stage / 'browser').mkdir(parents=True)
+    for name in artifacts:
+        (rpm_stage / 'browser' / name).touch()
+    run_scriptlet(browser_file_list, cwd=rpm_stage)
+    expected = ['%dir /usr/share/andromeda/browser'] if artifacts else []
+    if CRX_NAME in artifacts:
+        expected.append(f'/usr/share/andromeda/browser/{CRX_NAME}')
+        expected.extend(f'/usr/share/{browser}/extensions/{CHROMIUM_ID}.json'
+                        for browser in ('chromium', 'google-chrome', 'microsoft-edge'))
+    if XPI_NAME in artifacts:
+        expected.extend([f'/usr/share/andromeda/browser/{XPI_NAME}', f'%config(noreplace) {policy_path}'])
+    assert (rpm_stage / 'browser-files.list').read_text().splitlines() == expected
+print('PASS: RPM file lists cover each combination of signed browser artifacts')
 
 
 # Keep the migration on the stage and intercept the absolute reload command.
@@ -620,7 +701,7 @@ with patch.dict(os.environ, {'SUDO_UID': uid}), \
     assert grant.read_text() == (bundle / checkout_admin.WIFI_DIRECT_RULE).read_text().replace('@INSTALL_UID@', uid)
     assert stat.S_IMODE(grant.stat().st_mode) == 0o644
     inodes = [path.stat().st_ino for path in (bundle, policy, grant, drop_in)]
-    with patch.object(checkout_admin, 'stage_bundle') as stage, patch.dict(os.environ, {'PKEXEC_UID': uid}):
+    with patch.object(checkout_admin, 'stage_bundle') as stage_bundle, patch.dict(os.environ, {'PKEXEC_UID': uid}):
         try:
             checkout_admin.main(install)
         except PermissionError as error:
@@ -631,7 +712,7 @@ with patch.dict(os.environ, {'SUDO_UID': uid}), \
         with patch('sys.stdout', output):
             assert checkout_admin.main(['setup', '--wifi-direct', *flags]) == 0
         assert f'FAIL wifi-direct {checkout_admin.BUNDLE_REPAIR}' in output.getvalue()
-        stage.assert_not_called()
+        stage_bundle.assert_not_called()
     assert checkout_admin.main([*install, '--grant']) == 0
     assert [path.stat().st_ino for path in (bundle, policy, grant, drop_in)] == inodes
     assert reload.call_args_list == [((True,), {}), ((True,), {})]
@@ -756,5 +837,17 @@ if connectd.is_file():
     runtime.mkdir(mode=0o700)
     subprocess.run(['dbus-run-session', '--', sys.executable, source / 'tools/package-wifi-direct-test.py',
                     connectd, temporary], env={**os.environ, 'XDG_RUNTIME_DIR': str(runtime)}, check=True)
+
+# Ninja uninstalls the paths from the last install, so verify they are all staged first.
+install_log = (build / 'meson-logs/install-log.txt').read_text().splitlines()
+recorded = {Path(line.strip()) for line in install_log if line.strip() and not line.startswith('#')}
+outside_stage = sorted(str(path) for path in recorded if not path.is_relative_to(stage) or '..' in path.parts)
+assert not outside_stage, outside_stage
+wallpaper_and_override = {staged(datadir / file) for file in wallpaper_files} | {override}
+assert wallpaper_and_override <= recorded
+command('ninja', '-C', build, 'uninstall')
+assert all(not file.exists() for file in wallpaper_and_override), wallpaper_and_override
+assert staged(datadir / picker.parent / 'unrelated.xml').is_file()
+print('PASS: Ninja uninstall removes the staged wallpaper files and override')
 PY
 echo 'All package tests passed (no system writes).'

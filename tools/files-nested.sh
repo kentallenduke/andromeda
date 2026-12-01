@@ -201,9 +201,13 @@ glib-compile-schemas --strict "$scratch/schemas"
 command=(mutter --headless --wayland --no-x11 --virtual-monitor "$monitor"
     --wayland-display andromeda-files -- bash -c '
         export WAYLAND_DISPLAY=andromeda-files
+        unset WAYLAND_DEBUG
         exec nautilus --new-window "$XDG_DATA_HOME/fixture" \
             > "$XDG_RUNTIME_DIR/files.out" 2> "$XDG_RUNTIME_DIR/files.err"
     ')
+if [[ ${FILES_CHECK_STOCK:-0} != 1 ]]; then
+    command=(env WAYLAND_DEBUG=server "${command[@]}")
+fi
 if [[ $ANDROMEDA_FILES_FAKE_APPS == 1 && ${FILES_CHECK_STOCK:-0} != 1 &&
       ( ${FILES_CHECK_COLUMNS_ONLY:-0} != 1 || -n $shots ) ]]; then
     command=(python3 "$repo/tools/fake-files-apps.py" "${command[@]}")
@@ -212,7 +216,14 @@ status=0
 # Keep setsid's PID as the private process group ID.
 set +m
 # The Apps, About and path bar checks pushed Large Text runs close to the old 90 s cap.
-setsid timeout --kill-after=5s 150s dbus-run-session -- "${command[@]}" > "$scratch/mutter.log" 2>&1 &
+: > "$scratch/toplevels"
+setsid timeout --kill-after=5s 150s dbus-run-session -- "${command[@]}" > >(
+    # Gtk.Window.get_toplevels() cannot see windows from other clients such as File Roller.
+    awk -v toplevels="$scratch/toplevels" '
+        /xdg_surface[@#][0-9]+\.get_toplevel\(/ { print >> toplevels; fflush(toplevels) }
+        !/^[[:space:]]*\[[[:space:]0-9.]+\]/ { print; fflush() }
+    ' > "$scratch/mutter.log"
+) 2>&1 &
 session_pid=$!
 wait "$session_pid" || status=$?
 

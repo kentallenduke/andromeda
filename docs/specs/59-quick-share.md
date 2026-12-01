@@ -110,15 +110,13 @@ User decisions, 2026-11-28, after a second round of marks and names: the name st
   name through `PropertiesChanged`. No polling, no timers at rest.
 
 ## Tile
-- A `QuickMenuToggle` titled **Quick Share**, bundled glyph
-  `icons/andromeda-quick-share-symbolic.svg`: Andromeda's own share mark, an arrow lifting out of an open
-  tray (24 px grid, 2 px strokes with round caps and joins, outlined as fills so St recolors it); since Rev
-  2026-11-28 the tray is an open U and the arrow leaves it on a curve ("Lift"). Rev
-  2026-11-21 (user pick "D" of seven options) replaced Material Symbols `nearby`, which read as a generic
-  shape; Rev 2026-11-17 had replaced an earlier hand-drawn look-alike of Google's mark. The same file is
-  every Quick Share surface's icon: tile, menu header, detail page, notification source, send and receive
-  panels, the desktop context menu's Share entries and Edit tiles. Placed
-  in the tile grid like Focus/Quick Note tiles and available to Edit tiles (`qsEdit.js`).
+- A `QuickMenuToggle` titled **Quick Share** uses the bundled Spiral glyph
+  `icons/andromeda-quick-share-symbolic.svg`, a two-arm galaxy spiral with one arm ending in an arrow
+  (see Rev 2026-12-01 for the centerlines). Rev 2026-11-21 (user pick "D" of seven options) replaced
+  Material Symbols `nearby`, which read as a generic shape. Rev 2026-11-17 had replaced an earlier
+  hand-drawn look-alike of Google's mark. The tile, menu header, detail page, notification source, send
+  and receive panels, desktop context menu's Share entries and Edit tiles use the same file. Placed in
+  the tile grid like Focus/Quick Note tiles and available to Edit tiles (`qsEdit.js`).
 - States and subtitles:
   - Packet not installed: tile insensitive-looking but clickable, subtitle **Get Packet**;
     click opens `appstream://io.github.nozwock.Packet` (GNOME Software). Install is detected
@@ -212,3 +210,23 @@ menu rows above (`features/quickSharePage.js`, text from `quickSharePage()` in `
 - Real check with the user (asks first, since it makes the laptop visible): turn the tile on,
   send a photo from the user's Android phone's Quick Share, accept it, see it in Stash; send a
   file from Send files… to the phone. Optional: Packet-to-Packet with the user's desktop.
+
+## Rev 2026-12-01: Spiral mark and a color icon for Files
+User pick, 2026-12-01, from 20 candidates (branch `swoop-icons`, commit 74860956, candidate 08): the mark becomes
+"Spiral", a two-arm galaxy spiral (a nod to Andromeda) with one arm ending in an arrow. This replaces "Lift" and
+the 11-28 rule that the mark must read as file sharing at a glance: the user chose a mark that carries the name.
+
+1. **Symbolic mark.** `icons/andromeda-quick-share-symbolic.svg` (same file name, `width="16" height="16"
+   viewBox="0 0 24 24"`, fills only, `#222222`) is redrawn from these centerlines, 2 px round strokes outlined as
+   fills. Both arms start at the core.
+   - Arrow arm: `M10.46 14.94C9.99 15.27 9.51 15.98 8.68 16.16C7.84 16.35 6.78 16.19 5.88 15.55C4.97 14.91 4.23 13.79 4.04 12.42C3.86 11.06 4.24 9.47 5.27 8.17C6.31 6.88 7.99 5.9 9.92 5.71C12.83 5.43 17.93 7.91 20.5 8.31`
+   - Plain arm: `M7.58 11.51C7.77 10.87 8.33 10.21 9.17 9.89C10.01 9.57 11.12 9.61 12.12 10.15C13.11 10.7 13.98 11.76 14.29 13.1C14.61 14.44 14.37 16.05 13.47 17.4C12.57 18.75 11.01 19.82 9.17 20.14C7.33 20.46 5.22 20.01 3.51 18.76`
+   - Head: `M17.52 12.14L20.5 8.31L18.83 3.76`
+   Every surface that loads this file (tile, menu header, page, chip, notifications, panels) picks it up.
+2. **Color icon.** New `icons/andromeda-quick-share.svg` (128 px canvas). User picks, 2026-12-01, after 12 color
+   variations and a round in the Andromeda Settings look: the Settings icon's plate (rounded square 14..114,
+   radius 30, `#3186FF` to `#7473FE` top to bottom, flat, no lip) with the spiral at 72 % centered on it, 13 px
+   round strokes: arrow arm `#9DD2FF`, plain arm `#2C3796`, core white `#ffffff` (r 8). Used only by the Files
+   "My Computer" Swoop Share tile at 48 px (spec 74). The Shell keeps the symbolic mark everywhere. The icon is
+   not re-tinted from the wallpaper (user: "don't worry about color tinting"), unlike the Settings icon (spec 19).
+3. **Tile motion.** Spec 90 Rev 3.

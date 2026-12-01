@@ -392,7 +392,7 @@ try {
     GLib.mkdir_with_parents(`${scratch}/real-home/user`, 0o700);
     Gio.File.new_for_path(`${scratch}/system-home`).make_symbolic_link('real-home', null);
     launcher.setenv('HOME', `${scratch}/system-home/user`, true);
-    launcher.setenv('XDG_DATA_HOME', `${scratch}/system-home/user/.local/share`, true);
+    launcher.setenv('XDG_DATA_HOME', `${scratch}/system-home/user/test-data`, true);
     launcher.setenv('XDG_CONFIG_HOME', `${scratch}/real-home/user/.config`, true);
     const fixture = launcher.spawnv(['gjs', '-m', `${source}/tools/browser-host-fixture.js`, scratch, source]);
     const [, , errors] = fixture.communicate_utf8(null, null);
@@ -403,6 +403,12 @@ try {
     equal(warnings.length, 7, 'three managed symlinks warn once on each of two enables, and Chrome warns during status');
     equal(warnings.some(line => line.includes(scratch) || line.includes('NativeMessagingHosts') ||
         line.includes('/chromium')), false, 'symlink warnings omit path contents');
+    const firefoxWarnings = errors.split('\n').filter(line => line.includes('Injected Firefox sandbox filesystem failure'));
+    equal(firefoxWarnings.length, 2, 'each Firefox sandbox failure warns once while native hosts are set up or removed');
+    equal(errors.split('\n').filter(line => line.includes('Injected bind-mount manifest failure')).length, 1,
+        'a failed Firefox manifest copy warns once and does not fail setup');
+    equal(errors.split('\n').filter(line => line.includes('Injected unreadable browser setup file')).length, 4,
+        'each failed Firefox or Flatpak Chromium status check warns once');
 } finally {
     Gio.Subprocess.new(['rm', '-rf', '--', scratch], Gio.SubprocessFlags.NONE).wait_check(null);
 }

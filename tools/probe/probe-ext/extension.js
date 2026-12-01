@@ -8848,7 +8848,7 @@ async function toteDownloads(ext, check) {
     });
     const size = GLib.format_size;
     const statuses = [
-        `${size(2000)} of ${size(5000)} · Brave`,
+        `${size(200)} of ${size(500)} · Brave`,
         `${size(1240)} · Firefox`,
         `Paused · ${size(4000)} of ${size(10000)}`,
     ];
@@ -8887,7 +8887,7 @@ async function toteDownloads(ext, check) {
         const paused = item('paused', 'Camera photos.zip', 'paused', 'Brave', variant('i', 4000), variant('x', 10000),
             {'can-resume': variant('b', true)});
         const unknown = item('unknown', 'Travel notes.txt', 'active', 'Firefox', variant('u', 1240), variant('t', 0));
-        const known = item('known', file.get_basename(), 'active', 'Brave', variant('t', 2000), variant('d', 5000),
+        const known = item('known', file.get_basename(), 'active', 'Brave', variant('t', 200), variant('d', 500),
             {path: variant('s', file.get_path()), 'can-pause': variant('b', true), 'can-cancel': variant('b', true)});
         const badOrigin = {...known, id: variant('s', 'bad-origin'), origin: variant('o', '/Browser')};
         const badBytes = {...known, id: variant('s', 'bad-bytes'), received: variant('n', 2000)};
@@ -8913,11 +8913,18 @@ async function toteDownloads(ext, check) {
             await shot('tote-downloads', menu._boxPointer);
 
         const ring = feature._downloadRing;
-        await send([paused, unknown, {...known, received: variant('t', 3000)}]);
+        await send([paused, unknown, {...known, received: variant('t', 300)}]);
         check('tote downloads: progress updates the rows and ring in place', progressRows()[0] === knownRow &&
             progressRows()[1] === unknownRow && feature._downloadRing === ring && bar.fraction === 0.6 &&
-            knownRow._tote.status.text === `${size(3000)} of ${size(5000)} · Brave` &&
-            ring._fraction === 7000 / 15000);
+            knownRow._tote.status.text.startsWith(`${size(300)} of ${size(500)} · `) &&
+            ring._fraction === 4300 / 10500);
+
+        for (let received = 320; received <= 380; received += 20) {
+            await wait(1000);
+            await send([paused, unknown, {...known, received: variant('t', received)}]);
+        }
+        check('tote downloads: growing snapshots show speed and time left in place', progressRows()[0] === knownRow &&
+            /^\S+ \S+ of \S+ \S+ · \S+ \S+\/s · \d+ (sec|min) left$/u.test(knownRow._tote.status.text));
 
         cancel.grab_key_focus();
         check('tote downloads: Stash is still open before pressing Cancel', menu.isOpen);
@@ -8927,7 +8934,7 @@ async function toteDownloads(ext, check) {
         await waitForCheck('tote downloads: Cancel delivers DownloadAction', () =>
             actions.length === 1 && actions[0].join('/') === `${source}/known/cancel`, check);
         GLib.file_set_contents(file.get_path(), 'Stash download fixture');
-        await send([paused, unknown, {...known, state: variant('s', 'done'), received: variant('t', 5000)}]);
+        await send([paused, unknown, {...known, state: variant('s', 'done'), received: variant('t', 500)}]);
         const uri = file.get_uri();
         await waitForCheck('tote downloads: completed file becomes a regular row', () =>
             progressRows().length === 2 && feature._recent.some(recent => recent.uri === uri) &&
@@ -9055,8 +9062,22 @@ async function totePartial(ext, check) {
 
         const row = progressRow();
         write(file.append_to(Gio.FileCreateFlags.NONE, null), 1400);
+        // Rev 2: once the rate is known, the speed takes the place of "Downloading".
+        const grownStatus = text => text === `${GLib.format_size(2600)} · Downloading` ||
+            (text.startsWith(`${GLib.format_size(2600)} · `) && text.endsWith('/s'));
         await waitForCheck('tote partial: growing the file updates the same row', () => row && progressRow() === row &&
-            row._tote.status.text === `${GLib.format_size(2600)} · Downloading` && row._tote.bar.fraction === null, check);
+            grownStatus(row._tote.status.text) && row._tote.bar.fraction === null, check);
+
+        await wait(2100);
+        write(file.append_to(Gio.FileCreateFlags.NONE, null), 1400);
+        const finalSize = GLib.format_size(4000);
+        await waitForCheck('tote partial: sustained growth shows the rate in the same row', () =>
+            progressRow() === row && row._tote.status.text.startsWith(`${finalSize} · `) &&
+            row._tote.status.text.endsWith('/s'), check);
+        await waitForCheck('tote partial: a stalled rate clears with the row and progress intact', () =>
+            progressRow() === row && row._tote.status.text === `${finalSize} · Downloading` &&
+            row._tote.bar.fraction === null && feature._partialDownloads.nextRead() === Infinity,
+        check, () => ({}), 6000);
 
         const geometrySettledBeforeMove = await waitForToteGeometry(feature);
         check('tote partial: display geometry settled before renaming', geometrySettledBeforeMove);
@@ -15423,7 +15444,9 @@ async function loginGridRev34(ext, check) {
             ];
             const rowTops = () => pageItems().filter((_, i) => i % columns === 0).map(item => greeterRect(avatarOf(item))[1]);
             const first = {controls: controls(), rows: rowTops()};
-            const firstMaxHeight = Math.max(...pageItems().map(item => slotSize(item).height));
+            const firstPageRowHeights = pageItems().slice(columns).map(item => slotSize(item).height);
+            const {y, height} = login._gridBounds;
+            const reservedRowHeight = y + height - slotSize(pageItems()[columns]).y;
             const frames = [];
             const settings = St.Settings.get();
             const animated = settings.enable_animations && settings.reducedMotion !== St.ReducedMotion.REDUCE;
@@ -15437,10 +15460,13 @@ async function loginGridRev34(ext, check) {
             }
             const second = {controls: controls(), rows: rowTops()};
             const tallHeight = slotSize(tallItem)?.height;
-            const otherHeights = pageItems().filter(item => item !== tallItem).map(item => slotSize(item).height);
-            check('login Rev 36: the tallest item starts on a page that has never mapped',
-                firstVisit && tallItem.mapped && tallHeight > Math.max(firstMaxHeight, ...otherHeights),
-                {firstVisit, tallHeight, firstMaxHeight, otherHeights});
+            const secondPageRowHeights = pageItems().slice(columns)
+                .filter(item => item !== tallItem).map(item => slotSize(item).height);
+            check('login Rev 36: the tallest second-row item starts on a page that has never mapped',
+                firstVisit && tallItem.mapped && tallHeight > Math.max(...firstPageRowHeights, ...secondPageRowHeights),
+                {firstVisit, tallHeight, firstPageRowHeights, secondPageRowHeights});
+            check('login Rev 36: the first page reserves the height of the unseen second-row item',
+                firstVisit && tallItem.mapped && reservedRowHeight === tallHeight, {reservedRowHeight, tallHeight});
             const stationary = rects => rects.every((rect, i) => rect.every((edge, j) => edge === first.controls[i][j]));
             check('login Rev 36: both arrows and the dots stay fixed on every frame of paging',
                 login._gridPage === 1 && prev.visible && next.visible && stationary(second.controls) &&
@@ -16360,9 +16386,16 @@ async function gdm(ext, check) {
             .filter(actor => actor.mapped && actor.reactive && actor.can_focus), check);
         a.grab_key_focus();
         await wait(300);
-        check('gdm: keyboard focus shows primary ring', a._userWidget._avatar.get_parent().style.includes(login.theme.palette.primary),
-            {style: a._userWidget._avatar.get_parent().style, primary: login.theme.palette.primary,
-                focused: a.has_key_focus()});
+        const ring = login._items.get(a)?.ring;
+        const ringNode = ring?.mapped ? ring.get_theme_node() : null;
+        const border = ringNode?.get_border_color(St.Side.TOP);
+        const primary = login.theme.palette.primary;
+        const focused = a.has_key_focus();
+        check('gdm: keyboard focus shows primary ring',
+            focused && ring?.opacity === 255 && ringNode?.get_border_width(St.Side.TOP) === 3 * s &&
+            border?.alpha === 255 && sameSheetRgb(border, primary),
+            {focused, mapped: ring?.mapped, opacity: ring?.opacity, primary,
+                color: border && [border.red, border.green, border.blue, border.alpha]});
         const {readGreeterTheme} = await import(`file://${ext.path}/lib/greeterTheme.js`);
         const fallback = readGreeterTheme(`${out}/missing-greeter-assets`);
         check('gdm: missing assets use neutral fallback', !fallback.exported && !fallback.wallpaper,

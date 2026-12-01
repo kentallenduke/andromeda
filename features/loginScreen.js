@@ -388,9 +388,13 @@ export class LoginScreen {
             this._loading = loading;
             this.queueSync();
         }, this);
-        dialog.connectObject('destroy', () => {
+        const queueGreeterTheme = () => this._queueGreeterTheme();
+        dialog._bannerView.connectObject('notify::mapped', queueGreeterTheme,
+            'transition-stopped::opacity', queueGreeterTheme, this);
+        dialog.connectObject('transitions-completed', queueGreeterTheme, 'destroy', () => {
             this.destroy(true);
             this._feature._dialogs.delete(dialog);
+            this._queueGreeterTheme();
         }, this);
         this._focus = new BouncerFocus(dialog, () => {
             if (!this._enabled || this._signingIn || this._returning)
@@ -1107,6 +1111,7 @@ export class LoginScreen {
             this._clearUsernameFade();
             this._cancelPagePaint();
             this._progress.remove_transition('value');
+            this._curtainSwiping = true;
             this._fromBouncer = this.page !== 'curtain';
             this.raiseCurtain(false);
             if (this.page === 'bouncer' && !this._sheetBannerReady) {
@@ -1120,12 +1125,14 @@ export class LoginScreen {
         }, 'update', (_tracker, progress) => {
             this._progress.value = progress;
         }, 'end', (_tracker, duration, progress) => {
+            this._curtainSwiping = false;
             if (progress) {
                 this._focusRaisedGrid();
-                easeCurtain(this._progress, 1, duration);
+                easeCurtain(this._progress, 1, duration, () => this._queueGreeterTheme());
             } else {
                 this.showCurtain(true, duration);
             }
+            this._queueGreeterTheme();
         }, this);
         const gridActor = swipeActor('_gridSwipeScrollId', event => {
             if (this._gridSwipe._scrollGesture._began)
@@ -1378,6 +1385,7 @@ export class LoginScreen {
                 global.stage.disconnect(this._pagePaint);
                 this._pagePaint = 0;
                 start();
+                this._queueGreeterTheme();
             });
             global.stage.queue_redraw();
             return GLib.SOURCE_REMOVE;
@@ -1396,7 +1404,7 @@ export class LoginScreen {
                 this._syncBackdrop();
             }
             this._focusRaisedGrid();
-            easeCurtain(this._progress, 1, TO_BOUNCER_TIME);
+            easeCurtain(this._progress, 1, TO_BOUNCER_TIME, () => this._queueGreeterTheme());
         });
     }
 
@@ -1603,6 +1611,29 @@ export class LoginScreen {
         return greeterSceneUid(user, this._userThemesAllowed());
     }
 
+    get greeterShellTheme() {
+        return this._scene?.shellTheme ?? null;
+    }
+
+    get greeterThemePrefetch() {
+        return this._themePrefetch ?? [];
+    }
+
+    get greeterThemeMotion() {
+        const banner = this.dialog._bannerView;
+        return !!(this._sceneChange || this._userTransition || this._pageSlide || this._pageIdle ||
+            this._pagePaint || this._panelInkPaint || this._returning || this._curtainSwiping || this._signingIn ||
+            this._usernameFade ||
+            this._progress.get_transition('value') || this._sheetTint.get_transition('value') ||
+            this._sheetDim.get_transition('value') || this.dialog.get_transition('opacity') ||
+            (banner.mapped && banner.get_transition('opacity')) ||
+            [...this._items.values()].some(({ring}) => ring.get_transition('opacity')));
+    }
+
+    _queueGreeterTheme() {
+        this._feature._extension?._features?.get('dynamic-color')?.queueGreeterTheme();
+    }
+
     _prefetchGreeterScenes() {
         if (!this._scenes || !this._enabled || this._signingIn)
             return;
@@ -1616,9 +1647,14 @@ export class LoginScreen {
             .find(candidate => candidate !== null && candidate !== current && uids.includes(candidate));
         const recent = uids.includes(this._lastPickedUid) && this._lastPickedUid !== current ? this._lastPickedUid : null;
         this._scenes.prefetch(preselected, uids, current, priority ?? recent);
+        const warm = priority ?? recent ?? uids.find(candidate => candidate !== null && candidate !== current);
+        this._themePrefetch = [preselected, warm].map(candidate => {
+            const artwork = this._scenes.lookup(candidate);
+            return artwork?.sameAsShared ? null : artwork?.theme;
+        });
+        this._queueGreeterTheme();
         if (!page.length || this._userTransition || this._sceneChange)
             return;
-        const warm = priority ?? recent ?? uids.find(candidate => candidate !== null && candidate !== current);
         if (warm !== undefined && this._scenes.lookup(warm) !== undefined)
             this._warmGreeterScene(warm, this._scenes.lookup(warm));
         else if (this._preparedScene?.uid !== warm)
@@ -1716,6 +1752,7 @@ export class LoginScreen {
             if (!current() || !artwork)
                 return;
             if (artwork.sameAsShared) {
+                // The shared texture uses the device Shell theme, including when the card has user ink.
                 if (!this._sharedBackdrop?.content)
                     await this._wallpaperLoad?.ready;
                 if (current() && this._sharedBackdrop?.content)
@@ -1723,7 +1760,7 @@ export class LoginScreen {
                 return;
             }
             if (this._scene?.source?.identity === artwork.identity && this._scene.resolution === this._sceneResolution) {
-                warm.scene = {...this._scene, uid, palette: artwork.palette};
+                warm.scene = {...this._scene, uid, palette: artwork.palette, shellTheme: artwork.theme};
                 return;
             }
             if (!await this._waitForScenePaint(warm) || !current())
@@ -1736,7 +1773,7 @@ export class LoginScreen {
             const ready = this._noBlur || (await Promise.all(this._sceneBlurEffects()
                 .map(effect => effect.whenSourceReady(source)))).every(Boolean);
             if (ready && current())
-                warm.scene = {uid, palette: artwork.palette, pixbuf: pixbufFromImage(artwork.image),
+                warm.scene = {uid, palette: artwork.palette, shellTheme: artwork.theme, pixbuf: pixbufFromImage(artwork.image),
                     resolution: this._sceneResolution, source};
         })().catch(error => {
             if (current())
@@ -1904,8 +1941,10 @@ export class LoginScreen {
             for (const actor of this._panelContrast ?? [])
                 actor.opacity = 0;
         }
-        if (this._enabled)
+        if (this._enabled) {
             this._syncSceneInk();
+            this._queueGreeterTheme();
+        }
     }
 
     _syncPanelContrast() {
@@ -2163,7 +2202,8 @@ export class LoginScreen {
         for (const [adjustment, showing] of [[this._sheetTint, sheet], [this._sheetDim, !sheet]]) {
             adjustment.remove_transition('value');
             if (duration)
-                easeAdjustment(adjustment, +showing, {duration, animationRequired: true},
+                easeAdjustment(adjustment, +showing, {duration, animationRequired: true,
+                    onStopped: () => this._queueGreeterTheme()},
                     showing ? STANDARD_DECELERATE : STANDARD_ACCELERATE);
             else
                 adjustment.value = +showing;
@@ -2559,7 +2599,8 @@ export class LoginScreen {
                 return;
             ringOpacity = opacity;
             if (motionEnabled()) {
-                easeActor(ring, {opacity, duration: 120}, opacity ? STANDARD_DECELERATE : STANDARD_ACCELERATE);
+                easeActor(ring, {opacity, duration: 120, onStopped: () => this._queueGreeterTheme()},
+                    opacity ? STANDARD_DECELERATE : STANDARD_ACCELERATE);
             } else {
                 ring.remove_transition('opacity');
                 ring.opacity = opacity;
@@ -2720,6 +2761,7 @@ export class LoginScreen {
         if (!fade)
             return;
         this._usernameFade = null;
+        this._queueGreeterTheme();
         if (!fade.actor)
             return;
         if (fade.forcedEntryVisible)
@@ -2937,7 +2979,7 @@ export class LoginScreen {
             else
                 delete target[name];
         }
-        for (const actor of [dialog, this._grid, prompt, prompt._entryArea, prompt._mainBox, prompt._message,
+        for (const actor of [dialog, dialog._bannerView, this._grid, prompt, prompt._entryArea, prompt._mainBox, prompt._message,
             prompt._authButton, prompt._authList, prompt._webLoginDialog,
             prompt._nextButton, prompt.cancelButton, dialog._authMenuButton, dialog._authMenuButton._menu.actor,
             ...this._items.keys(),

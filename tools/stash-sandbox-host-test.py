@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST = ROOT / "browser" / "stash-sandbox-host.py"
@@ -66,8 +67,32 @@ def check_validation():
     }]
     browser_for = host["browser_for"]
     assert browser_for([], "org.mozilla.firefox") == ("Firefox", ".part")
+    assert browser_for(["/path/manifest.json", "andromeda-stash@kentallenduke.github.io"], None) == ("Firefox", ".part")
+    assert browser_for([], "org.chromium.Chromium") == ("Chromium", ".crdownload")
     assert browser_for(["/path/manifest.json", "addon@example.test"], None) == ("Browser", ".part")
     assert browser_for(["chrome-extension://example/"], None) == ("Browser", ".crdownload")
+
+
+def check_sources():
+    class InspectSource(Exception):
+        pass
+
+    def inspect(_bus, source, label, suffix, _owner):
+        assert (source, label, suffix) == (expected, browser, extension)
+        raise InspectSource
+
+    run = host["run"]
+    for app, browser, extension, mode in (
+        (None, "Firefox", ".part", "host"),
+        ("org.mozilla.firefox", "Firefox", ".part", "flatpak"),
+        ("org.chromium.Chromium", "Chromium", ".crdownload", "flatpak"),
+    ):
+        expected = f"{browser}:{mode}:{os.getpid()}"
+        args = [str(HOST), "/path/manifest.json", "andromeda-stash@kentallenduke.github.io"] if not app else [str(HOST)]
+        with patch.dict(os.environ, {"FLATPAK_ID": app} if app else {}, clear=True), patch.object(sys, "argv", args), \
+                patch.object(bus.Bus, "connect") as connect, patch.dict(run.__globals__, {"StashHost": inspect}):
+            connect.return_value.request.return_value = (":1.1",)
+            fails(InspectSource, run)
 
 
 def decode(frame):
@@ -375,6 +400,7 @@ def check_live():
 
 check_framing()
 check_validation()
+check_sources()
 check_wire()
 check_auth_and_replies()
 check_pacing_and_replay()

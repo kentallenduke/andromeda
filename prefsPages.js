@@ -1291,7 +1291,8 @@ export class PreferencesPages {
                 if (result.packageOwned) {
                     body += result.removeCommand === 'dnf'
                         ? '\n\nTo delete its files, run: sudo dnf remove andromeda'
-                        : '\n\nTo delete its files, run: sudo ninja -C build uninstall in the folder you installed Andromeda from.';
+                        : '\n\nTo remove the installed files and restore system defaults, run these commands from the checkout.\n\n' +
+                          'sudo ninja -C build uninstall\nsudo glib-compile-schemas /usr/share/glib-2.0/schemas';
                 }
                 const done = new Adw.AlertDialog({heading: 'Andromeda is uninstalled', body});
                 done.add_response('later', 'Later');

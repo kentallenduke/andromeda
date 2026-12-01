@@ -430,6 +430,8 @@ class UpdateWorkerTest(unittest.TestCase):
         self.assertIn(['meson', ['compile', '-C', 'build'], ['building', 5], None], self.calls())
         self.assertIn(['pkexec', ['/usr/libexec/andromeda/andromeda-admin', 'install-update'],
                        ['installing', 95], None], self.calls())
+        self.assertTrue((self.root / '.local/state/andromeda/stock-wallpaper-set').is_file())
+        self.assertFalse(any(call[0] == 'gsettings' for call in self.calls()))
         self.assertEqual([call[1:3] for call in self.calls() if call[0] == 'systemctl'], [
             [['--user', 'daemon-reload'], ['installing', 99]],
             [['--user', 'try-restart', 'andromeda-connectd.service'], ['installing', 99]]])

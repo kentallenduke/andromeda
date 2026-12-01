@@ -1850,3 +1850,8 @@ Checks (`tools/desktop-test.js`): the existing ring checks keep passing with an 
 the current event where they mean keyboard focus; new checks: focus returned with a pointer event
 current (menu closed by a click) → ring hidden; with no current event → hidden; with a key event
 current → shown; `surfaceClick` secondary button → hidden.
+
+**Fix (2026-12-01).** Quick Note and note views use the widget definition lookup from
+`lib/widgetDefinitions.js`, keeping Clipboard and Media out of the greeter's static import graph.
+Desktop supplies the full registry and re-exports the lookup. Quick Note can still restore the
+single-cat copy limit before Desktop loads.

@@ -574,15 +574,17 @@ class ColumnsTest(unittest.TestCase):
         column.idle = 0
         column.path_name = column.pending_reveal = column.rename_names = None
         column.selecting = column.selection_dirty = False
-        column.selected_names = frozenset()
+        column.selected_names = column.user_names = frozenset()
+        column.model_changes = 0
+        column.created_name, column.created_timeout = None, 0
         column.directory_list = types.SimpleNamespace(loading=True, queries={}, infos={})
         column.filtered, column.sorted = (Mock(get_pending=Mock(return_value=0)) for _ in range(2))
         store = Gio.ListStore.new(Gio.FileInfo)
-        column.selection = columns.Gtk.MultiSelection(model=store)
         column.signals = callbacks.Signals()
+        column.selection = column._track_selection(store)
         column.signals.connect(column.selection, 'items-changed', column._queue_selection)
-        column.signals.connect(column.selection, 'selection-changed', column._user_selection_changed)
         self.addCleanup(column.signals.clear)
+        self.addCleanup(column._clear_created_folder)
         self.addCleanup(column.flush_selection)
         return column, store
 
@@ -1357,6 +1359,36 @@ class ColumnsTest(unittest.TestCase):
         self.assertIs(state.active, kept[-1])
         self.assertIsNone(state.reveal_offset)
 
+    def test_back_after_properties_in_two_ancestors_restores_the_full_chain(self):
+        state, _stack, path, sync = self._search_fixture()
+
+        def make_column(directory, state):
+            column = self._search_column(directory, state)
+            info = self._reveal_info('notes.txt')
+            column.operation_selection.return_value = ((info,), (directory.get_child('notes.txt'),), False)
+            return column
+
+        state.columns = [make_column(directory, state) for directory in path]
+        original_chain = list(state.columns)
+        state.columns[-1].selected.return_value = (self._reveal_info('saved'),)
+        state.navigation.open_location = Mock(return_value=True)
+        actions = self._column_actions(state)
+        with (patch.object(columns, '_Column', side_effect=make_column),
+              patch.object(actions, '_sync_view'), patch.object(actions, '_view_at', return_value=False),
+              patch.object(actions, 'stock_selection', return_value=('stock-name-in-B',))):
+            for column in reversed(state.columns[:2]):
+                state.column_focused(column)
+                actions.perform(column, 'properties')
+                self.assertTrue(sync(False, column.directory, loading=True))
+                self.assertEqual(state._directories(), path)
+
+            self.assertTrue(sync(False, path[1]))
+            self.assertEqual(state.history.direction, 'back')
+            self.assertEqual(state.columns, original_chain)
+            self.assertIs(state.active, state.columns[0])
+            self.assertEqual(state.reveal_offset, 240)
+            state.columns[-1].reveal.assert_called_once_with(path[-1], ('saved',), None, keep_chain=True)
+
     def test_search_snapshot_has_priority_over_column_history(self):
         state, _stack, path, sync = self._search_fixture()
         with patch.object(columns, '_Column', side_effect=self._search_column):
@@ -1834,13 +1866,14 @@ class ColumnsTest(unittest.TestCase):
         preview._set_hero, preview._title, preview._information, preview._label = Mock(), Mock(), Mock(), Mock()
         file = Mock(spec=Gio.File, query_info_finish=Mock(return_value=info), get_uri=shown_file.get_uri)
         with (patch.multiple(columns.Gtk, Image=Mock(), Button=Mock()),
-              patch.object(Gio.AppInfo, 'get_default_for_type', return_value=None),
-              patch.object(Gio.AppInfo, 'launch_default_for_uri_async') as launch):
+              patch.object(Gio.AppInfo, 'get_default_for_type', return_value=None)):
             preview._file_info(file, Mock(), (preview.token, 1))
             button, signal, clicked, *args = preview._signals.connect.call_args.args
             self.assertEqual(signal, 'clicked')
             clicked(button, *args)
-        launch.assert_called_once_with(shown_file.get_uri(), ANY, None, state._launched)
+        previewed_column, to_open, selected = state.actions.open_files.call_args.args
+        self.assertIs(previewed_column, restored)
+        self.assertEqual([child.get_uri() for child in (*to_open, *selected)], [shown_file.get_uri()] * 2)
         self.assertIs(state.active, state.columns[1])
 
     def test_search_snapshot_is_discarded_on_another_location_or_after_one_use(self):
@@ -2016,9 +2049,798 @@ class ColumnsTest(unittest.TestCase):
         opened.assert_called_once_with(pending)
 
     def _column_actions(self, slot):
-        with patch.object(columns.Gtk, 'Box'), patch.object(columns.Gtk, 'Button'):
+        with patch.object(columns.Gtk, 'Box'), patch.object(columns.Gtk, 'Button', side_effect=lambda **_: Mock()):
             slot.actions = column_actions.ColumnActions(slot, slot.page, slot.strip)
         return slot.actions
+
+    def test_file_clipboard_payloads(self):
+        first = Gio.File.new_for_path('/tmp/Cut file')
+        second = Gio.File.new_for_uri('smb://server/share/folder')
+        uris = first.get_uri(), second.get_uri()
+        cut = column_operations.clipboard_payload([first, second, first], True).get_data()
+        copy = column_operations.clipboard_payload([first, second], False).get_data()
+        for payload, expected in (
+            (cut, ('cut', uris)),
+            (cut.replace(b'\n', b'\r\n') + b'\r\n', ('cut', uris)),
+            (copy, ('copy', uris)),
+            (b'cut\nfile://localhost/tmp/%63\nfile:///tmp/c', ('cut', ('file:///tmp/c',))),
+            (b'', None),
+            (b'cut\n', None),
+            (b'junk\nfile:///tmp/Cut%20file', None),
+            (b'cut\nnot a URI\nfile:///tmp/bad%xy\nfile:///tmp/a\x00b', None),
+            (b'cut\n\xff', None),
+        ):
+            with self.subTest(payload=payload):
+                self.assertEqual(column_operations.parse_clipboard_payload(payload), expected)
+
+    def _clipboard_fixture(self):
+        slot = columns.ColumnSlot(Mock(), Mock(), Mock())
+        self.addCleanup(slot.stop)
+        clipboard = Mock(spec=Gdk.Clipboard)
+        clipboard.is_local.return_value = False
+        mime_type = column_operations._CLIPBOARD_MIME
+        clipboard.get_formats.return_value = Gdk.ContentFormats.new([mime_type])
+        clipboard.read_finish.side_effect = lambda payload: (
+            Gio.MemoryInputStream.new_from_bytes(GLib.Bytes.new(payload)), mime_type)
+
+        def changed():
+            slot._clipboard_changed(clipboard)
+            formats, _priority, token, callback, data = clipboard.read_async.call_args.args
+            self.assertEqual(formats, [mime_type])
+            self.assertIs(data, token)
+            return token, callback
+
+        return slot, clipboard, changed
+
+    def test_clipboard_uses_only_the_latest_read(self):
+        slot, clipboard, changed = self._clipboard_fixture()
+        old_token, old_opened = changed()
+        old_timeout = slot.clipboard_timeout
+        with patch.object(slot, '_clipboard_read_done') as done:
+            old_opened(clipboard, b'cut\nfile:///tmp/old', old_token)
+            wait_for(lambda: done.called)
+        new_token, new_opened = changed()
+        self.assertTrue(old_token.is_cancelled())
+        self.assertIsNone(GLib.MainContext.default().find_source_by_id(old_timeout))
+        new_timeout = slot.clipboard_timeout
+        new_opened(clipboard, b'cut\nfile:///tmp/new', new_token)
+        wait_for(lambda: slot.clipboard_read is None)
+        slot._clipboard_read_done(*done.call_args.args)
+        self.assertEqual(slot.cut_uris, {'file:///tmp/new'})
+        self.assertIsNone(GLib.MainContext.default().find_source_by_id(new_timeout))
+
+    def test_local_clipboard_reads_a_mime_provider(self):
+        slot = columns.ColumnSlot(Mock(), Mock(), Mock())
+        self.addCleanup(slot.stop)
+        payload = GLib.Bytes.new(b'cut\nfile://localhost/tmp/%63')
+        provider = Gdk.ContentProvider.new_for_bytes(column_operations._CLIPBOARD_MIME, payload)
+        clipboard = Gdk.Clipboard()
+        self.assertTrue(clipboard.set_content(provider))
+        with patch.object(Gdk.Clipboard, 'read_async') as pipe:
+            slot._clipboard_changed(clipboard)
+            wait_for(lambda: slot.clipboard_read is None)
+            pipe.assert_not_called()
+        self.assertEqual(slot.cut_uris, {'file:///tmp/c'})
+        self.assertEqual(slot.clipboard_timeout, 0)
+
+    def test_local_clipboard_serializes_a_typed_provider_into_memory(self):
+        class CutValue(GObject.Object):
+            pass
+
+        mime = column_operations._CLIPBOARD_MIME
+        payload = b'cut\n' + b'file:///tmp/c\n' * 16384
+
+        def serialize(serializer):
+            value = serializer.get_value()
+            self.assertIsInstance(value, CutValue)
+            serializer.get_output_stream().write_all(payload, serializer.get_cancellable())
+            serializer.return_success()
+
+        Gdk.content_register_serializer(CutValue, mime, serialize)
+        slot = columns.ColumnSlot(Mock(), Mock(), Mock())
+        self.addCleanup(slot.stop)
+        clipboard = Gdk.Clipboard()
+        provider = Gdk.ContentProvider.new_for_value(GObject.Value(CutValue, CutValue()))
+        self.assertTrue(clipboard.set_content(provider))
+        self.assertFalse(provider.ref_formats().contain_mime_type(mime))
+        with patch.object(Gdk.Clipboard, 'read_async') as pipe:
+            slot._clipboard_changed(clipboard)
+            wait_for(lambda: slot.clipboard_read is None)
+            pipe.assert_not_called()
+        self.assertEqual(slot.cut_uris, {'file:///tmp/c'})
+
+    def test_stalled_clipboard_clears_scissors_immediately_and_expires(self):
+        slot, clipboard, changed = self._clipboard_fixture()
+        slot._set_cut_uris(frozenset({'file:///tmp/old'}))
+        with patch.object(columns, '_CLIPBOARD_TIMEOUT_MS', 1):
+            token, opened = changed()
+        source = slot.clipboard_timeout
+        self.assertFalse(slot.cut_uris)
+        self.assertIsNotNone(GLib.MainContext.default().find_source_by_id(source))
+        wait_for(token.is_cancelled)
+        self.assertIsNone(slot.clipboard_read)
+        self.assertEqual(slot.clipboard_timeout, 0)
+        self.assertIsNone(GLib.MainContext.default().find_source_by_id(source))
+        opened(clipboard, b'cut\nfile:///tmp/late', token)
+        self.assertFalse(slot.cut_uris)
+
+    def test_clipboard_read_error_and_other_formats_clear_cut(self):
+        slot, clipboard, changed = self._clipboard_fixture()
+        uri = 'file:///tmp/cut'
+        slot._set_cut_uris(frozenset({uri}))
+        token, opened = changed()
+        clipboard.read_finish.side_effect = GLib.Error('Unable to read clipboard')
+        opened(clipboard, None, token)
+        self.assertFalse(slot.cut_uris)
+        self.assertIsNone(slot.clipboard_read)
+
+        slot._set_cut_uris(frozenset({uri}))
+        token, opened = changed()
+        clipboard.get_formats.return_value = Gdk.ContentFormats.new(['text/plain'])
+        slot._clipboard_changed(clipboard)
+        self.assertTrue(token.is_cancelled())
+        self.assertFalse(slot.cut_uris)
+        self.assertIsNone(slot.clipboard_read)
+        self.assertEqual(clipboard.read_async.call_count, 2)
+
+    def test_stop_cancels_pending_clipboard_read(self):
+        slot, clipboard, changed = self._clipboard_fixture()
+        token, opened = changed()
+        timeout = slot.clipboard_timeout
+        slot.stop()
+        self.assertTrue(token.is_cancelled())
+        self.assertIsNone(GLib.MainContext.default().find_source_by_id(timeout))
+        stream = Mock(spec=Gio.InputStream)
+        clipboard.read_finish.side_effect = None
+        clipboard.read_finish.return_value = stream, column_operations._CLIPBOARD_MIME
+        opened(clipboard, None, token)
+        stream.close_async.assert_called_once()
+        self.assertIsNone(slot.clipboard_read)
+        self.assertFalse(slot.cut_uris)
+
+    def test_cut_icons_update_bound_rows_across_columns(self):
+        slot = columns.ColumnSlot(Mock(), Mock(), Mock())
+
+        def make_column(path):
+            column = columns._Column.__new__(columns._Column)
+            column.slot, column.directory, column.rows = slot, Gio.File.new_for_path(path), {}
+            slot.columns.append(column)
+            return column
+
+        def bind(column, name, file_type, icon):
+            info = Gio.FileInfo()
+            info.set_name(name)
+            info.set_display_name(name)
+            info.set_file_type(file_type)
+            if icon is not None:
+                info.set_icon(icon)
+            image, arrow, drop = Mock(), Mock(), Mock()
+            row = Mock(get_first_child=Mock(return_value=image), get_last_child=Mock(return_value=arrow))
+            item = Mock(get_child=Mock(return_value=row), get_item=Mock(return_value=info))
+            column.rows[item] = [(row, drop, None)]
+            column._bind_row(None, item)
+            return image, arrow, drop
+
+        first, second = make_column('/tmp/first'), make_column('/tmp/second')
+        file_uri = first.directory.get_child('cut.txt').get_uri()
+        folder_uri = second.directory.get_child('folder').get_uri()
+        icon = Gio.ThemedIcon.new('text-plain')
+        file_image, _arrow, file_drop = bind(first, 'cut.txt', Gio.FileType.REGULAR, icon)
+        other_image, _arrow, _drop = bind(second, 'cut.txt', Gio.FileType.REGULAR, icon)
+        unbound = Mock(get_item=Mock(return_value=None))
+        second.rows[unbound] = []
+
+        slot._set_cut_uris(frozenset({file_uri, folder_uri}))
+        file_image.set_from_icon_name.assert_called_once_with('cut-symbolic')
+        file_image.update_property.assert_called_once_with([columns.Gtk.AccessibleProperty.LABEL], ['Cut'])
+        other_image.set_from_icon_name.assert_not_called()
+
+        folder_image, folder_arrow, folder_drop = bind(second, 'folder', Gio.FileType.DIRECTORY, None)
+        folder_image.set_from_icon_name.assert_called_once_with('cut-symbolic')
+        slot._set_cut_uris(frozenset())
+        self.assertEqual(file_image.set_from_gicon.call_args_list, [call(icon), call(icon)])
+        file_image.reset_property.assert_called_with(columns.Gtk.AccessibleProperty.LABEL)
+        other_image.set_from_gicon.assert_called_once_with(icon)
+        self.assertEqual(folder_image.set_from_gicon.call_args.args[0].get_names()[0], 'folder')
+        folder_image.reset_property.assert_called_once_with(columns.Gtk.AccessibleProperty.LABEL)
+        for image, name in ((file_image, 'cut.txt'), (other_image, 'cut.txt'), (folder_image, 'folder')):
+            image.get_next_sibling.return_value.set_label.assert_called_once_with(name)
+        file_drop.set_actions.assert_called_once_with(Gdk.DragAction(0))
+        folder_drop.set_actions.assert_called_once_with(Gdk.DragAction.COPY)
+        folder_arrow.set_visible.assert_called_once_with(True)
+        unbound.get_child.assert_not_called()
+
+    def _paste_fixture(self):
+        slot, first, window = self._focus_fixture()
+        first.directory = Gio.File.new_for_path('/tmp/first')
+        middle = Mock(directory=first.directory.get_child('middle'))
+        deepest = self._search_column(middle.directory.get_child('deepest'), slot)
+        slot.columns.extend((middle, deepest))
+        slot.navigation.confirmed = deepest.directory
+        slot.scroller = Mock()
+        slot.scroller.get_hadjustment.return_value.get_value.return_value = 0
+        for column in slot.columns:
+            column.operation_selection.return_value = ((), (), False)
+        actions = self._column_actions(slot)
+        self.addCleanup(actions.stop)
+        return slot, actions, window, first, middle, deepest
+
+    @staticmethod
+    def _change_reserved_clipboard(clipboard):
+        _, changed, *data = clipboard.connect.call_args.args
+        changed(clipboard, *data)
+
+    def test_paste_uses_the_active_or_menu_column_even_with_a_folder_selected(self):
+        slot, actions, _window, first, middle, deepest = self._paste_fixture()
+        first.operation_selection.return_value = ((), (middle.directory,), True)
+        slot.clipboard_has_files = True
+        payload = slot.clipboard_payload = ('copy', (deepest.directory.get_child('item').get_uri(),))
+        slot.operations = Mock()
+
+        with patch.object(slot.navigation, 'flush') as flush:
+            self.assertTrue(slot.operation_shortcut(slot.page, None, 'paste'))
+            slot.operations.paste.assert_called_once_with(payload, first.directory, on_sent=None)
+            actions.popup_column = middle
+            actions.actions['paste'].activate(None)
+            actions.close_popup()
+            wait_for(lambda: not actions.menu_idle)
+            self.assertEqual(slot.operations.paste.call_args_list,
+                             [call(payload, column.directory, on_sent=None) for column in (first, middle)])
+            flush.assert_not_called()
+
+    def test_background_paste_dispatches_after_gtk_closes_the_menu(self):
+        slot, actions, _window, _first, middle, deepest = self._paste_fixture()
+        slot.clipboard_has_files = True
+        payload = slot.clipboard_payload = ('copy', (deepest.directory.get_child('item').get_uri(),))
+        slot.operations = Mock()
+        popup = actions.popup = Mock(spec=columns.Gtk.PopoverMenu)
+        actions.popup_column = middle
+        self.assertFalse(actions.extension_actions)
+
+        # GtkModelButton emits closed before resolving its action through the parent menu.
+        actions._closed(popup)
+        actions.actions['paste'].activate(None)
+        wait_for(lambda: not (actions.close_idle or actions.menu_idle))
+
+        popup.unparent.assert_called_once_with()
+        slot.operations.paste.assert_called_once_with(payload, middle.directory, on_sent=None)
+
+    def test_paste_menu_uses_mime_for_another_column_and_stock_state_for_the_slot_folder(self):
+        slot, actions, window, _first, _middle, deepest = self._paste_fixture()
+        slot.slot = Mock(return_value=Mock(get_property=Mock(return_value=False)))
+        slot.operations = Mock()
+        actions.extras = Gio.Menu()
+        with (patch.object(actions, '_sync_view'), patch.object(actions, '_selection_actions', return_value=False),
+              patch.object(actions, '_view_at', return_value=True), patch.object(actions, '_sync_extras')):
+            probe = actions.probes['view.paste']
+            probe.get_sensitive.return_value = True
+            actions.sync()
+            self.assertFalse(actions.actions['paste'].get_enabled())
+            slot.operation_shortcut(slot.page, None, 'paste')
+            slot.operations.paste.assert_not_called()
+            window.activate_action.assert_not_called()
+            slot.clipboard_has_files = True
+            slot.clipboard_payload = ('copy', (deepest.directory.get_child('item').get_uri(),))
+            probe.get_sensitive.return_value = False
+            actions.sync()
+            self.assertTrue(actions.actions['paste'].get_enabled())
+
+            slot.active = deepest
+            actions.sync()
+            self.assertFalse(actions.actions['paste'].get_enabled())
+            slot.operation_shortcut(slot.page, None, 'paste')
+            window.activate_action.assert_not_called()
+            probe.get_sensitive.return_value = True
+            actions.sync()
+            self.assertTrue(actions.actions['paste'].get_enabled())
+            window.activate_action.assert_called_once_with('view.paste', None)
+            slot.operations.paste.assert_not_called()
+
+    def test_paste_waits_for_pending_cut_and_drops_a_read_superseded_by_another_clipboard(self):
+        slot, actions, _window, first, _middle, deepest = self._paste_fixture()
+        slot.operations = Mock()
+        write = actions.clipboard = Mock(pending=True, cancellable=Gio.Cancellable())
+        actions.perform(first, 'paste')
+        slot.operations.paste.assert_not_called()
+        slot.clipboard_revision += 1
+        slot.clipboard_has_files = True
+        slot.clipboard_read = Gio.Cancellable()
+        write.pending = False
+        actions._sync_deferred()
+        slot.operations.paste.assert_not_called()
+        payload = b'cut\n' + deepest.directory.get_child('item').get_uri().encode()
+        slot._finish_clipboard_read(slot.clipboard_read, payload)
+        actions._sync_deferred()
+        slot.operations.paste.assert_called_once_with(slot.clipboard_payload, first.directory, on_sent=ANY,
+                                                      on_failed=ANY)
+
+        slot.operations.reset_mock()
+        # The display clipboard reports the replacement to the reservation too.
+        self._change_reserved_clipboard(slot.page.get_clipboard())
+        slot.clipboard_revision += 1
+        slot.clipboard_payload = None
+        slot.clipboard_read = Gio.Cancellable()
+        actions.perform(first, 'paste')
+        slot.clipboard_revision += 1
+        slot._finish_clipboard_read(slot.clipboard_read, payload.replace(b'cut', b'copy'))
+        actions._sync_deferred()
+        slot.operations.paste.assert_not_called()
+
+    def test_explicit_paste_retries_failed_or_expired_clipboard_reads(self):
+        for expired in (False, True):
+            with self.subTest(expired=expired):
+                slot, actions, _window, first, _middle, deepest = self._paste_fixture()
+                slot.operations = Mock()
+                self.addCleanup(slot._cancel_clipboard_read)
+                clipboard = slot.page.get_clipboard.return_value
+                clipboard.is_local.return_value = False
+                mime = column_operations._CLIPBOARD_MIME
+                clipboard.get_formats.return_value = Gdk.ContentFormats.new([mime])
+                with patch.object(columns, '_CLIPBOARD_TIMEOUT_MS', 1):
+                    slot._clipboard_changed(clipboard)
+                old_read = slot.clipboard_read
+                if expired:
+                    wait_for(old_read.is_cancelled)
+                else:
+                    clipboard.read_finish.side_effect = GLib.Error('Unable to read clipboard')
+                    slot._clipboard_opened(clipboard, None, old_read)
+                self.assertIsNone(slot.clipboard_read)
+                revision = slot.clipboard_revision
+
+                actions.perform(first, 'paste')
+                formats, _priority, retry, opened, data = clipboard.read_async.call_args.args
+                self.assertEqual(clipboard.read_async.call_count, 2)
+                self.assertEqual(formats, [mime])
+                self.assertIs(retry, data)
+                self.assertIs(retry, slot.clipboard_read)
+                self.assertIsNot(retry, old_read)
+                self.assertFalse(retry.is_cancelled())
+                self.assertEqual(slot.clipboard_revision, revision)
+                uri = deepest.directory.get_child('retry').get_uri()
+                stream = Gio.MemoryInputStream.new_from_bytes(GLib.Bytes.new(f'copy\n{uri}'.encode()))
+                clipboard.read_finish.side_effect = None
+                clipboard.read_finish.return_value = stream, mime
+                opened(clipboard, None, retry)
+                wait_for(lambda: slot.clipboard_read is None)
+                actions._sync_column_paste()
+                slot.operations.paste.assert_called_once_with(('copy', (uri,)), first.directory, on_sent=None)
+
+    def test_cut_clipboard_clears_after_dbus_send_only_for_the_same_payload(self):
+        for replaced in (False, True):
+            with self.subTest(replaced=replaced):
+                slot, actions, window, first, _middle, deepest = self._paste_fixture()
+                surface = Mock(export_handle=Mock(return_value=True))
+                window.get_surface.return_value = surface
+                window.weak_ref.return_value = weakref.ref(window)
+                bus = window.get_application.return_value.get_dbus_connection.return_value
+                clipboard = slot.page.get_clipboard.return_value
+                uri = deepest.directory.get_child('item').get_uri()
+                slot.clipboard_has_files = True
+                slot.clipboard_payload = ('cut', (uri,))
+
+                with patch.object(column_operations, 'GdkWayland', types.SimpleNamespace(WaylandToplevel=Mock)):
+                    actions.perform(first, 'paste')
+                    bus.call.assert_not_called()
+                    clipboard.set_content.assert_not_called()
+                    if replaced:
+                        slot.clipboard_payload = ('copy', (uri,))
+                    surface.export_handle.call_args.args[0](surface, 'parent')
+                args = bus.call.call_args.args
+                self.assertEqual(args[3], 'MoveURIs')
+                self.assertEqual(args[4].unpack(), ([uri], first.directory.get_uri(), {'parent-handle': 'wayland:parent'}))
+                if replaced:
+                    clipboard.set_content.assert_not_called()
+                else:
+                    clipboard.set_content.assert_called_once_with(None)
+
+    def test_cut_is_reserved_as_soon_as_its_first_move_is_queued(self):
+        slot, actions, window, first, middle, deepest = self._paste_fixture()
+        surface = Mock(export_handle=Mock(return_value=True))
+        window.get_surface.return_value = surface
+        window.weak_ref.return_value = weakref.ref(window)
+        bus = window.get_application.return_value.get_dbus_connection.return_value
+        uri = deepest.directory.get_child('item').get_uri()
+        slot.clipboard_has_files = True
+        slot.clipboard_payload = ('cut', (uri,))
+        with patch.object(column_operations, 'GdkWayland', types.SimpleNamespace(WaylandToplevel=Mock)):
+            self.assertTrue(slot.operation_shortcut(slot.page, None, 'paste'))
+            slot.active = middle
+            self.assertTrue(slot.operation_shortcut(slot.page, None, 'paste'))
+            bus.call.assert_not_called()
+            surface.export_handle.call_args.args[0](surface, 'parent')
+        self.addCleanup(slot.operations.stop)
+        bus.call.assert_called_once()
+        self.assertEqual(bus.call.call_args.args[3], 'MoveURIs')
+        self.assertEqual(bus.call.call_args.args[4].unpack()[:2], ([uri], first.directory.get_uri()))
+
+    def test_paste_filters_recursive_sources_and_same_folder_moves(self):
+        destination = Gio.File.new_for_path('/tmp/parent/destination')
+        same_folder = destination.get_child('already here')
+        other_folder = destination.get_parent().get_child('elsewhere')
+        uris = [file.get_uri() for file in (destination.get_parent(), destination, same_folder, other_folder)]
+        operations = column_operations.FileOperations(Mock())
+        self.addCleanup(operations.stop)
+        sent = Mock()
+        with patch.object(operations, 'call') as dispatch:
+            operations.paste(('cut', uris[:-1]), destination, on_sent=sent)
+            dispatch.assert_not_called()
+            operations.paste(('cut', uris), destination, on_sent=sent)
+            operations.paste(('copy', uris), destination)
+            self.assertEqual(dispatch.call_args_list, [
+                call('MoveURIs', [uris[-1]], destination.get_uri(), on_sent=sent, on_failed=None),
+                call('CopyURIs', uris[-2:], destination.get_uri(), on_sent=None, on_failed=None),
+            ])
+
+    def test_clicking_a_paste_destination_keeps_the_deeper_columns_open(self):
+        slot, _actions, _window, first, middle, deepest = self._paste_fixture()
+        slot.clipboard_has_files = True
+        slot._sync_preview, slot._reveal = Mock(), Mock()
+        info = Gio.FileInfo()
+        info.set_file_type(Gio.FileType.REGULAR)
+        for column, selected in ((first, (info,)), (middle, ())):
+            slot.column_focused(column)
+            with patch.object(slot.navigation, 'request') as request:
+                slot.selection_changed(column, selected)
+            request.assert_not_called()
+            self.assertEqual(slot.columns, [first, middle, deepest])
+            self.assertIs(slot.active, column)
+
+    def test_model_changes_preserve_a_replaced_selection_and_never_navigate(self):
+        slot, _actions, _window, first, middle, deepest = self._paste_fixture()
+        column, store = self._reveal_column(slot, first.directory)
+        column.directory_list.loading = False
+        slot.columns = [column, middle, deepest]
+        slot.active = column
+        slot.selection_reveal_pending = False
+        slot._sync_preview = Mock()
+        original = self._reveal_info('overwrite.txt')
+        replacement = self._reveal_info('overwrite.txt')
+        other = self._reveal_info('unselected.txt')
+        store.splice(0, 0, [original, other])
+        column.selection.select_item(0, True)
+        column.flush_selection(navigate=False)
+
+        # A selection notification during model propagation is not user input.
+        column.signals.connect(column.selection, 'items-changed',
+                               lambda model, *_args: model.selection_changed(0, model.get_n_items()))
+        with patch.object(slot.navigation, 'request') as request:
+            store.splice(0, 1, [replacement])
+            self.assertFalse(column.selection_dirty)
+            column.flush_selection()
+            self.assertEqual(column.selected(), (replacement,))
+
+            store.remove(0)
+            column.flush_selection()
+            self.assertEqual(column.selected(), ())
+            self.assertEqual(slot.columns, [column, middle, deepest])
+            self.assertIs(slot.active, column)
+            request.assert_not_called()
+
+    def test_new_folder_shortcut_and_menu_target_the_invoking_column(self):
+        slot, actions, window, first, middle, deepest = self._paste_fixture()
+        slot.slot = Mock(return_value=Mock(get_property=Mock(return_value=False)))
+        slot.operations = Mock()
+        for column in (first, middle):
+            column.directory_list = types.SimpleNamespace(infos={'existing': object()})
+
+        with (patch.object(actions, '_name_popover') as popover, patch.object(actions, '_sync_view'),
+              patch.object(actions, '_selection_actions', return_value=False),
+              patch.object(actions, '_view_at', return_value=True)):
+            self.assertTrue(slot.operation_shortcut(slot.page, None, 'new-folder'))
+            actions.popup_column = middle
+            actions.actions['new-folder'].activate(None)
+            actions.close_popup()
+            wait_for(lambda: not actions.menu_idle)
+
+            self.assertEqual(popover.call_count, 2)
+            for invocation, column in zip(popover.call_args_list, (first, middle)):
+                self.assertEqual(invocation.args[:4], (column, column.widget, 'Untitled Folder', 'Create'))
+                self.assertEqual(invocation.kwargs, {'title': 'New Folder'})
+                submit, available = invocation.args[4:]
+                self.assertFalse(available('existing'))
+                self.assertTrue(available('Created folder'))
+                submit('Created folder')
+                args, kwargs = slot.operations.call.call_args
+                self.assertEqual(args, ('CreateFolder', column.directory.get_uri(), 'Created folder'))
+                column.select_created_folder.assert_not_called()
+                kwargs['on_sent']()
+                column.select_created_folder.assert_called_once_with('Created folder')
+
+            slot.active = deepest
+            self.assertTrue(slot.operation_shortcut(slot.page, None, 'new-folder'))
+            window.activate_action.assert_called_once_with('view.new-folder', None)
+
+    def test_new_folder_selection_waits_for_the_monitor_without_navigating(self):
+        slot, actions, _window, first, middle, deepest = self._paste_fixture()
+        column, store = self._reveal_column(slot, first.directory)
+        column.directory_list.loading = False
+        slot.columns = [column, middle, deepest]
+        slot.active = column
+        slot.selection_reveal_pending = False
+        slot.settings.get.return_value = False
+        slot._sync_preview = Mock()
+        store.append(self._reveal_info(middle.directory.get_basename(), Gio.FileType.DIRECTORY))
+        column.set_path(middle.directory)
+        folder = self._reveal_info('New folder', Gio.FileType.DIRECTORY)
+        with (patch.object(slot.navigation, 'request') as navigate, patch.object(actions, 'menu') as menu):
+            column._context_pressed(Mock(get_widget=Mock(return_value=column.widget)), 1, 4., 5., None)
+            menu.assert_called_once_with(column, column.widget, 4., 5.)
+            self.assertEqual(column.selected(), ())
+            column.select_created_folder(folder.get_name())
+            column.flush_selection()
+            self.assertEqual(column.selected(), ())
+            column.directory_list.infos[folder.get_name()] = folder
+            store.append(folder)
+            column.flush_selection()
+            self.assertEqual(column.selected(), (folder,))
+            self.assertEqual(column.created_timeout, 0)
+            self.assertEqual(slot.columns, [column, middle, deepest])
+            navigate.assert_not_called()
+
+    def test_properties_and_open_with_take_the_stock_view_to_the_invoking_selection(self):
+        for name, selected, expected in (
+            ('properties', True, 'view.properties'),
+            ('properties', False, 'view.current-directory-properties'),
+            ('open-with', True, 'view.open-with-other-application'),
+            ('open-with', False, 'view.open-current-directory-with-other-application'),
+        ):
+            with self.subTest(action=expected):
+                slot, actions, window, first, _middle, deepest = self._paste_fixture()
+                slot.slot = lambda: Mock(get_property=Mock(return_value=False))
+                slot.navigation.open_location = Mock(return_value=True)
+                bus = window.get_application.return_value.get_dbus_connection.return_value
+                files = (first.directory.get_child('one'), first.directory.get_child('two')) if selected else ()
+                first.operation_selection.return_value = ((), files, False)
+                store = Gio.ListStore.new(Gio.FileInfo)
+                for file in files:
+                    store.append(self._reveal_info(file.get_basename()))
+                actions.selection_model = model = columns.Gtk.MultiSelection(model=store)
+                actions.probes[expected].get_sensitive.return_value = True
+                with (patch.object(actions, '_sync_view'),
+                      patch.object(actions, '_view_at', side_effect=lambda location: location.equal(
+                          slot.navigation.confirmed)),
+                      patch.object(column_operations, 'stock_item_uri', side_effect=lambda info:
+                                   first.directory.get_child(info.get_name()).get_uri()),
+                      patch.object(column_actions, '_DEFERRED_TIMEOUT_MS', 10),
+                      patch.object(columns.Gtk.AppChooserDialog, 'new') as chooser):
+                    actions.perform(first, name)
+                    # Only an action the user picked moves the stock view, and it keeps the chain.
+                    slot.navigation.open_location.assert_called_once_with(first.directory)
+                    self.assertEqual(slot.columns[-1], deepest)
+                    # A slow folder is not a reason to drop Properties or Open With.
+                    self.assertFalse(actions.deferred_timeout)
+                    waited = []
+                    GLib.timeout_add(40, lambda: waited.append(True))
+                    wait_for(lambda: waited)
+                    window.activate_action.assert_not_called()
+                    self.assertTrue(slot.navigation.observe(first.directory))
+                    actions.sync()
+                    window.activate_action.assert_called_once_with(expected, None)
+                    self.assertEqual(model.get_selection().get_size(), len(files))
+                    self.assertIsNone(actions.deferred)
+                    # FileManager1.ShowItemProperties leaks an application hold in Files 51.1.
+                    bus.call.assert_not_called()
+                    chooser.assert_not_called()
+
+    def test_a_selected_folder_uses_current_directory_actions_only_where_the_slot_shows_it(self):
+        slot, actions, window, first, middle, deepest = self._paste_fixture()
+        slot.slot = lambda: Mock(get_property=Mock(return_value=False))
+        slot.navigation.open_location = Mock(return_value=True)
+        slot.active = middle
+        middle.operation_selection.return_value = ((), (deepest.directory,), True)
+        actions.selection_model = columns.Gtk.MultiSelection(model=Gio.ListStore.new(Gio.FileInfo))
+        actions.probes['view.current-directory-properties'].get_sensitive.return_value = True
+        with (patch.object(actions, '_sync_view'),
+              patch.object(actions, '_view_at', side_effect=lambda location: location.equal(
+                  slot.navigation.confirmed))):
+            actions.perform(middle, 'properties')
+        slot.navigation.open_location.assert_not_called()
+        window.activate_action.assert_called_once_with('view.current-directory-properties', None)
+
+        # With the slot deeper than the folder, the folder is a row in its parent.
+        first.operation_selection.return_value = ((), (middle.directory,), True)
+        slot.active = first
+        with patch.object(actions, '_sync_view'), patch.object(actions, '_view_at', return_value=False):
+            actions.perform(first, 'properties')
+        slot.navigation.open_location.assert_called_once_with(first.directory)
+        self.assertEqual((actions.deferred.name, actions.deferred.uris),
+                         ('view.properties', (middle.directory.get_uri(),)))
+
+    def test_context_menu_never_navigates_and_offers_stock_rows_from_the_selection(self):
+        slot, actions, _window, first, _middle, deepest = self._paste_fixture()
+        slot.slot = lambda: Mock(get_property=Mock(return_value=None))
+        slot.navigation.open_location = Mock(return_value=True)
+        first.is_folder.side_effect = columns._is_folder
+        anchor = self._widget(columns.Gtk.Widget, slot.page)
+
+        def info(name, kind, file_type=Gio.FileType.REGULAR):
+            result = self._reveal_info(name, file_type)
+            result.set_attribute_string('standard::fast-content-type', kind)
+            return result
+
+        def offered(*infos):
+            first.operation_selection.return_value = (
+                infos, tuple(first.directory.get_child(item.get_name()) for item in infos), False)
+            with (patch.object(actions, '_sync_view'), patch.object(actions, '_view_at', return_value=False),
+                  patch.object(columns.Gtk.PopoverMenu, 'new_from_model'),
+                  patch.object(column_actions, 'place_item_menu'),
+                  patch.object(extension_items, 'selection_menu', return_value=None),
+                  patch.object(column_operations, 'GnomeAutoar',
+                               Mock(check_mime_type_supported=lambda kind: kind == 'application/zip')),
+                  patch.object(Gio.AppInfo, 'get_default_for_type', return_value=None)):
+                actions.menu(first, anchor, 0, 0)
+                rows = {name for name in column_actions._STOCK_ACTIONS if actions.actions[name].get_enabled()}
+                actions.close_popup()
+            return rows
+
+        transfer = {'move-to', 'copy-to', 'compress'}
+        self.assertEqual(offered(info('notes.txt', 'text/plain')), transfer)
+        self.assertEqual(offered(info('archive.zip', 'application/zip')), transfer | {'extract-here', 'extract-to'})
+        self.assertEqual(offered(info('photo.png', 'image/png')), transfer | {'set-as-wallpaper'})
+        self.assertEqual(offered(info('folder', 'inode/directory', Gio.FileType.DIRECTORY)), transfer)
+        self.assertEqual(offered(info('archive.zip', 'application/zip'), info('notes.txt', 'text/plain')), transfer)
+        self.assertEqual(offered(), set())
+        slot.navigation.open_location.assert_not_called()
+        self.assertIsNone(slot.navigation.target)
+        self.assertEqual(slot.navigation.confirmed, deepest.directory)
+
+    def test_offered_stock_rows_follow_files_rules(self):
+        rows = column_operations.offered_stock_rows
+        files = Mock(get_id=Mock(return_value='org.gnome.Nautilus.desktop'))
+        autoar = Mock(check_mime_type_supported=lambda kind: kind == 'application/zip')
+        with (patch.object(column_operations, 'GnomeAutoar', autoar),
+              patch.object(Gio.AppInfo, 'get_default_for_type', return_value=files)):
+            # Files hides Extract Here when Open already extracts.
+            self.assertEqual(rows(('application/zip',), False), {'move-to', 'copy-to', 'compress', 'extract-to'})
+        self.assertEqual(rows((), False), frozenset())
+        self.assertEqual(rows((None, 'image/png'), False), {'move-to', 'copy-to', 'compress'})
+
+    def test_trash_hides_transfers_and_compress_but_keeps_applicable_file_actions(self):
+        rows = column_operations.offered_stock_rows
+        autoar = Mock(check_mime_type_supported=lambda kind: kind == 'application/zip')
+        with (patch.object(column_operations, 'GnomeAutoar', autoar),
+              patch.object(Gio.AppInfo, 'get_default_for_type', return_value=None)):
+            self.assertEqual(rows(('application/zip',), True), {'extract-here', 'extract-to'})
+            self.assertEqual(rows(('image/png',), True), {'set-as-wallpaper'})
+            self.assertEqual(rows(('text/plain',), True), set())
+
+    def test_archive_rows_are_hidden_without_the_autoar_typelib(self):
+        with patch.object(column_operations, 'GnomeAutoar', None):
+            for trash, expected in ((False, {'move-to', 'copy-to', 'compress'}), (True, set())):
+                with self.subTest(trash=trash):
+                    self.assertEqual(column_operations.offered_stock_rows(('application/zip',), trash), expected)
+
+    def test_open_keeps_a_waiting_column_paste_and_teardown_drops_both(self):
+        slot, actions, _window, first, _middle, deepest = self._paste_fixture()
+        slot.slot = lambda: Mock(get_property=Mock(return_value=False))
+        slot.navigation.open_location = Mock(return_value=True)
+        slot.operations = Mock()
+        slot.clipboard_has_files = True
+        slot.clipboard_read = Gio.Cancellable()
+        actions.perform(first, 'paste')
+        self.assertIsNotNone(actions.column_paste)
+        info = self._reveal_info('notes.txt')
+        slot.active = deepest
+        deepest.is_folder.side_effect = columns._is_folder
+        deepest.operation_selection.return_value = ((info,), (deepest.directory.get_child('notes.txt'),), False)
+        with patch.object(actions, '_sync_view'), patch.object(actions, '_view_at', return_value=False):
+            actions.perform(deepest, 'open')
+            self.assertEqual(actions.deferred.name, 'view.open-with-default-application')
+            self.assertEqual(actions.column_paste[0], first)
+            payload = slot.clipboard_payload = ('copy', (deepest.directory.get_child('item').get_uri(),))
+            slot.clipboard_read = None
+            actions.sync()
+            slot.operations.paste.assert_called_once_with(payload, first.directory, on_sent=None)
+            self.assertIsNotNone(actions.deferred)
+
+            slot.clipboard_read = Gio.Cancellable()
+            actions.perform(first, 'paste')
+            actions.suspend(keep_clipboard=True)
+        self.assertIsNone(actions.deferred)
+        self.assertIsNone(actions.column_paste)
+        self.assertFalse(actions.deferred_timeout)
+
+    def test_one_cut_moves_once_across_tabs_and_a_dropped_move_frees_it(self):
+        clipboard = Mock()
+        tabs = []
+        for _tab in range(2):
+            slot, actions, window, first, _middle, deepest = self._paste_fixture()
+            slot.page.get_clipboard.return_value = clipboard
+            surface = Mock(export_handle=Mock(return_value=True))
+            window.get_surface.return_value = surface
+            window.weak_ref.return_value = weakref.ref(window)
+            slot.clipboard_has_files = True
+            slot.clipboard_payload = ('cut', (deepest.directory.get_child('item').get_uri(),))
+            tabs.append((slot, actions, window, first, surface))
+        (slot, actions, window, first, surface), (other_slot, other_actions, other_window, other_first, _) = tabs
+        bus = window.get_application.return_value.get_dbus_connection.return_value
+        other_bus = other_window.get_application.return_value.get_dbus_connection.return_value
+
+        with patch.object(column_operations, 'GdkWayland', types.SimpleNamespace(WaylandToplevel=Mock)):
+            actions.perform(first, 'paste')
+            self.addCleanup(self._change_reserved_clipboard, clipboard)
+            self.assertTrue(column_operations.cut_reserved(clipboard))
+            self.assertEqual(clipboard.connect.call_count, 1)
+            other_actions.perform(other_first, 'paste')
+            self.assertIsNone(other_slot.operations)
+
+            # The window closed before its handle arrived, so the move was never sent.
+            slot.operations.stop()
+            self.assertFalse(column_operations.cut_reserved(clipboard))
+            clipboard.disconnect.assert_called_once_with(clipboard.connect.return_value)
+            other_actions.perform(other_first, 'paste')
+            self.addCleanup(other_slot.operations.stop)
+            self.assertTrue(column_operations.cut_reserved(clipboard))
+            other_window.get_surface.return_value.export_handle.call_args.args[0](
+                other_window.get_surface.return_value, 'parent')
+        bus.call.assert_not_called()
+        other_bus.call.assert_called_once()
+        self.assertEqual(other_bus.call.call_args.args[3], 'MoveURIs')
+        # Sending clears the cut, and the display clipboard's change ends the reservation.
+        clipboard.set_content.assert_called_once_with(None)
+        self._change_reserved_clipboard(clipboard)
+        self.assertFalse(column_operations.cut_reserved(clipboard))
+
+    def test_dropped_paste_cannot_release_the_next_cut_reservation(self):
+        slot, actions, _window, first, middle, deepest = self._paste_fixture()
+        clipboard = slot.page.get_clipboard.return_value
+        slot.operations = Mock(paste=Mock(return_value=True))
+        slot.clipboard_has_files = True
+        slot.clipboard_payload = ('cut', (deepest.directory.get_child('old').get_uri(),))
+        actions.perform(first, 'paste')
+        old_failed = slot.operations.paste.call_args.kwargs['on_failed']
+        self._change_reserved_clipboard(clipboard)
+        slot.clipboard_revision += 1
+        slot.clipboard_payload = ('cut', (deepest.directory.get_child('new').get_uri(),))
+        actions.perform(middle, 'paste')
+        self.addCleanup(self._change_reserved_clipboard, clipboard)
+        new_failed = slot.operations.paste.call_args.kwargs['on_failed']
+
+        old_failed()
+        self.assertTrue(column_operations.cut_reserved(clipboard))
+        actions.perform(first, 'paste')
+        self.assertEqual(slot.operations.paste.call_count, 2)
+        new_failed()
+        self.assertFalse(column_operations.cut_reserved(clipboard))
+
+    def test_deferred_stock_paste_shares_the_cut_reservation_across_tabs(self):
+        for cross_column_first in (True, False):
+            with self.subTest(cross_column_first=cross_column_first):
+                slot, actions, window, _first, _middle, deepest = self._paste_fixture()
+                other, other_actions, _other_window, other_first, _other_middle, _other_deepest = self._paste_fixture()
+                clipboard = slot.page.get_clipboard.return_value
+                other.page.get_clipboard.return_value = clipboard
+                slot.clipboard_payload = other.clipboard_payload = ('cut', (deepest.directory.get_child('item').get_uri(),))
+                slot.clipboard_has_files = other.clipboard_has_files = True
+                slot.slot = Mock(return_value=Mock(get_property=Mock(return_value=False)))
+                other.operations = Mock(paste=Mock(return_value=True))
+                probe = actions.probes['view.paste']
+                probe.get_sensitive.return_value = False
+
+                def activate(_name, _parameter):
+                    self.assertTrue(column_operations.cut_reserved(clipboard))
+                    other_actions.perform(other_first, 'paste')
+                    other.operations.paste.assert_not_called()
+                    return True
+
+                window.activate_action.side_effect = activate
+                with (patch.object(actions, '_sync_view'), patch.object(actions, '_view_at', return_value=True),
+                      patch.object(actions, '_selection_actions', return_value=False)):
+                    actions.perform(deepest, 'paste')
+                    self.assertIsNotNone(actions.deferred)
+                    if cross_column_first:
+                        other_actions.perform(other_first, 'paste')
+                        other.operations.paste.assert_called_once()
+                        self.addCleanup(self._change_reserved_clipboard, clipboard)
+                    probe.get_sensitive.return_value = True
+                    actions.sync()
+                    self.assertIsNone(actions.deferred)
+                    if cross_column_first:
+                        window.activate_action.assert_not_called()
+                    else:
+                        window.activate_action.assert_called_once_with('view.paste', None)
+                        self.assertTrue(column_operations.cut_reserved(clipboard))
+                        self.addCleanup(self._change_reserved_clipboard, clipboard)
 
     def test_stock_selection_waits_for_the_view_and_filters_by_parent(self):
         class FileInfo(GObject.Object):
@@ -2067,6 +2889,7 @@ class ColumnsTest(unittest.TestCase):
         column.signals = callbacks.Signals()
         column.controllers, column.rows = [], {}
         column.idle = column.rename_tick = 0
+        column.created_timeout = 0
         column.fit_idle = column.fit_tick = 0
         column.directory_list = None
         info = Gio.FileInfo()
@@ -2148,6 +2971,95 @@ class ColumnsTest(unittest.TestCase):
                             window.activate_action.assert_called_once_with(expected, None)
                         self.assertIsNone(actions.deferred)
 
+    def test_open_and_stock_menu_actions_wait_for_the_invoking_columns_whole_selection(self):
+        for trigger, name, expected in (
+            ('enter', 'open', 'view.open-with-default-application'),
+            ('activate', 'open', 'view.open-with-default-application'),
+            ('menu', 'open', 'view.open-with-default-application'),
+            ('menu', 'move-to', 'view.move-to'),
+            ('menu', 'extract-here', 'view.extract-here'),
+        ):
+            with self.subTest(trigger=trigger, name=name):
+                slot, actions, window, first, _middle, deepest = self._paste_fixture()
+                slot.active = deepest if trigger == 'menu' else first
+                slot.slot = lambda: Mock(get_property=Mock(return_value=False))
+                slot.navigation.open_location = Mock(return_value=True)
+                first.is_folder.side_effect = columns._is_folder
+                infos = tuple(self._reveal_info(name) for name in ('first.zip', 'second.zip'))
+                files = tuple(first.directory.get_child(info.get_name()) for info in infos)
+                first.operation_selection.return_value = (infos, files, False)
+                store = Gio.ListStore.new(Gio.FileInfo)
+                store.append(infos[0])
+                actions.selection_model = model = columns.Gtk.MultiSelection(model=store)
+                window.activate_action.return_value = True
+                actions.probes[expected].get_sensitive.return_value = True
+
+                with (patch.object(actions, '_sync_view'),
+                      patch.object(actions, '_view_at', side_effect=lambda location: location.equal(
+                          slot.navigation.confirmed)),
+                      patch.object(column_operations, 'stock_item_uri', side_effect=lambda info:
+                                   first.directory.get_child(info.get_name()).get_uri()),
+                      patch.object(Gio.AppInfo, 'launch_default_for_uri_async') as launch):
+                    if trigger == 'enter':
+                        self.assertTrue(slot.operation_shortcut(slot.page, None, name))
+                    elif trigger == 'activate':
+                        slot.activate(first, infos[0])
+                    else:
+                        actions.popup_column = first
+                        actions.actions[name].activate(None)
+                        actions.close_popup()
+                        wait_for(lambda: not actions.menu_idle)
+                    slot.navigation.open_location.assert_called_once_with(first.directory)
+                    window.activate_action.assert_not_called()
+                    self.assertTrue(slot.navigation.observe(first.directory))
+                    actions.sync()
+                    window.activate_action.assert_not_called()
+                    self.assertTrue(model.get_selection().is_empty())
+                    store.append(infos[1])
+                    actions.sync()
+                    self.assertTrue(model.get_selection().equals(columns.Gtk.Bitset.new_range(0, 2)))
+                    actions.sync()
+                    window.activate_action.assert_called_once_with(expected, None)
+                    launch.assert_not_called()
+
+    def test_open_falls_back_on_expiry_only_for_the_original_selection(self):
+        for outcome in ('loading', 'disabled', 'changed'):
+            with self.subTest(outcome=outcome):
+                slot, actions, window, first, _middle, _deepest = self._paste_fixture()
+                slot.slot = lambda: Mock(get_property=Mock(return_value=False))
+                slot.navigation.open_location = Mock(return_value=True)
+                info = self._reveal_info('archive.zip')
+                file = first.directory.get_child(info.get_name())
+                first.operation_selection.return_value = ((info,), (file,), False)
+                first.is_folder.side_effect = columns._is_folder
+                actions.probes['view.open-with-default-application'].get_sensitive.return_value = False
+                with (patch.object(actions, '_sync_view'),
+                      patch.object(actions, '_view_at', return_value=outcome == 'disabled'),
+                      patch.object(actions.mirror, 'sync', return_value=outcome == 'disabled'),
+                      patch.object(column_actions, '_DEFERRED_TIMEOUT_MS', 20),
+                      patch.object(Gio.AppInfo, 'launch_default_for_uri_async') as launch):
+                    actions.perform(first, 'open')
+                    self.assertTrue(actions.deferred_timeout)
+                    launch.assert_not_called()
+                    if outcome == 'changed':
+                        first.operation_selection.return_value = ((), (), False)
+                    wait_for(lambda: actions.deferred is None)
+                    window.activate_action.assert_not_called()
+                    if outcome == 'changed':
+                        launch.assert_not_called()
+                    else:
+                        launch.assert_called_once_with(file.get_uri(), ANY, None, slot._launched)
+
+    def test_open_on_a_folder_enters_its_column(self):
+        slot, actions, window, first, _middle, _deepest = self._paste_fixture()
+        info = self._reveal_info('folder', Gio.FileType.DIRECTORY)
+        first.is_folder.side_effect = columns._is_folder
+        first.operation_selection.return_value = ((info,), (first.directory.get_child('folder'),), True)
+        with patch.object(slot, '_enter_folder') as enter:
+            actions.perform(first, 'open')
+        enter.assert_called_once_with(first, info)
+        window.activate_action.assert_not_called()
+
     def test_context_menu_does_not_open_when_focus_is_rejected(self):
         slot, active, _window = self._focus_fixture()
         actions = self._column_actions(slot)
@@ -2160,7 +3072,7 @@ class ColumnsTest(unittest.TestCase):
         self.assertIs(slot.active, active)
         with patch.object(columns.Gtk.PopoverMenu, 'new_from_model') as create:
             actions.menu(column, anchor, 0, 0)
-            actions.menu(active, anchor, 0, 0)  # Sync closes even the active column's menu on an unselected tab.
+            actions.menu(active, anchor, 0, 0)
             create.assert_not_called()
             self.assertIsNone(actions.popup_column)
             self.assertIsNone(actions.extras)
@@ -2208,8 +3120,14 @@ class ColumnsTest(unittest.TestCase):
         actions = self._column_actions(slot)
         self.addCleanup(actions.stop)
         column.directory = Gio.File.new_for_path('/tmp')
+        slot.navigation.confirmed = column.directory
         file = column.directory.get_child('extension-test.txt')
-        column.operation_selection.return_value = ((), (file,), False)
+        column.operation_selection.return_value = ((self._reveal_info('extension-test.txt'),), (file,), False)
+        column.is_folder.return_value = False
+        stock_rows = ('move-to', 'copy-to', 'compress', 'extract-here', 'extract-to', 'star', 'unstar',
+                      'set-as-wallpaper')
+        for name in stock_rows:
+            actions.probes[f'view.{name}'].get_sensitive.return_value = name in ('move-to', 'copy-to', 'compress')
         templates, background_extensions = Gio.Menu(), Gio.Menu()
         templates.append('Empty Text File', 'view.new-document')
         background_extensions.append('Background extension', 'view.background-extension')
@@ -2234,6 +3152,7 @@ class ColumnsTest(unittest.TestCase):
         stderr = io.StringIO()
         with (patch.object(actions, '_sync_view'), patch.object(actions, '_popup'),
               patch.object(actions, '_view_at', return_value=True),
+              patch.object(actions.mirror, 'sync', return_value=True),
               patch.object(columns.Gtk.PopoverMenu, 'new_from_model') as create,
               patch.object(nautilus.FileInfo, 'lookup_for_uri', return_value=file_info) as lookup,
               patch.object(extension_items, '_providers', return_value=(computer, broken, other)),
@@ -2244,23 +3163,28 @@ class ColumnsTest(unittest.TestCase):
             for provider in (computer, broken, other):
                 provider.get_file_items.assert_called_once_with([file_info])
             menu = create.call_args.args[0]
-            opens, clipboard, manage, extensions, more_section, properties = (
+            opens, clipboard, manage, extensions, extras, details = (
                 menu.get_item_link(i, Gio.MENU_LINK_SECTION) for i in range(menu.get_n_items())
             )
-            # A regular file can't open in a tab or window, so the empty Open in group is left out.
             self.assertEqual(labels(opens), ['Open', 'Open With…'])
-            self.assertEqual(labels(clipboard), ['Cut', 'Copy', 'Paste'])
-            self.assertEqual(labels(manage), ['Rename…', 'Move to Trash'])
-            self.assertEqual(labels(more_section), ['More'])
+            self.assertEqual(labels(clipboard), ['Cut', 'Copy', 'Paste', 'Move to…', 'Copy to…'])
+            self.assertEqual(labels(manage), ['Rename…', 'Compress…', 'Extract Here', 'Extract to…',
+                                             'Move to Trash', 'New Folder…'])
             self.assertFalse(actions.group.get_action_enabled('new-tab'))
             self.assertFalse(actions.group.get_action_enabled('new-window'))
-            more = more_section.get_item_link(0, Gio.MENU_LINK_SUBMENU)
-            self.assertEqual(labels(more), ['New Folder…', 'New Document', 'Copy path'])
-            self.assertEqual(more.get_item_link(1, Gio.MENU_LINK_SUBMENU), templates)
-            self.assertEqual([action(more, i) for i in (0, 2)], ['new-folder', 'copy-path'])
+            self.assertEqual(labels(extras), ['New Document'])
+            self.assertEqual(extras.get_item_link(0, Gio.MENU_LINK_SUBMENU), templates)
             self.assertEqual(labels(extensions), ['Pin to Computer', 'Another copy action', 'Share',
                                                   'Other ways to share', 'Unavailable'])
-            self.assertEqual(labels(properties), ['Properties'])
+            self.assertEqual(labels(details), ['Star', 'Unstar', 'Set as Background', 'Copy path', 'Properties'])
+            for section, indices in ((clipboard, (3, 4)), (manage, (1, 2, 3)), (details, (0, 1, 2))):
+                for index in indices:
+                    self.assertEqual(attribute(section, index, 'hidden-when'), 'action-disabled')
+                    name = action(section, index)
+                    self.assertEqual(actions.group.get_action_enabled(name), name in ('move-to', 'copy-to', 'compress'))
+            actions.probes['view.extract-here'].get_sensitive.return_value = True
+            actions.sync()
+            self.assertTrue(actions.group.get_action_enabled('extract-here'))
             children = extensions.get_item_link(3, Gio.MENU_LINK_SUBMENU)
             self.assertEqual(labels(children), ['Share again'])
             share_name, child_name = action(extensions, 2), action(children, 0)
@@ -2766,6 +3690,7 @@ class ColumnsTest(unittest.TestCase):
         state.settings.get.side_effect = lambda _key, default: default
         preview = object.__new__(columns._Preview)
         preview._signals, preview._display, preview._delay, preview.token = columns.Signals(), None, 0, None
+        preview._pdf = None
         hero_children = []
         preview.hero = Mock(get_first_child=Mock(side_effect=lambda: next(iter(hero_children), None)),
                             remove=Mock(side_effect=hero_children.remove))
@@ -3002,6 +3927,222 @@ class ColumnsTest(unittest.TestCase):
         ):
             with self.subTest(count=count, file_type=file_type, content_type=content_type):
                 self.assertEqual(columns.preview_content(count, file_type, content_type), expected)
+
+    def test_preview_pdf_content_and_limits(self):
+        for available in (False, True):
+            with patch.object(columns, '_poppler', return_value=Mock() if available else None) as load:
+                for mime in ('application/pdf', 'application/x-pdf'):
+                    self.assertEqual(columns.preview_content(1, Gio.FileType.REGULAR, mime),
+                                     'pdf' if available else 'file')
+                load.reset_mock()
+                self.assertEqual(columns.preview_content(1, Gio.FileType.SPECIAL, 'application/pdf'), 'file')
+                self.assertEqual(columns.preview_content(1, Gio.FileType.REGULAR, 'text/plain'), 'text')
+                load.assert_not_called()
+        with patch.object(gi, 'require_version', side_effect=ValueError):
+            self.assertIsNone(columns._poppler())
+
+        for mode, native, size, allowed in (
+            ('local-only', True, 200_000_000, True),
+            ('always', False, 200_000_000, True),
+            ('local-only', False, 1, False),
+            ('always', True, 200_000_001, False),
+            ('always', True, None, False),
+            ('never', True, 1, True),
+        ):
+            with self.subTest(mode=mode, native=native, size=size):
+                self.assertEqual(columns._pdf_allowed(mode, native, size), allowed)
+
+    def test_preview_pdf_renders_visible_pages_and_neighbors_with_a_texture_cap(self):
+        starts = list(range(0, 2000, 100))
+        ends = [start + 88 for start in starts]
+        for value, size, expected in (
+            (0, 88, range(0, 2)),
+            (200, 188, range(1, 5)),
+            (188, 12, range(1, 3)),
+            (1810, 300, range(17, 20)),
+            (0, 2000, range(4, 16)),
+        ):
+            self.assertEqual(columns._pdf_page_window(starts, ends, value, size), expected)
+
+        with patch.object(columns, 'Thread'):
+            pdf = columns._PdfPreview(Mock(), Gio.Cancellable(), Mock(), Mock(), Mock())
+        pdf.widget = Mock(get_mapped=Mock(return_value=True))
+        pdf.pictures = [Mock() for _ in starts]
+        pdf.starts, pdf.ends = starts, ends
+        pdf.size, pdf.center, pdf.wanted = (100, 1), 1044, range(9, 12)
+        pdf.rendered = set(range(12)) - {10} | {15}
+        texture = Mock()
+        with patch.object(pdf, '_render_next'):
+            pdf._finished(10, pdf.size, texture)
+            pdf.pictures[0].set_paintable.assert_called_once_with(None)
+            pdf.pictures[10].set_paintable.assert_called_once_with(texture)
+        self.assertEqual(pdf.rendered, set(range(1, 12)) | {15})
+
+    def test_preview_pdf_scroll_requests_pages_each_frame_and_only_resize_restarts_debounce(self):
+        scroll = Mock(get_child=Mock(return_value=Mock(get_width=Mock(return_value=126))))
+        with patch.object(columns, 'Thread'):
+            pdf = columns._PdfPreview(Mock(), Gio.Cancellable(), scroll, Mock(), Mock())
+        surface = Mock(get_scale=Mock(return_value=1))
+        pdf.widget = Mock(get_mapped=Mock(return_value=True), add_tick_callback=Mock(return_value=1))
+        pdf.widget.get_native.return_value.get_surface.return_value = pdf.surface = surface
+        pdf.size = pdf.next_size = (100, 1)
+        pdf.starts = list(range(0, 800, 100))
+        pdf.ends = [start + 88 for start in pdf.starts]
+        pdf.heights = [86] * len(pdf.starts)
+        pdf.pictures = [Mock() for _ in pdf.starts]
+        pdf.adjustment.get_page_size.return_value = 88
+
+        def scroll_to(*values):
+            for value in values:
+                pdf.adjustment.get_value.return_value = value
+                pdf.queue_update()
+
+        with (patch.object(pdf, '_layout') as layout, patch.object(GLib, 'idle_add', return_value=2) as idle,
+              patch.object(GLib, 'timeout_add', side_effect=[3, 4]) as timeout,
+              patch.object(GLib, 'source_remove') as remove):
+            def run_frame():
+                pdf.widget.add_tick_callback.call_args.args[0](pdf.widget, None)
+                pdf.queue_update()  # A signal after the tick still shares the same idle.
+                idle.call_args.args[0]()
+
+            scroll_to(0, 10, 15)
+            run_frame()
+            self.assertEqual(pdf.requests.get_nowait(), (0, (100, 1), 86))
+            scroll_to(140, 240, 350)
+            pdf._finished(0, pdf.size, Mock())
+            self.assertTrue(pdf.requests.empty())
+            run_frame()
+            self.assertEqual(pdf.requests.get_nowait(), (2, (100, 1), 86))
+            self.assertEqual(pdf.widget.add_tick_callback.call_count, 2)
+            self.assertEqual(idle.call_count, 2)
+            timeout.assert_not_called()
+
+            scroll.get_child().get_width.return_value = 146
+            scroll_to(360)
+            run_frame()
+            timeout.assert_called_once_with(150, pdf._resize)
+            # The placeholders take the new width in this idle. Only the re-render waits.
+            layout.assert_called_with(120)
+            self.assertTrue(pdf.requests.empty())
+            scroll_to(450, 470)
+            run_frame()
+            timeout.assert_called_once_with(150, pdf._resize)
+            remove.assert_not_called()
+            surface.get_scale.return_value = 2
+            pdf.queue_update()
+            run_frame()
+            self.assertEqual(timeout.call_args_list, [call(150, pdf._resize)] * 2)
+            remove.assert_called_once_with(3)
+
+            pdf._finished(2, pdf.size, Mock())
+            timeout.call_args.args[1]()
+            run_frame()
+            self.assertEqual(pdf.requests.get_nowait(), (3, (120, 2), 86))
+
+    def test_preview_pdf_stop_removes_worker_handoffs_and_releases_queued_textures(self):
+        with patch.object(columns, 'Thread'):
+            pdf = columns._PdfPreview(Mock(), Gio.Cancellable(), Mock(), Mock(), Mock())
+        self.addCleanup(pdf.stop)
+        callback = Mock(return_value=GLib.SOURCE_REMOVE)
+        pdf._handoff(callback)
+        wait_for(lambda: callback.called)
+        self.assertFalse(pdf.handoffs)
+
+        texture = Mock()
+        texture_ref = weakref.ref(texture)
+        pdf._handoff(pdf._loaded, [(100, 200)])
+        pdf._handoff(pdf._finished, 0, (100, 1), texture)
+        pdf._handoff(pdf._failed)
+        del texture
+        context = GLib.MainContext.default()
+        sources = tuple(pdf.handoffs)
+        self.assertEqual(len(sources), 3)
+        for source in sources:
+            self.assertIsNotNone(context.find_source_by_id(source))
+
+        pdf.stop()
+        for source in sources:
+            self.assertIsNone(context.find_source_by_id(source))
+        gc.collect()
+        self.assertIsNone(texture_ref())
+        pdf._handoff(callback)
+        self.assertFalse(pdf.handoffs)
+        callback.assert_called_once_with()
+
+    def test_preview_pdf_cancellation_drops_late_pages_and_errors(self):
+        token, show, fallback = Gio.Cancellable(), Mock(), Mock()
+        with patch.object(columns, 'Thread'):
+            pdf = columns._PdfPreview(Mock(), token, Mock(), show, fallback)
+        token.cancel()
+        pdf._loaded([(100, 200)])
+        pdf._finished(0, (100, 1), Mock())
+        pdf._failed()
+        show.assert_not_called()
+        fallback.assert_not_called()
+        self.assertEqual(pdf.rendered, set())
+        pdf.stop()
+        self.assertIsNone(pdf.requests.get_nowait())
+
+    def test_preview_pdf_worker_errors_fall_back(self):
+        poppler = columns._poppler()
+        if poppler is None:
+            self.skipTest('Poppler typelib unavailable')
+        with TemporaryDirectory() as directory:
+            broken = Path(directory) / 'broken.pdf'
+            broken.write_bytes(b'%PDF-1.4\nCorrupt data.\n')
+            file = Gio.File.new_for_path(str(broken))
+            encrypted = GLib.Error.new_literal(poppler.Error.quark(), 'Document is encrypted', poppler.Error.ENCRYPTED)
+            for failure in ('broken', 'encrypted'):
+                with self.subTest(failure=failure):
+                    token, show, fallback = Gio.Cancellable(), Mock(), Mock()
+                    load = {
+                        'broken': poppler.Document.new_from_gfile,
+                        'encrypted': Mock(side_effect=encrypted),
+                    }[failure]
+                    backend = types.SimpleNamespace(Document=types.SimpleNamespace(new_from_gfile=load))
+                    with patch.object(columns, '_poppler', return_value=backend):
+                        pdf = columns._PdfPreview(file, token, Mock(), show, fallback)
+                        self.addCleanup(pdf.stop)
+                        wait_for(lambda: fallback.called)
+                    fallback.assert_called_once_with()
+                    show.assert_not_called()
+
+    def test_preview_pdf_caps_long_rasters_and_keeps_failed_pages_as_placeholders(self):
+        sizes = [(320, 400), (320, 64000), (320, 480)]
+        pages = [Mock(get_size=Mock(return_value=size)) for size in sizes]
+        pages[0].render.side_effect = ValueError
+        document = Mock(get_n_pages=Mock(return_value=len(pages)), get_page=Mock(side_effect=pages.__getitem__))
+        backend = Mock(Document=Mock(new_from_gfile=Mock(return_value=document)))
+        fallback = Mock()
+        with (patch.object(columns, '_poppler', return_value=backend),
+              patch.object(columns._PdfPreview, '_loaded', return_value=GLib.SOURCE_REMOVE) as loaded):
+            pdf = columns._PdfPreview(Mock(), Gio.Cancellable(), Mock(), Mock(), fallback)
+            self.addCleanup(pdf.stop)
+            wait_for(lambda: loaded.called or fallback.called)
+        loaded.assert_called_once_with(sizes)
+        pdf.widget = Mock(get_mapped=Mock(return_value=True), get_margin_top=Mock(return_value=40))
+        pdf.caption = Mock(measure=Mock(return_value=(0, 20, -1, -1)))
+        pdf.ratios = [height / width for width, height in sizes]
+        pdf.pictures, pdf.placeholders = ([Mock() for _ in sizes], [Mock() for _ in sizes])
+        pdf.size, pdf.wanted = (320, 2), range(len(pages))
+        pdf._layout(320)
+        pdf.set_thumbnail(Mock())
+        pdf._render_next()
+        wait_for(lambda: pdf.rendered == {1, 2} or fallback.called)
+
+        fallback.assert_not_called()
+        self.assertEqual(pdf.failed, {0})
+        pdf.pictures[0].set_paintable.assert_called_with(None)
+        pdf.pictures[0].set_paintable.reset_mock()
+        pdf.set_thumbnail(Mock())
+        pdf.pictures[0].set_paintable.assert_not_called()
+        pdf.placeholders[1].set_size_request.assert_called_once_with(-1, 64000)
+        for index, expected in ((1, (41, 8192)), (2, (640, 960))):
+            texture = pdf.pictures[index].set_paintable.call_args.args[0]
+            self.assertIsInstance(texture, Gdk.MemoryTexture)
+            self.assertEqual((texture.get_width(), texture.get_height()), expected)
+        transform = pages[1].render.call_args.args[0].get_matrix()
+        self.assertAlmostEqual(transform.xx, transform.yy)
 
     def test_preview_dates_use_local_calendar_days_and_clock_format(self):
         now = GLib.DateTime.new_local(2027, 1, 1, 15, 30, 0)

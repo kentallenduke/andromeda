@@ -522,8 +522,166 @@ the few milliseconds of one metadata read, and none loses a file for good):
 - At startup, the scan's metadata for a file can win over a live `CREATED` read pending for the same
   file, so a file created in that instant shows on its next event.
 
+## Rev 2 (2026-12-01): speed and time left, Firefox Flatpak fix, more browsers
+
+User request 2026-12-01 (Beta 4.1.2): Firefox downloads showed only the Part C row (raw temp name,
+indeterminate bar, no buttons). Rows should show speed and time left, and every gap in browser
+coverage should be closed. One commit. The browser add-on/CRX and the signed xpi do not change.
+
+### R1 Root cause: Flatpak Firefox never found its host manifest
+
+Firefox 161 looks for a user host manifest only in `$HOME/.mozilla/native-messaging-hosts/` (and the
+system `/usr/lib/mozilla/`, `/usr/lib64/mozilla/`); it never reads the XDG config folder. Flatpak
+binds `~/.var/app/org.mozilla.firefox/.mozilla` over `~/.mozilla` only while the app has no `home`
+or `host` filesystem access. With `filesystems=home` or `host` (the user's override has both)
+Firefox reads the real `~/.mozilla/native-messaging-hosts/`, which had no manifest, so
+`connectNative` failed with "No such native application" (confirmed with an instrumented add-on:
+after copying the manifest there, SetDownloads traffic started).
+
+Fix in `lib/browserHost.js`: when Flatpak Firefox is set up, also write
+`io.github.kentallenduke.andromeda_stash.json` to the real `~/.mozilla/native-messaging-hosts/`
+(create the folders, 0755/0644), always, whatever the permissions say (harmless when the bind
+hides it). Content is the Flatpak manifest (`path` = the sandbox host under
+`~/.var/app/org.mozilla.firefox/config/mozilla/native-messaging-hosts/andromeda-stash-host`, which
+is visible both inside the sandbox with home access and on the host). Keep the two existing
+manifests. Ownership, journal, status and uninstall follow the existing manifest rules.
+That same file is also the per-user manifest a host (RPM/folder) Firefox reads. When Flatpak
+Firefox is set up, the folder-install code must not write the gjs-wrapper manifest there
+(one file, pointing at the sandbox host); `browser/stash-sandbox-host.py` must therefore also run
+outside Flatpak: `browser_for()` returns `("Firefox", ".part")` when `FLATPAK_ID` is
+`org.mozilla.firefox` **or** the arguments contain `andromeda-stash@kentallenduke.github.io`, and
+`("Chromium", ".crdownload")` for `FLATPAK_ID` `org.chromium.Chromium` (R5). The source string
+stays `<label>:flatpak:<pid>` in Flatpak and becomes `<label>:host:<pid>` outside it.
+
+### R2 Speed and time left (all browser rows and Part C rows; Swoop Share rows unchanged)
+
+Pure logic in `lib/toteDownloads.js`, unit-tested with an injected clock:
+- `DownloadRates`: `sample(key, received, nowMs)` per row key (`<source>/<id>`; Part C rows use the
+  partial path). Exponential moving average of bytes/s with time constant 3 s:
+  `rate += (inst - rate) * (1 - exp(-dtSec / 3))`, `inst = max(0, deltaBytes) / dtSec`, samples
+  closer than 250 ms to the previous one are ignored, a `received` that goes down (restart) resets
+  the key. `rateOf(key, nowMs)` returns null until the key has samples spanning at least 2 s, and
+  null when no byte arrived for 5 s (stalled). Paused/failed/done items and vanished keys are
+  dropped (`retain(keys)`).
+- `downloadStatus(item, rate)` (the existing function gains the optional `rate` arg):
+  - active, total known, rate known: `45.2 MB of 120.0 MB · 3.1 MB/s · 25 sec left`
+  - active, total unknown, rate known: `45.2 MB · 3.1 MB/s`
+  - rate null: unchanged from today (`45.2 MB of 120.0 MB · Firefox`, `133.9 MB · Downloading`)
+  - paused / failed / Swoop Share (`From ...`): unchanged; Swoop Share rows never pass a rate.
+  - speed = `GLib.format_size(rate)` + `/s` (same uint64 clamp as `formatSize`).
+  - time left `s = (total - received) / rate`: `s < 60` → `N sec left` with N = ceil(s/5)*5
+    (min 5); `s < 3600` → `N min left`, N = ceil(s/60); else `N hr M min left` with
+    H = floor(s/3600), M = ceil((s % 3600)/60) (M = 60 rolls into H+1; omit ` M min` when M = 0).
+- `features/tote.js` samples every row update (browser pushes and Part C size reads already arrive
+  about once a second; no new timer or polling) and updates the status label in place as today.
+  The cancel/pause buttons Firefox now reports appear through the existing `can-cancel`/`can-pause`
+  path; no new button code.
+
+### R3 Firefox partial names (Part C)
+
+Firefox 161 writes `<leaf up to the first dot>.<8 random [A-Za-z0-9_-]>.<rest of the leaf>.part`
+(`ubuntu-26.04-desktop-amd64.iso` → `ubuntu-26.qjarrHNg.04-desktop-amd64.iso.part`; a leaf with no
+dot → `<leaf>.<tag>.part`). For a `.part` partial, the display name is
+`m[1] + (m[2] ?? '')` for `/^([^.]*)\.[A-Za-z0-9_-]{8}(\..*)?\.part$/u`, else the name minus `.part`.
+The 0-byte final-name placeholder Firefox creates at the start stays out of recents (existing rule).
+
+### R4 More Chromium-family browsers (package and admin helper)
+
+- Edge reads `/usr/share/microsoft-edge/extensions/` and `/etc/opt/edge/native-messaging-hosts/`:
+  add both to `meson.build` (same files as Chrome's) and `packaging/andromeda.spec` `%files`,
+  `/usr/share/microsoft-edge/extensions` to `EXTERNAL_EXTENSION_DIRS` in `helper/andromeda-admin`
+  (install/remove/status), and `tools/package-test.sh` / `tools/helper-test.sh` expectations.
+- Vivaldi and Opera: no verified path; nothing new (per-user host dirs already list Vivaldi).
+
+### R5 Flatpak Chromium (`org.chromium.Chromium`)
+
+Flathub Chromium has the extension point `org.chromium.Chromium.Extension` (`directory=chromium/extensions`,
+`subdirectories=true`, `merge-dirs=extensions;native-messaging-hosts;policies/managed;policies/recommended`,
+`version=1`); the app reads external extension JSONs from `/app/chromium/extensions/extensions/` and
+host manifests from `/app/chromium/extensions/native-messaging-hosts/`. Same pattern as the
+Firefox systemconfig folder (an unmaintained per-user Flatpak extension):
+- When `org.chromium.Chromium` is installed (`flatpak info`, async, as for Firefox) write
+  `~/.local/share/flatpak/extension/org.chromium.Chromium.Extension.AndromedaStash/x86_64/1/` with
+  - `andromeda-stash.crx` (copy of `browser/andromeda-stash.crx`)
+  - `extensions/capgaddkbamplhgooopknikmbilgjdgd.json`:
+    `{"external_crx": "/app/chromium/extensions/AndromedaStash/andromeda-stash.crx", "external_version": "<manifest.chromium.json version>"}`
+  - `andromeda-stash-host` (0755, copy of `browser/stash-sandbox-host.py`) and `stashbus.py` beside it
+  - `native-messaging-hosts/io.github.kentallenduke.andromeda_stash.json` (`allowed_origins`
+    as for every Chromium manifest, `path` `/app/chromium/extensions/AndromedaStash/andromeda-stash-host`)
+  - our ownership marker, as the Firefox folder has.
+- Override `[Session Bus Policy] io.github.kentallenduke.Andromeda.Stash=talk` in
+  `~/.local/share/flatpak/overrides/org.chromium.Chromium`, with the same journal (a second entry
+  in `flatpak-firefox.json`'s pattern: `flatpak-chromium.json`) and pending/applied handling.
+- Status row: `Chromium` joins the installed list; `Chromium: restart Chromium to finish` for 10
+  minutes after the first write. Uninstall removes the folder (if ours) and the override key.
+- The manager checks the mount by hand (`flatpak run --command=ls org.chromium.Chromium /app/chromium/extensions/AndromedaStash`); if the branch dir name is wrong, that is a one-line fix.
+- Flathub Chrome, Brave, Edge and Vivaldi have no extension point and no in-sandbox path for a
+  local CRX: not possible with zero clicks. They keep the Part C row (now with speed, R2).
+
+### R6 Browsers installed later
+
+The system files (package and admin helper) already reach a browser installed later. The per-user
+files are written only at `enable()`. Add `watchBrowserInstalls(onChange)` to `lib/browserHost.js`
+(returns a stop function; called from the Tote feature's `enable()`, stopped in `disable()`):
+`Gio.File.monitor_directory` (no polling) on those of `~/.config`, `~/.config/BraveSoftware`,
+`~/.var/app`, `~/.local/share/flatpak/app` and `/var/lib/flatpak/app` that exist at enable. A
+`CREATED` or `MOVED_IN` child whose basename is a profile root in `CHROMIUM_DIRS` (first path
+component, or the second under `BraveSoftware`), `mozilla`, `org.mozilla.firefox` or
+`org.chromium.Chromium` starts one `syncBrowserHosts` 2 s later (one pending GLib timeout,
+restarted by further matches, removed in the stop function). A created `BraveSoftware` also
+starts monitoring it. Cancel the monitors and the pending sync on stop.
+
+### R7 RPM Firefox without the one-time prompt
+
+The package also installs `/etc/firefox/policies/policies.json` as `%config(noreplace)`:
+`{"policies": {"ExtensionSettings": {"andromeda-stash@kentallenduke.github.io": {"installation_mode": "normal_installed", "install_url": "file:///usr/share/andromeda/browser/andromeda-stash.xpi"}}}}`
+and the xpi at `/usr/share/andromeda/browser/andromeda-stash.xpi`. The sideload copy in
+`/usr/share/mozilla/extensions/{ec8030f7-...}/` is **no longer packaged** (review: a sideload of the
+same version that Firefox registered and holds for the one-time prompt makes Firefox 161 skip the
+policy install, so the add-on stayed disabled). Dropping the file removes a sideloaded copy at the
+next start and the policy installs it. An existing admin `policies.json` wins (RPM leaves ours as
+`.rpmnew`); then there is no automatic install, and the status row says
+`Firefox: another policy is in the way` when it can see that. Only when the xpi is built (same
+`fs.is_file` guard). Update `browserHostStatus`'s packaged-Firefox check to the new xpi path.
+
+### Review fixes (Rev 2)
+
+- R1: the `~/.mozilla/native-messaging-hosts/` manifest is written whenever Firefox is present,
+  judged by any of `~/.mozilla`, `~/.config/mozilla` or Flatpak Firefox (a fresh native profile
+  lives in `~/.config/mozilla` but Firefox still reads hosts from `~/.mozilla`). Content: the
+  sandbox-host manifest while Flatpak Firefox is set up, else the folder-install wrapper manifest
+  (folder install) or none (package: the system manifest serves). When Flatpak Firefox is gone,
+  our sandbox-host manifest there is recognized as ours and replaced or removed accordingly.
+- R5/R6: every Flatpak per-user path (Chromium extension folder, overrides, `flatpak/app` watch,
+  `.changed`) comes from `GLib.get_user_data_dir()`, as the Firefox code does.
+- R6: also `monitor_file` the Flatpak installations' `.changed` stamps
+  (`<user data dir>/flatpak/.changed`, `/var/lib/flatpak/.changed`; Flatpak touches them after a
+  deploy finishes). Any `CHANGED`/`CREATED`/`CHANGES_DONE_HINT` on them starts the same 2 s
+  debounced sync (the app folder appears before the deploy completes).
+- R2: the moving average starts at the first instantaneous rate (the second sample's `inst`), not 0.
+- R2: a Part C row whose rate expires (5 s without growth) refreshes its status line at that
+  deadline: fold the rate deadline into the existing partial-row expiry timeout (one timeout,
+  no file reads, no polling).
+
+### Tests (Rev 2)
+
+- `tools/tote-downloads-test.js`: `DownloadRates` (EMA values, 250 ms skip, 2 s warm-up, 5 s stall,
+  reset on decrease, retain), every `downloadStatus` format above including the sec/min/hr
+  rounding edges (59 s, 60 s, 3599 s, 3600 s, 3601 s, M rolling to 60), Firefox partial names
+  (`ubuntu-26.qjarrHNg.04-desktop-amd64.iso.part`, `a.b-C_d1e2.part` → `a`, a tag containing `-`,
+  a plain `x.iso.part`, a `.crdownload`).
+- `tools/browser-downloads-test.js` / `browser-host-fixture.js`: the `~/.mozilla` manifest written
+  for Flatpak Firefox and not replaced by the wrapper manifest; the Chromium Flatpak folder, JSON,
+  host, override and journal; uninstall removes them; status strings; `watchBrowserInstalls`
+  match/debounce/stop with fake monitors.
+- `tools/stash-sandbox-host-test.py`: `browser_for` with and without `FLATPAK_ID`, the
+  Chromium id, and the `host` source string.
+- `tools/helper-test.sh`, `tools/package-test.sh`: the Edge paths and the Firefox policy file.
+- Probe: extend the existing Stash D-Bus progress step so a source pushes growing counts for 4 s
+  and the status line matches `/^\S+ \S+ of \S+ \S+ · \S+ \S+\/s · \d+ (sec|min) left$/`.
+
 ## Not in this spec
 
-Opening a file when its download completes, time-left text, download history, a public store
-listing (Chrome Web Store, a listed addons.mozilla.org page), Flatpak Chromium-family browsers,
-outgoing Swoop Share sends.
+Opening a file when its download completes, download history, a public store
+listing (Chrome Web Store, a listed addons.mozilla.org page), Flatpak Chrome, Brave, Edge and
+Vivaldi (no zero-click path; Rev 2 R5), Vivaldi/Opera system paths, outgoing Swoop Share sends.

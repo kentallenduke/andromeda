@@ -1,11 +1,13 @@
 """Menus, shortcuts, and the hidden Files view used by Columns."""
+from dataclasses import dataclass
 from itertools import count
 
 from gi.repository import Gdk, Gio, GLib, GObject, Gtk
 
 from . import selectors as ui
 from .callbacks import Signals, guarded
-from .column_operations import ClipboardWrite, SelectionMirror, stock_item_file, stock_selection_model
+from .column_operations import (ClipboardWrite, SelectionMirror, cut_reserved, offered_stock_rows, release_cut,
+                                reserve_cut, stock_item_file, stock_selection_model)
 from .item_menu import place_item_menu
 
 _GROUP = 'andromeda-column'
@@ -31,6 +33,10 @@ _MANAGE_ROWS = (('Rename…', 'rename'), ('Move to Trash', 'trash'))
 _NEW_FOLDER_ROW = ('New Folder…', 'new-folder')
 _COPY_PATH_ROW = ('Copy path', 'copy-path')
 _PROPERTIES_ROW = ('Properties', 'properties')
+_TRANSFER_ROWS = (('Move to…', 'move-to'), ('Copy to…', 'copy-to'))
+_ARCHIVE_ROWS = (('Compress…', 'compress'), ('Extract Here', 'extract-here'), ('Extract to…', 'extract-to'))
+_FILE_ROWS = (('Star', 'star'), ('Unstar', 'unstar'), ('Set as Background', 'set-as-wallpaper'))
+_STOCK_ACTIONS = {name: f'view.{name}' for _label, name in (*_TRANSFER_ROWS, *_ARCHIVE_ROWS, *_FILE_ROWS)}
 _BACKGROUND_SECTIONS = (
     (*_OPEN_ROWS, *((f'Open in {label}', name) for label, name in _OPEN_IN_ROWS)),
     _CLIPBOARD_ROWS,
@@ -39,14 +45,35 @@ _BACKGROUND_SECTIONS = (
 )
 _PASTE = 'view.paste'
 _NEW_FOLDER = 'view.new-folder'
+_OPEN = 'view.open-with-default-application'
 _PROPERTIES = ('view.properties', 'view.current-directory-properties')
 _OPEN_WITH = ('view.open-with-other-application', 'view.open-current-directory-with-other-application')
+_DEFERRED_TIMEOUT_MS = 1000
+_CONTENT_TYPE = Gio.FILE_ATTRIBUTE_STANDARD_FAST_CONTENT_TYPE
+
+
+@dataclass
+class _DeferredAction:
+    name: str
+    target: Gio.File
+    column: object
+    selection: tuple | None = None
+    uris: tuple | None = None
+    active: object = None
+    origin: Gio.File | None = None
+
+
+def _uris(files):
+    return tuple(file.get_uri() for file in files)
 
 
 def _action_menu(entries):
     menu = Gio.Menu()
     for label, name in entries:
-        menu.append(label, f'{_GROUP}.{name}')
+        item = Gio.MenuItem.new(label, f'{_GROUP}.{name}')
+        if name in _STOCK_ACTIONS:
+            item.set_attribute_value('hidden-when', GLib.Variant('s', 'action-disabled'))
+        menu.append_item(item)
     return menu
 
 
@@ -67,10 +94,11 @@ class ColumnActions:
         self.menu_idle = self.deferred_timeout = 0
         self.menu_column = None
         self.deferred = None
+        self.column_paste = None
         self.clipboard = self.clipboard_column = None
         self.group = Gio.SimpleActionGroup()
         self.actions = {}
-        for section in _BACKGROUND_SECTIONS:
+        for section in (*_BACKGROUND_SECTIONS, _TRANSFER_ROWS, _ARCHIVE_ROWS, _FILE_ROWS):
             for _label, name in section:
                 action = Gio.SimpleAction.new(name, None)
                 self.signals.connect(action, 'activate', self._menu_action, name)
@@ -81,7 +109,7 @@ class ColumnActions:
         # GtkActionable tracks enabled state in the window's private view action group.
         probes = Gtk.Box(visible=False)
         self.probes = {}
-        for name in (_PASTE, _NEW_FOLDER, *_PROPERTIES, *_OPEN_WITH):
+        for name in (_PASTE, _NEW_FOLDER, _OPEN, *_PROPERTIES, *_OPEN_WITH, *_STOCK_ACTIONS.values()):
             button = Gtk.Button(action_name=name)
             probes.append(button)
             self.probes[name] = button
@@ -152,17 +180,14 @@ class ColumnActions:
     def _selection_actions(self, column, files, folder):
         use_directory = not files or folder
         target = files[0] if folder else column.directory
-        uris = None
-        if self._view_at(target):
-            uris = () if use_directory else tuple(file.get_uri() for file in files)
+        return self._mirror_at(target, () if use_directory else _uris(files))
+
+    def _mirror_at(self, target, uris):
         self.mirroring = True
         try:
-            ready = self.mirror.sync(self.selection_model, uris)
+            return self.mirror.sync(self.selection_model, uris if self._view_at(target) else None)
         finally:
             self.mirroring = False
-        if ready:
-            return _PROPERTIES[use_directory], _OPEN_WITH[use_directory]
-        return None, None
 
     def sync(self):
         if not self.slot.selected or not self.page.get_mapped():
@@ -173,58 +198,173 @@ class ColumnActions:
         if column is None:
             return
         infos, files, folder = column.operation_selection()
-        properties, open_with = self._selection_actions(column, files, folder)
-        self._sync_deferred(column, files)
+        if self._sync_deferred():
+            return
         if self.popup_column is not None and self.popup_column is not column:
             self.close_popup()
+        target = self._target()
+        column_at_target, folder = self._selection_place(column, files, folder, target)
+        ready = ((self.deferred is None or self.deferred.uris is None)
+                 and self._selection_actions(column, files, folder))
         if self.extras is not None:
             if self.popup_for_selection is None:
                 self.popup_for_selection = bool(files)
-            at_target = self._view_at(self._target())
+            at_target = self._view_at(target)
+            # Elsewhere the action goes to the selection's folder first, once it has been chosen.
+            selection_at_target = column_at_target or folder
+            properties, open_with = _PROPERTIES[not files or folder], _OPEN_WITH[not files or folder]
+            offered = () if column_at_target else self._offered_rows(column, infos)
             enabled = {
                 'open': bool(files),
-                'open-with': open_with is not None and self._enabled(open_with),
+                'open-with': not selection_at_target or (ready and self._enabled(open_with)),
                 'new-tab': bool(infos) and all(column.is_folder(info) for info in infos),
                 'new-window': bool(infos) and all(column.is_folder(info) for info in infos),
                 'cut': bool(files),
                 'copy': bool(files),
-                'paste': not at_target or self._enabled(_PASTE),
+                'paste': self._enabled(_PASTE) if column_at_target else self.slot.clipboard_has_files,
                 'rename': len(files) == 1,
                 'trash': bool(files) and not column.directory.has_uri_scheme('trash'),
-                'new-folder': not at_target or self._enabled(_NEW_FOLDER),
+                'new-folder': not column_at_target or self._enabled(_NEW_FOLDER),
                 'copy-path': bool(files),
-                'properties': properties is not None and self._enabled(properties),
+                'properties': not selection_at_target or (ready and self._enabled(properties)),
             }
             for name, state in enabled.items():
                 self.actions[name].set_enabled(state)
+            for name, action in _STOCK_ACTIONS.items():
+                self.actions[name].set_enabled(bool(files) and (
+                    ready and self._enabled(action) if column_at_target else name in offered))
             self._sync_extras(at_target)
+
+    @staticmethod
+    def _selection_place(column, files, folder, target):
+        """Return whether the stock view shows the column, or else the lone selected folder itself."""
+        column_at_target = target is not None and target.equal(column.directory)
+        # A selected folder is a row in its parent, and the current directory only where the slot is in it.
+        return column_at_target, bool(folder and not column_at_target and target is not None
+                                      and target.equal(files[0]))
+
+    @staticmethod
+    def _offered_rows(column, infos):
+        kinds = tuple(None if column.is_folder(info) else info.get_attribute_string(_CONTENT_TYPE)
+                      for info in infos)
+        return offered_stock_rows(kinds, column.directory.has_uri_scheme('trash'))
 
     def _target(self):
         navigation = self.slot.navigation
         return navigation.target or navigation.sent or navigation.confirmed
 
-    def _sync_deferred(self, active, files):
-        if self.deferred is None:
-            return
-        name, target, column, selection = self.deferred
+    def _load_target(self, target):
+        navigation = self.slot.navigation
         current = self._target()
-        if (column not in self.slot.columns or current is None or not target.equal(current)
-                or (selection is not None and (column is not active
-                                              or selection != tuple(file.get_uri() for file in files)))):
+        if current is None or not target.equal(current):
+            navigation.request(target, snapshot=self.slot.action_snapshot)
+        navigation.flush()
+
+    def _perform_selection(self, column, name, target, selection, uris):
+        """Run a stock action on the column's selection, moving the stock view to its folder first."""
+        self._clear_deferred()
+        self.deferred = _DeferredAction(name, target, column, _uris(selection), uris, self.slot.active,
+                                        self.slot.navigation.confirmed)
+        if name == _OPEN:
+            # Only Open has another way to run. The other actions wait for the folder to load.
+            self.deferred_timeout = GLib.timeout_add(_DEFERRED_TIMEOUT_MS, self._expire_deferred)
+        self._load_target(target)
+        self.sync()
+
+    def open_files(self, column, files, selection):
+        self._perform_selection(column, _OPEN, column.directory, selection, _uris(files))
+
+    def pending_clipboard_write(self):
+        return self.clipboard if self.clipboard is not None and self.clipboard.pending else None
+
+    def _deferred_current(self, action):
+        if action.column not in self.slot.columns:
+            return False
+        if action.selection is not None and (action.active is not self.slot.active
+                or action.selection != _uris(action.column.operation_selection()[1])):
+            return False
+        current = self._target()
+        if current is None:
+            return False
+        # If loading the invoking folder failed, Open can still fall back at expiry.
+        return (action.target.equal(current)
+                or (action.name == _OPEN and action.origin is not None and action.origin.equal(current)
+                    and self.slot.navigation.target is None and self.slot.navigation.sent is None))
+
+    def _sync_deferred(self):
+        self._sync_column_paste()
+        action = self.deferred
+        if action is None:
+            return False
+        if not self._deferred_current(action):
             self._clear_deferred()
-        elif self._view_at(target) and not self.slot.slot().get_property(ui.ALLOW_STOP):
-            if name == _PASTE and self.clipboard is not None and self.clipboard.pending:
-                return
-            if (selection is None or self.mirror.ready) and self._enabled(name):
+        elif self._view_at(action.target) and not self.slot.slot().get_property(ui.ALLOW_STOP):
+            if action.name == _PASTE and (self.pending_clipboard_write() is not None
+                                          or self.slot.clipboard_read is not None):
+                return False
+            if (action.uris is None or self._mirror_at(action.target, action.uris)) and self._enabled(action.name):
                 self._clear_deferred()
-                self.page.get_root().activate_action(name, None)
+                if action.name == _PASTE:
+                    self._paste_stock()
+                elif not self.page.get_root().activate_action(action.name, None) and action.name == _OPEN:
+                    self.slot.launch_open_fallback(action.uris)
+                return action.uris is not None
             elif not self.deferred_timeout:
                 # The view refreshes action state on a delay after navigation or a clipboard change.
-                self.deferred_timeout = GLib.timeout_add(1000, self._expire_deferred)
+                self.deferred_timeout = GLib.timeout_add(_DEFERRED_TIMEOUT_MS, self._expire_deferred)
+        return False
 
+    def _paste_stock(self):
+        clipboard = self.page.get_clipboard()
+        if cut_reserved(clipboard):
+            return
+        payload = self.slot.clipboard_payload
+        token = reserve_cut(clipboard) if payload is not None and payload[0] == 'cut' else None
+        if not self.page.get_root().activate_action(_PASTE, None) and token is not None:
+            release_cut(clipboard, token)
+
+    def _sync_column_paste(self):
+        if self.column_paste is None:
+            return
+        column, revision, write = self.column_paste
+        current = self.slot.clipboard_revision
+        if (column not in self.slot.columns or current > revision
+                or (write is not None and write.cancellable.is_cancelled())):
+            self.column_paste = None
+            return
+        if self.slot.clipboard_read is not None or (write is not None and write.pending):
+            return
+        self.column_paste = None
+        payload = self.slot.clipboard_payload
+        if current != revision or payload is None:
+            return
+        if payload[0] != 'cut':
+            self.slot.file_operations().paste(payload, column.directory, on_sent=None)
+            return
+        clipboard = self.page.get_clipboard()
+        # The move may still be waiting for a Wayland window handle, here or in another tab.
+        if (token := reserve_cut(clipboard)) is None:
+            return
+
+        def clear_cut():
+            if (self.slot.clipboard_revision == revision and self.slot.clipboard_payload is payload
+                    and self.pending_clipboard_write() is None):
+                clipboard.set_content(None)
+
+        def release():
+            release_cut(clipboard, token)
+
+        if not self.slot.file_operations().paste(
+                payload, column.directory, on_sent=clear_cut, on_failed=release):
+            release()
+
+    @guarded
     def _expire_deferred(self):
         self.deferred_timeout = 0
-        self.deferred = None
+        action, self.deferred = self.deferred, None
+        if (action is not None and action.name == _OPEN and self.slot.selected and self.page.get_mapped()
+                and self._deferred_current(action)):
+            self.slot.launch_open_fallback(action.uris)
         return GLib.SOURCE_REMOVE
 
     def _clear_deferred(self):
@@ -243,24 +383,21 @@ class ColumnActions:
             return
         self.extra_models = models
         self.extras.remove_all()
-        if self.popup_for_selection:
-            label, name = _NEW_FOLDER_ROW
-            self.extras.append(label, f'{_GROUP}.{name}')
         if templates is not None and templates.get_n_items():
             self.extras.append_submenu('New Document', templates)
-        if self.popup_for_selection:
-            label, name = _COPY_PATH_ROW
-            self.extras.append(label, f'{_GROUP}.{name}')
         if extensions is not None and extensions.get_n_items():
             self.extras.append_section(None, extensions)
 
     def menu(self, column, anchor, x, y):
-        if column is not self.slot.active:
+        if column is not self.slot.active or not self.slot.selected or not self.page.get_mapped():
             return
         self.close_popup()
         self.extras, self.extra_models = Gio.Menu(), None
         self.popup_column = column
         try:
+            # A menu only sends the navigation its own click queued, never one of its own.
+            # Rows for a selection that the stock view does not hold come from _offered_rows.
+            self.slot.navigation.flush()
             self.sync()
             if self.popup_column is not column:
                 return
@@ -269,28 +406,17 @@ class ColumnActions:
             if files:
                 from . import extension_items
 
-                opens = _action_menu(_OPEN_ROWS)
-                # Like the stock rewrite: no empty group, and a lone row stays flat.
-                open_in = tuple(entry for entry in _OPEN_IN_ROWS
-                                if (action := self.actions.get(entry[1])) is not None and action.get_enabled())
-                if len(open_in) == 1:
-                    (label, name), = open_in
-                    opens.append(f'Open in {label}', f'{_GROUP}.{name}')
-                elif open_in:
-                    opens.append_submenu('Open in', _action_menu(open_in))
-                menu.append_section(None, opens)
-                menu.append_section(None, _action_menu(_CLIPBOARD_ROWS))
-                menu.append_section(None, _action_menu(_MANAGE_ROWS))
+                open_in = tuple((f'Open in {label}', name) for label, name in _OPEN_IN_ROWS
+                                if self.actions[name].get_enabled())
+                menu.append_section(None, _action_menu((*_OPEN_ROWS, *open_in)))
+                menu.append_section(None, _action_menu((*_CLIPBOARD_ROWS, *_TRANSFER_ROWS)))
+                rename, trash = _MANAGE_ROWS
+                menu.append_section(None, _action_menu((rename, *_ARCHIVE_ROWS, trash, _NEW_FOLDER_ROW)))
                 selection = extension_items.selection_menu(files, self.mirror, self._add_extension_action)
                 if selection is not None and selection.get_n_items():
                     menu.append_section(None, selection)
-                if self.extras.get_n_items() == 1:
-                    menu.append_section(None, self.extras)
-                elif self.extras.get_n_items():
-                    more = Gio.Menu()
-                    more.append_submenu('More', self.extras)
-                    menu.append_section(None, more)
-                menu.append_section(None, _action_menu((_PROPERTIES_ROW,)))
+                menu.append_section(None, self.extras)
+                menu.append_section(None, _action_menu((*_FILE_ROWS, _COPY_PATH_ROW, _PROPERTIES_ROW)))
             else:
                 for entries in _BACKGROUND_SECTIONS:
                     menu.append_section(None, _action_menu(entries))
@@ -319,15 +445,38 @@ class ColumnActions:
         item.activate()
 
     def rename(self, column, anchor, file, info):
+        text = info.get_display_name() or info.get_name()
+
+        def submit(name):
+            self.slot.file_operations().call('RenameURI', file.get_uri(), name)
+
+        self._name_popover(column, anchor, text, 'Rename', submit, lambda name: name != text,
+                           select_stem=not column.is_folder(info))
+
+    def new_folder(self, column):
+        if column.directory_list is None:
+            return
+
+        def submit(name):
+            self.slot.file_operations().call('CreateFolder', column.directory.get_uri(), name,
+                                             on_sent=lambda: column.select_created_folder(name))
+
+        self._name_popover(column, column.widget, 'Untitled Folder', 'Create', submit,
+                           lambda name: name not in column.directory_list.infos, title='New Folder')
+
+    def _name_popover(self, column, anchor, text, verb, submit, available, *, title=None, select_stem=False):
         self.close_popup()
         self.popup_column = column
         popover = Gtk.Popover()
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        text = info.get_display_name() or info.get_name()
+        if title is not None:
+            label = Gtk.Label(label=title, xalign=0)
+            label.add_css_class('heading')
+            content.append(label)
         # Size to the name in characters (Large Text grows it); GTK's default entry cut long names short.
         chars = max(_RENAME_MIN_CHARS, min(len(text) + 2, _RENAME_MAX_CHARS))
         entry = Gtk.Entry(text=text, placeholder_text='New name', width_chars=chars, max_width_chars=chars)
-        button = Gtk.Button(label='Rename')
+        button = Gtk.Button(label=verb)
         button.add_css_class('suggested-action')
         content.append(entry)
         content.append(button)
@@ -336,22 +485,22 @@ class ColumnActions:
         @guarded
         def changed(_entry):
             name = entry.get_text()
-            button.set_sensitive(name not in ('', '.', '..', entry_name) and '/' not in name)
+            button.set_sensitive(name not in ('', '.', '..') and '/' not in name and available(name))
 
         @guarded
-        def submit(_widget):
+        def accepted(_widget):
+            changed(entry)
             if button.get_sensitive():
-                self.slot.file_operations().call('RenameURI', file.get_uri(), entry.get_text())
+                submit(entry.get_text())
                 self.close_popup()
 
-        entry_name = entry.get_text()
         self.popup_signals.connect(entry, 'changed', changed)
-        self.popup_signals.connect(entry, 'activate', submit)
-        self.popup_signals.connect(button, 'clicked', submit)
+        self.popup_signals.connect(entry, 'activate', accepted)
+        self.popup_signals.connect(button, 'clicked', accepted)
         changed(entry)
         self._popup(popover, anchor)
         entry.grab_focus()
-        end = entry_name.rfind('.') if not column.is_folder(info) else -1
+        end = text.rfind('.') if select_stem else -1
         entry.select_region(0, end if end > 0 else -1)
 
     def _popup(self, popup, anchor):
@@ -363,10 +512,9 @@ class ColumnActions:
         popup.popup()
 
     @guarded
-    def _closed(self, _popup):
-        if self.extension_actions:
-            # GTK can emit closed while dispatching a click. Keep the menu's action muxer
-            # rooted until dispatch has finished.
+    def _closed(self, popup):
+        if isinstance(popup, Gtk.PopoverMenu):
+            # GtkModelButton closes the popover before activating its action.
             if not self.close_idle:
                 self.close_idle = GLib.idle_add(self._finish_close)
         else:
@@ -414,47 +562,57 @@ class ColumnActions:
         if name in ('paste', 'new-folder'):
             # Selecting a mount can replace the entire chain while flushing selection.
             if column not in self.slot.columns:
-                column = self.slot.active
+                return
             target = self._target()
-            if target is not None and column is not None:
+            write = self.pending_clipboard_write() if name == 'paste' else None
+            if name == 'paste' and write is None and cut_reserved(self.page.get_clipboard()):
+                return
+            if name == 'paste':
+                # The newest paste replaces one that is still waiting, on either path.
+                self.column_paste = None
+                if self.deferred is not None and self.deferred.name == _PASTE:
+                    self._clear_deferred()
+            if target is not None and target.equal(column.directory):
                 self._clear_deferred()
-                self.deferred = (_PASTE if name == 'paste' else _NEW_FOLDER, target, column, None)
+                self.deferred = _DeferredAction(_PASTE if name == 'paste' else _NEW_FOLDER, target, column)
+                if name == 'paste' and write is None:
+                    self.slot.ensure_clipboard_read(self.page.get_clipboard())
                 self.slot.navigation.flush()
                 self.sync()
+            elif name == 'new-folder':
+                self.new_folder(column)
+            elif self.slot.clipboard_has_files or write is not None:
+                # Ctrl+X publishes the native cut provider asynchronously.
+                revision = self.slot.clipboard_revision + (write is not None)
+                self.column_paste = (column, revision, write)
+                if write is None:
+                    self.slot.ensure_clipboard_read(self.page.get_clipboard())
+                self._sync_column_paste()
             return
         if name == 'show-hidden-files':
             window.activate_action(ui.SHOW_HIDDEN_FILES, None)
             return
-        if name in ('properties', 'open-with'):
-            navigation = self.slot.navigation
-            pending = navigation.target or navigation.sent
-            navigation.flush()
         if column not in self.slot.columns:
             return
         infos, files, folder = column.operation_selection()
         if name in ('properties', 'open-with'):
-            target = files[0] if folder else column.directory
-            if pending is not None and target.equal(pending):
-                names = _PROPERTIES if name == 'properties' else _OPEN_WITH
-                self._clear_deferred()
-                self.deferred = (names[not files or folder], target, column, tuple(file.get_uri() for file in files))
-                self.sync()
-                return
-            self._sync_view()
-            properties, open_with = self._selection_actions(column, files, folder)
-            action = properties if name == 'properties' else open_with
-            if action is not None and self._enabled(action):
-                if self.deferred is not None and self.deferred[3] is not None:
-                    self._clear_deferred()
-                window.activate_action(action, None)
+            # Only the stock view can show these (FileManager1.ShowItemProperties leaks an application hold).
+            _, folder = self._selection_place(column, files, folder, self._target())
+            names = _PROPERTIES if name == 'properties' else _OPEN_WITH
+            use_directory = not files or folder
+            self._perform_selection(column, names[use_directory], files[0] if folder else column.directory,
+                                    files, () if use_directory else _uris(files))
         elif name == 'select-all':
             column.selection.select_all()
-        elif name == 'open':
-            for info in infos:
-                if len(files) == 1 or not column.is_folder(info):
-                    self.slot.activate(column, info)
         elif files:
-            if name in ('copy', 'cut'):
+            if name == 'open':
+                if len(infos) == 1 and column.is_folder(infos[0]):
+                    self.slot.activate(column, infos[0])
+                elif to_open := tuple(file for info, file in zip(infos, files) if not column.is_folder(info)):
+                    self.open_files(column, to_open, files)
+            elif name in _STOCK_ACTIONS:
+                self._perform_selection(column, _STOCK_ACTIONS[name], column.directory, files, _uris(files))
+            elif name in ('copy', 'cut'):
                 self._stop_clipboard()
                 self.clipboard_column = column
                 self.clipboard = ClipboardWrite(self.page.get_clipboard(), files, name == 'cut', self.slot.queue)
@@ -492,8 +650,10 @@ class ColumnActions:
             self._clear_menu_action()
         if self.clipboard_column is column:
             self._stop_clipboard()
-        if self.deferred is not None and self.deferred[2] is column:
+        if self.deferred is not None and self.deferred.column is column:
             self._clear_deferred()
+        if self.column_paste is not None and self.column_paste[0] is column:
+            self.column_paste = None
 
     def _clear_menu_action(self):
         if self.menu_idle:
@@ -505,6 +665,7 @@ class ColumnActions:
         self.close_popup()
         self._clear_menu_action()
         self._clear_deferred()
+        self.column_paste = None
         if not keep_clipboard:
             self._stop_clipboard()
             self.view_signals.clear()

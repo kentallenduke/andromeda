@@ -428,8 +428,8 @@ checked against a running Files 51.1. [Nautilus upstream](https://gitlab.gnome.o
 12. **Context menu (ours):** Open, Open With…, Open in New Tab, Open in New Window, Cut, Copy, Paste, Rename…, Move to
     Trash, New Folder…, Copy path, Properties.
     - Plus a section from the slot's `extensions-background-menu` (and `templates-menu` under New Document).
-    - Lost in Columns: extension items for selected files, Scripts, Compress/Extract, select-pattern, zoom, sort
-      options, star, create link, rubber-band selection, the floating status bar. Grid/List is one click away.
+    - Lost in Columns: extension items for selected files, Scripts, select-pattern, zoom, sort options, create link,
+      rubber-band selection, the floating status bar. Grid/List is one click away.
 13. **Keys:** one local shortcut table on our root. App accels (Ctrl+Z/T/W) and slot shortcuts (Ctrl+F, F5,
     Alt+Up, Ctrl+D, Back/Forward) keep working. Ctrl+V, Ctrl+Shift+N and Ctrl+H are re-bound to the stock action
     names; Delete, F2, Ctrl+C/X/A, Enter and Ctrl+I are bound to ours.
@@ -1371,6 +1371,196 @@ rebuilds a lone column. Finder keeps the columns and the selection, showing the 
   steps pass.
 - User check at 1.667 after `nautilus -q`.
 
+## Column view Rev 13 — cut items show scissors (2026-12-01, user request, Beta 4.1.2)
+
+User: "in GNOME 51.1, nautilus added a feature where an app icon/folder becomes a scissor to show that a cut and paste
+is in progress. Apply this to the tree view." Nautilus 51.1 facts (from its binary): each `NautilusViewItem` has an
+`is-cut` property (`notify::is-cut`), and the app's GResource ships `/org/gnome/nautilus/icons/scalable/actions/
+cut-symbolic.svg` and `cut-large-symbolic.svg`; the item icon is replaced by the scissors while its file is in a
+pending cut. Columns rows draw their own `Gtk.Image`, so they keep the file icon.
+
+1. **Cut set.** Each `ColumnSlot` (or one shared watcher per display, if simpler) watches
+   `Gdk.Display.get_clipboard()` `changed` and reads `x-special/gnome-copied-files` asynchronously
+   (`read_async` with a cancellable; never a sync read). The first line `cut` → the following URIs are the cut set;
+   `copy`, another format or a read error → empty set. This covers a cut made by Columns
+   (`column_operations.clipboard_payload`) and one made by the stock views or another Files window. A stale read
+   (a newer `changed` arrived) is dropped; `stop()` cancels it.
+2. **Rows.** A bound row whose file URI is in the cut set shows Nautilus's scissors in place of its file icon:
+   icon name `cut-symbolic` at the row's existing icon size (Columns rows use the small list size, like the stock
+   list view; `cut-large-symbolic` is not used). Same `Gtk.Image`, same size and position, so the row height and the
+   label don't move; it takes the row's normal foreground color (symbolic), dimmed like the stock row by the existing
+   label color only (no extra opacity). Name, arrow, selection, drag and drop, and the preview dock are unchanged.
+   When the set changes, every bound row in every column is re-evaluated (no rebuild, no selection change, no scroll).
+3. **Ends.** The scissors go away when the clipboard stops holding that cut: a paste that moves the files (Nautilus
+   clears or replaces the clipboard after a move), any new copy/cut, or another app's clipboard. A moved item's new
+   row at the destination is not in the old set, so it shows its normal icon.
+4. Accessibility: the scissors image gets the accessible label "Cut" (tooltip unchanged). Large Text and scale: the
+   icon size is the row's, so nothing else changes.
+
+### Rev 13 B — Paste goes into the column you clicked (2026-12-01, user report)
+User: "if I cut/copy an item in one column, I should be able to click on the column I want to paste into, and then
+paste the item there. Currently nautilus will think I'm cutting and pasting in the same directory." Cause:
+`ColumnActions.perform('paste')` and the Ctrl+V binding run the stock `view.paste` deferred to `_target()` (the
+slot location = the deepest column's folder). Clicking a file or empty space in another column only makes it the
+active column; the slot location stays, so the paste lands in the folder the items came from.
+
+5. **Destination.** Paste (Ctrl+V, the row menu and the column background menu) goes into the folder of the column
+   it was invoked from: for Ctrl+V the active column (`slot.active`, the column that last got a click or keyboard
+   focus); for a menu, the column the menu was opened on. The destination is that column's `directory`, even when a
+   folder is selected in it (Finder pastes into the focused column's folder, not into a selected folder).
+6. **Same folder as the slot.** When the destination equals the slot location (`_target()`), keep today's stock
+   path (`view.paste` deferred), so stock behavior (conflict dialogs, "(copy)" names, clipboard clearing after a
+   cut) is unchanged there.
+7. **Another column.** Otherwise Columns pastes itself, without navigating (the chain, active column and scroll stay):
+   read `x-special/gnome-copied-files` from the display clipboard asynchronously (the Rev 13 parser); `cut` →
+   `MoveURIs`, `copy` → `CopyURIs` on `org.gnome.Nautilus.FileOperations2` through the existing
+   `FileOperations.call` (so the operation shows in Files' progress and Undo works) with the destination URI. Sources
+   whose parent already is the destination are skipped for a cut (a move into the same folder is a no-op); a source
+   that is the destination or an ancestor of it is skipped (no folder into itself). After a cut is sent, clear the
+   clipboard if it still holds that same cut payload (as Nautilus does after a cut-paste), so the scissors go away.
+   An empty or non-file clipboard does nothing.
+8. **Enabled state.** The Paste menu row and Ctrl+V are enabled for another column's destination when the clipboard
+   offers `x-special/gnome-copied-files` (from the Rev 13 watcher); the stock state still decides for the slot folder.
+   The pasted items appear in the destination column through its directory monitor; nothing is selected or revealed
+   automatically (the stock paste does not select either in this case).
+8b. **New Folder follows the same rule** (added after review, 2026-12-01): Ctrl+Shift+N and the menus' New Folder
+   create the folder in the active (or menu) column's folder. The slot folder keeps the stock path. Files' own New Folder
+   dialog only creates in the slot location, so for another column Columns asks for the name with the same popover as
+   Rename (title "New Folder", default "Untitled Folder", Create button) and calls `CreateFolder` on
+   `org.gnome.Nautilus.FileOperations2` with the column's folder + name; the new folder is then selected in that
+   column without navigating. Properties and Open With resolve their target from the invoking column's selection the
+   same way, never from the slot location alone.
+   **Fallback (2026-12-01, 4.1.2 gate):** Properties for an ancestor column does not use
+   `FileManager1.ShowItemProperties` (it leaks a Files application hold in Nautilus 51.1, so Files keeps running after
+   its last window closes); it takes the stock `view.properties` path as before Rev 13. Open With keeps its own chooser.
+
+### Rev 13 C — read PDFs in the preview (2026-12-01, user request; user picked scrollable pages, Beta 4.1.2)
+User: "is there a way users can read PDFs in the preview, just like with txt?" Today a PDF shows its cached
+first-page thumbnail (`preview_content` → `file`). Picked over embedding GNOME Papers (heavier, a viewer crash takes
+Files down) and over no change.
+
+9. **Kind.** `preview_content` returns `pdf` for a regular file whose content type is `application/pdf` (or a subtype)
+   when the `Poppler` 0.18 typelib imports; otherwise behavior is unchanged (thumbnail). Files larger than 200 MB, or
+   remote (non-native) files when Files' `show-image-thumbnails` is `local-only`, keep the thumbnail.
+10. **Layout.** A vertical `_scroller` (like the text preview) holding one `Gtk.Picture` per page, stacked with a
+    12 px gap and 12 px side padding, each page on white with a 1 px `alpha(currentColor, 0.15)` border and 4 px
+    corner radius. Each placeholder gets the page's aspect ratio from `Poppler.Page.get_size()` up front, so the scroll
+    height is right before any page renders. A dim caption above the pages reads "N pages" ("1 page"). Scroll updates
+    coalesce in one idle per frame, which reads the dock's content width after allocation. Width and scale changes
+    debounce re-rendering by 150 ms.
+11. **Rendering, off the main thread.** One worker thread per preview loads the document
+    (`Poppler.Document.new_from_gfile` or from bytes) and renders pages with Cairo into an ARGB32 image surface at
+    physical pixels (page width x the native surface's `get_scale()`). Scale down any raster whose long side would
+    exceed 8192 px, keeping the page's full logical size. Build the `GLib.Bytes` and `Gdk.MemoryTexture` on the worker
+    and hand the finished texture to the main loop with `GLib.idle_add`. All Poppler calls stay on that worker. Render
+    the visible pages plus one ahead and one behind, in scroll order. Keep at most 12 textures and drop the farthest
+    while keeping their placeholders. A selection change, dock hide, or `stop()` cancels the job and removes queued
+    hand-offs. The first page shows the cached thumbnail while it renders.
+12. **Errors.** Encrypted (password) PDFs and load errors fall back to the existing thumbnail/file preview. A page
+    that fails to render keeps its neutral placeholder while other pages remain readable. No dialog, text selection,
+    links, zoom or search (open the PDF for those). Double-click and Enter open it as today.
+13. Accessibility: each page picture's alternative text is "Page n of N". Packaging: `Recommends: poppler-glib` in
+    `packaging/andromeda.spec` (it ships the typelib); missing → thumbnail fallback.
+
+### Rev 13 D — Columns opens and acts on files like Files does (2026-12-01, user request via session 3e, Beta 4.1.2)
+User 2026-12-01: double-clicking a zip in list or grid view extracts it, but in Columns it only opens File Roller.
+The Columns context menu also lacks most of the stock selection items. Fold into Rev 13 for 4.1.2.
+
+**Cause.**
+- `ColumnSlot._open_file` (columns.py ~2353) calls `Gio.AppInfo.launch_default_for_uri_async`. Stock list and grid
+  views open files through `view.open-with-default-application`, which applies Files' own rules: it extracts archives
+  itself (Nautilus 51 has no `automatic-decompression` key, so this is always on), asks what to do with executable
+  scripts, and runs `.desktop` launchers.
+- Spec 74 Columns item 12 left Compress/Extract, Move/Copy to, star and the other stock items out of our menu on purpose.
+
+**Changes.**
+1. **Open goes through the stock action.** Enter, double-click and the menu's Open on files (not folders) use the same
+   mirror path as Properties and Open With (item 9). Mirror the selection into the hidden stock selection model, then
+   activate `view.open-with-default-application`.
+   - If the selection isn't in the slot location yet, flush the pending navigation and use the existing
+     `deferred` mechanism (the same as Paste/New Folder, 1000 ms expiry).
+   - Fall back to the current `launch_default_for_uri_async` only when the deferred action expires, or when the stock
+     action is missing or disabled for that selection. Log once at debug level when the fallback runs.
+   - Folders keep entering the column, as they do now.
+   - Several selected files: one stock activation for the whole selection, as stock does.
+2. **Selection menu gains stock items.** They use the same mirror and activate the stock `view.<name>`. Sensitivity
+   follows each stock action's enabled state; hide (don't gray out) an item whose stock action is disabled for the
+   selection, as stock does. New order, as sections:
+   - Open, Open With…, Open in New Tab, Open in New Window
+   - Cut, Copy, Paste, **Move to…** (`move-to`), **Copy to…** (`copy-to`)
+   - Rename…, **Compress…** (`compress`), **Extract Here** (`extract-here`), **Extract to…** (`extract-to`),
+     Move to Trash, New Folder…
+   - **Star** / **Unstar** (`star` / `unstar`; add each only if the stock action group has it), **Set as Background**
+     (`set-as-wallpaper`), Copy path, Properties
+   - The background menu (nothing selected) stays as it is now.
+3. **Keys:** none added. Enter keeps its binding and goes through change 1.
+4. **Spec text:** shorten the item 12 "Lost in Columns" list to: extension items for selected files, Scripts,
+   select-pattern, zoom, sort options, create link, rubber-band selection, the floating status bar.
+
+**Rev 13 D checks** (own commit).
+- Unit: Open on a file activates `view.open-with-default-application` once the mirror is ready; it falls back to
+  `launch_default_for_uri_async` after the deferred action expires; folders still enter the column; a hidden stock
+  action hides its menu item.
+- `FILES_CHECK_COLUMNS_ONLY=1 tools/files-nested.sh`: double-click a one-file zip and a multi-file zip in Columns.
+  Expected: the file lands next to the zip, and a folder named after the multi-file zip appears. No File Roller window.
+  Extract Here works from the menu, and Move to… opens the stock folder chooser.
+- Stock action names were checked in the Nautilus 51.1 binary: open-with-default-application, extract-here,
+  extract-to, compress, move-to, copy-to, unstar, set-as-wallpaper (`star` wasn't found as its own string, so it's
+  conditional).
+
+**Rev 13 D design (fable-solver, 2026-12-01; replaces the menu/target parts above where they differ).** Files'
+stock actions only act on the stock view's selection, so the stock view has to be in the item's folder. It goes
+there only after the user picks an action, never for a menu, with Columns' own navigation, which keeps the chain.
+1. **Menus never navigate.** A menu only sends the navigation its own click already queued. A right-click in an
+   earlier column changes neither the slot, Back history nor the chain.
+2. **Selection in the slot folder:** mirror plus stock action; row visibility follows the stock enabled state.
+3. **Selection elsewhere** (a folder shown as the next column in single-click mode, or any item in an earlier column):
+   rows follow Files' own rules (nautilus-files-view.c): Move to…, Copy to…, Compress… always, except in Trash;
+   Extract to… when every item is an archive (`GnomeAutoar.check_mime_type_supported` on the fast content type;
+   hidden without the typelib); Extract Here the same, unless Files is the default app for all of them; Set as
+   Background for one `image/*` file; Star/Unstar hidden (only Files knows the starred state).
+4. **Choosing** one of those rows, Properties, Open With or Open on files (also Ctrl+I, Enter, double-click) makes
+   one own navigation to the invoking column's folder, then mirror plus stock action. Chain, active column and
+   selection stay; no navigation back. A lone folder that is the slot location uses
+   `view.current-directory-properties` / `view.open-current-directory-with-other-application` without navigating.
+5. **Deadlines.** Open: 1 s from the request, then the `launch_default_for_uri_async` fallback. Others have no
+   deadline while the folder loads; they drop when the column, selection or active column changes or another
+   navigation supersedes them. Once loaded, Files gets 1 s to enable the action, else it drops silently.
+6. Never `FileManager1.ShowItemProperties` (leaks a Files hold) and no own app chooser. A cross-column Paste has its own
+   cancellation path, separate from deferred stock actions; teardown clears both. One cut reservation per display
+   clipboard, shared by all tabs and windows, released by the clipboard's next change or a dropped call.
+**What the user loses:** picking such an action on an item off the path-bar folder moves the path bar to that item's
+folder (one new Back step, Forward cleared, like a click into a folder; Back returns with all columns); Star/Unstar
+are not offered there; a row Files then refuses (e.g. read-only folder) does nothing after 1 s.
+**Known limits (accepted 2026-12-01 for Beta 4.1.2, after the final review):** replacing the clipboard while a
+Ctrl+V in the slot folder still waits for its clipboard read pastes the replacement; if Files cancels its own stock
+Paste after activation (e.g. its view closes during the read), the shared cut reservation stays until the next
+cut/copy, so Columns' cross-column Paste of that cut does nothing; after an action on an ancestor-column item, leaving
+that step for another page (e.g. Recent) and coming Back restores only the chain up to the slot folder. The real-Files
+step "Properties for Middle properties.txt opens with all three columns" failed once in three runs (no CRITICAL).
+**Archive naming (gnome-autoar):** a one-entry archive extracts next to it only when the entry is named after the
+archive; otherwise a folder named after the archive is created.
+
+### Rev 13 commit and checks
+- One commit: `nautilus/files_computer/columns.py` (watcher + row bind), tests. No schema or prefs change.
+- Unit: payload parsing (cut, copy, empty, junk, CRLF), stale read dropped, rows rebind on change, stop cancels.
+- Real Files (`FILES_CHECK_COLUMNS_ONLY=1 tools/files-nested.sh`, manager): Columns Cut on the selected file → its
+  row icon is `cut-symbolic`, other rows unchanged; Copy → back to the file icon; stock Cut from another window or
+  the clipboard set directly with a cut payload → scissors; Paste (move) into another column → no scissors anywhere;
+  0 CRITICAL / 0 Gtk-WARNING.
+- Rev 13 B is its own commit. Unit: destination choice (active column, menu column, slot folder → stock path),
+  cut/copy method, same-folder and into-itself skips, clipboard cleared only when unchanged, disabled with no payload.
+  Real Files: cut a file in the deepest column, click a file in the first column, Ctrl+V → the file moves into the
+  first column's folder (gone from its old column, listed in the first, chain and scroll unchanged, no scissors);
+  copy into a middle column through the background menu → copied; paste in the deepest column → stock path.
+- Rev 13 C is its own commit. Unit: `preview_content` for PDF with and without Poppler, size/remote caps; page window
+  (visible ±1, 12-texture cap); cancellation drops late pages; encrypted/broken PDF falls back. Real Files: a generated
+  3-page PDF fixture (write it with Cairo's PDFSurface in the harness) selected in Columns → caption "3 pages", three
+  page pictures with the right aspect ratio, page 1 rendered at physical size; scrolling renders page 3; selecting a
+  text file then shows the text preview (no late PDF page); a corrupt `.pdf` shows the thumbnail/file preview.
+  0 CRITICAL / 0 Gtk-WARNING at text 1.
+- User check at 1.667 after `nautilus -q`.
+
 ## Parts (one commit each, lowest risk first)
 
 | # | Part | Tests |
@@ -1406,3 +1596,8 @@ rebuilds a lone column. Finder keeps the columns and the selection, showing the 
 - The gsd-housekeeping low-space notification can be matched reliably (part 4).
 - gvfs retries the unmount after the apps exit (part 4).
 - In-process lookup of `/org/gnome/nautilus/appdata` works for the version guard (part 6).
+
+## Rev 2026-12-01 — Swoop Share tile uses the color icon (user request)
+The Swoop Share shortcut tile in My Computer shows the full-color `icons/andromeda-quick-share.svg` (spec 59 Rev
+2026-12-01) at the tiles' 48 px, like the Apps tile's `andromeda-apps.svg`, instead of the symbolic mark. The
+fallback when the file is missing stays `send-to-symbolic`. Caption, visibility and activation don't change.

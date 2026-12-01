@@ -169,7 +169,7 @@ class ComputerPage(Adw.Bin):
         self._storage_tile, self._storage_caption = self._add_shortcut(
             'Storage', ('org.gnome.DiskUtility', 'drive-harddisk'), CALCULATING)
         self._inbox_tile, self._inbox_caption = self._add_shortcut(
-            'Swoop Share', _bundled_icon('andromeda-quick-share-symbolic.svg', 'send-to-symbolic'), EMPTY_INBOX)
+            'Swoop Share', _bundled_icon('andromeda-quick-share.svg', 'send-to-symbolic'), EMPTY_INBOX)
         self._inbox_tile.set_visible(False)
         self._signals.connect(self._shortcuts, 'child-activated', self._activate_shortcut)
         self._pinned_section = _section('Pinned folders', 2, 8)

@@ -1,3 +1,10 @@
 # Googlebook windows have minimize, maximize and close. A user's own choice still wins.
 [org.gnome.desktop.wm.preferences]
 button-layout='appmenu:minimize,maximize,close'
+
+[org.gnome.desktop.background]
+picture-uri='file:///usr/share/backgrounds/andromeda/andromeda-prism-ember.xml'
+picture-uri-dark='file:///usr/share/backgrounds/andromeda/andromeda-prism-ember.xml'
+
+[org.gnome.desktop.screensaver]
+picture-uri='file:///usr/share/backgrounds/andromeda/andromeda-prism-ember.xml'

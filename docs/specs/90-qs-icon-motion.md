@@ -32,7 +32,7 @@ in words.
 | C1 | Wi-Fi | stock icons (off: network-wireless-disabled; on: stock signal icon) |
 | C2 | Wired | stock (network-wired-disconnected / network-wired) |
 | C3 | Bluetooth | **Off** bluetooth-disabled · **On** bluetooth-active · **Connected** new `andromeda-bluetooth-connected-symbolic` (rune + r 1.1 dots at (1.5,8) and (14.5,8)). Connected = at least one device connected; the dots follow the connection, not clicks. Subtitle stays stock. |
-| C4 | Swoop Share | `andromeda-quick-share-symbolic` ("Lift", already on master) in both states |
+| C4 | Swoop Share | `andromeda-quick-share-symbolic` (Spiral, see Rev 3) in both states |
 | C5 | VPN | stock (network-vpn-disabled / network-vpn) |
 | C6 | Mobile Broadband | stock (network-cellular-disabled / network-cellular or stock signal icon) |
 | C7 | Airplane Mode | **Off** Adwaita `airplane-mode-disabled-symbolic` · **On** `airplane-mode-symbolic` |
@@ -66,8 +66,8 @@ coffee is the cup's stroke centerline shape `M5 8H17V11.5A6 6 0 0 1 5 11.5Z` fil
   immediate mode: `draw(cr, {to, from, t})`. SVG `transform` → `cr.save/translate/rotate/scale/restore`;
   part opacity → `push_group()` … `pop_group_to_source(); paint_with_alpha(a)`; the reference's masks
   (slash gaps, the eye hole, keyboard key holes, camera opening, zoom plus) → draw the shape in a group,
-  then `Cairo.Operator.CLEAR` / `DEST_OUT` the hole, then pop. Dashed strokes (slash draw-on, Swoop
-  Share shaft) → `set_dash([len, len + 8], offset)`.
+  then `Cairo.Operator.CLEAR` / `DEST_OUT` the hole, then pop. The slash draw-on and the Swoop Share arms
+  use `set_dash`.
 - Overlay: put the tile's stock `St.Icon` and a `St.DrawingArea` in a `St.Widget` with a
   `Clutter.BinLayout` at the icon's place (restore the original parent/position on disable; never do it
   inside a map/unmap). The icon keeps its style class, background circle/square and size; the drawing
@@ -163,3 +163,28 @@ D3 entry in `90-qs-icon-motion-reference.html` is superseded.
 - **Off, 460 ms:** wisp i, d = 50·i: opacity `1 − prog(t, d, d+200)`, y offset
   `−2·prog(t, d, d+200, accelerate)`; fill = `1 − prog(t, 120, 440, in-out)`.
 - Rest on = fill 1, both wisps opacity 1; rest off = fill 0, no wisps.
+
+## Rev 3 — Swoop Share motion for the Spiral mark (user pick, 2026-12-01)
+The Swoop Share mark is now "Spiral" (spec 59 Rev 2026-12-01), so C4's tray, shaft and head are replaced. The
+entry in `90-qs-icon-motion-reference.html` is updated to match. Durations stay 760 ms (on) and 420 ms (off).
+
+**Geometry** (24 grid, drawn under `cr.scale(0.6667, 0.6667)` as before, 2 px round strokes): the arrow arm,
+plain arm and head centerlines from spec 59. Core (the pivot for every transform below): `cx 9, cy 13.2`.
+Arm lengths are measured from the path (64 samples per cubic segment), not typed in.
+
+**Rest:** both arms and the head, no transform. It must match the SVG so the overlay swap doesn't show.
+
+**On (760 ms):** the galaxy winds in, then spins out with the arrow leading.
+- Whole glyph (one `part` around the core): rotation `kf [[0, 0], [240, -120, E.acc], [660, 0, E.dec]]` degrees,
+  scale `kf [[0, 1], [240, 0.7, E.acc], [660, 1, E.dec]]`.
+- Arms, 0–240 ms: retract from the tips toward the core. Visible length = `length * (1 - prog(t, 40, 240, E.acc))`,
+  kept at the core end (dash offset 0).
+- Arms, 240–760 ms: draw from the core outward. Visible length = `length * prog(t, 260, 620, E.dec)`. Both arms
+  share the same progress.
+- Head: opacity `1 - prog(t, 0, 120)` in the first phase, 0 from 120 to 560 ms, then opacity `prog(t, 560, 640)`
+  and scale `kf [[560, 0.4], [660, 1.12, E.dec], [760, 1]]` around the arrow tip `cx 20.5, cy 8.31`.
+
+**Off (420 ms):** one `part` around the core holding both arms and the head: rotation
+`kf [[0, 0], [160, -18], [420, 0]]`, scale `kf [[0, 1], [160, 0.92], [420, 1]]`.
+
+Nothing may paint outside the 24 x 24 box at any time (the head is hidden while the glyph is rotated).

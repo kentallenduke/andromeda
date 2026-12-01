@@ -73,9 +73,9 @@ def folded_changes(subjects):
 class Worker:
     def __init__(self):
         self.testing = os.environ.get('ANDROMEDA_UPDATE_TESTING') == '1'
-        state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
+        self.state_dir = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state') / 'andromeda'
         self.source = Path(pwd.getpwuid(os.getuid()).pw_dir) / '.local/share/andromeda-source'
-        self.directory = Path(os.environ.get('ANDROMEDA_UPDATE_STATE_DIR') or state / 'andromeda/update')
+        self.directory = Path(os.environ.get('ANDROMEDA_UPDATE_STATE_DIR') or self.state_dir / 'update')
         self.build_info = BUILD_INFO
         self.remotes = REMOTES
         if self.testing:
@@ -436,6 +436,12 @@ class Job:
         if installed != target:
             self.log_line('Installed build-info.json does not match the update target.\n')
             return self.failed(1, 'install-mismatch', installed=installed)
+        # The build-only installer never applies user settings. Record the existing install here.
+        try:
+            self.worker.state_dir.mkdir(parents=True, exist_ok=True)
+            (self.worker.state_dir / 'stock-wallpaper-set').touch(exist_ok=True)
+        except OSError as error:
+            self.log_line(f'Could not record the stock wallpaper installation: {error}\n')
         self.output(['systemctl', '--user', 'daemon-reload'])
         self.output(['systemctl', '--user', 'try-restart', 'andromeda-connectd.service'])
         self.finish_step(timestamp())

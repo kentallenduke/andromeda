@@ -1,7 +1,7 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
-import {DownloadStore, downloadStatus, isDownloadPlaceholder, normalizeDownload, PARTIAL_DOWNLOAD_SOURCE,
+import {DownloadRates, DownloadStore, downloadStatus, isDownloadPlaceholder, normalizeDownload, PARTIAL_DOWNLOAD_SOURCE,
     PartialDownloadTracker, publishToteDownloads,
     setToteDownloadSink, unpackDownloadSnapshot} from '../lib/toteDownloads.js';
 
@@ -129,6 +129,84 @@ same(downloadStatus(item({state: 'paused'})), `Paused · ${size(2000)} of ${size
 same(downloadStatus(item({origin: 'From Pixel 9'})), `From Pixel 9 · ${size(2000)} of ${size(5000)}`, 'Swoop Share status');
 same(downloadStatus(item({state: 'failed'})), 'Download failed', 'failure status');
 same(downloadStatus(item({origin: ''})), `${size(2000)} of ${size(5000)} · Downloading`, 'missing origin');
+same(downloadStatus(item({received: 45_200_000, total: 120_000_000}), 3_100_000),
+    `${size(45_200_000)} of ${size(120_000_000)} · ${size(3_100_000)}/s · 25 sec left`, 'known total and speed');
+same(downloadStatus(item({received: 45_200_000, total: 120_000_000, origin: 'Firefox'}), null),
+    `${size(45_200_000)} of ${size(120_000_000)} · Firefox`, 'known total without a rate');
+same(downloadStatus(item({received: 45_200_000, total: 0}), 3_100_000),
+    `${size(45_200_000)} · ${size(3_100_000)}/s`, 'unknown total and known speed');
+same(downloadStatus(item({received: 133_900_000, total: 0, origin: ''}), null),
+    `${size(133_900_000)} · Downloading`, 'unknown total without a rate');
+same(downloadStatus(item({state: 'paused'}), 1000), `Paused · ${size(2000)} of ${size(5000)}`, 'paused ignores speed');
+same(downloadStatus(item({state: 'failed'}), 1000), 'Download failed', 'failed ignores speed');
+same(downloadStatus(item({state: 'done'}), 1000), downloadStatus(item({state: 'done'})), 'done ignores speed');
+same(downloadStatus(item({origin: 'From Pixel 9'}), 1000),
+    `From Pixel 9 · ${size(2000)} of ${size(5000)}`, 'Swoop Share ignores speed');
+same(downloadStatus(item({total: 0}), Number.MAX_VALUE), `${size(2000)} · ${size(2 ** 64 - 2048)}/s`,
+    'the speed fits the GLib uint64 size argument');
+for (const [seconds, left] of [[0, '5 sec'], [5, '5 sec'], [6, '10 sec'], [59, '60 sec'],
+    [60, '1 min'], [61, '2 min'], [3599, '60 min'], [3600, '1 hr'], [3601, '1 hr 1 min'], [7199, '2 hr']]) {
+    const total = 2000 + seconds * 1000;
+    same(downloadStatus(item({total}), 1000), `${size(2000)} of ${size(total)} · ${size(1000)}/s · ${left} left`,
+        `time left with ${seconds} seconds remaining`);
+}
+
+{
+    let now = 0;
+    const rates = new DownloadRates(() => now);
+    const key = 'browser/1';
+    const alpha = 1 - Math.exp(-1 / 3);
+    same(rates.rateOf(key), null, 'unseen key');
+    rates.sample(key, 100);
+    rates.sample(key, 900, 249);
+    rates.sample(key, 1100, 1000);
+    same(rates.rateOf(key, 2000), null, 'warm-up requires a sample spanning at least two seconds');
+    same(rates.rateExpiry(key), Infinity, 'warm-up has no displayed rate to expire');
+    rates.sample(key, 3100, 2000);
+    now = 2000;
+    const rate = 1000 + (2000 - 1000) * alpha;
+    same(rates.rateOf(key), rate, 'EMA starts at the first instantaneous rate and skips the sample at 249 ms');
+    same(rates.rateExpiry(key), 7000, 'a visible rate expires five seconds after growth');
+    rates.sample(key, 3600, 2250);
+    const fast = rate + (2000 - rate) * (1 - Math.exp(-0.25 / 3));
+    same(rates.rateOf(key, 2250), fast, 'accept a sample at exactly 250 ms');
+    rates.sample(key, 3600, 3250);
+    same(rates.rateExpiry(key), 7250, 'growth moves the deadline and same-size reads leave it unchanged');
+    same(rates.rateOf(key, 7249), fast - fast * alpha, 'no progress decays the EMA');
+    same(rates.rateOf(key, 7250), null, 'stall after exactly five seconds without bytes');
+    rates.sample(key, 10, 3251);
+    same(rates.rateOf(key, 3251), null, 'a decrease resets even within 250 ms');
+    same(rates.rateExpiry(key), Infinity, 'a reset drops the old deadline');
+    rates.sample(key, 2010, 5251);
+    same(rates.rateOf(key, 5251), 1000, 'a restarted key seeds its rate again');
+    rates.sample('/tmp/Plan.pdf.crdownload', 5, 2000);
+    rates.sample('/tmp/Plan.pdf.crdownload', 2005, 4000);
+    rates.retain(new Set(['/tmp/Plan.pdf.crdownload']));
+    same(rates.rateOf(key, 5251), null, 'retain drops vanished or inactive keys');
+    same(rates.rateOf('/tmp/Plan.pdf.crdownload', 5251), 1000, 'retain keeps live keys');
+    same(rates.rateExpiry(key), Infinity, 'retaining only live keys drops the old deadline');
+    rates.sample(key, 100, 5251);
+    rates.sample(key, 100, 7251);
+    same(rates.rateOf(key, 7251), 0, 'an active transfer with no byte movement has a zero EMA after warm-up');
+    same(rates.rateExpiry(key), Infinity, 'a displayed zero-byte transfer needs no rate refresh');
+    same(rates.rateOf(key, 10251), null, 'a zero-rate transfer also stalls after five seconds');
+    rates.sample(key, 1100, 8251);
+    same(rates.rateOf(key, 8251), 1000 * alpha, 'a first instantaneous rate of zero still seeds the EMA');
+}
+print('Stash download rates, warm-up, stall, and status rounding PASS');
+
+for (const [leaf, expected] of [
+    ['ubuntu-26.qjarrHNg.04-desktop-amd64.iso.part', 'ubuntu-26.04-desktop-amd64.iso'],
+    ['a.b-C_d1e2.part', 'a'],
+    ['a.abc-defg.iso.part', 'a.iso'],
+    ['x.iso.part', 'x.iso'],
+    ['a.abc-defg.iso.crdownload', 'a.abc-defg.iso'],
+]) {
+    const tracker = new PartialDownloadTracker(() => 0);
+    const partial = tracker.changed(`/tmp/${leaf}`);
+    same(partial.start() && partial.complete(100), true, 'read the download partial');
+    same(tracker.items([])[0].name, expected, `display name for ${leaf}`);
+}
 
 publishToteDownloads('test', []);
 const published = [];
@@ -256,3 +334,53 @@ same(fallbackStore.setSource(PARTIAL_DOWNLOAD_SOURCE, items()), false, 'keep the
 fallbackStore.removeSource('eighth');
 same(fallbackStore.setSource(PARTIAL_DOWNLOAD_SOURCE, items()), true, 'fallback can use a free slot again');
 print('Stash partials: monitor events, throttling, expiry, dedupe and placeholders PASS');
+
+{
+    const featureFile = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent().resolve_relative_path('features/tote.js');
+    const source = new TextDecoder().decode(featureFile.load_contents(null)[1]);
+    const scheduler = source.match(/^    _schedulePartialUpdate\(\) \{[\s\S]*?^    \}/mu)[0];
+    const status = source.match(/^    _syncDownloadStatus\(row, item\) \{[\s\S]*?^    \}/mu)[0];
+    const rowKey = item => item.order;
+    const rateKey = item => item.path + item.partialSuffix;
+    let time = 0;
+    let serial = 0;
+    const timers = new Map();
+    const glib = {
+        get_monotonic_time: () => time,
+        timeout_add(_priority, delay, callback) {
+            timers.set(++serial, {delay, callback});
+            return serial;
+        },
+        source_remove: id => timers.delete(id),
+    };
+    const methods = new Function('GLib', 'Gio', 'PARTIAL_DOWNLOAD_SOURCE', 'downloadRowKey', 'downloadRateKey',
+        'tracksDownloadRate', 'downloadStatus', 'Pango', `return {${scheduler}, ${status}};`)(
+        glib, Gio, PARTIAL_DOWNLOAD_SOURCE, rowKey, rateKey, () => true, downloadStatus, {EllipsizeMode: {}});
+    const tracker = new PartialDownloadTracker(() => time);
+    const rates = new DownloadRates(() => time / 1000);
+    const store = new DownloadStore();
+    const record = received => {
+        const read = tracker.changed(chromiumPath);
+        same(read.start() && read.complete(received), true, 'fixture records a monitor size read');
+        rates.sample(chromiumPath, received);
+        store.setSource(PARTIAL_DOWNLOAD_SOURCE, tracker.items([]));
+    };
+    record(1000);
+    time = 2 * second;
+    record(3000);
+    const [download] = store.items();
+    const row = {_tote: {status: {clutter_text: {set() {}}}}};
+    const feature = {...methods, _partialDownloads: tracker, _downloadRates: rates, _downloads: store,
+        _partialUpdate: Infinity, _partialUpdateId: 0, _rows: new Map([[rowKey(download), row]])};
+    feature._syncDownloadStatus(row, download);
+    same(row._tote.status.text, `${size(3000)} · ${size(1000)}/s`, 'the partial row initially shows its speed');
+    feature._schedulePartialUpdate();
+    const [id, timer] = [...timers.entries()][0];
+    same([timers.size, timer.delay], [1, 5000], 'the existing timeout wakes at the rate deadline');
+    time += timer.delay * 1000;
+    timers.delete(id);
+    timer.callback();
+    same(row._tote.status.text, `${size(3000)} · Downloading`, 'the timeout updates the same row without a file read');
+    same([...timers.values()].map(({delay}) => delay), [55_000], 'after the stall, only row expiry remains');
+}
+print('Stash partial stall timeout refreshes the existing row without rereading the file PASS');

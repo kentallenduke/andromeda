@@ -14,7 +14,7 @@ import {isLightShell, connectShellStyle, disconnectShellStyle} from '../lib/shel
 import {followInk} from '../lib/widgets/note.js';
 import {NotesWidget} from '../lib/widgets/noteViews.js';
 import {desktopStore} from '../lib/desktopStore.js';
-import {widgetDefinition} from '../lib/desktopWidgets.js';
+import {widgetDefinition} from '../lib/widgetDefinitions.js';
 import {noteSurface} from '../lib/noteColors.js';
 import {noteAttributes} from '../lib/notesRender.js';
 import {quickNotePlacement} from '../lib/quickNotePlacement.js';

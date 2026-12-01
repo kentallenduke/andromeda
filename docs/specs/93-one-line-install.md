@@ -245,3 +245,55 @@ user value. RPM installs, plain `meson install`, the updater and every other acc
   `glib-compile-schemas --strict --dry-run` on a temp dir holding the stock `org.gnome.desktop.wm.preferences`
   schema (copy it from `/usr/share/glib-2.0/schemas`, skip with a note if absent) plus the override succeeds.
 - Check: `tools/package-test.sh`, `tools/run-unit-tests.sh && tools/lint.sh`.
+
+## Rev 7 (2026-12-01): the stock wallpaper is installed, and set on a first install
+User: "for the installer, make sure the stock andromeda wallpaper gets installed when andromeda extension first gets
+installed. None of the supplemental wallpapers should go in however." User picked: the stock wallpaper is **Andromeda
+Prism & Ember**, the time-of-day slideshow (spec 81: 6:00 Ember light, 11:00 Prism light, 17:00 Ember dark, 21:00 Prism
+dark, 1 h fades), and a first install **sets it** as the wallpaper. This is the one exception to the rule that
+wallpapers ship only with AndromedaOS; no other wallpaper (photos, Eclipse, Orbit, Pattern, Portal, other artwork) is
+added. Target: 1.0 Beta 4.1.2.
+
+- **Files (already in the tree):** `data/backgrounds/andromeda/{prism,ember}-{light,dark}.jxl` (5120x3200 16-bit JXL,
+  original Andromeda artwork, 716 KB total), `data/backgrounds/andromeda/andromeda-prism-ember.xml` (the slideshow,
+  absolute paths under `/usr/share/backgrounds/andromeda/`), `data/gnome-background-properties/andromeda.xml` (one
+  picker entry, "Andromeda Prism & Ember"). They are system data, never part of the extension directory or the
+  extensions.gnome.org zip (`packaging/extension-files.py` must not list them).
+- **meson.build:** install the five background files to `datadir / 'backgrounds/andromeda'` and the picker XML to
+  `datadir / 'gnome-background-properties'`, mode 0644. **packaging/andromeda.spec:** list them in `%files` (own the
+  `backgrounds/andromeda` directory). Rev 5's stale-file cleanup must treat them like any other installed file.
+- **System default (all accounts, RPM and plain meson installs):** add to `data/glib-2.0/20_andromeda.gschema.override`
+  ```
+  [org.gnome.desktop.background]
+  picture-uri='file:///usr/share/backgrounds/andromeda/andromeda-prism-ember.xml'
+  picture-uri-dark='file:///usr/share/backgrounds/andromeda/andromeda-prism-ember.xml'
+
+  [org.gnome.desktop.screensaver]
+  picture-uri='file:///usr/share/backgrounds/andromeda/andromeda-prism-ember.xml'
+  ```
+  A user's own choice still wins (it only changes the default for accounts that never picked a wallpaper).
+- **First install sets it for the installing user (`install.sh`):** after a successful `meson install`, when this run
+  is a first install, set those three keys for the user with `gsettings set`, then create the marker
+  `${XDG_STATE_HOME:-$HOME/.local/state}/andromeda/stock-wallpaper-set`. "First install" = before `meson install`
+  there was no system install (`/usr/share/gnome-shell/extensions/andromeda@kent/metadata.json` absent) AND the marker
+  is absent. An update or reinstall over an existing install only writes the marker and never touches the wallpaper,
+  so existing users (including every earlier beta) keep theirs. `--dry-run` prints the commands; no session bus or
+  missing `gsettings` prints one line and skips (no marker, no failure). The in-extension updater runs the same path and
+  is always an update.
+- **Uninstall (`features/uninstall.js` path):** for the three keys, reset only those whose value is still exactly the
+  Andromeda slideshow URI (so GNOME's default returns); leave any other value. Remove the system files where the
+  uninstall already removes Meson-installed files (Rev 5), and recompile schemas as Rev 6 does.
+- **Greeter:** no change; the login screen keeps exporting the configuring user's current wallpaper (spec 07/81).
+- **Tests:** `tools/package-test.sh`: the staged files exist with mode 0644 and exact bytes; the override compiles with
+  `glib-compile-schemas --strict --dry-run` against the stock background and screensaver schemas; the picker XML and
+  slideshow XML parse and every slideshow path exists in the stage; `extension-files.py` output contains none of them.
+  An install.sh test (in a temp HOME with stubbed `sudo`/`meson`/`gsettings`): first install sets the three keys and
+  writes the marker; a run with an existing system install or with the marker sets nothing; `--dry-run` writes nothing.
+  Uninstall test: a key equal to the Andromeda URI is reset, any other value is kept.
+- **Review fixes (2026-12-01):** the wallpaper is set only when the slideshow file was actually installed (an older
+  `ANDROMEDA_REF` sets nothing); all three keys must be writable or none is written; the session bus check is the
+  `gdbus` call alone (no `DBUS_SESSION_BUS_ADDRESS` test).
+- **Known limits:** the first update to Rev 7 runs the previous updater code, so it may not write the marker; only a
+  later removal of the system files followed by a fresh `install.sh` would then count as a first install. A future
+  rename of the picker XML isn't pruned by Rev 5's cleanup. Follow-up for spec 81: the slideshow's fixed January
+  anchor runs one hour late during daylight saving time.

@@ -76,6 +76,7 @@ class Widget {
     constructor(context) { this.context = context; }
 }
 let weather = false;
+const desktopWidgetSource = ['lib/widgetDefinitions.js', 'lib/desktopWidgets.js'].map(path => plain(read(path))).join('\n');
 const {WIDGETS, CLOCK_FACES, clockFace, widgetResize, widgetDefinition} = new Function('missingWidget', 'registryStub', 'ClockWidget', 'BatteryWidget', 'CalendarWidget',
     'WeatherWidget', 'weatherAvailable', 'NotesWidget', 'ChronographWidget', `const CalendarView = CalendarWidget;
     const BallWidget = ClockWidget, EyesWidget = ClockWidget, FlyWidget = ClockWidget, CatWidget = ClockWidget;
@@ -88,7 +89,7 @@ const {WIDGETS, CLOCK_FACES, clockFace, widgetResize, widgetDefinition} = new Fu
         PhotosWidget = ClockWidget, UpNextWidget = ClockWidget, GlanceWidget = ClockWidget, contactsAvailable = () => true;
     const MissingWidget = ClockWidget;
     const thirdPartyWidgets = registryStub, mergeWidgets = (ours, extra) => [...ours, ...extra];
-    ${plain(read('lib/desktopWidgets.js'))}\nreturn {WIDGETS, CLOCK_FACES, clockFace, widgetResize, widgetDefinition};`)(
+    ${desktopWidgetSource}\nreturn {WIDGETS, CLOCK_FACES, clockFace, widgetResize, widgetDefinition};`)(
     missingWidget, registryStub, Widget, Widget, Widget, Widget, () => weather, Widget, Widget);
 const desktopSource = read('features/desktop.js'), widgetNotices = [];
 const WidgetHost = new Function('GLib', 'Main', 'allWidgets', 'arrange', 'overlaps', 'desktopChanged', 'MAX_WIDGET_COPIES', 'canAddWidget', 'widgetCount', 'widgetDefinition',
@@ -558,7 +559,7 @@ const contactBookState = {available: false, users: new Set()};
 const pickerContacts = {ref(callback) { contactBookState.users.add(callback); callback(); return () => contactBookState.users.delete(callback); }};
 const pickerModule = new Function('registryStub', 'Gio', 'St', 'Clutter', 'GLib', 'GObject', 'Atk', 'Pango', 'Shell', 'Main', 'global',
     'weatherClient', 'addSoftShadow', 'ClockWidget', 'BatteryWidget', 'CalendarWidget', 'WeatherWidget', 'weatherAvailable',
-    'NotesWidget', 'ChronographWidget', 'IconPlate', 'setTimelineBezier', 'contactsSource', 'contactsAvailable',
+    'NotesWidget', 'ChronographWidget', 'IconPlate', 'setTimelineBezier', 'contactsSource', 'contactsAvailable', 'missingWidget',
     `${shellStyleBindings}\nconst CalendarView = CalendarWidget;
     const BallWidget = ClockWidget, EyesWidget = ClockWidget, FlyWidget = ClockWidget, CatWidget = ClockWidget;
     const DiskSpaceWidget = ClockWidget, SystemMonitorWidget = ClockWidget, NetworkMonitorWidget = ClockWidget;
@@ -569,7 +570,8 @@ const pickerModule = new Function('registryStub', 'Gio', 'St', 'Clutter', 'GLib'
     const AlarmWidget = ClockWidget, FilesWidget = ClockWidget, FileActionsWidget = ClockWidget, ContactsWidget = ClockWidget,
         PhotosWidget = ClockWidget, UpNextWidget = ClockWidget, GlanceWidget = ClockWidget;
     ${plain(read('lib/widgetDrag.js'))}\nconst thirdPartyWidgets = registryStub, mergeWidgets = (ours, extra) => [...ours, ...extra];
-    ${plain(read('lib/desktopWidgets.js'))}\n${plain(read('features/widgetPicker.js'))}
+    const MissingWidget = ClockWidget;
+    ${desktopWidgetSource}\n${plain(read('features/widgetPicker.js'))}
     return {WIDGETS, WidgetPicker, ClockFaceChooser, showWidgetPicker};`)(
     registryStub, {FileIcon: class { constructor(props) { Object.assign(this, props); } },
         ThemedIcon: class { constructor(props) { Object.assign(this, props); } },
@@ -588,7 +590,7 @@ const pickerModule = new Function('registryStub', 'Gio', 'St', 'Clutter', 'GLib'
     {stage, display: new Signals(), focus_manager: {add_group: actor => groups.add(actor), remove_group: actor => groups.delete(actor)}},
     () => client, () => {}, LiveWidget, LiveWidget, LiveWidget, LiveWidget, () => weather, LiveWidget, LiveWidget,
     class extends Actor { _init(app, diameter) { super._init({app, diameter}); } },
-    (transition, ...points) => { transition.bezier = points; }, pickerContacts, () => contactBookState.available);
+    (transition, ...points) => { transition.bezier = points; }, pickerContacts, () => contactBookState.available, missingWidget);
 const flushIdles = () => {
     for (const [id, callback] of [...idles]) {
         idles.delete(id);

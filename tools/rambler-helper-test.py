@@ -215,12 +215,13 @@ run() {
 }
 findmnt() { echo rw; }
 command() { if [[ $* == '-v rpm-ostree' ]]; then return 1; fi; builtin command "$@"; }
-set_button_layout() { :; }
 offer_restart() { :; }
 main --skip-deps
 '''
             result = subprocess.run(['bash', '-c', script, 'installer-test', str(ROOT / 'install.sh')],
                                     env=os.environ | {'FIXTURE_CHECKOUT': temporary,
+                                                      'HOME': temporary, 'XDG_STATE_HOME': temporary,
+                                                      'DBUS_SESSION_BUS_ADDRESS': '',
                                                       'ANDROMEDA_REF': 'before-dictation'},
                                     capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

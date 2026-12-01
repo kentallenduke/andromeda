@@ -218,7 +218,7 @@ Use **Uninstall** in every account first. The button goes away when you delete t
 For the RPM package, run `sudo dnf remove andromeda`. For a Meson install, run
 `sudo ninja -C build uninstall` in the folder you installed from. The one-line install uses
 `~/.local/share/andromeda-source/build` as its Meson build folder. After Ninja removes the
-window button override, rebuild the system schema cache with
+window button and wallpaper defaults, rebuild the system schema cache with
 `sudo glib-compile-schemas /usr/share/glib-2.0/schemas`. Then remove the rest of
 `/usr/share/gnome-shell/extensions/andromeda@kent` and `/usr/share/icons/Andromeda`. Meson leaves
 these files behind because the install scripts created them.

@@ -65,6 +65,10 @@ const wm = new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'});
 const mutter = new Gio.Settings({schema_id: 'org.gnome.mutter'});
 const shell = new Gio.Settings({schema_id: 'org.gnome.shell'});
 const notifications = new Gio.Settings({schema_id: 'org.gnome.desktop.notifications'});
+const background = new Gio.Settings({schema_id: 'org.gnome.desktop.background'});
+const screensaver = new Gio.Settings({schema_id: 'org.gnome.desktop.screensaver'});
+const stockWallpaper = 'file:///usr/share/backgrounds/andromeda/andromeda-prism-ember.xml';
+const otherWallpaper = `${stockWallpaper}.custom`;
 
 function assert(condition, message) {
     if (!condition)
@@ -478,6 +482,10 @@ for (const [directory, file] of dictationPaths)
     write(`${directory}/${file}`, 'dictation data');
 write(`${stateDir}/andromeda/session.json`, 'previous session');
 write(`${stateDir}/andromeda/quick-share-received.json`, 'received files');
+write(`${stateDir}/andromeda/stock-wallpaper-set`, '');
+background.set_string('picture-uri', stockWallpaper);
+background.set_string('picture-uri-dark', otherWallpaper);
+screensaver.set_string('picture-uri', stockWallpaper);
 write(`${data}/andromeda/web/gemini/cookies.sqlite`, 'private WebKit profile');
 write(`${data}/andromeda/web-chromium/brave-origin-stable/Default/Cookies`, 'private Chromium profile');
 link(`${data}/andromeda/directory-link`, `${root}/user-files`);
@@ -545,6 +553,9 @@ assert(!wm.get_user_value('workspace-names'), 'Desk names were not reset');
 assert(iface.get_string('font-name') === 'Fixture Sans 13' && iface.get_string('document-font-name') === 'Fixture Serif 12', 'Saved fonts were not restored');
 assert(sound.get_string('theme-name') === 'original-theme', 'Saved legacy sound theme was not restored');
 assert(iface.get_string('cursor-theme') === 'OriginalCursor', 'Saved cursor theme was not restored');
+assert(background.get_user_value('picture-uri') === null && screensaver.get_user_value('picture-uri') === null &&
+    background.get_string('picture-uri-dark') === otherWallpaper,
+'Uninstall resets the stock desktop and lock-screen wallpaper and preserves a different dark wallpaper');
 assert(iface.get_string('accent-color') === 'red', 'Saved accent was not restored');
 assert(read(`${data}/flatpak/overrides/global`) === '# user override\n[Context]\nfilesystems=/user-added:ro;home:ro;\n[Environment]\nUSER_SETTING=keep\n', 'Flatpak undo did not preserve later user edits');
 assert(!exists(braveHost) && !exists(`${firefoxSandboxHost}/${nativeManifest}`) &&
@@ -745,11 +756,18 @@ settings.set_string('charging-sound-theme-original', '');
 sound.set_string('theme-name', 'andromeda');
 settings.set_string('cursor-theme-original', 'OriginalCursor');
 iface.set_string('cursor-theme', 'LaterCursor');
+background.set_string('picture-uri', otherWallpaper);
+background.set_string('picture-uri-dark', stockWallpaper);
+screensaver.set_string('picture-uri', otherWallpaper);
 const defaultSound = await restoreFixture();
 assert(!defaultSound.length && sound.get_user_value('theme-name') === null &&
     sound.get_string('theme-name') === sound.get_default_value('theme-name').deep_unpack(),
 'An empty saved sound theme must reset the key to follow the default');
 assert(iface.get_string('cursor-theme') === 'LaterCursor', 'Uninstall overwrote a later cursor theme choice');
+assert(background.get_user_value('picture-uri-dark') === null &&
+    background.get_string('picture-uri') === otherWallpaper && screensaver.get_string('picture-uri') === otherWallpaper,
+'Uninstall resets the stock dark wallpaper and preserves different desktop and lock-screen wallpapers');
+print('PASS: only wallpaper settings equal to the Prism & Ember URI are reset');
 print('PASS: empty saved sound theme restores the default without a user override');
 link(extension, worktree);
 const linkedPath = await run({settings, path: extension}, stubs());

@@ -2,7 +2,7 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
-import {browserHostStatus, syncBrowserHosts, uninstallBrowserHosts} from '../lib/browserHost.js';
+import {browserHostStatus, syncBrowserHosts, uninstallBrowserHosts, watchBrowserInstalls} from '../lib/browserHost.js';
 import {STASH_BUS_NAME} from '../lib/toteDownloads.js';
 
 const [root, source] = ARGV;
@@ -13,8 +13,10 @@ const id = 'andromeda-stash@kentallenduke.github.io';
 const chromiumId = 'capgaddkbamplhgooopknikmbilgjdgd';
 const hostName = 'io.github.kentallenduke.andromeda_stash';
 const firefox = 'org.mozilla.firefox';
+const chromium = 'org.chromium.Chromium';
 const app = `${home}/.var/app/${firefox}`;
 const sandbox = `${app}/config/mozilla/native-messaging-hosts`;
+const sandboxConfigManifest = `${sandbox}/${hostName}.json`;
 const legacy = `${app}/.mozilla/native-messaging-hosts/${hostName}.json`;
 const systemRoot = `${root}/system`;
 const systemPolicy = `${systemRoot}/var/lib/flatpak/extension/${firefox}.systemconfig`;
@@ -28,15 +30,18 @@ const brave = `${config}/BraveSoftware/Brave-Origin`;
 const braveManifest = `${brave}/NativeMessagingHosts/${hostName}.json`;
 const chromeManifest = `${config}/google-chrome/NativeMessagingHosts/${hostName}.json`;
 const firefoxManifest = `${home}/.mozilla/native-messaging-hosts/${hostName}.json`;
+const firefoxHosts = GLib.path_get_dirname(firefoxManifest);
 const wrapper = `${data}/andromeda/browser/andromeda-stash-host`;
 const fixtureSource = `${root}/source with 'quote'`;
 let now = 1_000_000;
 let detected = null;
+let chromiumDetected = null;
 let detectionCalls = 0;
+let firefoxProgram = `${systemRoot}/usr/bin/firefox`;
 const options = {systemRoot, now: () => now, flatpakInfo: async () => {
     detectionCalls++;
     return detected;
-}};
+}, chromiumFlatpakInfo: async () => chromiumDetected, findProgram: () => firefoxProgram};
 const sync = (path = source) => syncBrowserHosts(path, new Gio.Cancellable(), options);
 const status = (path = source) => browserHostStatus(path, new Gio.Cancellable(), options);
 
@@ -75,12 +80,12 @@ function copy(name) {
     mkdir(GLib.path_get_dirname(target));
     file(`${source}/browser/${name}`).copy(file(target), Gio.FileCopyFlags.OVERWRITE, null, null);
 }
-assert(home === `${root}/system-home/user` && data === `${home}/.local/share` &&
+assert(home === `${root}/system-home/user` && data === `${home}/test-data` &&
     config === `${root}/real-home/user/.config` &&
     root.startsWith(`${GLib.get_tmp_dir()}/andromeda-browser-test-`), 'A private HOME and XDG tree are required');
 
 mkdir(brave);
-mkdir(`${home}/.mozilla`);
+mkdir(`${config}/mozilla`);
 write(chromeManifest, '{"description":"foreign"}\n');
 const linked = `${root}/linked`;
 mkdir(linked);
@@ -89,6 +94,7 @@ mkdir(`${config}/vivaldi`);
 file(`${config}/vivaldi/NativeMessagingHosts`).make_symbolic_link(linked, null);
 file(`${home}/.var`).make_symbolic_link(linked, null);
 mkdir(`${linked}/app/${firefox}`);
+detected = {arch: 'x86_64', branch: 'stable'};
 const homeResolution = new Gio.Cancellable();
 let homeLinkQueries = 0;
 await withFileMethod('query_info', () => {
@@ -122,12 +128,17 @@ assert(json(braveManifest).name === hostName && json(braveManifest).path === wra
     json(braveManifest).type === 'stdio' &&
     json(braveManifest).allowed_origins[0] === `chrome-extension://${chromiumId}/` &&
     json(firefoxManifest).allowed_extensions[0] === id, 'Chrome and Firefox manifests use the right allowlists');
+const folderFirefox = read(firefoxManifest);
 assert(mode(wrapper) === 0o755 && mode(braveManifest) === 0o644 &&
-    exists(`${root}/real-home/user/.local/share/andromeda/browser/andromeda-stash-host`),
+    exists(`${root}/real-home/user/test-data/andromeda/browser/andromeda-stash-host`),
 'Folder installs work through a symlink above HOME and use the expected file modes');
+assert(json(firefoxManifest).path === wrapper && mode(firefoxManifest) === 0o644 &&
+    mode(firefoxHosts) === 0o755 && mode(`${home}/.mozilla`) === 0o755,
+'A native XDG Firefox profile installs the wrapper manifest in real HOME');
 remove(`${config}/chromium`);
 remove(`${config}/vivaldi/NativeMessagingHosts`);
 remove(`${home}/.var`);
+detected = null;
 const before = stamp(braveManifest);
 await sync();
 assert(stamp(braveManifest) === before, 'An unchanged manifest is not rewritten');
@@ -144,7 +155,8 @@ if (exists(`${source}/browser/andromeda-stash.crx`)) {
     assert((await status()).startsWith('Installed in Brave'), 'The helper CRX and a user host are reported together');
 }
 const packageHost = `${systemRoot}/usr/libexec/andromeda/andromeda-stash-host`;
-write(packageHost, '#!/bin/sh\n# Andromeda Stash native messaging host\n');
+const packagedWrapper = '#!/bin/sh\n# Andromeda Stash native messaging host\n';
+write(packageHost, packagedWrapper);
 const chromeCrx = 'usr/share/andromeda/browser/andromeda-stash.crx';
 write(`${systemRoot}/${chromeCrx}`, 'fixture CRX');
 write(`${systemRoot}/usr/share/google-chrome/extensions/${chromiumId}.json`,
@@ -176,16 +188,84 @@ write(chromeManifest, foreignChrome);
 await sync();
 assert(!exists(wrapper) && !exists(braveManifest) && !exists(firefoxManifest) && exists(chromeManifest),
     'A packaged install removes only the managed folder-install files');
+const packagedXpi = '/usr/share/andromeda/browser/andromeda-stash.xpi';
+const rpmPolicy = `${systemRoot}/etc/firefox/policies/policies.json`;
+const nativeFirefoxInstalled = async () => (await status()).split('\n').some(line => /^Installed in .*\bFirefox\b/u.test(line));
+const ownRpmPolicy = JSON.stringify({policies: {ExtensionSettings: {[id]: {
+    installation_mode: 'normal_installed', install_url: `file://${packagedXpi}`,
+}}}});
+write(rpmPolicy, ownRpmPolicy);
+write(`${systemRoot}/usr/share/mozilla/extensions/{ec8030f7-c20a-464f-9b0e-13a3a9e97384}/${id}.xpi`, 'old sideload');
+assert(!await nativeFirefoxInstalled(), 'A sideloaded archive alone does not count as a policy install');
+write(`${systemRoot}${packagedXpi}`, 'fixture XPI');
+assert(await nativeFirefoxInstalled(), 'Packaged Firefox reports the policy and its XPI in the new location');
+{
+    const nativeProgram = firefoxProgram;
+    firefoxProgram = null;
+    assert(exists(`${home}/.mozilla`) && exists(`${config}/mozilla`) && !(await status()).includes('Firefox'),
+        'Profile folders and the packaged policy are not evidence of a native Firefox');
+    mkdir(`${systemRoot}/usr/lib64/firefox/defaults`);
+    assert(!await nativeFirefoxInstalled(), 'A Firefox library folder that another package owns is not a native Firefox');
+    for (const binary of [`${systemRoot}/usr/lib64/firefox/firefox`, `${systemRoot}/usr/lib/firefox/firefox`]) {
+        write(binary, 'fixture binary');
+        assert(await nativeFirefoxInstalled(), 'A native Firefox binary outside PATH counts as system Firefox');
+        remove(binary);
+    }
+    const exported = `${systemRoot}/var/lib/flatpak/exports/bin/${firefox}`;
+    write(exported, 'fixture launcher');
+    firefoxProgram = `${root}/bin/firefox`;
+    mkdir(`${root}/bin`);
+    file(firefoxProgram).make_symbolic_link(exported, null);
+    assert(!await nativeFirefoxInstalled(), 'A firefox command that resolves into the system Flatpak exports is not native');
+    firefoxProgram = `${data}/flatpak/exports/bin/firefox`;
+    assert(!await nativeFirefoxInstalled() && !exists(`${data}/flatpak`),
+        'A firefox command in the per-user Flatpak exports is not native');
+    remove(`${root}/bin/firefox`);
+    remove(exported);
+    for (const folder of ['exports/bin', 'exports', ''])
+        remove(`${systemRoot}/var/lib/flatpak/${folder}`);
+    firefoxProgram = nativeProgram;
+    assert(await nativeFirefoxInstalled(), 'A firefox command outside Flatpak counts as system Firefox');
+}
+write(rpmPolicy, '{"policies":{"DisableTelemetry":true}}\n');
+assert(!await nativeFirefoxInstalled() && (await status()).includes('Firefox: another policy is in the way'),
+    'An existing admin policy without the Stash entry blocks packaged Firefox setup');
 remove(packageHost);
 
 for (const name of ['stash-sandbox-host.py', 'stashbus.py', 'manifest.firefox.json'])
     copy(name);
 detected = {arch: 'x86_64', branch: 'test-branch'};
+mkdir(app);
+const syncWithInaccessibleSandbox = () => withFileMethod('query_info_async', (target, args, proceed) => {
+    if (target.get_path() === app)
+        throw new Error('Injected Firefox sandbox filesystem failure');
+    return proceed();
+}, () => sync(fixtureSource));
+await syncWithInaccessibleSandbox();
+assert(exists(wrapper) && json(braveManifest).path === wrapper,
+    'An inaccessible Firefox sandbox does not block native Chromium-family host setup');
+write(packageHost, packagedWrapper);
+await syncWithInaccessibleSandbox();
+assert(!exists(wrapper) && !exists(braveManifest) && exists(chromeManifest),
+    'An inaccessible Firefox sandbox does not block native Chromium-family host cleanup');
+remove(packageHost);
+
+write(firefoxManifest, folderFirefox);
 await sync(fixtureSource);
 assert(read(wrapper).includes(GLib.shell_quote(`${fixtureSource}/stash-browser-host.js`)),
     'The per-user wrapper shell-quotes the extension path');
 assert(exists(app) && json(legacy).path === `${sandbox}/andromeda-stash-host` &&
-    json(`${sandbox}/${hostName}.json`).path === json(legacy).path, 'Both manifests use the in-sandbox path');
+    read(sandboxConfigManifest) === read(legacy) && read(firefoxManifest) === read(legacy) &&
+    mode(firefoxManifest) === 0o644, 'Flatpak Firefox replaces the owned wrapper manifest in real HOME');
+remove(firefoxManifest);
+remove(firefoxHosts);
+remove(`${home}/.mozilla`);
+await sync(fixtureSource);
+assert(read(firefoxManifest) === read(legacy) && mode(firefoxHosts) === 0o755 && mode(`${home}/.mozilla`) === 0o755,
+    'Firefox writes the real HOME manifest and creates both directories with mode 0755');
+const firefoxStamp = stamp(firefoxManifest);
+await sync(fixtureSource);
+assert(stamp(firefoxManifest) === firefoxStamp, 'Folder setup never replaces the Flatpak manifest with its wrapper');
 assert(read(`${sandbox}/andromeda-stash-host`).startsWith('#!/usr/bin/python3 -I\n# Andromeda Stash sandbox host\n') &&
     read(`${sandbox}/stashbus.py`).startsWith('# Andromeda Stash sandbox host\n') &&
     mode(`${sandbox}/andromeda-stash-host`) === 0o755 && mode(`${sandbox}/stashbus.py`) === 0o644,
@@ -199,14 +279,39 @@ assert(host.get_successful() && !stdout && stderr.includes('running the native h
 assert(!exists(base) && (await status(fixtureSource)).includes('Firefox: waiting for the add-on to be signed'),
     'A missing signed XPI skips policy setup and shows the pending status');
 
+detected = null;
+await sync(fixtureSource);
+assert(exists(app) && read(firefoxManifest) === folderFirefox &&
+    !(await status(fixtureSource)).includes('Firefox: waiting for the add-on to be signed'),
+'A retained Flatpak app directory does not keep the sandbox manifest or status after uninstall');
+detected = {arch: 'x86_64', branch: 'test-branch'};
+await sync(fixtureSource);
+assert(read(firefoxManifest) === read(legacy), 'Reinstalling Flatpak Firefox uses its sandbox host again');
+write(packageHost, packagedWrapper);
+await sync(fixtureSource);
+assert(read(firefoxManifest) === read(legacy) && !exists(wrapper),
+    'Packaged installs keep the sandbox manifest while Flatpak Firefox is installed');
+detected = null;
+await sync(fixtureSource);
+assert(!exists(firefoxManifest) && exists(legacy), 'Packaged installs remove the stale real-home sandbox manifest');
+write(firefoxManifest, '{"description":"foreign Firefox host"}\n');
+await sync(fixtureSource);
+assert(read(firefoxManifest) === '{"description":"foreign Firefox host"}\n', 'Setup preserves a foreign Firefox host');
+await uninstallBrowserHosts();
+assert(exists(firefoxManifest), 'Uninstall preserves a foreign Firefox host');
+remove(firefoxManifest);
+remove(packageHost);
+detected = {arch: 'x86_64', branch: 'test-branch'};
+await sync(fixtureSource);
+
 const talk = `${STASH_BUS_NAME}=talk\n`;
 assert(read(override) === `[Session Bus Policy]\n${talk}` && json(journal).createdFile &&
     json(journal).createdGroup && json(journal).status === 'applied', 'A new scoped override is journaled');
 await uninstallBrowserHosts();
-assert(!exists(override) && !exists(journal), 'Undo removes the override file it created');
+assert(!exists(override) && !exists(journal) && !exists(firefoxManifest),
+    'Undo removes the override file and real-home manifest it created');
 const original = '# user comment\n[Session Bus Policy]\n  org.example.Session = talk\n\n[Environment]\nA=1';
 write(override, original);
-detected = null;
 const beforeOverride = new Gio.Cancellable();
 await withFileMethod('move_async', (target, args, proceed) => {
     if (args[0].get_path() === journal) {
@@ -270,6 +375,46 @@ else
 {
     const signedVersion = json(`${fixtureSource}/browser/manifest.firefox.json`).version;
     const archive = `${branch}/andromeda-stash-${signedVersion}.xpi`;
+    const foreignConfigManifest = '{"description":"foreign Firefox XDG host"}\n';
+    write(sandboxConfigManifest, foreignConfigManifest);
+    await sync(fixtureSource);
+    assert(read(sandboxConfigManifest) === foreignConfigManifest && exists(legacy) &&
+        read(firefoxManifest) === read(legacy) && json(legacy).path === `${sandbox}/andromeda-stash-host` &&
+        exists(archive) && read(override).includes(talk) && json(journal).status === 'applied' &&
+        (await status(fixtureSource)).includes('Firefox: restart Firefox to finish'),
+    'A foreign XDG manifest leaves both .mozilla manifests, policy, override and startup status working');
+    remove(sandboxConfigManifest);
+    await uninstallBrowserHosts();
+
+    const sandboxPath = `${sandbox}/andromeda-stash-host`;
+    const foreignBound = '{"description":"foreign bind-mount Firefox host"}\n';
+    write(legacy, foreignBound);
+    await sync(fixtureSource);
+    assert(read(legacy) === foreignBound && json(firefoxManifest).path === sandboxPath &&
+        read(sandboxConfigManifest) === read(firefoxManifest) && exists(wrapper) && exists(archive) &&
+        read(override).includes(talk) && json(journal).status === 'applied',
+    'A foreign bind-mount manifest keeps the real HOME sandbox manifest, policy and override in a folder install');
+    write(packageHost, packagedWrapper);
+    await sync(fixtureSource);
+    assert(read(legacy) === foreignBound && json(firefoxManifest).path === sandboxPath && !exists(wrapper),
+        'A foreign bind-mount manifest does not make a packaged install delete the real HOME manifest');
+    remove(packageHost);
+    write(legacy, read(firefoxManifest));
+    write(firefoxManifest, foreignBound);
+    await sync(fixtureSource);
+    assert(read(firefoxManifest) === foreignBound && json(legacy).path === sandboxPath && exists(archive) &&
+        json(journal).status === 'applied', 'A foreign real HOME manifest stays while the bind-mount copy keeps setup going');
+    remove(firefoxManifest);
+    await uninstallBrowserHosts();
+    await withFileMethod('move_async', (_target, args, proceed) => {
+        if (args[0].get_path() === legacy)
+            throw new Error('Injected bind-mount manifest failure');
+        return proceed();
+    }, () => sync(fixtureSource));
+    assert(!exists(legacy) && json(firefoxManifest).path === sandboxPath && exists(archive) &&
+        read(override).includes(talk), 'A failed bind-mount manifest write keeps the real HOME manifest and setup going');
+    await uninstallBrowserHosts();
+
     for (const failurePath of [marker, policy]) {
         const failure = new Error('Injected Firefox policy write failure');
         let caught;
@@ -307,14 +452,75 @@ else
         exists(archive) && exists(marker),
     'A fresh policy targets the correct branch and a versioned signed add-on');
     assert((await status(fixtureSource)).includes('Firefox: restart Firefox to finish'), 'Restart hint after first policy write');
+    const ownFirefoxManifest = read(firefoxManifest);
+    write(firefoxManifest, '{"description":"foreign"}\n');
+    await sync(fixtureSource);
+    assert(read(firefoxManifest) === '{"description":"foreign"}\n' &&
+        (await status(fixtureSource)).includes('Firefox: restart Firefox to finish'),
+    'A foreign real HOME manifest is preserved and the bind-mount copy keeps the status, as in setup');
+    write(legacy, '{"description":"foreign"}\n');
+    assert((await status(fixtureSource)).includes('Firefox: setup incomplete'), 'Two foreign .mozilla manifests are reported');
+    write(legacy, ownFirefoxManifest);
+    write(firefoxManifest, ownFirefoxManifest);
     now += 600_000;
     assert((await status(fixtureSource)).includes('Firefox') &&
         !(await status(fixtureSource)).includes('restart Firefox'), 'Restart hint expires exactly after ten minutes');
+    file(sandboxPath).set_attribute_uint32('unix::mode', 0o644, Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+    assert((await status(fixtureSource)).includes('Firefox: setup incomplete'), 'A sandbox host that cannot run is reported');
+    await sync(fixtureSource);
+    assert(mode(sandboxPath) === 0o755 && !(await status(fixtureSource)).includes('setup incomplete'),
+        'Setup restores the sandbox host mode');
 
+    write(packageHost, packagedWrapper);
+    const blockedSystem = (await status(fixtureSource)).split('\n');
+    assert(blockedSystem.some(line => /^Installed in .*\bFirefox\b/u.test(line)) &&
+        blockedSystem.includes('Firefox (system): another policy is in the way'),
+    'A working Flatpak Firefox does not hide a conflicting packaged Firefox policy');
+    const nativeProgram = firefoxProgram;
+    firefoxProgram = null;
+    const flatpakOnly = await status(fixtureSource);
+    assert(/^Installed in .*\bFirefox\b/u.test(flatpakOnly) && !flatpakOnly.includes('Firefox (') &&
+        !flatpakOnly.includes('another policy'), 'A Flatpak-only machine reports no system Firefox');
+    firefoxProgram = nativeProgram;
+    write(rpmPolicy, ownRpmPolicy);
+    const statusWithout = async (path, cancellable = new Gio.Cancellable()) => {
+        let lines;
+        await withFileMethod('load_bytes_async', (target, _args, proceed) => {
+            if (target.get_path() !== path)
+                return proceed();
+            if (cancellable !== readable)
+                cancellable.cancel();
+            throw new Error('Injected unreadable browser setup file');
+        }, async () => {
+            lines = (await browserHostStatus(fixtureSource, cancellable, options)).split('\n');
+        });
+        return lines;
+    };
+    const readable = new Gio.Cancellable();
+    const firefoxInstalled = lines => lines.some(line => /^Installed in .*\bFirefox\b/u.test(line));
+    const noOverride = await statusWithout(override, readable);
+    assert(firefoxInstalled(noOverride) && noOverride.includes('Firefox (Flatpak): setup incomplete') &&
+        noOverride.includes(blockedChrome), 'An unreadable Flatpak override leaves the system Firefox and Chromium results');
+    const noPolicy = await statusWithout(rpmPolicy, readable);
+    assert(firefoxInstalled(noPolicy) && noPolicy.includes('Firefox (system): setup incomplete') &&
+        noPolicy.includes(blockedChrome), 'An unreadable system policy leaves the Flatpak Firefox and Chromium results');
+    firefoxProgram = null;
+    const onlyFlatpak = await statusWithout(override, readable);
+    assert(!firefoxInstalled(onlyFlatpak) && onlyFlatpak.includes('Firefox: setup incomplete') &&
+        onlyFlatpak.includes(blockedChrome), 'A failed check of the only Firefox uses the plain label');
+    firefoxProgram = nativeProgram;
+    let canceled = false;
+    await statusWithout(override).catch(() => { canceled = true; });
+    assert(canceled, 'A canceled Firefox status check still rejects');
     const foreignFile = `${branch}/user-policy.conf`;
     const ownedJson = read(policy);
     mkdir(systemPolicy);
     write(foreignFile, 'user policy\n');
+    const blockedFlatpak = (await status(fixtureSource)).split('\n');
+    assert(blockedFlatpak.some(line => /^Installed in .*\bFirefox\b/u.test(line)) &&
+        blockedFlatpak.includes('Firefox (Flatpak): another policy is in the way'),
+    'Packaged Firefox uses the shared sandbox host and status names the conflicting Flatpak policy');
+    remove(packageHost);
     await sync(fixtureSource);
     assert(exists(marker) && exists(archive) && read(policy) === ownedJson && read(foreignFile) === 'user policy\n' &&
         (await status(fixtureSource)).includes('Firefox: another policy is in the way'),
@@ -384,3 +590,207 @@ await sync(fixtureSource);
 await uninstallBrowserHosts();
 assert(read(wrapper) === '# foreign wrapper\n' && !exists(braveManifest), 'A foreign wrapper stays unused and untouched');
 print('Browser host ownership, policy, override, import, and status checks passed.');
+
+{
+    const name = 'andromeda-stash.crx';
+    if (exists(`${source}/browser/${name}`))
+        copy(name);
+    else
+        write(`${fixtureSource}/browser/${name}`, 'fixture CRX');
+    copy('manifest.chromium.json');
+    const chromiumBase = `${data}/flatpak/extension/${chromium}.Extension.AndromedaStash`;
+    const chromiumBranch = `${chromiumBase}/x86_64/1`;
+    const chromiumMarker = `${chromiumBranch}/.andromeda-stash`;
+    const chromiumOverride = `${data}/flatpak/overrides/${chromium}`;
+    const chromiumJournal = `${data}/andromeda/browser/flatpak-chromium.json`;
+    const mount = '/app/chromium/extensions/AndromedaStash';
+    const external = `${chromiumBranch}/extensions/${chromiumId}.json`;
+    const hostFile = `${chromiumBranch}/andromeda-stash-host`;
+    const hostManifest = `${chromiumBranch}/native-messaging-hosts/${hostName}.json`;
+    const browserFile = `${chromiumBranch}/${name}`;
+    const ownerFile = `${chromiumBranch}/user-file`;
+
+    detected = null;
+    await sync(fixtureSource);
+    assert(!exists(chromiumBase), 'No Chromium Flatpak setup without flatpak info');
+    chromiumDetected = {arch: 'x86_64', branch: 'stable'};
+    write(ownerFile, 'foreign');
+    await sync(fixtureSource);
+    assert(read(ownerFile) === 'foreign' && !exists(chromiumMarker) && !exists(chromiumOverride),
+        'An existing unowned Chromium extension is left alone');
+    await uninstallBrowserHosts();
+    assert(read(ownerFile) === 'foreign', 'Uninstall leaves the unowned extension untouched');
+    for (const path of [ownerFile, chromiumBranch, `${chromiumBase}/x86_64`, chromiumBase])
+        remove(path);
+
+    const failure = new Error('Injected Chromium setup failure');
+    let caught;
+    try {
+        await withFileMethod('move_async', (_target, args, proceed) => {
+            if (args[0].get_path() === hostManifest) {
+                assert(exists(chromiumMarker), 'Claim the Chromium extension before copying files');
+                throw failure;
+            }
+            return proceed();
+        }, () => sync(fixtureSource));
+    } catch (error) {
+        caught = error;
+    }
+    assert(caught === failure && !exists(chromiumBase) && !exists(chromiumOverride) && !exists(chromiumJournal),
+        'Incomplete Chromium extension setup rolls back owned files and directories');
+    write(chromiumOverride, original);
+    const beforeChromiumOverride = new Gio.Cancellable();
+    await withFileMethod('move_async', (_target, args, proceed) => {
+        if (args[0].get_path() === chromiumJournal) {
+            const finish = args.at(-1);
+            args[args.length - 1] = (...result) => {
+                beforeChromiumOverride.cancel();
+                finish(...result);
+            };
+        }
+        return proceed();
+    }, () => syncBrowserHosts(fixtureSource, beforeChromiumOverride, options));
+    assert(read(chromiumOverride) === original && json(chromiumJournal).status === 'pending',
+        'Chromium cancellation preserves a pending journal and leaves the override untouched');
+    await sync(fixtureSource);
+    assert(GLib.Bytes.new(GLib.file_get_contents(browserFile)[1])
+        .equal(GLib.Bytes.new(GLib.file_get_contents(`${fixtureSource}/browser/${name}`)[1])) &&
+        mode(browserFile) === 0o644, 'Install the shipped CRX unchanged');
+    assert(json(external).external_crx === `${mount}/${name}` &&
+        json(external).external_version === json(`${fixtureSource}/browser/manifest.chromium.json`).version,
+    'Chromium discovers the bundled CRX at the merged extension mount');
+    assert(mode(hostFile) === 0o755 && read(hostFile) === read(`${fixtureSource}/browser/stash-sandbox-host.py`) &&
+        read(`${chromiumBranch}/stashbus.py`).startsWith('# Andromeda Stash sandbox host\n') &&
+        json(hostManifest).path === `${mount}/andromeda-stash-host` &&
+        JSON.stringify(json(hostManifest).allowed_origins) === JSON.stringify([`chrome-extension://${chromiumId}/`]),
+    'Chromium has the sandbox host, bus module and allowed-origin manifest');
+    assert(mode(chromiumJournal) === 0o600 && json(chromiumJournal).status === 'applied' &&
+        json(chromiumJournal).original === original && read(chromiumOverride).includes(talk),
+    'Chromium journals its own override and keeps existing permissions');
+    const restartAt = now + 600_000;
+    const deadline = [];
+    const ready = await browserHostStatus(fixtureSource, new Gio.Cancellable(),
+        {...options, onRestartUntil: until => deadline.push(until)});
+    assert(ready.split('\n').includes('Chromium: restart Chromium to finish') && deadline.join() === String(restartAt),
+        'Chromium gets a ten-minute restart hint on its first write');
+    const chromiumStamp = stamp(chromiumMarker);
+    now = restartAt - 1;
+    await sync(fixtureSource);
+    assert(stamp(chromiumMarker) === chromiumStamp && (await status(fixtureSource)).includes('restart Chromium'),
+        'Repeated setup preserves the first-write timestamp');
+    now = restartAt;
+    const settled = await status(fixtureSource);
+    assert(settled.split('\n').some(line => line.startsWith('Installed in ') && line.includes('Chromium')) &&
+        !settled.includes('restart Chromium'), 'Chromium is listed as installed after ten minutes');
+    let unreadable;
+    await withFileMethod('load_bytes_async', (target, _args, proceed) => {
+        if (target.get_path() !== chromiumOverride)
+            return proceed();
+        throw new Error('Injected unreadable browser setup file');
+    }, async () => {
+        unreadable = (await status(fixtureSource)).split('\n');
+    });
+    assert(unreadable.includes('Chromium: setup incomplete') && unreadable.includes(blockedChrome) &&
+        !unreadable.some(line => line.startsWith('Installed in ') && line.includes('Chromium')),
+    'An unreadable Flatpak Chromium override is reported and leaves the other results');
+    write(chromiumOverride, read(chromiumOverride) + later);
+    await uninstallBrowserHosts();
+    assert(!exists(chromiumBase) && !exists(chromiumJournal) && read(chromiumOverride) === original + later,
+        'Uninstall removes the owned Chromium extension and journals and preserves unrelated override edits');
+    await sync(fixtureSource);
+    write(hostManifest, '{"description":"foreign"}\n');
+    await sync(fixtureSource);
+    assert((await status(fixtureSource)).includes('Chromium: setup incomplete'), 'Modified host manifests are reported');
+    await uninstallBrowserHosts();
+    assert(read(hostManifest) === '{"description":"foreign"}\n' && !exists(chromiumMarker) && !exists(browserFile),
+        'Uninstall removes only the Chromium files still matching the marker');
+}
+
+{
+    const configPath = `${home}/.config`;
+    const bravePath = `${configPath}/BraveSoftware`;
+    const varApp = `${home}/.var/app`;
+    const userApp = `${data}/flatpak/app`;
+    const systemApp = '/var/lib/flatpak/app';
+    const userStamp = `${data}/flatpak/.changed`;
+    const systemStamp = '/var/lib/flatpak/.changed';
+    const folders = new Set([configPath, varApp, userApp, systemApp]);
+    const monitors = new Map();
+    const timers = new Map();
+    const {CREATED, MOVED_IN, CHANGED, CHANGES_DONE_HINT, DELETED} = Gio.FileMonitorEvent;
+    let syncs = 0;
+    let serial = 0;
+    let stop;
+    const timeoutAdd = GLib.timeout_add;
+    const sourceRemove = GLib.source_remove;
+    GLib.timeout_add = (_priority, milliseconds, callback) => {
+        assert(milliseconds === 2000, 'Allow browser setup two seconds to finish');
+        timers.set(++serial, callback);
+        return serial;
+    };
+    GLib.source_remove = id => timers.delete(id);
+    const mockMonitor = (target, directory) => {
+        const monitor = {
+            connect(signal, callback) {
+                assert(signal === 'changed', 'Watch file changes');
+                this.emit = (name, event) => callback(this, directory ? target.get_child(name) : target, null, event);
+                return 1;
+            },
+            disconnect(id) {
+                assert(id === 1, 'Disconnect the monitor signal on stop');
+                this.emit = null;
+            },
+            cancel() { this.cancelled = true; },
+        };
+        monitors.set(target.get_path(), monitor);
+        return monitor;
+    };
+    try {
+        await withFileMethod('query_file_type', target => folders.has(target.get_path())
+            ? Gio.FileType.DIRECTORY : Gio.FileType.UNKNOWN, () =>
+            withFileMethod('monitor_directory', (target, [flags]) => {
+                assert(flags === Gio.FileMonitorFlags.WATCH_MOVES, 'Directory monitors receive moved-in events');
+                return mockMonitor(target, true);
+            }, () => withFileMethod('monitor_file', target => mockMonitor(target, false), () => {
+                stop = watchBrowserInstalls(() => syncs++);
+                assert(monitors.size === 6 && monitors.has(userApp) && !monitors.has(bravePath) &&
+                    monitors.has(userStamp) && monitors.has(systemStamp),
+                'Monitor existing roots, including the XDG data app directory, and both stamps');
+                const profile = monitors.get(configPath);
+                profile.emit('unknown-browser', CREATED);
+                profile.emit('google-chrome', CHANGED);
+                assert(timers.size === 0, 'Ignore unrelated names and events');
+                profile.emit('google-chrome-beta', CREATED);
+                assert(timers.has(1), 'Watch for newly created browser profiles');
+                profile.emit('mozilla', MOVED_IN);
+                assert(timers.size === 1 && timers.has(2), 'Coalesce Firefox and Chromium-family profiles');
+                folders.add(bravePath);
+                profile.emit('BraveSoftware', CREATED);
+                assert(monitors.has(bravePath), 'Monitor BraveSoftware as soon as it appears');
+                monitors.get(bravePath).emit('Brave-Browser-Nightly', MOVED_IN);
+                monitors.get(varApp).emit(firefox, CREATED);
+                monitors.get(systemApp).emit(chromium, MOVED_IN);
+                monitors.get(userApp).emit(firefox, CREATED);
+                assert(syncs === 0 && timers.size === 1 && timers.has(7), 'Brave and Flatpak installs restart the same timeout');
+                monitors.get(userStamp).emit(null, DELETED);
+                assert(timers.has(7), 'Ignore stamp deletion');
+                monitors.get(userStamp).emit(null, CREATED);
+                assert(timers.size === 1 && timers.has(8), 'A newly created deployment stamp restarts the timeout');
+                monitors.get(systemStamp).emit(null, CHANGED);
+                assert(timers.size === 1 && timers.has(9), 'A changed deployment stamp restarts the timeout');
+                monitors.get(userStamp).emit(null, CHANGES_DONE_HINT);
+                assert(timers.size === 1 && timers.has(10), 'Deployment completion restarts the timeout');
+                assert(timers.get(10)() === GLib.SOURCE_REMOVE && syncs === 1, 'Updates trigger one sync after the debounce');
+                timers.delete(10);
+                monitors.get(systemStamp).emit(null, CHANGED);
+                stop();
+                assert(timers.size === 0 && [...monitors.values()].every(monitor => monitor.cancelled && !monitor.emit),
+                    'Stop removes the pending timeout and cancels every monitor');
+            })));
+    } finally {
+        stop?.();
+        GLib.timeout_add = timeoutAdd;
+        GLib.source_remove = sourceRemove;
+    }
+}
+print('Flatpak Chromium install, ownership, status and browser install monitors passed.');

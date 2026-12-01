@@ -5,25 +5,30 @@ import json
 import os
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import traceback
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+from zipfile import ZipFile
 
 import gi
 
 gi.require_version('Adw', '1')
 gi.require_version('Gdk', '4.0')
+gi.require_version('GioUnix', '2.0')
 gi.require_version('Graphene', '1.0')
 gi.require_version('Gtk', '4.0')
 gi.require_version('Nautilus', '4.1')
-from gi.repository import Adw, Gdk, Gio, GLib, GObject, Graphene, Gtk, Nautilus
+from gi.repository import Adw, Gdk, Gio, GioUnix, GLib, GObject, Graphene, Gtk, Nautilus
 
 from files_computer import about, app_overrides, apps_page, callbacks, column_controls, columns, embed, guard, selectors as ui
 from files_computer.apps import APPS_TITLE, AppsPage
 from files_computer.apps_fixture import APPS, REMOVABLE_ID, SYSTEM_ID, UNKNOWN_ID
 from files_computer.apps_proxy import BUS_NAME as APPS_BUS, OBJECT_PATH as APPS_PATH
 from files_computer.bookmark_icons import BOOKMARK_ICONS_KEY
-from files_computer.column_operations import file_list_provider, stock_item_uri, stock_selection_model
+from files_computer.column_operations import (
+    _CLIPBOARD_MIME, clipboard_payload, file_list_provider, stock_item_uri, stock_selection_model,
+)
 from files_computer.drives import Drive, Group, SHOW_SYSTEM_KEY, disk_line
 from files_computer.page import ComputerPage
 from files_computer.embed import APP_CUSTOMIZE_ACTION, APPS_PAGE_NAME, COMPUTER_URI, ON_LAUNCH_KEY, PAGE_NAME, SIDEBAR_CLASS
@@ -1808,9 +1813,10 @@ class _Check:
 
             yield f'{name} keeps the stock selection menu model', stock_shape
         elif is_columns:
-            yield 'Columns groups Copy path under More', lambda: (
-                (more := _top_submenus(popup.get_menu_model()).get('More')) is not None
-                and 'Copy path' in _menu_labels(more))
+            yield 'Columns puts Copy path with Properties in the last section', lambda: (
+                tuple(_menu_labels(popup_model.get_item_link(popup_model.get_n_items() - 1,
+                                                            Gio.MENU_LINK_SECTION)))[-2:]
+                == ('Copy path', 'Properties'))
         elif isinstance(view, Gtk.ColumnView):
             yield 'List groups stock actions and displays at most 14 file rows', lambda: (
                 bool({'Open in', 'More'} & _top_submenus(popup_model).keys())
@@ -2297,14 +2303,28 @@ class _Check:
         yield 'Show Less hides the extra rows', lambda: (
             not extra_labels & labels() and button_with_label('Show More') is not None)
 
-        with patch.object(Gio.AppInfo, 'launch_default_for_uri_async') as launch:
+        opened = []
+        activate_action = type(window).activate_action
+
+        def capture_open(widget, name, parameter=None):
+            if widget == window and name == 'view.open-with-default-application':
+                stock_view = ui.find(stock, ui.FILES_VIEW)
+                stock_model = stock_selection_model(stock_view)
+                selected = stock_model.get_selection()
+                opened.append(tuple(stock_item_uri(stock_model.get_item(selected.get_nth(i)))
+                                    for i in range(selected.get_size())))
+                return True
+            return activate_action(widget, name, parameter)
+
+        with (patch.object(type(window), 'activate_action', capture_open),
+              patch.object(Gio.AppInfo, 'launch_default_for_uri_async') as launch):
             _press_column_shortcut(page, 'Return|KP_Enter|ISO_Enter')
             deepest.emit('activate', position(deepest, PREVIEW_NAME))
             open_button = next(button for button in _descendants(preview, Gtk.Button)
                                if button.has_css_class('pill') and button.get_mapped())
             open_button.emit('clicked')
-            yield 'Enter, list activation and the preview Open button use the GIO default', lambda: (
-                [call.args[0] for call in launch.call_args_list] == [(nested / PREVIEW_NAME).as_uri()] * 3)
+            yield 'Enter, list activation and preview Open activate the stock selection', lambda: (
+                opened == [((nested / PREVIEW_NAME).as_uri(),)] * 3 and not launch.called)
 
         yield from column_shots()
 
@@ -2338,6 +2358,72 @@ class _Check:
             preview.width_chars == saved_width and revealed() and text_visible())
 
         model = deepest.get_model()
+        pdf_fixture, corrupt_pdf = nested / 'Preview document.pdf', nested / 'Preview corrupt.pdf'
+        pdf_sizes = ((360, 1440), (480, 960), (600, 420))
+        import cairo
+
+        try:
+            with cairo.PDFSurface(str(pdf_fixture), *pdf_sizes[0]) as surface:
+                context = cairo.Context(surface)
+                for number, (width, height) in enumerate(pdf_sizes, 1):
+                    surface.set_size(width, height)
+                    context.move_to(36, 72)
+                    context.show_text(f'Page {number}')
+                    context.show_page()
+            corrupt_pdf.write_bytes(b'%PDF-1.4\nCorrupt data.\n')
+            yield 'the PDF fixtures appear in the deepest column', lambda: all(
+                position(deepest, fixture.name) is not None for fixture in (pdf_fixture, corrupt_pdf))
+            model.select_item(position(deepest, pdf_fixture.name), True)
+
+            def pdf_pictures():
+                return [picture for picture in _descendants(preview, Gtk.Picture)
+                        if picture.get_parent().has_css_class(columns.PDF_PAGE_CLASS)]
+
+            reader = preview.slot.preview
+
+            def file_pdf_preview(fixture):
+                return (preview_selected(deepest, fixture.name, nested, 2) and reader._pdf is None
+                        and not pdf_pictures() and (hero := reader.hero.get_first_child()) is not None
+                        and _allocated(hero) and (isinstance(hero, Gtk.Image)
+                                                  or hero.has_css_class('andromeda-files-preview-thumbnail')))
+
+            def physical_pdf_texture(picture):
+                texture = picture.get_paintable()
+                scale = window.get_surface().get_scale()
+                return (isinstance(texture, Gdk.MemoryTexture)
+                        and texture.get_width() == round(picture.get_width() * scale)
+                        and texture.get_height() == round(picture.get_height() * scale))
+
+            def pdf_ready():
+                pictures = pdf_pictures()
+                return (preview_selected(deepest, pdf_fixture.name, nested, 2)
+                        and '3 pages' in labels() and len(pictures) == len(pdf_sizes)
+                        and all(_allocated(picture) and picture.get_alternative_text() == f'Page {number} of 3'
+                                and abs(picture.get_height() - picture.get_width() * height / width) <= 1
+                                for number, (picture, (width, height)) in enumerate(zip(pictures, pdf_sizes), 1))
+                        and physical_pdf_texture(pictures[0]) and pictures[2].get_paintable() is None)
+
+            if columns._poppler() is None:
+                yield 'a PDF uses the file preview without Poppler', lambda: file_pdf_preview(pdf_fixture)
+            else:
+                yield 'the PDF caption and three page sizes are correct and page 1 renders at physical size', pdf_ready
+                adjustment = reader.scroll.get_vadjustment()
+                adjustment.set_value(adjustment.get_upper() - adjustment.get_page_size())
+                yield 'scrolling the PDF renders page 3', lambda: (
+                    len(pictures := pdf_pictures()) == 3 and physical_pdf_texture(pictures[2]))
+
+                model.select_item(position(deepest, PREVIEW_NAME), True)
+                yield 'selecting text restores its preview and removes the PDF pages', lambda: (
+                    text_visible() and not pdf_pictures())
+                yield from self._settle(300)
+                yield 'late PDF renders do not replace the text preview', lambda: text_visible() and not pdf_pictures()
+
+            model.select_item(position(deepest, corrupt_pdf.name), True)
+            yield 'a corrupt PDF falls back to the file preview', lambda: file_pdf_preview(corrupt_pdf)
+        finally:
+            pdf_fixture.unlink(missing_ok=True)
+            corrupt_pdf.unlink(missing_ok=True)
+
         yield 'the image and folder fixtures are in the deepest column', lambda: (
             position(deepest, PREVIEW_IMAGE) is not None and position(deepest, PREVIEW_FOLDER) is not None)
         image_path = nested / PREVIEW_IMAGE
@@ -2796,15 +2882,24 @@ class _Check:
         yield 'closing Properties returns to Columns', lambda: window.get_visible_dialog() is None
         views()[-1].grab_focus()
 
-        def file_row():
-            return next((label.get_parent() for label in _descendants(views()[-1], Gtk.Label)
-                         if label.get_label() == PREVIEW_NAME and label.get_mapped()), None)
+        def file_row(view, name):
+            return next((label.get_parent() for label in _descendants(view, Gtk.Label)
+                         if label.get_label() == name and label.get_mapped()), None)
 
-        yield 'the source file row is available for its context menu', lambda: file_row() is not None
-        row = file_row()
+        yield 'the source file row is available for its context menu', lambda: (
+            file_row(views()[-1], PREVIEW_NAME) is not None)
+        row = file_row(views()[-1], PREVIEW_NAME)
 
         def context_menu(widget):
             return next((child for child in ui.children(widget) if isinstance(child, Gtk.PopoverMenu)), None)
+
+        def background_for(view):
+            widget = view.get_parent()
+            while widget is not None and _secondary_click(widget) is None:
+                widget = widget.get_parent()
+            if widget is None:
+                raise RuntimeError('No secondary-click controller on the Columns background')
+            return widget
 
         def menu_labels(widget):
             menu = context_menu(widget)
@@ -2815,12 +2910,15 @@ class _Check:
 
         def selection_menu_ready():
             labels = menu_labels(row)
+            popup = context_menu(row)
             return (labels.count('Copy path') == 1
-                    and {SELECTION_ITEM, SUBMENU_ITEM, CHILD_ITEM, 'Send to Nearby Device…', 'More',
+                    and {SELECTION_ITEM, SUBMENU_ITEM, CHILD_ITEM, 'Send to Nearby Device…',
                          'Properties'}.issubset(labels)
                     and COLUMNS_BACKGROUND_ITEM not in labels
-                    and labels.index(SELECTION_ITEM) < labels.index('More') < labels.index('Copy path')
-                    < labels.index('Properties'))
+                    and labels.index(SELECTION_ITEM) < labels.index('Copy path') < labels.index('Properties')
+                    and _menu_button(popup, 'Move to…') is not None
+                    and all(_menu_button(popup, label) is None
+                            for label in ('Extract Here', 'Extract to…', 'Set as Background')))
 
         activation = Path(os.environ['XDG_RUNTIME_DIR'], ACTIVATION_FILE)
         selection_uri = (source / PREVIEW_NAME).as_uri()
@@ -2847,11 +2945,7 @@ class _Check:
             activated('submenu') and context_menu(row) is None)
 
         view = views()[-1]
-        background = view.get_parent()
-        while background is not None and _secondary_click(background) is None:
-            background = background.get_parent()
-        if background is None:
-            raise RuntimeError('No secondary-click controller on the Columns background')
+        background = background_for(view)
         _secondary_click(background).emit('pressed', 1, 10., 10.)
         yield 'the Columns background menu still shows the background item', lambda: (
             COLUMNS_BACKGROUND_ITEM in (labels := menu_labels(background))
@@ -2865,9 +2959,12 @@ class _Check:
         yield 'the paste destination is available in the parent column', lambda: (
             position(parent, destination.name) is not None)
         select(parent, destination.name)
+        yield 'the new destination column can take focus for Paste', lambda: (
+            views()[-1] != view and views()[-1].get_mapped())
+        views()[-1].grab_focus()
         press('<Control>v')
         copied = destination / PREVIEW_NAME
-        yield 'Columns Copy and stock Paste copy into the pending destination', lambda: (
+        yield 'Columns Copy and stock Paste copy into the focused destination', lambda: (
             _loaded(slot, destination.as_uri()) and copied.is_file()
             and copied.read_text() == PREVIEW_TEXT and (source / PREVIEW_NAME).is_file())
 
@@ -2875,18 +2972,56 @@ class _Check:
         cut_source, cut_destination = source / cut_name, destination / cut_name
         cut_source.write_text('Columns cut fixture.\n')
         navigate(source)
-        yield 'the cut fixture loads in Columns', lambda: loaded_with(source, cut_name)
+
+        def row_icon(name):
+            row = file_row(views()[-1], name)
+            return row.get_first_child() if row is not None else None
+
+        def cut_icons():
+            return [image for view in views() for image in _descendants(view, Gtk.Image)
+                    if image.get_mapped() and image.get_icon_name() == 'cut-symbolic']
+
+        yield 'the cut fixture loads with a file icon in Columns', lambda: (
+            loaded_with(source, cut_name) and (image := row_icon(cut_name)) is not None
+            and image.get_gicon() is not None
+            and (other := row_icon(PREVIEW_NAME)) is not None and other.get_gicon() is not None)
+        original_icon = row_icon(cut_name).get_gicon()
+        other_icon = row_icon(PREVIEW_NAME).get_gicon()
+        clipboard = window.get_clipboard()
         select(views()[-1], cut_name)
+
+        def selected_has_scissors():
+            return (cut_icons() == [row_icon(cut_name)] and (image := row_icon(PREVIEW_NAME)) is not None
+                    and (icon := image.get_gicon()) is not None and icon.equal(other_icon))
+
+        def native_cut_available():
+            content = clipboard.get_content()
+            return (content is not None
+                    and content.ref_formats().contain_gtype(GObject.type_from_name('NautilusClipboard')))
+
         press('<Control>x')
-        yield 'Columns Cut offers the stock cut clipboard type', lambda: (
-            window.get_clipboard().get_formats().contain_gtype(GObject.type_from_name('NautilusClipboard')))
+        yield 'Columns Cut offers the stock clipboard type and shows scissors only on the cut row', lambda: (
+            native_cut_available() and selected_has_scissors())
+        press('<Control>c')
+        yield 'Columns Copy restores the cut row’s original icon', lambda: (
+            not cut_icons() and (image := row_icon(cut_name)) is not None
+            and (icon := image.get_gicon()) is not None and icon.equal(original_icon))
+
+        payload = clipboard_payload([Gio.File.new_for_path(str(cut_source))], cut=True)
+        clipboard.set_content(Gdk.ContentProvider.new_for_bytes(_CLIPBOARD_MIME, payload))
+        yield 'a cut MIME payload set directly on the clipboard also shows scissors', selected_has_scissors
+
+        # In-process Paste needs the native NautilusClipboard type to perform a move.
+        press('<Control>x')
+        yield 'the cut is ready for stock Paste', native_cut_available
         navigate(destination)
         yield 'the cut destination loads in Files', lambda: _loaded(slot, destination.as_uri())
         views()[-1].grab_focus()
         press('<Control>v')
-        yield 'Columns Cut and stock Paste move the file', lambda: (
+        yield 'stock Paste moves the file and the destination row has its file icon', lambda: (
             cut_destination.is_file() and not cut_source.exists()
-            and position(views()[-1], cut_name) is not None)
+            and not cut_icons() and (image := row_icon(cut_name)) is not None
+            and (icon := image.get_gicon()) is not None and icon.equal(original_icon))
 
         select(views()[-1], cut_name)
         press('Delete|KP_Delete')
@@ -2913,6 +3048,265 @@ class _Check:
 
         navigate(source)
         yield 'Columns returns to the original preview fixture', lambda: loaded_with(source, PREVIEW_NAME)
+
+        with TemporaryDirectory(prefix='Columns paste fixture ', dir=source.parent) as tree:
+            first_path = Path(tree)
+            middle_path = first_path / 'Middle'
+            deepest_path = middle_path / 'Deepest'
+            deepest_path.mkdir(parents=True)
+            marker = first_path / 'Columns paste destination.txt'
+            move = deepest_path / 'Columns move to first.txt'
+            copy = deepest_path / 'Columns copy to middle.txt'
+            moved = first_path / move.name
+            copy_in_middle = middle_path / copy.name
+            stock_copy = deepest_path / marker.name
+            for fixture in (marker, move, copy):
+                fixture.write_text(f'{fixture.name}\n', encoding='utf-8')
+            try:
+                navigate(first_path)
+                yield 'the first paste test column loads', lambda: (
+                    len(views()) == 1 and loaded_with(first_path, middle_path.name)
+                    and position(views()[0], marker.name) is not None)
+                select(views()[0], middle_path.name)
+                yield 'the middle paste test column loads', lambda: (
+                    len(views()) == 2 and loaded_with(middle_path, deepest_path.name))
+                select(views()[1], deepest_path.name)
+                yield 'the deepest paste test column loads', lambda: (
+                    len(views()) == 3 and loaded_with(deepest_path, move.name)
+                    and position(views()[-1], copy.name) is not None)
+                chain = views()
+                first, middle, deepest = chain
+                select(deepest, move.name)
+                press('<Control>x')
+                yield 'the deepest column shows scissors on the file to move', lambda: (
+                    (image := row_icon(move.name)) is not None and image.get_icon_name() == 'cut-symbolic')
+                select(first, marker.name)
+                yield from self._settle(ms=500)
+                yield 'selecting a file in the first column keeps the deepest folder open', lambda: (
+                    views() == chain and _loaded(slot, deepest_path.as_uri()) and (focus := window.get_focus()) is not None
+                    and (focus == first or focus.is_ancestor(first)))
+                adjustment = page.get_first_child().get_hadjustment()
+                offset = adjustment.get_value()
+                press('<Control>v')
+                yield 'Ctrl+V moves the file to the first column with the chain and scroll intact', lambda: (
+                    views() == chain and _loaded(slot, deepest_path.as_uri()) and adjustment.get_value() == offset
+                    and moved.is_file() and not move.exists() and position(first, moved.name) is not None
+                    and position(deepest, move.name) is None and not cut_icons()
+                    and not clipboard.get_formats().contain_mime_type(_CLIPBOARD_MIME)
+                    and first.get_model().is_selected(position(first, marker.name)))
+
+                select(deepest, copy.name)
+                press('<Control>c')
+                background = background_for(middle)
+                _secondary_click(background).emit('pressed', 1, 10., 10.)
+                yield 'the middle column background menu offers Paste', lambda: (
+                    (button := _menu_button(context_menu(background), 'Paste')) is not None and button.get_sensitive())
+                _menu_button(context_menu(background), 'Paste').emit('clicked')
+                yield 'background Paste copies into the middle column without selecting the copy', lambda: (
+                    views() == chain and _loaded(slot, deepest_path.as_uri()) and copy.is_file() and copy_in_middle.is_file()
+                    and position(middle, copy.name) is not None and middle.get_model().get_selection().is_empty())
+
+                select(first, marker.name)
+                press('<Control>c')
+                deepest.grab_focus()
+                with patch.object(columns.FileOperations, 'paste') as column_paste:
+                    press('<Control>v')
+                    yield 'Paste in the deepest column uses the stock Files action', lambda: (
+                        views() == chain and stock_copy.is_file() and position(deepest, marker.name) is not None
+                        and not column_paste.called)
+
+                first.grab_focus()
+                press('<Control><Shift>n')
+
+                def new_folder_entry():
+                    return next((entry for popup in _descendants(page, Gtk.Popover)
+                                 if popup.get_mapped() and first.is_ancestor(popup.get_parent())
+                                 for entry in _descendants(popup, Gtk.Entry)), None)
+
+                yield 'New Folder opens its name popover in the first column', lambda: (
+                    (entry := new_folder_entry()) is not None and entry.get_text() == 'Untitled Folder')
+                created_name = 'Columns created folder'
+                entry = new_folder_entry()
+                entry.set_text(created_name)
+                entry.emit('activate')
+                yield 'New Folder creates and selects the folder in the first column without navigating', lambda: (
+                    views() == chain and _loaded(slot, deepest_path.as_uri()) and (first_path / created_name).is_dir()
+                    and (position_in_first := position(first, created_name)) is not None
+                    and first.get_model().is_selected(position_in_first))
+            finally:
+                clipboard.set_content(None)
+            navigate(source)
+            yield 'Columns restores the original preview fixture after the paste checks', lambda: (
+                len(views()) == 1 and loaded_with(source, PREVIEW_NAME))
+
+        zip_type = 'application/zip'
+        old_handler = Gio.AppInfo.get_default_for_type(zip_type, False)
+        files_handler = GioUnix.DesktopAppInfo.new('org.gnome.Nautilus.desktop')
+        external_handler = Gio.AppInfo.create_from_commandline(
+            '/usr/bin/false', 'Columns archive handler fixture', Gio.AppInfoCreateFlags.NONE)
+        toplevel_log = Path(os.environ['XDG_RUNTIME_DIR'], 'toplevels')
+
+        def toplevels():
+            return toplevel_log.read_text(encoding='utf-8').splitlines()
+
+        with TemporaryDirectory(prefix='Columns archive fixture ', dir=source.parent) as tree:
+            root = Path(tree)
+            child = root / 'Child folder'
+            grandchild = child / 'Grandchild folder'
+            grandchild.mkdir(parents=True)
+            middle_file = child / 'Middle properties.txt'
+            middle_file.write_text('Middle column Properties.\n')
+            deepest_file = grandchild / 'Deepest file.txt'
+            deepest_file.write_text('Deepest column stays open.\n')
+            one = root / 'Single file.zip'
+            many = root / 'Several files.zip'
+            extract = root / 'Extract from menu.zip'
+            # Files extracts a lone entry next to the archive only when it carries the archive's name;
+            # any other archive gets a folder named after it (gnome-autoar).
+            fixtures = {one: ('Single file.txt',), many: ('second.txt', 'third.txt'),
+                        extract: ('Extract from menu.txt',)}
+            for archive, entries in fixtures.items():
+                with ZipFile(archive, 'w') as zip_file:
+                    for entry in entries:
+                        zip_file.writestr(entry, entry + '\n')
+            try:
+                files_handler.set_as_default_for_type(zip_type)
+                navigate(root)
+                yield 'the archive fixture and Files Wayland toplevel are ready', lambda: (
+                    _loaded(slot, root.as_uri()) and len(views()) == 1 and bool(toplevels())
+                    and all(position(views()[0], archive.name) is not None for archive in fixtures))
+                view = views()[0]
+                existing_windows = toplevels()
+                for archive, output in ((one, root), (many, root / many.stem)):
+                    select(view, archive.name)
+                    # GtkListView emits activate on a double-click.
+                    view.emit('activate', position(view, archive.name))
+                    check_after = GLib.get_monotonic_time() + 350_000
+                    yield f'double-clicking {archive.name} extracts it without opening another window', lambda: (
+                        GLib.get_monotonic_time() >= check_after and toplevels() == existing_windows
+                        and all((file := output / entry).is_file() and file.read_text(encoding='utf-8') == entry + '\n'
+                                for entry in fixtures[archive])), lambda: f'  Wayland toplevel requests: {toplevels()}'
+
+                # Files hides Extract Here when Open already extracts the archive.
+                external_handler.set_as_default_for_type(zip_type)
+                select(view, child.name)
+                yield 'the stock view loads the child before opening the archive menu in its parent', lambda: (
+                    _loaded(slot, child.as_uri()) and len(views()) == 2 and file_row(view, extract.name) is not None)
+                archive_row = file_row(view, extract.name)
+                _secondary_click(archive_row).emit('pressed', 1, 10., 10.)
+                settle = GLib.get_monotonic_time() + 400_000
+                yield 'the parent column offers Extract Here without moving the stock view', lambda: (
+                    GLib.get_monotonic_time() >= settle and _loaded(slot, child.as_uri()) and len(views()) == 2
+                    and all(_menu_button(context_menu(archive_row), label) is not None
+                            for label in ('Extract Here', 'Extract to…', 'Move to…', 'Copy to…', 'Compress…'))
+                    and all(_menu_button(context_menu(archive_row), label) is None
+                            for label in ('Star', 'Unstar', 'Set as Background')))
+                _menu_button(context_menu(archive_row), 'Extract Here').emit('clicked')
+                yield 'Extract Here takes the stock view to the archive and keeps the child column', lambda: (
+                    (root / 'Extract from menu.txt').is_file() and toplevels() == existing_windows
+                    and not (child / 'Extract from menu.txt').exists() and context_menu(archive_row) is None
+                    and _loaded(slot, root.as_uri()) and len(views()) == 2
+                    and views()[1].get_mapped())
+
+                self._action(slot, ui.BACK)
+                yield 'Back after the action returns to the child folder with both columns', lambda: (
+                    _loaded(slot, child.as_uri()) and len(views()) == 2)
+                archive_row = file_row(view, extract.name)
+                _secondary_click(archive_row).emit('pressed', 1, 10., 10.)
+                yield 'the parent column menu offers Properties without moving the stock view', lambda: (
+                    _menu_button(context_menu(archive_row), 'Properties') is not None
+                    and _loaded(slot, child.as_uri()) and len(views()) == 2)
+                _menu_button(context_menu(archive_row), 'Properties').emit('clicked')
+                yield 'Properties for the parent column file shows the stock dialog and keeps both columns', lambda: (
+                    window.get_visible_dialog() is not None and _loaded(slot, root.as_uri())
+                    and len(views()) == 2), lambda: (
+                    f'  dialog: {window.get_visible_dialog()}, slot: {slot.get_property(ui.LOCATION).get_uri()}, '
+                    f'columns: {len(views())}')
+                window.get_visible_dialog().force_close()
+                yield 'closing the file Properties returns to Columns', lambda: window.get_visible_dialog() is None
+
+                # A folder shown as the next column is the slot folder: its row menu must not leave it.
+                select(view, child.name)
+                yield 'the stock view returns to the child folder', lambda: (
+                    _loaded(slot, child.as_uri()) and len(views()) == 2 and file_row(view, child.name) is not None)
+                child_row = file_row(view, child.name)
+                _secondary_click(child_row).emit('pressed', 1, 10., 10.)
+                settle = GLib.get_monotonic_time() + 400_000
+                yield 'the open folder offers Compress… without moving the stock view', lambda: (
+                    GLib.get_monotonic_time() >= settle and _loaded(slot, child.as_uri()) and len(views()) == 2
+                    and _menu_button(context_menu(child_row), 'Compress…') is not None
+                    and _menu_button(context_menu(child_row), 'Properties') is not None
+                    and _menu_button(context_menu(child_row), 'Extract Here') is None)
+                _menu_button(context_menu(child_row), 'Properties').emit('clicked')
+                yield 'Properties for the open folder shows the stock dialog without navigating', lambda: (
+                    window.get_visible_dialog() is not None and _loaded(slot, child.as_uri()) and len(views()) == 2)
+                window.get_visible_dialog().force_close()
+                yield 'closing the folder Properties returns to Columns', lambda: window.get_visible_dialog() is None
+                _secondary_click(child_row).emit('pressed', 1, 10., 10.)
+                yield 'the open folder menu is ready for Compress…', lambda: (
+                    _menu_button(context_menu(child_row), 'Compress…') is not None)
+                _menu_button(context_menu(child_row), 'Compress…').emit('clicked')
+                yield 'Compress… opens the stock dialog for the folder in its parent, keeping its column', lambda: (
+                    window.get_visible_dialog() is not None and _loaded(slot, root.as_uri())
+                    and len(views()) == 2)
+                window.get_visible_dialog().force_close()
+                yield 'closing Compress… returns to Columns', lambda: window.get_visible_dialog() is None
+
+                yield 'the archive row is ready for the Move to menu', lambda: file_row(view, extract.name) is not None
+                archive_row = file_row(view, extract.name)
+                _secondary_click(archive_row).emit('pressed', 1, 10., 10.)
+                yield 'the selected archive offers Move to…', lambda: (
+                    _menu_button(context_menu(archive_row), 'Move to…') is not None)
+                _menu_button(context_menu(archive_row), 'Move to…').emit('clicked')
+
+                def move_chooser():
+                    return next((dialog for dialog in Gtk.Window.get_toplevels()
+                                 if dialog.get_mapped() and dialog.get_title() == 'Select Move Destination'), None)
+
+                yield 'Move to… opens the stock destination folder chooser', lambda: move_chooser() is not None
+                # Files 51.1 logs gtk_box_remove CRITICALs from its own path bar if its chooser
+                # closes while that is still loading its first location (nautilus-pathbar.c:544).
+                settle = GLib.get_monotonic_time() + 1_000_000
+                yield 'the stock folder chooser finishes loading', lambda: GLib.get_monotonic_time() >= settle
+                move_chooser().close()
+                yield 'dismissing the folder chooser leaves the archive in place', lambda: (
+                    move_chooser() is None and extract.is_file())
+
+                select(view, child.name)
+                yield 'the middle folder is ready to open its child', lambda: (
+                    _loaded(slot, child.as_uri()) and len(views()) == 2
+                    and position(views()[1], grandchild.name) is not None)
+                middle = views()[1]
+                select(middle, grandchild.name)
+                yield 'three columns are open before the Properties actions', lambda: (
+                    len(views()) == 3 and loaded_with(grandchild, deepest_file.name))
+                for column, path in ((middle, middle_file), (view, extract)):
+                    yield f'the {path.name} row is ready for Properties', lambda: file_row(column, path.name) is not None
+                    row = file_row(column, path.name)
+                    _secondary_click(row).emit('pressed', 1, 10., 10.)
+                    yield f'the {path.name} menu offers Properties', lambda: (
+                        _menu_button(context_menu(row), 'Properties') is not None)
+                    _menu_button(context_menu(row), 'Properties').emit('clicked')
+                    yield f'Properties for {path.name} opens with all three columns', lambda: (
+                        window.get_visible_dialog() is not None and _loaded(slot, path.parent.as_uri())
+                        and len(views()) == 3)
+                    window.get_visible_dialog().force_close()
+                    yield f'closing Properties for {path.name} returns to Columns', lambda: (
+                        window.get_visible_dialog() is None)
+                yield from self._settle()
+                self._action(slot, ui.BACK)
+                yield 'Back after Properties in two ancestors restores all three columns', lambda: (
+                    _loaded(slot, child.as_uri()) and len(views()) == 3
+                    and all(position(column, path.name) is not None
+                            for column, path in zip(views(), (extract, middle_file, deepest_file))))
+            finally:
+                if old_handler is None:
+                    Gio.AppInfo.reset_type_associations(zip_type)
+                else:
+                    old_handler.set_as_default_for_type(zip_type)
+            navigate(source)
+            yield 'Columns restores the preview fixture after the archive checks', lambda: (
+                len(views()) == 1 and loaded_with(source, PREVIEW_NAME))
 
     def _about_steps(self, window, page):
         header = page._device_header
@@ -3253,8 +3647,8 @@ class _Check:
             _allocated(tile) and tile.get_prev_sibling() == page._storage_tile
             and any(label.get_label() == 'Swoop Share' for label in _descendants(tile, Gtk.Label))
             and tile in page._tile_widths.get_widgets() and page._inbox_caption.get_label() == '2 new')
-        yield 'Swoop Share loads its symbolic icon from the extension', lambda: (
-            _file_icon_is(next(_descendants(tile, Gtk.Image)), 'andromeda-quick-share-symbolic.svg'))
+        yield 'Swoop Share loads its color icon from the extension', lambda: (
+            _file_icon_is(next(_descendants(tile, Gtk.Image)), 'andromeda-quick-share.svg'))
 
         def inbox_rows():
             dialog = window.get_visible_dialog()

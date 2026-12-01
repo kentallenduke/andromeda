@@ -53,8 +53,19 @@ custom_target('build-info', output: 'build-info.json',
   command: [python, '-I', files('packaging/build-info.py'), meson.project_source_root(), '@OUTPUT@'],
   build_always_stale: true, build_by_default: true,
   install: true, install_dir: extension_dir, install_mode: 'rw-r--r--')
+
+wallpaper_dir = datadir / 'backgrounds/andromeda'
+install_data(
+  'data/backgrounds/andromeda/prism-light.jxl',
+  'data/backgrounds/andromeda/prism-dark.jxl',
+  'data/backgrounds/andromeda/ember-light.jxl',
+  'data/backgrounds/andromeda/ember-dark.jxl',
+  'data/backgrounds/andromeda/andromeda-prism-ember.xml',
+  install_dir: wallpaper_dir, install_mode: 'rw-r--r--')
+install_data('data/gnome-background-properties/andromeda.xml',
+  install_dir: datadir / 'gnome-background-properties', install_mode: 'rw-r--r--')
 meson.add_install_script(python, '-I', files('packaging/compile-schemas.py'),
-  glib_compile_schemas, extension_dir, datadir / 'sounds/andromeda-os')
+  glib_compile_schemas, extension_dir, datadir / 'sounds/andromeda-os', wallpaper_dir)
 
 system_schemas_dir = datadir / 'glib-2.0/schemas'
 install_data('data/glib-2.0/20_andromeda.gschema.override',
@@ -100,7 +111,8 @@ configure_file(input: 'packaging/stash-host.in', output: 'andromeda-stash-host',
   configuration: paths, install_dir: '/usr/libexec/andromeda', install_mode: 'rwxr-xr-x')
 chromium_host = configure_file(input: 'packaging/stash-host.json.in', output: 'stash-chromium-host.json',
   configuration: {'ALLOW_KEY': 'allowed_origins', 'ALLOW_VALUE': 'chrome-extension://' + stash_chromium_id + '/'})
-foreach dir : ['/etc/chromium/native-messaging-hosts', '/etc/opt/chrome/native-messaging-hosts']
+foreach dir : ['/etc/chromium/native-messaging-hosts', '/etc/opt/chrome/native-messaging-hosts',
+               '/etc/opt/edge/native-messaging-hosts']
   install_data(chromium_host, rename: stash_host_name, install_dir: dir, install_mode: 'rw-r--r--')
 endforeach
 firefox_host = configure_file(input: 'packaging/stash-host.json.in', output: 'stash-firefox-host.json',
@@ -116,14 +128,16 @@ if fs.is_file('browser/andromeda-stash.crx')
   external = configure_file(input: 'packaging/stash-external.json.in', output: stash_chromium_id + '.json',
     configuration: {'VERSION': chrome_version})
   install_data('browser/andromeda-stash.crx', install_dir: '/usr/share/andromeda/browser', install_mode: 'rw-r--r--')
-  foreach dir : ['/usr/share/chromium/extensions', '/usr/share/google-chrome/extensions']
+  foreach dir : ['/usr/share/chromium/extensions', '/usr/share/google-chrome/extensions',
+                 '/usr/share/microsoft-edge/extensions']
     install_data(external, install_dir: dir, install_mode: 'rw-r--r--')
   endforeach
 endif
 if fs.is_file('browser/andromeda-stash.xpi')
-  install_data('browser/andromeda-stash.xpi', rename: stash_firefox_id + '.xpi',
-    install_dir: '/usr/share/mozilla/extensions/{ec8030f7-c20a-464f-9b0e-13a3a9e97384}',
-    install_mode: 'rw-r--r--')
+  install_data('browser/andromeda-stash.xpi', install_dir: '/usr/share/andromeda/browser', install_mode: 'rw-r--r--')
+  configure_file(input: 'packaging/stash-firefox-policy.json.in', output: 'policies.json',
+    configuration: {'ID': stash_firefox_id, 'XPI': '/usr/share/andromeda/browser/andromeda-stash.xpi'},
+    install_dir: '/etc/firefox/policies', install_mode: 'rw-r--r--')
 endif
 
 install_data('helper/andromeda-admin', install_dir: helper_dir,

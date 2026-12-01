@@ -34,6 +34,7 @@ Requires:       libadwaita
 Recommends:     webkitgtk6.0
 Recommends:     fuse-sshfs
 Recommends:     nautilus-python
+Recommends:     poppler-glib
 Recommends:     ddcutil
 Requires:       python3
 Requires:       python3-gobject
@@ -71,16 +72,20 @@ test -f "%{buildroot}%{_datadir}/gnome-shell/extensions/andromeda@kent/rambler_c
 test -f "%{buildroot}%{_datadir}/gnome-shell/extensions/andromeda@kent/data/rambler-requirements.txt"
 # A source checkout can omit either signed browser artifact.
 : > browser-files.list
+if test -f browser/andromeda-stash.crx || test -f browser/andromeda-stash.xpi; then
+    echo '%dir /usr/share/andromeda/browser' >> browser-files.list
+fi
 if test -f browser/andromeda-stash.crx; then
     cat >> browser-files.list <<'EOF'
-%dir /usr/share/andromeda/browser
 /usr/share/andromeda/browser/andromeda-stash.crx
 /usr/share/chromium/extensions/capgaddkbamplhgooopknikmbilgjdgd.json
 /usr/share/google-chrome/extensions/capgaddkbamplhgooopknikmbilgjdgd.json
+/usr/share/microsoft-edge/extensions/capgaddkbamplhgooopknikmbilgjdgd.json
 EOF
 fi
 if test -f browser/andromeda-stash.xpi; then
-    echo '/usr/share/mozilla/extensions/{ec8030f7-c20a-464f-9b0e-13a3a9e97384}/andromeda-stash@kentallenduke.github.io.xpi' >> browser-files.list
+    echo '/usr/share/andromeda/browser/andromeda-stash.xpi' >> browser-files.list
+    echo '%config(noreplace) /etc/firefox/policies/policies.json' >> browser-files.list
 fi
 tools/connect-licenses.sh --install %{buildroot}%{_licensedir}/%{name}/connect-vendor > /dev/null
 
@@ -118,6 +123,8 @@ fi
 %license %{_licensedir}/%{name}/connect-vendor
 %{_datadir}/gnome-shell/extensions/andromeda@kent/
 %{_datadir}/glib-2.0/schemas/20_andromeda.gschema.override
+%{_datadir}/backgrounds/andromeda/
+%{_datadir}/gnome-background-properties/andromeda.xml
 %{_datadir}/sounds/andromeda-os/
 %{_datadir}/icons/Andromeda/
 %dir %{_datadir}/andromeda
@@ -136,6 +143,7 @@ fi
 /usr/libexec/andromeda/andromeda-update
 /etc/chromium/native-messaging-hosts/io.github.kentallenduke.andromeda_stash.json
 /etc/opt/chrome/native-messaging-hosts/io.github.kentallenduke.andromeda_stash.json
+/etc/opt/edge/native-messaging-hosts/io.github.kentallenduke.andromeda_stash.json
 %{_libdir}/mozilla/native-messaging-hosts/io.github.kentallenduke.andromeda_stash.json
 /usr/libexec/andromeda/andromeda-wifi-direct
 /usr/libexec/andromeda/andromeda-wifi-direct-access

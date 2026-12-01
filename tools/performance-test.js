@@ -20,7 +20,7 @@ import {BOUNCER_DIM, curtainDim} from '../lib/lockCurtainDim.js';
 import {canPersistReconciledLayout, compareNames, entryId, isSorted, parseLayout, reconcile, serializeLayout} from '../lib/drawerLayout.js';
 import {mergePeripherals, upowerPeripheral} from '../lib/peripheralBattery.js';
 import {quickShareAvailable, setQuickShareEntry, shareWithQuickShare} from '../lib/quickShareEntry.js';
-import {DownloadStore, downloadStatus, isDownloadPlaceholder, PARTIAL_DOWNLOAD_SOURCE,
+import {DownloadRates, DownloadStore, downloadStatus, isDownloadPlaceholder, PARTIAL_DOWNLOAD_SOURCE,
     PartialDownloadTracker, partialDownloadSuffix} from '../lib/toteDownloads.js';
 import {resolveWallpaper, wallpaperSlideTimeout} from '../lib/wallpaper.js';
 import {cancelImage} from '../lib/widgets/imageData.js';
@@ -454,7 +454,8 @@ function colorFixture(holdWrites = false) {
         getStyleVariant: () => main.sessionMode.colorScheme === 'prefer-light' &&
             values.get('color-scheme') !== 'prefer-dark' ? 'light' : 'dark',
         extensionManager: {lookup: () => ({stylesheet: main.ownSheet})},
-        layoutManager: signals({}), loadTheme: () => ctx.set_theme(stock(main.getStyleVariant()))};
+        layoutManager: signals({uiGroup: {get_children: () => []}}),
+        loadTheme: () => ctx.set_theme(stock(main.getStyleVariant()))};
     const testFile = new Proxy(Gio.File, {get(target, name) {
         if (name === 'new_for_uri')
             return uri => stockFiles.get(uri.match(/^resource:\/\/\/org\/gnome\/shell\/theme\/gnome-shell-(light|dark)\.css$/)?.[1]) ??
@@ -506,7 +507,7 @@ function colorFixture(holdWrites = false) {
             const marker = JSON.stringify([wallpaper, seed, style, contrast, isDark]);
             return {scheme: {isDark, marker}, roles: {primary: marker, onPrimary: marker}};
         },
-        readText: file => main.ownSheet?.equal(file) ? Promise.resolve(fileText(file)) :
+        readText: file => main.greeterAutoRead || main.ownSheet?.equal(file) ? Promise.resolve(fileText(file)) :
             new Promise(resolve => requests.push({file, resolve: () => resolve(fileText(file))})),
         writeText: async (file, contents) => {
             if (holdWrites)
@@ -560,7 +561,7 @@ function colorFixture(holdWrites = false) {
     };
     return {feature, newFeature, requests, writeRequests, writes, css, stats, values, settings,
         settingWrites, reloadTimers, reloadIo, windows, runReloadTimer, motionSettings, timerGLib: deps.GLib,
-        apps, ctx, stock, stockFiles, config, main, system, put, directory, runtime, cache,
+        apps, ctx, stock, stockFiles, config, main, system, signals, extension, put, directory, runtime, cache,
         wallpaper, darkWallpaper, dot, otherDot, isLightShell, seedCache, colorIdle,
         generatorIdentity: () => generatorIdentity(extension)};
 }
@@ -1054,22 +1055,116 @@ await coveredGreeter.whenIdle();
 
 const greeter = colorFixture();
 greeter.main.sessionMode.currentMode = 'gdm';
-Object.assign(greeter.feature, {_greeter: true,
-    _shellTheme: {seed: 3, light: false, style: 'standard', contrast: 'standard'}});
-const greeterApply = greeter.feature._apply();
-await until(() => greeter.requests.length === 1);
-greeter.requests[0].resolve();
-await greeterApply;
+greeter.main.greeterAutoRead = true;
+const device = greeter.main.greeterTheme = {seed: 3, light: false, style: 'standard', contrast: 'standard'};
+const violet = {...device, seed: 4, light: true};
+const green = {...device, seed: 5};
+const dialog = {};
+const loginState = {_enabled: true, greeterShellTheme: null, greeterThemeMotion: false,
+    greeterThemePrefetch: [violet, green, {...device, seed: 6}]};
+greeter.main.screenShield = {_dialog: dialog};
+greeter.extension._features = new Map([['login-screen', {_dialogs: new Map([[dialog, loginState]])}]]);
+const menu = {isOpen: false, actor: greeter.signals({mapped: false})};
+greeter.main.panel = {statusArea: {quickSettings: {menu}}};
+const topChrome = [{mapped: true}];
+greeter.main.layoutManager.uiGroup.get_children = () => topChrome;
+greeter.ctx.disconnectObject(greeter.feature);
+const greeterFeature = greeter.newFeature();
+greeterFeature.enable();
+await greeterFeature.whenIdle();
 const greeterTheme = greeter.ctx.get_theme();
+assert(greeterFeature._installedSet.data.seed === device.seed && greeterFeature._preparedSets.size === 3 &&
+    greeter.stats.cssBuilds === 3, 'GDM prepares the device, preselected and next likely palette once');
 greeter.ctx.set_theme(greeter.stock('light'));
+await greeterFeature.whenIdle();
 assert(greeter.ctx.get_theme().default_stylesheet.equal(greeterTheme.default_stylesheet) &&
     !greeter.isLightShell() && greeter.stats.themeSwaps === 2,
     'GDM keeps the exported palette on subsequent stock theme changes');
 assert(!greeter.cache.query_exists(null) && greeterTheme.default_stylesheet.get_parent().equal(greeter.runtime),
     'GDM only writes its runtime theme');
-greeter.ctx.disconnectObject(greeter.feature);
+
+const updateGreeter = async (theme, motion) => {
+    Object.assign(loginState, {greeterShellTheme: theme, greeterThemeMotion: motion});
+    greeterFeature.queueGreeterTheme();
+    await greeterFeature.whenIdle();
+};
+const initialSwaps = greeter.stats.themeSwaps;
+await updateGreeter(violet, true);
+await updateGreeter(null, true);
+await updateGreeter(null, false);
+assert(greeter.stats.themeSwaps === initialSwaps, 'A pick followed by Back during motion installs nothing');
+menu.isOpen = menu.actor.mapped = true;
+await updateGreeter(violet, true);
+await updateGreeter(green, false);
+menu.isOpen = false;
+await updateGreeter(green, false);
+assert(greeter.stats.themeSwaps === initialSwaps, 'An open or closing menu keeps the installed palette');
+menu.actor.mapped = false;
+menu.actor.emit('notify::mapped');
+await greeterFeature.whenIdle();
+assert(greeterFeature._installedSet.data.seed === green.seed && greeter.stats.themeSwaps === initialSwaps + 1 &&
+    greeter.stats.cssBuilds === 3, 'Menu unmap installs only the latest prepared palette');
+await updateGreeter({...green, light: true}, false);
+assert(greeter.stats.themeSwaps === initialSwaps + 1 && greeter.stats.cssBuilds === 3,
+    'GDM treats the same installed seed as a no-op');
+await updateGreeter(null, false);
+assert(greeter.stats.themeSwaps === initialSwaps + 2 && greeterFeature._installedSet.data.seed === device.seed,
+    'The shared scene restores the device palette');
+
+greeter.main.greeterAutoRead = false;
+loginState.greeterShellTheme = {...device, seed: 7};
+greeterFeature.queueGreeterTheme();
+await until(() => greeter.requests.length === 1);
+loginState.greeterShellTheme = null;
+greeterFeature.queueGreeterTheme();
+greeter.main.greeterAutoRead = true;
+greeter.requests[0].resolve();
+await greeterFeature.whenIdle();
+assert(greeter.stats.themeSwaps === initialSwaps + 2 && greeterFeature._preparedSets.size === 3,
+    'A stylesheet that finishes preparing after Back cannot replace the device palette');
+
+const accentPopup = greeter.signals({mapped: true,
+    has_style_class_name: name => name === 'keyboard-subkeys-boxpointer'},
+name => ['notify::mapped', 'destroy'].includes(name));
+topChrome.push(accentPopup);
+await updateGreeter(violet, false);
+assert(greeterFeature._installedSet.data.seed === device.seed, 'A mapped keyboard accent popup defers tinting');
+accentPopup.mapped = false;
+accentPopup.emit('notify::mapped');
+await greeterFeature.whenIdle();
+assert(greeterFeature._installedSet.data.seed === violet.seed, 'Unmapping the accent popup retries the tint');
+accentPopup.mapped = true;
+accentPopup.emit('notify::mapped');
+await updateGreeter(null, false);
+assert(greeterFeature._installedSet.data.seed === violet.seed, 'A remapped accent popup still defers tinting');
+topChrome.pop();
+accentPopup.emit('destroy');
+await greeterFeature.whenIdle();
+assert(greeterFeature._installedSet.data.seed === device.seed, 'Destroying the accent popup retries the tint');
+
+const highContrastStock = greeter.stock('high-contrast');
+highContrastStock.load_stylesheet(greeterFeature._installedSet.extension);
+menu.isOpen = menu.actor.mapped = true;
+loginState.greeterThemeMotion = true;
 greeter.system.high_contrast = true;
-greeter.main.greeterTheme = greeter.feature._shellTheme;
+greeter.ctx.set_theme(highContrastStock);
+assert(greeter.ctx.get_theme() === highContrastStock && !highContrastStock.custom.length && !greeterFeature._installedSet,
+    'Entering high contrast immediately removes the copied generated stylesheet during an open menu and login motion');
+greeter.system.high_contrast = false;
+greeter.ctx.set_theme(greeter.stock('dark'));
+await greeterFeature.whenIdle();
+assert(!greeterFeature._installedSet, 'Restoring the wallpaper tint still waits for the menu and motion');
+menu.isOpen = menu.actor.mapped = false;
+await updateGreeter(null, false);
+assert(greeterFeature._installedSet.data.seed === device.seed, 'Leaving high contrast restores the shared palette');
+
+greeterFeature.disable();
+await greeterFeature.whenIdle();
+assert(!greeterFeature._installedSet && !greeterFeature._preparedSets.size &&
+    greeter.ctx.get_theme().default_stylesheet.equal(greeter.stockFiles.get(greeter.main.getStyleVariant())),
+    'Disabling GDM colors restores the stock theme and clears prepared sets');
+
+greeter.system.high_contrast = true;
 const greeterStock = greeter.stock('high-contrast');
 greeter.ctx.set_theme(greeterStock);
 const accessibleGreeter = greeter.newFeature();
@@ -2385,6 +2480,7 @@ print('Stash saves: PASS (preview-only refresh, pending pins/downloads, batching
         _doneDownloads: new Set(), _completedDownloadUris: new Set(), _failedDownloads: new Map(), _now: () => now,
         _recent: [{uri: 'file:///newer.txt', type: 'download', added: now}, old], _pinned: [],
         _downloads: new DownloadStore(rowsChanged => downloads._downloadsChanged(rowsChanged)),
+        _downloadRates: new DownloadRates(),
         _partialDownloads: new PartialDownloadTracker(), _partialUpdate: Infinity, _downloadSenders: new Map(),
         _sources: [{file: directory, type: 'download'}], _monitors: new Map(),
         _closingContexts: new Map(), _contextAnchor: {set_position() {}, set_size() {}},
@@ -2600,7 +2696,7 @@ print('Stash downloads: PASS (D-Bus and rename completions, ordinary arrivals, p
     const row = {};
     let summaryUpdates = 0;
     let updated = false;
-    Object.assign(downloads, {_enabled: true, _downloads: {items: () => [item]},
+    Object.assign(downloads, {_enabled: true, _downloads: {items: () => [item]}, _downloadRates: new DownloadRates(),
         _rows: new Map([['downloads:progress:1', row]]),
         _syncDownloadRow(actor, progress) { updated = actor === row && progress === item; },
         _syncDownloadSummary() { summaryUpdates++; },

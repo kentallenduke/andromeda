@@ -73,6 +73,45 @@ checkout_source() {
     fi
 }
 
+finish_wallpaper_install() {
+    local marker=$1 first_install=$2
+    local uri="'file:///usr/share/backgrounds/andromeda/andromeda-prism-ember.xml'"
+    local slideshow=/usr/share/backgrounds/andromeda/andromeda-prism-ember.xml
+    if [[ -e $marker ]]; then
+        return 0
+    fi
+    if [[ $first_install == true ]]; then
+        # An older ANDROMEDA_REF installs no slideshow; never point the wallpaper at a missing file.
+        if [[ $dry_run == false && ! -f $slideshow ]]; then
+            return 0
+        fi
+        if [[ $dry_run == false ]] &&
+            { ! command -v gsettings >/dev/null ||
+                ! gdbus call --session --timeout 5 --dest org.freedesktop.DBus \
+                    --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.GetId >/dev/null 2>&1; }; then
+            echo 'Skipping the stock wallpaper setting because gsettings or the session bus is unavailable.' >&2
+            return 0
+        fi
+        # Set all three keys or none: a locked key would otherwise leave a half-applied wallpaper.
+        if [[ $dry_run == false ]] &&
+            { [[ $(gsettings writable org.gnome.desktop.background picture-uri) != true ]] ||
+                [[ $(gsettings writable org.gnome.desktop.background picture-uri-dark) != true ]] ||
+                [[ $(gsettings writable org.gnome.desktop.screensaver picture-uri) != true ]]; }; then
+            echo 'Skipping the stock wallpaper setting because a wallpaper key is locked.' >&2
+            return 0
+        fi
+        if ! run gsettings set org.gnome.desktop.background picture-uri "$uri" ||
+            ! run gsettings set org.gnome.desktop.background picture-uri-dark "$uri" ||
+            ! run gsettings set org.gnome.desktop.screensaver picture-uri "$uri"; then
+            echo 'Could not set the stock wallpaper.' >&2
+            return 0
+        fi
+    fi
+    if ! run mkdir -p -- "${marker%/*}" || ! run touch -- "$marker"; then
+        echo 'Could not record the stock wallpaper installation.' >&2
+    fi
+}
+
 offer_restart() {
     local reboot=(gdbus call --session --timeout 600 --dest org.gnome.SessionManager
         --object-path /org/gnome/SessionManager --method org.gnome.SessionManager.Reboot)
@@ -165,12 +204,18 @@ main() {
     fi
 
     echo 'Installing Andromeda'
+    local marker=${XDG_STATE_HOME:-$HOME/.local/state}/andromeda/stock-wallpaper-set
+    local first_install=false
+    if [[ ! -e /usr/share/gnome-shell/extensions/andromeda@kent/metadata.json && ! -e $marker ]]; then
+        first_install=true
+    fi
     local install_status=0
     run sudo meson install -C build || install_status=$?
     run sudo chown -R -- "$EUID:" build
     if (( install_status != 0 )); then
         return "$install_status"
     fi
+    finish_wallpaper_install "$marker" "$first_install"
     run sudo udevadm control --reload || echo 'Could not reload udev rules; replug the Logi Bolt receiver' >&2
     run sudo udevadm trigger --subsystem-match=hidraw --action=change || echo 'Could not reload udev rules; replug the Logi Bolt receiver' >&2
 

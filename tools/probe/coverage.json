@@ -2,7 +2,7 @@
   "broad": ["startupModules", "shadeReveals", "qsEdit", "overviewStateRace", "taskbar", "overviewSnap"],
   "areas": {
     "startup": {
-      "globs": ["extension.js", "metadata.json", "lib/desktopStartup.js",
+      "globs": ["extension.js", "metadata.json", "lib/desktopStartup.js", "lib/widgetDefinitions.js",
         "tools/probe/probe-ext/metadata.json", "tools/probe/probe-ext/shellLog.js", "tools/probe/check-shell-log.js"],
       "css": ["andromeda-debug-"],
       "steps": ["startupModules", "animationScale"],
@@ -317,7 +317,7 @@
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"tote": 1, "toteDownloads": 10, "totePartial": 4}
+      "secs": {"tote": 1, "toteDownloads": 14, "totePartial": 13}
     },
     "tote-drag": {
       "globs": ["tote-drag.js", "lib/toteDragSurface.js", "lib/windowEffects.js", "tools/probe/drop-target.js"],
@@ -436,7 +436,7 @@
       "secs": {"ddcBrightness": 4}
     },
     "qs-note": {
-      "globs": ["features/qsQuickNote.js"],
+      "globs": ["features/qsQuickNote.js", "lib/widgets/noteViews.js", "lib/widgetDefinitions.js"],
       "css": ["andromeda-qs-quick-note", "andromeda-qs-note", "andromeda-qs-contrast"],
       "steps": ["qsQuickNote", "qsContrast", "panelMenuClicks", "qsSliderDrags"],
       "modes": ["qs-note"],
@@ -809,7 +809,7 @@
       "secs": {"lockTiming": 35, "wallLocked": 15}
     },
     "login": {
-      "globs": ["features/loginScreen.js", "lib/loginGrid.js", "lib/bouncer.js", "lib/lockCurtain.js", "lib/greeterCover.js", "lib/greeterImage.js", "lib/greeterExport.js", "lib/greeterScene.js", "lib/greeterScheme.js", "lib/greeterTheme.js", "lib/wallpaper.js", "lib/wallpaperBlur.js", "lib/widgets/imageData.js", "lib/widgets/imageDecode.js", "tools/login-grid-test.js", "tools/probe/greeter-assets-test.js", "tools/probe/probe-ext/greeterScenesProbe.js", "tools/probe/probe-ext/wallpaperDecodeGap.js"],
+      "globs": ["features/loginScreen.js", "features/dynamicColor.js", "lib/loginGrid.js", "lib/bouncer.js", "lib/lockCurtain.js", "lib/greeterCover.js", "lib/greeterImage.js", "lib/greeterExport.js", "lib/greeterScene.js", "lib/greeterScheme.js", "lib/greeterTheme.js", "lib/wallpaper.js", "lib/wallpaperBlur.js", "lib/widgets/imageData.js", "lib/widgets/imageDecode.js", "tools/login-grid-test.js", "tools/probe/greeter-assets-test.js", "tools/probe/probe-ext/greeterScenesProbe.js", "tools/probe/probe-ext/wallpaperDecodeGap.js"],
       "css": ["andromeda-gdm", "andromeda-login", "andromeda-greeter", "andromeda-bouncer-sheet-field"],
       "steps": ["greeterCoverProbe", "greeterLoginBlurProbe", "loginBouncerSheet", "loginFooterRev23", "loginGridRev34", "greeterUserScenes", "greeterQueuedDestroy"],
       "modes": ["gdm"],
@@ -818,7 +818,7 @@
       "secs": {"greeterCoverProbe": 16, "greeterLoginBlurProbe": 2, "loginBouncerSheet": 6, "loginFooterRev23": 5, "loginGridRev34": 15, "greeterUserScenes": 25, "greeterQueuedDestroy": 2}
     },
     "loginSceneCard": {
-      "globs": ["features/loginScreen.js", "lib/greeterScene.js", "lib/wallpaperBlur.js", "tools/probe/probe-ext/greeterScenesProbe.js"],
+      "globs": ["features/loginScreen.js", "features/dynamicColor.js", "lib/greeterScene.js", "lib/wallpaperBlur.js", "tools/probe/probe-ext/greeterScenesProbe.js"],
       "css": [],
       "steps": ["greeterUserScenesCard"],
       "modes": ["gdm-card"],

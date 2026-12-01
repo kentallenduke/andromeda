@@ -368,43 +368,65 @@ const DEFS = [
 { id: 'C4', key: 'quick-share', name: 'Swoop Share', kind: 'Andromeda', dual: true, sec: 'Connectivity', init: 'off', sub: { on: 'Contacts', off: 'Off' },
   dur: { on: 760, off: 420 },
   build(g) {
-    // "Lift" glyph (icons/andromeda-quick-share-symbolic.svg, 11-28): 2-unit round strokes on a 24 grid.
+    // Spiral (spec 90 Rev 3): 2-unit round strokes on a 24 grid.
     const s = el('g', { transform: 'scale(0.6667)', fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, g);
-    const tray = el('path', { d: 'M4.6 14.5V18.6a2 2 0 0 0 2 2H17.4a2 2 0 0 0 2-2V14.5' }, s);
-    const arrow = el('g', {}, s);
-    const shaft = el('path', { d: 'M8.5 16.5C9 10.5 12 6.5 18.4 4.9' }, arrow);
-    const head = el('path', { d: 'M14.8 2.74L18.4 4.9L16.24 8.5' }, arrow);
-    const c = [[8.5, 16.5], [9, 10.5], [12, 6.5], [18.4, 4.9]];
-    let L = 0, prev = c[0];
-    for (let i = 1; i <= 64; i++) { const u = i / 64, v = 1 - u;
-      const pt = [0, 1].map(k => v * v * v * c[0][k] + 3 * v * v * u * c[1][k] + 3 * v * u * u * c[2][k] + u * u * u * c[3][k]);
-      L += Math.hypot(pt[0] - prev[0], pt[1] - prev[1]); prev = pt; }
-    shaft.setAttribute('stroke-dasharray', `${L} ${L + 4}`);
-    return { tray, arrow, shaft, head, L };
+    const spiral = el('g', {}, s);
+    const arms = [
+      'M10.46 14.94C9.99 15.27 9.51 15.98 8.68 16.16C7.84 16.35 6.78 16.19 5.88 15.55C4.97 14.91 4.23 13.79 4.04 12.42C3.86 11.06 4.24 9.47 5.27 8.17C6.31 6.88 7.99 5.9 9.92 5.71C12.83 5.43 17.93 7.91 20.5 8.31',
+      'M7.58 11.51C7.77 10.87 8.33 10.21 9.17 9.89C10.01 9.57 11.12 9.61 12.12 10.15C13.11 10.7 13.98 11.76 14.29 13.1C14.61 14.44 14.37 16.05 13.47 17.4C12.57 18.75 11.01 19.82 9.17 20.14C7.33 20.46 5.22 20.01 3.51 18.76',
+    ].map(d => {
+      const [origin, ...curves] = d.slice(1).split('C').map(values => values.split(' ').map(Number));
+      let [x, y] = origin, length = 0;
+      for (const [x1, y1, x2, y2, x3, y3] of curves) {
+        const x0 = x, y0 = y;
+        for (let i = 1; i <= 64; i++) {
+          const u = i / 64, v = 1 - u;
+          const start = v ** 3, first = 3 * v * v * u, second = 3 * v * u * u, end = u ** 3;
+          const nextX = start * x0 + first * x1 + second * x2 + end * x3;
+          const nextY = start * y0 + first * y1 + second * y2 + end * y3;
+          length += Math.hypot(nextX - x, nextY - y);
+          x = nextX; y = nextY;
+        }
+      }
+      return { path: el('path', { d }, spiral), length };
+    });
+    const head = el('path', { d: 'M17.52 12.14L20.5 8.31L18.83 3.76' }, spiral);
+    return { spiral, arms, head };
   },
   frame(p, to, t) {
-    const L = p.L, dash = (off, visible) => { p.shaft.setAttribute('stroke-dashoffset', off.toFixed(3)); p.shaft.setAttribute('visibility', visible > 0.05 ? 'visible' : 'hidden'); };
-    tf(p.arrow, { cx: 12, cy: 12 });
+    let progress = 1;
     if (to === 'on') {
-      tf(p.tray, { sy: kf(t, [[0, 1], [120, 0.9], [280, 1]]), cx: 12, cy: 20.6 });
-      if (t < 290) {
-        const q = prog(t, 80, 280, E.acc);
-        dash(-L * q, L * (1 - q));
-        tf(p.head, { x: 0.97 * 3 * q, y: -0.243 * 3 * q, cx: 18.4, cy: 4.9 }); op(p.head, 1 - q);
-      } else {
-        const r = prog(t, 300, 600, E.dec);
-        dash(L * (1 - r), L * r);
-        tf(p.head, { s: kf(t, [[540, 0.4], [640, 1.12, E.dec], [760, 1]]), cx: 18.4, cy: 4.9 }); op(p.head, prog(t, 540, 620));
-      }
+      const winding = t < 240;
+      progress = winding ? 1 - prog(t, 40, 240, E.acc) : prog(t, 260, 620, E.dec);
+      tf(p.spiral, {
+        cx: 9, cy: 13.2,
+        r: kf(t, [[0, 0], [240, -120, E.acc], [660, 0, E.dec]]),
+        s: kf(t, [[0, 1], [240, 0.7, E.acc], [660, 1, E.dec]]),
+      });
+      tf(p.head, { cx: 20.5, cy: 8.31, s: winding ? 1 : kf(t, [[560, 0.4], [660, 1.12, E.dec], [760, 1]]) });
+      op(p.head, winding ? 1 - prog(t, 0, 120) : prog(t, 560, 640));
     } else {
-      dash(0, L); tf(p.head, { cx: 18.4, cy: 4.9 }); op(p.head, 1);
-      const k = kf(t, [[0, 0], [160, 1], [420, 0]]);
-      tf(p.arrow, { x: -0.8 * k, y: 1.6 * k, cx: 12, cy: 12 });
-      tf(p.tray, { sy: kf(t, [[0, 1], [160, 0.94], [420, 1]]), cx: 12, cy: 20.6 });
+      tf(p.spiral, {
+        cx: 9, cy: 13.2,
+        r: kf(t, [[0, 0], [160, -18], [420, 0]]),
+        s: kf(t, [[0, 1], [160, 0.92], [420, 1]]),
+      });
+      tf(p.head); op(p.head, 1);
+    }
+    for (const { path, length } of p.arms) {
+      const visible = length * progress;
+      path.setAttribute('stroke-dasharray', progress < 1 ? `${visible} ${length + 4}` : 'none');
+      path.setAttribute('visibility', visible < 0.05 ? 'hidden' : 'visible');
     }
   },
-  notes: { on: ['Drawn on the new "Lift" icon (open U tray, curved arrow). Units are its 24-unit grid; strokes are 2 wide with round caps and joins.', 'Anticipation: the tray squashes to 90% height (pivot at its bottom, 12,20.6), 0–120 ms, recovering by 280 ms.', 'Launch: the arrow swoops away. The shaft is erased from its tail toward its tip, 80–280 ms (accelerate), and the head flies 3 along the tip\'s direction (0.97, −0.243) while fading out.', 'Second pass: the shaft draws on again from the tail (8.5,16.5) to the tip (18.4,4.9), 300–600 ms, decelerate. The head pops in at the tip, 540–760 ms: 40% → 112% at 640 ms → 100%.', 'Ends on andromeda-quick-share-symbolic ("Lift").'],
-    off: ['The whole arrow dips back toward the tray, 0.8 left and 1.6 down at 160 ms, and returns by 420 ms. The tray squashes to 94% at 160 ms.'] } },
+  notes: { on: [
+    'Spiral uses two galaxy arms and an arrowhead. The strokes are 2 units wide with round caps and joins on a 24-unit grid.',
+    'Around the core (9, 13.2), the glyph rotates to −120° and shrinks to 70% by 240 ms (accelerate). It returns to rest by 660 ms (decelerate).',
+    'Both arms retract from their tips toward the core from 40 to 240 ms (accelerate), then draw outward from 260 to 620 ms (decelerate).',
+    'The arrowhead fades out by 120 ms and fades in from 560 to 640 ms. Around the tip (20.5, 8.31), it grows from 40% at 560 ms to 112% at 660 ms (decelerate), then settles to 100% at 760 ms.',
+  ], off: [
+    'The full glyph rotates to −18° and shrinks to 92% around the core at 160 ms. Both return to rest at 420 ms.',
+  ] } },
 
 { id: 'C5', key: 'vpn', name: 'VPN', kind: 'Stock', dual: true, sec: 'Connectivity', init: 'off', sub: { on: 'Work', off: 'Off' },
   dur: { on: 480, off: 480 },

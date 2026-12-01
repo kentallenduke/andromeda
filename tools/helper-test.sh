@@ -157,6 +157,10 @@ with tempfile.TemporaryDirectory(prefix='andromeda-helper-test-') as temporary:
     browser_dest = temporary / 'browser-installed'
     browser_flags = ['--dest', browser_dest, '--no-dconf', '--no-greeter']
     browser_paths = admin.browser_paths(browser_dest, True)
+    assert [str(path.relative_to(browser_dest.with_name(f'{browser_dest.name}-system'))) for path in browser_paths.manifests] == [
+        f'usr/share/{browser}/extensions/{admin.CHROMIUM_ID}.json'
+        for browser in ('chromium', 'google-chrome', 'microsoft-edge')
+    ]
 
     def browser(*args, **kwargs):
         return command(helper, 'browser', *args, *browser_flags, **kwargs)
@@ -190,7 +194,8 @@ with tempfile.TemporaryDirectory(prefix='andromeda-helper-test-') as temporary:
         browser('remove')
         browser('remove')
         assert not browser_paths.archive.exists() and not browser_paths.marker.exists()
-        assert not browser_paths.manifests[1].exists() and json.loads(foreign.read_text())['external_crx'] == 'foreign'
+        assert not any(file.exists() for file in browser_paths.manifests[1:])
+        assert json.loads(foreign.read_text())['external_crx'] == 'foreign'
         foreign.unlink()
         copy_tree(artifact.parent, unsigned / 'browser')
         write(unsigned / 'browser/background.js', '// stale')
@@ -209,6 +214,19 @@ with tempfile.TemporaryDirectory(prefix='andromeda-helper-test-') as temporary:
         with patch.object(admin, 'command_output', return_value='bgrt'):
             assert admin.main(['purge', *map(str, browser_flags)]) == 0
         assert not browser_status()['installed'] and not any(file.exists() for file in browser_paths.manifests)
+        write(browser_paths.wrapper, 'packaged host')
+        browser_paths.packaged.parent.mkdir(parents=True)
+        shutil.copyfile(artifact, browser_paths.packaged)
+        packaged_xpi = browser_paths.packaged.with_name('andromeda-stash.xpi')
+        write(packaged_xpi, 'packaged Firefox archive')
+        for file in browser_paths.manifests:
+            write(file, json.dumps(admin.external_manifest('/usr/share/andromeda/browser/andromeda-stash.crx', version)))
+        package_files = (browser_paths.packaged, packaged_xpi, *browser_paths.manifests)
+        original = [file.read_bytes() for file in package_files]
+        assert browser_status() == {'installed': True, 'packageOwned': True, 'version': version}
+        browser('install')
+        browser('remove')
+        assert [file.read_bytes() for file in package_files] == original, 'The helper leaves packaged browser files alone'
     print('PASS: browser status, verified staged install, login setup, and ownership-checked removal')
     with patch.object(admin.os, 'geteuid', return_value=0):
         for action in ('install', 'status'):

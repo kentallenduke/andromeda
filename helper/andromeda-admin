@@ -86,7 +86,8 @@ BROWSER_MARKER = '.andromeda-stash'
 BROWSER_DIR = Path('/var/lib/andromeda/browser')
 BROWSER_WRAPPER = Path('/usr/libexec/andromeda/andromeda-stash-host')
 PACKAGED_CRX = Path('/usr/share/andromeda/browser') / CRX_NAME
-EXTERNAL_EXTENSION_DIRS = ('usr/share/chromium/extensions', 'usr/share/google-chrome/extensions')
+EXTERNAL_EXTENSION_DIRS = ('usr/share/chromium/extensions', 'usr/share/google-chrome/extensions',
+                           'usr/share/microsoft-edge/extensions')
 BUNDLE_FILES = ('helper/andromeda-admin', 'helper/treehash.py', 'helper/verify.py', 'helper/browser_packages.py',
                 'helper/andromeda-update', 'tools/install-greeter-assets.js', 'lib/greeterTheme.js')
 POLICY_NAME = 'io.github.kentallenduke.Andromeda.policy'

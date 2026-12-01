@@ -231,3 +231,14 @@ a version name, a git tag (Claude adds it after the merge; not part of this comm
   "1.0 Beta 4.1.1" with no code change. The `Beta` pills (`RELEASE_TAG`) stay as they are.
 - Git tag `v1.0-beta4.1.1` on the stable commit that carries this change.
 - **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 4.1.1`.
+
+## *Rev 10* 1.0 Beta 4.1.2 (user request 2026-12-01)
+
+- **metadata.json:** `"version": 8`, `"version-name": "1.0 Beta 4.1.2"`, on top of Beta 4.1.1: Swoop Share Spiral icon
+  (specs 59, 74, 90 Rev 3), 07 Rev 38 (login menus take the shown user's colors), 74 Rev 13 A-D (Files Columns: cut
+  icon, actions follow the clicked column, PDF pages, stock open and selection actions), 87 Rev 2 (Stash downloads for
+  Firefox Flatpak and more browsers), 93 Rev 7 (stock Prism & Ember wallpaper on a first install), and the greeter no
+  longer importing Clipboard or Media. About › Version, the updater rows and install.sh read `version-name`. The `Beta`
+  pills (`RELEASE_TAG`) stay as they are.
+- Git tag `v1.0-beta4.1.2` on the stable commit that carries this change.
+- **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 4.1.2`.

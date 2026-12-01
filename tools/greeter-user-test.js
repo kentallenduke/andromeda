@@ -198,6 +198,32 @@ try {
     dialog._user = {get_uid: () => uid};
     dialog._findConflictingSession('authenticated');
     assert(login._sessionUid === null && sessionQueries === 1, 'A valid AccountsService UID skips logind lookup');
+
+    const LoginScreen = new Function(loginCode.slice(loginCode.indexOf('export class LoginScreen {'),
+        loginCode.indexOf('export class LoginScreenFeature')).replace('export class', 'return class'))();
+    const bannerTransitions = new Map([['opacity', {}], ['translation-y', {}]]);
+    const bannerSignals = new Map();
+    const banner = {mapped: false, get_transition: name => bannerTransitions.get(name),
+        connectObject(mapped, onMapped, stopped, onStopped) {
+            bannerSignals.set(mapped, onMapped);
+            bannerSignals.set(stopped, onStopped);
+        }};
+    const still = {get_transition: () => null};
+    const bannerDialog = {...still, _bannerView: banner};
+    let themeRetries = 0;
+    const dynamicColor = {queueGreeterTheme: () => themeRetries++};
+    const bannerLogin = new LoginScreen(bannerDialog, {_extension: {_features: new Map([['dynamic-color', dynamicColor]])}});
+    Object.assign(bannerLogin, {_progress: still, _sheetTint: still, _sheetDim: still, _items: new Map()});
+    new Function('dialog', loginCode.slice(loginCode.indexOf('        const queueGreeterTheme ='),
+        loginCode.indexOf("        dialog.connectObject('transitions-completed'"))).call(bannerLogin, bannerDialog);
+    assert(!bannerLogin.greeterThemeMotion, 'An unmapped banner does not defer the greeter tint');
+    banner.mapped = true;
+    bannerSignals.get('notify::mapped')();
+    assert(bannerLogin.greeterThemeMotion && themeRetries === 1, 'A mapped banner fading in defers the greeter tint');
+    bannerTransitions.delete('opacity');
+    bannerSignals.get('transition-stopped::opacity')();
+    assert(!bannerLogin.greeterThemeMotion && themeRetries === 2, 'The banner opacity stop retries tinting while mapped');
+
     const remember = new Function('Gio', 'GLib', 'validGreeterUid',
         coverSource.slice(coverSource.indexOf('function lastUidFile()'), coverSource.indexOf('export function greeterScenePixelSize'))
             .replace('export ', '') + 'return rememberGreeterUid;')(Gio,
@@ -315,6 +341,7 @@ try {
     write(palette, JSON.stringify({version: 1, ...Object.fromEntries(GREETER_ROLES.map(role => [role, '#ff0000']))}));
     result = await readGreeterUserTheme(uid);
     assert(result?.identity === record.identity && result.image.width === 1 &&
+        JSON.stringify(result.theme) === JSON.stringify(theme) &&
         JSON.stringify(result.palette) === JSON.stringify(paletteFromData(deriveGreeterPaletteData(theme)).palette),
     'Reader derives the palette from the validated theme and ignores exported hex roles');
     assert(!result.cover.equal(cover) && result.cover.query_exists(null), 'Reader returns a private snapshot');
@@ -346,6 +373,7 @@ try {
     write(live.get_child('palette.json'), JSON.stringify(deriveGreeterPaletteData(theme)));
     result = await readGreeterUserTheme(uid);
     assert(result?.sameAsShared && result.identity === record.identity && !result.cover &&
+        JSON.stringify(result.theme) === JSON.stringify(userTheme) &&
         JSON.stringify(result.palette) === JSON.stringify(expectedUserPalette) &&
         helperCalls === beforeShared + 3, 'Shared artwork skips the decode and keeps the user’s own derived palette');
     const cancelled = new Gio.Cancellable();

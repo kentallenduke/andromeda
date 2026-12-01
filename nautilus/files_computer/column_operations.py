@@ -10,6 +10,12 @@ try:
     from gi.repository import GdkWayland
 except (ImportError, ValueError):
     GdkWayland = None
+try:
+    # Files links this library, so the typelib names the copy already loaded.
+    gi.require_version('GnomeAutoar', '0.1')
+    from gi.repository import GnomeAutoar
+except (ImportError, ValueError):
+    GnomeAutoar = None
 
 from . import selectors as ui
 from .callbacks import Signals, guarded
@@ -17,6 +23,7 @@ from .callbacks import Signals, guarded
 _FILE_OPERATIONS = 'org.gnome.Nautilus.FileOperations2'
 _FILE_OPERATIONS_PATH = '/org/gnome/Nautilus/FileOperations2'
 _CLIPBOARD_MIME = 'x-special/gnome-copied-files'
+_FILES_DESKTOP_ID = 'org.gnome.Nautilus.desktop'
 # FileOperations2 adds platform_data to each method in data/dbus-interfaces2.xml:40.
 _SIGNATURES = {
     'CopyURIs': '(assa{sv})',
@@ -43,6 +50,89 @@ def file_list_provider(files):
 def clipboard_payload(files, cut):
     verb = 'cut' if cut else 'copy'
     return GLib.Bytes.new('\n'.join((verb, *(file.get_uri() for file in files))).encode())
+
+
+def normalized_file_uri(uri):
+    return Gio.File.new_for_uri(uri).get_uri()
+
+
+def parse_clipboard_payload(payload):
+    """Return the verb and distinct file URIs from a Nautilus clipboard payload."""
+    try:
+        verb, *lines = payload.decode().replace('\r\n', '\n').split('\n')
+    except UnicodeDecodeError:
+        return None
+    if verb not in ('cut', 'copy'):
+        return None
+
+    uris = {}
+    for uri in lines:
+        if not uri or not uri.isprintable() or ' ' in uri:
+            continue
+        try:
+            if GLib.Uri.is_valid(uri, GLib.UriFlags.ENCODED):
+                uris[normalized_file_uri(uri)] = None
+        except GLib.Error:
+            continue
+    return (verb, tuple(uris)) if uris else None
+
+
+def offered_stock_rows(kinds, trash):
+    """Return the stock-only rows to offer while the stock view does not hold the selection.
+
+    Each selected item gives its content type, or None for a folder. Files decides these rows from
+    its own selection (nautilus-files-view.c:7379-7440 and 6487). Star and Unstar need its starred
+    state, so they wait for the stock view.
+    """
+    if not kinds:
+        return frozenset()
+    rows = set() if trash else {'move-to', 'copy-to', 'compress'}
+    if GnomeAutoar is not None and all(kind and GnomeAutoar.check_mime_type_supported(kind) for kind in kinds):
+        rows.add('extract-to')
+
+        def opens_in_files(kind):
+            app = Gio.AppInfo.get_default_for_type(kind, False)
+            return app is not None and app.get_id() == _FILES_DESKTOP_ID
+
+        # Files hides Extract Here when Open already extracts every archive.
+        if not all(opens_in_files(kind) for kind in kinds):
+            rows.add('extract-here')
+    if len(kinds) == 1 and kinds[0] and kinds[0].startswith('image/'):
+        rows.add('set-as-wallpaper')
+    return frozenset(rows)
+
+
+_cut_moves = {}
+
+
+def reserve_cut(clipboard):
+    """Claim the clipboard's cut for one move. Every Columns tab shares the display clipboard."""
+    if clipboard in _cut_moves:
+        return None
+    # The claim lasts for this clipboard revision, whichever tabs are still open.
+    token = object()
+    _cut_moves[clipboard] = token, clipboard.connect('changed', release_cut, token)
+    return token
+
+
+def cut_reserved(clipboard):
+    return clipboard in _cut_moves
+
+
+def release_cut(clipboard, token):
+    reservation = _cut_moves.get(clipboard)
+    if reservation is not None and reservation[0] is token:
+        del _cut_moves[clipboard]
+        clipboard.disconnect(reservation[1])
+
+
+def _recursive_transfer(file, destination):
+    return destination.equal(file) or destination.has_prefix(file)
+
+
+def _transfer_uris(sources, destination, method):
+    return [uri for uri, file in sources.items()
+            if method != 'MoveURIs' or not file.has_parent(destination)]
 
 
 class ClipboardWrite:
@@ -101,26 +191,26 @@ class FileOperations:
         self.exporting = False
         self.waiting = []
 
-    def call(self, method, *args):
+    def call(self, method, *args, on_sent=None, on_failed=None):
+        """Return whether the call was sent or queued. A queued call that is dropped runs on_failed."""
         if self.cancellable.is_cancelled():
-            return
+            return False
         window = self.window()
         if window is None:
-            return
+            return False
         if self.exported is not None:
-            self._call(method, args, self.exported[1])
-            return
+            return self._call(method, args, self.exported[1], on_sent)
         surface = window.get_surface()
         # GTK exposes this export on the Wayland backend (nautilus-previewer.c:439).
         if GdkWayland is not None and isinstance(surface, GdkWayland.WaylandToplevel):
-            self.waiting.append((method, args))
+            self.waiting.append((method, args, on_sent, on_failed))
             if self.exporting:
-                return
+                return True
             self.exporting = surface.export_handle(self._exported)
             if self.exporting:
-                return
+                return True
             self.waiting.clear()
-        self._call(method, args)
+        return self._call(method, args, on_sent=on_sent)
 
     @guarded
     def _exported(self, surface, handle, *_args):
@@ -130,8 +220,9 @@ class FileOperations:
             return
         self.exported = (surface, handle)
         waiting, self.waiting = self.waiting, []
-        for method, args in waiting:
-            self._call(method, args, handle)
+        for method, args, on_sent, on_failed in waiting:
+            if not self._call(method, args, handle, on_sent) and on_failed is not None:
+                on_failed()
 
     @staticmethod
     def _release_handle(surface, handle):
@@ -141,24 +232,35 @@ class FileOperations:
             else:
                 surface.unexport_handle()
 
-    def _call(self, method, args, handle=None):
+    def _call(self, method, args, handle=None, on_sent=None):
         window = self.window()
         app = window.get_application() if window is not None else None
         if app is None or (bus := app.get_dbus_connection()) is None:
-            return
+            return False
         platform_data = {'parent-handle': GLib.Variant('s', 'wayland:' + handle)} if handle else {}
         bus.call(app.get_application_id(), _FILE_OPERATIONS_PATH, _FILE_OPERATIONS, method,
                  GLib.Variant(_SIGNATURES[method], (*args, platform_data)), None,
                  Gio.DBusCallFlags.NONE, -1, self.cancellable, self._finished)
+        if on_sent is not None:
+            on_sent()
+        return True
 
     @guarded
     def _finished(self, bus, result):
         if not self.cancellable.is_cancelled():
             bus.call_finish(result)
 
+    def paste(self, payload, destination, *, on_sent=None, on_failed=None):
+        verb, uris = payload
+        method = 'MoveURIs' if verb == 'cut' else 'CopyURIs'
+        files = (Gio.File.new_for_uri(uri) for uri in uris)
+        sources = {file.get_uri(): file for file in files if not _recursive_transfer(file, destination)}
+        uris = _transfer_uris(sources, destination, method)
+        return bool(uris) and self.call(method, uris, destination.get_uri(), on_sent=on_sent, on_failed=on_failed)
+
     def drop(self, files, destination):
         sources = {file.get_uri(): file for file in files}
-        if not sources or any(destination.equal(file) or destination.has_prefix(file) for file in sources.values()):
+        if not sources or any(_recursive_transfer(file, destination) for file in sources.values()):
             return False
 
         destination_uri = destination.get_uri()
@@ -177,8 +279,7 @@ class FileOperations:
             ids[uri] = filesystem
             if len(ids) == len(queries):
                 method = drop_method(tuple(ids[source] for source in sources), ids[destination_uri])
-                uris = [source for source, file in sources.items()
-                        if method == 'CopyURIs' or not file.has_parent(destination)]
+                uris = _transfer_uris(sources, destination, method)
                 if uris:
                     self.call(method, uris, destination_uri)
 
@@ -190,7 +291,10 @@ class FileOperations:
 
     def stop(self):
         self.cancellable.cancel()
-        self.waiting.clear()
+        waiting, self.waiting = self.waiting, []
+        for _method, _args, _on_sent, on_failed in waiting:
+            if on_failed is not None:
+                on_failed()
         if self.exported is not None:
             self._release_handle(*self.exported)
             self.exported = None
@@ -229,6 +333,7 @@ class SelectionMirror:
     @guarded
     def _changed(self, *_args):
         self.uris = None
+        self.ready = False
         self.queue()
 
     def sync(self, model, uris):

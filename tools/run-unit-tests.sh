@@ -7,6 +7,8 @@
 set -euo pipefail
 cd "$(dirname "$(realpath "$0")")/.."
 export GSETTINGS_BACKEND=memory
+# Tests never talk to the user's GVfs daemons (gvfsd-metadata wrote into a test's temp HOME during cleanup).
+export GIO_USE_VFS=local
 export GI_TYPELIB_PATH="/usr/lib64/mutter-51:/usr/lib64/gnome-shell${GI_TYPELIB_PATH:+:$GI_TYPELIB_PATH}"
 export LD_LIBRARY_PATH="/usr/lib64/mutter-51${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 passed=0
@@ -33,7 +35,7 @@ done
 for test in tools/check-browser-packages.py tools/fake-android-test.py tools/vision-device-test.py tools/vision-test.py \
     tools/motion/analyze-test.py tools/probe/runner-test.py tools/stash-sandbox-host-test.py \
     tools/update-worker-test.py tools/admin-install-update-test.py tools/publish-dev-test.py \
-    tools/rambler-cleanup-test.py tools/rambler-helper-test.py; do
+    tools/rambler-cleanup-test.py tools/rambler-helper-test.py tools/install-test.py; do
   case "$test" in
     tools/stash-sandbox-host-test.py) command=(python3 -I -B "$test") ;;
     *) command=(python3 -B "$test") ;;
