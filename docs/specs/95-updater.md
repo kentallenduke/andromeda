@@ -334,3 +334,19 @@ Updates switch subtitle reads "Every hour and when you sign in". Tests: the sche
   fast-forward push the receiver can log). That puts commit subjects on the public repo and ends the
   one-commit convention.
 - Any of the *(F)* picks above.
+
+## Rev (2026-12-01): "After you log out" names the installed version (user report)
+User screenshot after updating 1.0 Beta 4 → 4.1 in-session, then opening Settings: "Running now  1.0 Beta 4 · 7ef6845"
+(right) and "After you log out  1.0 Beta 4 · e91849e" (wrong: should be 1.0 Beta 4.1). `UpdatePreferences` starts
+`installedVersion` from the running extension's in-memory metadata and rereads the on-disk `metadata.json` only in
+`_refreshBuild()` when `build-info.json` changes while the page is open; an update installed before the page opened
+never reaches it.
+
+- On start, after reading the on-disk build commit, load the on-disk `metadata.json` once (same async read and
+  fallback as `_refreshBuild`) and set `installedVersion` from its `version-name` (else `version`), then render.
+  Keep `versionName` (Running now) from the Shell's `GetRunningBuild` / in-memory metadata as today.
+- A later `build-info.json` change keeps working as now.
+- About rereads both files after connecting the directory monitor and coalesces changes to either file, so a later `metadata.json` copy refreshes the installed name even when the commit stays the same.
+- **Test:** update-prefs-test: running metadata "1.0 Beta 4", on-disk metadata "1.0 Beta 4.1", on-disk build commit
+  differs from the running commit before the page opens → the installed row reads "1.0 Beta 4.1 · <short>" and the
+  running row "1.0 Beta 4 · <short>".

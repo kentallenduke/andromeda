@@ -1,5 +1,5 @@
 """Finder-style columns for guarded Files 51 slots."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import zip_longest
 from math import ceil
 import sys
@@ -39,6 +39,7 @@ _MAX_AUTO_FIT_CHARS = 48
 _HANDLE_WIDTH = 6
 _SCROLL_SETTLE_MS = 150
 NAVIGATION_DELAY_MS = 150
+_HISTORY_LIMIT = 50
 _TEXT_LIMIT = 64 * 1024
 _PRIORITY = GLib.PRIORITY_LOW
 _BLOCKED_SCHEMES = {'computer', 'recent', 'starred', 'network', 'x-network-view', 'x-nautilus-search'}
@@ -63,6 +64,10 @@ def _slot_loading(slot):
     return slot.find_property(ui.ALLOW_STOP) is not None and slot.get_property(ui.ALLOW_STOP)
 
 
+def _slot_idle(slot):
+    return slot.find_property(ui.ALLOW_STOP) is not None and not slot.get_property(ui.ALLOW_STOP)
+
+
 def location_chain(location):
     return (location,) if eligible(location, False) else ()
 
@@ -79,6 +84,42 @@ def reconcile_chain(current, location, *, own=False):
                     return end + 1, current[:end + 1]
                 return end, (*current[:end], location)
     return 0, path
+
+
+def renamed_location(location, old, new):
+    """Map a location through a same-parent rename, if affected."""
+    if location is None or not _same_file(old.get_parent(), new.get_parent()) or old.equal(new):
+        return None
+    if location.equal(old):
+        return new
+    relative = old.get_relative_path(location)
+    return new.resolve_relative_path(relative) if relative is not None else None
+
+
+def renamed_chain(chain, old, new):
+    mapped = tuple(renamed_location(directory, old, new) for directory in chain)
+    if any(directory is not None for directory in mapped):
+        return tuple(new_directory or directory for directory, new_directory in zip(chain, mapped))
+    return None
+
+
+def _location_rename(chain, previous, location):
+    if not chain or not _same_file(previous, chain[-1]) or location is None:
+        return None
+    if any(location.equal(directory) for directory in chain):
+        return None
+    new = location
+    for old in reversed(chain):
+        if _same_file(renamed_location(previous, old, new), location):
+            return old, new
+        new = new.get_parent()
+        if new is None:
+            break
+    return None
+
+
+def _renamed_names(names, old_name, new_name):
+    return tuple(new_name if name == old_name else name for name in names)
 
 
 class _LocationCoupling:
@@ -104,13 +145,15 @@ class _LocationCoupling:
             GLib.source_remove(self.source)
         self._send()
 
-    def observe(self, location):
+    def observe(self, location, *, renamed=False):
         """Return whether the slot acknowledged our open, preserving newer local intent."""
         own = _same_file(self.sent, location)
-        self.confirmed, self.sent = location, None
-        if not own:
+        self.confirmed = location
+        if own or not renamed:
+            self.sent = None
+        if not own and not renamed:
             self.cancel()
-        elif self.target is not None and not self.source:
+        elif self.sent is None and self.target is not None and not self.source:
             # The debounce elapsed during an earlier open. Leave the slot's notify handler first.
             self.source = GLib.idle_add(self._send)
         return own
@@ -437,7 +480,7 @@ class _Column:
         self.directory, self.slot = directory, slot
         self.signals = Signals()
         self.idle = 0
-        self.path_name = self.pending_reveal = None
+        self.path_name = self.pending_reveal = self.rename_names = None
         self.selected_names = frozenset()
         self.selecting = self.selection_dirty = False
         self.show_hidden = slot.hidden.get_boolean('show-hidden')
@@ -470,7 +513,8 @@ class _Column:
             self._status('Unable to read this folder.')
             return
 
-        self.directory_list = DirectoryModel(directory, _DIRECTORY_ATTRS, _PRIORITY, self._loading_changed)
+        self.directory_list = DirectoryModel(directory, _DIRECTORY_ATTRS, _PRIORITY,
+                                             self._loading_changed, self._renamed)
         self.filter = Gtk.CustomFilter.new(self._include)
         self.filtered = Gtk.FilterListModel(model=self.directory_list.store, filter=self.filter, incremental=True)
         self.sorted = Gtk.SortListModel(model=self.filtered, sorter=Gtk.CustomSorter.new(_compare_files),
@@ -539,6 +583,7 @@ class _Column:
         self.scroll.set_visible(not (loading or error) or size > 0)
         self._queue_reveal()
         self._queue_fit()
+        self.slot.column_loading_changed(self)
 
     @guarded
     def _items_changed(self, *_args):
@@ -548,6 +593,7 @@ class _Column:
     @guarded
     def _mapped(self, _view):
         self.slot.column_mapped(self)
+        self._queue_reveal()
         self._queue_fit()
 
     def _scrolled(self, _adjustment):
@@ -750,6 +796,25 @@ class _Column:
         self.path_name = child.get_basename() if child is not None else None
         self._select_path()
 
+    @guarded
+    def _renamed(self, old_name, new_name):
+        old, new = self.directory.get_child(old_name), self.directory.get_child(new_name)
+        self.slot.child_renamed(old, new)
+        if self.pending_reveal is not None:
+            names, previous, keep_chain = self.pending_reveal
+            if old_name in names:
+                previous = renamed_location(previous, old, new) or previous
+                self.pending_reveal = frozenset(_renamed_names(names, old_name, new_name)), previous, keep_chain
+                self._queue_selection()
+        if self.path_name in (old_name, new_name):
+            self.path_name = new_name
+            self._select_path()
+        elif self.rename_names is not None or self.pending_reveal is None:
+            names = self.rename_names or frozenset(info.get_name() for info in self.selected())
+            if old_name in names:
+                self.rename_names = frozenset(_renamed_names(names, old_name, new_name))
+                self._queue_selection()
+
     def _select_path(self):
         self.selecting = True
         try:
@@ -765,17 +830,29 @@ class _Column:
         finally:
             self.selecting = False
 
-    def reveal(self, location, names, previous, *, keep_chain=False):
+    def reveal(self, location, names, previous, *, keep_chain=False, renamed=False):
         if not self.selection_dirty and _same_file(self.directory, location):
-            self.pending_reveal = frozenset(names), previous, keep_chain
+            if renamed:
+                self.rename_names = frozenset(names)
+            elif self.rename_names is None:
+                self.pending_reveal = frozenset(names), previous, keep_chain
+            else:
+                return
             self._apply_reveal()
 
     def _apply_reveal(self):
         if (not self.slot.selected or self.slot.needs_location or not self.slot.page.get_mapped()
                 or self.directory_list.loading or self.filtered.get_pending() or self.sorted.get_pending()):
             return
-        names, previous, keep_chain = self.pending_reveal
-        self.pending_reveal = None
+        renamed = self.rename_names is not None
+        if renamed:
+            names, previous, keep_chain = self.rename_names, None, True
+        else:
+            names, previous, keep_chain = self.pending_reveal
+        if any(renamed or self.directory_list.queries[name][1]
+               for name in names.intersection(self.directory_list.queries)):
+            # Wait for the replacement even if an overwritten row is still visible.
+            return
         matches = Gtk.Bitset.new_empty()
         found = set()
         for position, info in enumerate(self.selection):
@@ -785,6 +862,7 @@ class _Column:
                 found.add(name)
                 if found == names:
                     break
+        self.rename_names = self.pending_reveal = None
         if (not keep_chain and len(found) == 1 and _is_folder(self.selection.get_item(matches.get_minimum()))
                 and not self.slot.settings.get(OPEN_FOLDERS_DOUBLE_CLICK_KEY, False)):
             # A view switch or Back/Up must not turn a stock highlight into an open.
@@ -804,17 +882,21 @@ class _Column:
             focused = self.list_view.get_state_flags() & Gtk.StateFlags.FOCUS_WITHIN
             flags = Gtk.ListScrollFlags.FOCUS if focused else Gtk.ListScrollFlags.NONE
             self.list_view.scroll_to(matches.get_minimum(), flags, None)
-        self.slot.selection_revealed(self, keep_chain=keep_chain)
+        if renamed:
+            self.slot.selection_revealed(self, keep_chain=True, renamed=True)
+        else:
+            self.slot.selection_revealed(self, keep_chain=keep_chain)
 
     @guarded
     def _queue_reveal(self, *_args):
-        if self.pending_reveal is not None:
+        if self.pending_reveal is not None or self.rename_names is not None:
             self._queue_selection()
 
     @guarded
     def _user_selection_changed(self, *_args):
         if not self.selecting:
             self.selection_dirty = True
+            self.rename_names = None
             self.slot._cancel_selection_reveal()
             self._queue_selection()
 
@@ -832,13 +914,13 @@ class _Column:
         if self.path_name is not None and not names and not changed:
             # The path row may still be loading or may have been filtered out.
             self._select_path()
-        elif names != self.selected_names:
+        elif names != self.selected_names and self.rename_names is None:
             self.path_name = None
             self.selected_names = names
             self.slot.selection_changed(self, selected, model_only=not changed)
         if not self.scroll.get_visible() and self.selection.get_n_items():
             self.scroll.set_visible(True)
-        if self.pending_reveal is not None:
+        if self.pending_reveal is not None or self.rename_names is not None:
             self._apply_reveal()
         return GLib.SOURCE_REMOVE
 
@@ -1581,11 +1663,74 @@ class _Preview:
 
 
 @dataclass(frozen=True)
-class _SearchSnapshot:
+class _ColumnSnapshot:
     path: tuple[Gio.File, ...]
     active_index: int
     names: tuple[str, ...]
     offset: float
+
+    def renamed(self, old, new):
+        path = renamed_chain(self.path, old, new) or self.path
+        names = self.names
+        if old.has_parent(self.path[-1]):
+            names = _renamed_names(names, old.get_basename(), new.get_basename())
+        return replace(self, path=path, names=names) if path is not self.path or names != self.names else self
+
+
+@dataclass
+class _HistoryEntry:
+    location: Gio.File
+    snapshot: _ColumnSnapshot | None = None
+
+
+class _ColumnHistory:
+    def __init__(self):
+        self.back = []
+        self.forward = []
+        self.current = self.direction = None
+
+    def remap_rename(self, old, new):
+        for entry in (*self.back, self.current, *self.forward):
+            if entry is not None:
+                entry.location = renamed_location(entry.location, old, new) or entry.location
+                if entry.snapshot is not None:
+                    entry.snapshot = entry.snapshot.renamed(old, new)
+
+    def observe(self, location, own, snapshot_for):
+        if location is None or location.has_uri_scheme('x-nautilus-search'):
+            return
+        if self.current is not None:
+            if _same_file(self.current.location, location):
+                return
+            if own:
+                self.current.snapshot = None
+            else:
+                self.current.snapshot = snapshot_for(self.current.location) or self.current.snapshot
+                for direction, source, destination in (('back', self.back, self.forward),
+                                                       ('forward', self.forward, self.back)):
+                    for index in range(len(source) - 1, -1, -1):
+                        if _same_file(source[index].location, location):
+                            # Push the skipped entries in travel order, with the nearest last.
+                            destination.append(self.current)
+                            destination.extend(reversed(source[index + 1:]))
+                            del destination[:-_HISTORY_LIMIT]
+                            self.current = source[index]
+                            del source[index:]
+                            self.direction = direction
+                            return
+            self.back.append(self.current)
+            del self.back[:-_HISTORY_LIMIT]
+            self.forward.clear()
+        self.current = _HistoryEntry(location)
+        self.direction = 'new'
+
+    def take_snapshot(self, location):
+        if self.direction in ('back', 'forward'):
+            saved = self.current.snapshot
+            if saved is not None and _same_file(location, saved.path[-1]):
+                self.current.snapshot = None
+                return saved
+        return None
 
 
 class ColumnSlot:
@@ -1594,6 +1739,7 @@ class ColumnSlot:
         self.apps_file = apps_file
         self.signals = Signals()
         self.navigation = _LocationCoupling(self._open_location)
+        self.history = _ColumnHistory()
         self.columns = []
         self.active = self.unreadable = None
         self.page = self.stack = self.stock = self.slot = None
@@ -1604,6 +1750,7 @@ class ColumnSlot:
         self.keys = None
         self.reveal_tick = self.reveal_idle = 0
         self.reveal_target = self.reveal_offset = None
+        self.rename_scroll_columns = ()
         self.search_snapshot = self.search_reveal_names = None
         self.search_preview_column = None
         self.stock_can_focus = None
@@ -1611,6 +1758,7 @@ class ColumnSlot:
         self.needs_location = self.needs_focus = True
         self.selection_reveal_pending = True
         self.previous_location = self.location_load = None
+        self.location_rename = self.rename_confirmation = None
         self.focus_idle = 0
         self.auto_fit = False
         self.scroll_at = 0
@@ -1631,14 +1779,14 @@ class ColumnSlot:
             stock = guard.check_column_stack(stack)
             if not active:
                 self.stop()
-            elif not browsable:
-                if searching and folder_eligible and self.page is not None and self.columns:
-                    self.search_snapshot = _SearchSnapshot(
-                        self._directories(),
-                        self.columns.index(self.active) if self.active in self.columns else len(self.columns) - 1,
-                        tuple(info.get_name() for info in self.columns[-1].selected()),
-                        self.scroller.get_hadjustment().get_value(),
-                    )
+                return browsable
+            if self.slot is None:
+                self.slot = slot.weak_ref()
+                self.signals.connect(slot, 'notify::location', self._location_changed)
+                self._observe_location(folder)
+            if not browsable:
+                if searching and folder_eligible and (saved := self._snapshot_for(folder)) is not None:
+                    self.search_snapshot = saved
                 elif self.search_snapshot is not None and not _slot_loading(slot):
                     # Search can still be at its start folder or showing its virtual results.
                     if not (searching and folder is not None and (
@@ -1663,13 +1811,11 @@ class ColumnSlot:
             return False
 
     def _add_page(self, slot, stack, stock):
-        self._observe_location(slot.get_property(ui.LOCATION))
         self.selection_reveal_pending = True
-        self.slot, self.stack, self.stock = slot.weak_ref(), stack.weak_ref(), stock.weak_ref()
+        self.stack, self.stock = stack.weak_ref(), stock.weak_ref()
         self.hidden = Gio.Settings.new_with_path('org.gtk.gtk4.Settings.FileChooser',
                                                  '/org/gtk/gtk4/settings/file-chooser/')
         self.signals.connect(self.hidden, 'changed::show-hidden', self._hidden_changed)
-        self.signals.connect(slot, 'notify::location', self._location_changed)
         self.signals.connect(stack, 'notify::visible-child', self.queue)
         for name in ('extensions-background-menu', 'templates-menu'):
             if slot.find_property(name) is not None:
@@ -1726,9 +1872,12 @@ class ColumnSlot:
             return
         if self.navigation.sent is not None and not loading:
             # A failed or stopped open can finish without changing the location.
-            self._observe_location(folder)
+            if self.rename_confirmation is not None and _same_file(folder, self.navigation.confirmed):
+                self.navigation.observe(folder)
+            else:
+                self._observe_location(folder)
         if self.navigation.confirmed is None:
-            self.navigation.observe(folder)
+            self._observe_location(folder)
         stack, stock = self.stack(), self.stock()
         auto_fit = self.settings.get(AUTO_FIT_KEY, False)
         if auto_fit != self.auto_fit:
@@ -1738,26 +1887,24 @@ class ColumnSlot:
                     column._queue_fit()
                 else:
                     column._cancel_fit()
+        self._apply_location_rename()
         if self.needs_location:
             self.needs_location = False
             confirmed = self.navigation.confirmed
             if eligible(confirmed, False, apps_file=self.apps_file):
                 saved, self.search_snapshot = self.search_snapshot, None
-                offset = None
-                if saved is not None and _same_file(confirmed, saved.path[-1]):
-                    self._set_chain(0, saved.path)
-                    self.active = (self.columns[saved.active_index]
-                                   if saved.active_index < len(self.columns) else self.columns[-1])
-                    self._request_selection_reveal(search_names=saved.names)
-                    offset = saved.offset
-                else:
+                if saved is None or not _same_file(confirmed, saved.path[-1]):
                     keep, path = reconcile_chain(self._directories(), confirmed)
+                    saved = self.history.take_snapshot(confirmed) if not keep else None
+                if saved is not None:
+                    self._restore_snapshot(saved)
+                else:
                     self._set_chain(keep, path)
                     self.active = self.columns[-1]
                 self.typed = ''
                 self.columns[-1].set_path(None)
                 self._reveal(self.active.widget)
-                self.reveal_offset = offset
+                self.reveal_offset = saved.offset if saved is not None else None
                 # Stock moves focus to its view on every navigation, which the guarded box refuses.
                 self.needs_focus = True
         if stack.get_visible_child() != self.page:
@@ -1808,6 +1955,36 @@ class ColumnSlot:
     def _directories(self):
         return tuple(column.directory for column in self.columns)
 
+    def _snapshot_for(self, location):
+        if self.page is None:
+            return None
+        path = self._directories()
+        index = next((i for i, directory in enumerate(path) if _same_file(location, directory)), None)
+        if index is None:
+            return None
+        deepest = self.columns[-1]
+        if index + 1 < len(path):
+            names = (path[index + 1].get_basename(),)
+        elif deepest.rename_names is not None:
+            names = tuple(deepest.rename_names)
+        elif deepest.pending_reveal is not None:
+            names = tuple(deepest.pending_reveal[0])
+        elif self.selection_reveal_pending and self.search_reveal_names is not None:
+            names = self.search_reveal_names
+        else:
+            names = tuple(info.get_name() for info in deepest.selected())
+        active_index = self.columns.index(self.active) if self.active in self.columns else len(path) - 1
+        offset = self.reveal_offset
+        if offset is None:
+            offset = self.scroller.get_hadjustment().get_value()
+        return _ColumnSnapshot(path[:index + 1], min(active_index, index), names, offset)
+
+    def _restore_snapshot(self, saved):
+        self._set_chain(0, saved.path)
+        self.active = (self.columns[saved.active_index]
+                       if saved.active_index < len(self.columns) else self.columns[-1])
+        self._request_selection_reveal(search_names=saved.names)
+
     def set_widths(self, chars, *, persist=False):
         chars = _clamp_width(chars)
         for frame in self._column_frames():
@@ -1847,13 +2024,19 @@ class ColumnSlot:
         self._remove_unreadable()
         dropped = self.columns[keep:]
         del self.columns[keep:]
+        if any(column in dropped for column in self.rename_scroll_columns):
+            self.rename_scroll_columns = ()
+            self.reveal_offset = None
         if self.active in dropped:
             self.active = None
         if self.search_preview_column in dropped:
             self.search_preview_column = None
         for column in reversed(dropped):
+            # Park first. Stopping the column drops its rows, and GTK keeps a dropped row as the
+            # window focus, outside the frame, until it moves focus itself on the next frame.
+            self._park_focus(column.widget)
             column.stop()
-            self._remove(column.widget)
+            self.strip.remove(column.widget)
         for directory in path[keep:]:
             column = _Column(directory, self)
             self.strip.insert_child_after(column.widget, self.columns[-1].widget if self.columns else None)
@@ -1861,6 +2044,50 @@ class ColumnSlot:
         for column, child in zip(self.columns, self.columns[1:]):
             if column.path_name != child.directory.get_basename():
                 column.set_path(child.directory)
+
+    def _remap_saved_rename(self, old, new):
+        self.history.remap_rename(old, new)
+        if self.search_snapshot is not None:
+            self.search_snapshot = self.search_snapshot.renamed(old, new)
+
+    def child_renamed(self, old, new):
+        confirmed = self.rename_confirmation or self.navigation.confirmed
+        self.rename_confirmation = renamed_location(confirmed, old, new) or self.rename_confirmation
+        self._remap_saved_rename(old, new)
+        self._rename_chain(old, new)
+
+    def _apply_location_rename(self):
+        if self.location_rename is not None:
+            rename, self.location_rename = self.location_rename, None
+            self._rename_chain(*rename)
+
+    def _rename_chain(self, old, new):
+        navigation = self.navigation
+        navigation.target = renamed_location(navigation.target, old, new) or navigation.target
+        navigation.sent = renamed_location(navigation.sent, old, new) or navigation.sent
+        directories = self._directories()
+        path = renamed_chain(directories, old, new)
+        if path is None:
+            return
+        saved = self._snapshot_for(directories[-1])
+        keep = next(i for i, (before, after) in enumerate(zip(directories, path)) if not before.equal(after))
+        widths = [(column.widget.width_chars, column.widget.manual_width) for column in self.columns[keep:]]
+        preview_index = (self.columns.index(self.search_preview_column)
+                         if self.search_preview_column in self.columns else None)
+        self._cancel_selection_reveal()
+        self._set_chain(keep, path)
+        for column, (width, manual) in zip(self.columns[keep:], widths):
+            column.widget.width_chars, column.widget.manual_width = width, manual
+        self.active = self.columns[saved.active_index]
+        if preview_index is not None:
+            self.search_preview_column = self.columns[preview_index]
+        if saved.names:
+            self.columns[-1].reveal(path[-1], saved.names, None, renamed=True)
+        self._reveal(self.active.widget)
+        self.reveal_offset = saved.offset
+        self.rename_scroll_columns = tuple(self.columns[keep:])
+        self.needs_focus |= saved.active_index >= keep
+        self.queue()
 
     def _remove_unreadable(self):
         if self.unreadable is not None:
@@ -1883,12 +2110,59 @@ class ColumnSlot:
 
     @guarded
     def _location_changed(self, slot, _prop):
-        self._observe_location(slot.get_property(ui.LOCATION))
+        # Files follows a renamed folder by setting the location with no load
+        # (nautilus-window-slot.c viewed_file_changed_callback). Every navigation
+        # raises allow-stop before its location (begin_location_change).
+        followed = _slot_idle(slot)
+        self._observe_location(slot.get_property(ui.LOCATION), followed=followed)
         self.queue()
 
-    def _observe_location(self, location):
+    def _observe_location(self, location, *, followed=False):
         previous = self.navigation.confirmed
-        if self.navigation.observe(location):
+        if not _same_file(location, previous):
+            self._apply_location_rename()
+        if _same_file(location, self.rename_confirmation):
+            # A rename confirmation is the same history step, with any newer intent still queued.
+            self.navigation.observe(location, renamed=True)
+            self.needs_location = not self.columns
+            if not _same_file(location, previous):
+                self.location_load = location
+            return
+        if self.rename_confirmation is not None and _same_file(location, previous):
+            return
+        if followed and (rename := self._followed_rename(location, previous)):
+            # The same history step, as when the column reports the rename first.
+            self.navigation.observe(location, renamed=True)
+            self._confirm_location_rename(location, *rename)
+            return
+        own = self.navigation.observe(location)
+        self._accept_location(location, previous, own)
+
+    def _followed_rename(self, location, previous):
+        if _same_file(location, self.navigation.sent) or not eligible(location, False, apps_file=self.apps_file):
+            return None
+        chain = self._directories()
+        if not chain and self.search_snapshot is not None and self.history.current is not None:
+            chain, previous = self.search_snapshot.path, self.history.current.location
+        rename = _location_rename(chain, previous, location)
+        if rename is not None and self.columns:
+            index = next(i for i, directory in enumerate(chain) if directory.equal(rename[0]))
+            # A folder that the parent column already lists was there before: Files moved the
+            # open folder into it, which is not a rename.
+            if index and rename[1].get_basename() in self.columns[index - 1].directory_list.infos:
+                return None
+        return rename
+
+    def _confirm_location_rename(self, location, old, new):
+        self._remap_saved_rename(old, new)
+        self.location_rename = (old, new) if self.columns else None
+        self.rename_confirmation = self.location_load = location
+        self.needs_location = not self.columns
+
+    def _accept_location(self, location, previous, own):
+        self.rename_confirmation = self.location_rename = None
+        self.history.observe(location, own, self._snapshot_for)
+        if own:
             # Selection already reconciled the chain. It may now contain newer local intent.
             self._cancel_selection_reveal()
         else:
@@ -1982,6 +2256,10 @@ class ColumnSlot:
             # Leave the map handler first.
             self._queue_focus()
 
+    def column_loading_changed(self, column):
+        if column in self.rename_scroll_columns:
+            self._reveal(self.reveal_target)
+
     def column_focused(self, column):
         if column in self.columns and column is not self.active and self.selected:
             previous, self.active = self.active, column
@@ -1994,11 +2272,11 @@ class ColumnSlot:
             if self.actions is not None:
                 self.queue()
 
-    def selection_revealed(self, column, *, keep_chain=False):
+    def selection_revealed(self, column, *, keep_chain=False, renamed=False):
         selected = column.selected()
         if not keep_chain:
             self.selection_changed(column, selected, revealed=True)
-        elif (len(selected) == 1 and _is_folder(selected[0])
+        elif (not renamed and len(selected) == 1 and _is_folder(selected[0])
               and not self.settings.get(OPEN_FOLDERS_DOUBLE_CLICK_KEY, False)):
             self.selection_changed(column, selected, open_folder=True, revealed=True, keep_active=True)
         else:
@@ -2198,6 +2476,7 @@ class ColumnSlot:
         if widget is not None:
             if widget != self.reveal_target:
                 self.reveal_offset = None
+                self.rename_scroll_columns = ()
             self.reveal_target = widget
             if self.reveal_idle:
                 # That scroll follows a layout from before this target, which may be new.
@@ -2219,15 +2498,35 @@ class ColumnSlot:
         target = self.reveal_target
         if target is None or target.get_parent() != self.strip:
             self.reveal_target = self.reveal_offset = None
+            self.rename_scroll_columns = ()
             return GLib.SOURCE_REMOVE
         if not target.get_mapped():
             # The next page map queues a fresh tick for this target and offset.
             return GLib.SOURCE_REMOVE
+        # A rebuilt frame maps before its list. Keep the saved offset through the later
+        # allocations and focus changes as the replacement lists finish loading.
+        if any(column.directory_list.loading or column.filtered.get_pending() or column.sorted.get_pending()
+               for column in self.rename_scroll_columns):
+            return GLib.SOURCE_REMOVE
+        restoring_rename = bool(self.rename_scroll_columns)
+        self.rename_scroll_columns = ()
         self.reveal_target = None
         offset, self.reveal_offset = self.reveal_offset, None
         if offset is not None:
             adjustment = self.scroller.get_hadjustment()
-            limit = adjustment.get_upper() - adjustment.get_page_size()
+            page_size = adjustment.get_page_size()
+            limit = adjustment.get_upper() - page_size
+            if restoring_rename:
+                # Strip coordinates are independent of the scroll position. Restore and
+                # reveal in one adjustment update, which also stops any old GTK animation.
+                valid, bounds = target.compute_bounds(self.strip)
+                if valid:
+                    left = bounds.get_x()
+                    right = left + bounds.get_width()
+                    low, high = sorted((left, right - page_size))
+                    offset = min(high, max(offset, low))
+                    adjustment.set_value(max(adjustment.get_lower(), min(offset, limit)))
+                    return GLib.SOURCE_REMOVE
             value = max(adjustment.get_lower(), min(offset, limit))
             if value != adjustment.get_value():
                 adjustment.set_value(value)
@@ -2248,8 +2547,13 @@ class ColumnSlot:
             stack.set_visible_child(stock)
 
     def _suspend(self):
+        current = self.history.current
+        if current is not None and (saved := self._snapshot_for(current.location)) is not None:
+            # A sync can suspend before the location notification classifies the step it leaves.
+            current.snapshot = saved
         self._cancel_selection_reveal()
         self.location_load = None
+        self.location_rename = self.rename_confirmation = None
         self.navigation.cancel()
         self.navigation.sent = self.navigation.confirmed = None
         if self.page is None:
@@ -2272,10 +2576,12 @@ class ColumnSlot:
             GLib.source_remove(self.reveal_idle)
             self.reveal_idle = 0
         self.reveal_target = self.reveal_offset = None
+        self.rename_scroll_columns = ()
         self._restore_stock()
 
     def stop(self):
         self.search_snapshot = None
+        self.history = _ColumnHistory()
         self.signals.clear()
         if self.operations is not None:
             self.operations.stop()

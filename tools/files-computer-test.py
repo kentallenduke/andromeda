@@ -401,11 +401,90 @@ class ColumnsTest(unittest.TestCase):
                 self.assertEqual([folder.get_uri() for folder in result],
                                  [folder.get_uri() for folder in path])
 
+    def test_renamed_paths_map_a_chain_and_its_descendants(self):
+        root = Gio.File.new_for_path('/home/me')
+        first = root.get_child('first')
+        middle = first.get_child('middle')
+        deepest = middle.get_child('deepest')
+        chain = (first, middle, deepest)
+        for old, new, expected in (
+            (first, root.get_child('new'), ('new', 'new/middle', 'new/middle/deepest')),
+            (middle, first.get_child('new'), ('first', 'first/new', 'first/new/deepest')),
+            (deepest, middle.get_child('new'), ('first', 'first/middle', 'first/middle/new')),
+        ):
+            with self.subTest(old=old.get_basename()):
+                result = columns.renamed_chain(chain, old, new)
+                self.assertEqual(tuple(root.get_relative_path(folder) for folder in result), expected)
+                self.assertTrue(columns.renamed_location(old, old, new).equal(new))
+                self.assertTrue(columns.renamed_location(deepest, old, new).equal(result[-1]))
+        descendants = columns.renamed_chain(chain[1:], first, root.get_child('new'))
+        self.assertEqual(tuple(root.get_relative_path(folder) for folder in descendants),
+                         ('new/middle', 'new/middle/deepest'))
+        for old, new in ((root.get_child('unrelated'), root.get_child('new')),
+                         (middle, root.get_child('moved'))):
+            self.assertIsNone(columns.renamed_chain(chain, old, new))
+            self.assertIsNone(columns.renamed_location(deepest, old, new))
+
+    def test_column_history_classifies_jumps_and_keeps_nearest_entries_last(self):
+        history = columns._ColumnHistory()
+        snapshot = Mock(return_value=None)
+        home = Gio.File.new_for_path('/home/me')
+        locations = [home.get_child(name) for name in ('a', 'b', 'c', 'd', 'e')]
+        entries = []
+        for location in locations:
+            history.observe(location, False, snapshot)
+            self.assertEqual(history.direction, 'new')
+            self.assertEqual(history.back, entries)
+            entries.append(history.current)
+
+        a, b, c, d, e = entries
+        snapshot.reset_mock()
+        history.observe(Gio.File.new_for_uri(b.location.get_uri()), False, snapshot)
+        snapshot.assert_called_once_with(e.location)
+        self.assertEqual((history.direction, history.back, history.current, history.forward),
+                         ('back', [a], b, [e, d, c]))
+        snapshot.reset_mock()
+        for location in (b.location, Gio.File.new_for_uri('x-nautilus-search:///1'), None):
+            history.observe(location, False, snapshot)
+            self.assertEqual((history.direction, history.back, history.current, history.forward),
+                             ('back', [a], b, [e, d, c]))
+        snapshot.assert_not_called()
+
+        history.observe(d.location, False, snapshot)
+        self.assertEqual((history.direction, history.back, history.current, history.forward),
+                         ('forward', [a, b, c], d, [e]))
+        history.observe(home.get_child('new'), False, snapshot)
+        self.assertEqual(history.direction, 'new')
+        self.assertEqual(history.back, [a, b, c, d])
+        self.assertEqual(history.forward, [])
+        history.observe(c.location, True, snapshot)
+        self.assertEqual(history.direction, 'new')
+        self.assertEqual(history.back[2], c)
+        self.assertIsNot(history.current, c)
+        history.observe(c.location, False, snapshot)
+        self.assertEqual(history.direction, 'new')
+
+    def test_column_history_keeps_only_fifty_entries_in_either_direction(self):
+        history = columns._ColumnHistory()
+        home = Gio.File.new_for_path('/home/me')
+        locations = [home.get_child(str(index)) for index in range(55)]
+        snapshot = Mock(return_value=None)
+        for location in locations:
+            history.observe(location, False, snapshot)
+        self.assertEqual([entry.location for entry in history.back], locations[4:-1])
+        history.observe(locations[4], False, snapshot)
+        self.assertEqual(history.direction, 'back')
+        self.assertEqual(history.back, [])
+        self.assertEqual([entry.location for entry in history.forward], locations[:4:-1])
+
     def test_slot_location_notification_rebuilds_and_claims_focus_for_stock_navigation(self):
         class Slot(GObject.Object):
             location = GObject.Property(type=Gio.File)
 
-        home = Gio.File.new_for_path('/home/me')
+        root = Path(self.enterContext(TemporaryDirectory()))
+        (root / 'parent' / 'old').mkdir(parents=True)
+        (root / 'parent' / 'sibling').mkdir()
+        home = Gio.File.new_for_path(str(root))
         parent = home.get_child('parent')
         old, sibling = parent.get_child('old'), parent.get_child('sibling')
 
@@ -424,7 +503,7 @@ class ColumnsTest(unittest.TestCase):
                     state.page.get_root.return_value.get_focus.return_value = None
                     state.page.get_mapped.return_value = mapped
                     state.stack.return_value.get_visible_child.return_value = state.page
-                    state.columns = [Mock(directory=directory) for directory in
+                    state.columns = [self._search_column(directory, state) for directory in
                                      (home, parent, sibling if own else old)]
                     previous = tuple(state.columns)
                     state.active = previous[-2] if own else previous[-1]
@@ -437,6 +516,7 @@ class ColumnsTest(unittest.TestCase):
                     state.signals.connect(slot, 'notify::location', state._location_changed)
                     self.addCleanup(state.signals.clear)
 
+                    state.scroller = Mock()
                     slot.props.location = sibling
                     state.queue.assert_called_once_with()
                     claims = []
@@ -486,16 +566,16 @@ class ColumnsTest(unittest.TestCase):
         state.slot = lambda: location
         return state, column, store, location
 
-    def _reveal_column(self, state, directory):
-        column = columns._Column.__new__(columns._Column)
+    def _reveal_column(self, state, directory, column_type=columns._Column):
+        column = column_type.__new__(column_type)
         column.directory, column.slot = directory, state
         column.widget, column.scroll = Mock(), Mock()
         column.list_view = Mock(get_state_flags=Mock(return_value=columns.Gtk.StateFlags.NORMAL))
         column.idle = 0
-        column.path_name = column.pending_reveal = None
+        column.path_name = column.pending_reveal = column.rename_names = None
         column.selecting = column.selection_dirty = False
         column.selected_names = frozenset()
-        column.directory_list = types.SimpleNamespace(loading=True)
+        column.directory_list = types.SimpleNamespace(loading=True, queries={}, infos={})
         column.filtered, column.sorted = (Mock(get_pending=Mock(return_value=0)) for _ in range(2))
         store = Gio.ListStore.new(Gio.FileInfo)
         column.selection = columns.Gtk.MultiSelection(model=store)
@@ -988,6 +1068,17 @@ class ColumnsTest(unittest.TestCase):
         replacement.list_view.grab_focus.assert_called_once_with()
         column.list_view.grab_focus.assert_not_called()
 
+    def test_dropping_the_focused_column_parks_focus_before_its_rows_go(self):
+        state, column, window = self._focus_fixture()
+        row = self._widget(columns.Gtk.Widget, column.widget, column.widget)
+        window.get_focus.return_value = row
+        # GTK keeps a removed row as the window focus, with no parent, until the next frame.
+        column.stop.side_effect = lambda: row.is_ancestor.configure_mock(side_effect=lambda _ancestor: False)
+        state._set_chain(0, ())
+        state.page.grab_focus.assert_called_once_with()
+        self.assertNotEqual(state.focus_idle, 0)
+        state.strip.remove.assert_called_once_with(column.widget)
+
     def test_suspending_cancels_a_queued_focus_attempt(self):
         state, column, window = self._focus_fixture()
         state.stack, state.stock = Mock(return_value=None), Mock(return_value=None)
@@ -1001,19 +1092,19 @@ class ColumnsTest(unittest.TestCase):
 
     @staticmethod
     def _search_column(directory, state):
-        return Mock(directory=directory, selected=Mock(return_value=()),
-                    widget=Mock(get_parent=Mock(return_value=state.strip)))
+        return Mock(directory=directory, selected=Mock(return_value=()), rename_names=None, pending_reveal=None,
+                    directory_list=Mock(infos={}), widget=Mock(get_parent=Mock(return_value=state.strip)))
 
-    def _search_fixture(self):
+    def _search_fixture(self, home=None):
         state, _column, _window = self._focus_fixture()
-        home = Gio.File.new_for_path('/home/me')
+        home = home or Gio.File.new_for_path('/home/me')
         documents = home.get_child('Documents')
         path = (home, documents, documents.get_child('Projects'))
         state.columns = [self._search_column(directory, state) for directory in path]
         state.active = state.columns[1]
         state.columns[-1].selected.return_value = tuple(
             self._reveal_info(name) for name in ('saved', 'missing'))
-        state.navigation.observe(path[-1])
+        state._observe_location(path[-1])
         state.needs_focus = state.needs_location = False
         state.settings.get.side_effect = lambda _key, default=False: default
         state._sync_preview = Mock()
@@ -1035,13 +1126,17 @@ class ColumnsTest(unittest.TestCase):
         state.signals.connect(slot, 'notify::location', state._location_changed)
         self.addCleanup(state.stop)
 
-        def sync(searching, location=None, *, enabled=True, active=True, loading=False):
+        def sync(searching, location=None, *, enabled=True, active=True, loading=False, notify_first=True):
             slot._properties[selectors.SEARCH_VISIBLE] = searching
             slot._properties[selectors.ALLOW_STOP] = loading
             if location is not None:
                 slot._properties[selectors.LOCATION] = location
+                if notify_first:
+                    slot.emit('notify::location', None)
+            browsable = state.sync(slot, stack, enabled, active, selected=True)
+            if location is not None and not notify_first:
                 slot.emit('notify::location', None)
-            return state.sync(slot, stack, enabled, active, selected=True)
+            return browsable
 
         slot._properties[selectors.LOCATION] = path[-1]
         return state, stack, path, sync
@@ -1063,6 +1158,7 @@ class ColumnsTest(unittest.TestCase):
                     self.assertEqual(saved.active_index, 1)
                     self.assertEqual(saved.names, ('saved', 'missing'))
                     self.assertEqual(saved.offset, 240)
+                    self.assertEqual(state.history.current.snapshot, saved)
                     self.assertFalse(sync(True, Gio.File.new_for_uri('x-nautilus-search:///1')))
                     self.assertIs(state.search_snapshot, saved)
                 else:
@@ -1077,6 +1173,511 @@ class ColumnsTest(unittest.TestCase):
         state = columns.ColumnSlot(Mock(), Mock(), Mock())
         self.assertFalse(state.sync(slot, stack, True, True, selected=True))
         self.assertIsNone(state.search_snapshot)
+
+    def test_column_history_saves_only_on_a_stock_leave_with_columns(self):
+        for own, has_chain in ((False, True), (True, True), (False, False)):
+            with self.subTest(own=own, has_chain=has_chain):
+                state, _stack, path, sync = self._search_fixture()
+                if not has_chain:
+                    state._set_chain(0, ())
+                state.active = None
+                entry = state.history.current
+                destination = (path[-1].get_child('child') if own else Gio.File.new_for_uri('recent:///'))
+                if own:
+                    state.navigation.sent = destination
+                    entry.snapshot = state._snapshot_for(entry.location)
+                sync(False, destination)
+                self.assertIs(state.history.back[-1], entry)
+                if not own and has_chain:
+                    self.assertEqual(entry.snapshot, columns._ColumnSnapshot(path, 2, ('saved', 'missing'), 240))
+                else:
+                    self.assertIsNone(entry.snapshot)
+
+    def test_column_history_tracks_stock_pages_before_columns_are_built(self):
+        stack = FakeStack()
+        slot = fake_slot(stack)
+        state = columns.ColumnSlot(Mock(), Mock(), Mock())
+        self.addCleanup(state.stop)
+        self.assertFalse(state.sync(slot, stack, True, True, selected=True))
+        original = state.history.current
+        recent = Gio.File.new_for_uri('recent:///')
+        slot._properties[selectors.LOCATION] = recent
+        slot.emit('notify::location', None)
+        self.assertIsNone(state.page)
+        self.assertEqual(state.history.current.location, recent)
+        self.assertEqual(state.history.back, [original])
+
+    def test_column_history_rebuilds_a_saved_chain_on_back_and_forward(self):
+        state, _stack, path, sync = self._search_fixture()
+        recent = Gio.File.new_for_uri('recent:///')
+        downloads = path[0].get_child('Downloads')
+        with patch.object(columns, '_Column', side_effect=self._search_column):
+            self.assertFalse(sync(False, recent))
+            self.assertEqual(state.columns, [])
+            self.assertTrue(sync(False, path[-1]))
+            self.assertEqual(state.history.direction, 'back')
+            self.assertEqual(state._directories(), path)
+            self.assertIs(state.active, state.columns[1])
+            self.assertEqual(state.reveal_offset, 240)
+            state.columns[-1].reveal.assert_called_once_with(path[-1], ('saved', 'missing'), None, keep_chain=True)
+            self.assertIsNone(state.history.current.snapshot)
+            self.assertFalse(sync(False, recent))
+            self.assertEqual(state.history.direction, 'forward')
+
+            # A stock jump from Recent to Downloads is a new step. Going Back to Recent
+            # saves Downloads, and Forward restores it using the stock selection.
+            self.assertTrue(sync(False, downloads))
+            self.assertEqual(state.history.direction, 'new')
+            self.assertEqual(state._directories(), (downloads,))
+            self.assertIsNone(state.reveal_offset)
+            state.columns[-1].selected.return_value = (self._reveal_info('download'),)
+            self.assertFalse(sync(False, recent))
+            state.actions.stock_selection.return_value = ('stock',)
+            self.assertTrue(sync(False, downloads))
+            self.assertEqual(state.history.direction, 'forward')
+            self.assertEqual(state._directories(), (downloads,))
+            state.columns[-1].reveal.assert_called_once_with(downloads, ('stock',), None, keep_chain=True)
+            self.assertIsNone(state.history.current.snapshot)
+
+    def test_column_history_saves_the_parent_of_an_unconfirmed_drill_down(self):
+        state, _stack, path, sync = self._search_fixture()
+        parent = path[-1]
+        child = parent.get_child('child')
+        folder = self._reveal_info('child', Gio.FileType.DIRECTORY)
+        state.navigation.open_location = Mock(return_value=True)
+        with patch.object(columns, '_Column', side_effect=self._search_column):
+            state.activate(state.columns[-1], folder)
+            state.navigation.flush()
+            self.assertEqual(state._directories()[:-1], path)
+            self.assertTrue(state.columns[-1].directory.equal(child))
+            self.assertIs(state.active, state.columns[-1])
+            self.assertTrue(child.equal(state.navigation.sent))
+            self.assertEqual(state.history.current.location, parent)
+
+            self.assertFalse(sync(False, Gio.File.new_for_uri('recent:///')))
+            self.assertEqual(state.history.back[-1].snapshot, columns._ColumnSnapshot(path, 2, ('child',), 240))
+            self.assertTrue(sync(False, parent))
+            self.assertEqual(state.history.direction, 'back')
+            self.assertEqual(state._directories(), path)
+            self.assertIs(state.active, state.columns[-1])
+            state.columns[-1].reveal.assert_called_once_with(parent, ('child',), None, keep_chain=True)
+
+    def test_column_history_resaves_pending_selection_and_offset_on_forward(self):
+        for notify_first in (True, False):
+            with self.subTest(notify_first=notify_first):
+                state, _stack, path, sync = self._search_fixture()
+                recent = Gio.File.new_for_uri('recent:///')
+                self.assertFalse(sync(False, recent))
+                saved = state.history.back[-1].snapshot
+                state.actions.stock_selection.return_value = None
+                with patch.object(columns, '_Column', side_effect=self._search_column):
+                    self.assertTrue(sync(False, path[-1], loading=True))
+                    self.assertIsNone(state.history.current.snapshot)
+                    self.assertTrue(state.selection_reveal_pending)
+                    self.assertEqual(state.columns[-1].selected(), ())
+                    state.scroller.get_hadjustment.return_value.get_value.return_value = 0
+
+                    self.assertFalse(sync(False, recent, notify_first=notify_first))
+                    self.assertEqual(state.history.direction, 'forward')
+                    self.assertEqual(state.history.back[-1].snapshot, saved)
+                    state.actions.stock_selection.return_value = ()
+                    self.assertTrue(sync(False, path[-1]))
+                    self.assertEqual(state._directories(), path)
+                    self.assertEqual(state.reveal_offset, 240)
+                    state.columns[-1].reveal.assert_called_once_with(
+                        path[-1], ('saved', 'missing'), None, keep_chain=True)
+
+    def test_column_history_resaves_names_after_they_reach_a_loading_column(self):
+        state, _stack, path, sync = self._search_fixture()
+        recent = Gio.File.new_for_uri('recent:///')
+        state.columns[-1].selected.return_value = (self._reveal_info('saved'),)
+        self.assertFalse(sync(False, recent))
+
+        def make_column(directory, state):
+            if not directory.equal(path[-1]):
+                return self._search_column(directory, state)
+            column, _store = self._reveal_column(state, directory)
+            column.stop = Mock()
+            return column
+
+        with patch.object(columns, '_Column', side_effect=make_column):
+            self.assertTrue(sync(False, path[-1]))
+            column = state.columns[-1]
+            self.assertFalse(state.selection_reveal_pending)
+            column._renamed('saved', 'renamed')
+            self.assertEqual(column.pending_reveal, (frozenset({'renamed'}), None, True))
+            self.assertIsNone(column.rename_names)
+            self.assertEqual(column.selected(), ())
+
+            self.assertFalse(sync(False, recent))
+            self.assertEqual(state.history.back[-1].snapshot.names, ('renamed',))
+            self.assertTrue(sync(False, path[-1]))
+            restored = state.columns[-1]
+            self.assertEqual(restored.pending_reveal[0], {'renamed'})
+            info = self._reveal_info('renamed')
+            restored.selection.get_model().append(info)
+            restored.directory_list.loading = False
+            restored.flush_selection()
+            self.assertEqual(restored.selected(), (info,))
+
+    def test_column_history_restores_after_sync_suspends_before_location_notify(self):
+        state, _stack, path, sync = self._search_fixture()
+        entry = state.history.current
+        self.assertFalse(sync(False, Gio.File.new_for_uri('recent:///'), notify_first=False))
+        self.assertEqual(state.columns, [])
+        self.assertIs(state.history.back[-1], entry)
+        self.assertEqual(entry.snapshot, columns._ColumnSnapshot(path, 1, ('saved', 'missing'), 240))
+
+        with patch.object(columns, '_Column', side_effect=self._search_column):
+            self.assertTrue(sync(False, path[-1]))
+        self.assertEqual(state.history.direction, 'back')
+        self.assertEqual(state._directories(), path)
+        self.assertIs(state.active, state.columns[1])
+        self.assertEqual(state.reveal_offset, 240)
+        state.columns[-1].reveal.assert_called_once_with(path[-1], ('saved', 'missing'), None, keep_chain=True)
+
+    def test_column_history_ignores_a_snapshot_for_a_different_folder(self):
+        state, _stack, path, sync = self._search_fixture()
+        sync(False, Gio.File.new_for_uri('recent:///'))
+        state.history.back[-1].snapshot = columns._ColumnSnapshot(path[:-1], 0, ('wrong',), 200)
+        with patch.object(columns, '_Column', side_effect=self._search_column):
+            sync(False, path[-1])
+        self.assertEqual(state.history.direction, 'back')
+        self.assertEqual(state._directories(), (path[-1],))
+        self.assertIsNone(state.reveal_offset)
+
+    def test_column_history_truncates_when_the_destination_is_already_in_the_chain(self):
+        state, _stack, path, sync = self._search_fixture()
+        saved = columns._ColumnSnapshot(path[1:-1], 0, ('wrong',), 200)
+        state.history.back.append(columns._HistoryEntry(path[1], saved))
+        kept = state.columns[:2]
+        self.assertTrue(sync(False, path[1]))
+        self.assertEqual(state.history.direction, 'back')
+        self.assertEqual(state.columns, kept)
+        self.assertIs(state.active, kept[-1])
+        self.assertIsNone(state.reveal_offset)
+
+    def test_search_snapshot_has_priority_over_column_history(self):
+        state, _stack, path, sync = self._search_fixture()
+        with patch.object(columns, '_Column', side_effect=self._search_column):
+            sync(False, Gio.File.new_for_uri('recent:///'))
+            sync(False, path[-1])
+            sync(True)
+            self.assertEqual(state.history.direction, 'back')
+            state.history.current.snapshot = columns._ColumnSnapshot(path[-1:], 0, ('wrong',), 100)
+            self.assertTrue(sync(False))
+        self.assertEqual(state._directories(), path)
+        self.assertIs(state.active, state.columns[1])
+        self.assertEqual(state.reveal_offset, 240)
+
+    def test_chain_rename_preserves_columns_and_saved_state_in_either_event_order(self):
+        for order in ('column-first', 'slot-first', 'column-before-slot-sync'):
+            with self.subTest(order=order):
+                root = Path(self.enterContext(TemporaryDirectory()))
+                (root / 'Documents' / 'Projects').mkdir(parents=True)
+                state, _stack, path, sync = self._search_fixture(Gio.File.new_for_path(str(root)))
+                name = 'saved'
+                old, new = path[1], path[0].get_child('Renamed')
+                new_path = (path[0], new, new.get_child('Projects'))
+                stores = {}
+
+                def make_column(directory, state):
+                    column, store = self._reveal_column(state, directory)
+                    column.stop = Mock()
+                    column.widget.get_parent.return_value = state.strip
+                    column.widget.width_chars = columns.DEFAULT_WIDTH_CHARS
+                    column.widget.manual_width = False
+                    stores[directory.get_uri()] = store
+                    return column
+
+                state.columns = [make_column(directory, state) for directory in path]
+                parent, middle, deepest = state.columns
+                state.active = middle
+                for index, column in enumerate(state.columns, 1):
+                    column.widget.width_chars = 22 + index * 5
+                    column.widget.manual_width = index != 3
+                parent_store = stores[path[0].get_uri()]
+                parent_store.append(self._reveal_info(old.get_basename(), Gio.FileType.DIRECTORY))
+                parent.set_path(old)
+                deepest_store = stores[path[-1].get_uri()]
+                deepest_store.append(self._reveal_info(name))
+                deepest.selecting = True
+                deepest.selection.select_item(0, True)
+                deepest.selecting = False
+                deepest.selected_names = frozenset({name})
+
+                saved = columns._ColumnSnapshot(path, 1, (name,), 240)
+                state.search_snapshot = saved
+                current = state.history.current
+                current.snapshot = saved
+                back = columns._HistoryEntry(old, columns._ColumnSnapshot(path[:2], 1, ('Projects',), 80))
+                outside = Gio.File.new_for_uri('recent:///')
+                forward = columns._HistoryEntry(outside, saved)
+                state.history.back.append(back)
+                state.history.forward.append(forward)
+
+                def monitor_rename():
+                    parent._renamed(old.get_basename(), new.get_basename())
+                    parent_store.remove(0)
+                    parent.flush_selection()
+                    self.assertEqual(parent.path_name, new.get_basename())
+                    parent_store.append(self._reveal_info(new.get_basename(), Gio.FileType.DIRECTORY))
+                    parent.flush_selection()
+
+                (root / 'Documents').rename(root / 'Renamed')
+                state.navigation.open_location = Mock()
+                with (patch.object(columns, '_Column', side_effect=make_column) as created,
+                      patch.object(state.navigation, 'request') as request):
+                    if order == 'column-first':
+                        monitor_rename()
+                        rebuilt = tuple(state.columns)
+                        self.assertTrue(sync(False, new_path[-1]))
+                    elif order == 'slot-first':
+                        # Files follows its own rename with no load: the same step, decided at once.
+                        self.assertTrue(sync(False, new_path[-1]))
+                        self.assertIs(state.history.current, current)
+                        rebuilt = tuple(state.columns)
+                        monitor_rename()
+                    else:
+                        state._observe_location(new_path[-1], followed=True)
+                        self.assertIs(state.history.current, current)
+                        self.assertEqual(state._directories(), path)
+                        monitor_rename()
+                        rebuilt = tuple(state.columns)
+                        state._sync_page(new_path[-1])
+                    self.assertTrue(sync(False, new_path[-1]))
+                    self.assertEqual(tuple(state.columns), rebuilt)
+                    def uris(path):
+                        return tuple(directory.get_uri() for directory in path)
+
+                    self.assertEqual(uris(state._directories()), uris(new_path))
+                    self.assertEqual(uris(call.args[0] for call in created.call_args_list), uris(new_path[1:]))
+                    self.assertIs(state.columns[0], parent)
+                    self.assertEqual(parent.selected_names, {'Renamed'})
+                    self.assertEqual([(c.widget.width_chars, c.widget.manual_width) for c in state.columns],
+                                     [(27, True), (32, True), (37, False)])
+                    self.assertIs(state.active, state.columns[1])
+                    self.assertEqual(state.reveal_offset, 240)
+                    state.scroller.get_hadjustment.return_value.get_upper.return_value = 450
+                    state.scroller.get_hadjustment.return_value.get_page_size.return_value = 100
+                    state.scroller.get_hadjustment.return_value.get_lower.return_value = 0
+                    state._scroll_to_target()
+                    state.viewport.scroll_to.assert_not_called()
+                    restored = state.columns[-1]
+                    self.assertEqual(restored.rename_names, {name})
+                    stores[new_path[-1].get_uri()].append(self._reveal_info(name))
+                    restored.directory_list.loading = False
+                    restored.flush_selection()
+                    self.assertEqual(restored.selected_names, {name})
+                    self.assertIs(state.search_preview_column, restored)
+                    request.assert_not_called()
+                state.navigation.open_location.assert_not_called()
+                self.assertIs(state.history.current, current)
+                self.assertEqual(state.history.back, [back])
+                self.assertEqual(state.history.forward, [forward])
+                self.assertTrue(current.location.equal(new_path[-1]))
+                for snapshot in (current.snapshot, forward.snapshot, state.search_snapshot):
+                    self.assertEqual(uris(snapshot.path), uris(new_path))
+                    self.assertEqual(replace(snapshot, path=path), saved)
+                self.assertTrue(back.location.equal(new))
+                self.assertEqual(uris(back.snapshot.path), uris(new_path[:2]))
+
+    def test_slot_first_move_into_a_listed_folder_is_not_a_rename_and_preserves_history(self):
+        state, _stack, path, sync = self._search_fixture()
+        archive = path[1].get_child('Archive')
+        entry = columns._HistoryEntry(archive, columns._ColumnSnapshot((*path[:2], archive), 2, (), 0))
+        state.history.back.append(entry)
+        # Files moved the open folder into a sibling of its parent, which the first column lists.
+        state.columns[0].directory_list.infos = dict.fromkeys(('Documents', 'Destination'))
+        moved = path[0].get_child('Destination').get_child('Projects')
+
+        with patch.object(columns, '_Column', side_effect=self._search_column):
+            self.assertTrue(sync(False, moved))
+
+        self.assertEqual(state._directories(), (moved,))
+        self.assertTrue(entry.location.equal(archive))
+        self.assertTrue(entry.snapshot.path[-1].equal(archive))
+        self.assertTrue(state.history.back[-1].location.equal(path[-1]))
+
+    def test_a_loading_navigation_with_a_rename_shape_is_not_a_rename(self):
+        # Back, Forward, the sidebar and the path bar raise allow-stop before the location changes.
+        state, _stack, path, sync = self._search_fixture()
+        sibling = path[1].get_child('Renamed')
+        with patch.object(columns, '_Column', side_effect=self._search_column):
+            self.assertTrue(sync(False, sibling, loading=True))
+        self.assertEqual(state._directories(), (sibling,))
+        self.assertIsNone(state.rename_confirmation)
+        self.assertTrue(state.history.current.location.equal(sibling))
+        self.assertTrue(state.history.back[-1].location.equal(path[-1]))
+
+    def test_slot_first_rename_keeps_a_queued_navigation_and_the_snapshot_of_a_step_left_at_once(self):
+        state, _stack, path, sync = self._search_fixture()
+        slot = state.slot()
+        new = path[0].get_child('Renamed')
+        new_path = (path[0], new, new.get_child('Projects'))
+        queued = path[-1].get_child('Deeper')
+        state.navigation.target = queued
+        slot._properties[selectors.ALLOW_STOP] = False
+        slot._properties[selectors.LOCATION] = new_path[-1]
+        slot.emit('notify::location', None)
+        current = state.history.current
+        self.assertTrue(current.location.equal(new_path[-1]))
+        self.assertEqual(state.history.back, [])
+        self.assertTrue(state.navigation.target.equal(queued))
+
+        # Leaving before any sync still rebuilds the chain first, so the step keeps its columns.
+        with patch.object(columns, '_Column', side_effect=self._search_column):
+            self.assertFalse(sync(False, Gio.File.new_for_uri('recent:///'), loading=True))
+        self.assertIs(state.history.back[-1], current)
+        self.assertEqual(tuple(directory.get_uri() for directory in current.snapshot.path),
+                         tuple(directory.get_uri() for directory in new_path))
+        self.assertEqual(current.snapshot.active_index, 1)
+        self.assertEqual(current.snapshot.offset, 240)
+
+    def test_chain_rename_remaps_a_queued_or_sent_navigation(self):
+        for sent in (False, True):
+            with self.subTest(sent=sent):
+                state, _stack, path, _sync = self._search_fixture()
+                old, new = path[1], path[0].get_child('Renamed')
+                navigation = state.navigation
+                navigation.open_location = Mock(return_value=True)
+                navigation.request(path[-1].get_child('child'))
+                if sent:
+                    navigation.flush()
+                    navigation.open_location.reset_mock()
+                source = navigation.source
+                with patch.object(columns, '_Column', side_effect=self._search_column):
+                    state.child_renamed(old, new)
+                state._observe_location(new.get_child('Projects'))
+                self.assertEqual(navigation.source, source)
+                expected = new.get_child('Projects').get_child('child')
+                if sent:
+                    self.assertTrue(navigation.sent.equal(expected))
+                    navigation.open_location.assert_not_called()
+                    self.assertTrue(navigation.observe(expected))
+                else:
+                    self.assertTrue(navigation.target.equal(expected))
+                    navigation.flush()
+                    self.assertTrue(navigation.open_location.call_args.args[0].equal(expected))
+
+    def test_chain_rename_keeps_the_offset_until_the_rebuilt_columns_are_allocated(self):
+        state, _stack, path, _sync = self._search_fixture()
+        state.active = state.columns[-1]
+        adjustment = state.scroller.get_hadjustment()
+        adjustment.get_lower.return_value = 0
+        adjustment.get_upper.return_value = 1269
+        adjustment.get_page_size.return_value = 859
+        adjustment.get_value.return_value = 410
+
+        def make_column(directory, state):
+            column, _store = self._reveal_column(state, directory)
+            column.stop = Mock()
+            column.widget.get_parent.return_value = state.strip
+            column.widget.compute_bounds.return_value = True, columns.Graphene.Rect().init(846, 0, 423, 400)
+            return column
+
+        with patch.object(columns, '_Column', side_effect=make_column):
+            state.child_renamed(path[1], path[0].get_child('Renamed'))
+        target = state.active.widget
+        state._reveal_on_tick(state.page, None)
+        wait_for(lambda: not state.reveal_idle)
+        # A frame is already mapped while its replacement list is still loading.
+        self.assertEqual(state.reveal_offset, 410)
+        adjustment.set_value.assert_not_called()
+
+        adjustment.get_value.return_value = 0
+        for column in state.columns[1:]:
+            column.directory_list.loading = False
+            state.column_loading_changed(column)
+        state._reveal_on_tick(state.page, None)
+        wait_for(lambda: not state.reveal_idle)
+        adjustment.set_value.assert_called_once_with(410)
+        target.compute_bounds.assert_called_once_with(state.strip)
+        state.viewport.scroll_to.assert_not_called()
+        self.assertIsNone(state.reveal_offset)
+
+    def test_rename_offset_restore_keeps_the_viewport_inside_a_wide_active_column(self):
+        state, _stack, path, _sync = self._search_fixture()
+        adjustment = state.scroller.get_hadjustment()
+        adjustment.get_lower.return_value = 0
+        adjustment.get_upper.return_value = 1600
+        adjustment.get_page_size.return_value = 300
+        column, _store = self._reveal_column(state, path[-1])
+        column.directory_list.loading = False
+        column.widget.get_parent.return_value = state.strip
+        column.widget.compute_bounds.return_value = True, columns.Graphene.Rect().init(400, 0, 800, 400)
+        # Inside the column the saved offset stays; outside it moves to the nearer edge.
+        for saved, expected in ((600, 600), (100, 400), (1100, 900)):
+            with self.subTest(saved=saved):
+                adjustment.set_value.reset_mock()
+                state.reveal_target, state.reveal_offset = column.widget, saved
+                state.rename_scroll_columns = (column,)
+                state._scroll_to_target()
+                adjustment.set_value.assert_called_once_with(expected)
+
+    def test_search_snapshot_follows_a_rename_while_columns_are_suspended(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        (root / 'Documents' / 'Projects').mkdir(parents=True)
+        state, _stack, path, sync = self._search_fixture(Gio.File.new_for_path(str(root)))
+        self.assertFalse(sync(True))
+        self.assertEqual(state.columns, [])
+        (root / 'Documents').rename(root / 'Renamed')
+        renamed = path[0].get_child('Renamed').get_child('Projects')
+        self.assertFalse(sync(True, renamed))
+        self.assertTrue(state.search_snapshot.path[-1].equal(renamed))
+        self.assertTrue(state.history.current.location.equal(renamed))
+        self.assertEqual(state.history.back, [])
+        with patch.object(columns, '_Column', side_effect=self._search_column):
+            self.assertTrue(sync(False))
+        self.assertTrue(state.columns[-1].directory.equal(renamed))
+        self.assertEqual(len(state.columns), 3)
+        self.assertIs(state.active, state.columns[1])
+
+    def test_rename_keeps_selected_files_and_folders_selected_without_navigation(self):
+        for kind in (Gio.FileType.REGULAR, Gio.FileType.DIRECTORY):
+            with self.subTest(kind=kind):
+                state, column, store, _slot = self._selection_reveal_fixture()
+                state.columns = [column]
+                state.active = column
+                state.needs_location = False
+                column.directory_list.loading = False
+                old, new = self._reveal_info('old', kind), self._reveal_info('new', kind)
+                store.append(old)
+                column.selecting = True
+                column.selection.select_item(0, True)
+                column.selecting = False
+                column.selected_names = frozenset({'old'})
+                with patch.object(state, 'selection_changed') as changed:
+                    column._renamed('old', 'new')
+                    column.directory_list.queries['new'] = object()
+                    store.remove(0)
+                    column.flush_selection()
+                    self.assertFalse(column.selected())
+                    self.assertEqual(column.rename_names, {'new'})
+                    del column.directory_list.queries['new']
+                    store.append(new)
+                    column.flush_selection()
+                    self.assertEqual(column.selected(), (new,))
+                    self.assertIsNone(column.rename_names)
+                    changed.assert_not_called()
+                state._sync_preview.assert_called()
+                self.assertEqual(state.columns, [column])
+                self.assertIsNone(state.navigation.target)
+
+    def test_stopping_columns_clears_the_tab_history(self):
+        state, _stack, path, sync = self._search_fixture()
+        sync(False, Gio.File.new_for_uri('recent:///'))
+        sync(False, Gio.File.new_for_uri('starred:///'))
+        with patch.object(columns, '_Column', side_effect=self._search_column):
+            sync(False, path[-1])
+        sync(False, Gio.File.new_for_uri('recent:///'))
+        self.assertTrue(state.history.back)
+        self.assertTrue(state.history.forward)
+        state.stop()
+        self.assertEqual(state.history.back, [])
+        self.assertEqual(state.history.forward, [])
+        self.assertIsNone(state.history.current)
+        self.assertIsNone(state.history.direction)
 
     def test_search_close_rebuilds_the_chain_and_reveals_the_stock_or_saved_names(self):
         for query, names in ((False, ()), (True, ('result',))):
@@ -1158,7 +1759,9 @@ class ColumnsTest(unittest.TestCase):
                     self.assertIsNone(state.search_snapshot)
                     with patch.object(columns, '_Column', side_effect=self._search_column):
                         self.assertTrue(sync(False, path[-1]))
-                    self.assertEqual(state._directories(), path[-1:])
+                    # A real location creates a history step, while a search URI is ignored.
+                    virtual = destination.has_uri_scheme('x-nautilus-search')
+                    self.assertEqual(state._directories(), path[-1:] if virtual else path)
 
     def test_search_restore_opens_a_lone_folder_in_single_click_mode(self):
         for double_click, stock_selection in product((False, True), repeat=2):
@@ -1250,11 +1853,11 @@ class ColumnsTest(unittest.TestCase):
                     if returning:
                         sync(False)
                         self.assertEqual(state._directories(), path)
+                        self.assertIsNone(state.search_snapshot)
                     sync(False, other)
                     self.assertEqual(state._directories(), (other,))
                     self.assertIsNone(state.search_snapshot)
-                    sync(False, path[-1])
-                    self.assertEqual(state._directories(), path[-1:])
+                    state.columns[-1].reveal.assert_not_called()
 
     def test_search_snapshot_is_discarded_on_stop_or_columns_off(self):
         for action in ('stop', 'preference', 'toggle'):
@@ -1891,7 +2494,7 @@ class ColumnsTest(unittest.TestCase):
     def _directory_model(self, root):
         changed = Mock()
         model = directory_model.DirectoryModel(Gio.File.new_for_path(str(root)), 'standard::name,standard::type',
-                                               GLib.PRIORITY_LOW, changed)
+                                               GLib.PRIORITY_LOW, changed, Mock())
         self.addCleanup(model.stop)
         model.start()
         return model, changed, lambda: sorted(info.get_name() for info in model.store)
@@ -1914,6 +2517,7 @@ class ColumnsTest(unittest.TestCase):
         wait_for(lambda: names() == ['first', 'folder', 'second'])
         (root / 'first').rename(root / 'renamed')
         wait_for(lambda: names() == ['folder', 'renamed', 'second'])
+        model.renamed.assert_called_once_with('first', 'renamed')
         (root / 'folder').rmdir()
         wait_for(lambda: names() == ['renamed', 'second'])
         self.assertEqual(sorted(model.infos), names())

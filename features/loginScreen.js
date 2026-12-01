@@ -40,7 +40,8 @@ import {PowerSaverWatch} from '../lib/powerSaver.js';
 import {motionTime, easeActor, easeAdjustment, EMPHASIZED_DECELERATE,
     STANDARD_ACCELERATE, STANDARD_DECELERATE} from '../lib/motion.js';
 import {loginBackTarget, loginGridColumns, loginGridFitsWide, loginGridGeometry, loginGridKeyTarget, loginGridMetrics,
-    loginGridSlideOffset, loginRepack, PAGE_ARROW_SIZE, PAGE_DOT_SIZE} from '../lib/loginGrid.js';
+    loginGridSlideOffset, loginGridSwipeOffset, loginGridSwipePoints, loginRepack, loginSharedRows,
+    PAGE_ARROW_SIZE, PAGE_DOT_SIZE} from '../lib/loginGrid.js';
 import {wholeLineHeight} from '../lib/textLayout.js';
 
 const shellText = text => Gettext.dgettext('gnome-shell', text);
@@ -64,6 +65,21 @@ const motionEnabled = () => {
     return settings.enable_animations && settings.reducedMotion !== St.ReducedMotion.REDUCE;
 };
 
+const LoginGridSwipeTracker = GObject.registerClass(
+class LoginGridSwipeTracker extends SwipeTracker.SwipeTracker {
+    _updatePanGesture(pan) {
+        // Keep the pre-threshold movement and recover the correct position when
+        // a pointer reverses after dragging against a page boundary.
+        const delta = pan.get_accumulated_delta_abs().get_x() * this._getGestureDirFactor();
+        this._updateGesture(delta + (this._initialProgress - this._progress) * this.distance, this.distance);
+    }
+});
+
+function horizontalPan(pan) {
+    const delta = pan.get_accumulated_delta_abs();
+    return Math.abs(delta.get_x()) > Math.abs(delta.get_y());
+}
+
 function allocateRect(actor, {x, y, width, height}) {
     allocate(actor, x, y, width, height);
 }
@@ -76,6 +92,13 @@ function setStyle(actor, style) {
 function setClass(actor, name, enabled) {
     if (actor.has_style_class_name(name) !== enabled)
         actor[enabled ? 'add_style_class_name' : 'remove_style_class_name'](name);
+}
+
+function ensureGridItemStyle(actor) {
+    if (actor instanceof St.Widget)
+        actor.ensure_style();
+    for (const child of actor.get_children())
+        ensureGridItemStyle(child);
 }
 
 // All login children share the dialog's coordinates. Read the boxes from the
@@ -392,6 +415,9 @@ export class LoginScreen {
         this._themeContext.connectObject('notify::scale-factor', () => {
             this._avatarsDirty = true;
             this.queueSync();
+        }, 'changed', () => {
+            this._grid.get_children().forEach(ensureGridItemStyle);
+            this._grid.queue_relayout();
         }, this);
         dialog._ensureUserListLoaded();
         this.showCurtain(false);
@@ -471,7 +497,10 @@ export class LoginScreen {
             this._gridDirty = true;
             this.queueSync();
         },
-        'notify::text-direction', () => this._syncGridPage(), this);
+        'notify::text-direction', () => {
+            this._finishPageSlide();
+            this._syncGridPage();
+        }, this);
         this._pages = [];
         this._gridPage = 0;
         this._pageDots = new St.BoxLayout({style_class: 'andromeda-login-page-dots'});
@@ -483,7 +512,8 @@ export class LoginScreen {
                 reactive: true, can_focus: true, visible: false,
                 child: new St.Icon({icon_size: 20, text_direction: Clutter.TextDirection.LTR})});
             button.connect('clicked', () => this._changeGridPage(this._gridPage + direction));
-            this._selection.add_child(button);
+            // The slot keeps its allocation even when the button is hidden at a page edge.
+            this._selection.add_child(stable(new St.Bin({child: button, visible: false})));
             return button;
         });
     }
@@ -527,6 +557,8 @@ export class LoginScreen {
 
     _syncGrid() {
         const items = this._grid.get_children();
+        // Allocation measures hidden pages too. Resolve their spacing and fonts before that pass.
+        items.forEach(ensureGridItemStyle);
         const width = this._gridWidth ?? Main.layoutManager.primaryMonitor?.width ?? global.stage.width;
         const columns = loginGridColumns(width, scale(), this._wideGrid);
         const oldItems = this._pages.flat();
@@ -539,7 +571,7 @@ export class LoginScreen {
         this._gridColumns = columns;
         this._pages = pages;
         this._gridPage = page;
-        this._finishPageSlide();
+        this._finishPageSlide(page);
         this._finishUsersFade();
         this._syncGridPage();
         const focus = global.stage.key_focus;
@@ -566,6 +598,7 @@ export class LoginScreen {
         const rtl = this._grid.get_text_direction() === Clutter.TextDirection.RTL;
         const pages = this._pages;
         for (const [direction, arrow] of this._pageArrows.entries()) {
+            arrow.get_parent().visible = pages.length > 1;
             arrow.visible = direction === 0 ? this._gridPage > 0 : this._gridPage + 1 < pages.length;
             arrow.child.icon_name = (direction === 0) !== rtl
                 ? 'go-previous-symbolic' : 'go-next-symbolic';
@@ -578,11 +611,16 @@ export class LoginScreen {
         }
         for (const [i, dot] of this._pageDots.get_children().entries())
             dot[i === this._gridPage ? 'add_style_class_name' : 'remove_style_class_name']('current');
-        const visible = new Set([...pages[this._gridPage] ?? [], ...pages[this._pageSlide?.from] ?? []]);
+        this._showGridPages();
+        this._prefetchGreeterScenes();
+    }
+
+    _showGridPages() {
+        const pages = this._pageSlide?.pages ?? [this._gridPage];
+        const visible = new Set(pages.flatMap(page => this._pages[page] ?? []));
         for (const item of this._grid.get_children())
             item.visible = visible.has(item);
         this._grid.queue_relayout();
-        this._prefetchGreeterScenes();
     }
 
     _allocateSelection(width, height) {
@@ -592,7 +630,7 @@ export class LoginScreen {
         allocate(other, Math.round((width - w) / 2), height - 100 * s, w, 52 * s);
         allocate(this._gridViewport, 0, 0, width, height);
         const bounds = this._gridBounds;
-        if (!bounds)
+        if (!bounds || !this._pageDots.visible)
             return;
         const metrics = loginGridMetrics(this._manyUsers, this._wideGrid);
         const rtl = this._grid.get_text_direction() === Clutter.TextDirection.RTL;
@@ -600,19 +638,15 @@ export class LoginScreen {
         const arrowGap = metrics.arrowGap * s;
         const arrowMargin = metrics.arrowMargin * s;
         for (const [i, arrow] of this._pageArrows.entries()) {
-            if (!arrow.visible)
-                continue;
             const left = (i === 0) !== rtl;
             const x = left ? Math.max(arrowMargin, bounds.x - arrowGap - arrowSize)
                 : Math.min(width - arrowMargin - arrowSize, bounds.x + bounds.width + arrowGap);
-            allocate(arrow, x, Math.round(bounds.y + (bounds.height - arrowSize) / 2), arrowSize, arrowSize);
+            allocate(arrow.get_parent(), x, Math.round(bounds.y + (bounds.height - arrowSize) / 2), arrowSize, arrowSize);
         }
-        if (this._pageDots.visible) {
-            const dotCount = this._pageDots.get_n_children();
-            const w = ((PAGE_DOT_SIZE + metrics.dotSpacing) * dotCount - metrics.dotSpacing) * s;
-            allocate(this._pageDots, Math.round((width - w) / 2), bounds.y + bounds.height + metrics.dotsGap * s,
-                w, PAGE_DOT_SIZE * s);
-        }
+        const dotCount = this._pageDots.get_n_children();
+        const dotsWidth = ((PAGE_DOT_SIZE + metrics.dotSpacing) * dotCount - metrics.dotSpacing) * s;
+        allocate(this._pageDots, Math.round((width - dotsWidth) / 2), bounds.y + bounds.height + metrics.dotsGap * s,
+            dotsWidth, PAGE_DOT_SIZE * s);
     }
 
     _allocateGrid(width, height) {
@@ -628,19 +662,24 @@ export class LoginScreen {
         const repacked = columns !== this._gridColumns
             ? loginRepack(itemsInOrder, columns, this._gridPage, this._gridAnchor(children)) : null;
         const currentPage = repacked?.page ?? this._gridPage;
-        const pages = !repacked && this._pageSlide ? [currentPage, this._pageSlide.from] : [currentPage];
+        const pages = !repacked && this._pageSlide ? this._pageSlide.pages : [currentPage];
         const translation = repacked ? this._grid.translation_x : 0;
-        for (const page of pages) {
-            const items = repacked ? repacked.pages[page] ?? [] : this._pageItems(page, children);
-            if (!items.length)
-                continue;
+        const measured = (repacked?.pages ?? this._pages).map(items => {
             const extras = items.map(item => {
                 const indicator = item._timedLoginIndicator;
                 // Clutter includes the CSS margin in the preferred height.
                 return indicator.visible ? Math.ceil(indicator.get_preferred_height(itemWidth)[1]) : 0;
             });
             const heights = items.map((item, i) => Math.ceil(item.get_preferred_height(itemWidth)[1]) - extras[i]);
-            const {bounds, slots} = loginGridGeometry(heights, width, height, s, metrics, rtl, columns, extras);
+            return {items, extras, heights};
+        });
+        const sharedRows = loginSharedRows(measured.map(page => page.heights), columns);
+        for (const page of pages) {
+            const measuredPage = measured[page];
+            if (!measuredPage)
+                continue;
+            const {items, heights, extras} = measuredPage;
+            const {bounds, slots} = loginGridGeometry(heights, width, height, s, metrics, rtl, columns, extras, sharedRows);
             if (page === currentPage)
                 this._gridBounds = bounds;
             const offset = (page - currentPage) * width * (rtl ? -1 : 1);
@@ -661,7 +700,7 @@ export class LoginScreen {
     }
 
     _changeGridPage(page, animate = true, target = null) {
-        if (this.page !== 'users' || this._returning || this._userTransition || this._pageSlide ||
+        if (this.page !== 'users' || this._returning || this._userTransition || this._pageSlide || this._signingIn ||
             page === this._gridPage)
             return false;
         const items = this._pageItems(page);
@@ -677,7 +716,7 @@ export class LoginScreen {
         const offset = animate && this._gridWidth && motionEnabled()
             ? loginGridSlideOffset(from, page, this._gridWidth, rtl) : 0;
         if (offset) {
-            const slide = this._pageSlide = {from, item, edge};
+            const slide = this._pageSlide = {from, item, edge, pages: [page, from]};
             this._grid.translation_x = offset;
             this._syncGridPage();
             this._afterPagePaint(() => easeActor(this._grid, {translation_x: 0, duration: 250,
@@ -692,18 +731,94 @@ export class LoginScreen {
         return true;
     }
 
-    _finishPageSlide() {
+    _gridSwipeAvailable() {
+        return this.page === 'users' && this._pages.length > 1 && !this._returning &&
+            !this._userTransition && !this._signingIn;
+    }
+
+    _canBeginGridSwipe() {
+        const slide = this._pageSlide;
+        return this._gridSwipeAvailable() && !this._gridDirty && this._gridWidth > 0 && this._progress.value === 1 &&
+            (!slide || slide.swipe && !slide.dragging);
+    }
+
+    _canPanGrid(pan) {
+        if (!this._canBeginGridSwipe() || !horizontalPan(pan))
+            return false;
+        const {x, y} = pan.get_begin_centroid_abs();
+        const actor = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
+        return actor && ![...this._pageArrows, this.dialog._notListedButton, Main.panel]
+            .some(control => control.contains(actor));
+    }
+
+    _beginGridSwipe(tracker) {
+        if (!this._canBeginGridSwipe())
+            return;
+        const rtl = this._grid.get_text_direction() === Clutter.TextDirection.RTL;
+        const from = this._gridPage;
+        const width = this._gridWidth;
+        const pages = loginGridSwipePoints(this._pages, from);
+        const offset = this._grid.translation_x;
+        this._pageSlide = {from, pages, width, rtl, swipe: true, dragging: true};
+        this._grid.remove_transition('translation-x');
+        this._showGridPages();
+        for (const {syncRing} of this._items.values())
+            syncRing();
+        const progress = from + offset / (rtl ? width : -width);
+        tracker.confirmSwipe(width, pages, progress, from);
+    }
+
+    _updateGridSwipe(progress) {
+        const slide = this._pageSlide;
+        if (slide?.dragging)
+            this._grid.translation_x = Math.round(loginGridSwipeOffset(slide.from, progress, slide.width, slide.rtl));
+    }
+
+    _endGridSwipe(duration, page) {
+        const slide = this._pageSlide;
+        if (!slide?.dragging)
+            return;
+        slide.dragging = false;
+        slide.target = page;
+        if (page !== slide.from) {
+            slide.edge = page > slide.from ? 0 : -1;
+            slide.item = this._pageItems(page).at(slide.edge);
+        }
+        const translation_x = loginGridSwipeOffset(slide.from, page, slide.width, slide.rtl);
+        if (translation_x === this._grid.translation_x || !motionEnabled()) {
+            this._finishPageSlide();
+            return;
+        }
+        easeActor(this._grid, {translation_x, duration: Math.clamp(duration, 150, 250),
+            onComplete: () => {
+                if (this._pageSlide === slide)
+                    this._finishPageSlide();
+            }}, EMPHASIZED_DECELERATE);
+    }
+
+    _finishPageSlide(page = this._pageSlide?.target) {
         const slide = this._pageSlide;
         if (!slide)
             return;
         this._pageSlide = null;
+        if (slide.dragging) {
+            this._gridSwipe.enabled = false;
+            this.queueSync();
+        }
         this._cancelPagePaint();
         this._grid.remove_transition('translation-x');
         this._grid.translation_x = 0;
+        if (this._pages[page]?.length)
+            this._gridPage = page;
         this._syncGridPage();
-        const items = this._pageItems();
-        const item = items.includes(slide.item) ? slide.item : items.at(slide.edge);
-        item?.grab_key_focus();
+        if (slide.edge !== undefined) {
+            const items = this._pageItems();
+            (items.includes(slide.item) ? slide.item : items.at(slide.edge))?.grab_key_focus();
+        }
+        if (slide.swipe) {
+            for (const {syncRing} of this._items.values())
+                syncRing();
+        }
     }
 
     _gridKey(key) {
@@ -970,17 +1085,21 @@ export class LoginScreen {
         dialog.add_action(this._click);
         // Shell 51's ScrollGesture does not keep its signal ID. Forward the actor
         // methods so we can remove that hookup without replacing dialog.connect.
-        const swipeActor = {
+        const swipeActor = (scrollId, canScroll) => ({
             add_action_full: (...args) => dialog.add_action_full(...args),
             connectObject: (...args) => dialog.connectObject(...args),
-            connect: (...args) => {
-                this._swipeScrollId = dialog.connect(...args);
-                return this._swipeScrollId;
-            },
-        };
-        this._swipe = new SwipeTracker.SwipeTracker(swipeActor, Clutter.Orientation.VERTICAL,
+            connect: (signal, callback) => this[scrollId] = dialog.connect(signal, (actor, event) =>
+                canScroll(event) ? callback(actor, event) : Clutter.EVENT_PROPAGATE),
+        });
+        const curtainActor = swipeActor('_swipeScrollId',
+            () => this.page !== 'users' || this._swipe._scrollGesture._began);
+        this._swipe = new SwipeTracker.SwipeTracker(curtainActor, Clutter.Orientation.VERTICAL,
             Shell.ActionMode.LOGIN_SCREEN, {name: 'Andromeda login curtain'});
+        this._swipe._panGesture.connectObject('may-recognize', pan =>
+            this.page !== 'users' || !this._pageSlide && (!this._gridSwipe.enabled || !horizontalPan(pan)), this);
         this._swipe.connectObject('begin', tracker => {
+            if (this.page === 'users' && this._pageSlide)
+                return;
             this._finishUsersFade();
             if (this._signingIn)
                 return;
@@ -1008,14 +1127,41 @@ export class LoginScreen {
                 this.showCurtain(true, duration);
             }
         }, this);
-        this._gridSwipe = new SwipeTracker.SwipeTracker(dialog, Clutter.Orientation.HORIZONTAL,
-            Shell.ActionMode.LOGIN_SCREEN, {name: 'Andromeda login user pages', allowScroll: false});
+        const gridActor = swipeActor('_gridSwipeScrollId', event => {
+            if (this._gridSwipe._scrollGesture._began)
+                return true;
+            if (event.get_scroll_direction() !== Clutter.ScrollDirection.SMOOTH)
+                return false;
+            // Decide a finger-scroll sequence's axis once, from its first movement, so a
+            // vertical scroll that drifts sideways never pages.
+            const [dx, dy] = event.get_scroll_delta();
+            if (this._gridScrollHorizontal === null && (dx || dy))
+                this._gridScrollHorizontal = Math.abs(dx) > Math.abs(dy);
+            const horizontal = this._gridScrollHorizontal === true;
+            if (event.get_scroll_finish_flags() !== Clutter.ScrollFinishFlags.NONE)
+                this._gridScrollHorizontal = null;
+            return horizontal && this._canBeginGridSwipe();
+        });
+        this._gridScrollHorizontal = null;
+        // PanGesture accepts primary-button presses and touch. In capture it can
+        // claim a drag before an account's ClickGesture sees the release.
+        this._gridSwipe = new LoginGridSwipeTracker(gridActor, Clutter.Orientation.HORIZONTAL,
+            Shell.ActionMode.LOGIN_SCREEN,
+            {name: 'Andromeda login user pages', phase: Clutter.EventPhase.CAPTURE, allowScroll: true});
         this._gridSwipe.enabled = false;
-        this._gridSwipe.connectObject('begin', tracker => {
-            const page = this._gridPage;
-            const points = [page - 1, page, page + 1].filter(candidate => this._pages[candidate]?.length);
-            tracker.confirmSwipe((this._gridWidth || Main.layoutManager.primaryMonitor.width) * 0.5, points, page, page);
-        }, 'end', (_tracker, _duration, page) => this._changeGridPage(page), this);
+        const gridPan = this._gridSwipe._panGesture;
+        gridPan.max_n_points = 1;
+        gridPan.connectObject('may-recognize', pan => this._canPanGrid(pan), this);
+        const dragSettings = global.stage.get_context().get_settings();
+        const syncDragThreshold = () => {
+            gridPan.begin_threshold = Math.floor(dragSettings.dnd_drag_threshold * scale()) + 1;
+        };
+        syncDragThreshold();
+        dragSettings.connectObject('notify::dnd-drag-threshold', syncDragThreshold, this);
+        St.ThemeContext.get_for_stage(global.stage).connectObject('notify::scale-factor', syncDragThreshold, this);
+        this._gridSwipe.connectObject('begin', tracker => this._beginGridSwipe(tracker),
+            'update', (_tracker, progress) => this._updateGridSwipe(progress),
+            'end', (_tracker, duration, page) => this._endGridSwipe(duration, page), this);
 
         for (const name of ['_showUserList', '_hideUserListAskForUsernameAndBeginVerification',
             '_hideUserListAndBeginVerification', '_askForUsernameAndBeginVerification']) {
@@ -2271,6 +2417,7 @@ export class LoginScreen {
         this._wallpaper = this._sampleWallpaper = null;
         this._swipe.disconnectObject(this);
         this._swipe.enabled = false;
+        this._swipe._panGesture.disconnectObject(this);
         this.dialog.disconnect(this._swipeScrollId);
         this._swipeScrollId = 0;
         // Shell 51 connects touchpad events to the dialog, but destroy() only
@@ -2289,11 +2436,17 @@ export class LoginScreen {
         this._interface.disconnectObject(this);
         Main.layoutManager.disconnectObject(this);
         this._gridSwipe.disconnectObject(this);
+        this._gridSwipe._panGesture.disconnectObject(this);
         this._gridSwipe.enabled = false;
+        global.stage.get_context().get_settings().disconnectObject(this);
+        this.dialog.disconnect(this._gridSwipeScrollId);
+        this._gridSwipeScrollId = 0;
         this.dialog.disconnectObject(this._gridSwipe._touchpadGesture);
         this._gridSwipe.destroy();
         this._gridSwipe = null;
         this._pageSlide = null;
+        if (!dying)
+            this._grid.remove_transition('translation-x');
         if (dying) {
             const timeline = this._userTransition?.timeline;
             this._userTransition = this._usernameFade = null;
@@ -2348,18 +2501,26 @@ export class LoginScreen {
         const widget = item._userWidget;
         const avatar = widget._avatar;
         const stockLabel = widget._label;
-        const nameLabel = new LoginNameLabel({style_class: 'user-widget-label', x_expand: true});
+        const user = item.user;
+        const readName = () => user.is_loaded ? user.get_real_name() || user.get_user_name() : '';
+        const nameLabel = new LoginNameLabel({style_class: 'user-widget-label', x_expand: true, text: readName()});
         nameLabel.clutter_text.set({line_wrap: true, line_wrap_mode: Pango.WrapMode.WORD_CHAR,
             ellipsize: Pango.EllipsizeMode.END});
         const saved = {orientation: widget.orientation, style_class: widget.style_class,
             x_expand: item.x_expand, x_align: item.x_align, widgetAlign: widget.x_align,
             nameLabel, restoreLabelAccessible: holdStable(stockLabel)};
         this._items.set(item, saved);
-        const user = item.user;
         const syncName = () => {
-            nameLabel.text = user.is_loaded ? user.get_real_name() || user.get_user_name() : '';
+            const name = readName();
+            if (nameLabel.text !== name) {
+                nameLabel.text = name;
+                // The label measures Pango itself, so its ClutterText was never size-requested and
+                // that text's own relayout request stops there, leaving the label's cached height.
+                nameLabel.queue_relayout();
+                ensureGridItemStyle(item);
+                this._grid.queue_relayout(); // An unshown page can still change the shared row heights.
+            }
         };
-        syncName();
         user.connectObject('changed', () => {
             syncName();
             this.queueSync();
@@ -2383,15 +2544,28 @@ export class LoginScreen {
         // Center the ring inside the slot so narrower faces stay centered in wide slots.
         const index = widget.get_children().indexOf(avatar);
         widget.remove_child(avatar);
-        const ring = new St.Bin({style_class: 'andromeda-login-avatar-ring', child: avatar,
-            x_align: Clutter.ActorAlign.CENTER, style: `border-color: transparent;`});
-        ring.add_accessible_state(Atk.StateType.HORIZONTAL);
-        widget.insert_child_at_index(ring, index);
-        saved.ring = ring;
+        const frame = stable(new St.Widget({layout_manager: new Clutter.BinLayout(),
+            x_align: Clutter.ActorAlign.CENTER}));
+        const ring = stable(new St.Widget({style_class: 'andromeda-login-avatar-ring', opacity: 0,
+            x_expand: true, y_expand: true, style: `border-color: ${this._devicePalette.primary};`}));
+        const avatarBin = stable(new St.Bin({style_class: 'andromeda-login-avatar-inset', child: avatar}));
+        frame.add_child(ring);
+        frame.add_child(avatarBin);
+        widget.insert_child_at_index(frame, index);
+        let ringOpacity = 0;
         const syncRing = () => {
-            const color = item.hover || item.has_key_focus() ? this._devicePalette.primary : 'transparent';
-            setStyle(ring, `border-color: ${color};`);
+            const opacity = !this._pageSlide?.swipe && (item.hover || item.has_key_focus()) ? 255 : 0;
+            if (ringOpacity === opacity)
+                return;
+            ringOpacity = opacity;
+            if (motionEnabled()) {
+                easeActor(ring, {opacity, duration: 120}, opacity ? STANDARD_DECELERATE : STANDARD_ACCELERATE);
+            } else {
+                ring.remove_transition('opacity');
+                ring.opacity = opacity;
+            }
         };
+        Object.assign(saved, {frame, ring, avatarBin, syncRing});
         item.connectObject('notify::hover', () => {
             if (item.hover || this._sceneFocusItem === item)
                 this._sceneFocusItem = item.hover ? item : null;
@@ -2412,6 +2586,7 @@ export class LoginScreen {
             avatar._iconSize = 120;
             avatar.update();
         }
+        ensureGridItemStyle(item);
     }
 
     _dressPromptUser() {
@@ -2626,10 +2801,12 @@ export class LoginScreen {
         }
         this._syncPods();
         this._syncGrid();
+        const ringStyle = `border-color: ${this._devicePalette.primary};`;
+        for (const {ring} of this._items.values())
+            setStyle(ring, ringStyle);
         this._syncGreeterScene();
         this._prefetchGreeterScenes();
-        this._gridSwipe.enabled = this.page === 'users' && this._pages.length > 1 &&
-            !this._userTransition && !this._signingIn;
+        this._gridSwipe.enabled = this._gridSwipeAvailable();
         if (dialog._disableUserList)
             dialog._notListedButton.hide();
         if (!this._userTransition?.running)
@@ -2796,9 +2973,10 @@ export class LoginScreen {
         for (const [item, saved] of this._items) {
             const widget = item._userWidget;
             const avatar = widget._avatar;
-            saved.ring.child = null;
-            const index = widget.get_children().indexOf(saved.ring);
-            saved.ring.destroy();
+            saved.ring.remove_transition('opacity');
+            saved.avatarBin.child = null;
+            const index = widget.get_children().indexOf(saved.frame);
+            destroyFromStockParent(saved.frame);
             widget.insert_child_at_index(avatar, index);
             widget.orientation = saved.orientation;
             widget.style_class = saved.style_class;

@@ -59,11 +59,12 @@ const size = 96;
 const glyph = 64;
 const inset = (size - glyph) / 2;
 
-function raster(draw) {
+function raster(draw, glyphSize = glyph) {
     const surface = new Cairo.ImageSurface(Cairo.Format.ARGB32, size, size);
     const cr = new Cairo.Context(surface);
-    cr.translate(inset, inset);
-    cr.scale(glyph / 16, glyph / 16);
+    const offset = (size - glyphSize) / 2;
+    cr.translate(offset, offset);
+    cr.scale(glyphSize / 16, glyphSize / 16);
     cr.setSourceRGB(1, 1, 1);
     try {
         draw(cr);
@@ -174,6 +175,8 @@ try {
         const rests = [];
         for (const state of definition.states) {
             const variants = id === 'wifi' && state === 'on' ? wifiVariants : [definition.variant(state, null)];
+            if (id === 'dnd' && state === 'off')
+                variants.push('off-dot');
             for (const variant of variants) {
                 const rest = render(cr => definition.rest(cr, state, variant));
                 assert(rest.count > 0, `${id} ${state}/${variant} rest frame has ink`);
@@ -227,6 +230,34 @@ try {
     print('PASS: all Quick Settings transitions match both rest frames for every variant');
     if (Rsvg)
         print('PASS: all owned Quick Settings animation rests match their symbolic SVGs');
+
+    const dnd = ICON_MOTIONS.dnd;
+    const warning = {red: 35, green: 113, blue: 211, alpha: 255};
+    const withDot = raster(cr => dnd.rest(cr, 'off', 'off-dot', warning));
+    const plainBell = raster(cr => dnd.rest(cr, 'off', 'off'));
+    const at = (image, x, y) => image.pixel(inset + x * glyph / 16, inset + y * glyph / 16);
+    assert(at(withDot, 12.5, 3.5).join() === '35,113,211,255', 'the dot uses the theme warning color');
+    assert(at(withDot, 9.5, 4)[3] === 0 && at(plainBell, 9.5, 4)[3] === 255,
+        'the knock-out clears the bell beyond the warning dot');
+    if (Rsvg) {
+        const file = root.resolve_relative_path('icons/bell-dot-symbolic.svg');
+        const svg = Rsvg.Handle.new_from_gfile_sync(file, Rsvg.HandleFlags.FLAGS_NONE, null);
+        const viewport = new Rsvg.Rectangle({x: 0, y: 0, width: 16, height: 16});
+        for (const glyphSize of [16, 32]) {
+            const actual = raster(cr => {
+                cr.setSourceRGB(190 / 255, 190 / 255, 190 / 255);
+                dnd.rest(cr, 'off', 'off-dot');
+            }, glyphSize);
+            const expected = raster(cr => assert(svg.render_document(cr, viewport), 'bell-dot SVG renders'), glyphSize);
+            for (let y = 0; y < size; y++) {
+                for (let x = 0; x < size; x++) {
+                    assert(actual.pixel(x, y).join() === expected.pixel(x, y).join(),
+                        `bell-dot rest matches the SVG at ${glyphSize}px (${x}, ${y})`);
+                }
+            }
+        }
+    }
+    print('PASS: bell-dot warning color and knock-out geometry');
 
     const wifi = ICON_MOTIONS.wifi;
     const samples = [3, 7, 12];
@@ -383,7 +414,7 @@ class Icon extends Actor {
     is_in_clone_paint() { return false; }
     get_theme_node() {
         const color = this.foregroundColor ?? {red: 255, green: 255, blue: 255, alpha: 255};
-        return {get_length: () => 16, get_foreground_color: () => color};
+        return {get_length: () => 16, get_foreground_color: () => color, get_icon_colors: () => ({warning: color})};
     }
 
     load(opacity) {
@@ -739,6 +770,40 @@ print('PASS: companion discovery, bar motion, pass-through, overflow, reduced mo
         return record;
     };
     const box = new Actor({translation_y: 0, queue_relayout() {}});
+
+    const bellButton = new Actor();
+    const bell = new Icon({gicon: feature._getIcon('bell-off-symbolic')});
+    bellButton.add_child(bell);
+    const notificationState = {_icon: bell, _panel: bellButton, _notificationSettings: new Signals(), dnd: true,
+        unseenDot: true};
+    const [bellBinding] = topBarIconBindings({}, new Map([['notifications', notificationState]]));
+    const bellRecord = watch(bellBinding);
+    const {view: bellView} = bellRecord;
+    feature._syncTopBarIcon(bellRecord, true);
+    notificationState.dnd = false;
+    bell.gicon = feature._getIcon('bell-dot-symbolic');
+    feature._syncTopBarIcon(bellRecord, true);
+    assert(bellView.frame?.toVariant === 'off-dot', 'turning DND off captures the unseen dot');
+    assert(bell.load(255).opacity === 0, 'a stock bell-dot texture loaded during the motion stays hidden');
+
+    notificationState.unseenDot = false;
+    bell.gicon = feature._getIcon('bell-symbolic');
+    feature._syncTopBarIcon(bellRecord, true);
+    assert(bellView.frame.toVariant === 'off-dot' && bellView.frame.targetIcon.equal(bell.gicon),
+        'opening the tray changes the handoff icon while the drawn dot grows');
+    const plainTexture = bell.load(255);
+    bellView.timeline.emit('completed');
+    feature._syncTopBarIcon(bellRecord, true);
+    assert(!bellView.frame && plainTexture.opacity === 255, 'the handoff shows the latest stock bell texture');
+
+    notificationState.unseenDot = true;
+    bell.gicon = feature._getIcon('bell-dot-symbolic');
+    notificationState.dnd = true;
+    bell.gicon = feature._getIcon('bell-off-symbolic');
+    feature._syncTopBarIcon(bellRecord, true);
+    assert(bellView.frame?.fromVariant === 'off-dot', 'turning DND on samples unseen state even within the same sync');
+    feature._dropTopBarIcon(bellRecord);
+    feature._topBarRecords.delete(bell);
 
     const night = new Icon({icon_name: 'night-light-symbolic'});
     box.add_child(night);

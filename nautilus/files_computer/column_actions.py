@@ -9,6 +9,8 @@ from .column_operations import ClipboardWrite, SelectionMirror, stock_item_file,
 from .item_menu import place_item_menu
 
 _GROUP = 'andromeda-column'
+_RENAME_MIN_CHARS = 32
+_RENAME_MAX_CHARS = 48
 _SHORTCUTS = {
     '<Control>v': 'paste',
     '<Control><Shift>n': 'new-folder',
@@ -321,7 +323,10 @@ class ColumnActions:
         self.popup_column = column
         popover = Gtk.Popover()
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        entry = Gtk.Entry(text=info.get_display_name() or info.get_name(), placeholder_text='New name')
+        text = info.get_display_name() or info.get_name()
+        # Size to the name in characters (Large Text grows it); GTK's default entry cut long names short.
+        chars = max(_RENAME_MIN_CHARS, min(len(text) + 2, _RENAME_MAX_CHARS))
+        entry = Gtk.Entry(text=text, placeholder_text='New name', width_chars=chars, max_width_chars=chars)
         button = Gtk.Button(label='Rename')
         button.add_css_class('suggested-action')
         content.append(entry)

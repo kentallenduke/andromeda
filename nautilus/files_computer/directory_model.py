@@ -14,9 +14,9 @@ _REMOVED = (Gio.FileMonitorEvent.DELETED, Gio.FileMonitorEvent.MOVED_OUT)
 
 
 class DirectoryModel:
-    def __init__(self, directory, attributes, priority, changed):
+    def __init__(self, directory, attributes, priority, changed, renamed=None):
         self.directory, self.attributes, self.priority = directory, attributes, priority
-        self.changed = changed
+        self.changed, self.renamed = changed, renamed
         self.store = Gio.ListStore(item_type=Gio.FileInfo)
         self.signals = Signals()
         self.cancellable = Gio.Cancellable()
@@ -91,18 +91,24 @@ class DirectoryModel:
     def _monitor_changed(self, _monitor, file, other, event):
         # The monitor also reports the folder itself, for example when it is removed.
         if event == Gio.FileMonitorEvent.RENAMED:
-            if file.has_parent(self.directory):
+            from_here = file.has_parent(self.directory)
+            to_here = other is not None and other.has_parent(self.directory)
+            if from_here and to_here and self.renamed is not None:
+                self.renamed(file.get_basename(), other.get_basename())
+            if from_here:
                 self._remove(file.get_basename())
-            if other is not None and other.has_parent(self.directory):
-                self._query(other)
+            if to_here:
+                self._query(other, renamed=from_here)
         elif file.has_parent(self.directory):
             if event in _QUERIED:
                 self._query(file)
             elif event in _REMOVED:
                 self._remove(file.get_basename())
 
-    def _query(self, file):
-        token = self.queries[file.get_basename()] = object()
+    def _query(self, file, *, renamed=False):
+        name = file.get_basename()
+        previous = self.queries.get(name)
+        token = self.queries[name] = object(), renamed or (previous is not None and previous[1])
         file.query_info_async(self.attributes, Gio.FileQueryInfoFlags.NONE, self.priority,
                               self.cancellable, self._queried, token)
 
@@ -116,23 +122,29 @@ class DirectoryModel:
             info = file.query_info_finish(result)
         except GLib.Error:
             # The file is already gone, or unreadable; its removal arrives as its own event.
-            return
-        self.removed.discard(name)
-        position = self._position(name)
-        self.infos[name] = info
-        if position is None:
-            self.store.append(info)
+            pass
         else:
-            self.store.splice(position, 1, [info])
+            self.removed.discard(name)
+            position = self._position(name)
+            self.infos[name] = info
+            if position is None:
+                self.store.append(info)
+            else:
+                self.store.splice(position, 1, [info])
+        if token[1]:
+            # A filtered-out replacement may not produce any visible model changes.
+            self.changed()
 
     def _remove(self, name):
-        self.queries.pop(name, None)
+        token = self.queries.pop(name, None)
         if self.loading:
             self.removed.add(name)
         position = self._position(name)
         if position is not None:
             del self.infos[name]
             self.store.remove(position)
+        elif token is not None and token[1]:
+            self.changed()
 
     def _position(self, name):
         info = self.infos.get(name)

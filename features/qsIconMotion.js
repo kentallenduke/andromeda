@@ -103,7 +103,7 @@ class IconMotionArea extends St.DrawingArea {
     }
 });
 
-function paintMotionArea(area, definition, frame, color, center) {
+function paintMotionArea(area, definition, frame, color, warning, center) {
     const cr = area.get_context();
     try {
         if (!frame)
@@ -119,7 +119,7 @@ function paintMotionArea(area, definition, frame, color, center) {
         }
         const {red, green, blue, alpha} = color;
         cr.setSourceRGBA(red / 255, green / 255, blue / 255, alpha / 255);
-        paintIconFrame(cr, definition, frame);
+        paintIconFrame(cr, definition, frame, warning);
     } finally {
         cr.$dispose();
     }
@@ -273,7 +273,9 @@ class IconOverlay {
         const frame = this.icon ? this.frame : null;
         if (frame && this.captureFrames)
             this.paintedFrame = {...frame, opacity: this.area.opacity};
-        paintMotionArea(this.area, this.definition, frame, frame && this.icon.get_theme_node().get_foreground_color());
+        const node = frame ? this.icon.get_theme_node() : null;
+        paintMotionArea(this.area, this.definition, frame,
+            node?.get_foreground_color(), node?.get_icon_colors().warning);
     }
 
     stop(restore = true) {
@@ -655,7 +657,8 @@ export class QSIconMotionFeature {
         const mapped = icon.mapped && !icon.is_in_clone_paint();
         const visible = mapped && icon.get_paint_opacity() > 0;
         const to = record.read(record.source, record.stockName);
-        const variant = to === null ? null : view.definition.variant(to, record.stockName);
+        const unseenDot = record.readUnseenDot?.();
+        const variant = to === null ? null : view.definition.variant(to, record.stockName, unseenDot);
         const changed = from !== to;
         if (kind === 'status') {
             // Visibility owns the transition. In particular, Night Light's
@@ -678,7 +681,7 @@ export class QSIconMotionFeature {
             const targetIcon = this._setTopBarIcon(record, to, variant);
             const row = this._panel._indicators;
             const canPlayHere = canPlay && (id !== 'wifi' || row.opacity === 255 && row.translation_x === 0) &&
-                (id !== 'focus' || !Main.layoutManager.primaryMonitor?.inFullscreen);
+                (id !== 'focus' && id !== 'dnd' || !Main.layoutManager.primaryMonitor?.inFullscreen);
             // The departure later needs the in-flight drawing if the owner hid the Focus chip.
             const departing = kind === 'chip' && !mapped &&
                 this._extension._features.get('panel-overflow')?.hasFocusDeparture(record.container);
@@ -686,10 +689,13 @@ export class QSIconMotionFeature {
                 if (changed || !canPlayHere || !visible || variant === null || view.interrupted)
                     view.stop();
                 if (changed && canPlayHere && visible && record.wasMapped && !view.interrupted &&
-                    fromVariant != null && variant != null)
-                    view.play(from, to, fromVariant, variant, targetIcon);
-                else if (fromVariant !== variant || id === 'dnd' && view.frame?.targetIcon !== targetIcon)
-                    view.updateTarget(variant, targetIcon);
+                    fromVariant != null && variant != null) {
+                    const startVariant = id === 'dnd' ? view.definition.variant(from, record.stockName, unseenDot) : fromVariant;
+                    view.play(from, to, startVariant, variant, targetIcon);
+                } else if (fromVariant !== variant || id === 'dnd' && view.frame?.targetIcon !== targetIcon) {
+                    // The bell drawing keeps its starting variants even if the tray changes the handoff icon.
+                    view.updateTarget(id === 'dnd' ? view.frame?.toVariant : variant, targetIcon);
+                }
             }
             if (mapped && visible)
                 record.shown = to;
@@ -832,7 +838,9 @@ export class QSIconMotionFeature {
             return null;
         let frame = displayed;
         const {uiGroup, panelBox} = Main.layoutManager;
-        const color = icon.get_theme_node().get_foreground_color();
+        const node = icon.get_theme_node();
+        const color = node.get_foreground_color();
+        const warning = node.get_icon_colors().warning;
         const {center} = bounds;
         let fixedBounds;
         if (!slotBox) {
@@ -847,7 +855,7 @@ export class QSIconMotionFeature {
             ...fixedBounds}));
         const leave = record.leave = {area, holding: false, to};
         let timeline;
-        area.connectObject('repaint', () => paintMotionArea(area, definition, frame, color, center),
+        area.connectObject('repaint', () => paintMotionArea(area, definition, frame, color, warning, center),
             'destroy', () => {
                 stopMotionTimeline(timeline, leave);
                 leave.area = null;

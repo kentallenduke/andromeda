@@ -171,7 +171,7 @@ export class ClipboardFeature {
         this._clipboard = St.Clipboard.get_default();
         this._keyboard = global.stage.context.get_backend().get_default_seat()
             .create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
-        this._panel = new PanelMenu.Button(0.0, 'Clipboard');
+        this._panel = new PanelMenu.Button(0.5, 'Clipboard');
         this._panel.accessible_name = 'Clipboard';
         this._panel.add_style_class_name('chromeos-clipboard-button');
         this._panel.add_style_class_name('chromeos-compact-button');

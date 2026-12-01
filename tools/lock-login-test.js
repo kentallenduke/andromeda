@@ -76,8 +76,10 @@ class GlideTimeline {
     start() {}
     stop() {}
 }
+const gestureSettings = {disconnectObject() {}};
 const paintStage = {connect(_signal, callback) { paints.set(++sourceId, callback); return sourceId; },
-    disconnect(id) { paints.delete(id); }, queue_redraw() {}};
+    disconnect(id) { paints.delete(id); }, queue_redraw() {},
+    get_context: () => ({get_settings: () => gestureSettings})};
 const idleApi = {PRIORITY_DEFAULT_IDLE: 0, PRIORITY_HIGH_IDLE: 0, PRIORITY_DEFAULT: 0, SOURCE_REMOVE: false,
     get_monotonic_time: () => 0,
     timeout_add(_priority, ms, callback) { callback.delay = ms; idles.set(++sourceId, callback); return sourceId; },
@@ -2436,6 +2438,11 @@ print('Other user: hidden-entry wait and immediate cleanup for button, choice li
         dialog._startSession = () => 'patched';
         dialog._greeter = handoff && {call_start_session_when_ready() { attempts++; return handoff(); }};
         const login = new LoginScreen(dialog, {});
+        const gestureDisconnects = [];
+        dialog.disconnect = id => gestureDisconnects.push(id);
+        const swipe = id => ({...actor(), _panGesture: {
+            disconnectObject(owner) { if (owner === login) gestureDisconnects.push(id); },
+        }});
         const timeline = {disconnectObject() {}, stop() { stopped++; }};
         Object.assign(login, {_enabled: true, _powerSaver: actor(), _themeContext: actor(),
             _injections: {clear() { restored = true; }},
@@ -2449,7 +2456,9 @@ print('Other user: hidden-entry wait and immediate cleanup for button, choice li
             _bannerStyle: 'font-weight: bold;', _bannerMotion: {opacity: 109, visible: true},
             theme: {palette: {}}, _sceneBlurEffects: () => [], _prefetchGreeterScenes() {},
             _scenes: {clear() {}}, _loginSettings: actor(), _focus: actor(), _clock: {...actor(), run_dispose() {}},
-            _interface: actor(), _swipe: actor(), _gridSwipe: actor(), _progress: actor(), _sheetTint: actor(),
+            _interface: actor(), _swipe: swipe('curtain pan'), _gridSwipe: swipe('grid pan'),
+            _swipeScrollId: 1, _gridSwipeScrollId: 2, _grid: {...actor(), remove_transition() {}},
+            _progress: actor(), _sheetTint: actor(),
             _sheetDim: actor(), _curtain: {large: actor(), lockIcon: actor()},
             _userTransition: {timeline, faded: [], bouncerActors: []}, _signInTimeline: timeline,
             _sceneChange: {timeline}, _preparedScene: {}, sync() {}});
@@ -2464,6 +2473,8 @@ print('Other user: hidden-entry wait and immediate cleanup for button, choice li
         assert(restored && dialog._startSession === stock && stopped === 3 && !paints.size && !idles.size &&
             !login._pendingSession && !login._pendingSessionWatchdog && !await warmPaint,
         `${label} must restore methods, stop timelines and disconnect all stage work`);
+        assert(['curtain pan', 'grid pan', 1, 2].every(id => gestureDisconnects.includes(id)),
+            `${label} must disconnect both pan guards and scroll handlers`);
         assert(attempts === Number(!dying) && handoffErrors.length === errors + Number(!dying),
             `${label} must skip or contain the handoff`);
         assert(backdropDestroys === Number(!dying), `${label} must leave the fallback layer to a dying dialog`);

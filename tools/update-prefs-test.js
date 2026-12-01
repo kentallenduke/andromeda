@@ -1,4 +1,4 @@
-// Display-free checks for the preferences subprocess contracts.
+// Display-free checks for updater preferences.
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
@@ -50,6 +50,7 @@ const root = GLib.dir_make_tmp('andromeda-update-prefs-test-XXXXXX');
 const worker = `${root}/worker`;
 const argv = `${root}/argv`;
 GLib.setenv('ANDROMEDA_UPDATE_TESTING', '1', true);
+GLib.setenv('ANDROMEDA_UPDATE_FORCE_RECEIVE', '1', true);
 GLib.setenv('ANDROMEDA_UPDATE_WORKER', worker, true);
 GLib.setenv('ANDROMEDA_UPDATE_STATE_DIR', root, true);
 try {
@@ -66,9 +67,60 @@ try {
             `About sends the displayed target for ${action}`);
         assert(prefs.rendered === head && prefs.pending === null && prefs.error, 'Refusal refreshes the target for review');
     }
+
+    GLib.file_set_contents(`${root}/build-info.json`, JSON.stringify({commit: head}));
+    GLib.file_set_contents(`${root}/metadata.json`, JSON.stringify({'version-name': '1.0 Beta 4.1'}));
+    const updates = Object.assign(Object.create(UpdatesPreferences.prototype), {
+        path: root, metadata: {'version-name': '1.0 Beta 4'}, cancel: new Gio.Cancellable(),
+        rows: [], signals: [], group: {add() {}, remove() {}},
+        settings: {get_boolean: () => false, get_string: () => 'stable', connect() {}, disconnect() {}},
+        _build() {
+            const widget = {};
+            return {widget, sync: data => Object.assign(widget, data)};
+        },
+    });
+    const busGet = Gio.bus_get;
+    const busGetFinish = Gio.bus_get_finish;
+    Gio.bus_get = (_type, _cancellable, callback) => callback(null, {
+        call(_name, _path, _iface, method, ...args) {
+            assert(method === 'GetRunningBuild', 'Preferences request the running build from Shell');
+            args.at(-1)(this, new GLib.Variant('(ss)', [old, '1.0 Beta 4']));
+        },
+        call_finish: result => result,
+    });
+    Gio.bus_get_finish = result => result;
+    try {
+        await updates._open();
+        const subtitle = id => updates.rows.find(row => row.id === id)?.widget.subtitle;
+        assert(subtitle('running') === `1.0 Beta 4 · ${old.slice(0, 7)}`, 'Running now shows the running build');
+        assert(subtitle('installed') === `1.0 Beta 4.1 · ${head.slice(0, 7)}`,
+            'After you log out shows the version installed before Preferences opened');
+
+        const waitForInstalled = async (expected, message) => {
+            const deadline = GLib.get_monotonic_time() + 3 * GLib.USEC_PER_SEC;
+            while (subtitle('installed') !== expected && GLib.get_monotonic_time() < deadline)
+                await new Promise(resolve => GLib.timeout_add_once(GLib.PRIORITY_DEFAULT, 10, resolve));
+            assert(subtitle('installed') === expected, message);
+        };
+        const next = 'c'.repeat(40);
+        GLib.file_set_contents(`${root}/build-info.json`, JSON.stringify({commit: next}));
+        await waitForInstalled(`1.0 Beta 4.1 · ${next.slice(0, 7)}`,
+            'After you log out shows the new commit before metadata is installed');
+        GLib.file_set_contents(`${root}/metadata.json`, JSON.stringify({'version-name': '1.0 Beta 4.2'}));
+        await waitForInstalled(`1.0 Beta 4.2 · ${next.slice(0, 7)}`,
+            'After you log out updates the version name when metadata arrives for the same commit');
+    } finally {
+        Gio.bus_get = busGet;
+        Gio.bus_get_finish = busGetFinish;
+        updates.destroy();
+    }
 } finally {
+    GLib.unlink(`${root}/metadata.json`);
+    GLib.unlink(`${root}/build-info.json`);
     GLib.unlink(argv);
     GLib.unlink(worker);
     GLib.rmdir(root);
 }
 print('PASS: preferences validate branches, parse publishing output, and dispatch the reviewed update');
+print('PASS: preferences show the distinct running and installed versions on open');
+print('PASS: preferences refresh the installed version name when metadata arrives after the commit');

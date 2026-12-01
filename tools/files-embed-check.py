@@ -2062,9 +2062,13 @@ class _Check:
         yield 'single-click Back leaves the parent column unselected without reopening its child', lambda: (
             _loaded(slot, base.as_uri()) and _column_frames(page) == initial and not selection(views()[-1]))
         self._action(slot, ui.FORWARD)
-        yield 'Forward rebuilds one column rooted at the folder outside the current chain', lambda: (
-            _loaded(slot, nested.as_uri()) and chain_uris() == (nested.as_uri(),)
-            and _column_frames(page)[0] != initial[0] and focused(views()[-1])), focus_details
+        yield 'Forward restores the chain and parent focus from before Back', lambda: (
+            _loaded(slot, nested.as_uri()) and chain_uris() == (base.as_uri(), nested.as_uri())
+            and focused(views()[0]) and selection(views()[0]) == [nested.name]), focus_details
+        # Leave through Columns so ShowItems can open the fixture with a single column later.
+        views()[0].get_model().unselect_all()
+        yield 'clearing the path selection returns to the parent folder', lambda: (
+            _loaded(slot, base.as_uri()) and chain_uris() == (base.as_uri(),)), focus_details
         yield from self._settle()
         pathbar_jump(sibling)
         yield ('the pathbar jump reaches the slot', lambda: _uri(slot) == sibling.as_uri(),
@@ -2561,6 +2565,88 @@ class _Check:
         slot.set_property(ui.SEARCH_VISIBLE, False)
         yield 'closing Search Everywhere restores the Columns state', search_restored, search_details
 
+        recent_uri = 'recent:///'
+
+        def recent_open():
+            return (_loaded(slot, recent_uri) and _visible(slot) == stock and stock.get_mapped()
+                    and not _column_frames(page))
+
+        self._action(slot, ui.OPEN_LOCATION, GLib.Variant('s', recent_uri))
+        yield 'Recent suspends Columns and shows the stock view', recent_open, search_details
+        self._action(slot, ui.BACK)
+        yield 'Back from Recent restores the Columns state', search_restored, search_details
+        self._action(slot, ui.FORWARD)
+        yield 'Forward returns to the stock Recent view', recent_open, search_details
+        self._action(slot, ui.BACK)
+        yield 'Back from Recent restores the Columns state again', search_restored, search_details
+
+        yield 'Downloads is available for the Columns history check', downloads_listed, search_details
+        if not downloads_row.activate():
+            raise RuntimeError(f'could not activate the Downloads sidebar row\n{search_details()}')
+        yield 'the Downloads sidebar jump opens one column', lambda: (
+            search_column_ready(downloads, 'fixture', (downloads_uri,))), search_details
+        self._action(slot, ui.BACK)
+        yield 'Back from Downloads restores the Columns state', search_restored, search_details
+        self._action(slot, ui.FORWARD)
+        yield 'Forward restores the single Downloads column', lambda: (
+            search_column_ready(downloads, 'fixture', (downloads_uri,))), search_details
+        self._action(slot, ui.BACK)
+        yield 'Back from Downloads restores the Columns state again', search_restored, search_details
+
+        def rename(path, new_name):
+            # Rename as the Columns popover does. Files follows only its own renames: one made
+            # outside it never reaches the slot unless another view lists the parent folder.
+            uri = Gio.File.new_for_path(str(path)).get_uri()
+            bus.call(self.app.get_application_id(), '/org/gnome/Nautilus/FileOperations2',
+                     'org.gnome.Nautilus.FileOperations2', 'RenameURI',
+                     GLib.Variant('(ssa{sv})', (uri, new_name, {})), None, Gio.DBusCallFlags.NONE, -1, None, None)
+            return path.with_name(new_name)
+
+        def renamed_state(middle, deepest, name):
+            chain = tuple(folder.as_uri() for folder in (search_root, middle, deepest))
+            offset = max(adjustment.get_lower(), min(saved_offset, scroll_limit()))
+            lists = views()
+            return (chain_uris() == chain and len(lists) == len(chain)
+                    and selection(lists[0]) == [middle.name] and selection(lists[1]) == [deepest.name]
+                    and preview_selected(lists[-1], name, deepest, len(chain)) and text_visible()
+                    and focused(lists[saved_active]) and adjustment.get_value() == offset)
+
+        widths = tuple(frame.width_chars for frame in _column_frames(page))
+        first_view = views()[0]
+        renamed_base = rename(base, f'{base.name}-renamed')
+        renamed_nested = renamed_base / nested.name
+        yield 'renaming the middle folder keeps the Columns state', lambda: (
+            renamed_state(renamed_base, renamed_nested, PREVIEW_NAME) and views()[0] == first_view
+            and tuple(frame.width_chars for frame in _column_frames(page)) == widths), search_details
+
+        middle_view = views()[1]
+        renamed_nested = rename(renamed_nested, f'{nested.name}-renamed')
+        yield 'renaming the deepest folder keeps the Columns state', lambda: (
+            renamed_state(renamed_base, renamed_nested, PREVIEW_NAME) and views()[:2] == (first_view, middle_view)
+            and tuple(frame.width_chars for frame in _column_frames(page)) == widths), search_details
+
+        renamed_file = rename(renamed_nested / PREVIEW_NAME, f'renamed {PREVIEW_NAME}')
+        yield 'renaming the selected file keeps it selected and previewed', lambda: (
+            renamed_state(renamed_base, renamed_nested, renamed_file.name)), search_details
+
+        for _ in range(2):
+            self._action(slot, ui.FORWARD)
+            yield 'Forward from the renamed chain still opens Downloads', lambda: (
+                search_column_ready(downloads, 'fixture', (downloads_uri,))), search_details
+            self._action(slot, ui.BACK)
+            yield 'Back from Downloads restores the renamed chain and file', lambda: (
+                renamed_state(renamed_base, renamed_nested, renamed_file.name)), search_details
+
+        rename(renamed_file, PREVIEW_NAME)
+        yield 'restoring the file name keeps it selected', lambda: (
+            renamed_state(renamed_base, renamed_nested, PREVIEW_NAME)), search_details
+        renamed_nested = rename(renamed_nested, nested.name)
+        yield 'restoring the deepest folder name keeps the three columns', lambda: (
+            renamed_state(renamed_base, renamed_nested, PREVIEW_NAME)), search_details
+        rename(renamed_base, base.name)
+        yield 'restoring the middle folder name restores the original Columns state', lambda: (
+            renamed_state(base, nested, PREVIEW_NAME) and search_restored()), search_details
+
         self._action(slot, ui.FOCUS_SEARCH)
         yield 'folder search opens before the Downloads sidebar jump', lambda: (
             folder_search_open() and downloads_listed()), search_details
@@ -2572,9 +2658,9 @@ class _Check:
         self.settings.set(columns.WIDTH_KEY, default_width)
 
         self._action(slot, ui.OPEN_LOCATION, GLib.Variant('s', nested.as_uri()))
-        yield 'returning to the fixture leaves Columns ready for mode switches', lambda: (
-            _loaded(slot, nested.as_uri()) and _visible(slot) == page and len(views()) == 1
-            and focused(views()[-1])), focus_details
+        yield 'returning to the fixture through its history entry restores the Columns chain', lambda: (
+            _loaded(slot, nested.as_uri()) and _visible(slot) == page and chain_uris() == saved_chain
+            and len(views()) == len(saved_chain) and focused(views()[saved_active])), focus_details
 
         def restored():
             return (_visible(slot) == stock and tuple(ui.children(stack)) == original_children

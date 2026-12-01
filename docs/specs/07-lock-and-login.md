@@ -1183,3 +1183,97 @@ the grid dirty and queue a relayout; remove the class in disable next to `androm
   at most 2 lines per name, the name label width equals the slot, the label shows the real name (never the login-name
   fallback), A2 centering within 1 px with mixed row heights, large-mode gaps/arrow/dot positions from the table, the
   password-step name not ellipsized for the test set, the accessible name equals the real name. Repeat with Large Text.
+
+## *Rev 36* Page buttons stay put; the hover ring fades (user request 2026-12-01)
+User, with a screencast of the 20-user nested login screen: "the paginated buttons shift, this should be fixed. Also do a
+quick fade in and fade out for the ring that goes around the user account when hovered over." Cause of the shift: each
+page's block is centered on its own height (Rev 34 A2), and Rev 35's two-line and tall-script names make pages differ in
+height, so on a page change the dots jumped ~17 px and the avatar rows ~18 px.
+Amends Rev 34 A2/A4 for grids with more than one page; a single-page grid is unchanged.
+
+### A. One layout for all pages (`lib/loginGrid.js`, `features/loginScreen.js` `_allocateGrid` / `_allocateSelection`)
+1. With more than one page, compute one shared geometry from every page's items (all grid children, measured at the
+   slot width as today): row count = the most rows any page has (2 when any page is full); row i height = the tallest
+   item in row i on any page; block width = the widest row on any page; the shared block is centered on the monitor
+   (A2's 1 px rule now applies to the shared block).
+2. Every page with that many rows lays its rows on the shared row tops (identical y on every page); each row is still
+   centered horizontally on its own. A page with fewer rows (a short last page) centers its rows vertically within the
+   shared block.
+3. The page arrows are vertically centered on the shared block and placed from its width; the dots sit the Rev 35
+   distance (24 sheet / 40 large) below the shared block's bottom. Arrows, dots and row tops don't move between pages,
+   during a page slide, or when a page change changes which names are on screen.
+4. Recompute the shared geometry when items are added, removed or repacked, when a name or its height changes, on a
+   text-scale or monitor/scale change, and on the wide toggle; never from `notify::width`/allocation callbacks of the
+   items (measure inside the grid's own allocate as today). Measured heights must not depend on which page is mapped:
+   before measuring, `ensure_style()` every grid item (and its user widget) outside allocation, in `_syncGrid` and
+   whenever an item is added or its name changes, so unmapped pages get their CSS spacing and fonts resolved (probe at
+   2560x1600 scale 1: dots moved 632 -> 625 and rows 161 -> 167 on the first visit to page 2).
+5. `loginGridGeometry` gets the shared row heights (or a helper `loginSharedRows(pagesHeights, columns)`) so the unit
+   test covers it: two pages with different item heights produce identical row tops and identical dots/arrow y.
+
+### B. Hover/focus ring fades (`features/loginScreen.js` `_dressItem`, `stylesheet.css`)
+1. The ring is a separate layer that is always painted in `this._devicePalette.primary` (3 px border, same radius and
+   2 px gap around the avatar as `.andromeda-login-avatar-ring` today) and fades by opacity, not by restyling its
+   border color: St cuts a CSS `transition-duration` short on any restyle (AGENTS.md), so no CSS transition.
+2. Fade in when the item gains hover or key focus: opacity 0 -> 255, 120 ms, `STANDARD_DECELERATE`. Fade out when it has
+   neither: 255 -> 0, 120 ms, `STANDARD_ACCELERATE`. A reversal mid-fade eases from the current opacity. Reduced motion
+   or animations off (`motionEnabled()` false): instant.
+3. The ring layer has `x_expand`/`y_expand` true so BinLayout gives it the frame's full size (the padded avatar), not
+   its 6x6 border-only preferred size. Structure: replace the `St.Bin` ring with a plain `St.Widget` (BinLayout) holding the ring layer and the avatar (the
+   avatar keeps its exact position and size; the Rev 34 B clone still clones the avatar only). Give hidden/non-reactive
+   containers a persistent accessible state (AGENTS.md). Restore the stock avatar parenting in undress as today.
+4. A palette change (per-user colors, light/dark) restyles the ring layer's color without restarting a running fade.
+   During the Rev 34 B glide and page slides the ring follows the item's own fade as today.
+
+### Tests and probe
+- Unit (`tools/login-grid-test.js`): A5 above; a short last page centered inside the shared block.
+- Probe (`loginGridRev34` step, gdm, 14+ fake users with the Rev 35 long and tall-script names, scales 1, 1.667, 2, LT):
+  dots and both arrows have the same allocation on page 1 and page 2 (within 0 px) and on every frame of the slide;
+  row-1 avatar y is identical on both full pages; ring layer opacity reaches 255 within 200 ms of key focus and 0 within
+  200 ms of losing it, with intermediate values seen when motion is on.
+
+## *Rev 37* Drag or swipe between user pages (user request 2026-12-01)
+User: "allow swiping or mouse drag to cycle between pages." Rev 34 A4 lists swipe, but the horizontal `_gridSwipe`
+(`SwipeTracker`, `allowScroll: false`) only handles `begin`/`end`: nothing follows the finger, two-finger touchpad
+scrolling is off, and a mouse drag doesn't page in practice. Applies to the users page with more than one page.
+
+### A. Inputs (`features/loginScreen.js`, `_gridSwipe`)
+1. Touchscreen: one-finger horizontal drag. Mouse: left-button drag starting anywhere on the users page, including on an
+   account or between accounts (not on the page arrows, the Other user button or the top bar). Touchpad: two-finger
+   horizontal scroll (turn on `allowScroll`, horizontal orientation only) and the stock 3/4-finger swipe. Arrows,
+   PgUp/PgDn, arrow keys past the page edge and Rev 34 A4's other paths stay.
+2. A drag starts once the pointer or finger moves past the platform drag threshold
+   (`global.stage.get_context().get_settings().dnd_drag_threshold`, scaled as stock code does) and its horizontal
+   distance exceeds its vertical one. Vertical drags keep today's curtain swipe (swipe down = back to the curtain).
+   Two-finger vertical scrolling does nothing on the users page.
+3. If the mouse drag must be handled outside `SwipeTracker` (if `Clutter.PanGesture` doesn't take pointer drags here),
+   use a `Clutter.PanGesture`/press-motion-release path on the users page that feeds the same `update`/`end`
+   handling. Never add a stage event filter with a stage argument (AGENTS.md: pass `null`); prefer actor gestures.
+
+### B. Follow and snap
+1. While dragging, the grid's `translation_x` follows the pointer/finger 1:1 (mirrored in RTL), showing the neighbor
+   page sliding in from that side exactly as the Rev 34 A4 slide lays it out. Arrows, dots and row tops stay put (Rev
+   36). No drag past the first or last page: the tracker's points are only the existing neighbor pages.
+2. Release: `SwipeTracker`'s own decision (distance past half a page or a flick) picks the target page; ease
+   `translation_x` to it over the `end` signal's duration (clamped 150-250 ms), `EMPHASIZED_DECELERATE`, then commit
+   the page (dots, focus, prefetch) exactly as `_changeGridPage` does at the end of its slide. Cancel (no page change)
+   eases back to 0 the same way. Reduced motion or animations off: the drag still follows 1:1; release snaps at once.
+3. A drag that started on an account never activates it, its hover ring fades out when the drag starts, and keyboard
+   focus moves to the new page's edge item as `_changeGridPage` does. A press and release under the drag threshold is
+   still a normal click (selects the account, runs Rev 34 B).
+4. Inputs during a running slide, the B glide or sign-in are ignored as today (`_pageSlide`, `_userTransition`,
+   `_signingIn`); a new drag may grab a release snap that is still easing, continuing from its current translation.
+
+### Known limits (review 2026-12-01, same as stock SwipeTracker behavior)
+- A 3-finger touchpad swipe that libinput cancels (a 4th finger lands) commits like an end, as in the overview.
+- Overlapping inputs (a touchpad swipe during a held mouse drag, a second touchscreen finger during a drag) are not
+  separated per input sequence.
+- An RTL grid inside an LTR Shell (only the probe's direction override) maps drag deltas with the Shell's direction.
+
+### Tests and probe
+- Unit: the drag-to-page decision helper (if extracted) for LTR/RTL, first/last page, cancel.
+- Probe (`loginGridRev34`, gdm, 14+ fake users, scales 1, 1.667, 2): a virtual-pointer left-button drag from an account
+  leftwards by 60% of the page width changes to page 2 and doesn't open that account; a 20% drag snaps back; a short
+  press-release on an account still opens it; during the drag the grid's `translation_x` tracks the pointer within
+  2 px; arrows and dots stay put on every frame; touchpad two-finger horizontal scroll (synthesized smooth scroll
+  events) changes page.

@@ -10,7 +10,7 @@ function assert(condition, message) {
 
 const indicator = () => ({_indicator: {}, quickSettingsItems: [{checked: false}]});
 const mapped = () => ({_icon: {}, _panel: {}, _tile: {checked: false}});
-const notifications = {...mapped(), _notificationSettings: {}, dnd: false};
+const notifications = {...mapped(), _notificationSettings: {}, dnd: false, unseenDot: false};
 const focus = {...mapped(), model: {state: 'inactive'}};
 const keep = mapped();
 const clients = {active: false, _client: {get_devices: () => [{connected: clients.connected}]}};
@@ -48,9 +48,11 @@ for (const [id, kind, icon, source] of cases) {
     }
 }
 assert(!topBarIconBindings({}, new Map()).length, 'absent indicators are skipped safely');
-assert(bindings.get('dnd').read() === 'off', 'bell reads DND from its owner');
+const bell = bindings.get('dnd');
+assert(bell.read() === 'off' && !bell.readUnseenDot(), 'bell reads DND and unseen notifications from its owner');
 notifications.dnd = true;
-assert(bindings.get('dnd').read() === 'on', 'bell follows show-banners inverted');
+notifications.unseenDot = true;
+assert(bell.read() === 'on' && bell.readUnseenDot(), 'unseen notifications remain pending while DND is on');
 focus.model.state = 'ending';
 assert(bindings.get('focus').read() === 'on', 'ending Focus still reads on, like its tile');
 focus.model.state = 'inactive';
@@ -83,9 +85,22 @@ assert(bellIconName(false, false) === 'bell' && bellIconName(false, true) === 'b
     bellIconName(true, true) === 'bell-off' && bellIconName(true, false) === 'bell-off',
 'bell handoff restores the unseen dot only when DND is off');
 const dnd = ICON_MOTIONS.dnd;
-assert(dnd.icon('off', 'off') === 'bell-symbolic' && dnd.icon('on', 'on') === 'bell-off-symbolic',
-    'DND draws the plain bell for the off end in both directions');
-print('PASS: unseen bell dot belongs to the static handoff');
+assert(dnd.variant('off') === 'off' && dnd.variant('off', null, true) === 'off-dot' &&
+    dnd.variant('on', null, true) === 'on', 'only the top-bar bell with DND off uses the dot variant');
+assert(dnd.icon('off', 'off') === 'bell-symbolic' && dnd.icon('off', 'off-dot') === 'bell-dot-symbolic' &&
+    dnd.icon('on', 'on') === 'bell-off-symbolic', 'DND has a static icon for each variant');
+for (const [to, fromVariant, toVariant, samples] of [
+    ['on', 'off-dot', 'on', [[0, 1], [100, 0.84600181], [200, 0], [300, 0]]],
+    ['off', 'on', 'off-dot', [[219, 0], [220, 0], [340, 0.95024748], [460, 1], [640, 1]]],
+    ['on', 'off', 'on', [[0, 0], [100, 0]]],
+    ['off', 'on', 'off', [[340, 0], [640, 0]]],
+]) {
+    for (const [t, expected] of samples) {
+        const scale = dnd.dotScale({to, fromVariant, toVariant, t});
+        assert(Math.abs(scale - expected) < 1e-6, `DND ${fromVariant} → ${toVariant} dot scale at ${t} ms`);
+    }
+}
+print('PASS: DND variants, bell-dot shrink and grow timing, and static handoff icons');
 
 const size = 24;
 assert(arrivalIconOpacity(0) === 0 && arrivalIconOpacity(50) === 0,

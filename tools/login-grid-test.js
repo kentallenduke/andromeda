@@ -4,7 +4,8 @@ import Pango from 'gi://Pango';
 import PangoCairo from 'gi://PangoCairo';
 
 import {loginBackTarget, loginGridColumns, loginGridFitsWide, loginGridGeometry, loginGridKeyTarget, loginGridMetrics,
-    loginGridSlideOffset, loginPages, loginRepack} from '../lib/loginGrid.js';
+    loginGridSlideOffset, loginGridSwipeOffset, loginGridSwipePoints, loginPages, loginRepack, loginSharedRows,
+    PAGE_ARROW_SIZE} from '../lib/loginGrid.js';
 
 function assert(condition, message) {
     if (!condition)
@@ -56,7 +57,19 @@ for (const rtl of [false, true]) {
         assert(loginGridSlideOffset(from, to, 570, rtl) === step * 570 * direction,
             `page ${from} to ${to} in RTL=${rtl} slides only when adjacent`);
     }
+    const width = 570;
+    assert(Math.round(loginGridSwipeOffset(1, 1.6, width, rtl)) === -342 * direction,
+        `a forward swipe follows the drag in RTL=${rtl}`);
+    assert(loginGridSwipeOffset(1, 0.75, width, rtl) === 142.5 * direction,
+        `a backward swipe follows the drag in RTL=${rtl}`);
+    assert(loginGridSwipeOffset(1, 1, width, rtl) === 0, `a cancelled swipe returns to its origin in RTL=${rtl}`);
 }
+
+const swipePages = loginPages(Array.from({length: 32}, (_, i) => i), 5);
+assert(loginGridSwipePoints(swipePages, 0).join() === '0,1', 'the first page cannot swipe backward');
+assert(loginGridSwipePoints(swipePages, 1).join() === '0,1,2', 'a swipe can only reach the immediate neighbors');
+assert(loginGridSwipePoints(swipePages, 3).join() === '2,3', 'the last page cannot swipe forward');
+assert(loginGridSwipePoints([[0], []], 0).join() === '0', 'an emptied page is not a swipe target');
 
 for (const [count, expected] of [[0, []], [1, [1]], [3, [3]], [9, [9]], [14, [10, 4]], [21, [10, 10, 1]]]) {
     const items = Array.from({length: count}, (_, i) => i);
@@ -106,6 +119,49 @@ function checkGeometry(page, count, logicalWidth, scale, textScale, rtl, mode) {
             if (i) {
                 const step = (slot.x - row[i - 1].x) * (rtl ? -1 : 1);
                 assert(step - avatar * scale === (slotWidth + gap - avatar) * scale, 'face gap and reading order');
+            }
+        }
+    }
+}
+
+for (const {wide} of modes) {
+    const metrics = loginGridMetrics(true, wide);
+    for (const scale of [1, 2]) {
+        for (const rtl of [false, true]) {
+            const columns = 5;
+            const width = 1601 * scale, height = 901 * scale;
+            const pages = [
+                [165, 152, 152, 152, 152, 152, 152, 152, 152, 152],
+                [146, 146, 146, 146, 146, 146, 146, 193, 146, 146],
+                [175, 150, 150],
+            ].map(page => page.map(h => h * scale));
+            const sharedRows = loginSharedRows(pages, columns);
+            const sharedHeight = (175 + 193 + metrics.rowGap - 10) * scale;
+            const sharedWidth = (columns * metrics.slot + (columns - 1) * metrics.gap) * scale;
+            const top = Math.round((height - sharedHeight) / 2);
+            const expectedArrowY = Math.round(top + (sharedHeight - PAGE_ARROW_SIZE * scale) / 2);
+            const expectedDotsY = top + sharedHeight + metrics.dotsGap * scale;
+            for (const [i, page] of pages.entries()) {
+                const extras = page.map((_, j) => j === 0 ? 8 * scale : 0);
+                const {bounds, slots} = loginGridGeometry(page, width, height, scale, metrics, rtl, columns,
+                    extras, sharedRows);
+                assert(bounds.width === sharedWidth && bounds.height === sharedHeight &&
+                    bounds.x === Math.round((width - sharedWidth) / 2), 'the shared block uses the widest and tallest rows');
+                assert(Math.round(bounds.y + (bounds.height - PAGE_ARROW_SIZE * scale) / 2) === expectedArrowY &&
+                    bounds.y + bounds.height + metrics.dotsGap * scale === expectedDotsY,
+                'arrows and dots stay at the same y on every page');
+                if (i < 2) {
+                    assert(slots[0].y === top - 5 * scale && slots[columns].y === top + (175 + metrics.rowGap - 10) * scale,
+                        'both full pages use the shared row tops');
+                } else {
+                    const rowTop = slots[0].y + 5 * scale;
+                    const rowBottom = slots[0].y + Math.max(...page);
+                    assert(Math.abs((rowTop + rowBottom) / 2 - (top + sharedHeight / 2)) <= 0.5,
+                        'the short page centers in the shared block');
+                    const left = rtl ? slots.at(-1) : slots[0], right = rtl ? slots[0] : slots.at(-1);
+                    assert(Math.abs((left.x + right.x + right.width) / 2 - width / 2) <= 0.5,
+                        'the short row centers horizontally on its own');
+                }
             }
         }
     }

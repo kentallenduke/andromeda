@@ -136,3 +136,37 @@ the rfkill toggle changes, so those ghosts stayed.
 ## Rev 2 — Quick Settings open (user, 2026-11-30)
 Spec 98 Rev 3: "Quick Settings open → no top-bar motion" is dropped. With the menu open the top-bar icon plays its
 tile motion at the same time as the tile, and its space opens or closes per spec 98.
+
+## Rev 3 — the bell's dot grows and shrinks with DND (user, 2026-12-01, Beta 4.1.1)
+User: "the notification dot should grow in if there is a pending notification, shrink to zero when going in
+do not disturb", and the bell plays 1 to 1 with the Quick Settings tile. Rev 2 already plays the bell with the
+menu open. Rev 3 replaces Behavior 1's dot rule (dot gone from the first frame / appears at hand-back):
+
+- The `dnd` motion draws the dot. Its geometry is exactly `icons/bell-dot-symbolic.svg`: dot circle
+  center (12.5, 3.5) r 2.5, painted in the icon's **warning** color
+  (`icon.get_theme_node().get_icon_colors().warning`, the color St gives the SVG's `class="warning"`); the
+  bell is clipped by an even-odd knock-out circle centered on the dot with r 3.6. While animating, the dot
+  radius is `2.5·s` and the knock-out radius `3.6·s` (same `s`), so at `s = 0` the bell is whole and at `s = 1`
+  the frame equals bell-dot pixel for pixel. The dot and the knock-out don't rotate with the bell's swing
+  (they stay in icon space, like the SVG).
+- The dot is a variant: the `dnd` definition's variants are `on`, `off` and `off-dot`. The host reads the
+  variant from Notifications (the same `unread` state `_syncIcon` uses for bell-dot) when the motion starts;
+  `rest(cr, 'off', 'off-dot')` draws bell-dot, `rest(cr, 'off', 'off')` the plain bell.
+- **DND on, dot showing** (300 ms, the tile's duration): `s = 1 − prog(t, 0, 200, E.acc)`; the slash draws as
+  today (0–300 ms). Without a dot, unchanged.
+- **DND off, unseen notifications** (640 ms): the slash withdraws and the bell swings as today; the dot grows
+  in with `s = prog(t, 220, 460, E.dec)` (it starts when the slash is gone). It ends on bell-dot, which the
+  host hands back to exactly as today. Without unseen notifications, unchanged (ends on bell).
+- A notification arriving or the tray opening while the motion runs doesn't change the running drawing; the
+  hand-back shows the current icon (bell or bell-dot), as today.
+- The stock bell-dot texture stays hidden for the whole motion (no double dot); reduced motion, animations off,
+  fullscreen and every other no-motion condition swap the icon with no motion, as today.
+- The new-notification ring (chip swing) is unchanged.
+- Probe (`topBarIconMotion`, existing bell section): with an unseen notification, DND on starts with
+  `fromVariant === 'off-dot'` and a mid-motion sample (t ≈ 100 ms) has a dot radius between 0 and 2.5;
+  DND off starts with `toVariant === 'off-dot'`, the dot radius is 0 before 220 ms and the motion hands back
+  to bell-dot. Also with Quick Settings open. Unit test the `dnd` definition: `s` at t = 0, 100, 200, 300
+  (on) and 220, 340, 460, 640 (off).
+- Accepted limit (review, 2026-12-01): a new notification within the 640 ms DND-off motion starts the ring chip,
+  which fades the source bell to 0; a sync in that fade ends the overlay early (as before Rev 3), and the chip's bell
+  takes over. Not drawn on top of the chip.

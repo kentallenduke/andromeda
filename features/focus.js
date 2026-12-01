@@ -47,7 +47,7 @@ export class FocusFeature {
         const icon = name => new Gio.FileIcon({file: Gio.File.new_for_path(`${this._extension.path}/icons/${name}-symbolic.svg`)});
         this.icon = icon('andromeda-focus');
         this.bellOffIcon = icon('bell-off');
-        this._panel = new PanelMenu.Button(0.0, 'Focus');
+        this._panel = new PanelMenu.Button(0.5, 'Focus');
         this._panel.add_style_class_name('chromeos-compact-button');
         this._panel.add_style_class_name('andromeda-focus-chip');
         const content = stable(new St.Widget({layout_manager: new Clutter.BinLayout(),

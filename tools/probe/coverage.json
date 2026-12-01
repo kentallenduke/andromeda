@@ -809,13 +809,13 @@
       "secs": {"lockTiming": 35, "wallLocked": 15}
     },
     "login": {
-      "globs": ["features/loginScreen.js", "lib/loginGrid.js", "lib/bouncer.js", "lib/lockCurtain.js", "lib/greeterCover.js", "lib/greeterImage.js", "lib/greeterExport.js", "lib/greeterScene.js", "lib/greeterScheme.js", "lib/greeterTheme.js", "lib/wallpaper.js", "lib/wallpaperBlur.js", "lib/widgets/imageData.js", "lib/widgets/imageDecode.js", "tools/probe/greeter-assets-test.js", "tools/probe/probe-ext/greeterScenesProbe.js", "tools/probe/probe-ext/wallpaperDecodeGap.js"],
+      "globs": ["features/loginScreen.js", "lib/loginGrid.js", "lib/bouncer.js", "lib/lockCurtain.js", "lib/greeterCover.js", "lib/greeterImage.js", "lib/greeterExport.js", "lib/greeterScene.js", "lib/greeterScheme.js", "lib/greeterTheme.js", "lib/wallpaper.js", "lib/wallpaperBlur.js", "lib/widgets/imageData.js", "lib/widgets/imageDecode.js", "tools/login-grid-test.js", "tools/probe/greeter-assets-test.js", "tools/probe/probe-ext/greeterScenesProbe.js", "tools/probe/probe-ext/wallpaperDecodeGap.js"],
       "css": ["andromeda-gdm", "andromeda-login", "andromeda-greeter", "andromeda-bouncer-sheet-field"],
       "steps": ["greeterCoverProbe", "greeterLoginBlurProbe", "loginBouncerSheet", "loginFooterRev23", "loginGridRev34", "greeterUserScenes", "greeterQueuedDestroy"],
       "modes": ["gdm"],
       "needs": [],
       "scaled": true,
-      "secs": {"greeterCoverProbe": 16, "greeterLoginBlurProbe": 2, "loginBouncerSheet": 6, "loginFooterRev23": 5, "loginGridRev34": 12, "greeterUserScenes": 25, "greeterQueuedDestroy": 2}
+      "secs": {"greeterCoverProbe": 16, "greeterLoginBlurProbe": 2, "loginBouncerSheet": 6, "loginFooterRev23": 5, "loginGridRev34": 15, "greeterUserScenes": 25, "greeterQueuedDestroy": 2}
     },
     "loginSceneCard": {
       "globs": ["features/loginScreen.js", "lib/greeterScene.js", "lib/wallpaperBlur.js", "tools/probe/probe-ext/greeterScenesProbe.js"],

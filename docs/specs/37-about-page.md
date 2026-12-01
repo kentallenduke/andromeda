@@ -222,3 +222,12 @@ a version name, a git tag (Claude adds it after the merge; not part of this comm
   (`RELEASE_TAG`) stay as they are.
 - Git tag `v1.0-beta4.1` on the stable commit that carries this change.
 - **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 4.1`.
+
+## *Rev 9* 1.0 Beta 4.1.1 (user request 2026-12-01)
+
+- **metadata.json:** `"version": 7`, `"version-name": "1.0 Beta 4.1.1"`, fixes on top of Beta 4.1 (specs 07 Rev 36-37,
+  74 Rev 12, 95 "After you log out" version name, 100 Rev 3, and the Clipboard, Notifications and Focus menus centered
+  under their button). About › Version, the updater rows and install.sh read `version-name`, so they show
+  "1.0 Beta 4.1.1" with no code change. The `Beta` pills (`RELEASE_TAG`) stay as they are.
+- Git tag `v1.0-beta4.1.1` on the stable commit that carries this change.
+- **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 4.1.1`.

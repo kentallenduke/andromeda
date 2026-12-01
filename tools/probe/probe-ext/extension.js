@@ -15179,14 +15179,24 @@ async function loginGridRev34(ext, check) {
                 rows.set(slot.y, []);
             rows.get(slot.y).push(item);
         }
-        check(`login Rev 34: ${count} users page ${login._gridPage + 1} is centered`,
-            Math.abs((ymin + ymax) / 2 - monitor.y - monitor.height / 2) <= 1 &&
+        const paged = login._pages.length > 1;
+        const fullHeight = rows.size === Math.max(...login._pages.map(page => Math.ceil(page.length / columns)));
+        const [, gridY] = login._grid.get_transformed_position();
+        const blockTop = gridY + login._gridBounds.y;
+        const blockBottom = blockTop + login._gridBounds.height;
+        const blockCenter = (blockTop + blockBottom) / 2;
+        check(`login Rev 36: ${count} users page ${login._gridPage + 1} fits the centered block`,
+            Math.abs(blockCenter - monitor.y - monitor.height / 2) <= 1 &&
+            (paged && fullHeight ? Math.abs(ymin - blockTop) <= 1 && ymax <= blockBottom + 1
+                : Math.abs((ymin + ymax) / 2 - blockCenter) <= 1) &&
             [...rows.values()].every(row => {
                 const faces = row.map(item => greeterRect(avatarOf(item)));
                 const left = Math.min(...faces.map(rect => rect[0]));
                 const right = Math.max(...faces.map(rect => rect[0] + rect[2]));
                 return Math.abs((left + right) / 2 - monitor.x - monitor.width / 2) <= 1;
-            }), {ymin, ymax, monitor, labels, avatars});
+            }), {ymin, ymax, blockTop, blockBottom, monitor, labels, avatars});
+        const gapDifference = avatars[columns]?.[1] - Math.max(...labels.slice(0, columns).map(bottom)) -
+            (wide ? 48 : 32) * s;
         check('login Rev 35: slot and face sizes, row sizes and gaps follow the monitor layout',
             dialog.has_style_class_name('andromeda-login-wide') === wide && (!wide || columns === 5) &&
             avatars.every(rect => greeterNear(rect.slice(2), [face * s, face * s])) &&
@@ -15194,8 +15204,7 @@ async function loginGridRev34(ext, check) {
                 (items.length > columns ? [columns, items.length - columns] : [items.length]).join() &&
             [...rows.values()].every(row => row.every((item, i) => slotSize(item).width === slotWidth * s &&
                 (i === 0 || Math.abs(slotSize(item).x - slotSize(row[i - 1]).x) === (slotWidth + gap) * s))) &&
-            (rows.size < 2 || Math.abs(avatars[columns][1] -
-                Math.max(...labels.slice(0, columns).map(bottom)) - (wide ? 48 : 32) * s) <= 1),
+            (rows.size < 2 || (paged ? gapDifference >= -1 : Math.abs(gapDifference) <= 1)),
         {wide, avatars, slots: items.map(slotSize)});
         check('login Rev 35: names use the full slot and wrap to at most two centered lines',
             labels.every(({rect, lines, alignment, wrap, ellipsize}, i) =>
@@ -15381,6 +15390,102 @@ async function loginGridRev34(ext, check) {
             greeterNear([nextX, nextY + nextHeight / 2, nextWidth, nextHeight],
                 [gridX + firstBlock.x + firstBlock.width + arrowGap * s,
                     gridY + firstBlock.y + firstBlock.height / 2, 40 * s, 40 * s]));
+
+        // Fill two pages even at five columns and leave a short third page.
+        const extraUsers = Array.from({length: 7}, (_, i) => new GreeterProbeUser(
+            i === 2 ? 'ኃይለ ሥላሴ ተፈሪ መኮንን ወልደ ሚካኤል' : `Person ${15 + i}`, 0, null, `person${15 + i}`));
+        const laterUsers = [...users.slice(capacity), ...extraUsers];
+        let tallItem, tallStyle;
+        try {
+            // Re-create the later pages under the curtain so their new actors have never mapped.
+            login.showCurtain(false);
+            const addedWhileHidden = !login._grid.mapped;
+            for (const user of laterUsers)
+                list.addUser(user);
+            const nextPage = laterUsers.slice(0, capacity).map(user => list.getItemFromUserName(user.get_user_name()));
+            tallItem = nextPage[columns];
+            tallStyle = tallItem._userWidget.style;
+            // Make this row's maximum depend on the hidden user widget's CSS spacing at every scale.
+            tallItem._userWidget.style = 'spacing: 72px;';
+            login.showUsers();
+            await settle();
+            const firstVisit = addedWhileHidden && login._gridPage === 0 &&
+                nextPage.every((item, i) => login._pages[1][i] === item && !item.mapped);
+            const edges = ({x1, y1, x2, y2}) => [x1, y1, x2, y2];
+            const controls = () => [
+                ...[prev, next].map(arrow => {
+                    const slot = arrow.get_parent().allocation;
+                    // Compare the reserved slot when the arrow is unavailable at the edge.
+                    return arrow.mapped ? edges(arrow.allocation).map((edge, i) => edge + (i % 2 ? slot.y1 : slot.x1))
+                        : edges(slot);
+                }),
+                edges(login._pageDots.allocation),
+            ];
+            const rowTops = () => pageItems().filter((_, i) => i % columns === 0).map(item => greeterRect(avatarOf(item))[1]);
+            const first = {controls: controls(), rows: rowTops()};
+            const firstMaxHeight = Math.max(...pageItems().map(item => slotSize(item).height));
+            const frames = [];
+            const settings = St.Settings.get();
+            const animated = settings.enable_animations && settings.reducedMotion !== St.ReducedMotion.REDUCE;
+            const id = global.stage.connect('after-paint', () =>
+                frames.push({controls: controls(), sliding: !!login._pageSlide}));
+            try {
+                next.emit('clicked', 1);
+                await settle();
+            } finally {
+                global.stage.disconnect(id);
+            }
+            const second = {controls: controls(), rows: rowTops()};
+            const tallHeight = slotSize(tallItem)?.height;
+            const otherHeights = pageItems().filter(item => item !== tallItem).map(item => slotSize(item).height);
+            check('login Rev 36: the tallest item starts on a page that has never mapped',
+                firstVisit && tallItem.mapped && tallHeight > Math.max(firstMaxHeight, ...otherHeights),
+                {firstVisit, tallHeight, firstMaxHeight, otherHeights});
+            const stationary = rects => rects.every((rect, i) => rect.every((edge, j) => edge === first.controls[i][j]));
+            check('login Rev 36: both arrows and the dots stay fixed on every frame of paging',
+                login._gridPage === 1 && prev.visible && next.visible && stationary(second.controls) &&
+                frames.length > 0 && (!animated || frames.some(frame => frame.sliding)) &&
+                frames.every(frame => stationary(frame.controls)), {first, second, frames});
+            check('login Rev 36: both full pages align their avatar rows',
+                login._pages.slice(0, 2).every(page => page.length === capacity) &&
+                first.rows.length === 2 && first.rows.join() === second.rows.join(), {first, second});
+
+            const item = pageItems().find(actor => !actor.hover && !actor.has_key_focus());
+            const {frame, ring} = login._items.get(item) ?? {};
+            check('login Rev 36: the focus ring is separate from the avatar', ring &&
+                ring.get_parent() === frame && frame.contains(avatarOf(item)) && ring.get_n_children() === 0);
+            if (ring) {
+                const ringSize = ring.allocation.get_size();
+                const frameSize = frame.allocation.get_size();
+                const paddedAvatar = avatarOf(item).allocation.get_size().map(size => size + 10 * s);
+                check('login Rev 36: the ring layer fills the padded avatar frame',
+                    ring.mapped && frameSize.every((size, i) => size === paddedAvatar[i] && size === ringSize[i]),
+                    {ringSize, frameSize, paddedAvatar});
+                for (const [focus, opacity] of [[item, 255], [next, 0]]) {
+                    const values = [ring.opacity];
+                    const signal = ring.connect('notify::opacity', () => values.push(ring.opacity));
+                    try {
+                        const start = GLib.get_monotonic_time();
+                        focus.grab_key_focus();
+                        const immediate = ring.opacity === opacity;
+                        const onTime = await poll(() => ring.opacity === opacity, 200) &&
+                            GLib.get_monotonic_time() - start <= 200000;
+                        check(`login Rev 36: ring reaches opacity ${opacity} within 200 ms of the focus change`,
+                            values[0] === 255 - opacity && focus.has_key_focus() && !item.hover && onTime &&
+                            (animated ? values.some(value => value > 0 && value < 255) : immediate), values);
+                    } finally {
+                        ring.disconnect(signal);
+                    }
+                }
+            }
+        } finally {
+            login._changeGridPage(0, false);
+            if (tallItem)
+                tallItem._userWidget.style = tallStyle;
+            for (const user of extraUsers)
+                list.removeUser(user);
+            await settle();
+        }
         const timed = login._pages[1][1];
         const timedUser = timed.user.get_user_name();
         const userManager = dialog._userManager;
@@ -15432,6 +15537,100 @@ async function loginGridRev34(ext, check) {
         greeterSwipe(login, -60, 0);
         await settle();
         check('login Rev 34: horizontal swipe pages through stock gesture input', login._gridPage === 0);
+
+        const pointer = global.stage.context.get_backend().get_default_seat()
+            .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+        const savedPointer = global.get_pointer().slice(0, 2);
+        const button = state => pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, state);
+        const move = async (x, y) => {
+            pointer.notify_absolute_motion(GLib.get_monotonic_time(), x, y);
+            await poll(() => {
+                const [pointerX, pointerY] = global.get_pointer();
+                return Math.abs(pointerX - x) <= 1 && Math.abs(pointerY - y) <= 1;
+            }, 200);
+            await paintFrame();
+        };
+        const startItem = pageItems()[columns - 1];
+        const {x, y, width: avatarWidth, height: avatarHeight} = allocatedBounds(avatarOf(startItem));
+        const startX = Math.round(x + avatarWidth / 2), startY = Math.round(y + avatarHeight / 2);
+        const ring = login._items.get(startItem).ring;
+        const controls = () => [...[prev, next].map(arrow => arrow.get_parent()), login._pageDots]
+            .flatMap(({allocation: {x1, y1, x2, y2}}) => [x1, y1, x2, y2]).join();
+        const fixedControls = controls();
+        const frames = [];
+        const watch = global.stage.connect('after-paint', () => frames.push(controls()));
+        let pressed = false;
+        try {
+            for (const [fraction, target] of [[0.2, 0], [0.6, 1]]) {
+                await move(startX, startY);
+                const wasHovered = startItem.hover && await poll(() => ring.opacity === 255, 200);
+                button(Clutter.ButtonState.PRESSED);
+                pressed = true;
+                const samples = [];
+                for (let i = 1; i <= 8; i++) {
+                    const distance = -Math.round(login._gridWidth * fraction * i / 8);
+                    await move(startX + distance, startY);
+                    samples.push({distance, offset: login._grid.translation_x, page: login._gridPage,
+                        dragging: login._pageSlide?.dragging});
+                }
+                // Let the pan's velocity history expire so the release tests distance.
+                await wait(200);
+                check(`login Rev 37: the ${fraction * 100}% mouse drag tracks the pointer before committing`,
+                    samples.every(sample => sample.dragging && sample.page === 0 &&
+                        Math.abs(sample.distance - sample.offset) <= 2), samples);
+                check(`login Rev 37: the ${fraction * 100}% drag fades the account ring`, wasHovered && ring.opacity === 0);
+                button(Clutter.ButtonState.RELEASED);
+                pressed = false;
+                await settle();
+                check(`login Rev 37: the ${fraction * 100}% mouse drag settles on page ${target + 1} without selecting the account`,
+                    login.page === 'users' && login._gridPage === target && login._grid.translation_x === 0 &&
+                    (!target || pageItems()[0].has_key_focus()));
+            }
+            check('login Rev 37: both arrow slots and the dots stay fixed on every drag and snap frame',
+                frames.length > 0 && frames.every(frame => frame === fixedControls));
+
+            login._changeGridPage(0, false);
+            await settle();
+            await move(startX, startY);
+            const scroll = async (dx, dy) => {
+                const send = (x, y, flags) => pointer.notify_scroll_continuous(GLib.get_monotonic_time(),
+                    x, y, Clutter.ScrollSource.FINGER, flags);
+                for (let i = 0; i < 8; i++) {
+                    send(dx, dy, Clutter.ScrollFinishFlags.NONE);
+                    await wait(20);
+                }
+                send(0, 0, Clutter.ScrollFinishFlags.HORIZONTAL | Clutter.ScrollFinishFlags.VERTICAL);
+                await settle();
+            };
+            await scroll(0, -40);
+            check('login Rev 37: two-finger vertical scroll leaves the users page in place',
+                login.page === 'users' && login._gridPage === 0 && login._grid.translation_x === 0);
+            await scroll(40, 0);
+            check('login Rev 37: two-finger horizontal scroll reaches the next page',
+                login.page === 'users' && login._gridPage === 1 && login._grid.translation_x === 0);
+
+            login._changeGridPage(0, false);
+            await settle();
+            await move(startX, startY);
+            button(Clutter.ButtonState.PRESSED);
+            pressed = true;
+            await move(startX - 2, startY);
+            button(Clutter.ButtonState.RELEASED);
+            pressed = false;
+            const picked = await poll(() => login.page === 'bouncer' && dialog._user === startItem.user, 1000);
+            check('login Rev 37: a mouse click under the drag threshold selects the account', picked);
+            await settle();
+            if (picked) {
+                login.goBack();
+                await settle();
+            }
+        } finally {
+            if (pressed)
+                button(Clutter.ButtonState.RELEASED);
+            global.stage.disconnect(watch);
+            await move(...savedPointer);
+        }
+
         const direction = login._grid.get_text_direction();
         login._grid.set_text_direction(Clutter.TextDirection.RTL);
         try {
@@ -16442,10 +16641,11 @@ async function gdm(ext, check) {
             const touchpadIds = [...debugGetSignalTrackers().get(dialog)._map.get(touchpad).ownerSignals];
             return {swipe, touchpad, touchpadIds, pan: swipe._panGesture};
         });
-        const scrollId = login._swipeScrollId;
+        const scrollIds = [login._swipeScrollId, login._gridSwipeScrollId];
         const actionCount = dialog.get_actions().length;
-        check('gdm: curtain and paging swipes have touchpad and pan input, and only the curtain has scroll input',
-            GObject.signal_handler_is_connected(dialog, scrollId) && !!login._swipe._scrollGesture && !login._gridSwipe._scrollGesture &&
+        check('gdm: curtain and paging swipes have touchpad, pan and scroll input',
+            scrollIds.every(id => GObject.signal_handler_is_connected(dialog, id)) &&
+            !!login._swipe._scrollGesture && !!login._gridSwipe._scrollGesture &&
             swipes.every(({touchpadIds, pan}) => touchpadIds.length > 0 &&
                 touchpadIds.every(id => GObject.signal_handler_is_connected(dialog, id)) && dialog.get_actions().includes(pan)));
         // Disabling an in-flight swipe must not run our end callback or leave an ease.
@@ -16453,7 +16653,7 @@ async function gdm(ext, check) {
         feature.disable();
         check('gdm: disable releases every wallpaper consumer', cache.stats.consumers === 0 &&
             cache.stats.entries === 0 && cache.stats.references === 0 && cache.stats.pending === 0, cache.stats);
-        const swipesDetached = () => !GObject.signal_handler_is_connected(dialog, scrollId) &&
+        const swipesDetached = () => scrollIds.every(id => !GObject.signal_handler_is_connected(dialog, id)) &&
             swipes.every(({swipe, touchpad, touchpadIds, pan}) => !swipe.enabled &&
                 touchpadIds.every(id => !GObject.signal_handler_is_connected(dialog, id)) &&
                 !debugGetSignalTrackers().get(dialog)?._map.has(touchpad) &&
@@ -16536,7 +16736,7 @@ async function gdm(ext, check) {
             [login._swipe, login._gridSwipe].every(swipe => touchpadOwners.includes(swipe._touchpadGesture) &&
                 actions.includes(swipe._panGesture) && [...dialogSignals.get(swipe._touchpadGesture).ownerSignals]
                     .some(id => GObject.signal_handler_is_connected(dialog, id))) &&
-            GObject.signal_handler_is_connected(dialog, login._swipeScrollId));
+            [login._swipeScrollId, login._gridSwipeScrollId].every(id => GObject.signal_handler_is_connected(dialog, id)));
         login = await greeterBlurProbe(ext, check, feature, dialog);
         login.raiseCurtain();
         const warming = login;
@@ -43920,6 +44120,15 @@ async function topBarIconMotion(ext, check) {
             initialWidth === stockWidth && width() === stockWidth, {initialWidth, stockWidth, reenabledWidth: width()});
         const [nightRecord, keepRecord, bellRecord] = stats.map(icon => host._topBarRecords.get(icon));
         const {view: bellView} = bellRecord;
+        bellView.captureFrames = true;
+        const bellTextureHidden = () => bell._icon.get_children().every(child => child.opacity === 0);
+        const dotSample = (to, start, end, matches) => {
+            const {paintedFrame: frame, definition} = bellView;
+            return frame?.to === to && frame.t >= start && frame.t < end && bellTextureHidden() &&
+                matches(2.5 * definition.dotScale(frame));
+        };
+        const shrinkingDot = () => dotSample('on', 50, 175, radius => radius > 0 && radius < 2.5);
+        const beforeDotGrowth = () => dotSample('off', 1, 220, radius => radius === 0);
         await animate(true);
         await settleLayout();
 
@@ -43929,15 +44138,14 @@ async function topBarIconMotion(ext, check) {
         await must('unseen notification rings the bell', () => bell._chip._swingTimeline &&
             file(bell._icon) === 'bell-dot-symbolic.svg');
         dnd(true);
-        await must('DND on plays from the plain bell and stops the ring', () => bellView.frame?.from === 'off' &&
-            bellView.frame.to === 'on' && !bell._chip._swingTimeline && bell._chip._state === 'idle' &&
-            bell._icon.get_children().every(child => child.opacity === 0));
-        await film('bell-on', bellView);
+        await must('DND on plays from bell-dot and stops the ring', () => bellView.frame?.fromVariant === 'off-dot' &&
+            bellView.frame.to === 'on' && !bell._chip._swingTimeline && bell._chip._state === 'idle' && bellTextureHidden());
+        await Promise.all([must('DND on paints a shrinking dot around 100 ms', shrinkingDot), film('bell-on', bellView)]);
         await must('DND on hands back to bell-off', () => !bellView.frame && file(bell._icon) === 'bell-off-symbolic.svg');
         dnd(false);
         await must('DND off plays with the dot texture hidden', () => bellView.frame?.from === 'on' &&
-            bellView.frame.to === 'off' && bell._icon.get_children().every(child => child.opacity === 0));
-        await film('bell-off', bellView);
+            bellView.frame.toVariant === 'off-dot' && bellTextureHidden());
+        await Promise.all([must('DND off paints a zero radius before 220 ms', beforeDotGrowth), film('bell-off', bellView)]);
         await must('DND off hands back to bell-dot', () => !bellView.frame && file(bell._icon) === 'bell-dot-symbolic.svg');
 
         const arrivalOf = icon => [...status._arrivals.values()].find(record => record.actors.includes(icon));
@@ -44006,6 +44214,18 @@ async function topBarIconMotion(ext, check) {
         menu.open({animate: false});
         await must('Quick Settings is open', () => menu.isOpen && menu._boxPointer.mapped);
         await settleLayout();
+        dnd(true);
+        await must('DND on starts from bell-dot with Quick Settings open', () =>
+            bellView.frame?.fromVariant === 'off-dot' && bellView.frame.to === 'on' && bellTextureHidden());
+        await must('DND on paints a shrinking dot with Quick Settings open', shrinkingDot);
+        await must('DND on hands back to bell-off with Quick Settings open', () =>
+            menu.isOpen && !bellView.frame && file(bell._icon) === 'bell-off-symbolic.svg');
+        dnd(false);
+        await must('DND off starts toward bell-dot with Quick Settings open', () =>
+            bellView.frame?.from === 'on' && bellView.frame.toVariant === 'off-dot' && bellTextureHidden());
+        await must('DND off paints a zero radius before 220 ms with Quick Settings open', beforeDotGrowth);
+        await must('DND off hands back to bell-dot with Quick Settings open', () =>
+            menu.isOpen && !bellView.frame && file(bell._icon) === 'bell-dot-symbolic.svg');
         nightOn(true);
         setKeep(true);
         dnd(true);

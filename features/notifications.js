@@ -448,7 +448,7 @@ export class NotificationsFeature {
         this._injections = new InjectionManager();
         this._dateMenu = Main.panel.statusArea.dateMenu;
         this._notificationSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.notifications'});
-        this._panel = new PanelMenu.Button(0.0, 'Notifications');
+        this._panel = new PanelMenu.Button(0.5, 'Notifications');
         this._panel.accessible_name = 'Notifications';
         this._panel.add_style_class_name('chromeos-compact-button');
         this._panel.add_style_class_name('chromeos-notifications-button');
@@ -2000,6 +2000,10 @@ export class NotificationsFeature {
         return !this._notificationSettings.get_boolean('show-banners');
     }
 
+    get unseenDot() {
+        return unread;
+    }
+
     _syncDnd() {
         const dnd = this.dnd;
         if (dnd)
@@ -2010,7 +2014,7 @@ export class NotificationsFeature {
 
     _syncIcon() {
         unread &&= Main.messageTray.getSources().some(source => source.count > 0);
-        this._icon.gicon = this._icons[bellIconName(this.dnd, unread)];
+        this._icon.gicon = this._icons[bellIconName(this.dnd, this.unseenDot)];
     }
 
     _restoreNotifications() {

@@ -1235,6 +1235,142 @@ location never changed. Search Everywhere (`search-global`) clears the query's l
   rooted there. 0 CRITICAL / 0 Gtk-WARNING.
 - User check at 1.667 after `nautilus -q`.
 
+## Column view Rev 12 — Back and Forward bring the columns back (2026-12-01, user report, Beta 4.1.1)
+
+User report: "If I click on Recents or any of the sidebar buttons, and then go Back either by the back arrow or my
+mouse, the tree view loses track of the columns history." Cause: leaving for an ineligible page (Recent, Starred,
+Computer, Network, Trash root, Apps) suspends Columns and `_suspend()` clears the chain; leaving for another folder
+(sidebar, path bar) rebuilds a lone column (Rev 8 rule 9). Coming back with Back/Forward then also follows rule 9: the
+location is not in the (empty or different) chain, so it becomes one column. Only search (Rev 11) keeps a copy.
+Finder: Back and Forward return to the exact column state of that history step.
+
+Nautilus 51.1 does not expose its history to plugins (`slot.back`, `slot.forward`, `slot.back-n` are actions; the
+mouse back/forward buttons call the slot directly), so Columns keeps its own mirror of the tab's history.
+
+### Behavior
+1. **History mirror.** Each `ColumnSlot` keeps a `back` list and a `forward` list of entries
+   `(location: Gio.File, snapshot: _SearchSnapshot | None)`, newest last, each capped at 50 entries (drop the oldest),
+   plus the current entry. Rename `_SearchSnapshot` to `_ColumnSnapshot` (same fields: path, active_index, names,
+   offset). It is fed from `_observe_location` on every slot location change, also while suspended (the
+   `notify::location` handler stays connected after `_suspend()`), for any location, eligible or not.
+   `x-nautilus-search://` locations and a location equal to the current entry are ignored (no entry, no change).
+2. **Snapshot when leaving.** When a location change that is *not* Columns' own (`navigation.observe()` returned
+   False) leaves the current entry while Columns shows a chain (page exists, `self.columns` non-empty), store a
+   snapshot of the chain on the current entry before anything is cleared: the column directories, the active column
+   index (last column if `self.active` is not a column), the selected names in the last column, and the horizontal
+   scroll offset, exactly as Rev 11 builds it. The search suspend (Rev 11 save) also stores the same snapshot on the
+   current entry. An own navigation (clicking or arrowing into a folder) leaves the entry with no snapshot: Back to it
+   is handled by the existing truncate rule.
+3. **Classify the new location L** (not own): search `back` newest-first for an entry equal to L (`Gio.File.equal`).
+   Found at index i → **Back**: move the current entry and `back[i+1:]` onto `forward` (so the nearest one is
+   `forward[-1]`), set `back = back[:i]`, the found entry becomes current. Else search `forward` newest-first → **Forward**:
+   the mirror move in the other direction. Else → **new**: push the current entry onto `back`, clear `forward`, the new
+   entry (no snapshot) becomes current. An own navigation is always **new**. The first location a slot observes only
+   sets the current entry.
+4. **Restore.** In `_sync_page` when `needs_location` is handled and the confirmed location is eligible: Rev 11's search
+   snapshot keeps priority. Otherwise, if the location is already one of the columns, truncate as today (rule 9,
+   unchanged). Otherwise, if the navigation was classified Back or Forward and the current entry has a snapshot whose
+   deepest directory equals the location, rebuild that chain through the same code path as Rev 11 restore: saved
+   active index (or last column), selection (the stock selection wins, else the saved names through
+   `search_names`/`_Column.reveal`; a lone folder in the last column opens as the next column with single-click
+   opening, as Rev 11 item 3), and the saved offset (clamped, tick-then-idle, pending while hidden). The snapshot is
+   then removed from the entry (it is saved again when the entry is left). Otherwise rule 9 applies unchanged.
+   Rename `search_reveal_names` and friends only if the rename is free; behavior is what matters.
+5. **Examples that must hold.** Home › Documents › Projects with `notes.txt` selected → Recent (sidebar) → Back (arrow,
+   Alt+Left or mouse button 8) → the same three columns, `notes.txt` selected and previewed, same scroll offset.
+   Then Forward → Recent; Back → the three columns again. Projects chain → Downloads (sidebar) → Back → the three
+   columns; Forward → one Downloads column (its snapshot). Back after a drill-down still truncates (unchanged).
+   Rule 9's accepted trade-off "Forward to a folder deeper than the chain rebuilds rooted there" is now fixed when that
+   step was left by a non-own navigation.
+6. **Known edge (accepted).** A sidebar, bookmark or path bar click to a folder that is in the mirror's back or forward
+   list is classified as Back/Forward and restores that folder's saved columns instead of a lone column (the same view
+   Back would give). After that the mirror can differ from Nautilus's own history; a mismatch only means a later
+   Back/Forward falls back to rule 9, never a wrong folder.
+7. **Discard.** `stop()` (Columns off, the Column view preference off, tab closed, failure) clears both lists and the
+   current entry. A snapshot whose directories became unreadable or were deleted takes the existing
+   unreadable/missing handling of a normal chain rebuild. No new settings key, no schema or prefs change.
+
+### Rev 12 B — renaming a folder keeps the columns (2026-12-01, user report)
+User: "renaming the folder will also remove the columns." Cause: `DirectoryModel._monitor_changed` turns a
+`RENAMED` event into remove-old + query-new, so the parent column loses its selected path item, its selection
+handler truncates the chain after it (and may send an own navigation to the parent); and Nautilus moves the slot
+to the renamed path (it follows renames of the open folder and its ancestors), which is not in the chain, so rule 9
+rebuilds a lone column. Finder keeps the columns and the selection, showing the new name.
+
+8. **Pure helper** `renamed_chain(chain, old, new)` (module level, unit-tested): `old` is a chain directory (or an
+   ancestor of the deepest one) that was renamed to `new` (`old.get_parent()` equals `new.get_parent()`). Returns the
+   chain with every directory `d` that equals or is under `old` replaced by `new.resolve_relative_path(
+   old.get_relative_path(d))` (`d == old` → `new`), or `None` when no directory equals or is under `old`. Same mapping
+   for a single `Gio.File` (`renamed_location`).
+9. **Rename seen by a column first.** `DirectoryModel` reports a `RENAMED` event of a direct child to its owner
+   (a callback `renamed(old_name, new_name)` passed like `_loading_changed`; the existing remove/query stays). In the
+   `_Column`:
+   - `old_name == path_name` (the folder that the next column shows): the slot remaps the chain with
+     `renamed_chain(directories, directory.get_child(old), directory.get_child(new))` in place: columns before the
+     renamed one are untouched; the renamed and deeper columns are rebuilt at the new paths through `_set_chain(k+1,
+     new_path)` keeping each column's width, the active column index, the deepest column's selected names (revealed
+     through the existing `_Column.reveal` path) and the horizontal offset. The parent column's `path_name` becomes
+     the new name and it re-selects that item when the new item arrives, **without** sending a navigation and
+     without truncating (suppress the selection handler for this one change).
+   - `old_name` is one of the column's selected names (a file or a folder in the deepest column): when the new item
+     arrives, it is selected in place of the old one (the preview follows); no navigation.
+10. **Rename seen by the slot first** (decided at once, no I/O, no pending state; fable-solver 2026-12-01). Files
+    follows its own rename by setting the slot location without a load, while every real navigation goes through
+    `begin_location_change`, which raises `allow-stop` before the location changes (measured: 45/45 navigations had
+    `allow-stop` true at `notify::location`, 4/4 rename follows false). A non-own location L that is not in the chain is
+    a rename follow only when all hold, decided in the `notify::location` handler (`_followed_rename`):
+    - the slot has `allow-stop` and it is false; `_observe_location` called from `sync` never treats L as a rename;
+    - L is not our own sent open, is eligible, and matches the shape test (the chain directory `old` at some depth has a
+      sibling `new` at L's depth with the same tail);
+    - if the column listing `old`'s parent exists and already lists `new`'s basename before the event (a move into an
+      existing folder), it is not a rename → rule 9.
+    On a match, in the same call, the navigation observes L as renamed, the mirror and the search snapshot are remapped
+    and the chain is rebuilt as in item 9 at the next sync. Anything else → rule 9 at once. When the column's own
+    rename event then arrives, the chain already matches: only `path_name`/selection update, nothing is rebuilt twice.
+    In real use the column event came first in 5/5 renames (2-4 ms), the slot 3-4 ms later.
+11. **History.** The same remap applies to the Rev 12 mirror entries (locations and snapshot paths) and a pending
+    Rev 11 search snapshot, so Back/Forward still find the renamed steps.
+12. Known limits (accepted): a rename made outside Files (another app, a terminal) keeps the columns (column-first)
+    but Files 51.1 does not follow it, so the slot stays at the old path until the next click in the columns; stock
+    Files has the same limit. A rename follow that arrives while our own open is still loading is not recognized on
+    the slot-first path (column-first still covers it). With no parent column to consult (the renamed folder is the
+    first column, or Columns is suspended for search), a Files move with a rename's shape remaps mirror entries; that
+    costs a rule-9 fallback later, never a wrong folder. Also accepted after the final review (2026-12-01): Files moving
+    the open folder into an existing folder while the parent column is still listing reads as a rename (mirror entries
+    remapped, same fallback); and Files renaming an ancestor within the 150 ms open debounce of a folder click rebuilds
+    one column at the renamed path instead of the chain.
+13. Unchanged: renaming a folder that is not on the chain (not selected as path, not a chain directory) only updates
+    that column's rows; moving a chain folder to another parent (not a rename) or deleting it keeps the existing
+    missing-directory handling.
+
+### Rev 12 C — a wider rename popover (2026-12-01, user report with screenshot)
+14. The Columns rename popover's entry used GTK's default width and cut long names ("ension-axb35-pmode"). Its
+    `width_chars` and `max_width_chars` are `max(32, min(len(name) + 2, 48))` characters (`column_actions.py`
+    `_RENAME_MIN_CHARS`/`_RENAME_MAX_CHARS`), so Large Text grows it. The Rename button fills the same width. Own commit.
+
+### Rev 12 commit and checks
+- One commit: `nautilus/files_computer/columns.py`, `tools/files-computer-test.py`, `tools/files-embed-check.py`.
+- Unit (`tools/files-computer-test.py`): the mirror classification (Back, Forward, back-n jump, new clears forward,
+  50-entry cap, search locations ignored, equal location ignored, own navigation is new); snapshot stored only on a
+  non-own leave with a chain; restore on Back/Forward to a snapshotted location; no restore on a new navigation; truncate
+  rule wins when the location is in the chain; Rev 11 search snapshot still wins; `stop()` clears the mirror.
+- Real Files (`FILES_CHECK_COLUMNS_ONLY=1 tools/files-nested.sh`, run by the manager), after the Rev 11 Search
+  Everywhere step (the three-column chain is restored there) and before the Downloads-from-search step:
+  open `recent:///` (`ui.OPEN_LOCATION`) → stock Recent page, no column frames; `slot.back` → the saved chain, active
+  column, selection, preview and clamped offset (`search_restored`); `slot.forward` → Recent; `slot.back` → restored
+  again; activate the Downloads sidebar row → one Downloads column; `slot.back` → restored; `slot.forward` → one
+  Downloads column; `slot.back` → restored (so the following Rev 11 steps start from the same state).
+  0 CRITICAL / 0 Gtk-WARNING, at text scale 1 and 1.5.
+- Rev 12 B is its own commit. Unit: `renamed_chain`/`renamed_location` (rename of the first, a middle and the deepest
+  column, unrelated folder → None); column-first and slot-first orders keep the chain, active index, selection and
+  offset and send no navigation; a renamed selected file stays selected; mirror and search snapshot remapped. Real
+  Files: with the three-column chain and the file selected, rename the middle column's folder through Files'
+  `RenameURI` (`org.gnome.Nautilus.FileOperations2`, as the popover does; Files doesn't follow an external rename) → same number of columns at the new paths, the file still selected and previewed, slot
+  at the new deepest path; rename the deepest folder → same; rename the selected file → the new name selected and
+  previewed; then Back/Forward over the renamed steps still restore; restore the original names afterwards so later
+  steps pass.
+- User check at 1.667 after `nautilus -q`.
+
 ## Parts (one commit each, lowest risk first)
 
 | # | Part | Tests |
