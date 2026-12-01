@@ -5,6 +5,7 @@ import {appIcon} from '../lib/appIconOverrides.js';
 import {ABOUT_ICON_PATH, setAppColorIconSessionCheck, SETTINGS_ICON_PATH} from '../lib/appColorIcons.js';
 import {ABOUT_COMPUTER_DESKTOP_ID, aboutComputerDesktopEntry} from '../lib/settingsDesktopEntry.js';
 import {ICON_SHAPES, iconShapeOutline, iconShapeRadii} from '../lib/iconShapeGeometry.js';
+import {physicalPixelNudge} from '../lib/pixelGrid.js';
 import {FOLDER_DISSOLVE_DURATION, FOLDER_ICON_SIZE, FOLDER_ICON_STYLE, folderPreview} from '../lib/folderPreview.js';
 import {SETTINGS_INDEX} from '../lib/settingsIndex.js';
 import {shellStyleBindings} from './shell-style-test-utils.js';
@@ -588,7 +589,7 @@ const {DesktopFeature: Host, PROPERTIES_LAUNCH} = new Function('Gio', 'GioUnix',
     'RenameDialog', 'CompressDialog', 'UntrustedLauncherDialog', 'applicationsForType', 'archiveFormats', 'archiveCommand', 'openLocationInNewWindow',
     'desktopCall', 'deleteTree', 'validName', 'nearestFreeCells', 'DesktopDropTarget', 'DesktopSnackbar', 'ShellMountOperation', 'widgetResize', 'groupDragCells', 'subtractBar', 'taskbarEdge', 'showClockFaces', 'disposeSoundTheme', 'ShortcutChooser', 'syncDesktop', 'toDisplay', 'fromDisplay', 'appIcon', 'quickShareAvailable', 'shareWithQuickShare', 'DesktopDragSurface', 'MAX_WIDGET_COPIES', 'canAddWidget', 'widgetCount',
     'ABOUT_COMPUTER_DESKTOP_ID', 'aboutComputerDesktopEntry',
-    'acquireWindowEffects', 'WindowIconMotion', 'monitorForIconRect', 'isIconMotionWindow',
+    'acquireWindowEffects', 'WindowIconMotion', 'monitorForIconRect', 'isIconMotionWindow', 'physicalPixelNudge',
     shellStyleBindings + folderValues + '\n' + widgetGeometrySource + '\n' +
     source.match(/const FILES_DESKTOP_ID = [\s\S]+?const LAUNCH_TIMEOUT = [^;]+;/)[0] + '\n' +
     source.slice(source.indexOf('export class DesktopFeature')).replace('export class', 'class') +
@@ -625,7 +626,7 @@ const {DesktopFeature: Host, PROPERTIES_LAUNCH} = new Function('Gio', 'GioUnix',
     quickShareAvailable, shareWithQuickShare, DragSurfaceStub, MAX_WIDGET_COPIES, canAddWidget, widgetCount,
     ABOUT_COMPUTER_DESKTOP_ID, aboutComputerDesktopEntry,
     () => ({hasMap: false, release() {}}),
-    class { finishFullscreen() {} finishAll() {} }, monitorForIconRect, window => window.eligible !== false);
+    class { finishFullscreen() {} finishAll() {} }, monitorForIconRect, window => window.eligible !== false, physicalPixelNudge);
 const Item = new Function('GObject', 'St', 'Clutter', 'DND', 'global', 'accessible', 'unit', 'guardAppDrag', 'watchAppIdentity',
     `${new TextDecoder().decode(root.resolve_relative_path('lib/widgetDrag.js').load_contents(null)[1])
         .replace(/^import[^;]+;\n/gmu, '').replaceAll('export ', '')}
@@ -2149,7 +2150,7 @@ for (const outcome of ['loaded', 'disabled', 're-enabled', 'failed']) {
             !drag.root.reactive && !feature._outline.visible && item.col === 3 && item.row === 2 &&
             item.config.extra === 'kept' && !cancelledPicker,
         'drop releases input and reserves the outlined cell, retaining only the nonreactive visual');
-        const actor = new Actor({item, allocation: {x1: 50, y1: 70, x2: 50, y2: 70}});
+        const actor = new Actor({item, _content: new Actor(), allocation: {x1: 50, y1: 70, x2: 50, y2: 70}});
         actor.setSelected = selected => { actor.selected = selected; };
         feature._actors.set(item, actor); feature._layer.add_child(actor);
         feature._queueWidgetAdd(add, g); flushLaters();
@@ -2225,7 +2226,8 @@ for (const outcome of ['loaded', 'disabled', 're-enabled', 'failed']) {
         activate(origin);
         feature.endWidgetPreviewDrag(false);
         const add = feature._widgetAdd;
-        const actor = new Actor({item: add.item, allocation: {x1: 0, y1: 0, x2: drag.visual.width, y2: drag.visual.height}});
+        const actor = new Actor({item: add.item, _content: new Actor(),
+            allocation: {x1: 0, y1: 0, x2: drag.visual.width, y2: drag.visual.height}});
         actor.setSelected = () => {};
         feature._actors.set(add.item, actor); feature._layer.add_child(actor);
         const facesBefore = faceRequests.length;
@@ -2257,7 +2259,7 @@ for (const outcome of ['loaded', 'disabled', 're-enabled', 'failed']) {
             drag.root.emit('captured-event', event(clutter.EventType.TOUCH_END));
             const add = feature._widgetAdd;
             assert(add && !modalGrabs.size, 'touch release accepts its outlined destination and releases the modal');
-            const actor = new Actor({item: add.item, allocation: {x1: 0, y1: 0,
+            const actor = new Actor({item: add.item, _content: new Actor(), allocation: {x1: 0, y1: 0,
                 x2: phase === 'landing' ? drag.visual.width : 0, y2: phase === 'landing' ? drag.visual.height : 0}});
             actor.setSelected = () => {};
             feature._actors.set(add.item, actor); feature._layer.add_child(actor);

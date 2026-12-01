@@ -147,3 +147,57 @@ and Arch already use the physical-pixel masks and look clean.
   The plate's edge is smooth with no flat runs or stair steps. A white Circle plate measured
   row by row matches a circle of diameter `round(48 × scale)` to ±1 px. There's no blank frame
   when the drawer opens or a desktop icon is added.
+
+## *Rev 4* Desktop plates on whole physical pixels (user, 2026-12-01)
+User report after Rev 3: desktop circle plates at 1.5 (AW2725Q) still aren't perfect circles. Measured on
+a 1.5 screenshot, the 72 px plates have the right mask size, but the edge sits ~1.3 px farther out toward
+the lower right than the upper left. Cause: the mask is 1:1 physical, but the desktop icon's stage
+position is a whole *logical* px, which at 1.5 is often half a physical px (and at 1.667 two of three
+positions are fractional). Mutter then resamples the mask off the pixel grid. Sources of the
+fraction: the layer's `area.x/y` (taskbar width), `paddingX/Y`, `col × 104` (fractional at 1.667),
+the content box's vertical centering (depends on the label height and Large Text), and the
+pixel-shift translation on `_layer`/`_pinnedLayer` (spec 76; whole logical px).
+- desktop.js nudges each desktop icon onto the physical grid of the desktop monitor: for every item
+  actor in `this._actors` whose `_content._desktopIcon` is an `IconPlate` or `IconPlateBackground`
+  (apps, places, trusted launchers, folder backgrounds), and for each `IconPlate` mini inside a folder
+  background, compute the **resting** stage position (not the eased one) and set the actor's
+  `translation_x/y` to the difference to the nearest whole physical px (|nudge| ≤ half a physical px).
+  - Resting position: walk from the target up to the item actor (the direct child of `_layer` or
+    `_pinnedLayer`) summing `allocation.x1/y1`, adding `translation_x/y` only for actors strictly
+    between the target and the item actor (an already nudged folder background moves its minis). Leave
+    out the target's own translation and the item actor's (that's drag and snap eases). Then add the
+    layer's `allocation.x1/y1 + translation_x/y` (layer stage origin, as `_gridOrigin` does). If the
+    walk doesn't reach `_layer`/`_pinnedLayer` (reparented during a drag), skip that actor. Never call
+    `get_allocation_box()`, `get_transformed_position()` or `get_preferred_*` here; read `.allocation`.
+  - Physical scale `s` = the stage view's `get_scale()` for the desktop monitor (same lookup as the
+    legacy-columns code in `_geometry`; factor it into one helper and use it in both places), falling
+    back to `global.display.get_monitor_scale(index)`. Physical origin = the monitor's `x/y`.
+    `nudge = (Math.round((p - origin) × s) − (p − origin) × s) / s` per axis. At integer `s` with
+    integral positions the nudge is 0, and nothing changes at scale 1 or 2.
+  - Mask scale: call `setPlateDeviceScale(s × unit())` on those `IconPlate`s (not `setDeviceScale`: no
+    raster or glyph change) and `setDeviceScale(s × unit())` on a folder's `IconPlateBackground`, so with
+    mixed monitor scales the desktop masks are made for the desktop monitor. The device scale is physical
+    px per CSS px: at integer 2 in Mutter's physical layout the view scale is 1 and `unit()` is 2, and
+    passing the bare view scale made 48 px masks for 96 px plates (review round 1).
+  - Monitor: use the current `Main.layoutManager.primaryMonitor` in the idle; skip the pass when there
+    is none or it isn't `_areaMonitor` (a render that hasn't run yet queues a fresh pass). Never call
+    `get_monitor_scale()` with an index that isn't below `get_n_monitors()`.
+  - Known limit: folder minis keep their fractional preview size (e.g. 20.4 px), so their masks are still
+    resampled slightly. They're small; Rev 4 only snaps their position.
+  - Known limit: a tiled monitor (one stage view per tile) snaps to the monitor origin and takes the first
+    tile's scale, so at a fractional scale plates on later tiles can sit off their tile's grid, and the live
+    probe check assumes one view per monitor. No such display is in use; revisit if one shows up.
+- When: one coalesced `GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE)` (`this._pixelSnapIdle`), queued at
+  the end of `_layout()`, on `notify::translation-x`/`-y` of `_layer` and `_pinnedLayer` (pixel shift),
+  on `notify::allocation` and `notify::mapped` of `_layer`/`_pinnedLayer`, and on `notify::allocation` of
+  each item actor, its `_content` and its desktop icon (label or text-scale changes move it in its cell;
+  a grid move while the desktop was unmapped only shows up as an ancestor allocation on remap).
+  The handlers only queue the idle; all reads and writes happen in the idle. Remove the source in
+  `disable()` (and wherever the layer is destroyed).
+- Nothing else sets translation on `_desktopIcon` actors or folder minis today. Keep it that way: the
+  nudge owns those properties.
+- Check: unit test for the nudge math (1, 1.5, 1.6666667, 2; monitor at x 0 and x 2560); lint; probe
+  (`iconShapes`, all lanes): for the live desktop app plate at rest, `get_transformed_position()` × the
+  stage view scale, minus the monitor origin × view scale, is within 0.02 of a whole number on both axes,
+  and the plate's mask size equals `round(48 × unit() × viewScale)`. Check again after a pixel-shift step
+  moves `_layer` by an odd logical px. The existing clone circle measurement keeps passing at s2.

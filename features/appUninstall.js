@@ -25,6 +25,7 @@ import {appMenuRunning, canFavoriteApp, canOpenAppWindow, canShowAppDetails, clo
     setAppFavorite, SETTINGS_APP_ID, showAppDetails} from '../lib/appMenuActions.js';
 import {WindowParentWatch} from '../lib/hiddenWindows.js';
 import {addDialogShadow} from '../lib/softShadow.js';
+import {themeSound} from '../lib/soundTheme.js';
 
 const BUS_NAME = 'org.gnome.Shell.Extensions.Andromeda.Apps';
 const OBJECT_PATH = '/org/gnome/Shell/Extensions/Andromeda/Apps';
@@ -101,6 +102,12 @@ class UninstallCancelled extends Error {}
 function checkCancelled(cancellable) {
     if (cancellable.is_cancelled())
         throw new UninstallCancelled();
+}
+
+// Spec 78 Rev 5: a failed uninstall plays the theme's error sound, like a system error alert.
+function playErrorSound() {
+    global.display.get_sound_player().play_from_theme(themeSound('dialog-error', 'dialog-warning'),
+        'App uninstall failed', null);
 }
 
 function shortReason(message, fallback) {
@@ -923,6 +930,7 @@ export class AppUninstallFeature {
     _reportRemoval({appId, name, simulated, error}) {
         if (error) {
             this._notify(`Couldn't uninstall ${name}`, shortReason(error.message, 'The removal failed.'));
+            playErrorSound();
         } else {
             this._notify(simulated ? `Simulated uninstall of ${name}` : `${name} was uninstalled`);
             global.display.get_sound_player().play_from_theme('trash-empty', 'App uninstalled', null);
@@ -936,6 +944,7 @@ export class AppUninstallFeature {
             return;
         }
         request.busy = false;
+        playErrorSound();
         request.dialog.setStatus('', false, request.ready);
         if (request.target.kind === 'web-app') {
             const reason = shortReason(error.message, 'The browser could not be started.');
@@ -957,8 +966,10 @@ export class AppUninstallFeature {
             source.connect('destroy', () => { this._source = null; });
             Main.messageTray.add(source);
         }
-        this._source.addNotification(new MessageTray.Notification({source: this._source,
-            title, body, isTransient: true}));
+        const notification = new MessageTray.Notification({source: this._source, title, body, isTransient: true});
+        // Spec 78 Rev 4: the trash sound is the only uninstall sound, so no notification chime.
+        notification._andromedaSilent = true;
+        this._source.addNotification(notification);
     }
 
     disable() {

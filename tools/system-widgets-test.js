@@ -294,14 +294,13 @@ for (const driver of ['xe', 'i915', 'amdgpu']) {
     e.Actor.prototype.vfunc_get_preferred_width = () => [0, 0];
     e.Actor.prototype.vfunc_get_preferred_height = () => [0, 0];
     const desktopSource = read('features/desktop.js');
-    const geometry = new Function('gridSize', 'legacyGridSize', 'DESKTOP_PITCH', 'subtractBar', 'unit', 'Main', 'global',
+    const geometry = new Function('gridSize', 'legacyGridSize', 'DESKTOP_PITCH', 'subtractBar', 'unit', 'Main',
         `return function ${desktopSource.match(/    _geometry\(\) \{[\s\S]*?\n    \}/)[0].trim()};`);
     const frameLayout = new Function(`${desktopSource.match(/function widgetFrameLayout\([\s\S]*?\n\}/)[0]}; return widgetFrameLayout;`)();
     const desktopCard = (w, h, s, monitorScale) => {
         const monitor = {index: 0, x: 0, y: 0, width: 1366 * s, height: 768 * s};
         const g = geometry(gridSize, legacyGridSize, DESKTOP_PITCH, subtractBar, () => s, {layoutManager: {primaryMonitor: monitor,
-            getWorkAreaForMonitor: () => ({...monitor, height: 688 * s})}},
-        {stage: {peek_stage_views: () => []}, display: {get_monitor_scale: () => monitorScale}}).call({});
+            getWorkAreaForMonitor: () => ({...monitor, height: 688 * s})}}).call({_stageViewScale: () => monitorScale});
         // Desktop items span a cell plus each extra grid pitch; the card has 8 dp margins.
         return frameLayout(g.cell + (w - 1) * g.dx, g.cell + (h - 1) * g.dy, s).card;
     };

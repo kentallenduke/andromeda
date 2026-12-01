@@ -252,3 +252,12 @@ a version name, a git tag (Claude adds it after the merge; not part of this comm
   87 Rev 3 (Stash for Flathub browsers and Chrome), and the GnomeWallClock crash fix. The `Beta` pills stay.
 - Git tag `v1.0-beta4.1.3` on the stable commit that carries this change.
 - **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 4.1.3`.
+
+## *Rev 12* 1.0 Beta 4.1.4 (user request 2026-12-01)
+
+- **metadata.json:** `"version": 10`, `"version-name": "1.0 Beta 4.1.4"`: 78 Rev 4-5 (app uninstall banners add no
+  chime to the trash sound; a failed uninstall plays the error sound), 82 Rev 8 (Chrome GTK 3 window buttons at 20 px,
+  restore glyph kept while pressed), 102 Rev 4 (desktop icon plates on whole physical pixels) and 87 Rev 4 (a Meson
+  install keeps an existing Firefox policy and ninja uninstall leaves it). The `Beta` pills stay.
+- Git tag `v1.0-beta4.1.4` on the stable commit that carries this change.
+- **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 4.1.4`.

@@ -25,6 +25,7 @@ import {ABOUT_COMPUTER_DESKTOP_ID, aboutComputerDesktopEntry} from '../lib/setti
 import {isLightShell, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
 import {subtractBar, taskbarEdge} from '../lib/taskbarGeometry.js';
 import {IconPlate, IconPlateBackground, setIconCircles, setIconShape, setThemedIcons} from '../lib/iconPlate.js';
+import {physicalPixelNudge} from '../lib/pixelGrid.js';
 import {FOLDER_DISSOLVE_DURATION, FOLDER_ICON_SIZE, FOLDER_ICON_STYLE, folderPreview} from '../lib/folderPreview.js';
 import {watchAppIdentity} from '../lib/appIdentity.js';
 import {addSoftShadow} from '../lib/softShadow.js';
@@ -774,6 +775,7 @@ export class DesktopFeature {
         this._drives = new Map();
         this._mountOperations = new Set();
         this._later = 0;
+        this._pixelSnapIdle = 0;
         this._area = this._areaMonitor = null;
         this._scanIdle = 0;
         this._scanAgain = false;
@@ -799,6 +801,7 @@ export class DesktopFeature {
         this._layer = accessible(new St.Widget({name: 'andromeda-desktop', reactive: false, can_focus: this._interactive,
             layout_manager: new Clutter.FixedLayout()}));
         this._layer._delegate = this;
+        this._watchPixelSnapLayer(this._layer);
         this._group.add_child(this._layer);
         this._outline = accessible(new St.Widget({style_class: 'andromeda-desktop-drop', visible: false}));
         this._layer.add_child(this._outline);
@@ -1187,6 +1190,22 @@ export class DesktopFeature {
         this._queueRender();
     }
 
+    _stageViewScale(monitor) {
+        if (monitor.index < 0 || monitor.index >= global.display.get_n_monitors())
+            return 0;
+        // Stage views preserve fractional scaling that Meta.Display's integer scale truncates.
+        // A tiled monitor has one view per tile, each inside the monitor rect.
+        const layout = new Mtk.Rectangle();
+        const view = global.stage.peek_stage_views().find(candidate => {
+            candidate.get_layout(layout);
+            return layout.x >= monitor.x && layout.y >= monitor.y &&
+                layout.x + layout.width <= monitor.x + monitor.width &&
+                layout.y + layout.height <= monitor.y + monitor.height;
+        });
+        // The monitor scale includes St's integer scale, which Mutter's physical layout leaves out of the view.
+        return view?.get_scale() ?? global.display.get_monitor_scale(monitor.index) / unit();
+    }
+
     _geometry() {
         const monitor = Main.layoutManager.primaryMonitor;
         if (!monitor)
@@ -1202,15 +1221,8 @@ export class DesktopFeature {
         const [columns, rows] = gridSize(area.width / scale, area.height / scale);
         let legacyColumns = null;
         if (this._store?.grid !== 3 && this._store?.grid !== 2) {
-            // Only migration needs the old physical tiers. Stage views preserve
-            // fractional scaling that Meta.Display's integer scale truncates.
-            const view = global.stage.peek_stage_views().find(candidate => {
-                const layout = new Mtk.Rectangle();
-                candidate.get_layout(layout);
-                return layout.x === monitor.x && layout.y === monitor.y &&
-                    layout.width === monitor.width && layout.height === monitor.height;
-            });
-            const physicalScale = view?.get_scale() ?? global.display.get_monitor_scale(monitor.index);
+            // Only migration needs the old physical tiers.
+            const physicalScale = this._stageViewScale(monitor);
             legacyColumns = legacyGridSize(Math.round(monitor.width * physicalScale),
                 Math.round(monitor.height * physicalScale), area.width / scale, area.height / scale)[0];
         }
@@ -1496,6 +1508,7 @@ export class DesktopFeature {
         if (isLightShell())
             this._pinnedLayer.add_style_class_name('andromeda-desktop-light');
         this._pinnedLayer._delegate = this;
+        this._watchPixelSnapLayer(this._pinnedLayer);
         Main.layoutManager.uiGroup.add_child(this._pinnedLayer);
         Main.layoutManager.uiGroup.set_child_above_sibling(this._pinnedLayer, global.window_group);
         this._extension._features.get('burn-in-shift')?.syncActors();
@@ -1646,6 +1659,8 @@ export class DesktopFeature {
             for (const outline of [this._outline, ...(this._groupOutlines ?? [])])
                 this._moveToLayer(outline, this._layer);
             if (!this._pinnedActors?.size) {
+                this._cancelPixelSnap();
+                this._pinnedLayer?.disconnectObject(this);
                 this._pinnedLayer?.destroy();
                 this._pinnedLayer = null;
                 this._pinnedActors?.clear();
@@ -1681,6 +1696,9 @@ export class DesktopFeature {
             }
             if (!actor) {
                 actor = new DesktopItem(this, item);
+                const queue = () => this._queuePixelSnap();
+                for (const watched of [actor, actor._content, ...this._pixelSnapIcons(actor)])
+                    watched.connectObject('notify::allocation', queue, this);
                 this._actors.set(item, actor);
                 this._layer.add_child(actor);
             }
@@ -1730,6 +1748,85 @@ export class DesktopFeature {
             for (const entry of Array.isArray(snap) ? snap : [snap])
                 this._snapToCell(entry, g);
         }
+        this._queuePixelSnap();
+    }
+
+    _watchPixelSnapLayer(layer) {
+        const queue = () => this._queuePixelSnap();
+        layer.connectObject('notify::translation-x', queue, 'notify::translation-y', queue,
+            'notify::allocation', queue, 'notify::mapped', queue, this);
+    }
+
+    _queuePixelSnap() {
+        if (this._pixelSnapIdle || !this._enabled)
+            return;
+        this._pixelSnapIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._pixelSnapIdle = 0;
+            this._snapDesktopIcons();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _cancelPixelSnap() {
+        if (this._pixelSnapIdle)
+            GLib.source_remove(this._pixelSnapIdle);
+        this._pixelSnapIdle = 0;
+    }
+
+    *_pixelSnapIcons(itemActor) {
+        const icon = itemActor._content?._desktopIcon;
+        if (icon instanceof IconPlate || icon instanceof IconPlateBackground)
+            yield icon;
+        if (icon instanceof IconPlateBackground) {
+            for (const mini of icon.get_children()) {
+                if (mini instanceof IconPlate)
+                    yield mini;
+            }
+        }
+    }
+
+    _snapDesktopIcons() {
+        const monitor = Main.layoutManager.primaryMonitor;
+        if (!monitor || monitor !== this._areaMonitor)
+            return;
+        const viewScale = this._stageViewScale(monitor);
+        if (!Number.isFinite(viewScale) || viewScale <= 0)
+            return;
+        // In Mutter's physical layout the view scale is 1 and St scales the plate.
+        const deviceScale = viewScale * unit();
+        for (const itemActor of this._actors.values()) {
+            const layer = itemActor.get_parent();
+            if (!layer || (layer !== this._layer && layer !== this._pinnedLayer))
+                continue;
+            for (const icon of this._pixelSnapIcons(itemActor))
+                this._snapDesktopIcon(icon, itemActor, layer, monitor, viewScale, deviceScale);
+        }
+    }
+
+    _snapDesktopIcon(icon, itemActor, layer, monitor, viewScale, deviceScale) {
+        const {x1, y1} = layer.allocation;
+        let x = x1 + layer.translation_x, y = y1 + layer.translation_y;
+        // Ignore the icon's previous nudge and the item's motion. Minis inherit
+        // the folder background's nudge through the intermediate translation.
+        for (let actor = icon; ; actor = actor.get_parent()) {
+            if (!actor || actor === layer)
+                return;
+            const box = actor.allocation;
+            x += box.x1;
+            y += box.y1;
+            if (actor === itemActor)
+                break;
+            if (actor !== icon) {
+                x += actor.translation_x;
+                y += actor.translation_y;
+            }
+        }
+        if (icon instanceof IconPlate)
+            icon.setPlateDeviceScale(deviceScale);
+        else
+            icon.setDeviceScale(deviceScale);
+        icon.translation_x = physicalPixelNudge(x, monitor.x, viewScale);
+        icon.translation_y = physicalPixelNudge(y, monitor.y, viewScale);
     }
 
     _clearSnap() {
@@ -5386,6 +5483,7 @@ export class DesktopFeature {
     disable() {
         disconnectShellStyle(this);
         this._enabled = false;
+        this._cancelPixelSnap();
         this._clearLaunches();
         for (const window of this._iconReturnWindows?.keys() ?? [])
             this._forgetIconReturn(window);
@@ -5438,7 +5536,8 @@ export class DesktopFeature {
         this._monitor?.disconnectObject(this);
         this._monitor?.cancel();
         this._monitor = null;
-        for (const object of [this._settings, this._group, Main.layoutManager, Main.layoutManager.uiGroup, global.display,
+        for (const object of [this._settings, this._group, this._layer, this._pinnedLayer,
+            Main.layoutManager, Main.layoutManager.uiGroup, global.display,
             this._theme, Main.overview, Main.sessionMode, global.stage, this._appSystem])
             object?.disconnectObject(this);
         if (this._later)
@@ -5457,8 +5556,11 @@ export class DesktopFeature {
             menu.destroy();
         }
         this._menus?.clear();
-        for (const actor of this._actors?.values() ?? [])
+        for (const actor of this._actors?.values() ?? []) {
+            for (const watched of [actor, actor._content, ...this._pixelSnapIcons(actor)])
+                watched.disconnectObject(this);
             this._untrackPinned(actor);
+        }
         const pinnedLayer = this._pinnedLayer;
         this._pinnedLayer = null;
         this._pinnedActors?.clear();

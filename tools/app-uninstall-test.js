@@ -419,7 +419,7 @@ const [AppUninstallFeature, realBackend, stopAppUninstall] = new Function('Gio',
     'MessageTray', 'UninstallDialog', 'global', 'AppFavorites', 'ParentalControlsManager', 'WindowParentWatch', 'appIsCustomized',
     'appMenuRunning', 'canFavoriteApp', 'canOpenAppWindow', 'canShowAppDetails', 'closeApp', 'hasDesktopEntry', 'newAppWindow', 'setAppFavorite', 'SETTINGS_APP_ID', 'showAppDetails',
     'classifyAppUninstall', 'flatpakDataState', 'isProtectedApp', 'packageRemovalText', 'protectedPackage', 'uninstallText',
-    'removeCustomOverride', 'webAppText', 'logError', 'console',
+    'removeCustomOverride', 'webAppText', 'logError', 'console', 'themeSound',
     `${controllerSource}\nreturn [AppUninstallFeature, realBackend, stopAppUninstall];`)(
     bus, {DesktopAppInfo: desktopAppInfo}, glib, GObject, shell, main, tray, TestDialog, shellGlobal,
     {getAppFavorites: () => favorites}, {getDefault: () => parentalControls}, WindowParentWatch, appIsCustomized,
@@ -428,7 +428,7 @@ const [AppUninstallFeature, realBackend, stopAppUninstall] = new Function('Gio',
     actions.showAppDetails,
     entry => classifyAppUninstall(entry, classificationOptions), flatpakDataState, isProtectedApp,
     packageRemovalText, protectedPackage, uninstallText, removeCustomOverride, webAppText,
-    error => { throw error; }, {warn: message => warnings.push(message)});
+    error => { throw error; }, {warn: message => warnings.push(message)}, name => name);
 const disableExtension = new Function('Main', 'ExtensionState', 'featureModules',
     `return {${read('extension.js').match(/^    disable\(\) \{[\s\S]*?^    }/m)[0]}}.disable;`);
 
@@ -735,6 +735,7 @@ assert(initial.closed && feature._backend.removed.get(flatpak)?.deleteData &&
     notifications[0]?.title === 'Simulated uninstall of Test Flatpak' && notifications[0].isTransient &&
     emitted.join() === flatpak, 'Success records the data choice, closes, notifies and emits Uninstalled');
 assert(sounds.length === 1 && sounds[0] === 'trash-empty', 'Success plays the trash-empty theme sound once');
+assert(notifications[0]._andromedaSilent === true, 'The success banner adds no notification sound to the trash sound');
 assertMenu(feature, flatpak, false);
 feature.disable();
 assert(!busName && !exportedPath && !feature._source && !sources.size && !stateIdles.size &&
@@ -1219,12 +1220,14 @@ try {
 
 const failure = start('failure', 'a;1;x86_64;installed,b');
 const packageDialog = await open(failure, rpm);
+sounds.length = 0;
 assert(packageDialog.owner === 'Package: org.andromeda.TestPackage' && packageDialog.extras === 'Also removes:\na 1 (x86_64)\nb',
     'Show the owning package and dependencies before allowing confirmation');
 await packageDialog.confirm(false);
 assert(!packageDialog.closed && packageDialog.ready && !packageDialog.busy &&
     packageDialog.error === "Couldn't uninstall Test Package: The removal failed." &&
     !notifications.length && !emitted.length && !failure._backend.removed.size, 'Failure keeps the dialog open and permits retry');
+assert(sounds.join() === 'dialog-error', 'A failure shown in the dialog plays the error sound once');
 failure._backend.extras = ['c'];
 await packageDialog.confirm(false);
 assert(packageDialog.extras === 'Also removes:\nc' && packageDialog.ready &&
@@ -1350,7 +1353,8 @@ for (const [appId, finishWhileLocked] of [[flatpak, true], [rpm, false]]) {
         assert(notifications[0]?.title === "Couldn't uninstall Test Package" &&
             notifications[0].body === 'The removal failed.' && !emitted.length,
         'Report a failure after unlock without touching the disposed dialog');
-        assert(!sounds.length, 'Reporting a failure plays no sound');
+        assert(sounds.join() === 'dialog-error', 'Reporting a failure plays the error sound once');
+        assert(notifications[0]._andromedaSilent === true, 'The failure banner adds no notification sound');
     }
     (await open(afterUnlock, system, true)).cancel();
     afterUnlock.disable();

@@ -271,7 +271,7 @@
       "secs": {"themedIcons": 15}
     },
     "icon-shapes": {
-      "globs": ["lib/iconPlate.js", "lib/iconShapeGeometry.js", "lib/taskbarDots.js",
+      "globs": ["lib/iconPlate.js", "lib/iconShapeGeometry.js", "lib/taskbarDots.js", "lib/pixelGrid.js",
         "features/desktop.js", "features/taskbar.js", "features/dynamicColor.js", "prefsPages.js",
         "schemas/org.gnome.shell.extensions.andromeda.gschema.xml"],
       "css": ["andromeda-icon-plate", "andromeda-icon-plate-edge", "andromeda-desktop-folder-icon"],

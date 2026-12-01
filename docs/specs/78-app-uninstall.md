@@ -227,3 +227,15 @@ PackageKit or browser web app, real or simulated), `_reportRemoval` in `features
 `trash-empty` event once, with the "<name> was uninstalled" notification: `global.display.get_sound_player()
 .play_from_theme('trash-empty', 'App uninstalled', null)`. Nothing plays on failure or cancel. Meta's sound player
 already honors `event-sounds`, so no switch. The theme marker that silenced `trash-empty` is removed (spec 58 Rev 13).
+
+## Rev 4 — no notification chime on uninstall banners (2026-12-01, user request)
+User: uninstalling played both the trash sound and the notification sound; only the trash sound should play. `_notify`
+sets `_andromedaSilent = true` on every uninstall result banner (success and failure), so spec 56's alert sounds skip
+them. Success still plays `trash-empty` once; failure plays nothing, as Rev 3 says.
+
+## Rev 5 — error sound on a failed uninstall (2026-12-01, user request)
+User: "If an uninstall fails, it should play the error chime." This replaces Rev 3's "nothing plays on failure".
+Whenever an uninstall error is reported (the dialog's "Couldn't uninstall/open …" line from `_handleFailure`, or the
+failure banner from `_reportRemoval` after the dialog is gone), play `themeSound('dialog-error', 'dialog-warning')` once
+with `play_from_theme(..., 'App uninstall failed', null)`, the same name spec 56 uses for system errors. The banner
+stays `_andromedaSilent` (Rev 4), so the error sound is the only sound. Cancel still plays nothing.

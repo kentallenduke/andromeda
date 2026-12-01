@@ -367,6 +367,56 @@ else:
     assert not policy.exists()
 assert f'%config(noreplace) {policy_path}' in spec
 print('PASS: staged Stash hosts, browser manifests, Chrome and Firefox policies, and available signed add-ons')
+
+generated_policy = temporary / 'firefox-policy.json'
+generated_policy.write_text((source / 'packaging/stash-firefox-policy.json.in').read_text()
+                            .replace('@ID@', firefox_id).replace('@XPI@', f'/{xpi.relative_to(stage)}'))
+live_policy = temporary / 'live-firefox/policies.json'
+install_policy = ('python3', '-I', source / 'packaging/firefox-policy.py', generated_policy, live_policy)
+live_env = os.environ.copy()
+live_env.pop('DESTDIR', None)
+generated_bytes = generated_policy.read_bytes()
+result = subprocess.run(install_policy, env=live_env, capture_output=True, text=True, check=True)
+assert not result.stderr, result.stderr
+assert live_policy.read_bytes() == generated_bytes
+assert stat.S_IMODE(live_policy.stat().st_mode) == 0o644
+
+equal_policy = json.dumps(json.loads(generated_bytes)).encode()
+assert equal_policy != generated_bytes
+live_policy.write_bytes(equal_policy)
+os.utime(live_policy, (0, 0))
+mtime = live_policy.stat().st_mtime_ns
+result = subprocess.run(install_policy, env=live_env, capture_output=True, text=True, check=True)
+assert not result.stderr, result.stderr
+assert live_policy.read_bytes() == equal_policy
+assert live_policy.stat().st_mtime_ns == mtime
+
+foreign_policy = b'{ "policies": { "DisableTelemetry": true } }\n'
+live_policy.write_bytes(foreign_policy)
+warning = f'Warning: {live_policy} already exists; Firefox will not install Andromeda Stash automatically.\n'
+result = subprocess.run(install_policy, env=live_env, capture_output=True, text=True, check=True)
+assert result.stderr == warning, result.stderr
+assert live_policy.read_bytes() == foreign_policy
+
+live_policy.unlink()
+live_policy.symlink_to(generated_policy)
+result = subprocess.run(install_policy, env=live_env, capture_output=True, text=True, check=True)
+assert result.stderr == warning, result.stderr
+assert live_policy.is_symlink() and live_policy.readlink() == generated_policy
+assert generated_policy.read_bytes() == generated_bytes
+
+real_parent = temporary / 'real-firefox'
+real_parent.mkdir()
+linked_parent = temporary / 'linked-firefox'
+linked_parent.symlink_to(real_parent, target_is_directory=True)
+linked_policy = linked_parent / live_policy.name
+result = subprocess.run((*install_policy[:-1], linked_policy), env=live_env, capture_output=True, text=True, check=True)
+assert result.stderr.startswith(f'Warning: could not install {linked_policy} ([Errno '), result.stderr
+assert result.stderr.endswith('); Firefox will not install Andromeda Stash automatically.\n'), result.stderr
+assert linked_parent.is_symlink() and linked_parent.readlink() == real_parent
+assert not list(real_parent.iterdir())
+print('PASS: live Firefox policy install writes missing policies, preserves existing files and warns on symlinks')
+
 assert paths['greeter-assets'] == '/usr/share/andromeda/greeter', paths
 greeter_parent = staged(paths['greeter-assets']).parent
 greeter_neighbors = {'browser'} if crx.exists() or xpi.exists() else set()

@@ -161,6 +161,23 @@ const gtk3ButtonShadowSelectors = [
     'button.titlebutton:hover:not(.appmenu), button.titlebutton:backdrop:hover:not(.appmenu)',
     'button.titlebutton:active:not(.appmenu), button.titlebutton:hover:active:not(.appmenu)',
 ];
+const recoloredGlyph = `-gtk-recolor(url("${RESTORE_FILE}"))`;
+const gtk3RestoreButton = '.maximized button.titlebutton.maximize';
+const gtk3RestoreButtonSelectors = [
+    gtk3RestoreButton, `${gtk3RestoreButton}:hover`, `${gtk3RestoreButton}:active`, `${gtk3RestoreButton}:backdrop`,
+];
+const gtk3ChromiumButton = `${chromiumButton}.titlebutton`;
+const gtk3ChromiumRestoreButton = '.background.chromium.maximized windowcontrols > button.titlebutton.maximize';
+const glyphPlacement = 'background-size: 20px 20px; background-position: center; background-repeat: no-repeat;';
+const restoreBackground = `background-image: ${recoloredGlyph};`;
+const gtk3ChromiumRules = [
+    [`${gtk3ChromiumButton} > image`, 'color: transparent;'],
+    [gtk3ChromiumButton, glyphPlacement],
+    ...['minimize', 'maximize', 'close'].map(button => [
+        `${gtk3ChromiumButton}.${button}`, `background-image: -gtk-icontheme("window-${button}-symbolic");`,
+    ]),
+    [gtk3ChromiumRestoreButton, restoreBackground],
+];
 for (const [css, cssRules, rings, label] of [
     [gtk3, gtk3Rules, lightRings, 'GTK 3 light'],
     [gtk3Dark, rules(gtk3Dark, 'GTK 3 dark'), darkRings, 'GTK 3 dark'],
@@ -170,9 +187,38 @@ for (const [css, cssRules, rings, label] of [
     const shadows = cssRules.filter(setsShadowOrOutline);
     assert(gtk3ButtonShadowSelectors.every((selectors, index) => shadows[index]?.[0].join(', ') === selectors),
         `${label} exempts exactly the three title-button rules`);
-    assertShadowPair(shadows.slice(gtk3ButtonShadowSelectors.length), gtk3ShadowSelectors, rings, label);
+    const windowShadows = shadows.slice(gtk3ButtonShadowSelectors.length);
+    assertShadowPair(windowShadows, gtk3ShadowSelectors, rings, label);
+
+    const activeIndex = cssRules.findIndex(([selectors]) =>
+        selectors.includes('button.titlebutton:hover:active:not(.appmenu)'));
+    const restoreIndex = cssRules.findIndex(([selectors]) => selectors.includes(gtk3RestoreButton));
+    assert(activeIndex >= 0 && restoreIndex > activeIndex,
+        `${label} puts the restore rule after the pressed title-button rule`);
+    const [restoreSelectors, restoreBody] = cssRules[restoreIndex];
+    assert(restoreSelectors.join() === gtk3RestoreButtonSelectors.join() &&
+        restoreBody.replace(/\s+/g, ' ') === `${restoreBackground} ${glyphPlacement}`,
+        `${label} keeps the restore glyph in all four maximized button states`);
+
+    const chromiumRules = cssRules.filter(([selectors]) => selectors.some(selector => selector.includes('.chromium')));
+    assert(chromiumRules.length === gtk3ChromiumRules.length &&
+        cssRules.indexOf(windowShadows[0]) > restoreIndex + chromiumRules.length,
+        `${label} has exactly six Chromium rules before the window shadows`);
+    assert(!chromiumRules.some(rule => setsShadowOrOutline(rule) || /color-mix\s*\(/i.test(rule[1])),
+        `${label} Chromium rules use no shadows, outlines or color-mix`);
+    for (const [index, [selector, body]] of gtk3ChromiumRules.entries()) {
+        const rule = chromiumRules[index];
+        assert(rule === cssRules[restoreIndex + index + 1] && rule[0].join() === selector &&
+            rule[1].replace(/\s+/g, ' ') === body,
+            `${label} Chromium rule follows the restore rule in order with the expected declarations: ${selector}`);
+    }
+
+    const restoreGlyphSelectors = cssRules.filter(([, body]) =>
+        body.includes(RESTORE_FILE) || body.includes('-gtk-icon-transform: scale(0);')).flatMap(([selectors]) => selectors);
+    assert(restoreGlyphSelectors.join() === [
+        `${gtk3RestoreButton} > image`, ...gtk3RestoreButtonSelectors, gtk3ChromiumRestoreButton,
+    ].join(), `${label} scopes the restore rules to maximized windows`);
 }
-assert(!gtk3.includes('chromium'), 'GTK 3 has no Chromium rules');
 assert(gtk3Rules.some(([selectors, body]) =>
     selectors.includes('button.titlebutton:not(.appmenu)') && body.includes('margin: 5px 0 4px 0;')) &&
     !gtk3Rules.some(([selectors, body]) => selectors.some(selector => selector.includes('button.titlebutton') &&
@@ -199,7 +245,6 @@ const [, ...drawingTags] = svg.match(/<[a-z][^>]*>/gi) ?? [];
 assert(drawingTags.length === 2 && drawingTags.every(tag => /^<path\s/.test(tag) && /\sfill=/.test(tag)) &&
     !/\bstroke\b/.test(svg), 'restore glyph uses only filled paths');
 assert(RESTORE_FILE === 'andromeda-window-restore-symbolic.svg', 'restore glyph uses the symbolic filename');
-const recoloredGlyph = `-gtk-recolor(url("${RESTORE_FILE}"))`;
 for (const [toolkit, css] of [['GTK 4', gtk4], ['GTK 3', gtk3], ['GTK 3 dark', gtk3Dark]]) {
     assert(css.includes(recoloredGlyph) && !css.replaceAll(recoloredGlyph, '').includes(RESTORE_FILE),
         `${toolkit} references the restore glyph only through -gtk-recolor()`);
@@ -220,11 +265,6 @@ assert(gtk4RestoreIndex >= 0 && gtk4Rules.some(([selectors, body], index) =>
     /(?:^|;\s*)color: transparent;/.test(body) && body.includes('background-image: none;')),
     'GTK 4 clears the maximized Chromium restore image after the general restore rule');
 assert(!gtk4.includes('16px 16px'), 'GTK 4 has no 16 px background glyph sizes');
-const gtk3RestoreSelectors = gtk3Rules.filter(([, body]) =>
-    body.includes(RESTORE_FILE) || body.includes('-gtk-icon-transform: scale(0);')).flatMap(([selectors]) => selectors);
-assert(gtk3RestoreSelectors.join() === [
-    '.maximized button.titlebutton.maximize > image', '.maximized button.titlebutton.maximize',
-].join(), 'GTK 3 scopes both restore rules to maximized windows');
 
 const keys = ['dynamic-color-enabled', 'dynamic-color-apps', 'app-window-shape'];
 for (const off of [null, ...keys]) {

@@ -608,3 +608,58 @@ the icon theme for a 0 px icon on every redraw of a maximized GTK 4 window and l
   GTK 4 maximized image. Probe: the s1667 `taskbar` step (it maximizes a libadwaita fixture window) logs no
   Gtk-CRITICAL. Look: a maximized libadwaita window and a maximized plain GTK 4 HeaderBar window show only our
   two-squares glyph at 20 px, hover circle intact, light and dark.
+
+## Rev 8 (2026-12-01): Google Chrome window buttons (GTK 3) and pressed restore glyph
+Bug (user, Google Chrome Flatpak 158 with the GTK title bar, maximized): the restore button shows our two-squares
+glyph with Chrome's own 16 px restore icon drawn over it (looks broken), the other buttons are Chrome's 16 px icons
+rather than our 20 px ones, and pressing the restore button shows the stock GNOME glyph.
+
+Cause: Chrome (like Vivaldi) uses GTK 3 unless started with `--gtk-version=4`; Revs 2–5 styled only the GTK 4 sheet
+(Brave Origin here runs GTK 4). From Chromium `ui/gtk/nav_button_provider_gtk.cc` and `gtk_util.cc` (main): GTK 3
+builds the same node chain as GTK 4, `window.background.csd[.maximized] > headerbar.header-bar.titlebar >
+windowcontrols > button.titlebutton.<minimize|maximize|close> > image`, every node with the `chromium` class. It
+renders the button's background and frame, then its own 16 px theme icon (`window-restore-symbolic` when maximized)
+recolored with the **image** node's `color`. It never renders the image's background and ignores the image's
+`-gtk-icon-transform`, so the GTK 3 `scale(0)` meant to hide the theme glyph has no effect there.
+Separately, in every GTK 3 app `button.titlebutton:hover:active:not(.appmenu)` and
+`button.titlebutton:backdrop:hover:not(.appmenu)` (specificity 0,4,1, `background-image: none`) outrank
+`.maximized button.titlebutton.maximize` (0,3,1), so a pressed restore button (or a hovered one in an unfocused
+window) loses our glyph; plain GTK 3 apps then show an empty circle, Chrome its stock icon.
+
+Change, GTK 3 sheet (`gtk3WindowCss`) only; the GTK 4 sheet is unchanged.
+
+1. Replace the selector of the maximized button rule
+   `.maximized button.titlebutton.maximize { background-image: -gtk-recolor(url(...)); background-size: 20px 20px; … }`
+   with this list (body unchanged), so it ties the state rules' specificity and wins by coming later:
+   ```css
+   .maximized button.titlebutton.maximize, .maximized button.titlebutton.maximize:hover,
+   .maximized button.titlebutton.maximize:active, .maximized button.titlebutton.maximize:backdrop {
+   ```
+2. Right after that rule (before the shadow rules), add, with the restore file name from `RESTORE_FILE`:
+   ```css
+   /* Chromium/Chrome/Vivaldi in GTK 3 mode (Chrome's default): the node chain of the GTK 4 file, but Chromium paints only
+      the button and then its own 16 px theme icon, masked with the image's color. The image goes transparent (erasing
+      that icon) and the button draws the theme glyph at 20 px like the other apps; the hover/press circle is the
+      title-button rules' background color. Two classes per button outrank those rules' background-image: none. */
+   .background.chromium windowcontrols > button.titlebutton > image { color: transparent; }
+   .background.chromium windowcontrols > button.titlebutton {
+     background-size: 20px 20px; background-position: center; background-repeat: no-repeat; }
+   .background.chromium windowcontrols > button.titlebutton.minimize { background-image: -gtk-icontheme("window-minimize-symbolic"); }
+   .background.chromium windowcontrols > button.titlebutton.maximize { background-image: -gtk-icontheme("window-maximize-symbolic"); }
+   .background.chromium windowcontrols > button.titlebutton.close { background-image: -gtk-icontheme("window-close-symbolic"); }
+   .background.chromium.maximized windowcontrols > button.titlebutton.maximize {
+     background-image: -gtk-recolor(url("andromeda-window-restore-symbolic.svg")); }
+   ```
+   The button box stays 16 + 8 + 8 = 32 px (the GTK 3 title-button padding), as in Rev 5. No `box-shadow`, no
+   `color-mix` (GTK 3 has `alpha()`; the existing state rules already give the 8 %/16 % circle), no `@media`.
+
+**Tests** (`tools/app-window-shape-test.js`): drop `GTK 3 has no Chromium rules`; instead, in `gtk3WindowCss(false)`
+and `(true)`: the maximized rule's selector list is exactly the four selectors of item 1 and still sets the restore
+`-gtk-recolor(url("<RESTORE_FILE>"))`; it comes after the `:hover:active` title-button rule; the six item 2 rules
+exist in that order after it with those bodies (image `color: transparent;`, the three `-gtk-icontheme` names, the
+maximized Chromium rule with the restore file); no GTK 3 Chromium rule sets `box-shadow` or uses `color-mix`. Every
+existing assertion (the GTK 3 shadow-rule list etc.) keeps passing.
+**Live check (manager):** Google Chrome Flatpak with "Use system title bar and borders" off and GTK theme on,
+restored and maximized, focused and unfocused, light and dark, at 1.667: all three glyphs 20 px with no second icon
+under them; hover and press show the circle and keep the glyph (restore glyph stays two squares while pressed); a
+plain GTK 3 HeaderBar app maximized keeps the restore glyph while pressed.

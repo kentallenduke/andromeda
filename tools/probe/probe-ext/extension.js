@@ -20833,6 +20833,50 @@ async function checkCirclePlate(plate, check) {
     check(name, maxError <= 1, {diameter, maxError, worstRow});
 }
 
+async function checkDesktopPlatePixels(desktop, plate, check) {
+    const monitor = Main.layoutManager.primaryMonitor;
+    const layout = new Mtk.Rectangle();
+    const view = global.stage.peek_stage_views().find(candidate => {
+        candidate.get_layout(layout);
+        return layout.x === monitor.x && layout.y === monitor.y &&
+            layout.width === monitor.width && layout.height === monitor.height;
+    });
+    const viewScale = view?.get_scale() ?? 0;
+    const unit = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+    const expectedSize = Math.round(48 * unit * viewScale);
+    const layer = desktop._layer;
+    const measure = async () => {
+        // Measure the plate actor and the texture it paints, not the wrapper or the requested size.
+        const textureSize = () => {
+            const [ok, width, height] = plate?._plate?.content?.get_preferred_size() ?? [false, 0, 0];
+            return ok ? [width, height] : null;
+        };
+        const settled = await poll(() => !desktop._pixelSnapIdle && plate?.mapped && plate._plate?.mapped &&
+            !plate._plate._shapeColorIdle && textureSize(), 1000);
+        const position = settled ? plate._plate.get_transformed_position() : null;
+        const origin = position && [(position[0] - monitor.x) * viewScale, (position[1] - monitor.y) * viewScale];
+        const physicalSize = textureSize();
+        const passed = settled && Number.isFinite(viewScale) && viewScale > 0 &&
+            physicalSize?.every(size => size === expectedSize) &&
+            origin.every(px => Math.abs(px - Math.round(px)) <= 0.02);
+        return {passed, settled, position, origin, physicalSize,
+            translation: [layer.translation_x, layer.translation_y]};
+    };
+    const before = await measure();
+    const {translation_x: x, translation_y: y} = layer;
+    let shifted;
+    try {
+        layer.translation_x = x + 1;
+        layer.translation_y = y + 1;
+        shifted = await measure();
+    } finally {
+        layer.translation_x = x;
+        layer.translation_y = y;
+    }
+    check('icon-shapes: desktop plate on physical pixels', before.passed && shifted.passed,
+        {viewScale, unit, expectedSize, before, shifted}, true);
+}
+
 async function iconShapes(ext, check) {
     const offset = shellLogOffset();
     const {ICON_SHAPES} = await import(`file://${ext.path}/lib/iconShapeGeometry.js`);
@@ -20873,6 +20917,9 @@ async function iconShapes(ext, check) {
         const button = () => taskbar._bars[Main.layoutManager.primaryIndex]?.buttons.get(appId);
         check('icon shapes: desktop and taskbar icons are mapped', await poll(() =>
             desktopView()?.mapped && button()?.mapped, 5000));
+        settings.set_string('app-icon-shape', 'circle');
+        await paintFrame();
+        await checkDesktopPlatePixels(desktop, desktopView(), check);
         const usesShape = (view, shape) => {
             const plate = view?._plate;
             return view?.mapped && plate?._shape === shape && plate.mapped && Boolean(plate.content) &&

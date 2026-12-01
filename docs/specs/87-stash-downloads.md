@@ -787,6 +787,46 @@ filesystem states; none blocks a working install):
   applies it; only the status line misses it).
 - No migration from the unshipped `andromeda-stash.json` policy name.
 
+## Rev 4 (2026-12-01): a Meson install keeps an existing Firefox policy
+
+Rev 2 R7 says an existing admin `/etc/firefox/policies/policies.json` wins. That holds for the RPM
+(`%config(noreplace)`), but `meson install` overwrote the file and `ninja uninstall` then deleted it,
+so the admin's policy was lost. Rev 4 makes the Meson path match the RPM.
+
+1. `meson.build` no longer installs the Firefox policy with `install_dir: '/etc/firefox/policies'`.
+   It still generates it from `packaging/stash-firefox-policy.json.in` (same values, same
+   `fs.is_file('browser/andromeda-stash.xpi')` guard) and hands the generated file to a new
+   install script, `packaging/firefox-policy.py`, run with `python3 -I` via
+   `meson.add_install_script` (not `skip_if_destdir`).
+2. `packaging/firefox-policy.py <generated policy> /etc/firefox/policies/policies.json`:
+   - With `DESTDIR` set (RPM build, `tools/package-test.sh`): write the file under
+     `$DESTDIR/etc/firefox/policies/` unconditionally, creating the folders (0755), file mode 0644.
+     The RPM `%files` line `%config(noreplace) /etc/firefox/policies/policies.json` stays.
+   - Without `DESTDIR`: if the target exists and parses as JSON equal to the generated policy,
+     leave it as it is (no write). If it does not exist, publish it with a no-replace operation
+     (stage a temp file, `fsync`, then `os.link` it to the target name); on `FileExistsError`
+     check the file again: equal to ours means done, anything else gets the warning below. Never
+     `os.replace` over the target on a live install (review: an admin's policy saved between the
+     check and the replace was overwritten). In any other case (different JSON, not JSON, a symlink, not a regular file)
+     leave it untouched and print to stderr
+     `Warning: /etc/firefox/policies/policies.json already exists; Firefox will not install Andromeda Stash automatically.`
+     and exit 0 (the install goes on).
+   - `DESTDIR` staging keeps the atomic temp file + `os.replace`. Never follow a symlinked target or
+     parent. On a live install, a folder that can't be opened or created (a symlinked parent, a
+     file in the way, no permission) prints
+     `Warning: could not install /etc/firefox/policies/policies.json (<error>); Firefox will not install Andromeda Stash automatically.`
+     and exits 0; with `DESTDIR` it still fails the install.
+3. `ninja uninstall` no longer removes the Firefox policy, because Meson no longer logs it. README
+   "Uninstall": add `/etc/firefox/policies/policies.json` to the list of files to remove after
+   `ninja uninstall`, with "if it only holds Andromeda Stash's entry".
+4. `tools/package-test.sh`: the existing staged-file checks stay as they are. Add a check that runs
+   `packaging/firefox-policy.py` with no `DESTDIR` against a temporary target path (the script takes
+   the target as its second argument, so tests never touch `/etc`), covering: absent target
+   (written, 0644), target equal to ours with other whitespace (kept equal), foreign JSON
+   (unchanged bytes, warning on stderr, exit 0), a symlink target (unchanged, warning, exit 0).
+
+The Chrome policy `00-andromeda-stash.json` keeps its plain install: its name is Andromeda's own.
+
 ## Not in this spec
 
 Opening a file when its download completes, download history, a public store

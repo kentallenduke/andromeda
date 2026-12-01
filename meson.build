@@ -162,9 +162,10 @@ configure_file(input: 'packaging/stash-chrome-policy.json.in', output: '00-andro
   install_dir: '/etc/opt/chrome/policies/managed', install_mode: 'rw-r--r--')
 if fs.is_file('browser/andromeda-stash.xpi')
   install_data('browser/andromeda-stash.xpi', install_dir: '/usr/share/andromeda/browser', install_mode: 'rw-r--r--')
-  configure_file(input: 'packaging/stash-firefox-policy.json.in', output: 'policies.json',
-    configuration: {'ID': stash_firefox_id, 'XPI': '/usr/share/andromeda/browser/andromeda-stash.xpi'},
-    install_dir: '/etc/firefox/policies', install_mode: 'rw-r--r--')
+  firefox_policy = configure_file(input: 'packaging/stash-firefox-policy.json.in', output: 'policies.json',
+    configuration: {'ID': stash_firefox_id, 'XPI': '/usr/share/andromeda/browser/andromeda-stash.xpi'})
+  meson.add_install_script(python, '-I', files('packaging/firefox-policy.py'),
+    firefox_policy, '/etc/firefox/policies/policies.json')
 endif
 
 install_data('helper/andromeda-admin', install_dir: helper_dir,
