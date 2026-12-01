@@ -159,8 +159,15 @@ with tempfile.TemporaryDirectory(prefix='andromeda-helper-test-') as temporary:
     browser_paths = admin.browser_paths(browser_dest, True)
     assert [str(path.relative_to(browser_dest.with_name(f'{browser_dest.name}-system'))) for path in browser_paths.manifests] == [
         f'usr/share/{browser}/extensions/{admin.CHROMIUM_ID}.json'
-        for browser in ('chromium', 'google-chrome', 'microsoft-edge')
+        for browser in ('chromium', 'microsoft-edge')
     ]
+    assert browser_paths.chrome_policy.relative_to(browser_dest.with_name(f'{browser_dest.name}-system')).as_posix() == (
+        'etc/opt/chrome/policies/managed/00-andromeda-stash.json')
+    chrome_policy = {'ExtensionSettings': {admin.CHROMIUM_ID: {
+        'installation_mode': 'normal_installed',
+        'update_url': 'https://kentallenduke.github.io/andromeda/stash/updates.xml',
+        'override_update_url': True,
+    }}}
 
     def browser(*args, **kwargs):
         return command(helper, 'browser', *args, *browser_flags, **kwargs)
@@ -180,13 +187,42 @@ with tempfile.TemporaryDirectory(prefix='andromeda-helper-test-') as temporary:
         version = admin.manifest_version(artifact.parent, 'chromium')
         assert browser_status() == {'installed': True, 'packageOwned': False, 'version': version}
         assert browser_paths.archive.read_bytes() == artifact.read_bytes()
-        for file in (browser_paths.archive, browser_paths.marker, *browser_paths.manifests):
+        for file in (browser_paths.archive, browser_paths.marker, browser_paths.chrome_policy, *browser_paths.manifests):
             assert stat.S_IMODE(file.stat().st_mode) == 0o644, file
         for file in browser_paths.manifests:
             assert json.loads(file.read_text()) == admin.external_manifest('/var/lib/andromeda/browser/andromeda-stash.crx', version)
-        before = [file.stat().st_ino for file in (browser_paths.archive, *browser_paths.manifests)]
+        assert json.loads(browser_paths.chrome_policy.read_text()) == chrome_policy
+        assert not browser_paths.legacy_chrome.exists()
+        files = (browser_paths.archive, browser_paths.chrome_policy, *browser_paths.manifests)
+        before = [file.stat().st_ino for file in files]
         browser('install')
-        assert [file.stat().st_ino for file in (browser_paths.archive, *browser_paths.manifests)] == before
+        assert [file.stat().st_ino for file in files] == before
+        earlier_policy = browser_paths.chrome_policy.with_name('00-admin.json')
+        later_policy = browser_paths.chrome_policy.with_name('90-site.json')
+        conflict_message = 'Chrome: another policy is in the way'
+        write(earlier_policy, '{"ExtensionSettings":{}}')
+        write(later_policy, '{"HomepageLocation":"https://example.com/ExtensionSettings"}')
+        assert conflict_message not in browser('status').stdout
+        assert 'chromePolicyConflict' not in browser_status()
+        site_policy = '{\n/* Site extensions */\n"ExtensionSettings":{"*":{"installation_mode":"blocked"}},\n}\n'
+        write(later_policy, site_policy)
+        site_inode = later_policy.stat().st_ino
+        assert conflict_message in browser('status').stdout
+        assert browser_status() == {'installed': True, 'packageOwned': False, 'version': version,
+                                    'chromePolicyConflict': True}
+        assert later_policy.stat().st_ino == site_inode and later_policy.read_text() == site_policy
+        assert json.loads(browser_paths.chrome_policy.read_text()) == chrome_policy
+        earlier_policy.unlink()
+        legacy_manifest = browser_paths.manifests[0].read_text()
+        old_marker = json.loads(browser_paths.marker.read_text())
+        del old_marker['chromePolicy']
+        write(browser_paths.marker, json.dumps(old_marker))
+        browser_paths.chrome_policy.unlink()
+        write(browser_paths.legacy_chrome, legacy_manifest)
+        browser('install')
+        assert browser_status()['installed'] and not browser_paths.legacy_chrome.exists()
+        assert json.loads(browser_paths.chrome_policy.read_text()) == chrome_policy
+        write(browser_paths.legacy_chrome, legacy_manifest)
         foreign = browser_paths.manifests[0]
         write(foreign, '{"external_crx":"foreign"}')
         assert 'unmanaged browser manifest' in browser('install', success=False).stderr
@@ -194,8 +230,11 @@ with tempfile.TemporaryDirectory(prefix='andromeda-helper-test-') as temporary:
         browser('remove')
         browser('remove')
         assert not browser_paths.archive.exists() and not browser_paths.marker.exists()
+        assert not browser_paths.chrome_policy.exists() and not browser_paths.legacy_chrome.exists()
         assert not any(file.exists() for file in browser_paths.manifests[1:])
         assert json.loads(foreign.read_text())['external_crx'] == 'foreign'
+        assert later_policy.stat().st_ino == site_inode and later_policy.read_text() == site_policy
+        later_policy.unlink()
         foreign.unlink()
         copy_tree(artifact.parent, unsigned / 'browser')
         write(unsigned / 'browser/background.js', '// stale')
@@ -205,6 +244,15 @@ with tempfile.TemporaryDirectory(prefix='andromeda-helper-test-') as temporary:
         foreign.parent.symlink_to(unsigned)
         assert 'symlink' in browser('install', success=False).stderr
         foreign.parent.unlink()
+        write(browser_paths.chrome_policy, '{"ExtensionSettings":{}}')
+        write(browser_paths.legacy_chrome, '{"external_crx":"foreign"}')
+        assert 'unmanaged browser policy' in browser('install', success=False).stderr
+        assert not browser_status()['installed']
+        browser('remove')
+        assert json.loads(browser_paths.chrome_policy.read_text()) == {'ExtensionSettings': {}}
+        assert json.loads(browser_paths.legacy_chrome.read_text()) == {'external_crx': 'foreign'}
+        browser_paths.chrome_policy.unlink()
+        browser_paths.legacy_chrome.unlink()
 
         command(helper, 'install', *browser_flags)
         assert browser_status()['installed'], 'Login screen setup also installs the CRX'
@@ -214,6 +262,7 @@ with tempfile.TemporaryDirectory(prefix='andromeda-helper-test-') as temporary:
         with patch.object(admin, 'command_output', return_value='bgrt'):
             assert admin.main(['purge', *map(str, browser_flags)]) == 0
         assert not browser_status()['installed'] and not any(file.exists() for file in browser_paths.manifests)
+        assert not browser_paths.chrome_policy.exists()
         write(browser_paths.wrapper, 'packaged host')
         browser_paths.packaged.parent.mkdir(parents=True)
         shutil.copyfile(artifact, browser_paths.packaged)
@@ -221,13 +270,17 @@ with tempfile.TemporaryDirectory(prefix='andromeda-helper-test-') as temporary:
         write(packaged_xpi, 'packaged Firefox archive')
         for file in browser_paths.manifests:
             write(file, json.dumps(admin.external_manifest('/usr/share/andromeda/browser/andromeda-stash.crx', version)))
-        package_files = (browser_paths.packaged, packaged_xpi, *browser_paths.manifests)
+        write(browser_paths.chrome_policy, json.dumps(chrome_policy))
+        package_files = (browser_paths.packaged, packaged_xpi, browser_paths.chrome_policy, *browser_paths.manifests)
         original = [file.read_bytes() for file in package_files]
         assert browser_status() == {'installed': True, 'packageOwned': True, 'version': version}
+        write(browser_paths.marker, json.dumps({**old_marker, 'chromePolicy': True}))
+        write(browser_paths.legacy_chrome, legacy_manifest)
         browser('install')
+        assert not browser_paths.legacy_chrome.exists(), 'The package does not hide an owned legacy Chrome JSON from cleanup'
         browser('remove')
         assert [file.read_bytes() for file in package_files] == original, 'The helper leaves packaged browser files alone'
-    print('PASS: browser status, verified staged install, login setup, and ownership-checked removal')
+    print('PASS: browser status, verified staged install, Chrome policy conflicts, and ownership-checked removal')
     with patch.object(admin.os, 'geteuid', return_value=0):
         for action in ('install', 'status'):
             for options in (['--dest', str(destination)], ['--no-dconf'], ['--no-greeter'], list(map(str, flags))):

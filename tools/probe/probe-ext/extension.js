@@ -2680,6 +2680,7 @@ async function dynamicColorPerformance(ext, check) {
     const settings = ext.stateObj._settings;
     const saved = settings.get_boolean('dynamic-color-enabled');
     const savedApps = settings.get_boolean('dynamic-color-apps');
+    const savedStyle = settings.get_value('dynamic-color-style');
     const {dynamicColorStats} = await import(`file://${ext.path}/features/dynamicColor.js`);
     const current = () => ext.stateObj._features.get('dynamic-color');
     const settled = async () => {
@@ -2713,8 +2714,92 @@ async function dynamicColorPerformance(ext, check) {
         check('perf: app-only change leaves shell theme intact',
             dynamicColorStats.cssBuilds === builds && dynamicColorStats.themeSwaps === swaps &&
             St.ThemeContext.get_for_stage(global.stage).get_theme() === theme, {...dynamicColorStats});
+
+        const background = new Gio.Settings({schema_id: 'org.gnome.desktop.background'});
+        const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+        const keys = ['picture-uri', 'picture-uri-dark'];
+        const savedWallpapers = keys.map(key => background.get_user_value(key));
+        const wallpapers = ['231 38 47', '19 83 231'].map((rgb, index) => {
+            const file = Gio.File.new_for_path(`${out}/dynamic-color-wallpaper-${index}.ppm`);
+            GLib.file_set_contents(file.get_path(), `P3\n2 2\n255\n${(rgb + '\n').repeat(4)}`);
+            return file;
+        });
+        const setWallpaper = uri => {
+            for (const key of keys)
+                background.set_string(key, uri);
+            background.apply();
+        };
+        const waitForWallpaper = async () => {
+            await feature.whenIdle();
+            const reloaded = await poll(() => !feature._appReload && !feature._appReloadPending, 3000, 16);
+            await wait(500);
+            return reloaded;
+        };
+        background.delay();
+        try {
+            settings.set_boolean('dynamic-color-apps', true);
+            settings.set_string('dynamic-color-style', 'standard');
+            setWallpaper(wallpapers[0].get_uri());
+            const baseline = await waitForWallpaper();
+            const accent = desktop.get_string('accent-color');
+            const context = St.ThemeContext.get_for_stage(global.stage);
+            const cache = St.TextureCache.get_default();
+            const stSettings = St.Settings.get();
+            const privateTheme = St.IconTheme.new();
+            privateTheme.lookup_icon('folder', 48, 0);
+            let themeChanges = 0;
+            let themeChangesBeforeAlias = null;
+            let iconChanges = 0;
+            let privateThemeChanges = 0;
+            const aliasWrites = [];
+            const stThemes = [];
+            const themeId = context.connect('changed', () => themeChanges++);
+            const iconId = cache.connect('icon-theme-changed', () => iconChanges++);
+            const stId = stSettings.connect('notify::gtk-icon-theme', () => stThemes.push(stSettings.gtk_icon_theme));
+            const privateId = privateTheme.connect('changed', () => privateThemeChanges++);
+            const aliasId = desktop.connect('changed::icon-theme', () => {
+                const iconTheme = desktop.get_string('icon-theme');
+                if (iconTheme === 'andromeda-reload')
+                    themeChangesBeforeAlias ??= themeChanges;
+                aliasWrites.push(iconTheme);
+            });
+            try {
+                const uri = wallpapers[1].get_uri();
+                setWallpaper(uri);
+                const reloaded = await waitForWallpaper();
+                check('perf: one wallpaper apply restyles the Shell at most four times (2 apply + 2 GTK icon alias round trip)',
+                    baseline && reloaded && feature._installedSet?.data.wallpaper[0]?.[0] === uri &&
+                    desktop.get_string('accent-color') !== accent && iconChanges >= 1 &&
+                    aliasWrites.length === 2 && aliasWrites[0] === 'andromeda-reload' &&
+                    aliasWrites[1] !== 'andromeda-reload' && themeChanges >= 1 && themeChanges <= 4 && themeChangesBeforeAlias <= 2,
+                {themeChanges, themeChangesBeforeAlias, iconChanges, accent,
+                    currentAccent: desktop.get_string('accent-color'), aliasWrites});
+                check('perf: GTK icon reload reaches St settings and private loaders and restores the real theme',
+                    aliasWrites.length === 2 && stThemes.join(',') === aliasWrites.join(',') && privateThemeChanges >= 1 &&
+                    stSettings.gtk_icon_theme === aliasWrites[1],
+                {aliasWrites, stThemes, privateThemeChanges, stTheme: stSettings.gtk_icon_theme});
+            } finally {
+                context.disconnect(themeId);
+                cache.disconnect(iconId);
+                stSettings.disconnect(stId);
+                privateTheme.disconnect(privateId);
+                desktop.disconnect(aliasId);
+            }
+        } finally {
+            keys.forEach((key, index) => {
+                if (savedWallpapers[index])
+                    background.set_value(key, savedWallpapers[index]);
+                else
+                    background.reset(key);
+            });
+            background.apply();
+            await feature.whenIdle();
+            for (const wallpaper of wallpapers)
+                wallpaper.delete(null);
+        }
     } finally {
         settings.set_boolean('dynamic-color-apps', savedApps);
+        settings.set_value('dynamic-color-style', savedStyle);
         settings.set_boolean('dynamic-color-enabled', saved);
         await featureReady(ext);
         if (saved)
@@ -11451,7 +11536,7 @@ async function timeOfDayWallpaperProbe(ext, check) {
     const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     const background = new Gio.Settings({schema_id: 'org.gnome.desktop.background'});
     const saved = [[settings, ['dark-theme-schedule', 'dark-theme-override', 'dark-theme-override-until',
-        'dark-theme-power-saver-restore', 'power-saver-animations-restore']],
+        'dark-theme-wallpaper-change', 'dark-theme-power-saver-restore', 'power-saver-animations-restore']],
     [desktop, ['color-scheme', 'enable-animations']], [background, ['picture-uri', 'picture-uri-dark', 'picture-options']]]
         .flatMap(([object, keys]) => keys.map(key => [object, key, object.get_value(key)]));
     const dir = Gio.File.new_for_path(out).get_child(`time-of-day-${GLib.uuid_string_random()}`);
@@ -11504,6 +11589,8 @@ async function timeOfDayWallpaperProbe(ext, check) {
         const lightAt = start.to_unix() + 40;
         const end = GLib.DateTime.new_from_unix_local(lightAt).format(theme._sky.format());
         check('time-of-day wallpaper: dark tile uses the next light boundary', tile()?.subtitle === `Until ${end}`);
+        check('time-of-day wallpaper: the tile time is published for Preferences',
+            settings.get_int64('dark-theme-wallpaper-change') === lightAt);
         await assert('blur has the target image while the fade is active', () =>
             GLib.get_real_time() / 1000000 < start.to_unix() + 30 &&
             blur._samples.some(({entry}) => entry.key.includes(dark.get_uri())));
@@ -11521,7 +11608,8 @@ async function timeOfDayWallpaperProbe(ext, check) {
         settings.set_string('dark-theme-schedule', 'none');
         let writes = 0;
         schemeSignal = desktop.connect('changed::color-scheme', () => writes++);
-        await assert('none clears the tile subtitle and theme timer', () => !tile()?.subtitle && !theme._timer);
+        await assert('none clears the tile subtitle, theme timer and published time', () => !tile()?.subtitle &&
+            !theme._timer && settings.get_int64('dark-theme-wallpaper-change') === 0);
         await assert('none still samples b-dark at the next fade', () => sampled(dark), 26000);
         check('time-of-day wallpaper: none allows no theme writes at the boundary', scheme() === 'default' && writes === 0);
     } finally {
@@ -38040,8 +38128,13 @@ async function settingsIconTint(ext, check) {
         } while (GLib.get_monotonic_time() < deadline);
         return pixel;
     };
+    // Search providers started by the drawer search share the probe's keyfile and can write a stale copy of it
+    // back over the keys set below, which turns dynamic color off again.
+    const searchSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.search-providers'});
+    const savedExternal = searchSettings.get_user_value('disable-external');
     let drawer, aboutIcon;
     try {
+        searchSettings.set_boolean('disable-external', true);
         await disable();
         settings.set_boolean('taskbar-always-show', true);
         settings.set_boolean('taskbar-enabled', true);
@@ -38077,6 +38170,14 @@ async function settingsIconTint(ext, check) {
             const stock = read(Gio.File.new_for_path(`${ext.path}/icons/${file.get_basename()}`));
             return {label, getIcon, file, stock, point};
         });
+        const hexColors = text => text.match(/(?<![\w-])#[\da-f]{6}(?![\w-])/gi)?.map(color => color.toLowerCase()) ?? [];
+        // Each sampled point is a flat stock color, so the file on disk gives the pixel its texture must show.
+        // A texture that is only different from the last one can still be one apply behind.
+        const filePixel = ({file, stock, stockPixel}) => {
+            const hex = `#${stockPixel.split(',').map(value => Number(value).toString(16).padStart(2, '0')).join('')}`;
+            const color = hexColors(read(file))[hexColors(stock).indexOf(hex)];
+            return color ? [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16)).join(',') : null;
+        };
         await Promise.all(icons.map(async entry => {
             const {label, file, stock} = entry;
             entry.stockPixel = await sampleIcon(entry);
@@ -38105,28 +38206,39 @@ async function settingsIconTint(ext, check) {
         await Promise.all(icons.map(async entry => {
             const {label, file, stock, stockPixel} = entry;
             entry.standardSvg = read(file);
-            const standardPixel = entry.standardPixel = await sampleIcon(entry, pixel => pixel !== stockPixel);
+            const filed = filePixel(entry);
+            const standardPixel = entry.standardPixel = await sampleIcon(entry, pixel => pixel === filed);
             check(`settings icon tint: Standard recolors the ${label} texture`,
-                entry.standardSvg !== stock && standardPixel !== null && standardPixel !== stockPixel,
-                {stockPixel, standardPixel});
+                entry.standardSvg !== stock && standardPixel !== stockPixel && standardPixel === filed,
+                {stockPixel, standardPixel, filed});
         }));
         await apply('vivid', 0xffa54313);
         await Promise.all(icons.map(async entry => {
-            const {label, file, stockPixel, standardSvg, standardPixel} = entry;
-            const vividPixel = await sampleIcon(entry, pixel => pixel !== standardPixel && pixel !== stockPixel);
+            const {label, file, standardSvg, standardPixel} = entry;
+            entry.vividSvg = read(file);
+            const filed = filePixel(entry);
+            const vividPixel = entry.vividPixel = await sampleIcon(entry, pixel => pixel === filed);
             check(`settings icon tint: a new seed and Vivid recolor the ${label} texture again`,
-                read(file) !== standardSvg && vividPixel !== null && vividPixel !== standardPixel && vividPixel !== stockPixel,
-                {standardPixel, vividPixel});
+                entry.vividSvg !== standardSvg && vividPixel !== standardPixel && vividPixel === filed,
+                {standardPixel, vividPixel, filed});
+        }));
+        // The same seed keeps the Shell's colors, so no restyle reloads the icon here.
+        await apply('neutral', 0xffa54313);
+        await Promise.all(icons.map(async entry => {
+            const {label, file, vividSvg, vividPixel} = entry;
+            const filed = filePixel(entry);
+            const neutralPixel = await sampleIcon(entry, pixel => pixel === filed);
+            check(`settings icon tint: Neutral alone recolors the ${label} texture`,
+                read(file) !== vividSvg && neutralPixel !== vividPixel && neutralPixel === filed,
+                {vividPixel, neutralPixel, filed});
         }));
         await disable();
         await Promise.all(icons.map(async entry => {
             const {label, file, stock, stockPixel} = entry;
             check(`settings icon tint: disabling dynamic color restores the bundled ${label} SVG bytes`, read(file) === stock);
-            // Known limit (spec 19 Rev 14): the Shell can keep the tinted texture until the next login even though
-            // St reloads icons after the restore round trip. Report it without failing the step.
             const restoredPixel = await sampleIcon(entry, pixel => pixel === stockPixel);
-            log(`settings icon tint: the ${label} texture after dynamic color off (known limit): ` +
-                `${restoredPixel === stockPixel ? 'stock' : 'still tinted'} ${JSON.stringify({stockPixel, restoredPixel})}`);
+            check(`settings icon tint: disabling dynamic color shows the stock ${label} texture`,
+                restoredPixel === stockPixel, {stockPixel, restoredPixel});
         }));
     } finally {
         aboutIcon?.destroy();
@@ -38135,6 +38247,8 @@ async function settingsIconTint(ext, check) {
             if (value) settings.set_value(key, value);
             else settings.reset(key);
         }
+        if (savedExternal) searchSettings.set_value('disable-external', savedExternal);
+        else searchSettings.reset('disable-external');
         await featureReady(ext);
         const current = feature();
         current?._extract();

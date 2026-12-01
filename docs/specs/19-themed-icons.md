@@ -626,7 +626,7 @@ A source holding none of these colors is not tinted (stock content is used).
 - Writes are atomic, skipped when the content is unchanged, and run on the same serialized color-write chain as Rev 8.
 - When the file content changed in an apply, count it as an icon change: the existing `rescan_icon_theme()` +
   `_reloadRunningApps({iconsChanged})` round trip runs (once per apply, coalesced with the folder overlay), which makes
-  St evict and reload file icons and makes GTK apps reread the desktop entry's icon.
+  St evict its file icon textures and makes GTK apps reread the desktop entry's icon. The Shell's own icons reload per 14e.
 - Turning dynamic color off refreshes both icons once after the stock SVGs are written. Andromeda holds the same icon-theme
   alias for 150 ms and then restores the user's original theme. If Andromeda is disabled during the refresh, it restores the
   theme immediately. Shell shutdown skips the refresh.
@@ -641,7 +641,7 @@ A source holding none of these colors is not tinted (stock content is used).
 - Unit: the override returns the stable user file when it exists and the extension file when it can't be created;
   `settings-desktop-entry-test.js` expects the new `Icon=`; Uninstall test removes the file.
 - Probe: change the seed/style and check the drawer's Settings icon texture changes color without a restart; turning
-  dynamic color off writes the stock bytes back.
+  dynamic color off writes the stock bytes back and shows the stock texture (14e).
 
 ### 14d About This Computer icon too (user, 2026-12-01)
 "yes, tint the About icon too". `icons/andromeda-app-about.svg` uses the same four colors and gets the same 14a table
@@ -663,7 +663,39 @@ for each style), the desktop-entry `Icon=`, the Uninstall removal, and the probe
   restore round trip; GTK apps may keep the tinted icons until they restart (the Shell reloads them on re-enable).
 - A Shell crash inside the 150 ms restore hold leaves `andromeda-reload` selected. It inherits the user's theme, so icons
   look the same; turning dynamic color on again restores the setting (its enable path already does).
-- **Dynamic color off keeps the Shell's tint until the next login.** The stock bytes are written and the restore
-  round trip runs (St emits `icon-theme-changed` twice, as on the apply path), yet in the headless probe the Settings
-  drawer result and About desktop icons keep the last tinted texture. The cause inside St's texture cache is not found
-  yet (follow-up); GTK apps and a new login show the stock icons. The probe logs the restored pixel instead of failing.
+
+### 14e The Shell reloads the icons itself (fixed 2026-12-01; was the last known limit)
+Rev 14 assumed the icon-theme round trip "makes St evict and reload file icons". It only evicts them. `St.Icon` reloads on
+the texture cache's `icon-theme-changed` only when its icon is a `GThemedIcon` (`st-icon.c`, `on_icon_theme_changed` checks
+`is_themed`); an icon showing a `GFileIcon` keeps its texture until something else runs its update (a restyle that changes
+its icon colors, size or shadow). So:
+- Dynamic color off kept the tint until the next login: the Shell's restyle reloaded the icons before the stock bytes were
+  written, and nothing reloaded them after.
+- The apply path was one step behind for the same reason: a new wallpaper's Shell colors reloaded the icons from the previous
+  tint's file, and a Palette style change alone (same Shell colors) didn't reload them at all. The old probe passed because it
+  only asked for a texture that differed from the last one.
+
+Fix: while the runtime is enabled, the extension follows `icon-theme-changed` (St has evicted its textures by then) and
+`reloadAppColorIcons` (`lib/appColorIcons.js`) walks the stage for every `St.Icon` whose `gicon` is a `GFileIcon` of one of
+the stable files, including the ones stock code makes from the desktop entry's `Icon=` path. It sets a different
+`fallback_gicon` and puts the old one back, which runs St's own icon update: the old texture stays until the new one has
+loaded, so nothing flashes, and no widget is restyled. It runs on every emission, like themed icons do, so a load that was
+still in flight at the first emission is corrected by the next. The round trips of 14b stay: they are what evicts St's cache
+and refreshes GTK apps. Disconnected in the runtime's disable.
+
+Tests: unit (`tools/themed-icons-test.js`): only holders of a stable file are reloaded and each gets its fallback back.
+Probe `settingsIconTint`: after Standard, a new seed with Vivid, Neutral alone (same seed) and dynamic color off, each
+texture must show the color that the file on disk holds at the sampled point (the stock color after off); all fail otherwise.
+The step turns external search providers off while it runs: one started by the drawer search could write a stale copy of
+the probe's shared settings keyfile back and turn dynamic color off again.
+## *Rev 15* Shipped Sheets glyph (user, 2026-12-01)
+
+The user: "fix the google sheets icon when themed icon is turned on". The icon theme is now Adwaita,
+which has no `google-sheets-symbolic`, so the Sheets web app fell back to a glyph generated from
+Google's new color icon (a landscape card with a white "T" table line and a second card behind it).
+The trace read as a loose "+" beside a box. Ship our own glyph, as for Gmail (Rev 11):
+`icons/themed/google-sheets-symbolic.svg`, line art on a 24 grid, stroke 2, round caps and joins:
+the front card (rect 2,5 16×14 rx 3), the back card's edge on the right, and the "T" line inside
+(horizontal 5.5→14.5 at y 10.5, vertical at x 8 from 8.5 to 15.5). The web app named "Sheets"
+resolves to it through Rev 4's slug (`google-sheets-symbolic`), checked in `icons/themed/` first,
+so it no longer depends on MoreWaita. No code change.

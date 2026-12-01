@@ -1935,12 +1935,13 @@ export async function setupTests() {
             PowerSaverWatch: RuntimeFeature, PowerSaverAnimations: RuntimeFeature, WindowMenuAnchor: RuntimeFeature,
             wallpaperBlur: feature, sessionExit: feature, batteryModel: feature,
             clearWallpaperCache() {}, syncFilesComputer: () => true,
-            trackHiddenPlayerWindows() {}, untrackHiddenPlayerWindows() {},
+            trackHiddenPlayerWindows() {}, untrackHiddenPlayerWindows() {}, trackStockSlideshow: () => () => {},
             setAppColorIconSessionCheck() {}, queueStockAppColorIcons: async () => false,
         };
         const Gate = inPlace ? sessionGateClass(main) : SetupGate;
         const Andromeda = await evaluate(Extension, main, gio, glib,
-            {Settings: {get: () => ({slow_down_factor: 1})}}, {PACKAGE_VERSION: '51.0'},
+            {Settings: {get: () => ({slow_down_factor: 1})},
+                TextureCache: {get_default: () => ({connectObject() {}, disconnectObject() {}})}}, {PACKAGE_VERSION: '51.0'},
             {DEACTIVATING: 2}, hardRequirementsMet, parsePretend,
             ({sessionMode}) => {
                 assert(sessionMode === main.sessionMode.currentMode, 'the extension must check the current session mode');

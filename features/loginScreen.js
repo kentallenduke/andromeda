@@ -1616,7 +1616,11 @@ export class LoginScreen {
     }
 
     get greeterThemePrefetch() {
-        return this._themePrefetch ?? [];
+        const [preselected, warm] = this._themePrefetch ?? [];
+        // Keep the incoming scene until the fade commits it. An off-page pick
+        // can stop being wanted while dynamic color is reading its CSS sources.
+        return [this._sceneChange?.scene?.shellTheme, preselected,
+            this.page === 'users' && !this._pageSlide ? warm : null];
     }
 
     get greeterThemeMotion() {

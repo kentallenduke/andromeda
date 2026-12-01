@@ -11,6 +11,7 @@ import {buildScheme as createScheme, greeterPaletteData, knownScheme, GOOGLE_BLU
     from '../lib/greeterScheme.js';
 import {exportGreeterBlur, LiveGreeterExport} from '../lib/greeterExport.js';
 import {resolveWallpaper, wallpaperSlideTimeout} from '../lib/wallpaper.js';
+import {watchStockSlideshow, unwatchStockSlideshow, STOCK_WALLPAPER_URI} from '../lib/wallpaperSlides.js';
 import {cancelImage, decodeImage} from '../lib/widgets/imageData.js';
 import {pixbufFromImage, samplePixbufFallback, withImageFallback} from '../lib/widgets/imagePixbuf.js';
 import {GTK_FILE, GTK_BLOCK_START, GTK_BLOCK_END, LEGACY_GTK_FILES, RELOAD_ICON_THEME, IconThemeReload, colorWrites,
@@ -19,6 +20,7 @@ import {GTK_FILE, GTK_BLOCK_START, GTK_BLOCK_END, LEGACY_GTK_FILES, RELOAD_ICON_
     writeReloadIconTheme, restoreReloadIconTheme, removeReloadIconTheme} from '../lib/appColors.js';
 import {tintAdwaitaSvg, tintAppColorSvg} from '../lib/adwaitaTint.js';
 import {syncAppColorIcons} from '../lib/appColorIcons.js';
+import {rescanAppIconTheme} from '../lib/shellIconTheme.js';
 import {WINDOW_FILE, RESTORE_FILE, gtk4WindowCss, gtk3WindowCss, restoreGlyphSvg} from '../lib/appWindowShape.js';
 
 import {Contrast} from '../lib/material-color-utilities/contrast/contrast.js';
@@ -54,7 +56,7 @@ const SHELL_SETTINGS = [
 // Kept in sync with the local import graph by tools/performance-test.js.
 const GENERATOR_FILES = [
     'features/dynamicColor.js', 'lib/adwaitaTint.js', 'lib/adwaitaTintMarker.js', 'lib/appColorIcons.js', 'lib/appColors.js',
-    'lib/appWindowShape.js', 'lib/greeterExport.js',
+    'lib/appWindowShape.js', 'lib/greeterExport.js', 'lib/shellIconTheme.js',
     'lib/desktopActions.js', 'lib/desktopStore.js', 'lib/noteColors.js', 'lib/notesFormatting.js', 'lib/notesModel.js',
     'lib/greeterScheme.js', 'lib/greeterTheme.js', 'lib/shellStyle.js', 'lib/wallpaper.js', 'lib/wallpaperSlides.js',
     'lib/widgets/imageData.js', 'lib/widgets/imageDecode.js', 'lib/widgets/imagePixbuf.js', 'lib/widgets/imageSizing.js',
@@ -2711,6 +2713,10 @@ export class DynamicColorFeature {
             this._background.connectObject('changed::picture-uri', extract,
                 'changed::picture-uri-dark', extract, 'changed::picture-options', extract,
                 'changed::primary-color', extract, this);
+            watchStockSlideshow(this, () => {
+                if (this._wallpaperUri() === STOCK_WALLPAPER_URI)
+                    this._extract();
+            });
             this._loginManager = LoginManager.getLoginManager();
             this._loginManager.connectObject('prepare-for-sleep', (_manager, suspending) => {
                 if (!suspending && this._slideSource)
@@ -2835,47 +2841,73 @@ export class DynamicColorFeature {
             (cover?._fading && cover.actor?.mapped);
     }
 
-    async _applyGreeterTheme() {
-        const login = this._greeterLogin();
-        const highContrast = St.Settings.get().high_contrast;
-        const target = highContrast ? null : login?.greeterShellTheme ?? this._shellTheme;
+    _greeterThemeKey(theme) {
         const {stylesheetName} = Main.sessionMode;
-        const key = theme => JSON.stringify([stylesheetName, theme.seed, theme.style, theme.contrast, theme.light]);
+        return JSON.stringify([stylesheetName, theme.seed, theme.style, theme.contrast, theme.light]);
+    }
+
+    _wantedGreeterThemes(login) {
+        const target = login?.greeterShellTheme ?? this._shellTheme;
+        const wanted = new Map();
+        // Prioritize the committed scene, then keep the device theme and prefetch in login's order.
+        for (const theme of [target, this._shellTheme, ...(login?.greeterThemePrefetch ?? [])]) {
+            if (theme && wanted.size < 3)
+                wanted.set(this._greeterThemeKey(theme), theme);
+        }
+        return {target, wanted};
+    }
+
+    async _applyGreeterTheme() {
+        if (St.Settings.get().high_contrast)
+            return false;
+        const login = this._greeterLogin();
+        const {target, wanted} = this._wantedGreeterThemes(login);
+        const {stylesheetName} = Main.sessionMode;
         const prev = this._themeContext.get_theme();
         const installed = prev === this._installedTheme ? this._installedSet : null;
         const installedSeed = installed && installed.data.config.stylesheetName === stylesheetName ? installed.data.seed : null;
         const sameSeed = target && installedSeed === target.seed;
-        const set = target && this._preparedSets.get(key(target));
-        if (!highContrast && !this._greeterMenusOpen() && !login?.greeterThemeMotion) {
+        const targetKey = target && this._greeterThemeKey(target);
+        const set = this._preparedSets.get(targetKey);
+        const sameContent = set && installed?.shell.equal(set.shell);
+        const ready = set?.greeterTheme?.pending.length === 0;
+        const moving = login?.greeterThemeMotion;
+        if (!this._greeterMenusOpen() && !moving) {
             if (!target)
                 this._removeGreeterTheme();
-            else if (set && !sameSeed)
-                this._installShell(prev, set, Main.extensionManager.lookup(this._extension.uuid)?.stylesheet);
-            if (!target || sameSeed || set)
+            else if (sameContent && !sameSeed) {
+                set.greeterTheme = installed.greeterTheme;
+                this._installedSet = set;
+            } else if (ready && !sameSeed) {
+                this._installShell(prev, set, null);
+            }
+            if (!target || sameSeed || sameContent || ready)
                 this._greeterThemePending = false;
         }
 
-        // Prioritize the committed scene, then keep the device theme and prefetch in login's order.
-        const wanted = new Map();
-        for (const theme of [target, this._shellTheme, ...(login?.greeterThemePrefetch ?? [])]) {
-            if (theme && wanted.size < 3)
-                wanted.set(key(theme), theme);
-        }
         for (const cached of this._preparedSets.keys()) {
             if (!wanted.has(cached)) {
                 this._preparedSets.delete(cached);
                 this._queueRuntimePrune();
             }
         }
-        if (highContrast)
+        if (moving)
             return false;
+        const ownSheet = Main.extensionManager.lookup(this._extension.uuid)?.stylesheet;
         for (const [id, theme] of wanted) {
-            if (this._preparedSets.has(id) || installedSeed === theme.seed)
+            if (installedSeed === theme.seed || id === targetKey && sameContent)
                 continue;
+            const cached = this._preparedSets.get(id);
+            if (cached) {
+                if (this._prepareGreeterShell(this._themeContext.get_theme(), cached, ownSheet))
+                    return true;
+                continue;
+            }
             const inputs = {
                 ...this._shellInputs(theme.light),
                 generation: this._applyGeneration = {},
                 seed: theme.seed, wallpaperKey: 'greeter', shellStyle: theme.style, contrast: theme.contrast,
+                greeterThemeKey: id,
             };
             const light = buildScheme(inputs.seed, false, inputs.shellStyle, inputs.contrast, inputs.wallpaperKey);
             const dark = buildScheme(inputs.seed, true, inputs.shellStyle, inputs.contrast, inputs.wallpaperKey);
@@ -2883,8 +2915,11 @@ export class DynamicColorFeature {
             const prepared = generated && await this._writeShellSet(generated, inputs);
             if (!this._current(inputs))
                 return false;
-            if (!prepared) {
-                if (theme === target)
+            const currentLogin = this._greeterLogin();
+            const current = this._wantedGreeterThemes(currentLogin);
+            if (!prepared || !current.wanted.has(id)) {
+                if (id === targetKey && current.target && this._greeterThemeKey(current.target) === id &&
+                    !currentLogin?.greeterThemeMotion && !St.Settings.get().high_contrast)
                     this._greeterThemePending = false;
                 return false;
             }
@@ -2964,13 +2999,14 @@ export class DynamicColorFeature {
             return {seed: null, wallpaper: null};
         if (watch)
             this._watchWallpaper(files, cancellable);
-        const key = JSON.stringify([this._generatorIdentity, wallpaper]);
+        const sample = wallpaper.at(-1);
+        const key = JSON.stringify([this._generatorIdentity, sample]);
         if (seedCache.has(key))
             return {seed: seedCache.get(key), wallpaper};
         for (const variant of ['light', 'dark']) {
             const cached = readShellSet(variant)?.data;
             if (cached && cached.config.generator === this._generatorIdentity &&
-                JSON.stringify(cached.wallpaper) === JSON.stringify(wallpaper))
+                Array.isArray(cached.wallpaper) && JSON.stringify(cached.wallpaper.at(-1)) === JSON.stringify(sample))
                 return {seed: remember(seedCache, key, cached.seed), wallpaper};
         }
         const seed = await wallpaperSeed(file, cancellable, priority);
@@ -3172,6 +3208,10 @@ export class DynamicColorFeature {
         setDynamicShell(!this._greeter && !highContrast);
         const ctx = this._themeContext;
         if (this._greeter) {
+            // A stock theme reload or a change to its custom sheets invalidates
+            // the parsed copies. The generated files can still be reused.
+            for (const set of this._preparedSets.values())
+                set.greeterTheme = null;
             if (highContrast) {
                 this._removeGreeterTheme();
                 this._greeterThemePending = false;
@@ -3347,27 +3387,40 @@ export class DynamicColorFeature {
         }
     }
 
-    async _buildShell({scheme, roles}, light, dark, inputs) {
+    async _buildShell(colors, light, dark, inputs) {
         const [source, darkSource] = this._stockSources(inputs);
         const shellCss = source && await readText(source);
         if (shellCss == null)
             return null;
-        const accent = hex(roles.primary);
-        const accentFg = hex(roles.onPrimary);
         const ownCss = inputs.ownSheet ? await readText(inputs.ownSheet) ?? '' : '';
-        const lightOverview = !scheme.isDark && inputs.lightOverview;
         // Comparing with the dark sheet tells which rules GNOME keeps dark in both.
         const darkCss = darkSource ? await readText(darkSource) : null;
         if (!this._current(inputs))
             return null;
+        // Navigation can start and finish while the stylesheet reads are pending.
+        if (this._greeter) {
+            const login = this._greeterLogin();
+            if (St.Settings.get().high_contrast || login?.greeterThemeMotion ||
+                !this._wantedGreeterThemes(login).wanted.has(inputs.greeterThemeKey))
+                return null;
+        }
+        const generated = this._renderShellCss(colors, light, dark, inputs, {shellCss, ownCss, darkCss});
+        return {...generated, stock: this._greeter ? null :
+            [stockIdentity(source, shellCss), stockIdentity(darkSource, darkCss)]};
+    }
+
+    _renderShellCss({scheme, roles}, light, dark, inputs, {shellCss, ownCss, darkCss}, cache = cssCache) {
+        const accent = hex(roles.primary);
+        const accentFg = hex(roles.onPrimary);
+        const lightOverview = !scheme.isDark && inputs.lightOverview;
         const key = JSON.stringify([inputs.wallpaperKey, inputs.seed, inputs.shellStyle,
             inputs.contrast, scheme.isDark, lightOverview,
             shellCss, ownCss, darkCss, inputs.config.generator]);
-        let generated = cssCache.get(key);
+        let generated = cache.get(key);
         if (!generated) {
             dotFiles.clear();
             dynamicColorStats.cssBuilds++;
-            generated = remember(cssCache, key, {
+            generated = remember(cache, key, {
                 shell: minify(recolorStylesheet(shellCss,
                     value => recolorValue(value, scheme.neutralPalette, accent, accentFg)) +
                     (darkCss ? lightSurfaceRules(shellCss, darkCss, roles, accent, accentFg) : '') +
@@ -3380,8 +3433,7 @@ export class DynamicColorFeature {
             }, 8);
             dotFiles.clear();
         }
-        return {...generated, stock: this._greeter ? null :
-            [stockIdentity(source, shellCss), stockIdentity(darkSource, darkCss)]};
+        return generated;
     }
 
     async _writeShellSet(generated, inputs) {
@@ -3504,29 +3556,51 @@ export class DynamicColorFeature {
         }
     }
 
+    _shellThemeSheets(prev, extensionSheet, ownSheet) {
+        const sheets = prev.get_custom_stylesheets().filter(sheet =>
+            !this._installedSet?.extension.equal(sheet) && !extensionSheet?.equal(sheet) &&
+            !(extensionSheet && ownSheet?.equal(sheet)));
+        if (extensionSheet) {
+            // St gives the first custom stylesheet precedence on equal specificity.
+            sheets.push(extensionSheet);
+            if (ownSheet)
+                sheets.push(ownSheet);
+        }
+        return sheets;
+    }
+
+    _prepareGreeterShell(prev, set, ownSheet) {
+        if (!set.greeterTheme) {
+            // Compile the set off-stage, one sheet per idle. Swapping the ready
+            // theme only invalidates live styles once and never parses CSS.
+            set.greeterTheme = {
+                theme: new St.Theme({application_stylesheet: prev.application_stylesheet, default_stylesheet: set.shell}),
+                pending: this._shellThemeSheets(prev, set.extension, ownSheet),
+            };
+            return true;
+        }
+        const {theme, pending} = set.greeterTheme;
+        if (!pending.length)
+            return false;
+        theme.load_stylesheet(pending[0]);
+        pending.shift();
+        return true;
+    }
+
     _createShellTheme(prev, defaultSheet, extensionSheet, ownSheet) {
         const theme = new St.Theme({
             application_stylesheet: prev.application_stylesheet,
             default_stylesheet: defaultSheet,
         });
-        for (const sheet of prev.get_custom_stylesheets()) {
-            if (!this._installedSet?.extension.equal(sheet) && !extensionSheet?.equal(sheet))
-                theme.load_stylesheet(sheet);
-        }
-        if (extensionSheet) {
-            // St gives the first custom stylesheet precedence on equal specificity.
-            if (ownSheet)
-                theme.unload_stylesheet(ownSheet);
-            theme.load_stylesheet(extensionSheet);
-            if (ownSheet)
-                theme.load_stylesheet(ownSheet);
-        }
+        for (const sheet of this._shellThemeSheets(prev, extensionSheet, ownSheet))
+            theme.load_stylesheet(sheet);
         return theme;
     }
 
     _installShell(prev, set, ownSheet) {
         const previous = this._installedSet;
-        this._setTheme(this._createShellTheme(prev, set.shell, set.extension, ownSheet), set);
+        const theme = set.greeterTheme?.theme ?? this._createShellTheme(prev, set.shell, set.extension, ownSheet);
+        this._setTheme(theme, set);
         this._installedSet = set;
         this._stockThemeChanged = false;
         if (!this._greeter) {
@@ -3641,7 +3715,6 @@ export class DynamicColorFeature {
         if (this._greeter)
             return;
         const {gtk3Dark, windowShape} = inputs;
-        await this._queueAppReach(nearestAccent((gtk3Dark ? dark : light).primary));
         const [gtk4, gtk3] = this._gtkDirs();
         const styles = [
             [gtk4, gtk4Css(light, dark), gtk4WindowCss],
@@ -3683,25 +3756,34 @@ export class DynamicColorFeature {
         } catch (e) {
             console.error(`andromeda: can't write the app color theme: ${e.message}`);
         } finally {
-            let iconsChanged = false;
-            if (this._current(inputs)) {
-                try {
-                    const {seed, appsStyle, wallpaperKey} = inputs;
-                    const {scheme} = buildScheme(seed, false, 'standard', 'standard', wallpaperKey);
-                    iconsChanged = await syncAppColorIcons(svg => tintAppColorSvg(svg, appsStyle, scheme));
-                    if (this._current(inputs)) {
-                        const foldersChanged = await syncAdwaitaTint(svg => tintAdwaitaSvg(svg, appsStyle, scheme));
-                        iconsChanged ||= foldersChanged;
-                    }
-                } catch (e) {
-                    console.error(`andromeda: can't write the Adwaita icon overlay: ${e.message}`);
-                }
-            }
-            if (iconsChanged && !this._extension._shuttingDown)
-                St.TextureCache.get_default().rescan_icon_theme();
+            const accent = nearestAccent((gtk3Dark ? dark : light).primary);
+            const iconsChanged = this._current(inputs) && await this._applyAppIcons(inputs, accent);
             if (gtk4Changed || iconsChanged)
                 this._reloadRunningApps({gtk4Changed, iconsChanged});
         }
+    }
+
+    async _applyAppIcons(inputs, accent) {
+        const canRescan = () => this._enabled && !this._extension._shuttingDown;
+        let appIconsChanged = false;
+        let foldersChanged = false;
+        try {
+            const {seed, appsStyle, wallpaperKey} = inputs;
+            const {scheme} = buildScheme(seed, false, 'standard', 'standard', wallpaperKey);
+            appIconsChanged = await syncAppColorIcons(svg => tintAppColorSvg(svg, appsStyle, scheme));
+            if (this._current(inputs))
+                foldersChanged = await syncAdwaitaTint(svg => tintAdwaitaSvg(svg, appsStyle, scheme));
+        } catch (e) {
+            console.error(`andromeda: can't write the Adwaita icon overlay: ${e.message}`);
+        }
+        if (this._current(inputs) && canRescan())
+            await this._queueAppReach(accent);
+        const iconsChanged = appIconsChanged || foldersChanged;
+        // In the user session the GTK alias refreshes St's cache too. Rescan
+        // here when the session defers the alias until unlock.
+        if (iconsChanged && Main.sessionMode.currentMode !== 'user')
+            await rescanAppIconTheme(appIconsChanged, canRescan);
+        return iconsChanged;
     }
 
     _prepareReloadIconTheme() {
@@ -3797,7 +3879,7 @@ export class DynamicColorFeature {
 
     _reloadIconTheme(reload) {
         const canFlip = () => {
-            if (!this._enabled || this._appReload !== reload ||
+            if (!this._enabled || this._extension._shuttingDown || this._appReload !== reload ||
                 (reload.schemeOnly && !this._settings.get_boolean('dynamic-color-apps')))
                 return false;
             if (Main.sessionMode.currentMode !== 'user') {
@@ -3810,7 +3892,7 @@ export class DynamicColorFeature {
             return reload.iconsChanged ||
                 global.get_window_actors().some(actor => isChromiumWindowClass(actor.meta_window?.get_wm_class()));
         };
-        if (!canFlip()) {
+        if (!reload.iconsChanged && !canFlip()) {
             this._finishAppReload(reload);
             return;
         }
@@ -3821,9 +3903,20 @@ export class DynamicColorFeature {
         this._trackWork(colorWrites.pending = colorWrites.pending
             .then(() => iconTheme.start(canFlip, finish))
             .catch(e => console.warn(`andromeda: can't reload the icon theme: ${e.message}`))
-            .then(started => {
-                if (!started)
+            .then(async started => {
+                if (started)
+                    return;
+                // A lock during the reload or a failed alias write can leave
+                // changed SVGs on disk without a cache invalidation.
+                try {
+                    if (reload.iconsChanged)
+                        await rescanAppIconTheme(true, () => this._enabled && this._appReload === reload &&
+                            !this._extension._shuttingDown);
+                } catch (e) {
+                    console.warn(`andromeda: can't rescan the icon theme: ${e.message}`);
+                } finally {
                     finish();
+                }
             }));
     }
 
@@ -3886,8 +3979,8 @@ export class DynamicColorFeature {
         } catch (e) {
             console.error(`andromeda: can't remove the Adwaita icon overlay: ${e.message}`);
         }
-        if ((appIconChanged || foldersChanged) && !this._extension._shuttingDown)
-            St.TextureCache.get_default().rescan_icon_theme();
+        if (appIconChanged || foldersChanged)
+            await rescanAppIconTheme(appIconChanged, () => !this._extension._shuttingDown);
         // GTK notices the removed folder overlay on its next rescan.
         if (this._enabled && (gtk4Changed || appIconChanged))
             this._reloadRunningApps({gtk4Changed, iconsChanged: appIconChanged});
@@ -3948,6 +4041,7 @@ export class DynamicColorFeature {
             monitor.cancel();
         }
         this._wallpaperMonitors = [];
+        unwatchStockSlideshow(this);
         if (this._applyId)
             GLib.source_remove(this._applyId);
         if (this._applyRetryId)

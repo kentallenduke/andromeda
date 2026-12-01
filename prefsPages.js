@@ -20,7 +20,7 @@ import {CONNECT_BUS_NAME, CONNECT_OBJECT_PATH, CONNECT_INTERFACE, PhoneDevices} 
 import {quickShareWifiOnlyNotice} from './lib/quickShare.js';
 import {GalaxyView} from './prefsGalaxy.js';
 import {io} from './lib/appColors.js';
-import {formatMinute, scheduleSubtitle, wallpaperSubtitle,
+import {formatMinute, scheduleSubtitle, wallpaperSubtitle, changeSubtitle,
     wallpaperScheduleFile, loadWallpaperSchedule} from './lib/darkThemeSchedule.js';
 import {ALLOWED_EXTENSIONS, DEVELOPER_MODE_ACTION} from './lib/extensionGuard.js';
 import {PowerSaverWatch} from './lib/powerSaver.js';
@@ -1346,8 +1346,14 @@ export class PreferencesPages {
             const managed = 'Night Theme Switcher is managing dark theme';
             const followsWallpaper = wallpaper && kind !== 'none' && !passive;
             dark.active = desktop.get_string('color-scheme') === 'prefer-dark';
+            // Shell follows the slideshow GNOME loaded at sign-in, which this process
+            // can't see. Show the switch time Shell published; the file's own
+            // schedule only stands in until there is one.
+            const now = GLib.get_real_time() / 1000;
+            const change = settings.get_int64('dark-theme-wallpaper-change');
             dark.subtitle = powerSaver?.active ? 'On while Power Saver is on'
-                : followsWallpaper ? wallpaperSubtitle(wallpaper, GLib.get_real_time() / 1000, dark.active, format, true) ?? ''
+                : followsWallpaper ? (change * 1000 > now ? changeSubtitle(change, dark.active, format, true)
+                    : wallpaperSubtitle(wallpaper, now, dark.active, format, true)) ?? ''
                 : scheduleSubtitle(kind, dark.active, settings.get_int('dark-theme-custom-start'),
                 settings.get_int('dark-theme-custom-end'), format, true) ?? '';
             schedule.sensitive = !passive;
@@ -1378,7 +1384,8 @@ export class PreferencesPages {
                 sync();
             });
         };
-        for (const [object, keys] of [[settings, ['dark-theme-schedule', 'dark-theme-custom-start', 'dark-theme-custom-end']],
+        for (const [object, keys] of [[settings, ['dark-theme-schedule', 'dark-theme-custom-start', 'dark-theme-custom-end',
+            'dark-theme-wallpaper-change']],
             [desktop, ['color-scheme', 'clock-format']], [shell, ['enabled-extensions']]]) {
             for (const key of keys) connections.push([object, object.connect(`changed::${key}`, sync)]);
         }

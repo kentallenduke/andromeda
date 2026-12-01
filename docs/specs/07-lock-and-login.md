@@ -1078,6 +1078,20 @@ and light/dark switch in the same step as their wallpaper, never one without the
   seeds/hues for text-on-fill contrast >= 4.5:1.
 Parts A, B, D, E and F use the device palette until part C lands.
 
+**Fix (2026-12-01).** A pick keeps the incoming user's prefetched Shell stylesheets in the bounded cache
+until the wallpaper commits. The users page previously stopped requesting them at the start of the glide,
+so the cache could discard them and repeat stylesheet preparation around the pick. Missing stylesheets
+are prepared at idle after motion settles, including when a pick starts during the stylesheet reads.
+The probe also times synchronous stylesheet generation inside the existing 50 ms per-block and 80 ms total
+budget. The wallpaper, palette and avatar still fade together on the same schedule.
+
+After the stylesheet reads, preparation checks the committed scene and current page again. A page
+slide that finishes during the reads can retire the old page's prefetch before it generates CSS.
+The probe forces a cold stylesheet build with a warm wallpaper and measures through both the scene
+settling and CSS generation. It measures the Rev 38 theme swap separately. St parses each greeter
+stylesheet offstage at idle, one sheet at a time, and reuses the parsed theme while its set is cached.
+The settled swap skips identical sets and restyles the live greeter once when the theme changes.
+
 ### Probe (`tools/probe/probe-ext/extension.js`, gdm mode, scales 1, 1.667, 2, Large Text)
 Fake users through `list.addUser` (as the existing `GreeterProbeUser`): 1, 3, 9 and 14 users. Checks: A1 page after
 the swipe for each count; A2 block center; A3 sizes and per-row counts; A4 page count, arrow visibility, slide end
@@ -1324,9 +1338,8 @@ Amends Rev 34 G's "Device theme stays: menus ..." line.
   menu guard applies only to wallpaper-driven theme changes.
 - The motion guard also waits for a mapped login banner's opacity transition and for mapped on-screen-keyboard accent
   popups (`.keyboard-subkeys-boxpointer`) to finish, with the same retry when they stop.
-- Known limits: a sign-in that succeeds before the chosen user's theme installs keeps the previous theme during the
-  sign-in fade (no menu is visible then); the chosen user's prepared set can be evicted during the glide and is
-  prepared again after the scene commits.
+- Known limit: a sign-in that succeeds before the chosen user's theme installs keeps the previous theme during the
+  sign-in fade (no menu is visible then).
 
 **Fix (2026-12-01).** The GDM keyboard-focus probe checks that the separate Rev 36 ring is mapped,
 fully opaque, and paints a 3 px border in the greeter's primary color. The avatar's immediate

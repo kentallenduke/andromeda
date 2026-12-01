@@ -28,6 +28,7 @@ class ProbeRunnerTest(unittest.TestCase):
         self.untracked = []
         self.patches = {}
         self.failure = self.flake = self.incomplete = self.skipped = False
+        self.missing_gdm_startup = False
         self.hw_failure = False
         self.launches = []
 
@@ -77,6 +78,9 @@ class ProbeRunnerTest(unittest.TestCase):
         log = ['extension: state=1 error= mode=']
         status = 0
         for name in steps:
+            if self.missing_gdm_startup and env['SESSION_MODE'] == 'gdm' and name == 'startupModules':
+                log.append(f'{name}: SKIP')
+                continue
             log.append(f'{name}: START')
             if (self.failure and name in {'phoneLink', 'phonePanelMotion'}) or (self.flake and name == 'shadeReveals'):
                 log.append(f'{name}: synthetic regression: ERROR')
@@ -221,6 +225,37 @@ class ProbeRunnerTest(unittest.TestCase):
                              step in line.split('PROBE_STEPS=')[1].split()[0].split(',')]
                     self.assertEqual(lanes, expected)
 
+    def test_greeter_imports_select_startup_in_gdm(self):
+        self.tracked = ['features/quickSettings.js', 'features/qsQuickNote.js', 'lib/widgetDefinitions.js']
+        for path in ('extension.js', 'features/qsQuickNote.js', 'lib/widgetDefinitions.js',
+                     'lib/widgets/declarativeModel.js', 'lib/desktopStartup.js'):
+            with self.subTest(path=path):
+                self.changed = [path]
+                status, output = self.cli('select', 'base')
+                self.assertEqual(status, 0)
+                gdm = [line for line in output.splitlines() if 'SESSION_MODE=gdm' in line]
+                self.assertEqual(len(gdm), 1, output)
+                self.assertIn('PROBE_STEPS=startupModules PROBE_MODE= SESSION_MODE=gdm', gdm[0])
+                if path in ('extension.js', 'lib/widgetDefinitions.js'):
+                    self.assertTrue(any('PROBE_STEPS=startupModules' in line and 'SESSION_MODE=user' in line
+                                        for line in output.splitlines()), output)
+
+        self.changed = ['lib/widgetDefinitions.js']
+        status, output = self.cli('select', 'base', '--scales', 's2,lt')
+        self.assertEqual(status, 0)
+        gdm = [line for line in output.splitlines() if 'SESSION_MODE=gdm' in line]
+        self.assertEqual(len(gdm), 1, output)
+        self.assertTrue(gdm[0].startswith('s2 '), output)
+        self.assertIn('PROBE_STEPS=startupModules ', gdm[0])
+
+    def test_user_only_changes_need_no_greeter_run(self):
+        for path in ('features/clipboard.js', 'features/media.js', 'lib/taskbarTitles.js'):
+            with self.subTest(path=path):
+                self.changed = [path]
+                status, output = self.cli('select', 'base')
+                self.assertEqual(status, 0)
+                self.assertNotIn('SESSION_MODE=gdm', output)
+
     def test_scale_one_greeter_keeps_sheet_and_card_in_separate_runs(self):
         self.changed = ['lib/greeterScene.js']
         status, output = self.cli('select', 'base', '--scales', 's1')
@@ -233,7 +268,8 @@ class ProbeRunnerTest(unittest.TestCase):
         self.assertIn('loginBouncerSheet', sheet['PROBE_STEPS'].split(','))
         self.assertIn('loginGridRev34', sheet['PROBE_STEPS'].split(','))
         self.assertIn('greeterUserScenes', sheet['PROBE_STEPS'].split(','))
-        self.assertEqual((card['MONITOR'], card['PROBE_STEPS']), ('2560x1600', 'greeterUserScenesCard'))
+        self.assertEqual(sheet['PROBE_STEPS'].split(',')[0], 'startupModules')
+        self.assertEqual((card['MONITOR'], card['PROBE_STEPS']), ('2560x1600', 'startupModules,greeterUserScenesCard'))
 
     def test_only_text_scale_steps_without_checks_are_skipped(self):
         log = self.out / 'log.txt'
@@ -352,6 +388,18 @@ class ProbeRunnerTest(unittest.TestCase):
         self.assertFalse((self.out / 'last-sweep-sha').exists())
         self.assertEqual(self.cli('sweep')[0], 0)
         self.assertEqual(self.launches[-1][0], 'hw')
+
+    def test_sweep_requires_startup_in_every_greeter_run(self):
+        self.missing_gdm_startup = True
+        status, output = self.cli('sweep', '--no-hw')
+        self.assertEqual(status, 1)
+        greeter_runs = {path: env['PROBE_STEPS'].split(',') for path, env in self.launches
+                        if env['SESSION_MODE'] == 'gdm'}
+        self.assertEqual(greeter_runs.keys(), {f'{lane}-gdm' for lane in probe_plan.LANES} | {'s1-gdm-card'})
+        for lane, steps in greeter_runs.items():
+            self.assertEqual(steps[0], 'startupModules', lane)
+        for lane in probe_plan.LANES:
+            self.assertIn(f'SKIPPED {lane} — startupModules', output)
 
     def test_signals_reap_the_lane_before_unlocking(self):
         child = '''

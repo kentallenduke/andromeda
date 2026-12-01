@@ -54,7 +54,13 @@ GLib.setenv('ANDROMEDA_UPDATE_FORCE_RECEIVE', '1', true);
 GLib.setenv('ANDROMEDA_UPDATE_WORKER', worker, true);
 GLib.setenv('ANDROMEDA_UPDATE_STATE_DIR', root, true);
 try {
-    GLib.file_set_contents(worker, '#!/bin/sh\nprintf "%s\\n" "$@" > "$ANDROMEDA_UPDATE_STATE_DIR/argv"\nexit 1\n');
+    GLib.file_set_contents(worker, `#!/bin/sh
+printf "%s\\n" "$@" > "$ANDROMEDA_UPDATE_STATE_DIR/argv"
+if [ "$1" = check ]; then
+    exit 0
+fi
+exit 1
+`);
     Gio.File.new_for_path(worker).set_attribute_uint32('unix::mode', 0o700, Gio.FileQueryInfoFlags.NONE, null);
     const prefs = {
         cancel: new Gio.Cancellable(), state: {read: () => ({target: head})},
@@ -66,6 +72,17 @@ try {
         assert(new TextDecoder().decode(GLib.file_get_contents(argv)[1]) === `${action}\n${old}\n`,
             `About sends the displayed target for ${action}`);
         assert(prefs.rendered === head && prefs.pending === null && prefs.error, 'Refusal refreshes the target for review');
+    }
+
+    const storedSettings = {'update-channel': 'branch', 'update-branch': 'release/new'};
+    for (const [developerMode, expected] of [[false, 'check\n--channel=dev\n'],
+        [true, 'check\n--channel=branch\n--branch=release/new\n']]) {
+        prefs.settings = {get_boolean: () => developerMode, get_string: key => storedSettings[key]};
+        prefs.error = null;
+        await UpdatesPreferences.prototype._activate.call(prefs, 'check');
+        assert(!prefs.error, `Check Now succeeds with Developer mode ${developerMode}`);
+        assert(new TextDecoder().decode(GLib.file_get_contents(argv)[1]) === expected,
+            `Check Now sends the effective channel with Developer mode ${developerMode}`);
     }
 
     GLib.file_set_contents(`${root}/build-info.json`, JSON.stringify({commit: head}));
@@ -122,5 +139,6 @@ try {
     GLib.rmdir(root);
 }
 print('PASS: preferences validate branches, parse publishing output, and dispatch the reviewed update');
+print('PASS: Check Now dispatches Dev or Branch according to Developer mode');
 print('PASS: preferences show the distinct running and installed versions on open');
 print('PASS: preferences refresh the installed version name when metadata arrives after the commit');

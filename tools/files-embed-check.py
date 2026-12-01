@@ -2,6 +2,7 @@
 from dataclasses import replace
 import hashlib
 import json
+from math import ceil
 import os
 from pathlib import Path
 import sys
@@ -2266,21 +2267,33 @@ class _Check:
 
         yield 'the dock stays fixed at the root end', revealed, reveal_details
         preview = preview_frame()
+
+        def dock_width_is(chars):
+            return (preview.width_chars == self.settings.get(columns.PREVIEW_WIDTH_KEY) == chars
+                    and preview.get_width() == ceil(chars * preview.character_width()))
+
+        def resize_details():
+            return (f'{reveal_details()} dock width={preview.get_width()} px / {preview.width_chars} chars '
+                    f'(saved {self.settings.get(columns.PREVIEW_WIDTH_KEY)}, {preview.character_width():g} px/char), '
+                    f'columns={[frame.width_chars for frame in _column_frames(page)]} '
+                    f'(saved {self.settings.get(columns.WIDTH_KEY)})')
+
         yield 'the preview defaults to 32 characters and has no Preview title', lambda: (
-            preview.width_chars == 32 and not any(
-                label.get_label() == 'Preview' for label in _descendants(preview, Gtk.Label)))
+            dock_width_is(32) and not any(
+                label.get_label() == 'Preview' for label in _descendants(preview, Gtk.Label))), resize_details
+        # Each drag starts at the allocated divider. A persisted width can precede the next layout.
         drag(preview, -5)
         yield 'the preview resize handle changes its width independently', lambda: (
-            preview.width_chars == self.settings.get(columns.PREVIEW_WIDTH_KEY) == 37
-            and self.settings.get(columns.WIDTH_KEY) == 24)
+            dock_width_is(37) and self.settings.get(columns.WIDTH_KEY) == 24), resize_details
         drag(preview, 5)
+        yield 'the dock is back at 32 characters before Alt-drag', lambda: dock_width_is(32), resize_details
         with patch.object(Gtk.GestureDrag, 'get_current_event_state', return_value=Gdk.ModifierType.ALT_MASK):
             drag(preview, -8)
         yield 'Alt-drag on the dock changes only the dock width', lambda: (
-            preview.width_chars == self.settings.get(columns.PREVIEW_WIDTH_KEY) == 40
-            and self.settings.get(columns.WIDTH_KEY) == 24
-            and all(frame.width_chars == 24 for frame in _column_frames(page)))
+            dock_width_is(40) and self.settings.get(columns.WIDTH_KEY) == 24
+            and all(frame.width_chars == 24 for frame in _column_frames(page))), resize_details
         drag(preview, 8)
+        yield 'the dock returns to its default width after Alt-drag', lambda: dock_width_is(32), resize_details
 
         def button_with_label(text):
             return next((button for button in _descendants(preview, Gtk.Button)
@@ -3280,19 +3293,46 @@ class _Check:
                 select(middle, grandchild.name)
                 yield 'three columns are open before the Properties actions', lambda: (
                     len(views()) == 3 and loaded_with(grandchild, deepest_file.name))
+                chain = views()
+                prior_folder = grandchild
+
+                def dialog_labels():
+                    dialog = window.get_visible_dialog()
+                    if dialog is None or (content := dialog.get_child()) is None:
+                        return []
+                    return [label.get_text() for label in _descendants(content, Gtk.Label) if label.get_mapped()]
+
+                def properties_details():
+                    state = page.get_last_child().slot
+                    actions = state.actions
+                    uris = []
+                    if (model := actions.selection_model) is not None:
+                        selected = model.get_selection()
+                        uris = [stock_item_uri(model.get_item(selected.get_nth(i))) for i in range(selected.get_size())]
+                    return (f'  dialog labels={dialog_labels()} slot={_uri(slot)!r} '
+                            f'loading={slot.get_property("loading")} allow_stop={slot.get_property(ui.ALLOW_STOP)} '
+                            f'columns={[item.directory.get_uri() for item in state.columns]} '
+                            f'active={state.active.directory.get_uri() if state.active else None} '
+                            f'focus={window.get_focus()} stock_selection={uris} '
+                            f'pending_action={actions.deferred.name if actions.deferred else None}')
+
                 for column, path in ((middle, middle_file), (view, extract)):
                     yield f'the {path.name} row is ready for Properties', lambda: file_row(column, path.name) is not None
                     row = file_row(column, path.name)
                     _secondary_click(row).emit('pressed', 1, 10., 10.)
                     yield f'the {path.name} menu offers Properties', lambda: (
-                        _menu_button(context_menu(row), 'Properties') is not None)
+                        (button := _menu_button(context_menu(row), 'Properties')) is not None
+                        and button.get_sensitive() and _loaded(slot, prior_folder.as_uri())
+                        and views() == chain), properties_details
                     _menu_button(context_menu(row), 'Properties').emit('clicked')
                     yield f'Properties for {path.name} opens with all three columns', lambda: (
-                        window.get_visible_dialog() is not None and _loaded(slot, path.parent.as_uri())
-                        and len(views()) == 3)
+                        path.name in dialog_labels() and _loaded(slot, path.parent.as_uri())
+                        and _visible(slot) == page and views() == chain
+                        and all(item.get_mapped() for item in chain)), properties_details
                     window.get_visible_dialog().force_close()
                     yield f'closing Properties for {path.name} returns to Columns', lambda: (
-                        window.get_visible_dialog() is None)
+                        window.get_visible_dialog() is None and _focused_within(window, column)), properties_details
+                    prior_folder = path.parent
                 yield from self._settle()
                 self._action(slot, ui.BACK)
                 yield 'Back after Properties in two ancestors restores all three columns', lambda: (

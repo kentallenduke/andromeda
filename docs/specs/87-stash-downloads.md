@@ -407,6 +407,8 @@ repo:
   in `$ANDROMEDA_CRX_KEY` (a path outside the repo; never committed), using any installed
   Chromium-family browser's `--pack-extension` in a temporary `--user-data-dir`, then checks the ID
   in the CRX header is `capgaddkbamplhgooopknikmbilgjdgd`.
+  The manager runs `tools/publish-stash-crx.sh` whenever the CRX version changes, before the
+  release that ships it, to publish the CRX and update manifest for Chrome.
 - `browser/andromeda-stash.xpi`: `tools/build-firefox-addon.py` builds the unsigned package
   `andromeda-stash-<version>.zip` deterministically in a scratch directory (sorted entries, fixed
   timestamps, `manifest.json` from `manifest.firefox.json`); `tools/sign-firefox-addon.sh` signs it as
@@ -680,8 +682,113 @@ next start and the policy installs it. An existing admin `policies.json` wins (R
 - Probe: extend the existing Stash D-Bus progress step so a source pushes growing counts for 4 s
   and the status line matches `/^\S+ \S+ of \S+ \S+ · \S+ \S+\/s · \d+ (sec|min) left$/`.
 
+## Rev 3 (2026-12-01): Flathub Brave, Edge, Vivaldi and Chrome
+
+User request 2026-12-01 (Beta 4.1.3): cover the Flathub Chromium-family browsers too. User approved
+hosting the CRX on GitHub Pages. One commit. The CRX, xpi and add-on code do not change.
+
+Tested on this machine 2026-12-01 (temporary `--user` installs, throwaway profiles):
+- `com.brave.Browser`, `com.microsoft.Edge`, `com.vivaldi.Vivaldi` install a local CRX named by
+  `<user data dir>/External Extensions/<id>.json` (`external_crx`, absolute path visible in the
+  sandbox) silently and enabled. They read user host manifests from their **default** config dir
+  (`~/.var/app/<app>/config/<product>/NativeMessagingHosts/`, not a `--user-data-dir`). The sandbox
+  host runs with the runtime's `/usr/bin/python3`, and needs the `talk` override for the Stash name
+  (SetDownloads arrived from all three).
+- `com.google.Chrome` ignores both per-user external JSONs (Google-branded). Its wrapper links host
+  `/etc/opt/chrome/policies/<type>/*` into the sandbox (`host-etc`). A managed `ExtensionSettings`
+  policy with `normal_installed` + an https `update_url` installs an off-store CRX enabled (checked
+  with Flatpak Chromium's policy folder: `location` 6, no disable reasons).
+
+### R1 Flathub Brave, Edge and Vivaldi (per user, no admin step)
+
+Table `FLATPAK_CHROMIUM_APPS` in `lib/browserHost.js` (label, app id, product dir):
+`Brave` `com.brave.Browser` `BraveSoftware/Brave-Browser`; `Edge` `com.microsoft.Edge` `microsoft-edge`;
+`Vivaldi` `com.vivaldi.Vivaldi` `vivaldi`; plus `Chrome` `com.google.Chrome` `google-chrome` for R2's
+host only. For each app installed (`flatpak info`, async, as for Firefox/Chromium; create the
+`~/.var/app/<app>/...` folders when the app is installed but never ran):
+- `~/.var/app/<app>/data/andromeda-stash/`: `andromeda-stash.crx` (copy), `andromeda-stash-host`
+  (0755 copy of `browser/stash-sandbox-host.py`), `stashbus.py`, our ownership marker.
+- `~/.var/app/<app>/config/<product>/External Extensions/capgaddkbamplhgooopknikmbilgjdgd.json`:
+  `{"external_crx": "<absolute ~/.var/app/<app>/data/andromeda-stash/andromeda-stash.crx>", "external_version": "<manifest.chromium.json version>"}`
+  (not for Chrome).
+- `~/.var/app/<app>/config/<product>/NativeMessagingHosts/io.github.kentallenduke.andromeda_stash.json`
+  (`allowed_origins` as every Chromium manifest, `path` the host above).
+- Override `[Session Bus Policy] io.github.kentallenduke.Andromeda.Stash=talk` in
+  `<user data dir>/flatpak/overrides/<app>`, journal `flatpak-<app>.json` (generalize the
+  Firefox/Chromium journal code; keep the existing two journal file names working).
+- Ownership, symlink, pending/applied journal, status and uninstall rules as for Flatpak Chromium.
+- `browser/stash-sandbox-host.py` `browser_for`: `FLATPAK_ID` `com.brave.Browser` → Brave,
+  `com.microsoft.Edge` → Edge, `com.vivaldi.Vivaldi` → Vivaldi, `com.google.Chrome` → Chrome, all
+  with `.crdownload`.
+- R6 of Rev 2 (`watchBrowserInstalls`) also matches these four app ids.
+- Status: each joins the installed list (`Installed in Brave, Chromium, Edge, and Firefox`: American list format, `Intl.ListFormat('en-US')`, as Rev 2 printed); a Flatpak
+  and a native install of the same browser share one name. `<Label>: restart <Label> to finish` for
+  10 minutes after the first write, as for Chromium.
+
+### R2 Chrome (native and Flathub) through a managed policy
+
+- Update host (live since 2026-12-01): `https://kentallenduke.github.io/andromeda/stash/updates.xml`
+  (gupdate XML, `appid` capgaddkbamplhgooopknikmbilgjdgd, `codebase`
+  `https://kentallenduke.github.io/andromeda/stash/andromeda-stash-<version>.crx`), served from the
+  `gh-pages` branch of the public repo `kentallenduke/andromeda`.
+- Policy file `/etc/opt/chrome/policies/managed/00-andromeda-stash.json` (review fix: Chrome does not merge
+  `ExtensionSettings` across files; the lexicographically last file wins the whole key, so `00-` lets
+  any administrator file win):
+  `{"ExtensionSettings": {"capgaddkbamplhgooopknikmbilgjdgd": {"installation_mode": "normal_installed", "update_url": "https://kentallenduke.github.io/andromeda/stash/updates.xml", "override_update_url": true}}}`
+  (`override_update_url` so later CRX versions also come from GitHub Pages; the add-on manifest has no `update_url`).
+- Status: when another file in `/etc/opt/chrome/policies/managed/` that sorts after ours sets
+  `ExtensionSettings`, Chrome reports `Chrome: another policy is in the way` (read only, never touch it).
+  installed by the package (`meson.build`, `packaging/andromeda.spec`, `tools/package-test.sh`) and
+  by `helper/andromeda-admin browser install|remove|status` for folder installs (ownership marker,
+  verification and removal like its other browser files). It serves native and Flathub Chrome.
+- Chrome no longer gets the external JSON: drop `/usr/share/google-chrome/extensions/<id>.json`
+  from the package and from `EXTERNAL_EXTENSION_DIRS`; the admin helper's `install` and `remove`
+  delete an owned old copy there. `/usr/share/chromium/extensions` and the Edge JSON stay.
+- Flathub Chrome gets R1's data folder (no CRX copy needed; host + stashbus + marker),
+  NativeMessagingHosts manifest and override, no External Extensions JSON.
+- Status: Chrome counts as installed when the policy file is present (ours) and, for Flathub Chrome,
+  its host files are ours; else `Chrome: install Andromeda's package or run the login screen setup`
+  (the existing folder-install text).
+- The browser fetches the CRX at its next start, so the first Chrome install needs network.
+  "Managed by your organization" shows in Chrome while the policy is present (accepted, as for
+  Flatpak Firefox).
+
+### R3 Publishing a new CRX
+
+`tools/publish-stash-crx.sh` (manager-only, never run by tests): reads the version from
+`browser/manifest.chromium.json`, refuses if `browser/andromeda-stash.crx`'s embedded manifest
+version differs, then in a temporary clone of the public repo's `gh-pages` branch adds
+`stash/andromeda-stash-<version>.crx`, rewrites `stash/updates.xml` to that version, keeps older
+CRX files, commits and pushes. Mention it in the "Building the browser files" section: run it
+whenever the CRX version changes, before the release that ships it.
+
+### Tests (Rev 3)
+
+- `tools/browser-host-fixture.js` / `tools/browser-downloads-test.js`: per-app files, External
+  Extensions JSON (absolute sandbox-visible path, version), host manifest path, override + journal,
+  Chrome without the external JSON, status names (Flatpak + native same browser once), uninstall,
+  watcher ids, existing Firefox/Chromium journal names still read.
+- `tools/stash-sandbox-host-test.py`: the four new `FLATPAK_ID` labels.
+- `tools/helper-test.sh`, `tools/package-test.sh`: the Chrome policy file, no google-chrome JSON,
+  old owned google-chrome JSON removed by the helper.
+- A shell-syntax check of `tools/publish-stash-crx.sh` (`bash -n`) in the unit suite or lint.
+
+### Known limits (Rev 3, accepted 2026-12-01)
+
+From the last Rev 3 review, accepted as not worth more machinery (status or uninstall only, rare
+filesystem states; none blocks a working install):
+- Native Chrome counts its packaged host from the executable wrapper without re-reading the
+  package-owned `/etc/opt/chrome/native-messaging-hosts` manifest.
+- Uninstall stops before the Flatpak cleanups if deleting our `~/.mozilla` manifest fails (read-only
+  folder); the next uninstall retries.
+- An overrides folder replaced by a symlink after setup reads as absent, so uninstall drops that
+  app's journal and leaves its `talk` key.
+- A later administrator policy delivered as a symlink is not reported as a conflict (Chrome still
+  applies it; only the status line misses it).
+- No migration from the unshipped `andromeda-stash.json` policy name.
+
 ## Not in this spec
 
 Opening a file when its download completes, download history, a public store
-listing (Chrome Web Store, a listed addons.mozilla.org page), Flatpak Chrome, Brave, Edge and
-Vivaldi (no zero-click path; Rev 2 R5), Vivaldi/Opera system paths, outgoing Swoop Share sends.
+listing (Chrome Web Store, a listed addons.mozilla.org page), Vivaldi/Opera RPM system paths,
+Snap browsers, outgoing Swoop Share sends.

@@ -32,6 +32,7 @@ New keys in `org.gnome.shell.extensions.andromeda` (no `dark-theme-enabled`: sch
 | `dark-theme-custom-end` | i, 0–1439 | 360 | 06:00 |
 | `dark-theme-override` | s, choices `''`, `on`, `off` | `''` | internal, no row |
 | `dark-theme-override-until` | x | 0 | internal, unix seconds; the override ends there |
+| `dark-theme-wallpaper-change` | x | 0 | internal, unix seconds; the next switch a time-of-day wallpaper makes, published by Shell for Preferences ([spec 81](81-time-of-day-wallpaper.md)) |
 
 The feature writes only `org.gnome.desktop.interface color-scheme` (`prefer-dark` / `default`).
 `extension.js`: feature `dark-theme` → `features/darkTheme.js` `DarkThemeFeature`, modes

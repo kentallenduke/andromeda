@@ -20,6 +20,7 @@ async function loadRuntime() {
         import('./lib/batteryModel.js'),
         import('./lib/wallpaperBlur.js'),
         import('./lib/wallpaper.js'),
+        import('./lib/stockSlideshow.js'),
         import('./lib/powerSaver.js'),
         import('./lib/sessionExit.js'),
         import('./lib/desktopStartup.js'),
@@ -31,6 +32,7 @@ async function loadRuntime() {
         import('./lib/hiddenWindows.js'),
         import('./lib/appColorIcons.js'),
         import('./lib/appColors.js'),
+        import('./lib/shellIconTheme.js'),
     ]);
     return Object.assign({}, ...modules);
 }
@@ -464,8 +466,8 @@ export default class Andromeda extends Extension {
                 Main.sessionMode.currentMode === 'user' && !settings.get_boolean('dynamic-color-enabled');
             if (shouldRestore()) {
                 runtime.queueStockAppColorIcons(shouldRestore, async changed => {
-                    if (changed && !this._shuttingDown)
-                        St.TextureCache.get_default().rescan_icon_theme();
+                    if (changed)
+                        await runtime.rescanAppIconTheme(true, () => !this._shuttingDown);
                     if (changed || this._restoredAppIconsPending) {
                         const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
                         await this._reloadRestoredAppIcons(iface, generation);
@@ -476,6 +478,9 @@ export default class Andromeda extends Extension {
                 this._restoredAppIconsPending = false;
             }
         };
+        // St has evicted its icon textures by now; themed icons reload on their own.
+        St.TextureCache.get_default().connectObject('icon-theme-changed',
+            () => runtime.reloadAppColorIcons(global.stage, St.Icon), this);
         let sessionMode = Main.sessionMode.currentMode;
         restoreStockAppColorIcons();
         // Features that only query window visibility share the runtime's ownership.
@@ -487,6 +492,7 @@ export default class Andromeda extends Extension {
         this._unifiedMenus = new runtime.UnifiedMenus(this);
         this._unifiedMenus.enable();
         this._wallpaperBlur = wallpaperBlur;
+        this._stopStockSlideshow = runtime.trackStockSlideshow(Main.layoutManager);
         wallpaperBlur.enable();
         this._sessionCleanup = new SessionCleanup(this);
         this._sessionCleanup.enable();
@@ -789,6 +795,7 @@ export default class Andromeda extends Extension {
         this._restoredAppIconsReload?.cancel();
         this._restoredAppIconsReload = null;
         this._restoredAppIconsPending = false;
+        St.TextureCache.get_default().disconnectObject(this);
         this._setupVisibilityCancellable?.cancel();
         this._setupVisibilityCancellable = null;
         if (this._runtimeStyle)
@@ -826,6 +833,8 @@ export default class Andromeda extends Extension {
             runtime.batteryModel.disable();
             runtime.sessionExit.disable(this.disablingExtension);
             runtime.wallpaperBlur.disable();
+            this._stopStockSlideshow?.();
+            this._stopStockSlideshow = null;
             runtime.clearWallpaperCache();
         }
         if (this.disablingExtension && this._runtimeEnabled) {

@@ -58,23 +58,22 @@ def prune(tree, destdir, expected, directories, ancestors):
 
 
 compiler = sys.argv[1]
-extension, sound_theme, wallpaper = map(Path, sys.argv[2:])
+extension, sound_theme, wallpaper_xml = map(Path, sys.argv[2:])
 destdir = os.environ.get('DESTDIR', '')
 installed = Path(destdir + str(extension))
 try:
     expected, directories = installed_files(extension, sound_theme)
     required = {extension / 'metadata.json', extension / 'extension.js',
-                extension / 'build-info.json', sound_theme / 'index.theme',
-                wallpaper / 'andromeda-prism-ember.xml'}
+                extension / 'build-info.json', sound_theme / 'index.theme'}
     if not required <= expected:
         raise ValueError('Missing required install destinations')
 except (KeyError, OSError, TypeError, ValueError, subprocess.CalledProcessError):
     print('Warning: could not list installed files; stale files kept', file=sys.stderr)
 else:
     expected.update({extension / 'schemas/gschemas.compiled',
-                     extension / '.andromeda-admin-copy', sound_theme / '.andromeda-managed'})
+                     extension / '.andromeda-admin-copy', sound_theme / '.andromeda-managed', wallpaper_xml})
     ancestors = {parent for path in expected | directories for parent in path.parents}
-    for tree in (extension, sound_theme, wallpaper):
+    for tree in (extension, sound_theme, wallpaper_xml.parent):
         prune(tree, destdir, expected, directories, ancestors)
 
 destination = installed / 'schemas'

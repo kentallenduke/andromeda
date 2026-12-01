@@ -505,3 +505,41 @@ tinted the strip, made the selected tab stand out and gave the location bar its 
   assertions stay as they are.
 - Manual (manager): nested at 1.667, Flatpak Chromium (GTK 3), light and dark: tinted strip, selected tab stands out,
   location bar filled.
+
+## Rev (2026-12-01): reduce Shell restyles on wallpaper changes
+
+Spec 03's notification probe saw roughly seven `St.ThemeContext::changed` emissions per wallpaper change.
+`_setTheme()` accounted for one when it installed the generated stylesheet. The desktop `accent-color`
+write from `writeAppReach()` accounted for another when the nearest named accent changed. Five came
+from the icon path in that trace. An explicit rescan and St's lookup-time directory checks can
+invalidate the texture cache, and selecting and restoring the GTK reload alias previously invalidated
+it again. St queues a stage-wide style invalidation for every `icon-theme-changed` it receives.
+[St theme context](https://github.com/GNOME/gnome-shell/blob/51.1/src/st/st-theme-context.c)
+[St icon theme](https://github.com/GNOME/gnome-shell/blob/51.1/src/st/st-icon-theme.c)
+
+- Finish the Settings/About SVG writes and the Adwaita overlay before requesting the GTK alias.
+  In the user session that round trip also invalidates St's icon cache. If the session defers the
+  alias or the write fails, use an explicit St rescan. Advance the watched user icon directory
+  timestamp when needed so even a file-only update evicts the cached textures.
+- Publish the generated stylesheet and write the desktop accent once each when they change. The
+  GTK4 reduced-motion round trip, Chromium reload timing, and the icon-theme alias and restoration
+  writes run through the existing app reload path. Both writes reach GTK and St through the normal
+  settings notifications.
+- Recheck the apply's lifetime after the asynchronous icon directory timestamp update and before
+  rescanning St. Stock-icon restoration can refresh St when the feature is off and skips that
+  refresh if Shell shutdown starts during the update.
+- Known limit (Beta 4.1.3 crash fix): the former settings emission hook interfered with stock
+  listeners and caused the Shell to crash in GnomeWallClock. The alias now also reaches the Shell's
+  private icon loaders, so the tray can rebuild. St independently queues a stage-wide restyle on
+  icon-cache changes, so the GTK round trip can bring the total above the two-restyle target.
+  GNOME 51 exposes no API to batch those stage invalidations with the stylesheet or accent update.
+  All stock signal delivery runs normally.
+- The unit checks count restyles and refreshes for a combined apply, an identical apply, and an
+  icon-only apply. They verify both alias writes reach GTK and Shell observers without signal
+  blocking or emission hooks, and hold the timestamp update open across shutdown. The
+  `dynamicColorPerformance` probe reports the `St.ThemeContext::changed` count before the alias
+  and the full count against the two-restyle target. It observes both alias writes in St.
+- **Budget (2026-12-01, after the GnomeWallClock crash):** the extension never blocks signal handlers it didn't connect,
+  so the GTK icon-theme alias round trip still restyles the Shell twice. A wallpaper apply costs at most 4 full-Shell
+  restyles (was ~7): at most 2 for the stylesheet and the icon refresh, plus 2 from the alias round trip. The probe check
+  `perf: one wallpaper apply restyles the Shell at most four times` enforces 4 in total and 2 before the alias.

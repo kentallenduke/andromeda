@@ -126,6 +126,11 @@ sources (AOSP, Chromium, GNOME, Material, public videos and help pages).
 4. The user logs out and in to try it (Wayland can't reload extensions in place). Skip the
    GDM copy while the hold below is in place.
 
+`tools/probe/select.sh <base>` schedules `startupModules` in GDM when `extension.js` or
+a module in its greeter import graph changes. The graph follows the GDM feature registry,
+the entry point's runtime library imports, and their transitive static imports. The selector
+adds a single GDM run if needed, and every selected or sweep GDM run includes the check.
+
 ## The login screen has its own copy
 
 Wallpaper and palette updates use `/var/lib/andromeda/greeter` after the helper creates it.

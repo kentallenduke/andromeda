@@ -16,8 +16,8 @@ from tempfile import mkdtemp
 import time
 
 from probe_logs import results, timings
-from probe_plan import (COVERAGE, LANES, OVERVIEW_ONLY, ROOT, git, plan, probe_metadata,
-                        step_closure, step_supported, write_coverage)
+from probe_plan import (COVERAGE, GDM_MODES, GDM_STARTUP, LANES, OVERVIEW_ONLY, ROOT, git,
+                        plan, probe_metadata, run_steps, step_closure, step_supported, write_coverage)
 
 HERE = ROOT / 'tools/probe'
 LOCK = '/run/user/1000/andromeda-heavy.lock'
@@ -55,7 +55,7 @@ def parse_scales(value):
 
 def environment(lane, mode, steps):
     scale, monitor, text = LANES[lane]
-    gdm = mode in ('gdm', 'gdm-card')
+    gdm = mode in GDM_MODES
     env = dict(PROBE_CONTINUE='1', PROBE_SCALE=scale, MONITOR=monitor, PROBE_TEXT_SCALE=text,
                PROBE_STEPS=','.join(steps), PROBE_MODE='' if mode == 'gdm' else mode,
                SESSION_MODE='gdm' if gdm else 'user')
@@ -168,6 +168,8 @@ def run_probe(lane, mode, steps, path, *, sweep=False, skip=(), expected=None):
     requested = set(steps if expected is None else expected)
     required_checks = {name for area in areas.values() if 'text_scale' in area and step_supported(area, lane)
                        for name in area['steps'] if name in requested}
+    if mode in GDM_MODES:
+        required_checks.update({GDM_STARTUP} & requested)
     if lane == 's1' and mode == 'gdm':
         required_checks.update({'loginBouncerSheet', 'loginGridRev34'} & requested)
     complete, failed, skipped = results(plain_log, required_checks)
@@ -333,7 +335,7 @@ def run_sweep(out, update_times, no_hw):
             if complete:
                 logs.append(full / 'shell.log')
             for mode, requested in sorted(supplements.items()):
-                if lane == 's1' and mode not in ('gdm', 'gdm-card'):
+                if lane == 's1' and mode not in GDM_MODES:
                     continue  # Other mode fixtures can require the larger monitor.
                 if lane in ('s2', 'lt'):
                     requested = {step for step in requested if by_step[step]['scaled']}
@@ -341,7 +343,7 @@ def run_sweep(out, update_times, no_hw):
                 if not requested:
                     continue
                 path = root / f'{lane}-{mode or "steps"}'
-                steps = sorted(step_closure(requested, by_step), key=order.get)
+                steps = sorted(run_steps(mode, requested, by_step), key=order.get)
                 finished, extra, extra_skipped = run_sweep_probe(lane, mode, steps, path)
                 complete &= finished
                 failed.update(extra)

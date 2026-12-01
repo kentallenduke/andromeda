@@ -86,6 +86,10 @@ def check_sources():
         (None, "Firefox", ".part", "host"),
         ("org.mozilla.firefox", "Firefox", ".part", "flatpak"),
         ("org.chromium.Chromium", "Chromium", ".crdownload", "flatpak"),
+        ("com.brave.Browser", "Brave", ".crdownload", "flatpak"),
+        ("com.microsoft.Edge", "Edge", ".crdownload", "flatpak"),
+        ("com.vivaldi.Vivaldi", "Vivaldi", ".crdownload", "flatpak"),
+        ("com.google.Chrome", "Chrome", ".crdownload", "flatpak"),
     ):
         expected = f"{browser}:{mode}:{os.getpid()}"
         args = [str(HOST), "/path/manifest.json", "andromeda-stash@kentallenduke.github.io"] if not app else [str(HOST)]

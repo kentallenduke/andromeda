@@ -70,6 +70,10 @@
       <default>0</default>
       <summary>Unix time when the manual dark theme override expires</summary>
     </key>
+    <key name="dark-theme-wallpaper-change" type="x">
+      <default>0</default>
+      <summary>Unix time when the time-of-day wallpaper next switches the dark theme</summary>
+    </key>
     <key name="dark-theme-power-saver-restore" type="s">
       <default>''</default>
       <choices><choice value=""/><choice value="default"/><choice value="prefer-dark"/></choices>

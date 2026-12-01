@@ -55,17 +55,42 @@ custom_target('build-info', output: 'build-info.json',
   install: true, install_dir: extension_dir, install_mode: 'rw-r--r--')
 
 wallpaper_dir = datadir / 'backgrounds/andromeda'
+stock_wallpaper = 'andromeda-prism-ember.xml'
+wallpaper_xml = wallpaper_dir / stock_wallpaper
+wallpaper_template = datadir / 'andromeda' / stock_wallpaper
+wallpaper_calendar = helper_dir / 'wallpaper-calendar.py'
 install_data(
   'data/backgrounds/andromeda/prism-light.jxl',
   'data/backgrounds/andromeda/prism-dark.jxl',
   'data/backgrounds/andromeda/ember-light.jxl',
   'data/backgrounds/andromeda/ember-dark.jxl',
-  'data/backgrounds/andromeda/andromeda-prism-ember.xml',
   install_dir: wallpaper_dir, install_mode: 'rw-r--r--')
+configure_file(input: 'data/backgrounds/andromeda/andromeda-prism-ember.xml',
+  output: stock_wallpaper, copy: true,
+  install_dir: datadir / 'andromeda', install_mode: 'rw-r--r--')
+install_data('packaging/wallpaper-calendar.py',
+  install_dir: helper_dir, install_mode: 'rw-r--r--')
+meson.add_install_script(python, '-I', files('packaging/wallpaper-calendar.py'),
+  wallpaper_template, wallpaper_xml, '--meson-install')
+
+systemd = dependency('systemd', required: false)
+systemd_system_dir = '/usr/lib/systemd/system'
+if systemd.found()
+  systemd_system_dir = systemd.get_variable(pkgconfig: 'systemdsystemunitdir',
+    default_value: systemd_system_dir)
+endif
+configure_file(input: 'data/systemd/andromeda-wallpaper.service.in',
+  output: 'andromeda-wallpaper.service',
+  configuration: {'HELPER': wallpaper_calendar, 'TEMPLATE': wallpaper_template,
+    'WALLPAPER': wallpaper_xml},
+  install_dir: systemd_system_dir, install_mode: 'rw-r--r--')
+install_symlink('andromeda-wallpaper.service', pointing_to: '../andromeda-wallpaper.service',
+  install_dir: systemd_system_dir / 'graphical.target.wants')
+
 install_data('data/gnome-background-properties/andromeda.xml',
   install_dir: datadir / 'gnome-background-properties', install_mode: 'rw-r--r--')
 meson.add_install_script(python, '-I', files('packaging/compile-schemas.py'),
-  glib_compile_schemas, extension_dir, datadir / 'sounds/andromeda-os', wallpaper_dir)
+  glib_compile_schemas, extension_dir, datadir / 'sounds/andromeda-os', wallpaper_xml)
 
 system_schemas_dir = datadir / 'glib-2.0/schemas'
 install_data('data/glib-2.0/20_andromeda.gschema.override',
@@ -128,11 +153,13 @@ if fs.is_file('browser/andromeda-stash.crx')
   external = configure_file(input: 'packaging/stash-external.json.in', output: stash_chromium_id + '.json',
     configuration: {'VERSION': chrome_version})
   install_data('browser/andromeda-stash.crx', install_dir: '/usr/share/andromeda/browser', install_mode: 'rw-r--r--')
-  foreach dir : ['/usr/share/chromium/extensions', '/usr/share/google-chrome/extensions',
-                 '/usr/share/microsoft-edge/extensions']
+  foreach dir : ['/usr/share/chromium/extensions', '/usr/share/microsoft-edge/extensions']
     install_data(external, install_dir: dir, install_mode: 'rw-r--r--')
   endforeach
 endif
+configure_file(input: 'packaging/stash-chrome-policy.json.in', output: '00-andromeda-stash.json',
+  configuration: {'ID': stash_chromium_id},
+  install_dir: '/etc/opt/chrome/policies/managed', install_mode: 'rw-r--r--')
 if fs.is_file('browser/andromeda-stash.xpi')
   install_data('browser/andromeda-stash.xpi', install_dir: '/usr/share/andromeda/browser', install_mode: 'rw-r--r--')
   configure_file(input: 'packaging/stash-firefox-policy.json.in', output: 'policies.json',
@@ -174,7 +201,6 @@ if not connect_option.disabled()
     configure_file(input: 'data/dbus-1/services/org.gnome.Andromeda.Connect.service.in',
       output: 'org.gnome.Andromeda.Connect.service', configuration: connect_paths,
       install_dir: datadir / 'dbus-1/services')
-    systemd = dependency('systemd', required: false)
     systemd_user_dir = get_option('prefix') / 'lib/systemd/user'
     if systemd.found()
       systemd_user_dir = systemd.get_variable(pkgconfig: 'systemduserunitdir',

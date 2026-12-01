@@ -14,7 +14,7 @@ export async function greeterUserScenes(ext, check,
     const {_userList: list, _authPrompt: prompt} = dialog;
     const {paletteFromData, greeterUsersDirectory} = await import(`file://${ext.path}/lib/greeterTheme.js`);
     const {deriveGreeterPaletteData} = await import(`file://${ext.path}/lib/greeterScheme.js`);
-    const {buildScheme} = await import(`file://${ext.path}/features/dynamicColor.js`);
+    const {buildScheme, dynamicColorStats} = await import(`file://${ext.path}/features/dynamicColor.js`);
     const {bouncerCardStyle, bouncerInk} = await import(`file://${ext.path}/lib/bouncer.js`);
     const {BOUNCER_DIM, curtainDim, curtainScrimOpacity} = await import(`file://${ext.path}/lib/lockCurtainDim.js`);
     const {GreeterCover, rememberGreeterUid} = await import(`file://${ext.path}/lib/greeterCover.js`);
@@ -73,9 +73,11 @@ export async function greeterUserScenes(ext, check,
     };
     let frame = 0;
     const installs = [];
+    const parses = [];
     const install = colorsFeature._installShell;
+    const prepareShell = colorsFeature._prepareGreeterShell;
     let paintId = 0;
-    let finishSceneTiming = null;
+    let pauseSceneTiming = null;
     let releaseCold;
     let stalledRead;
     const coldGate = new Promise(resolve => { releaseCold = resolve; });
@@ -105,9 +107,10 @@ export async function greeterUserScenes(ext, check,
     const paths = [];
     const syntheticOwners = new Map();
     const query = Gio.File.prototype.query_info_finish;
-    const settle = () => poll(() => !login._userTransition && !login._sceneChange && !login._returning && !login._pageSlide &&
+    const sceneSettled = () => !login._userTransition && !login._sceneChange && !login._returning && !login._pageSlide &&
         !login._pageIdle && !login._pagePaint && !login._panelInkPaint && !login._syncId &&
-        !login._progress.get_transition('value'), 4500);
+        !login._progress.get_transition('value');
+    const settle = () => poll(sceneSettled, 4500);
     const item = index => list.getItemFromUserName(users[index].get_user_name());
     const pick = index => dialog._onUserListActivated(item(index));
     const ready = index => poll(() => login._preparedScene?.uid === fixtures[index].uid &&
@@ -495,20 +498,28 @@ export async function greeterUserScenes(ext, check,
         colorsFeature._shellTheme = deviceTheme;
         colorsFeature.queueGreeterTheme();
         paintId = global.stage.connect('after-paint', () => frame++);
+        colorsFeature._prepareGreeterShell = function (...args) {
+            const resume = pauseSceneTiming?.();
+            const started = GLib.get_monotonic_time();
+            try {
+                const parsed = prepareShell.apply(this, args);
+                if (parsed)
+                    parses.push((GLib.get_monotonic_time() - started) / 1000);
+                return parsed;
+            } finally {
+                resume?.();
+            }
+        };
         colorsFeature._installShell = function (...args) {
-            const moving = !!(login._sceneChange?.started || login._userTransition?.running || login._pageSlide ||
-                login._curtainSwiping || login._returning || login._progress.get_transition('value') ||
-                login._signingIn || login._usernameFade?.started ||
-                [...login._items.values()].some(({ring}) => ring.get_transition('opacity')));
+            const moving = login.greeterThemeMotion;
             const menu = this._greeterMenusOpen();
-            // The settled stylesheet install has its own budget, even if it
-            // lands before the scene-settled poll wakes up.
-            finishSceneTiming?.();
+            const resume = pauseSceneTiming?.();
             const started = GLib.get_monotonic_time();
             try {
                 return install.apply(this, args);
             } finally {
                 installs.push({frame, moving, menu, ms: (GLib.get_monotonic_time() - started) / 1000});
+                resume?.();
             }
         };
         await sampleToggle(fixtures[0].theme);
@@ -553,13 +564,14 @@ export async function greeterUserScenes(ext, check,
             const fixture = fixtures[target];
             check(`${label}: focus prefetch prepares ${fixture.name}`, await focus(target));
             const holdMenu = target === 1;
-            let beforePick;
+            const previousSeed = holdMenu ? fixtures[0].seed : deviceTheme.seed;
+            const previousTheme = await poll(() => installedSeed() === previousSeed, 4500);
+            const beforePick = installedSeed();
             if (holdMenu) {
-                await poll(() => installedSeed() === fixtures[0].seed, 4500);
-                beforePick = installedSeed();
                 qs.open({animate: false});
                 await poll(() => qs.actor.mapped);
             }
+            await colorsFeature.whenIdle();
             const changes = [];
             const watched = [login._card, prompt, login.backButton, login.signInButton];
             const ids = watched.map((actor, index) => actor.connect('style-changed', () => {
@@ -585,29 +597,58 @@ export async function greeterUserScenes(ext, check,
                 sheetMixed ||= login._incomingVeil.opacity > 0 && login._incomingVeil.opacity < 255;
             });
             const timings = {};
+            let coldBuilds = 0;
+            let stop = startDecodeHeartbeat();
+            let worst = 0;
+            const stopTiming = () => {
+                if (stop) {
+                    worst = Math.max(worst, stop());
+                    stop = null;
+                }
+            };
+            pauseSceneTiming = () => {
+                if (!stop)
+                    return null;
+                stopTiming();
+                return () => { stop = startDecodeHeartbeat(); };
+            };
             const patches = [[login, '_wallpaperTexture'], [login, '_wallpaperSupportsDarkText'],
-                [login, '_applyBouncerPalette'], [ext.stateObj._wallpaperBlur, '_prepareTexture']];
+                [login, '_applyBouncerPalette'], [ext.stateObj._wallpaperBlur, '_prepareTexture'],
+                [colorsFeature, '_renderShellCss']];
             for (const [object, method] of patches) {
                 const original = object[method];
                 timings[method] = [];
                 object[method] = function (...args) {
+                    const cold = method === '_renderShellCss' && args[3].seed === fixture.seed && !coldBuilds;
+                    const builds = dynamicColorStats.cssBuilds;
+                    if (cold)
+                        args[5] = new Map();
                     const started = GLib.get_monotonic_time();
                     try {
                         return original.apply(this, args);
                     } finally {
                         timings[method].push((GLib.get_monotonic_time() - started) / 1000);
+                        if (cold) {
+                            coldBuilds = dynamicColorStats.cssBuilds - builds;
+                            if (coldBuilds && sceneSettled())
+                                stopTiming();
+                        }
                     }
                 };
             }
-            const stop = startDecodeHeartbeat();
-            let settled, worst;
-            finishSceneTiming = () => { worst ??= stop(); };
+            let settled, built;
             try {
+                // Keep the decoded wallpaper warm while forcing a stylesheet
+                // miss in both the prepared-set cache and the renderer.
+                for (const [key, set] of colorsFeature._preparedSets) {
+                    if (set.data.seed === fixture.seed)
+                        colorsFeature._preparedSets.delete(key);
+                }
                 pick(target);
-                settled = await settle();
+                [settled, built] = await Promise.all([settle(), poll(() => coldBuilds > 0, 4500)]);
             } finally {
-                finishSceneTiming();
-                finishSceneTiming = null;
+                stopTiming();
+                pauseSceneTiming = null;
                 for (const [object, method] of patches)
                     delete object[method];
                 global.stage.disconnect(frames);
@@ -625,8 +666,8 @@ export async function greeterUserScenes(ext, check,
             const measured = Object.values(timings).flat();
             const totalMs = measured.reduce((sum, ms) => sum + ms, 0);
             check(`${label}: ${fixture.name} pick main-thread blocks stay within 50 ms and 80 ms total`,
-                measured.every(ms => ms <= 50) &&
-                worst <= 50 && totalMs <= 80, {worst, totalMs, timings}, true);
+                previousTheme && settled && built && coldBuilds === 1 && measured.every(ms => ms <= 50) &&
+                worst <= 50 && totalMs <= 80, {previousTheme, coldBuilds, worst, totalMs, timings}, true);
             if (holdMenu) {
                 check(`${label}: open Quick Settings defers the committed theme`,
                     qs.actor.mapped && installedSeed() === beforePick, {beforePick, installed: installedSeed()});
@@ -815,11 +856,12 @@ export async function greeterUserScenes(ext, check,
             installs.length >= 3 && installs.every(({moving, menu}) => !moving && !menu), {installs});
         check(`${label}: at most one stylesheet install per frame and at most 200 ms per install`,
             new Set(installs.map(entry => entry.frame)).size === installs.length &&
-            installs.every(({ms}) => ms <= 200), {installs}, true);
+            installs.every(({ms}) => ms <= 200) && parses.every(ms => ms <= 200), {installs, parses}, true);
     } finally {
         if (paintId) {
             global.stage.disconnect(paintId);
             delete colorsFeature._installShell;
+            delete colorsFeature._prepareGreeterShell;
         }
         qs.close({animate: false});
         toggle.destroy();

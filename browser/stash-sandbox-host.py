@@ -110,8 +110,15 @@ def validate_downloads(message):
 def browser_for(args, flatpak_id):
     if flatpak_id == "org.mozilla.firefox" or "andromeda-stash@kentallenduke.github.io" in args:
         return "Firefox", ".part"
-    if flatpak_id == "org.chromium.Chromium":
-        return "Chromium", ".crdownload"
+    chromium = {
+        "org.chromium.Chromium": "Chromium",
+        "com.brave.Browser": "Brave",
+        "com.microsoft.Edge": "Edge",
+        "com.vivaldi.Vivaldi": "Vivaldi",
+        "com.google.Chrome": "Chrome",
+    }.get(flatpak_id)
+    if chromium:
+        return chromium, ".crdownload"
     if any(arg.startswith("chrome-extension://") for arg in args):
         return "Browser", ".crdownload"
     if any(arg.endswith(".json") and args[index + 1] for index, arg in enumerate(args[:-1])):

@@ -11,6 +11,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {MonitorGroup} from 'resource:///org/gnome/shell/ui/workspaceAnimation.js';
 
 import {loadWallpaper, resolveWallpaper, wallpaperSize, wallpaperSlideTimeout} from '../lib/wallpaper.js';
+import {watchStockSlideshow, unwatchStockSlideshow, STOCK_WALLPAPER_URI} from '../lib/wallpaperSlides.js';
 import {subtractBar} from '../lib/taskbarGeometry.js';
 import {topBarRect, topBarSurface} from '../lib/topBars.js';
 
@@ -78,6 +79,11 @@ export class StatusBarFeature {
         this._background.connectObject('changed', () => this._loadWallpaper(), this);
         this._interface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
         this._interface.connectObject('changed::color-scheme', () => this._loadWallpaper(), this);
+        watchStockSlideshow(this, () => {
+            const dark = this._interface.get_string('color-scheme') === 'prefer-dark';
+            if (this._background.get_string(dark ? 'picture-uri-dark' : 'picture-uri') === STOCK_WALLPAPER_URI)
+                this._loadWallpaper();
+        });
         this._loginManager = LoginManager.getLoginManager();
         this._loginManager.connectObject('prepare-for-sleep', (_manager, suspending) => {
             if (!suspending && this._slideSource)
@@ -437,6 +443,7 @@ export class StatusBarFeature {
         this._background.disconnectObject(this);
         this._interface.disconnectObject(this);
         this._loginManager.disconnectObject(this);
+        unwatchStockSlideshow(this);
         this._backgroundGroup.disconnectObject(this);
         Main.uiGroup.disconnectObject(this);
         for (const state of this._states.values())

@@ -1536,8 +1536,13 @@ are not offered there; a row Files then refuses (e.g. read-only folder) does not
 Ctrl+V in the slot folder still waits for its clipboard read pastes the replacement; if Files cancels its own stock
 Paste after activation (e.g. its view closes during the read), the shared cut reservation stays until the next
 cut/copy, so Columns' cross-column Paste of that cut does nothing; after an action on an ancestor-column item, leaving
-that step for another page (e.g. Recent) and coming Back restores only the chain up to the slot folder. The real-Files
-step "Properties for Middle properties.txt opens with all three columns" failed once in three runs (no CRITICAL).
+that step for another page (e.g. Recent) and coming Back restores only the chain up to the slot folder.
+
+**Follow-up checks (2026-12-01):** When closing a Columns menu, return any focus still in it to the invoking
+column before detaching the popup. GTK repairs focus after paint and can otherwise focus a different column
+while the stock view loads, cancelling the deferred action. The real-Files check verifies the named file's
+Properties dialog, the original three columns and focus after dismissal. The dock drag check waits for each
+saved width to be allocated before starting the next gesture, since the drag starts at the visible divider.
 **Archive naming (gnome-autoar):** a one-entry archive extracts next to it only when the entry is named after the
 archive; otherwise a folder named after the archive is created.
 

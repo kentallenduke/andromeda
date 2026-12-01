@@ -5,9 +5,9 @@ import Meta from 'gi://Meta';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {ExtensionState} from 'resource:///org/gnome/shell/misc/extensionUtils.js';
 
-import {desiredDark, nextChange, scheduleSubtitle, wallpaperSubtitle,
+import {desiredDark, nextChange, scheduleSubtitle, wallpaperChange, changeSubtitle,
     wallpaperScheduleFile, loadWallpaperSchedule} from '../lib/darkThemeSchedule.js';
-import {slideAt} from '../lib/wallpaperSlides.js';
+import {slideAt, watchStockSlideshow, unwatchStockSlideshow, STOCK_WALLPAPER_URI} from '../lib/wallpaperSlides.js';
 import {watchSky} from '../lib/widgets/skySource.js';
 
 const NIGHT_THEME_SWITCHER = 'nightthemeswitcher@romainvigier.fr';
@@ -50,6 +50,10 @@ export class DarkThemeFeature {
         };
         this._background.connectObject('changed::picture-uri', queueWallpaperReload,
             'changed::picture-uri-dark', queueWallpaperReload, this);
+        watchStockSlideshow(this, () => {
+            if (wallpaperScheduleFile(this._background)?.get_uri() === STOCK_WALLPAPER_URI)
+                queueWallpaperReload();
+        });
         this._skyOwner = {};
         this._sky = watchSky(this._skyOwner, (_source, property) => {
             // WeatherClient can emit changed while the calendar is mapping.
@@ -79,8 +83,9 @@ export class DarkThemeFeature {
         this._grid.connectObject('child-added', () => this._queueTiles(),
             'destroy', () => { this._grid = null; }, this);
         this._passive = this._otherWriter();
-        this._discoverTiles();
+        // Start the load first: tiles discovered while it runs don't publish a switch time yet.
         this._loadWallpaper();
+        this._discoverTiles();
         this._powerSaver.subscribe(this, active => this._syncPowerSaver(active));
     }
 
@@ -100,11 +105,12 @@ export class DarkThemeFeature {
             const switched = changed && !!(wallpaper || previous);
             this._wallpaperLoad = null;
             this._wallpaper = wallpaper;
-            if (switched && !this._passive && !this._powerSaving) {
-                const now = this._now() / 1000;
-                if (!wallpaper || !previous || slideAt(wallpaper, now).dark !== slideAt(previous, now).dark)
-                    this._clearOverride();
-            }
+            const now = this._now() / 1000;
+            const sameState = !!wallpaper && !!previous && slideAt(wallpaper, now).dark === slideAt(previous, now).dark;
+            if (sameState)
+                this._retimeOverride();
+            else if (switched && !this._passive && !this._powerSaving)
+                this._clearOverride();
             this._refresh();
         };
         const file = wallpaperScheduleFile(this._background);
@@ -169,6 +175,17 @@ export class DarkThemeFeature {
             return;
         this._settings.set_string('dark-theme-override', '');
         this._settings.set_int64('dark-theme-override-until', 0);
+    }
+
+    // An override holds until the schedule's next dark-state change. A reloaded
+    // wallpaper schedule in the same state can move that change.
+    _retimeOverride() {
+        const now = this._now();
+        const until = this._settings.get_int64('dark-theme-override-until');
+        if (!this._settings.get_string('dark-theme-override') || until * 1000 <= now) return;
+        const next = nextChange(now, this._options());
+        if (next !== null && Math.ceil(next / 1000) !== until)
+            this._settings.set_int64('dark-theme-override-until', Math.ceil(next / 1000));
     }
 
     _stopTimer() {
@@ -298,9 +315,12 @@ export class DarkThemeFeature {
         const inhibit = this._powerSaving && !this._passive;
         const dark = this._isDark();
         const format = this._sky.format();
+        const change = options.wallpaper && schedule !== 'none' && !this._passive && !inhibit
+            ? wallpaperChange(options.wallpaper, this._now(), dark) : null;
         const subtitle = this._passive ? null : inhibit ? 'Power Saver'
-            : options.wallpaper && schedule !== 'none' ? wallpaperSubtitle(options.wallpaper, this._now(), dark, format)
+            : options.wallpaper && schedule !== 'none' ? changeSubtitle(change, dark, format)
             : scheduleSubtitle(schedule, dark, options.start, options.end, format);
+        if (!this._wallpaperLoad) this._publishChange(change);
         for (const tile of this._tiles) {
             tile.subtitle = subtitle;
             // St.Button sensitivity follows reactive and its insensitive pseudo class.
@@ -314,11 +334,21 @@ export class DarkThemeFeature {
         }
     }
 
+    // Preferences runs outside Shell and can't see the slideshow GNOME loaded,
+    // so it shows this time instead of working one out from the file.
+    _publishChange(change) {
+        const seconds = change === null ? 0 : Math.floor(change);
+        if (this._settings.get_int64('dark-theme-wallpaper-change') !== seconds)
+            this._settings.set_int64('dark-theme-wallpaper-change', seconds);
+    }
+
     disable() {
         this._enabled = false;
+        if (this._extension.disablingExtension) this._publishChange(null);
         if (this._extension.disablingExtension) delete this._extension._darkThemePowerSaving;
         else this._extension._darkThemePowerSaving = this._powerSaving;
         this._powerSaver.unsubscribe(this);
+        unwatchStockSlideshow(this);
         this._stopTimer();
         if (this._wallpaperReload) GLib.source_remove(this._wallpaperReload);
         this._wallpaperReload = 0;

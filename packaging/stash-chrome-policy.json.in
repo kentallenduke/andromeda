@@ -1,0 +1,9 @@
+{
+  "ExtensionSettings": {
+    "@ID@": {
+      "installation_mode": "normal_installed",
+      "update_url": "https://kentallenduke.github.io/andromeda/stash/updates.xml",
+      "override_update_url": true
+    }
+  }
+}

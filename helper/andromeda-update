@@ -120,12 +120,19 @@ class Worker:
                 temporary.unlink(missing_ok=True)
 
     def get_setting(self, key, default):
-        # Tests supply CLI options or ANDROMEDA_UPDATE_CHANNEL/BRANCH. They
-        # bypass both the GSettings reads and the update-last-check write.
+        # Tests supply CLI options or environment settings and bypass GSettings.
         if self.testing:
-            return os.environ.get(f'ANDROMEDA_UPDATE_{key.removeprefix("update-").upper()}', default)
+            name = key.removeprefix('update-').upper().replace('-', '_')
+            value = os.environ.get(f'ANDROMEDA_UPDATE_{name}', default)
+            if isinstance(default, bool):
+                return True if value == 'true' else default
+            return value
         result = self.check_command(self.settings_command('get', key), stdout=subprocess.PIPE, check=True)
-        return ast.literal_eval(result.stdout.strip())
+        value = result.stdout.strip()
+        # GSettings prints boolean variants with lowercase literals.
+        if isinstance(default, bool) and value in ('true', 'false'):
+            value = value.capitalize()
+        return ast.literal_eval(value)
 
     def settings_command(self, verb, key):
         return ['gsettings', '--schemadir', self.build_info.parent / 'schemas', verb, SCHEMA, key]
@@ -248,6 +255,8 @@ class Worker:
         try:
             if channel is None:
                 channel = self.get_setting('update-channel', 'stable')
+                if channel == 'branch' and not self.get_setting('extension-guard-developer-mode', False):
+                    channel = 'dev'
             target = self.find_target(channel, branch, installed)
         except (CheckError, OSError, ValueError, SyntaxError, subprocess.SubprocessError) as error:
             code = error.code if isinstance(error, CheckError) else (

@@ -403,6 +403,37 @@ class UpdateWorkerTest(unittest.TestCase):
             'stable': (self.root / 'missing.git').as_uri(), 'dev': self.dev.as_uri()}))
         self.assertEqual(self.state()['error'], 'network')
 
+    def test_stored_branch_falls_back_to_dev_with_developer_mode_off(self):
+        dev_target = self.commit('Dev release')
+        self.publish(self.dev)
+        branch = 'release/new'
+        branch_target = self.commit('Branch release')
+        self.publish(self.dev, branch)
+        for mode, args, channel, ref, target in (
+                ('false', (), 'dev', 'stable', dev_target),
+                ('true', (), 'branch', branch, branch_target),
+                ('false', ('--channel', 'branch', '--branch', branch), 'branch', branch, branch_target)):
+            with self.subTest(mode=mode, args=args):
+                self.calls_file.unlink(missing_ok=True)
+                self.worker('check', *args, ANDROMEDA_UPDATE_CHANNEL='branch', ANDROMEDA_UPDATE_BRANCH=branch,
+                            ANDROMEDA_UPDATE_EXTENSION_GUARD_DEVELOPER_MODE=mode)
+                listings = [argv[-3:] for name, argv, _, _ in self.calls() if name == 'git' and 'ls-remote' in argv]
+                self.assertEqual(listings, [['ls-remote', self.dev.as_uri(), f'refs/heads/{ref}']])
+                self.assertEqual(self.state()['channel'], channel)
+                self.assertEqual(self.state()['target'], target)
+
+    def test_developer_mode_reads_gsettings_booleans(self):
+        with patch.dict(os.environ, self.env, clear=True):
+            worker = update.Worker()
+        worker.testing = False
+        key = 'extension-guard-developer-mode'
+        argv = worker.settings_command('get', key)
+        for value, expected in (('false', False), ('true', True)):
+            result = subprocess.CompletedProcess(argv, 0, stdout=f'{value}\n')
+            with self.subTest(value=value), patch.object(worker, 'check_command', return_value=result) as run:
+                self.assertIs(worker.get_setting(key, False), expected)
+                run.assert_called_once_with(argv, stdout=subprocess.PIPE, check=True)
+
     def test_run_builds_the_checked_commit_and_finishes(self):
         target = self.commit('new release')
         self.publish()

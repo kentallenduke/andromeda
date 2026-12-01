@@ -2305,6 +2305,64 @@ class ColumnsTest(unittest.TestCase):
         popup.unparent.assert_called_once_with()
         slot.operations.paste.assert_called_once_with(payload, middle.directory, on_sent=None)
 
+    def test_closing_the_middle_column_menu_restores_focus_before_properties_loads(self):
+        slot, actions, window, first, middle, deepest = self._paste_fixture()
+        slot.active = middle
+        slot.slot = lambda: Mock(get_property=Mock(return_value=False))
+        slot.navigation.open_location = Mock(return_value=True)
+        info = self._reveal_info('Middle properties.txt')
+        file = middle.directory.get_child(info.get_name())
+        middle.operation_selection.return_value = ((info,), (file,), False)
+        store = Gio.ListStore.new(Gio.FileInfo)
+        store.append(info)
+        actions.selection_model = model = columns.Gtk.MultiSelection(model=store)
+        actions.probes['view.properties'].get_sensitive.return_value = True
+        popup = actions.popup = Mock(spec=columns.Gtk.PopoverMenu)
+        actions.popup_column = middle
+        menu_button = self._widget(columns.Gtk.Widget, popup, popup)
+        window.get_focus.return_value = menu_button
+
+        def focus_middle():
+            popup.unparent.assert_not_called()
+            window.get_focus.return_value = middle.list_view
+            return True
+
+        middle.list_view.grab_focus.side_effect = focus_middle
+        with (patch.object(actions, '_sync_view'),
+              patch.object(actions, '_view_at', side_effect=lambda location: location.equal(
+                  slot.navigation.confirmed)),
+              patch.object(column_operations, 'stock_item_uri', return_value=file.get_uri())):
+            actions._closed(popup)
+            actions.actions['properties'].activate(None)
+            wait_for(lambda: not (actions.close_idle or actions.menu_idle))
+            popup.unparent.assert_called_once_with()
+            slot.navigation.open_location.assert_called_once_with(middle.directory)
+            window.activate_action.assert_not_called()
+
+            # GTK can repair a detached popover's stale focus on the next frame.
+            if window.get_focus() is menu_button:
+                slot.active = first
+            self.assertTrue(slot.navigation.observe(middle.directory))
+            actions.sync()
+            window.activate_action.assert_called_once_with('view.properties', None)
+            self.assertTrue(model.is_selected(0))
+            self.assertEqual(slot.columns, [first, middle, deepest])
+            self.assertIs(slot.active, middle)
+
+    def test_closing_a_column_menu_keeps_focus_that_has_already_moved(self):
+        slot, column, window = self._focus_fixture()
+        actions = self._column_actions(slot)
+        self.addCleanup(actions.stop)
+        actions.popup_column = column
+        popup = actions.popup = Mock(spec=columns.Gtk.PopoverMenu)
+        window.get_focus.return_value = self._widget(columns.Gtk.Button, window)
+
+        actions._closed(popup)
+        wait_for(lambda: not actions.close_idle)
+        popup.unparent.assert_called_once_with()
+        column.list_view.grab_focus.assert_not_called()
+        slot.page.grab_focus.assert_not_called()
+
     def test_paste_menu_uses_mime_for_another_column_and_stock_state_for_the_slot_folder(self):
         slot, actions, window, _first, _middle, deepest = self._paste_fixture()
         slot.slot = Mock(return_value=Mock(get_property=Mock(return_value=False)))
@@ -3589,6 +3647,24 @@ class ColumnsTest(unittest.TestCase):
                 wait_for(lambda: not frame.drag_restore_idle)
                 self.assertEqual(frame.width_chars, 32)
                 frame.slot.settings.set.assert_called_once_with(columns.PREVIEW_KEY, False)
+
+    def test_dock_alt_drag_changes_only_the_preview_width_at_each_text_scale(self):
+        for char_width in (7.5, 11.25, 15):
+            with self.subTest(char_width=char_width):
+                frame = self._preview_drag_frame(32, 0)
+                frame.character_width.return_value = char_width
+                frame.get_parent().get_width.return_value = 1100
+                gesture = Mock()
+                for offset, expected in ((-5, 37), (5, 32), (-8, 40), (8, 32)):
+                    frame.get_width.return_value = columns._dock_width(1100, frame.width_chars, char_width)
+                    gesture.get_current_event_state.return_value = (
+                        Gdk.ModifierType.ALT_MASK if offset == -8 else Gdk.ModifierType(0))
+                    columns._ColumnFrame._drag_begin(frame, gesture, 0, 0)
+                    columns._ColumnFrame._drag_update(frame, gesture, offset * char_width, 0)
+                    columns._ColumnFrame._drag_end(frame, gesture, 0, 0)
+                    self.assertEqual(frame.width_chars, expected)
+                    self.assertEqual(frame.slot.settings.set.call_args, call(columns.PREVIEW_WIDTH_KEY, expected))
+                frame.slot.set_widths.assert_not_called()
 
     def test_preview_drag_from_a_capped_width_preserves_the_saved_width_when_widening(self):
         for saved, offset, root_width, expected in ((80, -7.5, 330, 19), (80, 7.5, 405, 80), (25, 75, 405, 30)):

@@ -13,6 +13,13 @@ export GI_TYPELIB_PATH="/usr/lib64/mutter-51:/usr/lib64/gnome-shell${GI_TYPELIB_
 export LD_LIBRARY_PATH="/usr/lib64/mutter-51${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 passed=0
 failed=0
+echo "Running bash -n tools/publish-stash-crx.sh"
+if bash -n tools/publish-stash-crx.sh; then
+  passed=$((passed + 1))
+else
+  echo "FAIL: tools/publish-stash-crx.sh"
+  failed=$((failed + 1))
+fi
 for test in tools/*-test.js; do
   case "$test" in
     tools/calendar-test.js|tools/setup-test.js|tools/phone-shell-test.js) continue ;;

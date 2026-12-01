@@ -503,7 +503,10 @@ export class UpdaterFeature {
             this._refresh();
         } else if (id === 'later') {
             const hideTarget = this._snapshot.phase === 'available' && this._view.card.actions.some(action => action.id === 'start');
-            this._closeCard(true, !hideTarget);
+            const {runningCommit} = this._session;
+            const buildCommit = hideTarget ? readBuildCommit(this._extension.path) : null;
+            const logoutPending = Boolean(runningCommit && buildCommit && runningCommit !== buildCommit);
+            this._closeCard(true, !hideTarget || logoutPending);
             if (hideTarget)
                 this._settings.set_string('update-later', this._snapshot.target);
         } else if (id === 'about') {

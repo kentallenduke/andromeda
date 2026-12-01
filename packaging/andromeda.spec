@@ -79,7 +79,6 @@ if test -f browser/andromeda-stash.crx; then
     cat >> browser-files.list <<'EOF'
 /usr/share/andromeda/browser/andromeda-stash.crx
 /usr/share/chromium/extensions/capgaddkbamplhgooopknikmbilgjdgd.json
-/usr/share/google-chrome/extensions/capgaddkbamplhgooopknikmbilgjdgd.json
 /usr/share/microsoft-edge/extensions/capgaddkbamplhgooopknikmbilgjdgd.json
 EOF
 fi
@@ -106,6 +105,9 @@ rm -f -- "%{_libexecdir}/andromeda/.andromeda-helper-installed"
 /usr/bin/nmcli general reload conf || :
 /usr/bin/udevadm trigger --subsystem-match=hidraw --action=change || :
 %firewalld_reload
+%{__python3} -I "%{_libexecdir}/andromeda/wallpaper-calendar.py" \
+    "%{_datadir}/andromeda/andromeda-prism-ember.xml" \
+    "%{_datadir}/backgrounds/andromeda/andromeda-prism-ember.xml"
 
 %preun
 if [ "$1" -eq 0 ]; then
@@ -123,11 +125,14 @@ fi
 %license %{_licensedir}/%{name}/connect-vendor
 %{_datadir}/gnome-shell/extensions/andromeda@kent/
 %{_datadir}/glib-2.0/schemas/20_andromeda.gschema.override
-%{_datadir}/backgrounds/andromeda/
+%dir %{_datadir}/backgrounds/andromeda
+%{_datadir}/backgrounds/andromeda/*.jxl
+%ghost %attr(0644,root,root) %{_datadir}/backgrounds/andromeda/andromeda-prism-ember.xml
 %{_datadir}/gnome-background-properties/andromeda.xml
 %{_datadir}/sounds/andromeda-os/
 %{_datadir}/icons/Andromeda/
 %dir %{_datadir}/andromeda
+%{_datadir}/andromeda/andromeda-prism-ember.xml
 %dir %{_libexecdir}/andromeda
 %{_libexecdir}/andromeda/andromeda-admin
 %{_libexecdir}/andromeda/paths.json
@@ -136,6 +141,9 @@ fi
 %{_libexecdir}/andromeda/browser_packages.py
 %{_libexecdir}/andromeda/install-greeter-assets.js
 %{_libexecdir}/andromeda/greeterTheme.js
+%{_libexecdir}/andromeda/wallpaper-calendar.py
+%{_unitdir}/andromeda-wallpaper.service
+%{_unitdir}/graphical.target.wants/andromeda-wallpaper.service
 %if "%{_libexecdir}" != "/usr/libexec"
 %dir /usr/libexec/andromeda
 %endif
@@ -143,6 +151,7 @@ fi
 /usr/libexec/andromeda/andromeda-update
 /etc/chromium/native-messaging-hosts/io.github.kentallenduke.andromeda_stash.json
 /etc/opt/chrome/native-messaging-hosts/io.github.kentallenduke.andromeda_stash.json
+%config(noreplace) /etc/opt/chrome/policies/managed/00-andromeda-stash.json
 /etc/opt/edge/native-messaging-hosts/io.github.kentallenduke.andromeda_stash.json
 %{_libdir}/mozilla/native-messaging-hosts/io.github.kentallenduke.andromeda_stash.json
 /usr/libexec/andromeda/andromeda-wifi-direct

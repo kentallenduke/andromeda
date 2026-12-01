@@ -86,8 +86,12 @@ BROWSER_MARKER = '.andromeda-stash'
 BROWSER_DIR = Path('/var/lib/andromeda/browser')
 BROWSER_WRAPPER = Path('/usr/libexec/andromeda/andromeda-stash-host')
 PACKAGED_CRX = Path('/usr/share/andromeda/browser') / CRX_NAME
-EXTERNAL_EXTENSION_DIRS = ('usr/share/chromium/extensions', 'usr/share/google-chrome/extensions',
-                           'usr/share/microsoft-edge/extensions')
+EXTERNAL_EXTENSION_DIRS = ('usr/share/chromium/extensions', 'usr/share/microsoft-edge/extensions')
+CHROME_POLICY = {'ExtensionSettings': {CHROMIUM_ID: {
+    'installation_mode': 'normal_installed',
+    'update_url': 'https://kentallenduke.github.io/andromeda/stash/updates.xml',
+    'override_update_url': True,
+}}}
 BUNDLE_FILES = ('helper/andromeda-admin', 'helper/treehash.py', 'helper/verify.py', 'helper/browser_packages.py',
                 'helper/andromeda-update', 'tools/install-greeter-assets.js', 'lib/greeterTheme.js')
 POLICY_NAME = 'io.github.kentallenduke.Andromeda.policy'
@@ -377,6 +381,8 @@ def browser_paths(destination, test_mode):
         archive=archive, marker=archive.with_name(BROWSER_MARKER),
         packaged=root / PACKAGED_CRX.relative_to('/'), wrapper=root / BROWSER_WRAPPER.relative_to('/'),
         manifests=[root / directory / f'{CHROMIUM_ID}.json' for directory in EXTERNAL_EXTENSION_DIRS],
+        chrome_policy=root / 'etc/opt/chrome/policies/managed/00-andromeda-stash.json',
+        legacy_chrome=root / 'usr/share/google-chrome/extensions' / f'{CHROMIUM_ID}.json',
     )
 
 
@@ -401,18 +407,51 @@ def browser_ownership(paths, test_mode):
     return state
 
 
+def owns_chrome_policy(contents):
+    policy = json.loads(contents or 'null')
+    return (policy == CHROME_POLICY and
+            policy['ExtensionSettings'][CHROMIUM_ID]['override_update_url'] is True)
+
+
+def chrome_policy_conflict(policy_path, test_mode):
+    try:
+        reject_linked_parents(policy_path)
+        candidates = list(policy_path.parent.iterdir())
+    except (OSError, ValueError):
+        return False
+    for path in candidates:
+        if path.name <= policy_path.name:
+            continue
+        with suppress(OSError, UnicodeError, ValueError):
+            contents = browser_file(path, test_mode)
+            if contents is None:
+                continue
+            # Chromium's loader allows comments and trailing commas. Leave quoted strings intact.
+            string = r'"(?:[^"\\]|\\.)*"'
+            text = re.sub(string + r'|/\*[\s\S]*?\*/|//[^\r\n]*',
+                          lambda match: match[0] if match[0].startswith('"') else ' ',
+                          contents.decode('utf-8-sig'))
+            text = re.sub(string + r'|,(?=\s*[}\]])', lambda match: '' if match[0] == ',' else match[0], text)
+            policy = json.loads(text)
+            if isinstance(policy, dict) and 'ExtensionSettings' in policy:
+                return True
+    return False
+
+
 def browser_status(paths, test_mode, as_json):
     result = {'installed': False, 'packageOwned': False, 'version': None}
     for path, packaged in ((paths.packaged, True), (paths.archive, False)):
         try:
             archive = browser_file(path, test_mode)
             manifests = [json.loads(browser_file(path, test_mode) or '{}') for path in paths.manifests]
+            chrome_policy = owns_chrome_policy(browser_file(paths.chrome_policy, test_mode))
         except (UnicodeError, ValueError):
             continue
-        if archive is None:
+        if archive is None or not chrome_policy:
             continue
         state = None if packaged else browser_ownership(paths, test_mode)
-        if not packaged and (state is None or crx_digest(archive) != state['sha256']):
+        if not packaged and (state is None or state.get('chromePolicy') is not True or
+                             crx_digest(archive) != state['sha256']):
             continue
         if not isinstance(manifests[0], dict):
             continue
@@ -422,17 +461,32 @@ def browser_status(paths, test_mode, as_json):
                 manifest == expected for manifest in manifests):
             result = {'installed': True, 'packageOwned': packaged, 'version': version}
             break
+    chrome_conflict = chrome_policy_conflict(paths.chrome_policy, test_mode)
     if as_json:
+        if chrome_conflict:
+            result['chromePolicyConflict'] = True
         print(json.dumps(result))
     else:
         print(f'Andromeda Stash: installed (version {result["version"]})' if result['installed']
               else 'Andromeda Stash: not installed')
+        if chrome_conflict:
+            print('Chrome: another policy is in the way')
+
+
+def remove_legacy_chrome(transaction, paths, state, test_mode):
+    if state is None:
+        return
+    with suppress(UnicodeError, ValueError):
+        existing = json.loads(browser_file(paths.legacy_chrome, test_mode) or 'null')
+        if existing == external_manifest(BROWSER_DIR / CRX_NAME, state['version']):
+            transaction.delete(paths.legacy_chrome)
 
 
 def stage_browser(transaction, paths, test_mode, source=None):
-    if source is not None and browser_file(paths.wrapper, test_mode) is not None:
-        return False
     state = browser_ownership(paths, test_mode)
+    if source is not None and browser_file(paths.wrapper, test_mode) is not None:
+        remove_legacy_chrome(transaction, paths, state, test_mode)
+        return False
     if source is None and state is None:
         return False
     data = version = None
@@ -443,7 +497,7 @@ def stage_browser(transaction, paths, test_mode, source=None):
         version = manifest_version(source, 'chromium')
         data = verify_package(source, 'chromium', artifact)
     if data is not None:
-        for file in (paths.archive, paths.marker, *paths.manifests):
+        for file in (paths.archive, paths.marker, paths.chrome_policy, *paths.manifests):
             reject_linked_parents(file)
             if not test_mode:
                 for parent in file.parents:
@@ -480,6 +534,22 @@ def stage_browser(transaction, paths, test_mode, source=None):
             wanted = json.dumps(external_manifest(BROWSER_DIR / CRX_NAME, version)) + '\n'
             if existing != wanted.encode():
                 manifests.append((file, wanted))
+    if data is not None or not os.path.lexists(paths.wrapper):
+        try:
+            existing = browser_file(paths.chrome_policy, test_mode)
+            policy_owned = (state is not None and state.get('chromePolicy') is True and
+                            owns_chrome_policy(existing))
+        except (UnicodeError, ValueError):
+            if data is not None:
+                raise
+            policy_owned = False
+        if data is None and policy_owned:
+            transaction.delete(paths.chrome_policy)
+        elif data is not None and not policy_owned:
+            if existing is not None:
+                raise ValueError(f'Refusing to replace an unmanaged browser policy: {paths.chrome_policy}')
+            transaction.stage_file(paths.chrome_policy, json.dumps(CHROME_POLICY) + '\n')
+    remove_legacy_chrome(transaction, paths, state, test_mode)
     if data is None:
         if owned:
             transaction.delete(paths.archive)
@@ -489,9 +559,9 @@ def stage_browser(transaction, paths, test_mode, source=None):
             transaction.stage_file(paths.archive, data)
         for file, wanted in manifests:
             transaction.stage_file(file, wanted)
-        if update:
+        if update or state.get('chromePolicy') is not True:
             transaction.stage_file(paths.marker, json.dumps(
-                {'owner': 'andromeda-admin', 'version': version, 'sha256': crx_digest(data)}) + '\n')
+                {'owner': 'andromeda-admin', 'version': version, 'sha256': crx_digest(data), 'chromePolicy': True}) + '\n')
     return True
 
 

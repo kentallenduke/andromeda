@@ -14,11 +14,28 @@ const chromiumId = 'capgaddkbamplhgooopknikmbilgjdgd';
 const hostName = 'io.github.kentallenduke.andromeda_stash';
 const firefox = 'org.mozilla.firefox';
 const chromium = 'org.chromium.Chromium';
+const chromiumApps = [
+    ['Brave', 'com.brave.Browser', 'BraveSoftware/Brave-Browser'],
+    ['Edge', 'com.microsoft.Edge', 'microsoft-edge'],
+    ['Vivaldi', 'com.vivaldi.Vivaldi', 'vivaldi'],
+    ['Chrome', 'com.google.Chrome', 'google-chrome'],
+];
 const app = `${home}/.var/app/${firefox}`;
 const sandbox = `${app}/config/mozilla/native-messaging-hosts`;
 const sandboxConfigManifest = `${sandbox}/${hostName}.json`;
 const legacy = `${app}/.mozilla/native-messaging-hosts/${hostName}.json`;
 const systemRoot = `${root}/system`;
+const chromePolicies = `${systemRoot}/etc/opt/chrome/policies/managed`;
+const chromePolicy = `${chromePolicies}/00-andromeda-stash.json`;
+const laterChromePolicy = `${chromePolicies}/90-site.json`;
+const sitePolicy = '{\n// Site extensions\n"ExtensionSettings": {"*": {"installation_mode": "blocked"}},\n}';
+const ownChromePolicy = JSON.stringify({ExtensionSettings: {[chromiumId]: {
+    installation_mode: 'normal_installed',
+    update_url: 'https://kentallenduke.github.io/andromeda/stash/updates.xml',
+    override_update_url: true,
+}}});
+const chromeSetup = "Chrome: install Andromeda's package or run the login screen setup";
+const chromeConflict = 'Chrome: another policy is in the way';
 const systemPolicy = `${systemRoot}/var/lib/flatpak/extension/${firefox}.systemconfig`;
 const base = `${data}/flatpak/extension/${firefox}.systemconfig`;
 const branch = `${base}/x86_64/test-branch`;
@@ -36,12 +53,14 @@ const fixtureSource = `${root}/source with 'quote'`;
 let now = 1_000_000;
 let detected = null;
 let chromiumDetected = null;
+const appInstalls = new Set();
 let detectionCalls = 0;
 let firefoxProgram = `${systemRoot}/usr/bin/firefox`;
 const options = {systemRoot, now: () => now, flatpakInfo: async () => {
     detectionCalls++;
     return detected;
-}, chromiumFlatpakInfo: async () => chromiumDetected, findProgram: () => firefoxProgram};
+}, flatpakAppInfo: async (_cancellable, appId) => appId === chromium ? chromiumDetected :
+    appInstalls.has(appId) ? {arch: 'x86_64', branch: 'stable'} : null, findProgram: () => firefoxProgram};
 const sync = (path = source) => syncBrowserHosts(path, new Gio.Cancellable(), options);
 const status = (path = source) => browserHostStatus(path, new Gio.Cancellable(), options);
 
@@ -156,29 +175,62 @@ if (exists(`${source}/browser/andromeda-stash.crx`)) {
 }
 const packageHost = `${systemRoot}/usr/libexec/andromeda/andromeda-stash-host`;
 const packagedWrapper = '#!/bin/sh\n# Andromeda Stash native messaging host\n';
-write(packageHost, packagedWrapper);
+function installPackagedWrapper(mode) {
+    write(packageHost, packagedWrapper);
+    file(packageHost).set_attribute_uint32('unix::mode', mode, Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+}
+const chromeInstalled = lines => lines.some(line => /^Installed in .*\bChrome\b/u.test(line));
+installPackagedWrapper(0o755);
 const chromeCrx = 'usr/share/andromeda/browser/andromeda-stash.crx';
 write(`${systemRoot}/${chromeCrx}`, 'fixture CRX');
 write(`${systemRoot}/usr/share/google-chrome/extensions/${chromiumId}.json`,
     JSON.stringify({external_crx: `/${chromeCrx}`}));
-const blockedChrome = 'Chrome: an old helper file is in the way';
-const shadowed = (await status()).split('\n');
-assert(shadowed.includes(blockedChrome) && !shadowed.some(line => line.startsWith('Installed in ') && line.includes('Chrome')),
-    'A foreign per-user Chrome host shadows the packaged host');
 const foreignChrome = read(chromeManifest);
 remove(chromeManifest);
-assert((await status()).split('\n')[0].includes('Chrome'), 'Chrome reports the packaged host without a user manifest');
+assert((await status()).split('\n').includes(chromeSetup), 'The old Chromium external JSON does not set up native Chrome');
+const outdatedPolicy = JSON.parse(ownChromePolicy);
+delete outdatedPolicy.ExtensionSettings[chromiumId].override_update_url;
+write(chromePolicy, JSON.stringify(outdatedPolicy));
+assert((await status()).split('\n').includes(chromeSetup), 'Chrome requires the policy to override the update URL');
+write(chromePolicy, ownChromePolicy);
+remove(packageHost);
+assert((await status()).split('\n').includes(chromeSetup), 'The policy alone does not set up native Chrome');
+installPackagedWrapper(0o644);
+assert((await status()).split('\n').includes(chromeSetup), 'A packaged Chrome host without execute permission is incomplete');
+installPackagedWrapper(0o755);
+write(chromeManifest, foreignChrome);
+const blockedChrome = 'Chrome: an old helper file is in the way';
+const shadowed = (await status()).split('\n');
+assert(shadowed.includes(blockedChrome) && !chromeInstalled(shadowed),
+    'A foreign per-user Chrome host shadows the packaged host');
+remove(chromeManifest);
+assert(chromeInstalled((await status()).split('\n')), 'Chrome reports the packaged host without a user manifest');
+const earlierChromePolicy = `${chromePolicies}/00-admin.json`;
+write(earlierChromePolicy, '{"ExtensionSettings":{}}\n');
+write(laterChromePolicy, '{"HomepageLocation":"https://example.com/ExtensionSettings"}\n');
+assert(chromeInstalled((await status()).split('\n')), 'Earlier and unrelated Chrome policies leave Stash enabled');
+write(laterChromePolicy, sitePolicy);
+const sitePolicyStamp = stamp(laterChromePolicy);
+const overriddenChrome = (await status()).split('\n');
+assert(!chromeInstalled(overriddenChrome) && overriddenChrome.includes(chromeConflict) &&
+    stamp(laterChromePolicy) === sitePolicyStamp && read(laterChromePolicy) === sitePolicy &&
+    read(chromePolicy) === ownChromePolicy, 'A later Chrome ExtensionSettings policy is reported and preserved');
+remove(earlierChromePolicy);
+remove(laterChromePolicy);
 const chromeHosts = GLib.path_get_dirname(chromeManifest);
 remove(chromeHosts);
 file(chromeHosts).make_symbolic_link(linked, null);
 mkdir(`${config}/google-chrome-beta`);
 const uncheckedChrome = (await status()).split('\n');
 assert(uncheckedChrome.includes("Chrome: the helper file couldn't be checked") &&
-    !uncheckedChrome.some(line => line.startsWith('Installed in ') && line.includes('Chrome')),
+    !chromeInstalled(uncheckedChrome),
 'A symlinked user host directory prevents Chrome from reporting the packaged host, even with another profile');
 remove(`${config}/google-chrome-beta`);
 remove(chromeHosts);
 write(chromeManifest, read(braveManifest));
+remove(packageHost);
+assert(chromeInstalled((await status()).split('\n')), 'An owned per-user manifest and executable wrapper set up native Chrome');
+installPackagedWrapper(0o755);
 const wrapperFile = file(wrapper);
 wrapperFile.set_attribute_uint32('unix::mode', 0o644, Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
 assert((await status()).includes(blockedChrome), 'A non-executable user helper shadows the packaged host');
@@ -694,6 +746,9 @@ print('Browser host ownership, policy, override, import, and status checks passe
         !unreadable.some(line => line.startsWith('Installed in ') && line.includes('Chromium')),
     'An unreadable Flatpak Chromium override is reported and leaves the other results');
     write(chromiumOverride, read(chromiumOverride) + later);
+    const {status: chromiumApplied, ...legacyChromiumJournal} = json(chromiumJournal);
+    assert(chromiumApplied === 'applied', 'The existing Chromium journal name still records setup');
+    write(chromiumJournal, JSON.stringify(legacyChromiumJournal));
     await uninstallBrowserHosts();
     assert(!exists(chromiumBase) && !exists(chromiumJournal) && read(chromiumOverride) === original + later,
         'Uninstall removes the owned Chromium extension and journals and preserves unrelated override edits');
@@ -704,6 +759,148 @@ print('Browser host ownership, policy, override, import, and status checks passe
     await uninstallBrowserHosts();
     assert(read(hostManifest) === '{"description":"foreign"}\n' && !exists(chromiumMarker) && !exists(browserFile),
         'Uninstall removes only the Chromium files still matching the marker');
+}
+
+{
+    const apps = chromiumApps.map(([label, appId, product]) => {
+        const appRoot = `${home}/.var/app/${appId}`;
+        const folder = `${appRoot}/data/andromeda-stash`;
+        const profile = `${appRoot}/config/${product}`;
+        return {
+            label, appId, appRoot, folder, host: `${folder}/andromeda-stash-host`, crx: `${folder}/andromeda-stash.crx`,
+            markerFile: `${folder}/.andromeda-stash`, client: `${folder}/stashbus.py`,
+            external: `${profile}/External Extensions/${chromiumId}.json`,
+            manifest: `${profile}/NativeMessagingHosts/${hostName}.json`,
+            permissions: `${data}/flatpak/overrides/${appId}`,
+            stateFile: `${data}/andromeda/browser/flatpak-${appId}.json`,
+        };
+    });
+    const [flatpakBrave, edge, , chrome] = apps;
+    const fixtureCrx = file(`${fixtureSource}/browser/andromeda-stash.crx`);
+    const backup = file(`${fixtureSource}/browser/fixture.crx`);
+    chromiumDetected = null;
+    remove(wrapper);
+    remove(chromeManifest);
+    remove(`${config}/google-chrome/NativeMessagingHosts`);
+    remove(`${config}/google-chrome`);
+    remove(chromePolicy);
+    await sync(fixtureSource);
+    assert(apps.every(browser => !exists(browser.appRoot)), 'Absent browsers get no per-app folders');
+
+    appInstalls.add(chrome.appId);
+    fixtureCrx.move(backup, Gio.FileCopyFlags.NONE, null, null);
+    try {
+        await sync(fixtureSource);
+        assert(exists(chrome.host) && !exists(chrome.crx), 'Flatpak Chrome sets up the host without a local CRX');
+    } finally {
+        backup.move(fixtureCrx, Gio.FileCopyFlags.NONE, null, null);
+    }
+    assert((await status(fixtureSource)).split('\n').includes(chromeSetup), 'Flatpak Chrome requires the managed policy');
+    write(chromePolicy, JSON.stringify({ExtensionSettings: {[chromiumId]: {installation_mode: 'blocked'}}}));
+    assert((await status(fixtureSource)).split('\n').includes(chromeSetup), 'A foreign Chrome policy does not satisfy setup');
+    write(chromePolicy, ownChromePolicy);
+    write(laterChromePolicy, '{"ExtensionSettings":{}}\n');
+    const overriddenFlatpak = (await status(fixtureSource)).split('\n');
+    assert(!chromeInstalled(overriddenFlatpak) && overriddenFlatpak.includes(chromeConflict),
+        'A later policy also blocks Flatpak Chrome when native Chrome is absent');
+    remove(laterChromePolicy);
+
+    const failure = new Error('Injected Edge setup failure');
+    appInstalls.add(edge.appId);
+    let caught;
+    try {
+        await withFileMethod('move_async', (_target, args, proceed) => {
+            if (args[0].get_path() === edge.manifest)
+                throw failure;
+            return proceed();
+        }, () => sync(fixtureSource));
+    } catch (error) {
+        caught = error;
+    }
+    assert(caught === failure && !exists(edge.appRoot) && !exists(edge.stateFile) && !exists(edge.permissions),
+        'An incomplete Edge setup rolls back writes in both the config and data folders');
+
+    for (const {appId} of apps)
+        appInstalls.add(appId);
+    const foreignExternal = '{"external_crx":"foreign"}\n';
+    write(flatpakBrave.external, foreignExternal);
+    await sync(fixtureSource);
+    assert(read(flatpakBrave.external) === foreignExternal && !exists(flatpakBrave.folder) &&
+        !exists(flatpakBrave.stateFile), 'Setup preserves a foreign Flatpak external extension JSON');
+    remove(flatpakBrave.external);
+    await sync(fixtureSource);
+
+    for (const browser of apps) {
+        assert(mode(browser.host) === 0o755 && read(browser.host) === read(`${fixtureSource}/browser/stash-sandbox-host.py`) &&
+            read(browser.client).startsWith('# Andromeda Stash sandbox host\n') && exists(browser.markerFile),
+        `${browser.label} gets the owned sandbox host and bus module`);
+        assert(mode(browser.manifest) === 0o644 && json(browser.manifest).path === browser.host &&
+            JSON.stringify(json(browser.manifest).allowed_origins) === JSON.stringify([`chrome-extension://${chromiumId}/`]),
+        `${browser.label} discovers its sandbox host in the default profile`);
+        assert(read(browser.permissions) === `[Session Bus Policy]\n${talk}` && mode(browser.stateFile) === 0o600 &&
+            json(browser.stateFile).status === 'applied', `${browser.label} gets its own override and applied journal`);
+        if (browser === chrome) {
+            assert(!exists(browser.crx) && !exists(browser.external), 'Chrome gets neither a CRX nor external JSON');
+        } else {
+            assert(GLib.Bytes.new(GLib.file_get_contents(browser.crx)[1])
+                .equal(GLib.Bytes.new(GLib.file_get_contents(fixtureCrx.get_path())[1])) &&
+                mode(browser.crx) === 0o644 && mode(browser.external) === 0o644 &&
+                json(browser.external).external_crx === browser.crx &&
+                json(browser.external).external_version === json(`${fixtureSource}/browser/manifest.chromium.json`).version,
+            `${browser.label} gets the shipped CRX and versioned JSON with its absolute sandbox path`);
+        }
+    }
+    write(`${systemRoot}/${localCrx}`, 'fixture native CRX');
+    write(`${systemRoot}/usr/share/chromium/extensions/${chromiumId}.json`, JSON.stringify({external_crx: `/${localCrx}`}));
+    mkdir(`${config}/google-chrome`);
+    await sync(fixtureSource);
+    const allInstalled = 'Installed in Brave, Chrome, Edge, and Vivaldi';
+    let lines = (await status(fixtureSource)).split('\n');
+    assert(lines[0] === allInstalled && apps.every(({label}) => lines.includes(`${label}: restart ${label} to finish`)),
+        'Status lists Flatpak and native browsers once and gives each its restart hint');
+    write(laterChromePolicy, '{"ExtensionSettings":{}}\n');
+    lines = (await status(fixtureSource)).split('\n');
+    assert(lines[0] === 'Installed in Brave, Edge, and Vivaldi' &&
+        lines.filter(line => line === chromeConflict).length === 1 && !lines.includes('Chrome: restart Chrome to finish'),
+    'The policy conflict is reported once when both Chrome installs are present');
+    remove(laterChromePolicy);
+    now += 600_000;
+    await sync(fixtureSource);
+    assert(!(await status(fixtureSource)).includes('restart'), 'Restart hints expire ten minutes after first setup');
+
+    await withFileMethod('load_bytes_async', (target, _args, proceed) => {
+        if (target.get_path() === edge.permissions)
+            throw new Error('Injected unreadable browser setup file');
+        return proceed();
+    }, async () => {
+        lines = (await status(fixtureSource)).split('\n');
+    });
+    assert(lines[0] === 'Installed in Brave, Chrome, and Vivaldi' && lines.includes('Edge: setup incomplete'),
+        'A failed Edge status check preserves the other browser results');
+    remove(`${config}/google-chrome/NativeMessagingHosts/${hostName}.json`);
+    remove(`${config}/google-chrome/NativeMessagingHosts`);
+    remove(`${config}/google-chrome`);
+    file(chrome.host).set_attribute_uint32('unix::mode', 0o644, Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+    lines = (await status(fixtureSource)).split('\n');
+    assert(lines[0] === 'Installed in Brave, Edge, and Vivaldi' && lines.includes(chromeSetup),
+        'A non-executable Chrome Flatpak host leaves Chrome incomplete with the policy present');
+    write(edge.manifest, 'foreign host manifest');
+    const originalBraveOverride = read(flatpakBrave.permissions);
+    const braveJournalStamp = stamp(flatpakBrave.stateFile);
+    const malformed = 'not an override key file\n';
+    write(flatpakBrave.permissions, malformed);
+    const failureMessage = await uninstallBrowserHosts().then(() => '', error => error.message);
+    assert(failureMessage.startsWith('Could not clean up Flatpak browser integration (Brave:') &&
+        stamp(flatpakBrave.stateFile) === braveJournalStamp && read(flatpakBrave.permissions) === malformed &&
+        apps.filter(browser => browser !== flatpakBrave).every(browser => !exists(browser.folder) &&
+            !exists(browser.permissions) && !exists(browser.stateFile)),
+    'Cleanup reports a malformed Brave override after removing the other apps and preserves the journal for retry');
+    write(flatpakBrave.permissions, originalBraveOverride);
+    await uninstallBrowserHosts();
+    assert(apps.every(browser => !exists(browser.folder) && !exists(browser.stateFile) && !exists(browser.permissions) &&
+        !exists(browser.external)) && apps.filter(browser => browser !== edge).every(browser => !exists(browser.manifest)) &&
+        read(edge.manifest) === 'foreign host manifest' && read(chromePolicy) === ownChromePolicy,
+    'Uninstall keeps foreign files and the system policy while removing each app’s owned files and override');
 }
 
 {
@@ -782,6 +979,11 @@ print('Browser host ownership, policy, override, import, and status checks passe
                 assert(timers.size === 1 && timers.has(10), 'Deployment completion restarts the timeout');
                 assert(timers.get(10)() === GLib.SOURCE_REMOVE && syncs === 1, 'Updates trigger one sync after the debounce');
                 timers.delete(10);
+                for (const [, appId] of chromiumApps) {
+                    const next = serial + 1;
+                    monitors.get(userApp).emit(appId, MOVED_IN);
+                    assert(timers.size === 1 && timers.has(next), `Watch Flatpak installs of ${appId}`);
+                }
                 monitors.get(systemStamp).emit(null, CHANGED);
                 stop();
                 assert(timers.size === 0 && [...monitors.values()].every(monitor => monitor.cancelled && !monitor.emit),

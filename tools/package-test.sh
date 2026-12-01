@@ -89,11 +89,12 @@ import io
 import os
 from pathlib import Path
 import re
+import runpy
 import stat
 import subprocess
 import sys
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import xml.etree.ElementTree as ET
 
 sys.dont_write_bytecode = True
@@ -172,7 +173,7 @@ slideshow = wallpaper_dir / 'andromeda-prism-ember.xml'
 picker = Path('gnome-background-properties/andromeda.xml')
 slides = {wallpaper_dir / f'{art}-{variant}.jxl'
           for art in ('prism', 'ember') for variant in ('light', 'dark')}
-wallpaper_files = slides | {slideshow, picker}
+wallpaper_files = slides | {picker}
 for relative in wallpaper_files:
     wallpaper = staged(datadir / relative)
     assert wallpaper.read_bytes() == (source / 'data' / relative).read_bytes(), relative
@@ -185,16 +186,61 @@ picker_xml = ET.parse(staged(datadir / picker)).getroot()
 assert picker_xml.tag == 'wallpapers' and len(picker_xml.findall('wallpaper')) == 1
 assert picker_xml.findtext('wallpaper/name') == 'Andromeda Prism & Ember'
 assert staged(picker_xml.findtext('wallpaper/filename')) == staged(datadir / slideshow)
-slideshow_xml = ET.parse(staged(datadir / slideshow)).getroot()
+wallpaper_template = staged(datadir / 'andromeda' / slideshow.name)
+assert wallpaper_template.read_bytes() == (source / 'data' / slideshow).read_bytes()
+wallpaper_calendar = staged(libexecdir / 'andromeda/wallpaper-calendar.py')
+system_units = Path('/usr/lib/systemd/system')
+wallpaper_unit = staged(system_units / 'andromeda-wallpaper.service')
+wallpaper_wants = staged(system_units / 'graphical.target.wants/andromeda-wallpaper.service')
+assert wallpaper_wants.is_symlink() and wallpaper_wants.resolve() == wallpaper_unit
+unit_text = wallpaper_unit.read_text()
+exec_start = ' '.join(['ExecStart=/usr/bin/python3', '-I', str(wallpaper_calendar), str(wallpaper_template),
+                       str(staged(datadir / slideshow))]).replace(str(stage), '')
+assert 'Before=display-manager.service' in unit_text.splitlines() and exec_start in unit_text.splitlines()
+rendered = staged(datadir / slideshow)
+assert stat.S_IMODE(rendered.stat().st_mode) == 0o644
+assert len(ET.parse(rendered).getroot()) > 3100, 'Meson installs a generated calendar'
+render = ('python3', '-I', wallpaper_calendar, wallpaper_template, rendered,
+          '--zone', 'America/New_York', '--date', '2026-12-01')
+command(*render)
+assert stat.S_IMODE(rendered.stat().st_mode) == 0o644
+slideshow_xml = ET.parse(rendered).getroot()
 assert slideshow_xml.tag == 'background'
+assert slideshow_xml.findtext('starttime/year') == '2026' and slideshow_xml.findtext('starttime/day') == '30'
+assert 3100 < len(slideshow_xml) < 3300
 assert {staged(element.text) for element in slideshow_xml.iter() if element.tag in ('file', 'from', 'to')} == {
     staged(datadir / relative) for relative in slides}
+generated = rendered.read_bytes()
+# 2026-11-30 06:00 in New York: the instant the Shell side matches against GNOME's loaded start time.
+assert generated.startswith(b'<background><!-- andromeda-calendar start=1796036400 -->'), generated[:80]
+identity = rendered.stat()
+command(*render)
+assert rendered.stat().st_ino == identity.st_ino and rendered.stat().st_mtime_ns == identity.st_mtime_ns
+wallpaper_template.write_text('<background><starttime><hour>6</hour><minute>0</minute><second>0</second></starttime></background>')
+try:
+    command(*render, stderr=subprocess.PIPE)
+except subprocess.CalledProcessError:
+    assert rendered.read_bytes() == generated and rendered.stat().st_ino == identity.st_ino
+else:
+    raise AssertionError('The installer accepted an invalid wallpaper template')
+wallpaper_template.write_bytes((source / 'data' / slideshow).read_bytes())
+publish = runpy.run_path(str(wallpaper_calendar))['publish']
+before = set(rendered.parent.iterdir())
+with patch.dict(publish.__globals__, fsync=Mock(side_effect=OSError('disk full'))):
+    try:
+        publish(rendered, generated + b'\n')
+    except OSError as error:
+        assert str(error) == 'disk full'
+    else:
+        raise AssertionError('Calendar publication ignored a failed write')
+assert rendered.read_bytes() == generated and rendered.stat().st_ino == identity.st_ino
+assert set(rendered.parent.iterdir()) == before, 'Calendar publication cleans up the temporary file'
 manifest = command('python3', '-I', source / 'packaging/extension-files.py', source)
 for relative in (Path('backgrounds'), picker.parent):
     directory = Path('data') / relative
     assert not (extension / directory).exists(), directory
     assert all(not Path(line.split('\t')[1]).is_relative_to(directory) for line in manifest.splitlines()), directory
-print('PASS: only Prism & Ember is staged, its XML references resolve, and the extension manifest excludes it')
+print('PASS: Prism & Ember, its boot calendar and picker are staged outside the extension')
 
 override_destination = datadir / 'glib-2.0/schemas/20_andromeda.gschema.override'
 override = staged(override_destination)
@@ -242,7 +288,7 @@ try:
                                         if dest != build_info_destination}))
     result = subprocess.run(
         [sys.executable, '-I', source / 'packaging/compile-schemas.py', 'glib-compile-schemas',
-         paths['extension'], datadir / sound_theme, datadir / wallpaper_dir],
+         paths['extension'], datadir / sound_theme, datadir / slideshow],
         env={**os.environ, 'DESTDIR': str(stage), 'MESON_BUILD_ROOT': str(build),
              'MESON_SOURCE_ROOT': str(source)}, capture_output=True, text=True)
 finally:
@@ -285,7 +331,7 @@ for name, target in ((CRX_NAME, crx), (XPI_NAME, xpi)):
         assert stat.S_IMODE(target.stat().st_mode) == 0o644
     else:
         assert not target.exists(), target
-for directory in ('chromium', 'google-chrome', 'microsoft-edge'):
+for directory in ('chromium', 'microsoft-edge'):
     external = staged(f'/usr/share/{directory}/extensions/{CHROMIUM_ID}.json')
     if crx.exists():
         assert stat.S_IMODE(external.stat().st_mode) == 0o644
@@ -295,6 +341,20 @@ for directory in ('chromium', 'google-chrome', 'microsoft-edge'):
         }
     else:
         assert not external.exists(), external
+legacy_chrome = f'/usr/share/google-chrome/extensions/{CHROMIUM_ID}.json'
+assert not staged(legacy_chrome).exists()
+spec = (source / 'packaging/andromeda.spec').read_text()
+assert legacy_chrome not in spec
+chrome_policy_path = '/etc/opt/chrome/policies/managed/00-andromeda-stash.json'
+chrome_policy = staged(chrome_policy_path)
+assert not chrome_policy.with_name('andromeda-stash.json').exists()
+assert stat.S_IMODE(chrome_policy.stat().st_mode) == 0o644
+assert json.loads(chrome_policy.read_text()) == {'ExtensionSettings': {CHROMIUM_ID: {
+    'installation_mode': 'normal_installed',
+    'update_url': 'https://kentallenduke.github.io/andromeda/stash/updates.xml',
+    'override_update_url': True,
+}}}
+assert f'%config(noreplace) {chrome_policy_path}' in spec
 policy_path = '/etc/firefox/policies/policies.json'
 policy = staged(policy_path)
 if xpi.exists():
@@ -305,12 +365,14 @@ if xpi.exists():
     }}}}
 else:
     assert not policy.exists()
-assert f'%config(noreplace) {policy_path}' in (source / 'packaging/andromeda.spec').read_text()
-print('PASS: staged Stash hosts, browser manifests, Firefox policy, and available signed add-ons')
+assert f'%config(noreplace) {policy_path}' in spec
+print('PASS: staged Stash hosts, browser manifests, Chrome and Firefox policies, and available signed add-ons')
 assert paths['greeter-assets'] == '/usr/share/andromeda/greeter', paths
 greeter_parent = staged(paths['greeter-assets']).parent
-assert greeter_parent.is_dir() and {child.name for child in greeter_parent.iterdir()} == (
-    {'browser'} if crx.exists() or xpi.exists() else set())
+greeter_neighbors = {'browser'} if crx.exists() or xpi.exists() else set()
+if wallpaper_template.parent == greeter_parent:
+    greeter_neighbors.add(wallpaper_template.name)
+assert greeter_parent.is_dir() and {child.name for child in greeter_parent.iterdir()} == greeter_neighbors
 assert stat.S_IMODE(greeter_parent.stat().st_mode) == 0o755
 assert stat.S_IMODE(staged('/var/lib/andromeda').stat().st_mode) == 0o755
 users = staged('/var/lib/andromeda/greeter-users')
@@ -332,14 +394,17 @@ assert 'Requires(postun): firewalld-filesystem' in recipe.splitlines()
 rpm_files = recipe.split('\n%files -f browser-files.list\n', 1)[1].splitlines()
 assert '%dir %{_datadir}/andromeda' in rpm_files
 assert f'%{{_datadir}}/{override_destination.relative_to(datadir)}' in rpm_files
-assert f'%{{_datadir}}/{wallpaper_dir}/' in rpm_files
+assert f'%dir %{{_datadir}}/{wallpaper_dir}' in rpm_files
+assert f'%{{_datadir}}/{wallpaper_dir}/*.jxl' in rpm_files
+assert f'%ghost %attr(0644,root,root) %{{_datadir}}/{slideshow}' in rpm_files
 assert f'%{{_datadir}}/{picker}' in rpm_files
 
 
 def scriptlet(name):
     body = recipe.split(f'\n%{name}\n', 1)[1]
     body = re.split(r'\n%(?:preun|postun|files)(?: .*?)?\n', body, maxsplit=1)[0]
-    return body.replace('%{_datadir}', str(staged(datadir))).replace('%{_libexecdir}', str(staged(libexecdir)))
+    return (body.replace('%{_datadir}', str(staged(datadir))).replace('%{_libexecdir}', str(staged(libexecdir)))
+            .replace('%{__python3}', sys.executable))
 
 
 def record_reloads(body, log):
@@ -366,7 +431,7 @@ for artifacts in ((), (CRX_NAME,), (XPI_NAME,), (CRX_NAME, XPI_NAME)):
     if CRX_NAME in artifacts:
         expected.append(f'/usr/share/andromeda/browser/{CRX_NAME}')
         expected.extend(f'/usr/share/{browser}/extensions/{CHROMIUM_ID}.json'
-                        for browser in ('chromium', 'google-chrome', 'microsoft-edge'))
+                        for browser in ('chromium', 'microsoft-edge'))
     if XPI_NAME in artifacts:
         expected.extend([f'/usr/share/andromeda/browser/{XPI_NAME}', f'%config(noreplace) {policy_path}'])
     assert (rpm_stage / 'browser-files.list').read_text().splitlines() == expected
@@ -383,6 +448,7 @@ assert admin_command in post
 post = post.replace(admin_command, f'{admin_command} --dest "{extension}" --no-dconf --no-greeter')
 reload_log = temporary / 'post-reloads'
 run_scriptlet(record_reloads(post, reload_log))
+assert len(ET.parse(staged(datadir / slideshow)).getroot()) > 9, 'RPM post renders the installed calendar'
 assert not rule.exists() and reload_log.read_text().splitlines() == ['general reload conf', 'firewalld reload']
 runtime = rule.parents[3] / 'run'
 assert stat.S_IMODE(runtime.stat().st_mode) == 0o700
@@ -843,10 +909,12 @@ install_log = (build / 'meson-logs/install-log.txt').read_text().splitlines()
 recorded = {Path(line.strip()) for line in install_log if line.strip() and not line.startswith('#')}
 outside_stage = sorted(str(path) for path in recorded if not path.is_relative_to(stage) or '..' in path.parts)
 assert not outside_stage, outside_stage
-wallpaper_and_override = {staged(datadir / file) for file in wallpaper_files} | {override}
-assert wallpaper_and_override <= recorded
+wallpaper_and_override = {staged(datadir / file) for file in wallpaper_files} | {
+    override, wallpaper_template, wallpaper_calendar, wallpaper_unit, wallpaper_wants}
+assert wallpaper_and_override <= recorded, wallpaper_and_override - recorded
 command('ninja', '-C', build, 'uninstall')
-assert all(not file.exists() for file in wallpaper_and_override), wallpaper_and_override
+assert all(not file.exists() and not file.is_symlink() for file in wallpaper_and_override), wallpaper_and_override
+assert rendered.is_file(), 'Ninja leaves the calendar generated by the install script'
 assert staged(datadir / picker.parent / 'unrelated.xml').is_file()
 print('PASS: Ninja uninstall removes the staged wallpaper files and override')
 PY

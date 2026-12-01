@@ -295,5 +295,6 @@ added. Target: 1.0 Beta 4.1.2.
   `gdbus` call alone (no `DBUS_SESSION_BUS_ADDRESS` test).
 - **Known limits:** the first update to Rev 7 runs the previous updater code, so it may not write the marker; only a
   later removal of the system files followed by a fresh `install.sh` would then count as a first install. A future
-  rename of the picker XML isn't pruned by Rev 5's cleanup. Follow-up for spec 81: the slideshow's fixed January
-  anchor runs one hour late during daylight saving time.
+  rename of the picker XML isn't pruned by Rev 5's cleanup.
+- [Spec 81's 2026-12-01 revision](81-time-of-day-wallpaper.md#rev-2026-12-01--keep-prism--ember-on-local-time-through-dst)
+  replaces the stock slideshow's fixed January anchor with a calendar compiled on install and at graphical boot.

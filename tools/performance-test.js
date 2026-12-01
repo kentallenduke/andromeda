@@ -23,6 +23,7 @@ import {quickShareAvailable, setQuickShareEntry, shareWithQuickShare} from '../l
 import {DownloadRates, DownloadStore, downloadStatus, isDownloadPlaceholder, PARTIAL_DOWNLOAD_SOURCE,
     PartialDownloadTracker, partialDownloadSuffix} from '../lib/toteDownloads.js';
 import {resolveWallpaper, wallpaperSlideTimeout} from '../lib/wallpaper.js';
+import {watchStockSlideshow, unwatchStockSlideshow} from '../lib/wallpaperSlides.js';
 import {cancelImage} from '../lib/widgets/imageData.js';
 import {withImageFallback} from '../lib/widgets/imagePixbuf.js';
 import {shouldDisableCursorShake} from '../lib/cursorShake.js';
@@ -92,7 +93,8 @@ const loaderSource = extensionSource.replace(/^import[\s\S]*?;\n/gmu, '')
         'let runtime = {DesktopStartup, wallpaperBlur, SessionCleanup, sessionExit, ' +
         'PowerSaverWatch, PowerSaverAnimations, WindowMenuAnchor, UnifiedMenus, batteryModel, clearBlurSurfaces, clearWallpaperCache, ' +
         'createGreeterCover, restoreDesksSettings, syncFilesComputer, trackHiddenPlayerWindows() {}, untrackHiddenPlayerWindows() {}, ' +
-        'setAppColorIconSessionCheck() {}, queueStockAppColorIcons: async () => {}, IconThemeReload, removeReloadIconTheme};\n')
+        'setAppColorIconSessionCheck() {}, trackStockSlideshow: () => () => {}, ' +
+        'queueStockAppColorIcons: async () => {}, reloadAppColorIcons, IconThemeReload, removeReloadIconTheme};\n')
     .replace('export default class Andromeda', 'return class Andromeda')
     .replace('import(`./features/${path}`)', 'loadFeature(path)');
 function loaderFixture(mode, cover = null, IconThemeReload = null) {
@@ -103,6 +105,15 @@ function loaderFixture(mode, cover = null, IconThemeReload = null) {
     const appLifecycle = [];
     const filesComputerSyncs = [];
     const off = new Set();
+    const iconReloads = [];
+    const themeHandlers = new Map();
+    const St = {Settings: {get: () => ({})}, Icon: class {}, TextureCache: {get_default: () => ({
+        connectObject(name, handler, owner) {
+            assert(name === 'icon-theme-changed' && !themeHandlers.has(owner), 'the runtime follows icon theme changes once');
+            themeHandlers.set(owner, handler);
+        },
+        disconnectObject: owner => themeHandlers.delete(owner),
+    })}};
     let signal = 0;
     const settings = {get_boolean: key => !off.has(key), get_string: () => 'finished', get_user_value: () => null,
         connect: () => ++signal, disconnect() {}};
@@ -130,12 +141,13 @@ function loaderFixture(mode, cover = null, IconThemeReload = null) {
         'clearBlurSurfaces', 'clearWallpaperCache', 'PowerSaverWatch', 'PowerSaverAnimations', 'sessionExit', 'DesktopStartup', 'WindowMenuAnchor', 'UnifiedMenus',
         'SessionCleanup', 'loadFeature', 'logError', 'wallpaperBlur', 'batteryModel', 'createGreeterCover', 'restoreDesksSettings', 'AnimationScale',
         'releaseGreeterSoundTheme', 'soundThemeWrapper', 'syncFilesComputer', 'shouldDisableCursorShake',
-        'IconThemeReload', 'removeReloadIconTheme',
-        loaderSource)(Gio, {Settings: {get: () => ({})}}, Base, main, {DEACTIVATING: 7},
+        'IconThemeReload', 'removeReloadIconTheme', 'reloadAppColorIcons',
+        loaderSource)(Gio, St, Base, main, {DEACTIVATING: 7},
         () => {}, () => {}, Helper, Apps, sessionExit, Helper, Helper, Helper, Helper, loadFeature, error => errors.push(error),
         {enable() {}, disable() {}}, {disable() { disabled.push('battery-model'); }}, () => cover, () => {},
         class { enable() {} disable() {} }, () => {}, {enable() {}, disable() {}, sync() {}}, syncFilesComputer,
-        shouldDisableCursorShake, IconThemeReload, removeReloadIconTheme);
+        shouldDisableCursorShake, IconThemeReload, removeReloadIconTheme,
+        (_stage, Icon) => iconReloads.push(Icon === St.Icon));
     const extension = new ExtensionClass();
     const resolve = request => {
         const entry = registry.find(item => item.path === request.path);
@@ -155,7 +167,8 @@ function loaderFixture(mode, cover = null, IconThemeReload = null) {
             module.stopAppUninstall = () => {};
         request.resolve(module);
     };
-    return {extension, requests, enabled, disabled, errors, off, resolve, main, appLifecycle, filesComputerSyncs};
+    return {extension, requests, enabled, disabled, errors, off, resolve, main, appLifecycle, filesComputerSyncs,
+        iconReloads, themeHandlers};
 }
 const gdm = loaderFixture('gdm');
 gdm.extension.enable();
@@ -183,8 +196,14 @@ await gdm.extension.featureReady('magic-pointer').then(() => {
 }, error => assert(error.message.includes('not enabled'), 'mode rejection must explain the disabled feature'));
 assert(!gdm.errors.length && gdm.enabled.join(',') === registry.filter(entry => entry.modes.includes("'gdm'"))
     .map(entry => entry.name).join(','), 'out-of-order imports must preserve feature enable order');
+// St.Icon reloads only themed icons on an icon theme change; the runtime reloads the tinted file icons.
+globalThis.global ??= {stage: {}};
+gdm.themeHandlers.get(gdm.extension)();
+assert(gdm.themeHandlers.size === 1 && gdm.iconReloads.length === 1 && gdm.iconReloads[0],
+    'an icon theme change reloads the St.Icons that show the tinted app icons');
 gdm.main.extensionManager.lookup = () => ({state: 7, enabled: false});
 gdm.extension.disable();
+assert(!gdm.themeHandlers.size, 'disable stops following icon theme changes');
 assert(gdm.enabled.length + 1 === gdm.disabled.length && gdm.disabled.at(-1) === 'battery-model',
     'every loaded GDM feature and the shared battery model must disable');
 assert(!gdm.filesComputerSyncs.length, 'GDM must never sync the Files Computer provider');
@@ -322,6 +341,7 @@ print('Material imports: PASS (27 modules, exports resolve, preferences load non
 // Pause actual _apply/_applyShell file reads, change inputs, then resolve them.
 const colorSource = read('features/dynamicColor.js');
 const appColorSource = read('lib/appColors.js');
+const shellIconThemeSource = read('lib/shellIconTheme.js').replace(/^import[^;]+;\n/gmu, '').replaceAll('export ', '');
 const iconThemeReloadSource = appColorSource.slice(
     appColorSource.indexOf('export class IconThemeReload'), appColorSource.indexOf('export async function removeReloadIconTheme'));
 const colorHelpers = colorSource.slice(colorSource.indexOf('const RUNTIME_DIR'), colorSource.indexOf('// GNOME 47'));
@@ -378,6 +398,7 @@ function colorFixture(holdWrites = false) {
     const reloadTimers = new Map();
     const reloadIo = {holdRead: false, reads: []};
     const windows = [];
+    const appIconRescans = [];
     let nextReloadTimer = -1;
     const writes = new Map();
     const css = new Map();
@@ -487,7 +508,12 @@ function colorFixture(holdWrites = false) {
     }}), Main: main, Config: config, LoginManager: {getLoginManager: () => login},
         global: {stage: {}, get_window_actors: () => windows.map(wmClass => ({meta_window: {get_wm_class: () => wmClass}}))},
         deleteFile, identity, io, resolveWallpaper, wallpaperSlideTimeout, cancelImage, colorWrites: {pending: Promise.resolve()},
+        watchStockSlideshow, unwatchStockSlideshow,
         RELOAD_ICON_THEME, isChromiumWindowClass, writeReloadIconTheme, restoreReloadIconTheme, removeReloadIconTheme,
+        async rescanAppIconTheme(fileIconsChanged, canRescan) {
+            if (canRescan())
+                appIconRescans.push(fileIconsChanged);
+        },
         readReloadIconTheme: async () => {
             const theme = await readReloadIconTheme();
             if (reloadIo.holdRead)
@@ -560,7 +586,7 @@ function colorFixture(holdWrites = false) {
         assert(callback() === GLib.SOURCE_REMOVE, 'app reload timers run once');
     };
     return {feature, newFeature, requests, writeRequests, writes, css, stats, values, settings,
-        settingWrites, reloadTimers, reloadIo, windows, runReloadTimer, motionSettings, timerGLib: deps.GLib,
+        settingWrites, reloadTimers, reloadIo, windows, appIconRescans, runReloadTimer, motionSettings, timerGLib: deps.GLib,
         apps, ctx, stock, stockFiles, config, main, system, signals, extension, put, directory, runtime, cache,
         wallpaper, darkWallpaper, dot, otherDot, isLightShell, seedCache, colorIdle,
         generatorIdentity: () => generatorIdentity(extension)};
@@ -909,17 +935,17 @@ await warmSeed.whenIdle();
 assert(seed.stats.quantizations === 1 && seed.stats.cssBuilds === 1 && warmSeed._seed === 1 &&
     warmSeed._wallpaperMonitors.length === 2,
     'a warm process reuses the snapshot seed and CSS while watching both wallpaper files');
-seed.put('wallpaper-a', 'updated image in the same slideshow');
-await until(() => seed.stats.quantizations > 1);
-await warmSeed.whenIdle();
-const quantizations = seed.stats.quantizations;
-warmSeed.disable();
-await warmSeed.whenIdle();
 seed.seedCache.clear();
 seed.put('wallpaper.xml', `${slideshow(seed.wallpaper)}\n`);
 await warmSeed._extractSeed(slides.get_uri(), new Gio.Cancellable());
-assert(seed.stats.quantizations === quantizations + 1,
-    'editing the slideshow invalidates the seed even when it still selects the same image');
+assert(seed.stats.quantizations === 1,
+    'editing the slideshow preserves the saved seed when it still selects the same image');
+await warmSeed.whenIdle();
+seed.put('wallpaper-a', 'updated image in the same slideshow');
+await until(() => seed.stats.quantizations > 1);
+await warmSeed.whenIdle();
+warmSeed.disable();
+await warmSeed.whenIdle();
 
 const runtime = colorFixture();
 const unmanaged = runtime.runtime.get_child('unmanaged.css');
@@ -1060,8 +1086,13 @@ const device = greeter.main.greeterTheme = {seed: 3, light: false, style: 'stand
 const violet = {...device, seed: 4, light: true};
 const green = {...device, seed: 5};
 const dialog = {};
-const loginState = {_enabled: true, greeterShellTheme: null, greeterThemeMotion: false,
-    greeterThemePrefetch: [violet, green, {...device, seed: 6}]};
+const loginCode = read('features/loginScreen.js');
+const scenePrefetch = loginCode.slice(loginCode.indexOf('    get greeterThemePrefetch()'),
+    loginCode.indexOf('    get greeterThemeMotion()'));
+const loginState = {_enabled: true, page: 'users', greeterShellTheme: null, greeterThemeMotion: false,
+    _themePrefetch: [violet, green, {...device, seed: 6}]};
+const prefetch = new Function(`return {${scenePrefetch}};`)();
+Object.defineProperty(loginState, 'greeterThemePrefetch', Object.getOwnPropertyDescriptor(prefetch, 'greeterThemePrefetch'));
 greeter.main.screenShield = {_dialog: dialog};
 greeter.extension._features = new Map([['login-screen', {_dialogs: new Map([[dialog, loginState]])}]]);
 const menu = {isOpen: false, actor: greeter.signals({mapped: false})};
@@ -1089,6 +1120,17 @@ const updateGreeter = async (theme, motion) => {
     await greeterFeature.whenIdle();
 };
 const initialSwaps = greeter.stats.themeSwaps;
+const installedDeviceTheme = greeter.ctx.get_theme();
+const pageThemes = loginState._themePrefetch;
+const violetSet = [...greeterFeature._preparedSets.values()].find(set => set.data.seed === violet.seed);
+loginState._sceneChange = {scene: {shellTheme: violet}};
+loginState._themePrefetch = [];
+await updateGreeter(null, true);
+assert([...greeterFeature._preparedSets.values()].includes(violetSet) &&
+    violetSet.shell.query_exists(null) && greeter.stats.themeSwaps === initialSwaps,
+'The incoming stylesheet survives cache pruning when the users page stops prefetching during the glide');
+loginState._sceneChange = null;
+loginState._themePrefetch = pageThemes;
 await updateGreeter(violet, true);
 await updateGreeter(null, true);
 await updateGreeter(null, false);
@@ -1108,20 +1150,52 @@ await updateGreeter({...green, light: true}, false);
 assert(greeter.stats.themeSwaps === initialSwaps + 1 && greeter.stats.cssBuilds === 3,
     'GDM treats the same installed seed as a no-op');
 await updateGreeter(null, false);
-assert(greeter.stats.themeSwaps === initialSwaps + 2 && greeterFeature._installedSet.data.seed === device.seed,
-    'The shared scene restores the device palette');
+assert(greeter.stats.themeSwaps === initialSwaps + 2 && greeterFeature._installedSet.data.seed === device.seed &&
+    greeter.ctx.get_theme() === installedDeviceTheme, 'The shared scene restores the already parsed device theme');
 
 greeter.main.greeterAutoRead = false;
 loginState.greeterShellTheme = {...device, seed: 7};
 greeterFeature.queueGreeterTheme();
 await until(() => greeter.requests.length === 1);
-loginState.greeterShellTheme = null;
+const beforeMotionBuilds = greeter.stats.cssBuilds;
+loginState.greeterThemeMotion = true;
 greeterFeature.queueGreeterTheme();
 greeter.main.greeterAutoRead = true;
 greeter.requests[0].resolve();
 await greeterFeature.whenIdle();
-assert(greeter.stats.themeSwaps === initialSwaps + 2 && greeterFeature._preparedSets.size === 3,
-    'A stylesheet that finishes preparing after Back cannot replace the device palette');
+assert(greeter.stats.cssBuilds === beforeMotionBuilds && greeter.stats.themeSwaps === initialSwaps + 2,
+    'A pick starting during stylesheet I/O defers synchronous CSS generation and keeps the installed theme');
+
+greeter.main.greeterAutoRead = false;
+await updateGreeter(loginState.greeterShellTheme, true);
+assert(greeter.requests.length === 1, 'Cold stylesheet preparation waits for scene motion to settle');
+loginState.greeterThemeMotion = false;
+greeterFeature.queueGreeterTheme();
+await until(() => greeter.requests.length === 2);
+loginState.greeterShellTheme = null;
+greeterFeature.queueGreeterTheme();
+greeter.main.greeterAutoRead = true;
+greeter.requests[1].resolve();
+await greeterFeature.whenIdle();
+assert(greeter.stats.themeSwaps === initialSwaps + 2 && greeterFeature._preparedSets.size === 3 &&
+    greeter.stats.cssBuilds === beforeMotionBuilds,
+    'A stylesheet read that finishes after Back skips CSS generation and keeps the device palette');
+
+greeter.main.greeterAutoRead = false;
+loginState._themePrefetch = [violet, {...device, seed: 8}];
+greeterFeature.queueGreeterTheme();
+await until(() => greeter.requests.length === 3);
+loginState._pageSlide = {};
+greeterFeature.queueGreeterTheme();
+loginState._pageSlide = null;
+loginState._themePrefetch = [violet, {...device, seed: 9}];
+greeterFeature.queueGreeterTheme();
+greeter.main.greeterAutoRead = true;
+greeter.requests[2].resolve();
+await greeterFeature.whenIdle();
+assert(greeter.stats.cssBuilds === beforeMotionBuilds + 1 &&
+    [...greeterFeature._preparedSets.values()].some(set => set.data.seed === 9),
+    'After a completed slide only the new page prefetch renders CSS');
 
 const accentPopup = greeter.signals({mapped: true,
     has_style_class_name: name => name === 'keyboard-subkeys-boxpointer'},
@@ -1233,6 +1307,7 @@ assert(fileText(aliasFile) === moreWaitaAlias, 'the alias inherits the actual th
 reload.runReloadTimer();
 expectReloadWrites(chromiumFlip, 'a combined GTK and icon update shares one round trip with Chromium');
 assert(!reload.reloadTimers.size, 'a combined update leaves no additional timer');
+assert(!reload.appIconRescans.length, 'a successful alias reload uses the native cache refresh');
 
 reload.settingWrites.length = 0;
 const brave = reload.windows.pop();
@@ -1269,6 +1344,7 @@ reload.runReloadTimer();
 await reloader.whenIdle();
 expectReloadWrites(motionFlip, 'a lock before the icon refresh defers the round trip');
 assert(!reload.reloadTimers.size, 'the locked session leaves no active reload timer');
+assert(reload.appIconRescans.length === 1, 'a lock during the reload falls back to a guarded cache refresh');
 setReloadMode('user');
 await reloader.whenIdle();
 reload.runReloadTimer();
@@ -1283,6 +1359,17 @@ await reloader.whenIdle();
 reload.runReloadTimer();
 expectReloadWrites(iconFlip, 'an unavailable reduced-motion flip still allows the icon refresh');
 reload.windows.push(brave);
+
+reload.settingWrites.length = 0;
+const setIconTheme = reload.settings.set_string;
+reload.settings.set_string = () => false;
+reloader._reloadRunningApps({gtk4Changed: false, iconsChanged: true});
+reload.runReloadTimer();
+await reloader.whenIdle();
+reload.settings.set_string = setIconTheme;
+expectReloadWrites(motionFlip, 'a denied icon theme write still completes the app reload');
+assert(reload.appIconRescans.length === 2 && !reload.reloadTimers.size && !reloader._appReload,
+    'a denied icon theme write refreshes the Shell cache and clears the reload');
 
 const aliasIdentity = identitySync(aliasFile);
 reload.settingWrites.length = 0;
@@ -1635,26 +1722,60 @@ const reachGLib = new Proxy(GLib, {get(target, name) {
         return reload.timerGLib[name];
     return target[name];
 }});
-const reachSettings = {apps: true, accent: 'red', get_boolean() { return this.apps; },
-    get_string() { return this.accent; }, set_string(_key, value) { this.accent = value; return true; }, disconnectObject() {}};
+const TestThemeContext = GObject.registerClass({Signals: {changed: {}}}, class TestThemeContext extends GObject.Object {
+    get_theme() { return this._theme; }
+    set_theme(theme) { this._theme = theme; this.emit('changed'); }
+    disconnectObject() {}
+});
+const reachThemeContext = new TestThemeContext();
 const reachTheme = {unload_stylesheet() {}};
+let shellRestyles = 0;
+reachThemeContext.connect('changed', () => shellRestyles++);
+const reachSettings = {apps: true, accent: 'red', get_boolean() { return this.apps; },
+    get_string() { return this.accent; }, set_string(_key, value) {
+        this.accent = value;
+        reachThemeContext.emit('changed');
+        return true;
+    }, disconnectObject() {}};
 let iconRescans = 0;
-const {ReachFeature, ReachIconThemeReload} = new Function('Gio', 'GLib', 'St', 'Main', 'nearestAccent', 'gtk3Css', 'gtk4Css',
+let iconRefreshes = 0;
+const TestTextureCache = GObject.registerClass({Signals: {'icon-theme-changed': {}}},
+    class TestTextureCache extends GObject.Object {
+        rescan_icon_theme() {
+            iconRescans++;
+            GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                this.emit('icon-theme-changed');
+                return GLib.SOURCE_REMOVE;
+            });
+        }
+    });
+const reachCache = new TestTextureCache();
+reachCache.connect('icon-theme-changed', () => reachThemeContext.emit('changed'));
+reachCache.connect('icon-theme-changed', () => iconRefreshes++);
+const reachSessionMode = {currentMode: 'user', disconnectObject() {}};
+const signalCalls = [];
+const guardedGObject = new Proxy(GObject, {get(target, name) {
+    if (name === 'signal_handler_block' || name === 'signal_add_emission_hook')
+        return () => { signalCalls.push(name); };
+    return target[name];
+}});
+const {ReachFeature, ReachIconThemeReload} = new Function('Gio', 'GLib', 'GObject', 'St', 'Main', 'nearestAccent', 'gtk3Css', 'gtk4Css',
     'WINDOW_FILE', 'RESTORE_FILE', 'gtk3WindowCss', 'gtk4WindowCss', 'restoreGlyphSvg', 'global', 'cancelImage',
-    'buildScheme', 'tintAdwaitaSvg', 'ADWAITA_TINT_MARKER', 'tintAppColorSvg', 'syncAppColorIcons',
+    'buildScheme', 'tintAdwaitaSvg', 'ADWAITA_TINT_MARKER', 'tintAppColorSvg', 'syncAppColorIcons', 'dynamicColorStats', 'unwatchStockSlideshow',
     shellStyleBindings + colorHelpers + colorQueues +
     appColorSource.replace(/^import[^;]+;\n/gmu, '').replaceAll('export ', '') + '\n' +
+    shellIconThemeSource + '\n' +
     colorSource.slice(colorSource.indexOf('export class DynamicColorFeature'))
         .replace('export class', 'class') +
-    '\nreturn {ReachFeature: DynamicColorFeature, ReachIconThemeReload: IconThemeReload};')(Gio, reachGLib,
-    {Settings: {get: () => ({disconnectObject() {}})}, ThemeContext: {get_for_stage: () => ({get_theme: () => reachTheme})},
-        TextureCache: {get_default: () => ({rescan_icon_theme() { iconRescans++; }})}},
-    {sessionMode: {disconnectObject() {}}, layoutManager: {disconnectObject() {}}, loadTheme() {}}, () => 'yellow', () => 'gtk3 colors', () => 'gtk4 colors',
+    '\nreturn {ReachFeature: DynamicColorFeature, ReachIconThemeReload: IconThemeReload};')(Gio, reachGLib, guardedGObject,
+    {Settings: {get: () => ({disconnectObject() {}})}, ThemeContext: {get_for_stage: () => reachThemeContext},
+        TextureCache: {get_default: () => reachCache}},
+    {sessionMode: reachSessionMode, layoutManager: {disconnectObject() {}}, loadTheme() {}}, () => 'yellow', () => 'gtk3 colors', () => 'gtk4 colors',
     WINDOW_FILE, RESTORE_FILE, gtk3WindowCss, gtk4WindowCss, restoreGlyphSvg, {stage: {}}, cancelImage,
     (seed, isDark, style, contrast) => {
         assert(!isDark && style === 'standard' && contrast === 'standard', 'icons use the light Standard palette');
         return {scheme: new SchemeTonalSpot(Hct.fromInt(seed), isDark, 0, '2025', 'phone')};
-    }, tintAdwaitaSvg, ADWAITA_TINT_MARKER, tintAppColorSvg, syncAppColorIcons);
+    }, tintAdwaitaSvg, ADWAITA_TINT_MARKER, tintAppColorSvg, syncAppColorIcons, {themeSwaps: 0}, unwatchStockSlideshow);
 const deferred = () => {
     let resolve;
     const promise = new Promise(done => (resolve = done));
@@ -1663,10 +1784,11 @@ const deferred = () => {
 const reachFixture = (owner = {_reloadRestoredAppIcons: async () => {}}) => {
     const feature = new ReachFeature(owner, reachSettings);
     Object.assign(feature, {_enabled: true, _seed: 1, _interface: reachSettings,
-        _background: reachSettings, _themeContext: {disconnectObject() {}},
+        _background: reachSettings, _themeContext: reachThemeContext,
         _wallpaperUri: () => 'file:///fixture', _setLightOverview() {}, appsStyle: 'standard',
         reloads: [], _reloadRunningApps({gtk4Changed = true, iconsChanged = false} = {}) {
-            this.reloads.push([gtk4Changed, iconsChanged]);
+            if (this._enabled)
+                this.reloads.push([gtk4Changed, iconsChanged]);
         }});
     feature._apply = async function () {
         const inputs = {generation: this._applyGeneration = {}, gtk3Dark: false,
@@ -1679,10 +1801,13 @@ const reachFixture = (owner = {_reloadRestoredAppIcons: async () => {}}) => {
         }
         if (!this._current(inputs) || this._seed === null)
             return;
-        if (reachSettings.apps)
+        if (reachSettings.apps) {
+            if (!this._installedTheme)
+                this._setTheme(reachTheme, null);
             await this._applyApps({primary: 1}, {}, inputs);
-        else
+        } else {
             await this._removeApps();
+        }
     };
     return feature;
 };
@@ -1702,6 +1827,28 @@ for (const directory of colorDirectories)
     removeTree(directory);
 try {
     assert(GLib.get_user_data_dir() === fixture, 'App icon writes must stay inside the isolated data directory');
+    const params = {schema_id: 'org.gnome.desktop.interface', backend: Gio.memory_settings_backend_new()};
+    const writer = new Gio.Settings(params);
+    const shellInterface = new Gio.Settings(params);
+    const appInterface = new Gio.Settings(params);
+    const original = shellInterface.get_string('icon-theme');
+    appInterface.get_string('icon-theme');
+    const shellThemes = [];
+    const appThemes = [];
+    shellInterface.connect('changed', (settings, key) => {
+        if (key === 'icon-theme')
+            shellThemes.push(settings.get_string(key));
+    });
+    appInterface.connect('changed::icon-theme', (settings, key) => appThemes.push(settings.get_string(key)));
+    const iconTheme = new ReachIconThemeReload(writer);
+    assert(await iconTheme.start(() => true), 'the alias can be selected through the regular settings API');
+    reload.runReloadTimer();
+    assert(!signalCalls.length, `the alias round trip must leave GObject signal delivery alone: ${signalCalls}`);
+    const expectedThemes = [RELOAD_ICON_THEME, original].join(',');
+    assert(shellThemes.join(',') === expectedThemes && appThemes.join(',') === expectedThemes &&
+        writer.get_user_value('icon-theme') === null,
+    'the alias round trip reaches both stock Shell and GTK observers and resets the unset theme');
+
     setAppColorIconSessionCheck(() => true);
     const appIcons = [SETTINGS_ICON_PATH, ABOUT_ICON_PATH].map(path => {
         const file = Gio.File.new_for_path(fixture).resolve_relative_path(path);
@@ -1771,8 +1918,10 @@ try {
         reachRead(documents) === reachRead(computer) &&
         reachRead(tintManifest) === 'scalable/devices/computer.svg\nscalable/places/folder-documents.svg\n',
     'apply retints and adopts the marker-only orphan, uses the first system source and preserves the user override');
-    assert(iconsMatch('standard') && JSON.stringify(feature.reloads) === '[[true,true]]' && iconRescans === 1,
+    assert(iconsMatch('standard') && JSON.stringify(feature.reloads) === '[[true,true]]',
         'GTK CSS, folder icons and both Andromeda icons request one shared reload');
+    assert(shellRestyles === 2 && iconRescans === 0 && iconRefreshes === 0,
+        'one user wallpaper apply publishes CSS and accent once each and relies on the queued GTK alias for icons');
 
     const manifestIdentity = identitySync(tintManifest);
     const computerIdentity = identitySync(computer);
@@ -1785,23 +1934,35 @@ try {
     readers.write(stagingFile, 'leftover icon write');
     await applyAgain();
     assert(!stagingFile.query_exists(null), 'an unchanged apply removes a leftover staging file');
-    assert(feature.reloads.length === 1 && iconRescans === 1 && identitySync(tintManifest) === manifestIdentity &&
+    assert(feature.reloads.length === 1 && iconRescans === 0 && shellRestyles === 2 &&
+        iconRefreshes === 0 && identitySync(tintManifest) === manifestIdentity &&
         identitySync(computer) === computerIdentity &&
         appIcons.every(({file}, index) => identitySync(file) === appIconIdentities[index]),
     'unchanged SVGs and manifest are reused without a reload');
+    reachSessionMode.currentMode = 'unlock-dialog';
     feature.appsStyle = 'vivid';
     await applyAgain();
     assert(JSON.stringify(feature.reloads) === '[[true,true],[false,true]]' && reachRead(computer) === tintedIcon('#5a9b3d'),
         'an icon-only change triggers the shared reload');
+    assert(!signalCalls.length, `the cache refresh must leave GObject signal delivery alone: ${signalCalls}`);
+    await until(() => iconRefreshes > 0);
+    assert(iconRescans === 1 && iconRefreshes === 1 && shellRestyles === 3,
+        'an icon-only apply with the alias deferred refreshes and restyles the Shell once');
     assert(iconsMatch('vivid'), 'both Andromeda icons follow the apps palette style');
+    const searchPathMtime = () => reachDirectory.get_child('icons')
+        .query_info('time::modified', Gio.FileQueryInfoFlags.NONE, null).get_attribute_uint64('time::modified');
     for (const {file, stock} of appIcons) {
         const reloads = feature.reloads.length;
+        const before = searchPathMtime();
         readers.write(file, stock);
         await applyAgain();
-        assert(iconsMatch('vivid') && JSON.stringify(feature.reloads.at(-1)) === '[false,true]' &&
-            feature.reloads.length === reloads + 1 && iconRescans === reloads + 1,
+        assert(searchPathMtime() > before && iconsMatch('vivid') && JSON.stringify(feature.reloads.at(-1)) === '[false,true]' &&
+            feature.reloads.length === reloads + 1 && iconRescans === reloads,
         `a change to ${file.get_basename()} alone triggers one reload`);
     }
+    const restyles = shellRestyles;
+    reachCache.emit('icon-theme-changed');
+    assert(shellRestyles === restyles + 1, 'an independent icon theme change still restyles the Shell after the apply');
 
     // An old instance's undo and a newly enabled instance share the write queues.
     feature.disable();
@@ -1898,6 +2059,34 @@ try {
             assert(appIcons.every(({file}, index) => identitySync(file) === identities[index]), 'unchanged files are reused');
     }
     print('stock app icon reload: PASS (one flip, extension disable, unchanged or missing SVGs, shutdown)');
+
+    const setAttributes = Object.getOwnPropertyDescriptor(Gio.File.prototype, 'set_attributes_async');
+    const searchPath = reachDirectory.get_child('icons');
+    let advanceTimestamp;
+    Gio.File.prototype.set_attributes_async = function (...args) {
+        if (this.equal(searchPath))
+            advanceTimestamp = () => setAttributes.value.apply(this, args);
+        else
+            setAttributes.value.apply(this, args);
+    };
+    try {
+        reachSettings.apps = true;
+        holdReach = false;
+        const owner = {_shuttingDown: false};
+        const interrupted = reachFixture(owner);
+        interrupted._queueApply();
+        await until(() => !!advanceTimestamp);
+        const rescans = iconRescans;
+        owner._shuttingDown = true;
+        interrupted.disable();
+        advanceTimestamp();
+        await interrupted.whenIdle();
+        assert(iconRescans === rescans && !interrupted.reloads.length && iconsMatch(),
+            'shutdown during the search path timestamp write skips the late St rescan and restores stock files');
+    } finally {
+        Object.defineProperty(Gio.File.prototype, 'set_attributes_async', setAttributes);
+    }
+
     setAppColorIconSessionCheck(() => false);
     assert(!await syncAppColorIcons(svg => tintAppColorSvg(svg, 'standard', iconScheme)) && iconsMatch(),
         'lock and greeter paths leave both initialized icons alone');

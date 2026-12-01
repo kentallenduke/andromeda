@@ -28,6 +28,10 @@ HUNK = re.compile(r'^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@', re.M)
 RULE = re.compile(r'([^{}]+)\{[^{}]*\}')
 CLASS = re.compile(r'\.([\w-]+)')
 IMPORT = re.compile(r'''(?:\bfrom\s*|\bimport\s*(?:\(\s*)?)['"\x60]([^'"\x60\n]+)''')
+STATIC_IMPORT = re.compile(
+    r'''^[ \t]*(?:import|export)\s+(?:[^;'"]*?\bfrom\s*)?['"](\.[^'"\n]+)['"]''', re.M)
+FEATURE_ENTRY = re.compile(
+    r'''^[ \t]*\[\s*['"][^'"]+['"]\s*,\s*\[\s*['"]([^'"]+)['"][^\]]*\]\s*,\s*\[([^\]]*)\]''', re.M)
 SIZE = re.compile(r'\b(?:scale_factor|set_size|translation_\w+|allocate\w*|[a-z_]*_allocate|get_preferred_\w+)\b'
                   r'|\b(?:\w+_)?(?:width|height)\s*(?::|[+\-*/]?=(?!=))')
 TEXT = re.compile(r'\bSt\.Label\b|\b(?:font[\w-]*|text[-_]scal[\w-]*|text-[\w-]+'
@@ -35,6 +39,8 @@ TEXT = re.compile(r'\bSt\.Label\b|\b(?:font[\w-]*|text[-_]scal[\w-]*|text-[\w-]+
 TEXT_CLASS = re.compile(r'(?:^|-)(?:font|label|text|title|subtitle)(?:-|$)')
 OVERVIEW_ONLY = set('overviewStateRace desksRev3 desksDrag desksWindowDrag desksPreviewHover overviewSnap desksNewDeskPill '
                     'desksCardScale desksClearAll overviewExitShift deskLabel snapAssist'.split())
+GDM_MODES = ('gdm', 'gdm-card')
+GDM_STARTUP = 'startupModules'
 LANES = {
     's1': ('1', '1366x768', '1'),
     's1667': ('1.6666667', '2560x1600', '1'),
@@ -219,6 +225,41 @@ def diff_details(changes):
     return '\n'.join(edits), classes, added_steps, touched, guarded
 
 
+def local_import(path, specifier):
+    if specifier.startswith('.'):
+        resolved = (ROOT / path).parent.joinpath(specifier).resolve()
+        return resolved.relative_to(ROOT).as_posix() if resolved.is_relative_to(ROOT) else None
+    if specifier.startswith('file://${'):
+        return specifier.partition('}/')[2]
+    return None
+
+
+def greeter_import_changed(changes):
+    if 'extension.js' in changes:
+        return True
+    if not any(path.endswith(('.js', '.mjs')) for path in changes):
+        return False
+    source = contents('extension.js', None)
+    registry = source.partition('const FEATURES = [')[2].partition('\n];')[0]
+    pending = [f'features/{path}' for path, modes in FEATURE_ENTRY.findall(registry)
+               if re.search(r'''['"]gdm['"]''', modes)]
+    # Match the startup probe's graph: the entry point also loads runtime libs
+    # lazily, while the registered GDM features contribute their static imports.
+    imports = set(STATIC_IMPORT.findall(source))
+    imports.update(item for item in IMPORT.findall(source) if item.startswith('./lib/'))
+    pending.extend(local_import('extension.js', item) for item in imports)
+    seen = set()
+    while pending:
+        path = pending.pop()
+        if path in changes:
+            return True
+        if path is None or path in seen:
+            continue
+        seen.add(path)
+        pending.extend(local_import(path, item) for item in STATIC_IMPORT.findall(contents(path, None)))
+    return False
+
+
 def importers():
     result = defaultdict(set)
     files = set(git('ls-files', '-co', '--exclude-standard', '-z').split('\0'))
@@ -226,16 +267,8 @@ def importers():
         if not path.endswith('.js') or ignored(path):
             continue
         for item in IMPORT.findall(contents(path, None)):
-            if item.startswith('.'):
-                resolved = (ROOT / path).parent.joinpath(item).resolve()
-                if not resolved.is_relative_to(ROOT):
-                    continue
-                target = resolved.relative_to(ROOT).as_posix()
-            elif item.startswith('file://${'):
-                target = item.partition('}/')[2]
-            else:
-                continue
-            if target.startswith('lib/'):
+            target = local_import(path, item)
+            if target and target.startswith('lib/'):
                 result[target].add(path)
     return result
 
@@ -274,7 +307,7 @@ def probe_metadata():
         normal = normal.replace(match[0], '')
     for name in CALL.findall(normal):
         mode_only.pop(name, None)
-    startup = next((name for name in ('startupModules', *order) if 'startup' in name.lower() and name in order), None)
+    startup = next((name for name in (GDM_STARTUP, *order) if 'startup' in name.lower() and name in order), None)
     if not startup:
         startup = next((name for name in ('animationScale', *CALL.findall(normal)) if name in order), None)
     return order, mode_only, startup
@@ -296,6 +329,12 @@ def step_closure(roots, steps):
 def step_supported(area, lane):
     return (lane in area.get('lanes', LANES) and
             ('text_scale' not in area or area['text_scale'] == float(LANES[lane][2])))
+
+
+def run_steps(mode, roots, steps):
+    if roots and mode in GDM_MODES:
+        roots = roots | {GDM_STARTUP}
+    return step_closure(roots, steps)
 
 
 def plan(base, override):
@@ -335,10 +374,11 @@ def plan(base, override):
         if not startup:
             raise ValueError('No startup step found in the probe')
         selected.add(startup)
-    return names, broad, new, make_lanes(lanes, selected, new, steps, order, startup, guarded)
+    gdm_startup = GDM_STARTUP in touched or greeter_import_changed(changes)
+    return names, broad, new, make_lanes(lanes, selected, new, steps, order, startup, guarded, gdm_startup)
 
 
-def make_lanes(lanes, selected, new, steps, order, startup, guarded):
+def make_lanes(lanes, selected, new, steps, order, startup, guarded, gdm_startup):
     plans = []
     mode_slots = 2
     routed = set().union(*guarded.values())
@@ -361,14 +401,21 @@ def make_lanes(lanes, selected, new, steps, order, startup, guarded):
                 else:
                     deferred.add(name)
 
+        required_mode = None
+        if gdm_startup and lane == lanes[0]:
+            required_mode = next((mode for mode in GDM_MODES if mode in groups), 'gdm')
+            if required_mode not in unfiltered:
+                groups[required_mode].add(GDM_STARTUP)
+
         def seconds(mode, roots):
             if mode in unfiltered:
                 return 30
-            return sum(steps[name]['secs'][name] for name in step_closure(roots, steps))
+            return sum(steps[name]['secs'][name] for name in run_steps(mode, roots, steps))
 
-        # Prefer edited guards, then new steps, then modes with the most applicable steps.
+        # Prioritize the greeter startup check, then edited guards and new steps.
         modes = sorted((name for name in groups if name),
-                       key=lambda name: (name not in guarded, not bool(groups[name] & new), -len(groups[name]), name))
+                       key=lambda name: (name != required_mode, name not in guarded,
+                                         not bool(groups[name] & new), -len(groups[name]), name))
         for mode in modes[mode_slots:]:
             deferred.update(groups.pop(mode) or {mode})
 
@@ -378,7 +425,8 @@ def make_lanes(lanes, selected, new, steps, order, startup, guarded):
         while total() > BUDGET:
             candidates = [(mode in guarded, name in new, -steps[name]['secs'][name], name, mode)
                           for mode, roots in groups.items() for name in roots
-                          if name not in step_closure(roots - {name}, steps)]
+                          if (mode, name) != (required_mode, GDM_STARTUP) and
+                          name not in step_closure(roots - {name}, steps)]
             _, _, _, name, mode = min(candidates)
             groups[mode].remove(name)
             deferred.add(name)
@@ -389,7 +437,7 @@ def make_lanes(lanes, selected, new, steps, order, startup, guarded):
                 if (step_closure({name}, steps) <= eligible and
                         seconds('', groups[''] | {name}) <= BUDGET):
                     groups[''].add(name)
-        ordered = [(mode, sorted(step_closure(roots, steps), key=order.get), seconds(mode, roots))
+        ordered = [(mode, sorted(run_steps(mode, roots, steps), key=order.get), seconds(mode, roots))
                    for mode, roots in sorted(groups.items()) if roots or mode in unfiltered]
         mode_slots -= sum(bool(mode) for mode, _, _ in ordered)
         plans.append((lane, ordered, sorted(deferred)))

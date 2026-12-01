@@ -2,7 +2,7 @@
 import {settingsIconFixture, cleanSettingsIconFixture} from './settings-icon-test-utils.js';
 import {withImageFallback} from '../lib/widgets/imagePixbuf.js';
 import {appIcon} from '../lib/appIconOverrides.js';
-import {ABOUT_ICON_PATH, setAppColorIconSessionCheck, SETTINGS_ICON_PATH} from '../lib/appColorIcons.js';
+import {ABOUT_ICON_PATH, reloadAppColorIcons, setAppColorIconSessionCheck, SETTINGS_ICON_PATH} from '../lib/appColorIcons.js';
 import {ABOUT_COMPUTER_DESKTOP_ID} from '../lib/settingsDesktopEntry.js';
 import {generateIconShapeMask, ICON_SHAPES, iconShapeRadii} from '../lib/iconShapeGeometry.js';
 import {shellStyleBindings} from './shell-style-test-utils.js';
@@ -50,6 +50,42 @@ assert(appIcon(aboutApp, {symbolic: true}).get_file().equal(root.resolve_relativ
 const aboutColor = appIcon(aboutInfo);
 assert(aboutColor instanceof Gio.FileIcon && aboutColor.get_file().equal(userAboutFile) &&
     appIcon(aboutApp) === aboutColor, 'About Shell.App and AppInfo share one stable FileIcon');
+// St.Icon reloads only themed icons when the icon theme changes; every holder of a stable file is reloaded instead.
+class FakeIcon {
+    constructor(gicon, fallback = null) {
+        this.gicon = gicon;
+        this._fallback = fallback;
+        this.fallbacks = [];
+    }
+
+    get fallback_gicon() {
+        return this._fallback;
+    }
+
+    set fallback_gicon(icon) {
+        this.fallbacks.push(icon);
+        this._fallback = icon;
+    }
+
+    get_children() {
+        throw new Error('an icon is not searched for more icons');
+    }
+}
+const group = children => ({get_children: () => children});
+const executable = new Gio.ThemedIcon({name: 'application-x-executable'});
+const sharedIcon = new FakeIcon(settingsColor);
+// A desktop entry's Icon= path gives stock code its own FileIcon for the same file.
+const entryIcon = new FakeIcon(new Gio.FileIcon({file: userAboutFile}), executable);
+const otherIcons = [new FakeIcon(new Gio.FileIcon({file: bundledSettingsFile})), new FakeIcon(executable),
+    new FakeIcon(null), new FakeIcon(appIcon(settingsApp, {symbolic: true}))];
+assert(reloadAppColorIcons(group([group([sharedIcon, otherIcons[0]]), entryIcon, group([]), ...otherIcons.slice(1)]),
+    FakeIcon) === 2, 'only icons that show a stable tinted file are reloaded');
+assert(sharedIcon.fallbacks.length === 2 && sharedIcon.fallbacks[0] instanceof Gio.ThemedIcon &&
+    sharedIcon.fallbacks[1] === null && sharedIcon.gicon === settingsColor,
+'an icon without a fallback reloads through a temporary fallback and ends without one');
+assert(entryIcon.fallbacks.length === 2 && entryIcon.fallbacks[0] === null && entryIcon.fallbacks[1] === executable,
+    'an icon with a fallback reloads by dropping it and gets the same fallback back');
+assert(otherIcons.every(icon => !icon.fallbacks.length), 'bundled, themed, symbolic and empty icons are left alone');
 const gnomeSettingsIcon = new Gio.ThemedIcon({name: 'org.gnome.Settings'});
 const gnomeSettingsInfo = {get_id: () => 'org.gnome.Settings.desktop', get_icon: () => gnomeSettingsIcon};
 const gnomeSettingsApp = {get_id: gnomeSettingsInfo.get_id, get_app_info: () => gnomeSettingsInfo};
@@ -750,6 +786,11 @@ assert(shippedPhotos?.name === 'google-photos-symbolic' &&
     shippedThemedIcon({name: 'Photos', startupWMClass: 'crx_photos'})?.file.equal(shippedPhotos.file) &&
     !shippedThemedIcon({name: 'Google Photos', id: 'native.desktop'}),
 'Google Photos web-app names resolve to the shipped glyph relative to the extension; native names do not');
+const shippedSheets = shippedThemedIcon({name: 'Sheets', startupWMClass: 'crx_fhihpiojkbmbpdjeoajapmgkhlnakfjf'});
+assert(shippedSheets?.name === 'google-sheets-symbolic' &&
+    shippedSheets.file.equal(root.resolve_relative_path('icons/themed/google-sheets-symbolic.svg')) &&
+    shippedThemedIcon({name: 'Google Sheets (PWA)', exec: 'brave --app-id=sheets'})?.file.equal(shippedSheets.file),
+'Sheets web-app names resolve to the shipped glyph, so any icon theme gets the card, not a generated trace');
 for (const [id, icon] of [['org.telegram.desktop.desktop', 'org.telegram.desktop'], ['org.signal.Signal.desktop', 'org.signal.Signal'],
     ['dev.vencord.Vesktop.desktop', 'dev.vencord.Vesktop'], ['com.rtosta.zapzap.desktop', 'com.rtosta.zapzap']]) {
     const shipped = shippedThemedIcon({id, iconNames: [icon], name: icon});
@@ -767,6 +808,11 @@ const photosPixbuf = photosHandle.get_pixbuf();
 const photosResult = generate(photosPixbuf, 40 * 0.60, {monochrome: true});
 assert(!photosResult.outlined, 'the shipped Photos half-discs remain line art');
 fitted(photosResult, {full: false});
+const sheetsHandle = Rsvg.Handle.new_from_file(shippedSheets.file.get_path());
+sheetsHandle.set_size_callback(() => [256, 256]);
+const sheetsResult = generate(sheetsHandle.get_pixbuf(), 40 * 0.60, {monochrome: true});
+assert(!sheetsResult.outlined, 'the shipped Sheets card remains line art');
+fitted(sheetsResult);
 assert(JSON.stringify(webNames('Docs (PWA)')) === JSON.stringify(['docs-symbolic', 'google-docs-symbolic']),
     'PWA suffix is stripped before the Google candidate');
 assert(JSON.stringify(webNames('  Google Docs (pWa)  ')) === JSON.stringify(['google-docs-symbolic']),

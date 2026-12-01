@@ -109,3 +109,110 @@ wallpaper blur entry reports the `to` image; no JS ERROR or CRITICAL. Run at sca
 Sunrise/sunset-relative timing (the XML is clock-based; ChromeOS uses location), animating the accent change,
 and a screensaver.
 
+## Rev (2026-12-01) — Keep Prism & Ember on local time through DST
+
+Prism & Ember starts its four fades at 06:00, 11:00, 17:00 and 21:00 local time, including on days when the
+clock changes. The light and dark UI follow the morning and evening fade starts. The installed wallpaper keeps
+the same URI from [spec 93 Rev 7](93-one-line-install.md#rev-7-2026-12-01-the-stock-wallpaper-is-installed-and-set-on-a-first-install).
+
+GnomeBG reads a local start date and advances the slides in elapsed seconds. Re-anchoring a 24-hour loop at
+each offset change would need a writer before login and a reload in running sessions, since GNOME Shell
+caches the parsed slideshow by URI. Driving the wallpaper from the extension would also require a second
+mechanism before login. The helper in this spec already follows the same elapsed-time schedule as GnomeBG.
+It reads user-supplied XML as authored and has no slideshow generator. [GnomeBG source](https://github.com/GNOME/gnome-desktop/blob/master/libgnome-desktop/gnome-bg-slide-show.c), [GNOME Shell background cache](https://github.com/GNOME/gnome-shell/blob/main/js/ui/background.js).
+
+The system install and a one-shot service ordered before GDM on graphical boot compile the daily Prism &
+Ember template into standard GNOME XML. The compiler maps each local fade start and end to a timestamp
+using the system time zone and writes the elapsed duration between those timestamps. A spring or fall
+change therefore shortens or lengthens the affected phase. A skipped boundary applies when the clock jumps
+and a repeated boundary uses its first occurrence. GNOME gets the correct schedule before the extension
+runs. Andromeda's existing greeter export still uses the configuring user's wallpaper snapshot when present.
+User-supplied shows keep their GNOME timing.
+
+The generated calendar covers the current year and four more full years. Each graphical boot rebuilds it
+using the current system time zone and time-zone database. A time-zone change takes effect for the stock
+wallpaper on the next boot. An already-running Shell that cached the old wallpaper during an upgrade picks
+up the new schedule when Shell restarts.
+
+`tools/wallpaper-slides-test.js` renders the shipped template and checks it against GnomeBG around both
+New York clock changes, in summer and winter, and in the following year. It checks the four local fade
+starts and the next light boundary across each change.
+
+### Review follow-up (2026-12-01)
+
+Install and graphical boot generate a rolling 13-month calendar, starting at the preceding day's 06:00
+fade so the current phase is covered even on an early boot. The window includes the next two seasonal
+clock changes. Meson and RPM install the daily template in a private data directory. The renderer
+validates the schedule and publishes the calendar at the existing wallpaper URI with an atomic rename.
+Failures leave the previous calendar in place and report an install error. Identical output preserves
+the existing file and its timestamp.
+
+In GNOME Shell, Andromeda uses the loaded stock animation's start time and shares one parsed timeline
+across consumers. Changing time zones keeps their timing aligned with the wallpaper already on screen.
+Dynamic color still watches the slideshow and its current image for edits. The saved seed follows the
+resolved image's identity, so refreshing the calendar alone preserves the seed. (This follow-up also made
+Shell reload its animation when a calendar was published; the second review below removed that.)
+
+The December 1 New York calendar has 3,176 slides. Across 30 GJS runs, synchronous UTF-8 decoding and
+XML parsing took 3.39 ms median, 5.47 ms at p95 and 5.89 ms maximum. The original 14,616-slide calendar
+took 22.51 ms median and 26.62 ms maximum in the same measurement.
+
+### Second review (2026-12-01): follow the slideshow GNOME loaded, never reload it
+
+GNOME Shell parses a slideshow once and keeps drawing from that copy. Its cache returns the parsed
+animation for the same URI after the file changes, and its own reload on a time-zone change goes through
+the same cache. The first follow-up deleted the cache entry to force a reload; a load GNOME had already
+queued then read the empty entry and the desktop fell back to the plain color. Andromeda now only reads
+Shell's background state. It never writes GNOME's cache and never asks GNOME to reload.
+
+- **One rule.** The wallpaper on screen is GNOME's loaded animation, so every consumer follows it.
+  `lib/stockSlideshow.js` reports which animation the primary monitor's background holds, and keeps the
+  last answer while a new background is still loading. `loadSlideshow()` pairs the stock calendar with
+  that animation once and keeps the pair for as long as GNOME keeps the animation: across
+  `disable()`/`enable()`, later publications of the file and time-zone changes.
+- **Where the schedule is anchored.** `wallpaper-calendar.py` stamps the calendar with the instant of its
+  first slide, `<!-- andromeda-calendar start=<unix seconds> -->` (GnomeBG ignores comments). GNOME's own
+  slides can't be read back (GnomeBG exposes only the static ones), so the schedule is always the file's
+  slides, anchored by one of two rules:
+  1. At the stamp. Editions compiled for one zone agree at every instant, so this matches the screen
+     whichever edition GNOME holds: the one on disk, or an older one when the calendar was published again
+     before Andromeda first paired. GNOME's start date is never combined with another edition's slides.
+  2. At GNOME's start time, when it equals the file's start fields read in the current zone and the slide
+     count and total duration match. GNOME then read this edition after a time-zone change (a sign-in
+     before the next boot), and its shifted schedule is the one on screen.
+- Before GNOME has loaded the wallpaper, and where it never does (login screen, Preferences), the calendar
+  is read like any slideshow, with its start fields in the current zone. GNOME reads it the same way.
+- **Preferences** can't see the animation Shell holds. Shell publishes the switch time shown on the Quick
+  Settings tile in `dark-theme-wallpaper-change` (internal, unix seconds; 0 while the wallpaper isn't
+  driving the theme; written only when it changes; reset when the extension is turned off). Preferences
+  shows that time and reads the file itself only while the key is 0 or already past.
+- **Manual override.** When a wallpaper schedule is loaded again and agrees with the previous one on the
+  current state, an active override's deadline moves to the new schedule's next dark-state change. It used
+  to keep the old deadline and could end early.
+
+| Event | Wallpaper (GNOME) | Andromeda: accent, theme, lock, top bar, Preferences |
+|---|---|---|
+| Clock change | fades start at 06:00, 11:00, 17:00, 21:00 local | the same instants |
+| Boot, login screen, first sign-in | calendar compiled for the system zone before GDM starts | the same |
+| Calendar published in a running session (upgrade) | keeps the calendar from sign-in, still valid | keeps its pair; the new file counts from the next sign-in |
+| Time-zone change in a running session | keeps the old zone's instants until sign-out (GNOME) | the same instants, shown in the new zone's clock times |
+| Sign-in after a zone change, before a boot | the old calendar read in the new zone: the right local hours, off by the two zones' clock-change difference (usually 1 h) between their change dates | the same instants (rule 2) |
+| Next boot | exact | exact |
+
+Known limits:
+
+- A time-zone change reaches the stock wallpaper at the next sign-in and is exact from the next boot (table).
+  A systemd path unit on `/etc/localtime` could recompile the calendar at once and make the next sign-in
+  exact. It is safe with this design, because running sessions keep their pair. Not built.
+- Rule 1 across a zone change follows the file, not the screen, until sign-out: the calendar was published
+  for a new zone while GNOME holds one for the old zone, and Andromeda pairs for the first time after that.
+- A session that outlasts the calendar's 13 months without a boot wraps around, in GNOME and here alike.
+- After a Shell crash `dark-theme-wallpaper-change` can be stale. Preferences ignores it once that time has
+  passed, and the next sign-in rewrites it.
+- User-supplied slideshows are unchanged: GNOME's timing, read from the file in the current zone.
+
+Tests: `tools/wallpaper-slides-test.js` checks both rules against GnomeBG (another edition on disk,
+compiled a day apart, around both clock changes; a New York calendar loaded in Phoenix), that a
+publication leaves GNOME's cache untouched, and that a loading background keeps the pair.
+`tools/dark-theme-test.js` covers the moved override deadline and the published time,
+`tools/power-saver-test.js` the Preferences subtitle, and `tools/package-test.sh` the stamp.

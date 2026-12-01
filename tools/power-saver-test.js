@@ -2,7 +2,7 @@
 import GLib from 'gi://GLib';
 import {environment, plain} from './widget-test-utils.js';
 import {Settings, Signals, Saver} from './power-saver-test-utils.js';
-import {formatMinute, scheduleSubtitle, wallpaperSubtitle, wallpaperScheduleFile} from '../lib/darkThemeSchedule.js';
+import {formatMinute, scheduleSubtitle, wallpaperSubtitle, changeSubtitle, wallpaperScheduleFile} from '../lib/darkThemeSchedule.js';
 
 let checks = 0;
 function assert(value, message) {
@@ -169,7 +169,8 @@ class PrefsSaver extends Saver {
     destroy() { this.destroyed = true; }
 }
 const prefs = new Settings({'dark-theme-schedule': 'none', 'dark-theme-custom-start': 1320,
-    'dark-theme-custom-end': 360, 'power-saver-animations-restore': false, 'animation-scale': 1});
+    'dark-theme-custom-end': 360, 'dark-theme-wallpaper-change': 0, 'power-saver-animations-restore': false,
+    'animation-scale': 1});
 prefs.get_double = key => prefs._get(key);
 const iface = new Settings({'color-scheme': 'default', 'clock-format': '24h', 'enable-animations': true});
 iface.bind = (_key, _row, _property, _flags) => {};
@@ -181,7 +182,7 @@ const slideshow = {start, totalDuration: 86400, slides: [
     {duration: 46800, image: '/wallpaper-dark.png', from: '/light.png'},
 ]};
 const Pages = new Function('Adw', 'Gtk', 'Gio', 'GLib', 'GObject', 'PowerSaverWatch', 'formatMinute', 'scheduleSubtitle',
-    'wallpaperSubtitle', 'wallpaperScheduleFile', 'loadWallpaperSchedule', 'snapAnimationScale',
+    'wallpaperSubtitle', 'changeSubtitle', 'wallpaperScheduleFile', 'loadWallpaperSchedule', 'snapAnimationScale',
     `${plain('prefsPages.js')}; return PreferencesPages;`)(
     {SwitchRow, ComboRow, ActionRow: Row},
     {Scale, Adjustment: class { constructor(properties) { Object.assign(this, properties); } },
@@ -192,7 +193,8 @@ const Pages = new Function('Adw', 'Gtk', 'Gio', 'GLib', 'GObject', 'PowerSaverWa
     } },
         SettingsBindFlags: {DEFAULT: 0}},
     {get_real_time: () => start * 1000000}, {BindingFlags: {SYNC_CREATE: 0}}, PrefsSaver,
-    formatMinute, scheduleSubtitle, wallpaperSubtitle, wallpaperScheduleFile, async () => slideshow, value => value);
+    formatMinute, scheduleSubtitle, wallpaperSubtitle, changeSubtitle, wallpaperScheduleFile, async () => slideshow,
+    value => value);
 const pages = new Pages({});
 pages._choice = (_settings, _key, title) => new ComboRow({title});
 pages._group = (title, rows) => new Signals({title, rows}, ['destroy']);
@@ -217,6 +219,11 @@ assert(schedule.subtitle === 'Following your time-of-day wallpaper' &&
     dark.subtitle === 'Will turn on automatically at 17:00', 'prefs follow both background keys and show the wallpaper time');
 iface.set_string('color-scheme', 'prefer-dark'); iface.flush();
 assert(dark.subtitle === 'Will turn off automatically at 06:00', 'dark prefs use the wallpaper light boundary');
+// Shell follows the slideshow GNOME loaded before a time-zone change; the file read here would say 06:00.
+prefs.set_int64('dark-theme-wallpaper-change', start + 75600); prefs.flush();
+assert(dark.subtitle === 'Will turn off automatically at 03:00', 'prefs show the switch time Shell published');
+prefs.set_int64('dark-theme-wallpaper-change', start); prefs.flush();
+assert(dark.subtitle === 'Will turn off automatically at 06:00', 'a published time that has passed falls back to the file');
 prefs.set_string('dark-theme-schedule', 'none'); prefs.flush();
 assert(!dark.subtitle && !schedule.subtitle, 'none disables the wallpaper schedule in prefs');
 darkGroup.emit('destroy');

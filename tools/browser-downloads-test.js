@@ -407,8 +407,10 @@ try {
     equal(firefoxWarnings.length, 2, 'each Firefox sandbox failure warns once while native hosts are set up or removed');
     equal(errors.split('\n').filter(line => line.includes('Injected bind-mount manifest failure')).length, 1,
         'a failed Firefox manifest copy warns once and does not fail setup');
-    equal(errors.split('\n').filter(line => line.includes('Injected unreadable browser setup file')).length, 4,
-        'each failed Firefox or Flatpak Chromium status check warns once');
+    equal(errors.split('\n').filter(line => line.includes('Injected unreadable browser setup file')).length, 5,
+        'each failed Firefox, Flatpak Chromium or Flatpak Edge status check warns once');
+    equal(errors.split('\n').filter(line => line.includes('Could not clean up Flatpak browser integration')).length, 1,
+        'uninstall warns once for the malformed Brave override, then succeeds on retry');
 } finally {
     Gio.Subprocess.new(['rm', '-rf', '--', scratch], Gio.SubprocessFlags.NONE).wait_check(null);
 }

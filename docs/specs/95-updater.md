@@ -350,3 +350,58 @@ never reaches it.
 - **Test:** update-prefs-test: running metadata "1.0 Beta 4", on-disk metadata "1.0 Beta 4.1", on-disk build commit
   differs from the running commit before the page opens → the installed row reads "1.0 Beta 4.1 · <short>" and the
   running row "1.0 Beta 4 · <short>".
+
+## Rev 2 (2026-12-01): check again while an update waits for logout (user request, Beta 4.1.3)
+USER 12-01: "if an update gets installed but is sat on pending log off, allow the user to check for updates again. It
+should apply the new update if the updater finds a newer build." The worker already compares against the on-disk
+`build-info.json`, allows `check` in the `installed` phase and `start` from `available`, and installs over a pending
+build; only `lib/updateView.js` blocks it: `phaseOf` returns `installed` whenever running ≠ disk, so About has no Check
+Now and a newer `available` result never shows.
+
+- `phaseOf`: when running ≠ disk commit, an `available` state whose `target` differs from the disk commit stays
+  `available` (chip "Update", card, About R2, Update/Switch actions as today; "What's new" lists disk → target, which
+  the worker already computes). Any other phase there is `installed` as today. Precedence of the running phases,
+  `failed` and `ready-to-install` is unchanged.
+- Later on that newer offer (`target === update-later`) shows the "Log out to finish" chip and card instead of no
+  chip, because the pending build still needs a logout.
+- About R4 (`installed`): the status row's actions become **Log Out** (primary), then **Check Now**, with `busy`
+  while a check runs (same spinner as R1). A check that finds nothing newer leaves R4 as it is (worker writes
+  `idle`; disk ≠ running still derives `installed`).
+- After the newer update installs, R4 and the chip show `installed` again and "After you log out" names the newer
+  build (Rev 2026-12-01 above).
+- No worker, schema or chip-layout change. The hourly automatic check already runs in this state, so the chip also
+  turns into "Update" on its own when a newer build is published.
+- **Tests** (`tools/update-view-test.js`): running ≠ disk + `available` (target ≠ disk) → chip "Update", About title
+  "Update available"; same with `laterTarget === target` → chip "Log out to finish"; running ≠ disk + `available`
+  with target === disk → `installed`; R4 status actions "Log Out|Check Now" and `busy` follows `checking`; the
+  existing installed/idle assertions keep passing.
+
+## Rev 3 (2026-12-01): Branch falls back to Dev while Developer mode is off (user: "fix the old edge case")
+Rev 2 review found: with `update-channel` = `branch` and Developer mode then turned off, About's Check Now shows
+"Choose an update channel first" and never runs, while the hourly automatic check still uses the hidden branch, and
+R1's channel menu (Stable/Dev only) shows no matching choice.
+
+Rule: **Branch applies only while Developer mode (`extension-guard-developer-mode`) is on. With it off, the effective
+channel is `dev`** (private repo, branch `stable`). The stored `update-channel`/`update-branch` keys are not
+rewritten, so turning Developer mode back on restores Branch.
+
+- Worker `check_target`: only when the channel came from GSettings (no `--channel`), a stored `branch` with Developer
+  mode off becomes `dev` (and the stored branch is ignored). An explicit `--channel branch` is unchanged. In testing,
+  `get_setting` reads the env var `ANDROMEDA_UPDATE_` + the key without its `update-` prefix, uppercased, `-` → `_`
+  (so `ANDROMEDA_UPDATE_EXTENSION_GUARD_DEVELOPER_MODE`); booleans parse `'true'` → True, anything else → the default
+  (False). Outside testing, `gsettings get` as today.
+- Prefs (`lib/updatePreferences.js`): one helper gives the effective channel (`branch` + Developer mode off → `dev`);
+  `_render` passes it as `channel` (Developer mode on + `editBranch` still shows `branch`), and Check Now passes
+  `--channel <effective>` (and `--branch` only when the effective channel is `branch`). Remove the "Choose an update
+  channel first." refusal; keep "Apply the branch name, then Check Now." while a branch edit is open.
+- So R1 shows Dev selected and "· Dev ·" in its subtitle, and the auth row (R6) follows Dev.
+- A check after the fallback may offer a non-ancestor target ("Switch to <short sha>"); installing still needs the
+  user's click.
+- **Tests:** `tools/update-worker-test.py`: settings channel `branch` + branch `release/new` + Developer mode false →
+  `ls-remote` of the dev URL `refs/heads/stable` and state channel `dev`; same with Developer mode true → `release/new`
+  on the dev URL; `--channel branch --branch release/new` with Developer mode false still checks `release/new`.
+  `tools/update-prefs-test.js` (or the existing prefs dispatch test): stored `branch` + Developer mode off → Check Now
+  dispatches `check --channel dev` with no `--branch`, no error; Developer mode on → `--channel branch --branch <b>`.
+- **Known limit (review, accepted):** a Branch offer already found while Developer mode was on stays shown until the
+  next successful Dev check replaces it (within an hour, or Check Now); a failed Dev check (e.g. expired `gh` sign-in)
+  leaves it. Installing it still needs the user's click, and it comes from the same private repo.

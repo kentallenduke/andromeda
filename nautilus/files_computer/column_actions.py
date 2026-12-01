@@ -523,6 +523,16 @@ class ColumnActions:
     @guarded
     def _finish_close(self):
         self.close_idle = 0
+        column, popup = self.popup_column, self.popup
+        if (popup is not None and column is not None and column is self.slot.active
+                and self.slot.selected and self.page.get_mapped()):
+            focus = self.page.get_root().get_focus()
+            if focus is None or focus == popup or focus.is_ancestor(popup):
+                # GTK repairs focus after paint. Restore it while the popup is still attached,
+                # or GTK can focus another column and cancel a deferred menu action.
+                view = column.list_view
+                if not view.get_mapped() or not view.grab_focus():
+                    self.page.grab_focus()
         self.close_popup()
         return GLib.SOURCE_REMOVE
 

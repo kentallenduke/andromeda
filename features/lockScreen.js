@@ -19,6 +19,7 @@ import * as LoginManager from 'resource:///org/gnome/shell/misc/loginManager.js'
 
 import {acquireMediaController, releaseMediaController, MediaCard} from './media.js';
 import {loadWallpaper, resolveWallpaper, wallpaperSlideTimeout} from '../lib/wallpaper.js';
+import {watchStockSlideshow, unwatchStockSlideshow, STOCK_WALLPAPER_URI} from '../lib/wallpaperSlides.js';
 import {supportsDarkText, wallpaperRegion} from './statusBar.js';
 import {makeSwipeDismissable} from './swipeDismiss.js';
 import {removeWallpaperBlur} from '../lib/wallpaperBlur.js';
@@ -198,6 +199,11 @@ function watchLockWallpaper(changed = null) {
     };
     background.connectObject('changed', load, owner);
     iface.connectObject('changed::color-scheme', load, owner);
+    watchStockSlideshow(owner, () => {
+        const dark = iface.get_string('color-scheme') === 'prefer-dark';
+        if (background.get_string(dark ? 'picture-uri-dark' : 'picture-uri') === STOCK_WALLPAPER_URI)
+            load();
+    });
     loginManager.connectObject('prepare-for-sleep', (_manager, suspending) => {
         if (!suspending && slideSource)
             load();
@@ -205,6 +211,7 @@ function watchLockWallpaper(changed = null) {
     load();
     return () => {
         stop();
+        unwatchStockSlideshow(owner);
         for (const object of [background, iface, loginManager])
             object.disconnectObject(owner);
     };

@@ -1,9 +1,11 @@
 // gjs -m tools/dark-theme-test.js — no display, D-Bus or real settings writes.
+import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
-import {desiredDark, nextChange, formatMinute, scheduleSubtitle, wallpaperSubtitle,
+import {desiredDark, nextChange, formatMinute, scheduleSubtitle, wallpaperSubtitle, wallpaperChange, changeSubtitle,
     wallpaperScheduleFile, loadWallpaperSchedule} from '../lib/darkThemeSchedule.js';
-import {slideAt} from '../lib/wallpaperSlides.js';
+import {slideAt, watchStockSlideshow, unwatchStockSlideshow, stockSlideshowChanged,
+    STOCK_WALLPAPER_URI} from '../lib/wallpaperSlides.js';
 import {sunEvents} from '../lib/widgets/skyModel.js';
 import {environment} from './widget-test-utils.js';
 import {Settings, Signals, Saver} from './power-saver-test-utils.js';
@@ -71,13 +73,22 @@ assert(scheduleSubtitle('none', true, 0, 0, '') === null &&
     scheduleSubtitle('custom', false, 1320, 360, '%-I:%M %p', true) === 'Will turn on automatically at 10:00 PM',
     'no schedule subtitle and settings summary');
 const wallpaperStart = GLib.DateTime.new_local(2026, 11, 15, 6, 0, 0).to_unix();
-const xml = text => ({load_contents_async(_cancel, callback) { callback(this, text); },
-    load_contents_finish: result => [true, new TextEncoder().encode(result)]});
-const wallpaperXml = name => xml(`<background>
+let fixtureNumber = 0;
+const xml = text => {
+    const uri = `file:///fixture/slides-${fixtureNumber++}.xml`;
+    const info = new Gio.FileInfo();
+    info.set_size(new TextEncoder().encode(text).length);
+    return {get_uri: () => uri,
+        query_info_async(_attributes, _flags, _priority, _cancel, callback) { callback(this, info); },
+        query_info_finish: result => result,
+        load_contents_async(_cancel, callback) { callback(this, text); },
+        load_contents_finish: result => [true, new TextEncoder().encode(result)]};
+};
+const wallpaperXml = (name, night = 46800) => xml(`<background>
     <starttime><year>2026</year><month>11</month><day>15</day><hour>6</hour><minute>0</minute><second>0</second></starttime>
     <static><duration>18000</duration><file>/${name}-light.png</file></static>
     <transition><duration>21600</duration><from>/${name}-light.png</from><to>/prism-light.png</to></transition>
-    <transition><duration>46800</duration><from>/prism-light.png</from><to>/${name}-dark.png</to></transition>
+    <transition><duration>${night}</duration><from>/prism-light.png</from><to>/${name}-dark.png</to></transition>
 </background>`);
 const wallpaper = await loadWallpaperSchedule(wallpaperXml('ember'));
 const follow = {...solar, wallpaper};
@@ -92,7 +103,7 @@ assert(wallpaperSubtitle(wallpaper, evening - 1, false, '%-I:%M %p') === 'On at 
     wallpaperSubtitle(wallpaper, evening, true, '%H:%M', true) === 'Will turn off automatically at 06:00' &&
     wallpaperSubtitle(wallpaper, evening, false, '%H:%M') === 'On at 17:00', 'wallpaper subtitles including an override');
 const xmlUri = 'file:///fixture/background.xml';
-const replacementUri = 'file:///fixture/replacement.xml';
+const replacementUri = STOCK_WALLPAPER_URI;
 const sourceSettings = new Settings({'picture-uri': xmlUri, 'picture-uri-dark': 'file:///other.xml'});
 assert(wallpaperScheduleFile(sourceSettings) === null, 'separate light and dark URI keys cannot follow the wallpaper');
 sourceSettings.set_string('picture-uri-dark', xmlUri);
@@ -105,7 +116,7 @@ assert(await loadWallpaperSchedule(xml('<background><static><duration>1</duratio
 const e = environment();
 const settings = new Settings({'dark-theme-schedule': 'custom', 'dark-theme-custom-start': 1320,
     'dark-theme-custom-end': 360, 'dark-theme-override': 'off', 'dark-theme-override-until': 1,
-    'dark-theme-power-saver-restore': ''});
+    'dark-theme-wallpaper-change': 0, 'dark-theme-power-saver-restore': ''});
 const desktop = new Settings({'color-scheme': 'default'});
 const shell = new Settings({'enabled-extensions': []});
 const background = new Settings({'picture-uri': '', 'picture-uri-dark': ''});
@@ -140,8 +151,9 @@ const {DarkThemeFeature} = e.load('features/darkTheme.js', 'DarkThemeFeature', {
     Gio: gio, GLib: {...e.bindings.GLib, MAXUINT32: GLib.MAXUINT32, get_real_time: () => now * 1000},
     Main: main, ExtensionState: {ACTIVE: 1},
     desiredDark: (time, options) => desiredDark(time, {...options, timezone: utcZone}),
-    nextChange: (time, options) => nextChange(time, {...options, timezone: utcZone}), scheduleSubtitle, wallpaperSubtitle,
-    slideAt, wallpaperScheduleFile, loadWallpaperSchedule: (file, cancellable) => {
+    nextChange: (time, options) => nextChange(time, {...options, timezone: utcZone}), scheduleSubtitle,
+    wallpaperChange, changeSubtitle, STOCK_WALLPAPER_URI,
+    slideAt, watchStockSlideshow, unwatchStockSlideshow, wallpaperScheduleFile, loadWallpaperSchedule: (file, cancellable) => {
         wallpaperLoading = loadWallpaperSchedule(wallpaperFiles.get(file.get_uri()), cancellable);
         return wallpaperLoading;
     },
@@ -354,9 +366,13 @@ background.set_string('picture-uri', xmlUri);
 background.set_string('picture-uri-dark', xmlUri);
 background.flush();
 const wroteBeforeEnable = desktop.writes.length;
+const published = () => settings.writes.filter(([key]) => key === 'dark-theme-wallpaper-change');
+const publishedBeforeEnable = published().length;
 feature.enable();
 assert(desktop.writes.length === wroteBeforeEnable && !e.timers.size, 'enable waits for the slideshow to load');
 await wallpaperLoading; desktop.flush();
+assert(published().length === publishedBeforeEnable + 1 && published().at(-1)[1] === evening / 1000,
+    'enable publishes the switch time once, after the slideshow has loaded');
 assert(desktop.get_string('color-scheme') === 'default' && saverTile.subtitle === 'On at 17:00' && e.timers.size === 1,
     'the wallpaper applies on enable and schedules the next dark boundary');
 const previousLoad = wallpaperLoading;
@@ -373,6 +389,8 @@ desktop.set_string('color-scheme', 'default'); desktop.flush();
 assert(settings.get_string('dark-theme-override') === 'off' &&
     settings.get_int64('dark-theme-override-until') === morning / 1000 && saverTile.subtitle === 'On at 17:00',
     'manual override expires at the next wallpaper dark-state change');
+assert(settings.get_int64('dark-theme-wallpaper-change') === evening / 1000 + 86400,
+    'the switch time on the tile is published for Preferences');
 const timezoneLoad = wallpaperLoading;
 skyChanged('resume'); e.flushIdle(); desktop.flush();
 assert(desktop.get_string('color-scheme') === 'default' && settings.get_string('dark-theme-override') === 'off',
@@ -393,6 +411,22 @@ assert(feature._options().wallpaper?.slides.at(-1).image === '/replacement-dark.
     desktop.writes.length === writesBeforeSwitch && settings.get_string('dark-theme-override') === 'off' &&
     settings.get_int64('dark-theme-override-until') === morning / 1000 && e.timers.size === 1,
     'switching to a wallpaper in the same dark state keeps the override and does not write the scheme');
+// GNOME loads another edition of the stock calendar whose light fade is an hour later.
+wallpaperFiles.set(replacementUri, wallpaperXml('replacement', 50400));
+stockSlideshowChanged();
+e.tick(300); await wallpaperLoading; desktop.flush();
+assert(desktop.writes.length === writesBeforeSwitch && settings.get_string('dark-theme-override') === 'off' &&
+    settings.get_int64('dark-theme-override-until') === morning / 1000 + 3600 && e.timers.size === 1,
+    'a reloaded stock calendar moves a kept override to its own next dark-state change');
+now = morning + 1500;
+skyChanged('resume'); e.flushIdle(); desktop.flush();
+assert(settings.get_string('dark-theme-override') === 'off' && desktop.get_string('color-scheme') === 'default',
+    'the override does not end at the boundary of the calendar that was replaced');
+wallpaperFiles.set(replacementUri, wallpaperXml('replacement'));
+now = evening + 1500;
+stockSlideshowChanged();
+e.tick(300); await wallpaperLoading; desktop.flush();
+assert(settings.get_int64('dark-theme-override-until') === morning / 1000, 'and moves back with the calendar');
 now = morning + 1500;
 e.tick([...e.timers.values()][0].delay); desktop.flush();
 assert(!settings.get_string('dark-theme-override') && desktop.get_string('color-scheme') === 'default',
@@ -401,8 +435,9 @@ settings.set_string('dark-theme-schedule', 'none'); settings.flush(); desktop.fl
 const noneWrites = desktop.writes.length;
 now = evening + 86400000 + 1500;
 skyChanged('resume'); e.flushIdle(); desktop.flush();
-assert(!saverTile.subtitle && !e.timers.size && desktop.writes.length === noneWrites,
-    'none disables wallpaper-driven writes and the subtitle');
+assert(!saverTile.subtitle && !e.timers.size && desktop.writes.length === noneWrites &&
+    settings.get_int64('dark-theme-wallpaper-change') === 0,
+    'none disables wallpaper-driven writes, the subtitle and the published switch time');
 now = morning + 1500;
 settings.set_string('dark-theme-schedule', 'custom'); settings.flush(); desktop.flush();
 desktop.set_string('color-scheme', 'prefer-dark'); desktop.flush();

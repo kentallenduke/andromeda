@@ -1,7 +1,7 @@
 <background>
-  <!-- Andromeda Prism & Ember: time of day. Slides whose file name ends in -dark are night slides
-       (Andromeda switches the UI to dark for them); the cycle starts at 6:00 local time. -->
-  <starttime><year>2026</year><month>1</month><day>1</day><hour>6</hour><minute>00</minute><second>00</second></starttime>
+  <!-- Prism & Ember's daily template. wallpaper-calendar.py fills in the date and converts
+       the wall-clock durations into elapsed seconds for GNOME. -->
+  <starttime><hour>6</hour><minute>0</minute><second>0</second></starttime>
   <!-- 06:00 morning: fade to Ember light; accent and light UI switch now -->
   <transition type="overlay"><duration>3600.0</duration><from>/usr/share/backgrounds/andromeda/prism-dark.jxl</from><to>/usr/share/backgrounds/andromeda/ember-light.jxl</to></transition>
   <!-- 07:00-11:00 Ember light -->

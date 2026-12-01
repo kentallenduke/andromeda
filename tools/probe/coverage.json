@@ -311,7 +311,8 @@
     },
     "tote": {
       "globs": ["features/tote.js", "lib/toteDownloads.js", "features/quickShare.js",
-                "lib/browserDownloads.js", "lib/browserHost.js", "stash-browser-host.js", "browser/**"],
+                "lib/browserDownloads.js", "lib/browserHost.js", "stash-browser-host.js", "browser/**",
+                "packaging/stash-chrome-policy.json.in"],
       "css": ["andromeda-tote", "andromeda-desk-bin", "chromeos-tote"],
       "steps": ["tote", "toteDownloads", "totePartial"],
       "modes": [],
@@ -473,13 +474,14 @@
       "secs": {"darkTheme": 6, "powerSaver": 4}
     },
     "color": {
-      "globs": ["features/dynamicColor.js", "lib/appWindowShape.js", "tools/probe/probe-ext/appWindowShape.js"],
+      "globs": ["features/dynamicColor.js", "lib/appColors.js", "lib/shellIconTheme.js",
+        "lib/appWindowShape.js", "tools/probe/probe-ext/appWindowShape.js"],
       "css": ["andromeda-menus-dark", "andromeda-menus-light"],
       "steps": ["dynamicColorPerformance", "shadowPerformance", "contrastStyles", "appWindowShape"],
       "modes": [],
       "needs": [],
       "scaled": false,
-      "secs": {"dynamicColorPerformance": 1, "shadowPerformance": 9, "contrastStyles": 6, "appWindowShape": 4}
+      "secs": {"dynamicColorPerformance": 4, "shadowPerformance": 9, "contrastStyles": 6, "appWindowShape": 4}
     },
     "static-popup-colors": {
       "globs": ["lib/shellStyle.js", "lib/unifiedMenus.js", "features/dynamicColor.js", "features/quickSettings.js",
@@ -508,7 +510,9 @@
       "secs": {"wallpaperBlurProbe": 7}
     },
     "wallpaper-schedule": {
-      "globs": [],
+      "globs": ["data/backgrounds/andromeda/andromeda-prism-ember.xml",
+        "data/systemd/andromeda-wallpaper.service.in", "packaging/wallpaper-calendar.py",
+        "lib/wallpaperSlides.js", "lib/stockSlideshow.js", "tools/wallpaper-slides-test.js"],
       "css": ["andromeda-wallpaper-time"],
       "steps": ["timeOfDayWallpaper"],
       "modes": [],

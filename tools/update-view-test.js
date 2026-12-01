@@ -52,6 +52,22 @@ assert(!chip({}, {laterTarget: target}).chip.visible, 'Later hides the matching 
 assert(chip({target: 'c'.repeat(40)}, {laterTarget: target}).chip.visible, 'Later allows a new target');
 assert(chip({phase: 'ready-to-install'}, {laterTarget: target}).chip.visible, 'Later suppression only applies to available');
 assert(about({}, {laterTarget: target})[0].title === 'Update available', 'About still shows a deferred update');
+
+const pendingBuild = 'b'.repeat(40);
+assert(chip({installed: pendingBuild}, {}, pendingBuild).chip.label === 'Update' &&
+    about({installed: pendingBuild}, {}, pendingBuild)[0].title === 'Update available',
+    'A newer update is offered while the installed build waits for logout');
+const deferred = chip({installed: pendingBuild}, {laterTarget: target}, pendingBuild);
+assert(deferred.chip.label === 'Log out to finish' && labels(deferred.card.actions) === 'Later|Log Out',
+    'Deferring a newer update restores the pending logout chip and card');
+assert(chip({}, {}, target).chip.label === 'Log out to finish' && about({}, {}, target)[0].title === 'Update installed',
+    'An available target that matches the disk commit is already installed');
+
+const installed = about({phase: 'installed'}, {}, target)[0];
+assert(labels(installed.actions) === 'Log Out|Check Now' && installed.busy === false,
+    'The installed status offers Log Out and Check Now');
+assert(about({phase: 'installed'}, {checking: true}, target)[0].busy === true,
+    'Checking while an installed update waits for logout shows the spinner');
 assert(chip({phase: 'idle'}, {laterTarget: target}, target).chip.label === 'Log out to finish', 'Derives logout from disk');
 assert(chip({phase: 'installed'}, {laterTarget: target}, target).chip.visible, 'Installed stays visible after Later');
 assert(!chip({phase: 'installed'}).chip.visible, 'New session ignores the old installed record');

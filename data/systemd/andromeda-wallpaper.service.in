@@ -1,0 +1,8 @@
+[Unit]
+Description=Prepare the Andromeda wallpaper for local time
+After=time-set.target
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I @HELPER@ @TEMPLATE@ @WALLPAPER@

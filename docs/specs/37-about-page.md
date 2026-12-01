@@ -242,3 +242,13 @@ a version name, a git tag (Claude adds it after the merge; not part of this comm
   pills (`RELEASE_TAG`) stay as they are.
 - Git tag `v1.0-beta4.1.2` on the stable commit that carries this change.
 - **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 4.1.2`.
+
+## *Rev 11* 1.0 Beta 4.1.3 (user request 2026-12-01)
+
+- **metadata.json:** `"version": 9`, `"version-name": "1.0 Beta 4.1.3"`: the Beta 4.1.2 follow-ups (07 Rev 34 C/G scene picks
+  inside the main-thread budget, probe planner runs the greeter module check, Files Columns Properties race and dock
+  check, 81 DST-correct stock slideshow, 20 fewer Shell restyles per wallpaper change, 19 Rev 14e Settings/About icons
+  untint at once) plus 19 Rev 15 (Sheets glyph), 95 Rev 2-3 (updater Check Now while pending, Branch → Dev fallback),
+  87 Rev 3 (Stash for Flathub browsers and Chrome), and the GnomeWallClock crash fix. The `Beta` pills stay.
+- Git tag `v1.0-beta4.1.3` on the stable commit that carries this change.
+- **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 4.1.3`.
