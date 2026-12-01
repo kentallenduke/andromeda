@@ -48,6 +48,8 @@
 # Use PROBE_SCALE=1.6666667 and SCHEME=prefer-dark for the other variants.
 # PROBE_SCALE=1|1.6666666|2 is passed to probeScale() callers for a temporary DisplayConfig scale.
 # PROBE_MODE=taskbar PROBE_SCALE=1.667 checks the maximized seam and saves taskbar-maximized-seam.png.
+# PROBE_MODE=taskbar-titles MONITOR=2560x1600 checks window labels, grouping, overflow and desk switches
+# with isolated pinnable apps and saves taskbar-rev4-*.png. Use PROBE_SCALE=1, 1.6666667 or 2.
 # PROBE_MODE=fullscreen-guard checks bar slides, overlays, unredirect balance and corner restoration.
 # Run at PROBE_SCALE=1, 1.6666667 and 2 with MONITOR=2560x1600. Add MONITOR2 to check the other output's corners.
 # PROBE_MODE=magic-pointer-activation checks panel glyph pixels in both bar colors;
@@ -64,9 +66,12 @@
 # PROBE_MODE=drawer-motion records five cold/warm opens per input (Super/launcher),
 # closes and gestures at the requested size/refresh (MONITOR also accepts WxH@Hz).
 # PROBE_MODE=motion PROBE_STEPS=drawerOpenTrace adds separate 4x filmstrips.
+# PROBE_MODE=motion PROBE_STEPS=taskbarWindowTitlesMotion MONITOR=2560x1600 checks a 5+5-window desk switch.
 # GDM watches every painted single-user frame from startup through its transitions;
 # use MONITOR=2560x1600 for both 1 and 1.667 (smaller outputs may not offer fractional modes).
 # PROBE_MODE=quick-insert defaults to 2560x1600 at 1.667 for the emoji timing targets.
+# PROBE_MODE=shots PROBE_STEPS=dictationHold,dictationEscape,dictationTap captures both Dictation palettes.
+# Use MONITOR=2560x1600 PROBE_SCALE=1|1.6666667|2 PROBE_TEXT_SCALE=1|1.5.
 # PROBE_MODE=system-tray tests SNI/dbusmenu, watcher coexistence and lifecycle, with light/dark PNGs.
 # PROBE_SETUP_SWEEP=1 runs only setup at scales 1 and 1.667 on 2560x1600; add PROBE_MODE=shots for PNGs.
 # PROBE_MODE=screen-capture checks capture geometry, themes, settings, stock results and lifetime; saves capture-*.png.
@@ -212,6 +217,26 @@ printf 'XDG_DOWNLOAD_DIR="$HOME/Downloads"\n' > "$H/.config/user-dirs.dirs"
 # Fixture directories (GLib.dir_make_tmp) share HOME's filesystem, so trash works wherever <outdir> is.
 ln -s "$EXT" "$H/.local/share/gnome-shell/extensions/andromeda@kent"
 ln -s "$HERE/probe-ext" "$H/.local/share/gnome-shell/extensions/probe@kent"
+if [[ "${PROBE_MODE:-}" == taskbar-titles ||
+      ( "${PROBE_MODE:-}" == motion &&
+        "${PROBE_STEPS:-}" =~ (^|,)[[:space:]]*taskbarWindowTitlesMotion[[:space:]]*(,|$) ) ]]; then
+  # Register before Shell builds its app cache. File monitor delivery inside a
+  # step can miss an entry while Shell is refreshing other fixture apps.
+  # AppFavorites filters desktop entries through should_show().
+  titles_width=${MONITOR:-1366x768}
+  titles_width=${titles_width%%x*}
+  for ((i=-1; i<=titles_width/64+2; i++)); do
+    titles_id="org.gnome.AndromedaWindowTitlesPad$i"
+    if ((i < 0)); then titles_id=org.gnome.AndromedaWindowTitles; fi
+    cat > "$H/.local/share/applications/$titles_id.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Taskbar window titles probe $i
+Exec=/usr/bin/true
+Icon=utilities-terminal
+DESKTOP
+  done
+fi
 if [ "${PROBE_MODE:-}" = redundant-apps ]; then
   cat > "$H/.local/share/applications/org.localsend.localsend_app.desktop" <<'DESKTOP'
 [Desktop Entry]
@@ -394,7 +419,8 @@ POLL=$((LIMIT - 5))
 GREETER_TEST=
 GREETER_DIR="$H/greeter-missing"
 GREETER_LIVE_DIR="$H/greeter-live"
-mkdir -p "$GREETER_LIVE_DIR"
+GREETER_USERS_DIR="$H/greeter-users"
+mkdir -p "$GREETER_LIVE_DIR" "$GREETER_USERS_DIR"
 if [ "${SESSION_MODE:-user}" = gdm ]; then
   GREETER_TEST=1
   if [ "${PROBE_GREETER_ASSETS:-}" = 1 ]; then
@@ -455,12 +481,15 @@ VIRTUAL_MONITORS=(--virtual-monitor "${MONITOR:-1366x768}")
 if [ -n "${MONITOR2:-}" ]; then
   VIRTUAL_MONITORS+=(--virtual-monitor "$MONITOR2")
 fi
+# Dictation probe text; kept in a variable because an apostrophe inside "${VAR-default}" breaks parsing.
+RAMBLER_FAKE_DEFAULT="So let's meet on Thursday."
 env -i HOME="$H" TMPDIR="$H/tmp" XDG_CONFIG_HOME="$H/.config" XDG_DATA_HOME="$H/.local/share" XDG_CACHE_HOME="$H/.cache" \
   "${PROBE_DATA_ENV[@]}" \
   XDG_RUNTIME_DIR="$RT" GSETTINGS_BACKEND=keyfile PATH=/usr/bin:/bin PROBE_OUT="$OUT" PROBE_MODE="$PROBE_MODE" \
   PROBE_SOFTWARE_RENDERER="${PROBE_SOFTWARE_RENDERER:-}" PROBE_COGL_DEBUG="${PROBE_COGL_DEBUG:-}" \
   USER="$USER" LANG=en_US.UTF-8 PROBE_SESSION="${SESSION_MODE:-user}" PROBE_GREETER_THEME="${PROBE_GREETER_THEME:-}" PROBE_LATE_ENABLE="${PROBE_LATE_ENABLE:-}" PROBE_APPS="${PROBE_APPS:-}" PROBE_SCALE="${PROBE_SCALE:-1}" PROBE_CONTINUE="${PROBE_CONTINUE:-}" PROBE_STEPS="${PROBE_STEPS:-}" PROBE_SKIP="${PROBE_SKIP:-}" \
   PROBE_TEXT_SCALE="$PROBE_TEXT_SCALE" \
+  ANDROMEDA_RAMBLER_FAKE="${ANDROMEDA_RAMBLER_FAKE-$RAMBLER_FAKE_DEFAULT}" \
   ANDROMEDA_UNINSTALL_FAKE=1 \
   ANDROMEDA_UPDATE_TESTING=1 ANDROMEDA_UPDATE_FORCE_RECEIVE=1 ANDROMEDA_UPDATE_WORKER=/usr/bin/true \
   ANDROMEDA_UPDATE_STATE_DIR="$H/.local/state/andromeda/update" \
@@ -470,6 +499,7 @@ env -i HOME="$H" TMPDIR="$H/tmp" XDG_CONFIG_HOME="$H/.config" XDG_DATA_HOME="$H/
   PROBE_GJS_PROFILE="${PROBE_GJS_PROFILE:-}" PROBE_MUTTER_PROFILE="${PROBE_MUTTER_PROFILE:-}" PROBE_CAPTURE="$HERE/../perf/capture.py" \
   GDM_GREETER_TEST="$GREETER_TEST" ANDROMEDA_PROBE_GREETER_DIR="$GREETER_DIR" \
   ANDROMEDA_PROBE_GREETER_LIVE_DIR="$GREETER_LIVE_DIR" \
+  ANDROMEDA_PROBE_GREETER_USERS_DIR="$GREETER_USERS_DIR" \
   ANDROMEDA_PROBE_LOCK_GEOMETRY="${ANDROMEDA_PROBE_LOCK_GEOMETRY:-}" \
   "${MONITOR_ENV[@]}" "${SETUP_ENV[@]}" ${PROBE_G_DEBUG:+G_DEBUG="$PROBE_G_DEBUG"} \
   PROBE_GC_PROFILE="${PROBE_GC_PROFILE:-}" \

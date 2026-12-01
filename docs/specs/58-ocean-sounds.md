@@ -597,3 +597,14 @@ no code changes. The Inhale files are in the theme's `accepted/history/*.inhale-
 Battery critical (`battery-caution`) takes round 7's take 1, "Three times": the E5 → C5 call three times instead of
 twice (1.5 s); the old file is `accepted/history/battery-caution.glass-2026-11-29.oga`. In the same review
 the user kept Empty Trash as it is now (freedesktop's paper crumple, spec 58 Rev 13), so the glass-r11 takes stay unused.
+
+## *Rev 15* Screen recording is silent (user, 2026-11-30)
+User: "The screen capture sound still plays when starting a screen recording. Remove those sounds for screen
+recording". Rev 4 played `camera-shutter` (fallback `screen-capture`) on every `screencast-in-progress` change, and
+Rev 12's "Screen recording stays silent" never removed that hook. Stock Shell 51 plays nothing for recordings (its
+two `screen-capture.oga` calls are screenshots only: `captureScreenshot()` and `ScreenshotService._flashAsync`).
+- `features/alertSounds.js` no longer connects to `Main.screenshotUI` at all: the `notify::screencast-in-progress`
+  handler, the `screencast` category in `_allowed`, and the `_cancel('screencast')` calls go.
+- `lib/alertSounds.js` drops the `screencast` kind.
+- Rev 4's `camera-shutter` row no longer applies. Screenshots keep their sound (spec 36's `completion-rotation`
+  override in `features/screenCapture.js` is untouched); `camera-shutter.oga` stays in the bundled theme for apps.

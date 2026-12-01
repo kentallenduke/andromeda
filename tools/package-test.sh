@@ -48,6 +48,21 @@ extension.mkdir(parents=True)
 sound = extension.parents[2] / 'sounds/andromeda-os'
 sound.mkdir(parents=True)
 (sound / '.andromeda-managed').write_text('previous helper copy')
+(sound / 'stale-test.oga').write_text('stale file')
+stereo = temporary / 'sound-stereo'
+stereo.mkdir(mode=0o755)
+(stereo / 'outside-stage.oga').write_text('outside the staging tree')
+(sound / 'stereo').symlink_to(stereo, target_is_directory=True)
+marker = extension / 'sounds/andromeda-os/stereo/trash-empty.disabled'
+marker.parent.mkdir(parents=True)
+marker.write_text('stale mute marker')
+for relative in ('icons/stale-test-symbolic.svg', 'stale-dir/old.js'):
+    stale = extension / relative
+    stale.parent.mkdir()
+    stale.write_text('stale file')
+outside = temporary / 'outside-stage.js'
+outside.write_text('outside the staging tree')
+(extension / 'stale-link.js').symlink_to(outside)
 PY
 if ! meson install -C "$TEMP/build" --destdir "$TEMP/stage" >"$TEMP/install.log" 2>&1; then
     cat "$TEMP/install.log" >&2
@@ -102,8 +117,10 @@ for name in ('AGENTS.md', 'meson.build', 'meson.options', 'cursors', 'build'):
     assert not (extension / name).exists(), name
 hidden = list(extension.rglob('.*'))
 assert not hidden, hidden
-for name in ('README.md', 'LICENSE', 'NOTICE.md', 'gdm-install.sh'):
+for name in ('README.md', 'LICENSE', 'NOTICE.md', 'gdm-install.sh', 'andromeda-rambler.py', 'rambler_cleanup.py',
+             'data/rambler-requirements.txt'):
     assert (extension / name).is_file(), name
+assert (extension / 'data/rambler-requirements.txt').read_bytes() == (source / 'data/rambler-requirements.txt').read_bytes()
 theme = staged(datadir / 'icons/Andromeda')
 if options['cursors'] == 'enabled' or theme.exists():
     for name in ('index.theme', 'cursor.theme'):
@@ -118,6 +135,8 @@ themed = Path('icons/themed/google-photos-symbolic.svg')
 assert (extension / themed).read_bytes() == (source / themed).read_bytes()
 sound_theme = Path('sounds/andromeda-os')
 packaged_sound = staged(datadir / sound_theme)
+assert (packaged_sound / 'stereo').is_symlink()
+assert (temporary / 'sound-stereo/outside-stage.oga').is_file()
 sound_files = tree_files(source / sound_theme)
 muted = {file.name for file in sound_files if file.match('stereo/*.disabled')}
 assert muted
@@ -127,8 +146,67 @@ for relative in sound_files:
     file = source / sound_theme / relative
     assert (extension / sound_theme / relative).read_bytes() == file.read_bytes(), file
     assert (packaged_sound / relative).read_bytes() == file.read_bytes(), file
+for stale in (packaged_sound / 'stale-test.oga',
+              extension / sound_theme / 'stereo/trash-empty.disabled',
+              extension / 'icons/stale-test-symbolic.svg', extension / 'stale-dir',
+              extension / 'stale-link.js'):
+    assert not stale.exists() and not stale.is_symlink(), stale
+assert (temporary / 'outside-stage.js').is_file()
+assert (extension / 'schemas/gschemas.compiled').is_file()
 assert not (packaged_sound / '.andromeda-managed').exists()
 assert not (extension / '.andromeda-admin-copy').exists(), 'Package installs must never claim helper ownership'
+
+override_destination = datadir / 'glib-2.0/schemas/20_andromeda.gschema.override'
+override = staged(override_destination)
+assert override.is_file() and stat.S_IMODE(override.stat().st_mode) == 0o644, override
+assert override.read_bytes() == (
+    b"# Googlebook windows have minimize, maximize and close. A user's own choice still wins.\n"
+    b"[org.gnome.desktop.wm.preferences]\n"
+    b"button-layout='appmenu:minimize,maximize,close'\n"
+), override
+assert not (override.parent / 'gschemas.compiled').exists(), 'DESTDIR must skip system schema compilation'
+print('PASS: DESTDIR stages the system window button override with mode 0644')
+
+stock_schemas = Path('/usr/share/glib-2.0/schemas')
+wm_schema = stock_schemas / 'org.gnome.desktop.wm.preferences.gschema.xml'
+if wm_schema.is_file():
+    schemas = temporary / 'system-schemas'
+    schemas.mkdir()
+    # The stock window preferences schema references the desktop enums.
+    for file in (wm_schema, stock_schemas / 'org.gnome.desktop.enums.xml', override):
+        (schemas / file.name).write_bytes(file.read_bytes())
+    command('glib-compile-schemas', '--strict', '--dry-run', schemas)
+    print('PASS: the override compiles with the stock window preferences schema')
+else:
+    print(f'SKIP: {wm_schema} is absent')
+
+# Exercise the finalizer with only build-info.json missing from the install list.
+build = temporary / 'build'
+install_list = build / 'meson-info/intro-installed.json'
+original_list = install_list.read_text()
+destinations = json.loads(original_list)
+build_info_destination = str(Path(paths['extension']) / 'build-info.json')
+assert build_info_destination in destinations.values()
+assert str(override_destination) in destinations.values()
+stale_file = extension / 'stale-test.js'
+stale_file.write_text('stale file')
+try:
+    install_list.write_text(json.dumps({src: dest for src, dest in destinations.items()
+                                        if dest != build_info_destination}))
+    result = subprocess.run(
+        [sys.executable, '-I', source / 'packaging/compile-schemas.py', 'glib-compile-schemas',
+         paths['extension'], datadir / sound_theme],
+        env={**os.environ, 'DESTDIR': str(stage), 'MESON_BUILD_ROOT': str(build),
+             'MESON_SOURCE_ROOT': str(source)}, capture_output=True, text=True)
+finally:
+    install_list.write_text(original_list)
+assert result.returncode == 0, result.stderr
+assert 'Warning: could not list installed files; stale files kept' in result.stderr, result.stderr
+assert (extension / 'build-info.json').is_file()
+assert stale_file.is_file()
+stale_file.unlink()
+print('PASS: An incomplete Meson install list keeps build-info.json and skips pruning')
+
 for relative in ('stash-browser-host.js', 'lib/browserHost.js', 'browser/stash-sandbox-host.py',
                  'browser/stashbus.py', 'browser/manifest.chromium.json', 'browser/manifest.firefox.json'):
     assert (extension / relative).read_bytes() == (source / relative).read_bytes(), relative
@@ -175,6 +253,8 @@ assert greeter_parent.is_dir() and {child.name for child in greeter_parent.iterd
     {'browser'} if crx.exists() else set())
 assert stat.S_IMODE(greeter_parent.stat().st_mode) == 0o755
 assert stat.S_IMODE(staged('/var/lib/andromeda').stat().st_mode) == 0o755
+users = staged('/var/lib/andromeda/greeter-users')
+assert not users.exists(), 'The helper provisions per-user storage when GDM is configured'
 # RPM installs overlay the live filesystem after Meson's DESTDIR installation.
 # Run its ownership cleanup with system paths expanded into our disposable stage.
 marker = extension / '.andromeda-admin-copy'
@@ -189,7 +269,9 @@ recipe = (source / 'packaging/andromeda.spec').read_text()
 assert 'Recommends:     nautilus-python' in recipe.splitlines()
 assert 'Requires:       python3-gobject' in recipe.splitlines()
 assert 'Requires(postun): firewalld-filesystem' in recipe.splitlines()
-assert '%dir %{_datadir}/andromeda' in recipe.split('\n%files -f browser-files.list\n', 1)[1].splitlines()
+rpm_files = recipe.split('\n%files -f browser-files.list\n', 1)[1].splitlines()
+assert '%dir %{_datadir}/andromeda' in rpm_files
+assert f'%{{_datadir}}/{override_destination.relative_to(datadir)}' in rpm_files
 
 
 def scriptlet(name):
@@ -270,6 +352,7 @@ for relative, directory in tree_entries(source):
     mode = stat.S_IMODE(installed.stat().st_mode)
     expected = 0o755 if directory else 0o644 | ((source / relative).stat().st_mode & 0o111)
     assert mode == expected, (relative, oct(mode), oct(expected))
+print('PASS: Meson prunes stale files and keeps the installed sound directory link, both sound copies, and compiled schemas')
 print('PASS: Meson/RPM adoption clears helper ownership; extension verifies, schemas, hashes and modes match')
 
 policy = staged(datadir / 'polkit-1/actions/io.github.kentallenduke.Andromeda.policy')
@@ -407,10 +490,13 @@ assert admin.PATHS_FILE == helper / 'paths.json'
 assert admin.DEST == Path(paths['extension'])
 assert admin.GREETER_ASSETS == Path('/usr/share/andromeda/greeter')
 assert admin.GREETER_LIVE == Path('/var/lib/andromeda/greeter')
+assert admin.GREETER_USERS == Path('/var/lib/andromeda/greeter-users')
+assert (extension / 'lib/greeterScheme.js').read_bytes() == (source / 'lib/greeterScheme.js').read_bytes()
 schema_inode = (extension / 'schemas/gschemas.compiled').stat().st_ino
 extension_inode = extension.stat().st_ino
 run_command = admin.run_command
 open_directory_path = admin.open_directory_path
+prepare_user_directories = admin.prepare_user_directories
 updates = []
 
 
@@ -440,6 +526,9 @@ with patch.multiple(admin, DEST=extension, DCONF=temporary / 'gdm-dconf',
                     DCONF_PROFILE_PATH=temporary / 'profile/gdm',
                     DCONF_PROFILE_PATHS=(temporary / 'profile/gdm',),
                     GREETER_ASSETS=temporary / 'gdm-assets', GREETER_LIVE=temporary / 'live/greeter',
+                    GREETER_USERS=users,
+                    prepare_user_directories=lambda path, _: prepare_user_directories(path, True),
+                    human_uid_range=lambda: (1000, 60000),
                     GREETER_OPERATION_LOCK=temporary / 'andromeda-greeter.lock',
                     GREETER_MONITORS=temporary / 'live/greeter-monitors', GDM_STATE=temporary / 'gdm-state',
                     WIFI_DIRECT_CLEANUP_PENDING=temporary / 'andromeda-wifi-direct-cleanup-pending',
@@ -450,6 +539,7 @@ with patch.multiple(admin, DEST=extension, DCONF=temporary / 'gdm-dconf',
         patch.object(admin, 'browser_file', side_effect=lambda file, _test_mode: read_browser_file(file, True)), \
         patch.object(admin, 'greeter_data_dirs', return_value=[staged(datadir)]), \
         patch.object(admin, 'greeter_operation_lock'), \
+        patch.object(admin.pwd, 'getpwall', return_value=[SimpleNamespace(pw_uid=1500, pw_gid=1500)]), \
         patch.object(admin, 'open_directory_path',
                      side_effect=lambda path, **kw: open_directory_path(path, test_mode=True,
                                                                        trusted=kw.get('trusted', False))), \
@@ -482,6 +572,7 @@ with patch.multiple(admin, DEST=extension, DCONF=temporary / 'gdm-dconf',
     wifi_rule.write_text(rule)
     assert status()['installed'] and status()['gdmConfigured'] and not status()['helperOwned']
     assert admin.GREETER_LIVE.is_dir() and stat.S_IMODE(admin.GREETER_LIVE.stat().st_mode) == 0o755
+    assert stat.S_IMODE(users.stat().st_mode) == stat.S_IMODE((users / '1500').stat().st_mode) == 0o755
     assert admin.DCONF_LOCKS.read_text().splitlines() == ['/org/gnome/shell/enabled-extensions',
                                                        '/org/gnome/shell/disable-user-extensions',
                                                        '/org/gnome/shell/disabled-extensions']
@@ -490,6 +581,7 @@ with patch.multiple(admin, DEST=extension, DCONF=temporary / 'gdm-dconf',
     assert not admin.DCONF.exists() and not admin.GREETER_ASSETS.exists()
     assert not admin.DCONF_LOCKS.exists()
     assert not admin.GREETER_LIVE.exists()
+    assert not users.exists()
     assert wifi_rule.read_text() == rule
     assert (packaged_sound / 'index.theme').is_file() and not (admin.LOCAL_DATA / sound_theme).exists()
 assert len(updates) == 2

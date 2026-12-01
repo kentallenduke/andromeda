@@ -4,6 +4,8 @@ import GLib from 'gi://GLib';
 import Graphene from 'gi://Graphene';
 
 import {SETTINGS_INDEX} from '../lib/settingsIndex.js';
+import {ICON_SHAPES, iconShapeOutline} from '../lib/iconShapeGeometry.js';
+import {compareNames} from '../lib/drawerLayout.js';
 import {ASSISTANTS} from '../lib/assistants.js';
 import {formatMinute, scheduleSubtitle, wallpaperScheduleFile} from '../lib/darkThemeSchedule.js';
 import {CONNECT_BUS_NAME, CONNECT_OBJECT_PATH, CONNECT_INTERFACE} from '../lib/phoneDevices.js';
@@ -78,7 +80,11 @@ class SwitchRow extends Row {}
 class ExpanderRow extends Row { constructor(props) { super(props); this.enable_expansion = true; } }
 class EntryRow extends Row {}
 class ComboRow extends Row {}
-class ToggleButton extends Node {}
+class ToggleButton extends Node {
+    update_property() {}
+    set_group() {}
+    connect_after(name, callback) { return this.connect(name, callback); }
+}
 class HeaderBar extends Node { pack_end(child) { this.add(child); } }
 class ToolbarView extends Node {
     constructor(props) { super(props); this.add(this.content); }
@@ -104,6 +110,7 @@ const Adw = {PreferencesPage: Node, PreferencesGroup: Node, PreferencesRow: Row,
     ActionRow: Row, SwitchRow, ExpanderRow, EntryRow, ComboRow, Banner: Node, HeaderBar, ToolbarView, NavigationPage};
 const gtk = {Button: Node, Switch: Node, Label: Node, Image: Node, Box: Node, LinkButton: Node, Viewport,
     Scale: Node, Adjustment: Node, GestureClick: Node, ToggleButton, SearchEntry, MenuButton: Node,
+    DrawingArea: class extends Node { set_draw_func() {} }, AccessibleProperty: {LABEL: 0},
     StringList: {new: labels => labels},
     Align: {CENTER: 0}, Orientation: {HORIZONTAL: 0, VERTICAL: 1}, Justification: {CENTER: 0},
     PositionType: {BOTTOM: 0}, CssProvider: class { load_from_string() {} },
@@ -203,7 +210,7 @@ try {
         'adminArgv', 'AdminHelperError', 'adminHelperUpdateNotice', 'CONNECT_BUS_NAME', 'CONNECT_OBJECT_PATH',
         'CONNECT_INTERFACE', 'quickShareWifiOnlyNotice', 'WIFI_DIRECT_TITLE', 'watchWifiDirectAccess',
         'wifiDirectAccessAvailable', 'wifiDirectAllowed', 'wifiDirectGrantPresent', 'wifiDirectCleanupPending', 'readDisplayEdids',
-        'wifiDirectStatus', 'UpdatesPreferences', 'PublishPreferences', 'DEVELOPER_MODE_KEY',
+        'wifiDirectStatus', 'UpdatesPreferences', 'PublishPreferences', 'DEVELOPER_MODE_KEY', 'ICON_SHAPES', 'iconShapeOutline',
         stripImports(read('prefsPages.js')).replace('export class ', 'class ') + '\nreturn PreferencesPages;')(
         Adw, {Display: {get_default: () => ({})}}, gio, glib, {BindingFlags: {SYNC_CREATE: 0}}, gtk,
         {PACKAGE_VERSION: '51'}, () => checks, () => ({}), value => value, () => visionFile, () => '', PhoneDevices, Node,
@@ -212,7 +219,8 @@ try {
         async () => null, CONNECT_BUS_NAME, CONNECT_OBJECT_PATH, CONNECT_INTERFACE, quickShareWifiOnlyNotice,
         'Fast transfers without shared Wi-Fi', () => () => {}, () => true, async () => false,
         () => new Promise(resolve => { finishPermissionCheck = resolve; }), () => false,
-        cancellable => new Promise(resolve => { finishEdidRead = {resolve, cancellable}; }), async () => null, UpdatesPreferences, PublishPreferences, 'extension-guard-developer-mode');
+        cancellable => new Promise(resolve => { finishEdidRead = {resolve, cancellable}; }), async () => null,
+        UpdatesPreferences, PublishPreferences, 'extension-guard-developer-mode', ICON_SHAPES, iconShapeOutline);
     // Prevent administrator helper/subprocess work, while building the actual static rows.
     // GDM's unconfigured path does no IO; boot's helper fails before spawning anything.
     const build = () => {
@@ -225,7 +233,9 @@ try {
         const walk = (widget, page) => {
             // The hidden, untitled login helper warning is a status line, not a setting.
             const statusLine = widget.visible === false && !widget.title;
-            if (widget instanceof Row && widget.name !== 'update-status' && widget.title !== 'Author' && widget.title !== 'Uninstall Andromeda' && !statusLine)
+            // Spec 103 indexes the Dictation group through its switch.
+            if (widget instanceof Row && !['update-status', 'dictation-shortcut'].includes(widget.name) &&
+                widget.title !== 'Author' && !statusLine)
                 rows.push({page, row: widget});
             for (const child of widget.children) walk(child, page);
         };
@@ -250,7 +260,7 @@ try {
     assert(updates.children.map(row => row.title).join('|') ===
         'Andromeda is up to date|Update channel|Check for updates automatically', 'the idle update rows precede Details');
     const rows = collect([...widgets, aboutPage]);
-    assert(rows.find(({row}) => row.title === 'Version').row.subtitle === '1.0 Beta 3',
+    assert(rows.find(({row}) => row.title === 'Version').row.subtitle === '1.0 Beta 4',
         'the About Version row shows the beta version name from metadata');
     nautilusPython = false;
     const withoutPython = build();
@@ -280,9 +290,9 @@ try {
         pixelShift.boundKey === 'burn-in-shift-enabled' && !pixelShift.sensitiveKeys?.length,
     'Pixel shift is a standalone Display switch enabled by default');
     const drawerSource = stripImports(read('features/appDrawer.js'));
-    const matchItems = new Function('GLib',
+    const matchItems = new Function('GLib', 'compareNames',
         drawerSource.slice(drawerSource.indexOf('function normalize('), drawerSource.indexOf('\nfunction label('))
-            .replace(/^export /gm, '') + '\nreturn matchItems;')(GLib);
+            .replace(/^export /gm, '') + '\nreturn matchItems;')(GLib, compareNames);
     for (const [phrase, id] of [
         ['color style', 'color-style'], ['shell color style', 'shell-color-style'],
         ['apps color style', 'apps-color-style'], ['app color style', 'apps-color-style'],
@@ -301,6 +311,7 @@ try {
         ['dark-theme', 'Will turn off automatically at sunrise'],
         ['dark-theme-schedule', 'Uses your location in Weather, or your time zone'],
         ['dark-theme-start-time', ''], ['dark-theme-end-time', ''],
+        ['wiggle-to-start', 'Off while Shake to find cursor is on'],
         ['desktop-folder', '/fixture/Desktop'], ['version', metadata['version-name'] ?? String(metadata.version)],
         ['gnome-shell-version', '51'], ['extension-id', metadata.uuid],
     ]);
@@ -376,17 +387,34 @@ try {
             keys.forEach((key, index) => settings.set_value(key, saved[index]));
             required.push(...keys);
         }
+        if (['wiggle-to-start', 'wiggle-sensitivity'].includes(entry.id)) {
+            const saved = settings.get_user_value('cursor-shake-enabled');
+            settings.set_boolean('cursor-shake-enabled', true);
+            assert(!row.sensitive, `${entry.id} is insensitive while shake is on`);
+            if (entry.id === 'wiggle-to-start')
+                assert(row.subtitle === 'Off while Shake to find cursor is on', 'wiggle explains the disabled switch');
+            settings.set_boolean('cursor-shake-enabled', false);
+            assert(row.sensitive, `${entry.id} becomes sensitive as soon as shake is off`);
+            if (entry.id === 'wiggle-to-start')
+                assert(row.subtitle === '', 'wiggle restores its ordinary subtitle');
+            if (saved)
+                settings.set_value('cursor-shake-enabled', saved);
+            else
+                settings.reset('cursor-shake-enabled');
+            required.push('!cursor-shake-enabled');
+        }
         for (let parent = row.get_parent(); parent; parent = parent.get_parent()) {
             if (parent instanceof ExpanderRow && parent.boundKey)
                 required.push(parent.boundKey);
         }
         for (const requirement of entry.requires ?? []) {
-            const [name, value, extra] = requirement.split('=');
+            const negated = requirement.startsWith('!');
+            const [name, value, extra] = (negated ? requirement.slice(1) : requirement).split('=');
             assert(schema.has_key(name) && extra === undefined, `requirement names an Andromeda key: ${entry.id}/${requirement}`);
             const key = schema.get_key(name);
             assert(value === undefined ? key.get_value_type().dup_string() === 'b'
-                : key.get_value_type().dup_string() === 's' && key.range_check(new GLib.Variant('s', value)),
-            `requirement is a boolean key or a valid string equality: ${entry.id}/${requirement}`);
+                : !negated && key.get_value_type().dup_string() === 's' && key.range_check(new GLib.Variant('s', value)),
+            `requirement is a boolean key, a negated boolean key or a valid string equality: ${entry.id}/${requirement}`);
         }
         assert(JSON.stringify([...(entry.requires ?? [])].sort()) === JSON.stringify(required.sort()),
             `requires matches preferences sensitivity, visibility and parent expanders: ${entry.id}`);
@@ -494,13 +522,23 @@ try {
             `centering clamps to the scroll limit: ${expected}`);
     }
     corners.contentY = 700;
+    const uninstallRow = rows.find(({row}) => row.title === 'Uninstall Andromeda').row;
+    uninstallRow.contentY = 1200;
+    settings.set_string('prefs-initial-page', 'lock-login/uninstall-andromeda');
+    assert(window.selectedPage === 'lock-login' && uninstallRow.get_parent().title === 'Uninstall' && !uninstallRow.focused,
+        'The notification request selects Lock & Login and waits for the Uninstall row');
+    uninstallRow.map();
+    allocate(uninstallRow);
+    assert(uninstallRow.focused && viewports.get('lock-login').vadjustment.value === 1024,
+        'The notification request centers and focuses the Uninstall row');
     const glint = rows.find(({row}) => row.title === 'Use Glint').row;
     const wiggle = rows.find(({row}) => row.title === 'Wiggle to start').row;
     wiggle.contentY = 950;
     glint.enable_expansion = true;
     settings.set_string('prefs-initial-page', 'glint/wiggle-to-start');
     assert(window.selectedPage === 'glint' && glint.expanded, 'already open prefs expands the parent');
-    assert(wiggle.signals.size === 1 && !wiggle.focused, 'already open prefs also waits for mapping');
+    assert([...wiggle.signals.values()].filter(({name}) => name === 'map').length === 1 && !wiggle.focused,
+        'already open prefs also waits for mapping');
     wiggle.map();
     allocate(wiggle);
     assert(wiggle.focused && viewports.get('glint').vadjustment.value === 774 &&

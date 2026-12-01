@@ -78,15 +78,21 @@ const source = read('features/appDrawer.js');
     console.log('app drawer: bars picked above the root and moving sheet PASS');
 }
 {
-    const methods = ['_queueRefresh', '_buildGrid', '_refreshAppData', '_syncAppButton', '_updateScrollSections',
+    const methods = ['_queueRefresh', '_readLayout', '_writeLayout', '_buildGrid', '_syncGridButtons',
+        '_gridButton', '_addGridButton', '_buildMissingGridButtons',
+        '_shouldShowApp', '_visibleApps', '_refreshAppData', '_syncAppButton', '_attachGridButton', '_updateGridLayout', '_updateScrollSections',
+        '_syncKeyboardLayout', '_moveFocusedGridEntry', '_adjacentSlot', '_moveGridEntry',
+        '_changeFolderLayout', '_putInFolder', '_syncFolderDrop',
         '_providerKey', '_reloadProviders'].map(name => source.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]);
     const idles = new Map();
     let idleId = 0;
     const glib = {idle_add(_priority, callback) { idles.set(++idleId, callback); return idleId; },
         source_remove(id) { idles.delete(id); }, get_monotonic_time: () => 0, SOURCE_REMOVE: false, SOURCE_CONTINUE: true};
     let providers = [];
-    const RefreshDrawer = new Function('GLib', 'global', 'compareApps', 'ROW_HEIGHT', 'loadRemoteSearchProviders', 'SETTINGS_ID',
-        `return class {${methods.join('\n')}};`)(glib, {stage: {}},
+    const layoutSource = read('lib/drawerLayout.js').replace(/^export /gm, '');
+    const clutter = {KEY_Right: 'Right', TextDirection: {RTL: 'rtl'}};
+    const RefreshDrawer = new Function('GLib', 'global', 'Clutter', 'compareApps', 'ROW_HEIGHT', 'loadRemoteSearchProviders', 'SETTINGS_ID',
+        `${layoutSource}\nreturn class {${methods.join('\n')}};`)(glib, {stage: {}}, clutter,
         (a, b) => a.get_name().localeCompare(b.get_name()), 108, () => providers);
     const app = (id, name, iconName) => {
         const icon = {name: iconName, equal(other) { return this.name === other.name; }};
@@ -103,11 +109,15 @@ const source = read('features/appDrawer.js');
     const watch = new Function('Shell', 'appIcon', `${identitySource}\nreturn watchAppIdentity;`)(
         {AppSystem: {get_default: () => system}}, info => info.get_icon());
     const drawer = new RefreshDrawer();
-    Object.assign(drawer, {_apps: [], _appButtons: new Map(), _providers: [], _previous: new Map(), _terms: [],
-        _appSystem: system, _parentalControls: {shouldShowApp: () => true}, _themeContext: {scale_factor: 1}, _columns: 6,
+    let storedLayout = '';
+    Object.assign(drawer, {_apps: [], _appButtons: new Map(), _folderButtons: new Map(),
+        _providers: [], _previous: new Map(), _terms: [],
+        _settings: {get_string: () => storedLayout, set_string(_key, value) { storedLayout = value; return true; }},
+        _appSystem: system, _parentalControls: {initialized: true, shouldShowApp: () => true},
+        _themeContext: {scale_factor: 1}, _columns: 6,
         _providerResults: new Map(), _panelKeywords: new Map(), _indexApps() {},
         _grid: {layout_manager: {attach() {}, get_child_meta: () => ({set_property() {}})}},
-        _cellWidth: () => 96, _queueLayout() {},
+        _cellWidth: () => 96, _queueLayout() {}, _syncRecentRow() {}, _syncOpenFolder() {},
         _createAppButton(info) {
             const label = {text: info.get_name()};
             const icon = {gicon: info.get_icon()};
@@ -175,8 +185,47 @@ const source = read('features/appDrawer.js');
     refresh();
     assert.equal(drawer._providers[0], providers[0]);
     assert.equal(requeries, 4, 'a changed provider endpoint still requeries');
+
+    let dismissals = 0;
+    drawer._sortSnackbar = {dismiss() { dismissals++; }};
+    installed = [neighbor];
+    refresh();
+    assert.deepEqual(JSON.parse(storedLayout), [{app: neighbor.get_id()}], 'automatic pruning writes the surviving apps');
+    assert.equal(dismissals, 0, 'automatic pruning keeps Sort Undo available');
+    drawer._writeLayout([{app: added.get_id()}, {app: neighbor.get_id()}]);
+    assert.equal(dismissals, 1, 'a user layout write dismisses Sort Undo');
+
+    const extra = app('extra.desktop', 'Extra', 'extra-icon');
+    const ids = [added, neighbor, original, extra].map(info => info.get_id());
+    const [first, sourceId, targetId, last] = ids;
+    const topLevel = app => ({app});
+    const folder = {folder: 'folder-1', name: '', apps: [targetId, last]};
+    installed = [added, neighbor, original, extra];
+    storedLayout = JSON.stringify([topLevel(sourceId), topLevel(first), folder]);
+    drawer._grid.get_text_direction = () => 'ltr';
+    drawer._fastScroller = {stop() {}, queueSync() {}};
+    drawer._createFolderButton = entry => ({folderId: entry.folder, _folderEntry: entry, cancelDrag() {}, destroy() {}});
+    drawer._syncFolderButton = (button, entry) => { button._folderEntry = entry; };
+    let revealed, opened;
+    drawer._queueMoveFocus = focused => { revealed = focused; };
+    drawer._openFolder = entry => { opened = entry; };
+    refresh();
+
+    storedLayout = JSON.stringify(ids.map(topLevel));
+    drawer._queueRefresh();
+    drawer._moveFocusedGridEntry(neighborButton, clutter.KEY_Right, false);
+    assert.deepEqual(JSON.parse(storedLayout), [first, targetId, sourceId, last].map(topLevel),
+        'Ctrl+Right uses the focused app’s slot in the external layout before the refresh runs');
+    assert.equal(revealed, neighborButton);
+    assert(drawer._gridBuildId && !drawer._appButtons.has(targetId), 'the keyboard move keeps missing cells in the idle build');
+
+    drawer._moveFocusedGridEntry(neighborButton, clutter.KEY_Right, true);
+    assert.deepEqual(opened?.apps, [last, sourceId], 'Ctrl+Shift+Right groups with the neighbor even before its cell is built');
+    refresh();
+    assert.deepEqual(drawer._gridEntries, [topLevel(first), topLevel(targetId), opened],
+        'the pending refresh preserves the keyboard changes');
 }
-console.log('app drawer: installed-change actor reuse, app addition/removal and provider requery PASS');
+console.log('app drawer: installed-change actor reuse, provider requery and keyboard moves during refresh PASS');
 // Result rows also host the settings switches/choice pills. Odd line and row
 // heights must not put either text label on a half pixel.
 {
@@ -214,8 +263,10 @@ console.log('app drawer: installed-change actor reuse, app addition/removal and 
     }
 }
 const methods = ['toggle', 'open', 'close', 'disable', '_prepareOpen', '_onGrabRevoked', '_setWindowsHiddenFromPick', '_releaseGrab',
-    '_capturedEvent', '_setLauncherMonitor', '_hide', '_stopAnimation', '_animate', '_setOpenProgress', 'endGesture',
-    '_handleEvent', '_handlePress', '_cancelHandleDrag', '_clipSheet', '_setSheetTranslation', '_setGestureProgress', '_prepareSurface', '_finishSurfaceWarm', '_releaseSurface', '_waitForPaint']
+    '_capturedEvent', '_destroyGridMenu', '_setLauncherMonitor', '_hide', '_restorePickAfterDragClose', '_endGridDrag',
+    '_cancelMoveFocus', '_stopAnimation', '_animate', '_setOpenProgress', 'endGesture',
+    '_handleEvent', '_handlePress', '_cancelHandleDrag', '_clipSheet', '_setSheetTranslation', '_setGestureProgress',
+    '_prepareSurface', '_finishSurfaceWarm', '_releaseSurface', '_waitForPaint', '_cancelRecentMotion', 'syncStacking']
     .map(name => source.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]).join('\n');
 const {cubicBezier} = new Function(`${read('lib/easing.js').replace(/^import .*;\n/gm, '').replace(/^export /gm, '')}\nreturn {cubicBezier};`)();
 const curves = source.slice(source.indexOf('const standard ='), source.indexOf('// Clutter smooth-scroll'));
@@ -310,9 +361,11 @@ const shell = {ActionMode: {NORMAL: 1}, util_set_hidden_from_pick(group, hidden)
 const shellGlobal = {stage, compositor, display: {disconnectObject},
     window_group: windowGroups[0], top_window_group: windowGroups[1]};
 const tokens = {STANDARD: [0.2, 0, 0, 1], EMPHASIZED_ACCELERATE: [0.3, 0, 0.8, 0.15]};
+const atk = {StateType: {HORIZONTAL: 1}};
+const gobject = {BindingFlags: {SYNC_CREATE: 2}};
 const Drawer = new Function('St', 'Clutter', 'Meta', 'GLib', 'global', 'Main', 'motionTime', 'adjustAnimationTime',
     'cubicBezier', 'STANDARD', 'EMPHASIZED_ACCELERATE', 'setTimelineBezier', 'EMPHASIZED_DECELERATE', 'Shell', 'topBarActor',
-    'disconnectShellStyle', 'flushPendingMenus', 'BoxPointer', 'PanelMenu',
+    'disconnectShellStyle', 'flushPendingMenus', 'BoxPointer', 'PanelMenu', 'GObject',
     `${curves}\nreturn class {${methods}};`)(st, cl, {LaterType: {BEFORE_REDRAW: 0}}, {
         timeout_add(_priority, delay, callback) {
             assert.equal(delay, 250);
@@ -324,7 +377,7 @@ const Drawer = new Function('St', 'Clutter', 'Meta', 'GLib', 'global', 'Main', '
     shellGlobal, main, Math.round,
     ms => ms * settings.slow_down_factor, cubicBezier, tokens.STANDARD, tokens.EMPHASIZED_ACCELERATE,
     (timeline, ...curve) => { timeline.curve = curve; }, [0.05, 0.7, 0.1, 1], shell, topBarActor, () => {}, () => {},
-    BoxPointer, {Button: PanelMenuButton});
+    BoxPointer, {Button: PanelMenuButton}, gobject);
 const paint = () => { for (const call of [...paints.values()]) call(); };
 const redraw = () => { for (const [id, call] of [...laters]) { laters.delete(id); call(); } };
 function drawer(progress = 1) {
@@ -336,7 +389,8 @@ function drawer(progress = 1) {
         _panel: {opacity: 255}, _sheetMotion: {translation_y: (1 - progress) * 800},
         _scrim: {opacity: Math.round(progress * 255)},
         _actor: {visible: true, hide() { this.visible = false; }}, _previous: new Set(),
-        _wheelScroll: {stop() {}}, _fastScroller: {stop() {}}, _cancelHandleDrag() {}, _closeMenu() {}, _cancelSearch() {},
+        _wheelScroll: {stop() {}}, _fastScroller: {stop() {}}, _browse: {remove_transition() {}},
+        _cancelHandleDrag() {}, _closeMenu() {}, _closeFolder() {}, _destroyClosingFolder() {}, _cancelSearch() {},
         _cancelResultsRender() {}, _cancelResultReveal() {}, _stopSearchAnimation() {}, _clipSheet() {},
         _prepareOpen() { this.isOpen = true; this._actor.visible = true; return true; }});
     return d;
@@ -409,17 +463,115 @@ settings.slow_down_factor = 1;
         for (const name of ['_appInfoMonitor', '_settings', '_backgroundGroup', '_themeContext', '_appSystem',
             '_searchSettings', '_parentalControls', '_clearIcon', '_handleBand'])
             d[name] = {disconnectObject};
-        for (const name of ['_panelKeywords', '_appButtons', '_backgroundActors', '_providerResults', '_resultRows',
+        for (const name of ['_panelKeywords', '_appButtons', '_folderButtons', '_appsById', '_backgroundActors', '_providerResults', '_resultRows',
             '_resultSections', '_foreignSettings'])
             d[name] = new Map();
         d._entry.clutter_text = {disconnectObject};
-        d._resultButtons = [];
+        d._grid = {};
+        d._panel.disconnectObject = disconnectObject;
+        d._recentButtons = d._resultButtons = [];
         d._searchDataCancellable = {cancel() {}};
         d._webSuggestionsClient = {destroy() {}};
-        for (const actor of [d._actor, d._wheelScroll, d._fastScroller])
-            Object.assign(actor, {destroy() {}, disconnectObject});
+        d._dictionary = {trim() {}, destroy() {}};
+        for (const actor of [d._actor, d._wheelScroll, d._fastScroller]) {
+            actor.destroy ??= () => {};
+            actor.disconnectObject ??= disconnectObject;
+        }
+        d._scrim.destroy ??= () => {};
         d.disable();
     };
+
+    {
+        class Widget extends Actor {
+            visible = true;
+            add_child(actor) { actor.parent = this; }
+            add_accessible_state() {}
+            setPassThrough() {}
+            show() { this.visible = true; this.syncVisible?.(); }
+            hide() { this.visible = false; this.syncVisible?.(); }
+            bind_property(property, target, targetProperty, flags) {
+                assert.equal(property, 'visible');
+                assert.equal(flags, gobject.BindingFlags.SYNC_CREATE);
+                this.syncVisible = () => { target[targetProperty] = this.visible; };
+                this.syncVisible();
+            }
+            destroy() {
+                uiGroup.remove_child(this);
+                this.destroyed = true;
+            }
+        }
+
+        const bottom = new Widget(), side = new Widget(), shield = new Widget(), previews = new Widget();
+        const children = [topBar];
+        const next = actor => children[children.indexOf(actor) + 1];
+        Object.assign(uiGroup, {
+            add_child(actor) { children.push(actor); actor.parent = this; },
+            remove_child(actor) {
+                assert.equal(actor.get_parent(), this);
+                children.splice(children.indexOf(actor), 1);
+                actor.parent = null;
+            },
+            set_child_below_sibling(actor, sibling) {
+                assert.equal(sibling.get_parent(), this);
+                this.remove_child(actor);
+                children.splice(children.indexOf(sibling), 0, actor);
+                actor.parent = this;
+            },
+        });
+        for (const actor of [side, bottom, shield, previews])
+            uiGroup.add_child(actor);
+        Object.assign(main.layoutManager, {monitors: [{index: 0}, {index: 1}], screenShieldGroup: shield});
+
+        const bars = [bottom, side];
+        const d = drawer();
+        delete d._prepareOpen;
+        Object.assign(d, {isOpen: false, _monitorIndex: 0, _actor: new Widget(),
+            _entry: {get_text: () => '', grab_key_focus() {}}, _scroll: {vadjustment: {}},
+            _animate() {}, _syncSearchState() {}, _position() {},
+            _taskbar: {getBarActor: index => bars[index], getPreviewsActor: () => previews,
+                hideTooltip() {}, closeMenus() {}, setLauncherHandler() {}, setLauncherExpanded() {}, syncVisibility() {}}});
+        d._actor.hide();
+        const start = source.indexOf('        this._scrim = new St.Widget');
+        const end = source.indexOf('        // Translate a parent', start);
+        new Function('St', 'Atk', 'Shell', 'Main', 'GObject', source.slice(start, end))
+            .call(d, {Widget}, atk, shell, main, gobject);
+        uiGroup.add_child(d._actor);
+        const scrim = d._scrim;
+        d.syncStacking();
+        assert.equal(scrim.get_parent(), uiGroup);
+        assert.equal(next(scrim), bottom, 'the scrim is directly below the bottom bar');
+        assert.equal(next(d._actor), shield, 'the drawer root stays just below the shield');
+        assert.equal(next(shield), previews, 'the previews stay above the drawer');
+        assert(scrim.hidden && !scrim.reactive && !scrim.visible);
+
+        d.open();
+        assert(scrim.visible);
+        bottom.destroy();
+        bars[0] = new Widget();
+        uiGroup.add_child(bars[0]);
+        uiGroup.set_child_below_sibling(bars[0], shield);
+        d.syncStacking();
+        assert.equal(next(scrim), bars[0], 'the scrim follows the rebuilt bar');
+        d.close(false);
+        assert(!scrim.visible);
+
+        d.open(null, 1);
+        assert(scrim.visible);
+        assert.equal(next(topBar), scrim, 'the scrim dims the top bar below a side rail');
+        assert.equal(next(scrim), side, 'opening on another monitor restacks the scrim below its rail');
+
+        bars[1] = new Widget();
+        d.syncStacking();
+        assert.equal(next(scrim), d._actor, 'a detached bar falls back to the drawer root');
+        bars[1] = null;
+        d.syncStacking();
+        assert.equal(next(scrim), d._actor, 'a missing bar falls back to the drawer root');
+        disable(d);
+        assert(scrim.destroyed && !scrim.visible);
+        assert.equal(scrim.get_parent(), null);
+        assert.equal(d._scrim, null);
+        console.log('app drawer: scrim stacking, monitor changes, visibility and teardown PASS');
+    }
 
     const baseline = unredirectHolds;
     const d = open();

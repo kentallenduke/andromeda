@@ -1,4 +1,4 @@
-// Display-free checks for spec 101's approved B2, V1 and H1 motion.
+// Display-free checks for spec 101's approved B2, V1 and H5 motion.
 import Cairo from 'cairo';
 import GLib from 'gi://GLib';
 import Rsvg from 'gi://Rsvg?version=2.0';
@@ -118,10 +118,80 @@ function slashedSvg(svg, name, fraction) {
     });
 }
 
+function checkHeadphoneSpring() {
+    const motion = new HeadphoneMotion('audio-headphones-symbolic');
+    const start = {level: 0.3, muted: false};
+    for (const direction of [1, -1]) {
+        motion.snap(start);
+        motion.setTarget({...start, level: start.level + direction * 0.054});
+        assert(!motion.advance(0), `no thump below the step threshold in direction ${direction}`);
+        motion.setTarget({...start, level: start.level + direction * 0.055});
+        assert(motion.advance(0), `thump fires at ${direction * 0.055}`);
+        assert(motion._flex.x === 0 && motion._flex.vel > 0, 'a thump adds velocity without jumping');
+    }
+    for (const direction of [1, -1]) {
+        motion.snap(start);
+        motion.setTarget({level: start.level + direction * 0.2, muted: true});
+        assert(motion._flex.x === 0 && motion._flex.vel === 0, `no thump while muted in direction ${direction}`);
+    }
+    motion.snap(start);
+    motion.setTarget({...start, level: 0.004});
+    assert(motion.advance(16) && motion._flex.x === 0, 'near-silent level draws only the slash');
+    motion.setTarget({...start, level: 0.059});
+    assert(motion._flex.vel > 0, 'near-silent level resets the step baseline');
+
+    for (const level of [0.1, 0.5, 1]) {
+        motion.snap({...start, level: level - 0.06});
+        motion.setTarget({...start, level});
+        let peak = 0, low = 0;
+        for (let ms = 0; ms < 1500 && motion.advance(4); ms += 4) {
+            peak = Math.max(peak, motion._flex.x);
+            low = Math.min(low, motion._flex.x);
+        }
+        const strength = 0.015 + 0.2 * level ** 2;
+        assert(Math.abs(peak - strength) <= 0.05 * strength, `peak ${peak} is within 5% of ${strength} at ${level}`);
+        if (level === 0.1)
+            assert(low >= -0.005, 'quiet thump has no visible rebound');
+        if (level === 1)
+            assert(low < -0.005, 'loud thump rebounds');
+    }
+
+    const loud = {...start, level: 1};
+    const beforeLoud = {...start, level: 0.94};
+    motion.snap(beforeLoud);
+    motion.setTarget(loud);
+    motion.advance(30);
+    const normalFlex = motion._flex.x;
+    motion.snap(beforeLoud);
+    motion.setTarget(loud, ms => 2 * ms);
+    motion.advance(60);
+    assert(Math.abs(motion._flex.x - normalFlex) < 0.05 * normalFlex, 'spring honors adjusted time');
+    motion.setTarget(beforeLoud, () => 0);
+    assert(!motion.advance(0) && motion._flex.x === 0, 'zero animation time snaps an active spring');
+
+    let peak = 0;
+    for (let i = 0; i < 10; i++) {
+        // Rebase silently between hits so every impulse is fired at full volume.
+        motion.setTarget({...beforeLoud, muted: true});
+        motion.setTarget(loud);
+        for (let ms = 0; ms < 30; ms++) {
+            motion.advance(1);
+            peak = Math.max(peak, motion._flex.x);
+            assert(motion._flex.x >= -0.15, 'stacked thumps stay above the lower flex bound');
+            if (motion._flex.x === 0.35)
+                assert(motion._flex.vel <= 0, 'upper flex bound clears outward velocity');
+        }
+    }
+    assert(peak === 0.35, 'ten rapid thumps peak at the upper flex bound');
+    assert(!motion.advance(1470), 'stacked thumps stop within 1.5 s of the last hit');
+    assert(motion._flex.x === 0 && motion._flex.vel === 0, 'settled thumps reset to exact rest');
+}
+
 function checkHeadphones() {
+    checkHeadphoneSpring();
     const tolerance = {mean: 0.5, peak: 20};
     for (const name of ['audio-headphones-symbolic', 'audio-headset-symbolic']) {
-        assert(isHeadphoneIcon(name) && volumeState(name) === -1, `${name} selects H1`);
+        assert(isHeadphoneIcon(name) && volumeState(name) === -1, `${name} selects H5`);
         const motion = new HeadphoneMotion(name);
         const svg = Rsvg.Handle.new_from_file(`${DEVICES}/${name}.svg`);
         const start = {level: 0.3, muted: false};
@@ -132,25 +202,20 @@ function checkHeadphones() {
         compare(frame(motion), rest, `${name} rest matches Adwaita`, tolerance);
         compare(frame(motion, true), frame(motion), `${name} mirrors in RTL`, {...tolerance, mirror: true});
 
-        motion.setTarget({...start, level: start.level + 0.054});
-        assert(!motion.advance(0), `${name} waits below the thump threshold`);
-        motion.setTarget({...start, level: start.level + 0.055});
-        assert(motion.advance(0), `${name} thumps at +0.055`);
-        compare(frame(motion), rest, `${name} starts the thump at rest`, tolerance);
-        assert(motion.advance(120), `${name} is at peak thump halfway through`);
-        const peak = raster(cr => {
+        motion.setTarget({...start, level: 0.5});
+        assert(motion.advance(32), `${name} is flexing after a step`);
+        const f = motion._flex.x;
+        const flexed = raster(cr => {
             cr.translate(SIZE / 2, 9 * SIZE / 16);
-            cr.scale(1.1, 0.96);
+            cr.scale(1 + f, 1 - 0.45 * f);
             cr.translate(-SIZE / 2, -9 * SIZE / 16);
             renderSvg(cr, svg, name);
         });
-        compare(frame(motion), peak, `${name} stretches about (8, 9)`, tolerance);
-        assert(!motion.advance(120), `${name} finishes the thump at 240 ms`);
-        motion.setTarget(start);
-        assert(!motion.advance(0), `${name} does not thump on a fall`);
-        motion.setTarget({...start, level: start.level + 0.055});
-        assert(motion.advance(0), `${name} thumps from the lower level after a fall`);
+        compare(frame(motion), flexed, `${name} stretches about (8, 9)`, tolerance);
+        compare(frame(motion, true), frame(motion), `${name} flex mirrors in RTL`, {...tolerance, mirror: true});
         motion.snap(start);
+        assert(!motion.advance(0), `${name} snap stops an active spring`);
+        compare(frame(motion), rest, `${name} snap restores the Adwaita rest frame`, tolerance);
 
         motion.setTarget(muted);
         assert(motion.advance(120), `${name} mute slash is in flight at 120 ms`);
@@ -166,15 +231,16 @@ function checkHeadphones() {
             {...tolerance, mean: 1, mirror: true});
         motion.setTarget({...muted, level: 1});
         assert(!motion.advance(0), `${name} does not thump while muted`);
-        motion.setTarget(start);
+        motion.setTarget({...start, level: 1});
         assert(motion.advance(120), `${name} slash animates on unmute`);
+        assert(motion._flex.x === 0, `${name} unmute uses the level set while muted`);
         motion.snap(muted);
         assert(!motion.advance(0), `${name} snap stops active motion`);
         compare(frame(motion), mutedRest, `${name} snap paints the muted rest immediately`, tolerance);
         motion.snap({level: 0, muted: false});
         compare(frame(motion), mutedRest, `${name} shows the slash at zero level`, tolerance);
     }
-    print('PASS: Adwaita headphone and headset rests, thump threshold, mute slash, snap and RTL');
+    print('PASS: Adwaita headphone and headset rests, bass punch spring, mute slash, snap and RTL');
 }
 
 function unrotatedSun(level) {

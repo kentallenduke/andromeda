@@ -227,8 +227,10 @@ const method = (file, name, extra = {}) => {
         ...Object.values(api), St, ...Object.values(extra));
 };
 const appMenu = new Widget(), phoneMenu = new Widget(), overflowMenu = new Widget(), overflowAppMenu = new Widget();
+const allButtons = read('features/taskbar.js').match(/^    \*_allButtons\([\s\S]*?^    }/m)[0];
 const bar = Object.assign(new Widget(), {_phoneMenu: {actor: phoneMenu}, _overflowMenu: {actor: overflowMenu},
     buttons: new Map([['app', {_menu: {actor: appMenu}}]]),
+    _allButtons: new Function(`return {${allButtons}};`)()._allButtons, _windowButtons: new Map(),
     _overflowButtons: new Map([['app', {_menu: {actor: overflowAppMenu}}]])});
 const taskbar = {_bars: [bar], _tooltip: new Widget(), _previews: new Widget()};
 const drawer = {_panel: new Widget(), _scrim: new Widget(), _menuButton: {_menu: {actor: new Widget()}}};

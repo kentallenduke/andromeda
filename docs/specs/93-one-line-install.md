@@ -76,12 +76,9 @@ settings removed by a drop-in, the same binary accepts calls; without the drop-i
   update replaces the sandboxed daemon without a logout. The Shell still retries only at the next login, which the
   closing "Log out and back in" already covers.
 
-**2. Windows had no minimize or maximize button.** GNOME's default `button-layout` is `appmenu:close`; Googlebook
-windows have minimize, maximize and close. The extension never touches `button-layout` (spec 82), so the installer sets it
-once: after "Enabling Andromeda", if the key has no user value and is writable (`tools/button-layout-unset.js`, GSettings
-`get_user_value`; `dconf read` can't tell a system dconf default from a user choice), run `gsettings set org.gnome.desktop.wm.preferences button-layout 'appmenu:minimize,maximize,close'`
-and print one line saying so. A layout the user already set is left alone; if the check fails, skip it with a note. Uninstall
-doesn't revert it: it's an ordinary user preference by then. `--dry-run` prints the command as it does every other one.
+**2. Windows had no minimize or maximize button.** The one-line installer originally set `button-layout` when the
+installing account had no user value and the key was writable. [Rev 6](#rev-6-2026-11-30-minimize-maximize-and-close-by-default-on-every-install)
+replaces that installer step with a system default. Values written by the earlier installer remain user preferences.
 
 ## 2026-11-29 — Updater checkout path
 
@@ -174,3 +171,77 @@ User: "This package should be installed by default whenever andromeda installs."
   adds `sudo dnf install python3-openvino   # optional: on-device vision for Magic Pointer and Glint`.
 - `packaging/andromeda.spec` doesn't change (the `Recommends` is already there).
 - Check: `bash install.sh --dry-run` prints both `dnf install` commands. `bash -n install.sh`, the unit tests and lint pass.
+
+## Rev 5 (2026-11-30): an update removes files the new build no longer installs
+
+After the Beta 3 install, uninstalling an app played only the notification sound, not the trash sound from spec 78 Rev 3.
+That revision turned the sound on by deleting the mute marker `sounds/andromeda-os/stereo/trash-empty.disabled`. But
+`meson install` only adds and overwrites files and never deletes them, so the marker from the earlier install stayed in
+`/usr/share/sounds/andromeda-os/stereo/` and in the extension's own `sounds/` copy, and libcanberra kept reporting
+"Sound disabled". The extension directory also kept a stale `icons/andromeda-keep-display-on-symbolic.svg`. Any file
+removed from the repo stays installed the same way, including mute markers, CSS, JS and schemas (a stale
+`.gschema.xml` would even be compiled).
+
+- **`packaging/compile-schemas.py`** (the install script that already finalizes both trees) prunes stale files
+  **before** it compiles the schemas. The expected set is the union of:
+  1. every destination in `$MESON_BUILD_ROOT/meson-info/intro-installed.json` (covers the generated files Meson
+     installs into the extension directory: `build-info.json`, `paths.json`, `gdm-helper-path`, ...), and
+  2. the source manifest from `packaging/extension-files.py` run on `$MESON_SOURCE_ROOT` (import or run it with the same
+     `python3 -I` as meson.build; no new traversal code): every `file` entry under the extension directory, and every
+     `sound` entry also under the data directory (the theme argument minus its trailing `sounds/andromeda-os`).
+  Part 2 is required, not optional: both intro JSON files are keyed by **source** path, so a sound file that
+  meson.build installs twice (extension copy and `/usr/share/sounds` copy) is listed only once, under the
+  `/usr/share/sounds` destination. Pruning from the JSON alone would delete the extension's whole `sounds/` copy.
+  It walks the two trees it already gets as arguments, the extension directory and the `sounds/andromeda-os` theme
+  directory, both under `$DESTDIR`, and uses paths without `$DESTDIR` to identify stale regular files and symlinks.
+  It deletes regular files outside the expected set, then removes the directories the walk emptied, bottom-up,
+  except the two roots and any directory the manifest lists as a `directory` entry.
+  - Safety check: if the expected set lacks `<extension>/metadata.json`, `<extension>/extension.js`,
+    `<extension>/build-info.json` or `<theme>/index.theme`, or either source is missing or unreadable, print
+    `Warning: could not list installed files; stale files kept` to stderr and skip the pruning; the install still succeeds.
+  - Kept even though Meson doesn't list them: `schemas/gschemas.compiled` (compiled right after) and the two helper
+    markers the script already deletes (`.andromeda-admin-copy`, `.andromeda-managed`).
+  - Pruning never traverses symlinks. It keeps links at expected paths or above an expected path or manifest
+    directory and unlinks the rest.
+  - It never touches anything outside those two trees.
+  - Print one line per removed file (`Removed stale <path>`), so a dry install log shows what changed.
+- An RPM build installs into an empty buildroot, so the prune finds nothing there; RPM upgrades already remove files
+  the new package lacks. `install.sh`, the updater's `install-update` and the uninstall path don't change: uninstall
+  reads Meson's install log, and pruned files are no longer installed.
+- **Test, `tools/package-test.sh`:** before the first `meson install`, the existing "previous helper installation"
+  block plants a stale file in each sound theme copy, `icons/stale-test-symbolic.svg`, `stale-dir/old.js`, and
+  `stale-link.js`, which points outside the stage. It also links the shared theme's `stereo` directory outside the
+  stage. After install, check that the stale entries are gone, both link targets survive, the `stereo` link and
+  both sound copies remain, and `schemas/gschemas.compiled` exists. Rerun the finalizer with `build-info.json`
+  omitted from the Meson list and check that it warns and keeps both `build-info.json` and a stale file.
+- Check: `tools/package-test.sh`, `tools/run-unit-tests.sh && tools/lint.sh`.
+
+## Rev 6 (2026-11-30): minimize, maximize and close by default on every install
+
+Rev 1 item 2 set `button-layout` only from `install.sh`, only for the user who ran it, and only when the key had no
+user value. RPM installs, plain `meson install`, the updater and every other account on the machine still got GNOME's
+`appmenu:close` (the laptop showed it on 11-30). Replace the per-user write with a system default:
+
+- **New file `data/glib-2.0/20_andromeda.gschema.override`:**
+  ```
+  # Googlebook windows have minimize, maximize and close. A user's own choice still wins.
+  [org.gnome.desktop.wm.preferences]
+  button-layout='appmenu:minimize,maximize,close'
+  ```
+  The `20_` prefix sorts after Fedora's `00_`/`10_` overrides. No `:GNOME-Classic` group (Classic already sets the same).
+- **meson.build** installs it into `datadir / 'glib-2.0/schemas'` (mode 0644) and recompiles that directory after
+  install, skipped when `DESTDIR` is set (RPM builds; Fedora's glib2 file trigger recompiles on install and erase).
+  Use `gnome.post_install(glib_compile_schemas: true)` if it fits the existing install scripts; otherwise an
+  `add_install_script(..., skip_if_destdir: true)` running `glib-compile-schemas` on the system schema directory.
+  A failed compile prints a warning and doesn't fail the install.
+- **packaging/andromeda.spec** lists `%{_datadir}/glib-2.0/schemas/20_andromeda.gschema.override` in `%files`.
+- **install.sh:** remove `set_button_layout`, its call, and `tools/button-layout-unset.js`. A value the installer
+  wrote earlier stays: it's an ordinary user preference by now.
+- **Uninstall:** wherever Andromeda's own uninstall removes Meson-installed system files, the override goes too and
+  the system schema directory is recompiled afterwards (non-fatal). If that path doesn't remove Meson's system files,
+  leave it alone and say so in the report; RPM erase already handles it.
+- The extension still never reads or writes `button-layout` (spec 82); a user value always wins over the override.
+- **Test, `tools/package-test.sh`:** the staged override exists with mode 0644 and exactly those contents, and
+  `glib-compile-schemas --strict --dry-run` on a temp dir holding the stock `org.gnome.desktop.wm.preferences`
+  schema (copy it from `/usr/share/glib-2.0/schemas`, skip with a note if absent) plus the override succeeds.
+- Check: `tools/package-test.sh`, `tools/run-unit-tests.sh && tools/lint.sh`.

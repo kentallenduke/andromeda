@@ -21,9 +21,11 @@ Spec 42 (2026-11-12) replaces the stock workspace switcher dots with a sheet of 
 
 Specs 43–45 (Voice, Local AI, Local AI actions) were removed on 2026-11-13; see `docs/postmortems/voice.md`.
 
+Spec 103 (2026-11-30) adds Dictation (code name Rambler, after Gboard's feature on the Googlebook): hold Super+D, speak, let go, and rule-cleaned on-device Whisper text is typed into the focused field. Dictation ships as Experimental and off by default in 1.0 Beta 4. The gate for 1.0 is based on real use.
+
 Spec 48 (2026-11-13) adds two toy widgets in a new Toys group: a red Bouncy ball that bounces over the whole desktop with real physics (gravity, restitution, spin, throws, ball-to-ball collisions) and stops animating at rest, and Eyes that follow the pointer through mutter's cursor tracker, never by polling. Check: `gjs -m tools/toys-test.js`.
 
-Spec 39 (2026-11-12) adds the phone pill after the launcher and a phone panel, backed by a bundled copy of GSConnect's daemon (KDE Connect protocol) under our own app ID.
+Spec 39 (2026-11-12) adds the phone pill after the launcher and a phone panel, backed by a bundled copy of GSConnect's daemon (KDE Connect protocol) under our own app ID. Section O (2026-11-30): a new phone notification fills the pill with its checked accent color for 1.2 s (150 ms in, 450 ms out) under spec 91's buzz and spec 85's glow.
 
 Specs 51–53 (2026-11-13) let other developers add desktop widgets without running code in the Shell: 51 is a declarative layout format rendered by Andromeda, local widget folders (with optional commands) and Install/Remove in the widget panel; 52 lets apps ship widgets in their .desktop file and push updates over D-Bus; 53 is the developer kit (docs, JSON schema, `andromeda-widget validate/pack/new`, live preview).
 
@@ -38,6 +40,8 @@ Spec 64 (2026-11-15) restores apps on sign-in like ChromeOS (Ask every time by d
 Spec 62 (Bubbles toy widget) was removed on 2026-11-16 at the user's request.
 
 Spec 86 (App bubbles) was merged and then removed on 2026-11-27 at the user's request (too much cross-cutting cost for what it added over minimize and Quick Switch); the whole merge was reverted, Glint answers included. The Mutter relayout gotcha it found stays in AGENTS.md.
+
+Spec 106 (2026-11-30) puts a dictionary in drawer search: an answer card from a bundled, offline Open English WordNet 2025 (`data/dictionary/oewn-2025.bin`, one file, read lazily and async) for "what is X", "define X" and similar, and for a lone word that matches no app or setting. Key `drawer-dictionary`. Check: `gjs -m tools/dictionary-test.js`.
 
 Spec 87 (2026-11-28) shows downloads in Stash while they run, with a progress bar per row and a ring on the top bar button: Swoop Share receives (A), browser downloads through the Andromeda Downloads extension for the Chromium family and Firefox plus a native messaging host (B), and partial files in Downloads when no extension is installed (C).
 
@@ -65,7 +69,7 @@ Spec 79 (2026-11-21) requires GDM: the RPM requires `gdm`, and in a session that
 
 Spec 81 (2026-11-21) follows time-of-day slideshow wallpapers like ChromeOS's Chromebook Plus ones: dynamic color, the lock screen and the top bar sample the slideshow's current image (the fade's target from the moment a fade starts), and while both background keys point at a slideshow with light and dark images the dark theme follows it at once instead of spec 66's schedule. Fixes the wallpaper blur's GnomeBG slideshow constructor (`file`, not `filename`). Check: `gjs -m tools/wallpaper-slides-test.js`.
 
-Spec 82 (2026-11-22) gives GTK 4 (libadwaita) and GTK 3 apps Googlebook window shapes through the app-theming `gtk.css` blocks: 16 px corners (GTK 3: top only), a 42 px title bar, 32 px pill and circle header buttons, and window buttons as a 32 px circle in a 48 px slot. No app icon: `button-layout` is never touched. Key `app-window-shape` (row Googlebook windows), active only with Color apps. The app-name chip, its menu and the centered title can't be changed from CSS and are not attempted.
+Spec 82 (2026-11-22) gives GTK 4 (libadwaita) and GTK 3 apps Googlebook window shapes through the app-theming `gtk.css` blocks: 16 px corners (GTK 3: top only), a 42 px title bar, 32 px pill and circle header buttons, and window buttons as a 32 px circle in a 48 px slot. The extension leaves `button-layout` to GNOME. [Spec 93 Rev 6](93-one-line-install.md#rev-6-2026-11-30-minimize-maximize-and-close-by-default-on-every-install) sets the system default at install time. Key `app-window-shape` (row Googlebook windows), active only with Color apps. The app-name chip, its menu and the centered title can't be changed from CSS and are not attempted.
 
 [Spec 83](83-public-release.md) (2026-11-25) records the public release changes to source code, artwork, documentation, credits and licensing, and adds the public-source lint guard.
 
@@ -91,6 +95,10 @@ Spec 82 (2026-11-22) gives GTK 4 (libadwaita) and GTK 3 apps Googlebook window s
 
 [Spec 101](101-slider-icon-motion.md) (2026-11-29) animates the volume and brightness slider icons in the OSD and Quick Settings: the sun turns half a turn from 0 to 100% and its rays shrink to dots as you dim (B2), and the speaker's waves grow in and fade out between the stock icons while the mute X draws in (V1), ported 1:1 from the approved preview; no key, always on. Rev 1: the headphone and headset icons thump outward at each volume step up and draw a slash on mute (H1).
 
+[Spec 102](102-icon-shapes.md) (2026-11-30) lets the plate behind app icons take one of five shapes, picked like the Pixel's Shape tab: Circle (default), Square, 4-sided cookie, 7-sided cookie and Arch, on the desktop, taskbar, app drawer and widget picker, with themed icons too. Cookies are drawn as cached physical-px masks; "full" icons sit on the shaped plate outside Circle. Key `app-icon-shape`, row "Icon shape"; the circles switch becomes "App icon backgrounds".
+
+[Spec 104](104-shake-to-find-cursor.md) (2026-11-30) adds KDE-style shake to find cursor: shaking the pointer hides the real cursor and draws a copy that grows to 2x, then up to 3x while the shake continues, and eases back 500 ms after it stops. Session and lock screen; skipped in fullscreen and while Zoom or Glint is open. Key `cursor-shake-enabled` (row on the Glint page) is on by default unless the user chose Allow on Glint setup's wiggle screen; while it is on, Glint's Wiggle to start is off.
+
 Spec 29 (first-run setup) covers `tools/andromeda-test`, a fake setup flow that changes nothing, and since Rev 2 the real setup and its gate in Andromeda.
 
 **Mockups:** https://claude.ai/artifact/8J96nafY5NJpp9pD7WoDZE (one board per spec; the board
@@ -101,6 +109,8 @@ Specs document Andromeda's visible behavior. They cite only public sources (AOSP
 GNOME, Material, public videos and help pages); never a local copy of a proprietary system image.
 
 **Public names (2026-11-09):** the user-visible names are Glint (Magic Pointer), Stash (Tote) and Drop-in (Quick Insert). Older specs and internal identifiers (file names, settings keys, the D-Bus name, CSS classes) keep the old names.
+
+[Spec 105](105-screen-keyboard-theme.md) (2026-11-30) restyles the stock on-screen keyboard in Andromeda's colors, like Android's Material You keyboard: a surfaceContainer panel docked with 28 px top corners, light letter keys, secondaryContainer function keys (Enter included), primary for Shift/Caps Lock on, 12 px key corners, regular-weight labels; suggestions strip, accent popup and emoji panel too. Session, lock and login screens; no key. Swipe typing is not part of it.
 
 ## Workflow (per spec)
 
@@ -288,3 +298,5 @@ These saved values are state, not settings, and keep their empty defaults: `magi
 
 The one exception, by the user's decision: `drawer-web-suggestions` stays default `false`, so web suggestions stay opt-in through the drawer's prompt, as spec 10 says.
 
+
+Spec 38 Rev 4 (2026-11-30) adds an opt-in Windows 11 mode to the taskbar (defaults keep the Googlebook look): "Center taskbar items" off lines the apps up from the left (top of a side bar) and opens the drawer above the launcher; "Show window titles" gives one button per window with its title on a bottom bar, falling back to one icon per app, then overflow, when they don't fit.

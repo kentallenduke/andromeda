@@ -2,6 +2,7 @@ import Atk from 'gi://Atk';
 import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
+import Pango from 'gi://Pango';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -15,17 +16,19 @@ const TIMEOUT = 6000;
 
 export const DesktopSnackbar = GObject.registerClass(
 class DesktopSnackbar extends St.BoxLayout {
-    _init(text, action, onDismiss) {
+    _init(text, action, onDismiss, {persistent = false} = {}) {
         super._init({style_class: 'andromeda-desktop-snackbar', reactive: true,
             opacity: 0});
         this.add_accessible_state(Atk.StateType.HORIZONTAL);
         this._action = action;
         this._onDismiss = onDismiss;
+        this._persistent = persistent;
         this._timer = 0;
         this._filter = null;
         this._closed = false;
-        this.add_child(new St.Label({text, style_class: 'andromeda-desktop-snackbar-label',
-            y_align: Clutter.ActorAlign.CENTER, x_expand: true}));
+        const message = new St.Label({text, style_class: 'andromeda-desktop-snackbar-label',
+            y_align: Clutter.ActorAlign.CENTER, x_expand: true});
+        this.add_child(message);
         if (action) {
             this._button = new St.Button({label: 'Undo', can_focus: true,
                 style_class: 'andromeda-desktop-snackbar-action', y_align: Clutter.ActorAlign.CENTER});
@@ -35,9 +38,20 @@ class DesktopSnackbar extends St.BoxLayout {
                 const callback = this._action;
                 // Capture the request before dismissal commits it. Never grab window focus.
                 callback?.();
-                this.dismiss();
+                if (!this._closed)
+                    this.dismiss();
             }, this);
             this.add_child(this._button);
+        }
+        if (persistent) {
+            message.clutter_text.set({line_wrap: true, line_wrap_mode: Pango.WrapMode.WORD_CHAR,
+                ellipsize: Pango.EllipsizeMode.NONE});
+            this.set_offscreen_redirect(Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY);
+            this._closeButton = new St.Button({can_focus: true, accessible_name: 'Close',
+                style_class: 'andromeda-desktop-snackbar-action', y_align: Clutter.ActorAlign.CENTER,
+                child: new St.Icon({icon_name: 'window-close-symbolic', style: 'icon-size: 16px;'})});
+            this._closeButton.connectObject('clicked', () => this.dismiss(), this);
+            this.add_child(this._closeButton);
         }
         this.connect('destroy', () => {
             this._closed = this._destroyed = true;
@@ -50,21 +64,15 @@ class DesktopSnackbar extends St.BoxLayout {
     open(area, scale) {
         Main.layoutManager.uiGroup.add_child(this);
         global.focus_manager.add_group(this);
-        // Compose widthIn bounds the surface after its outer 8 dp window inset.
-        // Here the surface lives directly in uiGroup; center it within the monitor margins.
-        const maxWidth = Math.max(0, Math.min(504 * scale, area.width - 12 * scale));
-        const minWidth = Math.max(0, Math.min(504 * scale, area.width - 144 * scale));
-        const width = Math.min(maxWidth, Math.max(minWidth, this._naturalWidth()));
-        const height = 48 * scale;
-        const x = area.x + (area.width - width) / 2;
-        const y = area.y + area.height - (30 * scale) - height;
-        this.set_position(x, y);
-        this.set_size(width, height);
+        const {x, y, width, height} = this.reposition(area, scale);
         // Pivot/scale updates can force allocation. Set them only on stage.
         this.set_pivot_point(0.5, 1);
         this.set_scale(0.9, 0.9);
         // Compose: height/2 radius, 3 dp elevation.
         addSoftShadow(this, {radius: 24, layers: [{x: 0, y: 3, blur: 6, alpha: 0.25}]});
+        this._animate(true);
+        if (this._persistent)
+            return;
         // A null-stage filter also sees presses over Wayland clients. Never consume them
         // (nor a child St.Button's ClickGesture), and never read/force allocation here.
         this._filter = Clutter.Event.add_filter(null, event => {
@@ -75,12 +83,26 @@ class DesktopSnackbar extends St.BoxLayout {
             }
             return Clutter.EVENT_PROPAGATE;
         });
-        this._animate(true);
         this._timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, TIMEOUT, () => {
             this._timer = 0;
             this.dismiss();
             return GLib.SOURCE_REMOVE;
         });
+    }
+
+    reposition(area, scale) {
+        // Compose widthIn bounds the surface after its outer 8 dp window inset.
+        // Here the surface lives directly in uiGroup; center it within the monitor margins.
+        const maxWidth = Math.max(0, Math.min(504 * scale, area.width - 12 * scale));
+        const minWidth = Math.max(0, Math.min(504 * scale, area.width - 144 * scale));
+        const round = this._persistent ? Math.round : value => value;
+        const width = round(Math.min(maxWidth, Math.max(minWidth, this._naturalWidth())));
+        const height = this._persistent ? this._heightForWidth(width, scale) : 48 * scale;
+        const x = round(area.x + (area.width - width) / 2);
+        const y = round(area.y + area.height - 30 * scale - height);
+        this.set_position(x, y);
+        this.set_size(width, height);
+        return {x, y, width, height};
     }
 
     // The bar's natural width, read from its children. Reading the bar's own size request
@@ -95,8 +117,15 @@ class DesktopSnackbar extends St.BoxLayout {
         return this.get_theme_node().adjust_preferred_width(natural, natural)[1];
     }
 
+    _heightForWidth(width, scale) {
+        const node = this.get_theme_node();
+        const [, height] = this.layout_manager.get_preferred_height(this, node.adjust_for_width(width));
+        return Math.ceil(Math.max(48 * scale, node.adjust_preferred_height(height, height)[1]));
+    }
+
     _animate(entering) {
-        const base = St.Settings.get().enable_animations ? (entering ? 200 : 100) : 0;
+        const duration = entering || this._persistent ? 200 : 100;
+        const base = St.Settings.get().enable_animations ? duration : 0;
         // Spec 33 keeps the source fade duration and uses an M3 curve.
         easeActor(this, {opacity: entering ? 255 : 0, duration: base},
             entering ? STANDARD_DECELERATE : STANDARD_ACCELERATE);
@@ -137,6 +166,8 @@ class DesktopSnackbar extends St.BoxLayout {
         this.reactive = false;
         if (this._button)
             this._button.reactive = this._button.can_focus = false;
+        if (this._closeButton)
+            this._closeButton.reactive = this._closeButton.can_focus = false;
         this._animate(false);
     }
 });

@@ -20,7 +20,7 @@ export async function taskbarIconMotionProbe(ext, check, {featureReady, taskbarI
     const saved = new Map();
     const save = (object, key) => saved.set(key, [object, object.get_user_value(key)]);
     for (const key of ['taskbar-enabled', 'taskbar-always-show', 'taskbar-position',
-        'app-drawer-enabled', 'drawer-web-suggestions-asked', 'phone-enabled'])
+        'app-drawer-enabled', 'drawer-web-suggestions-asked', 'phone-enabled', 'animation-scale'])
         save(settings, key);
     save(iface, 'color-scheme');
     save(iface, 'enable-animations');
@@ -49,7 +49,9 @@ export async function taskbarIconMotionProbe(ext, check, {featureReady, taskbarI
     };
     const expectBuzz = (bar, label, trigger, duringMotion) =>
         expectMotion(label, bar._phoneMotion, bar._phoneGlyph, 'note', trigger, () => bar._phoneIcon === 'phone', duringMotion);
-    const glowHidden = glow => !glow.visible && glow.opacity === 0 && !glow.get_transition('opacity');
+    const effectHidden = actor => !actor.visible && actor.opacity === 0 && !actor.get_transition('opacity');
+    const alertClass = 'andromeda-taskbar-phone-alert';
+    const partialOpacity = opacity => opacity > 0 && opacity < 255;
     const glowUnclipped = glow => {
         for (let actor = glow; actor && actor !== global.stage; actor = actor.get_parent()) {
             if (actor.has_clip || actor.clip_to_allocation)
@@ -70,6 +72,7 @@ export async function taskbarIconMotionProbe(ext, check, {featureReady, taskbarI
         a11y.set_boolean('high-contrast', false);
         a11y.set_string('reduced-motion', 'no-preference');
         iface.set_boolean('enable-animations', true);
+        settings.set_double('animation-scale', 1);
         notifications.set_boolean('show-banners', true);
         const scale = Number(GLib.getenv('PROBE_SCALE') || 1);
         if (scale !== 1)
@@ -111,6 +114,7 @@ export async function taskbarIconMotionProbe(ext, check, {featureReady, taskbarI
         const buzzReady = () => GLib.get_monotonic_time() - original._notifications._lastBuzz >= 1500 * 1000;
         const primary = () => taskbar._bars.find(bar => bar.monitorIndex === Main.layoutManager.primaryIndex);
         for (const [edge, scheme] of [['bottom', 'prefer-dark'], ['left', 'prefer-light']]) {
+            a11y.set_boolean('high-contrast', false);
             settings.set_string('taskbar-position', edge);
             iface.set_string('color-scheme', scheme);
             await until(`${edge} pills mapped`, () => primary()?._edgeName === edge &&
@@ -127,6 +131,15 @@ export async function taskbarIconMotionProbe(ext, check, {featureReady, taskbarI
             await until(`${edge} initial icons at rest`, () => bar._phoneIcon === 'phone' && !bar._phoneMotion._timeline);
             await paintFrame();
 
+            const stack = bar.phone.child;
+            const pill = stack.get_last_child();
+            const backgroundColor = actor => actor.get_theme_node().get_background_color().to_string();
+            const glyphColor = () => bar._phoneGlyph.get_theme_node().get_foreground_color().to_string();
+            const phoneColors = () => ({
+                fill: backgroundColor(pill),
+                glyph: glyphColor(),
+            });
+            let checkedColors;
             for (const [name, button, area, glyph, isOpen] of [
                 ['drawer', bar.launcher, bar._launcherMotion, bar._launcherGlyph, () => drawer.isOpen],
                 ['phone panel', bar.phone, bar._phoneMotion, bar._phoneGlyph, () => fixture.panelOpen],
@@ -134,6 +147,8 @@ export async function taskbarIconMotionProbe(ext, check, {featureReady, taskbarI
                 for (const key of ['open', 'close']) {
                     await expectMotion(`${edge} ${name} ${key}`, area, glyph, key, () => click(button),
                         () => button.checked === (key === 'open') && isOpen() === button.checked);
+                    if (button === bar.phone && key === 'open')
+                        checkedColors = phoneColors();
                 }
             }
 
@@ -144,53 +159,137 @@ export async function taskbarIconMotionProbe(ext, check, {featureReady, taskbarI
             }
 
             const glow = bar._phoneGlow;
-            check(`taskbar icon motion: ${edge} glow starts hidden`, glowHidden(glow));
+            const fill = bar._phoneAlertFill;
+            const hasAlertGlyph = () => bar.phone.has_style_class_name(alertClass);
+            const alertClear = () => effectHidden(fill) && !hasAlertGlyph();
+            check(`taskbar icon motion: ${edge} glow starts hidden`, effectHidden(glow));
+            check(`taskbar icon motion: ${edge} fill starts hidden`, alertClear());
             await until(`${edge} phone buzz ready`, buzzReady);
             let arrival;
             const arrivalAge = () => (GLib.get_monotonic_time() - arrival) / 1000;
-            await expectBuzz(bar, `${edge} notification buzz`, () => {
-                arrival = GLib.get_monotonic_time();
-                postPhoneNotification(edge);
-                check(`taskbar icon motion: ${edge} glow starts with the buzz`,
-                    glow.visible && Boolean(glow.get_transition('opacity')));
-            }, async () => {
-                check(`taskbar icon motion: ${edge} glow opacity is non-zero within 300 ms`,
-                    await poll(() => glow.opacity > 0, Math.max(1, 300 - arrivalAge())) && arrivalAge() <= 300);
-                const stack = bar.phone.child;
-                const pill = stack.get_last_child();
-                const {x1, y1, x2, y2} = glow.allocation;
-                const box = pill.allocation;
-                const uiScale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-                const [width, height] = edge === 'bottom' ? [48, 40] : [40, 48];
-                check(`taskbar icon motion: ${edge} glow matches the pill at UI scale ${uiScale}`,
-                    x2 - x1 === width * uiScale && y2 - y1 === height * uiScale &&
-                    x1 === box.x1 && x2 === box.x2 && y1 === box.y1 && y2 === box.y2);
-                check(`taskbar icon motion: ${edge} glow sits below the pill without clipping`,
-                    stack.get_first_child() === glow && pill.has_style_class_name('andromeda-taskbar-phone-pill') &&
-                    glowUnclipped(glow));
+            let glowHiddenAt;
+            const glowHiddenId = glow.connect('notify::visible', () => {
+                if (!glow.visible)
+                    glowHiddenAt ??= GLib.get_monotonic_time();
             });
-            check(`taskbar icon motion: ${edge} glow is hidden by 1.5 s`,
-                await poll(() => glowHidden(glow), Math.max(1, 1500 - arrivalAge())) && arrivalAge() <= 1500);
-        }
+            // The glyph switches back when the fade is halfway: record the fill's opacity at that moment.
+            let glyphClearedOpacity;
+            const glyphClearedId = bar.phone.connect('notify::style-class', () => {
+                if (arrival !== undefined && !hasAlertGlyph() && fill.visible)
+                    glyphClearedOpacity ??= fill.opacity;
+            });
+            try {
+                await expectBuzz(bar, `${edge} notification buzz`, () => {
+                    arrival = GLib.get_monotonic_time();
+                    postPhoneNotification(edge);
+                    check(`taskbar icon motion: ${edge} glow starts with the buzz`,
+                        glow.visible && Boolean(glow.get_transition('opacity')));
+                }, async () => {
+                    check(`taskbar icon motion: ${edge} phone fill starts within 300 ms`,
+                        await poll(() => fill.visible && fill.opacity > 0 && hasAlertGlyph(), Math.max(1, 300 - arrivalAge())) &&
+                        arrivalAge() <= 300);
+                    check(`taskbar icon motion: ${edge} glow opacity is non-zero within 300 ms`,
+                        await poll(() => glow.opacity > 0, Math.max(1, 300 - arrivalAge())) && arrivalAge() <= 300);
+                    const {x1, y1, x2, y2} = glow.allocation;
+                    const box = pill.allocation;
+                    const uiScale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+                    const [width, height] = edge === 'bottom' ? [48, 40] : [40, 48];
+                    check(`taskbar icon motion: ${edge} glow matches the pill at UI scale ${uiScale}`,
+                        x2 - x1 === width * uiScale && y2 - y1 === height * uiScale &&
+                        x1 === box.x1 && x2 === box.x2 && y1 === box.y1 && y2 === box.y2);
+                    check(`taskbar icon motion: ${edge} glow sits below the pill without clipping`,
+                        stack.get_first_child() === glow && pill.has_style_class_name('andromeda-taskbar-phone-pill') &&
+                        glowUnclipped(glow));
+                    const face = fill.get_parent();
+                    const fillBox = fill.allocation;
+                    check(`taskbar icon motion: ${edge} fill covers the pill face below the glyph at UI scale ${uiScale}`,
+                        face === pill.child && face.get_first_child() === fill && fillBox.x1 === 0 && fillBox.y1 === 0 &&
+                        fillBox.x2 === width * uiScale && fillBox.y2 === height * uiScale);
+                    await poll(() => arrivalAge() >= 600);
+                    const alertColors = {fill: backgroundColor(fill), glyph: glyphColor()};
+                    check(`taskbar icon motion: ${edge} phone fill and glyph match the checked colors during the hold`,
+                        fill.visible && fill.opacity === 255 && hasAlertGlyph() && !bar.phone.checked &&
+                        !bar.launcher.has_style_class_name(alertClass) && alertColors.fill === checkedColors.fill &&
+                        alertColors.glyph === checkedColors.glyph, {alertColors, checkedColors, opacity: fill.opacity});
+                });
+                await poll(() => arrivalAge() >= 1300);
+                const earlyOpacity = fill.opacity;
+                await poll(() => arrivalAge() >= 1450);
+                const lateOpacity = fill.opacity;
+                check(`taskbar icon motion: ${edge} fill opacity falls throughout the fade`,
+                    partialOpacity(earlyOpacity) && partialOpacity(lateOpacity) && lateOpacity < earlyOpacity,
+                    {earlyOpacity, lateOpacity});
+                const hid = await poll(() => glowHiddenAt !== undefined, Math.max(1, 1500 - arrivalAge()));
+                const glowHideMs = hid ? (glowHiddenAt - arrival) / 1000 : null;
+                check(`taskbar icon motion: ${edge} glow is hidden by 1.5 s`,
+                    glowHideMs !== null && glowHideMs <= 1500 && effectHidden(glow), {glowHideMs});
+                await poll(() => glyphClearedOpacity !== undefined || !fill.visible, Math.max(1, 2000 - arrivalAge()));
+                // Frame steps near the midpoint are ~0.07 of the fade at 60 Hz; allow slow headless frames.
+                check(`taskbar icon motion: ${edge} glyph switches back when the fade is halfway`,
+                    glyphClearedOpacity !== undefined && glyphClearedOpacity >= 48 && glyphClearedOpacity <= 160,
+                    {glyphClearedOpacity});
+            } finally {
+                glow.disconnect(glowHiddenId);
+                bar.phone.disconnect(glyphClearedId);
+            }
+            check(`taskbar icon motion: ${edge} phone fill returns to rest by 2 s`,
+                await poll(alertClear, Math.max(1, 2000 - arrivalAge())) && arrivalAge() <= 2000);
 
-        a11y.set_boolean('high-contrast', true);
-        await until('High Contrast on', () => st.high_contrast);
-        await dynamicColor()?.whenIdle();
-        await motionPreferenceSettled(ext);
-        await until('High Contrast phone buzz ready',
-            () => primary()?.phone.mapped && primary()._phoneIcon === 'phone' && buzzReady());
-        const bar = primary();
-        const glow = bar._phoneGlow;
-        let stayedHidden = glowHidden(glow);
-        const trackGlow = () => { stayedHidden &&= !glow.visible && glow.opacity === 0; };
-        const visibleId = glow.connect('notify::visible', trackGlow);
-        const opacityId = glow.connect('notify::opacity', trackGlow);
-        try {
-            await expectBuzz(bar, 'High Contrast notification buzz', () => postPhoneNotification('high-contrast'));
-            check('taskbar icon motion: High Contrast buzz keeps the glow hidden', stayedHidden && glowHidden(glow));
-        } finally {
-            glow.disconnect(visibleId);
-            glow.disconnect(opacityId);
+            await until(`${edge} phone buzz ready for the re-buzz check`, buzzReady);
+            await expectBuzz(bar, `${edge} notification buzz before re-buzz`, () => postPhoneNotification(`${edge}-first`));
+            check(`taskbar icon motion: ${edge} phone can buzz again during the fade`,
+                await poll(() => buzzReady() && fill.visible && partialOpacity(fill.opacity)));
+            const before = fill.opacity;
+            let afterPost;
+            let nextOpacity = before;
+            // Capture the first changed frame even if the next paint takes a while.
+            const rebuzzId = fill.connect('notify::opacity', () => {
+                if (nextOpacity === before)
+                    nextOpacity = fill.opacity;
+            });
+            try {
+                await expectBuzz(bar, `${edge} notification re-buzz during fade`, () => {
+                    postPhoneNotification(`${edge}-second`);
+                    afterPost = fill.opacity;
+                });
+                check(`taskbar icon motion: ${edge} re-buzz eases up from the current fill opacity`,
+                    afterPost === before && nextOpacity > before && nextOpacity < 255, {before, afterPost, nextOpacity});
+            } finally {
+                fill.disconnect(rebuzzId);
+            }
+
+            const holding = fill.visible && fill.opacity === 255 && hasAlertGlyph();
+            bar._phonePopupMenu();
+            try {
+                check(`taskbar icon motion: ${edge} opening the phone menu clears the fill immediately`,
+                    holding && bar._phoneMenu?.isOpen && alertClear());
+            } finally {
+                bar._phoneMenu?.close({animate: false});
+            }
+
+            a11y.set_boolean('high-contrast', true);
+            await until(`${edge} High Contrast on`, () => st.high_contrast);
+            await dynamicColor()?.whenIdle();
+            await motionPreferenceSettled(ext);
+            await until(`${edge} High Contrast phone buzz ready`,
+                () => bar.phone.mapped && bar._phoneIcon === 'phone' && buzzReady());
+            let stayedHidden = effectHidden(glow);
+            let stayedClear = alertClear();
+            const trackGlow = () => { stayedHidden &&= !glow.visible && glow.opacity === 0; };
+            const visibleId = glow.connect('notify::visible', trackGlow);
+            const opacityId = glow.connect('notify::opacity', trackGlow);
+            const fillVisibleId = fill.connect('notify::visible', () => { stayedClear &&= !fill.visible; });
+            const styleId = bar.phone.connect('notify::style-class', () => { stayedClear &&= !hasAlertGlyph(); });
+            try {
+                await expectBuzz(bar, `${edge} High Contrast notification buzz`, () => postPhoneNotification(`${edge}-high-contrast`));
+                check(`taskbar icon motion: ${edge} High Contrast buzz keeps the glow hidden`, stayedHidden && effectHidden(glow));
+                check(`taskbar icon motion: ${edge} High Contrast buzz never shows the fill`, stayedClear && alertClear());
+            } finally {
+                glow.disconnect(visibleId);
+                glow.disconnect(opacityId);
+                fill.disconnect(fillVisibleId);
+                bar.phone.disconnect(styleId);
+            }
         }
     } finally {
         source?.destroy();

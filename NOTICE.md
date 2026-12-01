@@ -37,6 +37,7 @@ Quick Share is a trademark of its respective owners; Swoop Share is not affiliat
 | Chromium desk preview packing | `lib/deskLayout.js` adapts [`ash/wm/overview/overview_grid.cc`](https://chromium.googlesource.com/chromium/src/+/8146efb2e33a99921ee3c7c744f081acb785626f/ash/wm/overview/overview_grid.cc) at `8146efb2`. | BSD-3-Clause, Copyright 2014 The Chromium Authors, [license text](#chromium-license) |
 | GSConnect | `features/phone/notifications.js` adapts [`src/shell/notification.js`](https://github.com/GSConnect/gnome-shell-extension-gsconnect/blob/main/src/shell/notification.js). `schemas/org.gnome.shell.extensions.andromeda.phone.gschema.xml` adapts [`data/org.gnome.Shell.Extensions.GSConnect.gschema.xml`](https://github.com/GSConnect/gnome-shell-extension-gsconnect/blob/main/data/org.gnome.Shell.Extensions.GSConnect.gschema.xml). | GPL-2.0-or-later, Copyright GSConnect Developers, [upstream license text](https://github.com/GSConnect/gnome-shell-extension-gsconnect/blob/main/LICENSES/GPL-2.0-or-later.txt) |
 | Unicode data | `tools/data/emoji-test.txt` is Emoji 18.0 test data (2026-04-30). `data/emoji.json` uses that file and [CLDR 49 English annotations](https://github.com/unicode-org/cldr/tree/release-49/common), with output limited to Emoji 16.0. `data/symbols.json` uses [UCD 18.0.0](https://www.unicode.org/Public/18.0.0/ucd/) `UnicodeData.txt` and `emoji/emoji-data.txt`. | Unicode-3.0, Copyright Unicode, Inc. (Emoji © 2026 and CLDR © 2001–2026). See the [copyright and permission notice](#unicode-license-v3) and [CLDR 49 license](https://github.com/unicode-org/cldr/blob/release-49/LICENSE). |
+| [Open English WordNet 2025](https://github.com/globalwordnet/english-wordnet/releases/tag/2025-edition) | `data/dictionary/oewn-2025.bin` is an indexed subset of the release, with up to three senses per part of speech. Open English WordNet Community, derived from Princeton WordNet. | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), Copyright © 2019–present The Open English WordNet Team. See the [Princeton WordNet notices](#princeton-wordnet-notices). |
 | Plymouth BGRT theme | `plymouth/andromeda.plymouth` adapts [`themes/bgrt/bgrt.plymouth.in`](https://gitlab.freedesktop.org/plymouth/plymouth/-/blob/main/themes/bgrt/bgrt.plymouth.in) as packaged in Fedora's `plymouth-theme-spinner-26.134.222-6.fc45`. | GPL-2.0-or-later, [Fedora package notice](https://packages.fedoraproject.org/pkgs/plymouth/plymouth-theme-spinner/), [license text](https://www.gnu.org/licenses/old-licenses/gpl-2.0.html) |
 | GTK 3 Adwaita | `lib/appWindowShape.js` uses header bar corner selector lists from [`gtk/theme/Adwaita/gtk-contained.css`](https://github.com/GNOME/gtk/blob/gtk-3-24/gtk/theme/Adwaita/gtk-contained.css) on `gtk-3-24`. | LGPL-2.1-or-later, GTK contributors, [license text](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html) |
 | [GNOME Project](https://www.gnome.org/) Adwaita icon paths | `lib/qsIconMotion.js`, its matching Quick Settings SVGs in `icons/`, and `lib/sliderIconMotion.js` use and adapt symbolic paths from [Adwaita Icon Theme](https://gitlab.gnome.org/GNOME/adwaita-icon-theme). | LGPL-3.0, [license text](https://www.gnu.org/licenses/lgpl-3.0.html) |
@@ -61,6 +62,96 @@ Glint's Chromium helper (`magic-pointer-chromium.js`, `lib/chromiumBrowser.js`,
 `lib/handoffScript.js` and `lib/webPopupRules.js`) controls a separately installed browser.
 No Chromium browser or engine is bundled with Andromeda.
 
+### Speech models (downloaded at runtime, not shipped)
+
+| Model | Upstream model cards | Declared license |
+|---|---|---|
+| OpenAI Whisper base.en and small.en | [openai/whisper-base.en](https://huggingface.co/openai/whisper-base.en), [openai/whisper-small.en](https://huggingface.co/openai/whisper-small.en) | Apache-2.0 |
+| OpenVINO Whisper int8 and int4 conversions | [OpenVINO/whisper-small.en-int8-ov](https://huggingface.co/OpenVINO/whisper-small.en-int8-ov), [OpenVINO/whisper-base.en-int8-ov](https://huggingface.co/OpenVINO/whisper-base.en-int8-ov), [OpenVINO/whisper-small.en-int4-ov](https://huggingface.co/OpenVINO/whisper-small.en-int4-ov) | Apache-2.0 |
+| Systran faster-whisper conversions | [Systran/faster-whisper-base.en](https://huggingface.co/Systran/faster-whisper-base.en), [Systran/faster-whisper-small.en](https://huggingface.co/Systran/faster-whisper-small.en) | MIT |
+| Distil-Whisper distil-small.en | [distil-whisper/distil-small.en](https://huggingface.co/distil-whisper/distil-small.en) | MIT |
+
+The speech engines are installed separately.
+
+| Engine | License |
+|---|---|
+| `openvino-genai` | Apache-2.0, [upstream license](https://github.com/openvinotoolkit/openvino.genai/blob/master/LICENSE) |
+| `faster-whisper` | MIT, [upstream license](https://github.com/SYSTRAN/faster-whisper/blob/master/LICENSE) |
+
+### Princeton WordNet notices
+
+The Open English WordNet 2025 release includes the following
+[WordNet 3.1 notice](https://github.com/globalwordnet/english-wordnet/blob/2025-edition/WNDB_License.txt).
+
+```text
+This software and database is being provided to you, the LICENSEE, by
+the Open English Wordnet team under the Creative Commons Attribution 4.0
+International License (CC-BY 4.0).
+
+Open English Wordnet 2023 Copyright 2023 by the Open English Wordnet team.
+
+Permission to use, copy, modify and distribute this software and
+database and its documentation for any purpose and without fee or
+royalty is hereby granted, provided that you agree to comply with
+the following copyright notice and statements, including the disclaimer,
+and that the same appear on ALL copies of the software, database and
+documentation, including modifications that you make for internal
+use or for distribution.
+
+WordNet 3.1 Copyright 2011 by Princeton University.  All rights reserved.
+
+THIS SOFTWARE AND DATABASE IS PROVIDED "AS IS" AND PRINCETON
+UNIVERSITY MAKES NO REPRESENTATIONS OR WARRANTIES, EXPRESS OR
+IMPLIED.  BY WAY OF EXAMPLE, BUT NOT LIMITATION, PRINCETON
+UNIVERSITY MAKES NO REPRESENTATIONS OR WARRANTIES OF MERCHANT-
+ABILITY OR FITNESS FOR ANY PARTICULAR PURPOSE OR THAT THE USE
+OF THE LICENSED SOFTWARE, DATABASE OR DOCUMENTATION WILL NOT
+INFRINGE ANY THIRD PARTY PATENTS, COPYRIGHTS, TRADEMARKS OR
+OTHER RIGHTS.
+
+The name of Princeton University or Princeton may not be used in
+advertising or publicity pertaining to distribution of the software
+and/or database.  Title to copyright in this software, database and
+any associated documentation shall at all times remain with
+Princeton University and LICENSEE agrees to preserve same.
+```
+
+[Princeton WordNet 3.0 license](https://wordnet.princeton.edu/license-and-commercial-use)
+
+```text
+WordNet Release 3.0
+
+This software and database is being provided to you, the LICENSEE, by
+Princeton University under the following license. By obtaining, using
+and/or copying this software and database, you agree that you have
+read, understood, and will comply with these terms and conditions:
+
+Permission to use, copy, modify and distribute this software and
+database and its documentation for any purpose and without fee or
+royalty is hereby granted, provided that you agree to comply with
+the following copyright notice and statements, including the disclaimer,
+and that the same appear on ALL copies of the software, database and
+documentation, including modifications that you make for internal
+use or for distribution.
+
+WordNet 3.0 Copyright 2006 by Princeton University. All rights reserved.
+
+THIS SOFTWARE AND DATABASE IS PROVIDED "AS IS" AND PRINCETON
+UNIVERSITY MAKES NO REPRESENTATIONS OR WARRANTIES, EXPRESS OR
+IMPLIED. BY WAY OF EXAMPLE, BUT NOT LIMITATION, PRINCETON
+UNIVERSITY MAKES NO REPRESENTATIONS OR WARRANTIES OF MERCHANT-
+ABILITY OR FITNESS FOR ANY PARTICULAR PURPOSE OR THAT THE USE
+OF THE LICENSED SOFTWARE, DATABASE OR DOCUMENTATION WILL NOT
+INFRINGE ANY THIRD PARTY PATENTS, COPYRIGHTS, TRADEMARKS OR
+OTHER RIGHTS.
+
+The name of Princeton University or Princeton may not be used in
+advertising or publicity pertaining to distribution of the software
+and/or database. Title to copyright in this software, database and
+any associated documentation shall at all times remain with
+Princeton University and LICENSEE agrees to preserve same.
+```
+
 ### Material Symbols
 
 Copyright Google LLC. The symbolic SVGs below adapt Material Symbols under Apache-2.0.
@@ -76,6 +167,8 @@ Unmodified weight 400 source SVGs are included in
 | `icons/andromeda-battery-category-symbolic.svg` | `outlined/bolt-fill.svg` |
 | `icons/andromeda-bottom-panel-open-symbolic.svg` | `outlined/bottom_panel_open-fill.svg` |
 | `icons/andromeda-cancel-symbolic.svg` | `outlined/cancel-fill.svg` |
+| `icons/andromeda-center-items-symbolic.svg` | `outlined/align_horizontal_center-fill.svg` |
+| `icons/andromeda-window-titles-symbolic.svg` | `outlined/subtitles-fill.svg` |
 | `icons/andromeda-check-symbolic.svg` | `outlined/check-fill.svg` |
 | `icons/andromeda-clock-symbolic.svg` | `outlined/schedule-fill.svg` |
 | `icons/andromeda-close-symbolic.svg` | `outlined/close-fill.svg` |

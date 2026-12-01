@@ -1,4 +1,7 @@
 // No display, Shell or session bus: node tools/dynamic-color-test.js (or gjs -m).
+import {tintAdwaitaSvg} from '../lib/adwaitaTint.js';
+import {buildScheme as createScheme, GOOGLE_BLUE, MIN_CHROMA, ROLES as schemeRoles} from '../lib/greeterScheme.js';
+
 /* global process */
 if (typeof process !== 'undefined' && process.versions?.node) {
     const {spawnSync} = await import('node:child_process');
@@ -18,23 +21,40 @@ const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const read = name => new TextDecoder().decode(root.resolve_relative_path(name).load_contents(null)[1]);
 const source = read('features/dynamicColor.js');
 // Run the actual pure color/CSS builders with the vendored Material modules, without loading Shell.
-const deps = {Gio, GLib};
+const deps = {Gio, GLib, createScheme, GOOGLE_BLUE, MIN_CHROMA, ROLES: schemeRoles};
 for (const [, names, path] of source.matchAll(/import \{([^}]+)\} from '([^']*material-color-utilities[^']+)'/g)) {
     const module = await import(root.get_child('features').resolve_relative_path(path).get_uri());
     for (const name of names.split(',').map(value => value.trim()))
         deps[name] = module[name];
 }
-const {buildScheme, gtk4Css, gtk3Css, ROLES, shellRoleRules, extensionRoleRules,
+const {buildScheme, gtk4Css, gtk3Css, ROLES, shellRoleRules, extensionRoleRules, screenKeyboardRules,
     bubbleColors, popupInk, rgba, layer, dotFiles} = new Function(...Object.keys(deps),
     source.slice(0, source.indexOf('export class DynamicColorFeature'))
         .replace(/^import[\s\S]*?;\n/gm, '').replace(/^export /gm, '') +
-    '\nreturn {buildScheme, gtk4Css, gtk3Css, ROLES, shellRoleRules, extensionRoleRules, bubbleColors, popupInk, rgba, layer, dotFiles};')(...Object.values(deps));
+    '\nreturn {buildScheme, gtk4Css, gtk3Css, ROLES, shellRoleRules, extensionRoleRules, screenKeyboardRules, bubbleColors, popupInk, rgba, layer, dotFiles};')(...Object.values(deps));
 let checks = 0;
 function assert(value, message) {
     if (!value)
         throw new Error(message);
     checks++;
 }
+
+const {scheme: folderScheme} = buildScheme(0xff327f0e, false, 'standard', 'standard');
+const svg = (colors, marker = '') =>
+    `<?xml version="1.0"?>\n<!-- Example <svg> -->\n<svg data-example="1 > 0">${marker}${colors.map(fill => `<path fill="${fill}"/>`).join('')}</svg>`;
+const folderFixture = svg(['#438de6', '#62A0EA', '#1c71d8', '#77767b', '#62a0ea00']);
+for (const [style, colors] of Object.entries({
+    standard: ['#739561', '#84a771', '#5b7b4a'],
+    vivid: ['#5a9b3d', '#73ac58', '#3b821b'],
+    neutral: ['#829077', '#93a288', '#69775f'],
+})) {
+    const expected = svg([...colors, '#77767b', '#62a0ea00'], '<!-- andromeda-tint -->');
+    assert(tintAdwaitaSvg(folderFixture, style, folderScheme) === expected,
+        `${style} Adwaita tint marks the root, preserves grays and replaces whole blue tokens regardless of case`);
+}
+assert(tintAdwaitaSvg(svg(['#77767b', '#438de600']), 'standard', folderScheme) === null,
+    'Adwaita icons without a matching blue are skipped');
+
 function rules(css) {
     return [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)]
         .flatMap(([, selectors, body]) => selectors.split(',').map(selector => ({
@@ -71,9 +91,10 @@ function computed(actor, sheet) {
         const weight = (selector.match(/#/g) ?? []).length * 10000 + (selector.match(/\./g) ?? []).length * 100 +
             (selector.match(/(?:^|\s)[\w-]+/g) ?? []).length;
         for (const [name, value] of Object.entries(declarations)) {
-            if (weight < (weights[name] ?? -1)) continue;
+            const priority = value.endsWith(' !important') ? weight + 1000000 : weight;
+            if (priority < (weights[name] ?? -1)) continue;
             result[name] = value;
-            weights[name] = weight;
+            weights[name] = priority;
         }
     }
     return result;
@@ -81,13 +102,114 @@ function computed(actor, sheet) {
 const actor = (classes, parent = null, id = null, type = null) => ({classes: new Set(classes.split(' ')), parent, id, type});
 const seed = 0xff408b40;
 const fallback = read('stylesheet.css');
+
+function assertWindowButtonStyles(sheet, menuLight, {primary, onPrimary, hover, pressed, secondary}) {
+    sheet = sheet.filter(({selector}) => selector.includes('.andromeda-window-button'))
+        .map(rule => ({...rule, selector: rule.selector.replace(/:(hover|active|focus|insensitive)\b/g, '.test-$1')}));
+    const root = actor(`andromeda-runtime ${menuLight ? 'andromeda-menus-light' : ''}`);
+    const pointerMenu = actor('andromeda-window-menu', root);
+    const keyboardMenu = actor('andromeda-window-menu andromeda-window-keyfocus', root);
+    const button = (menu, classes) => actor(`andromeda-window-button ${classes}`, menu, null, 'StButton');
+    const icon = parent => actor('', parent, null, 'StIcon');
+    const idle = computed(button(pointerMenu, ''), sheet);
+    assert(idle['background-color'] === 'transparent', 'unselected window buttons stay transparent at rest');
+    for (const [menu, state, fill] of [
+        [pointerMenu, '', primary], [pointerMenu, 'test-focus', primary],
+        [pointerMenu, 'test-hover', hover], [keyboardMenu, 'test-focus', hover],
+        [pointerMenu, 'test-active', pressed], [pointerMenu, 'test-active test-hover', pressed],
+        [pointerMenu, 'test-active test-focus', pressed],
+        [keyboardMenu, 'test-active test-focus test-hover', pressed],
+    ]) {
+        const selected = button(menu, `selected ${state}`);
+        const values = computed(selected, sheet);
+        assert(values['background-color'] === fill && computed(icon(selected), sheet).color === onPrimary,
+            `selected window button uses the primary state layer and onPrimary icon (${state || 'idle'})`);
+        if (menu === keyboardMenu)
+            assert(values['box-shadow'] === `inset 0 0 0 3px ${secondary}`,
+                'selected window buttons keep the keyboard focus ring');
+        selected.classes.add('test-insensitive');
+        assert(computed(selected, sheet)['background-color']?.replace(' !important', '') === 'transparent' &&
+            computed(icon(selected), sheet).color === primary, 'insensitive selected buttons keep their unfilled look');
+    }
+}
+
+const fallbackRules = rules(fallback);
+assertWindowButtonStyles(fallbackRules, false, {primary: '#d0bcff', onPrimary: '#381e72',
+    hover: '#c4aff4', pressed: '#bea9ee', secondary: '#ccc2dc'});
+assertWindowButtonStyles(fallbackRules, true, {primary: '#6750a4', onPrimary: '#ffffff',
+    hover: '#735eab', pressed: '#7965af', secondary: '#625b71'});
+
+for (const isDark of [false, true]) {
+    const variant = isDark ? 'dark' : 'light';
+    const {roles: c, scheme} = buildScheme(seed, isDark, 'standard', 'standard');
+    const {hexFromArgb: hex} = deps;
+    const css = screenKeyboardRules(c, scheme);
+    const sheet = rules(css).map(entry => ({...entry,
+        selector: entry.selector.replace(/:(hover|active|checked|focus|latched)\b/g, '.test-$1')}));
+    const group = actor('andromeda-runtime');
+    const keyboard = actor('', group, 'keyboard');
+    const emoji = actor('emoji-panel', keyboard);
+    const emojiPage = actor('emoji-page', emoji);
+    const wordStrip = actor('word-suggestions', keyboard);
+    const popup = actor('keyboard-subkeys-boxpointer', group);
+    const panel = computed(keyboard, sheet);
+    assert(panel['background-color'] === hex(c.surfaceContainer) && panel['border-radius'] === '28px 28px 0 0' &&
+        panel['box-shadow'] === 'none', `${variant} keyboard panel uses surfaceContainer and rounded top corners`);
+    const letter = isDark ? c.surfaceBright : c.surfaceContainerLowest;
+    const secondary = c.secondaryContainer;
+    const on = c.primary;
+    const letterFills = [hex(letter), layer(letter, c.primaryContainer, 0.16),
+        isDark ? layer(letter, c.onSurface, 0.10) : hex(c.surfaceContainerHighest)];
+    const functionFills = [hex(secondary), layer(secondary, c.onSecondaryContainer, 0.08),
+        layer(secondary, c.onSecondaryContainer, 0.10)];
+    const onFills = [hex(on), layer(on, c.onPrimary, 0.08), layer(on, c.onPrimary, 0.12)];
+    const popupStyle = computed(popup, sheet);
+    assert(popupStyle['-arrow-background-color'] === hex(letter) &&
+        popupStyle['-arrow-border-color'] === hex(c.outlineVariant), `${variant} accent popup uses letter fill and outlineVariant`);
+    for (const [parent, classes, ink, [base, hover, pressed], weight] of [
+        [keyboard, 'keyboard-key', c.onSurface, letterFills, '400'],
+        [keyboard, 'keyboard-key default-key', c.onSecondaryContainer, functionFills, '500'],
+        [keyboard, 'keyboard-key default-key test-latched', c.onPrimary, onFills, '500'],
+        [keyboard, 'keyboard-key default-key andromeda-osk-shift-on', c.onPrimary, onFills, '500'],
+        [emoji, 'keyboard-key', c.onSecondaryContainer, functionFills, '500'],
+        [emoji, 'keyboard-key test-latched', c.onPrimary, onFills, '500'],
+        [emojiPage, 'keyboard-key', c.onSurface, Array(3).fill('transparent'), '400'],
+        [wordStrip, '', c.onSurface, ['transparent', rgba(c.onSurface, 0.08), rgba(c.onSurface, 0.12)], '400'],
+        [popup, 'keyboard-key', c.onSurface, ['transparent', hex(on), hex(on)], '400'],
+    ]) {
+        for (const [state, fill] of [
+            ['', base], ['focus', base], ['hover', hover], ['focus hover', hover],
+            ['active', pressed], ['active hover', pressed], ['active focus', pressed],
+            ['checked', pressed], ['checked hover', pressed], ['checked active', pressed],
+            ['checked active focus hover', pressed],
+        ]) {
+            const states = state.split(' ').filter(Boolean).map(name => `test-${name}`).join(' ');
+            const style = computed(actor(`${classes} ${states}`, parent, null, 'StButton'), sheet);
+            const description = `${variant} ${classes || 'suggestion'} (${parent === emoji ? 'emoji panel, ' : ''}${state || 'idle'})`;
+            const expectedInk = parent === popup && fill === hex(on) ? c.onPrimary : ink;
+            assert(style['background-color'] === fill && style.color === hex(expectedInk) && style['font-weight'] === weight,
+                `${description} uses the keyboard fill, foreground and weight`);
+            if (state.includes('focus'))
+                assert(style['box-shadow'] === `inset 0 0 0 2px ${hex(on)} !important`, `${description} uses the primary focus ring`);
+        }
+    }
+
+    const blue = buildScheme(0xff4285f4, isDark, 'standard', 'standard');
+    const scope = `.andromeda-static-${variant}`;
+    const staticRules = fallbackRules.filter(({selector}) => selector.startsWith(`${scope} #keyboard`) ||
+        selector.startsWith(`${scope} .keyboard-subkeys-boxpointer`));
+    assert(JSON.stringify(staticRules) === JSON.stringify(rules(screenKeyboardRules(blue.roles, blue.scheme)
+        .replaceAll('.andromeda-runtime', scope))), `${variant} fallback matches the generated Google Blue keyboard rules`);
+}
+
 {
     const olive = 0xff233b03;
-    const light = buildScheme(olive, false, 'standard', 'standard').roles;
-    const dark = buildScheme(olive, true, 'standard', 'standard').roles;
-    const [lightCss, darkMedia] = gtk4Css(light, dark).split('@media (prefers-color-scheme: dark)');
+    const light = buildScheme(olive, false, 'standard', 'standard');
+    const dark = buildScheme(olive, true, 'standard', 'standard');
+    const [lightCss, darkMedia] = gtk4Css(light.roles, dark.roles).split('@media (prefers-color-scheme: dark)');
     const darkCss = darkMedia?.match(/^\s*\{((?:[^{}]|\{[^{}]*\})*)\}\s*$/)?.[1];
     assert(darkCss, 'GTK 4 CSS wraps the dark palette in a dark media query');
+    const tone = color => deps.lstarFromArgb(parseInt(color.slice(1), 16));
     for (const isDark of [false, true]) {
         const mode = isDark ? 'dark' : 'light';
         const {sidebar, page, card, secondary, dialog, popover, overview, ink} = isDark
@@ -95,7 +217,7 @@ const fallback = read('stylesheet.css');
                 dialog: '#23271d', popover: '#23271d', overview: '#181b13', ink: '#e4e7d7'}
             : {sidebar: '#edefe2', page: '#fafaf0', card: '#ffffff', secondary: '#f3f5e9',
                 dialog: '#e7eadb', popover: '#edefe2', overview: '#edefe2', ink: '#303429'};
-        const roles = isDark ? dark : light;
+        const {scheme, roles} = isDark ? dark : light;
         const bright = isDark ? card : page;
         assert(deps.hexFromArgb(roles.surfaceContainer) === overview, `${mode} olive surfaceContainer is ${overview}`);
         assert(deps.hexFromArgb(roles.surfaceBright) === bright, `${mode} olive surfaceBright is ${bright}`);
@@ -106,6 +228,23 @@ const fallback = read('stylesheet.css');
         const chromiumColor = isDark ? '#12140e' : '#e7eadb';
         assert(chromium?.['background-color'] === chromiumColor && deps.hexFromArgb(roles[chromiumRole]) === chromiumColor,
             `GTK 4 ${mode} Chromium text fields use ${chromiumRole} (${chromiumColor})`);
+        const chromiumHeaderbar = gtk4Rules.find(({selector}) => selector === '.background.chromium headerbar')?.declarations;
+        const chromiumHeaderbarColor = chromiumHeaderbar?.['background-color'];
+        const frameTone = isDark ? 30 : 90;
+        const frameColor = isDark ? '#3b4c25' : '#d0ecab';
+        assert(chromiumHeaderbarColor === frameColor &&
+            chromiumHeaderbarColor === deps.hexFromArgb(scheme.primaryPalette.tone(frameTone)),
+        `GTK 4 ${mode} Chromium tab strip uses primary tone ${frameTone} (${frameColor})`);
+        assert(chromiumHeaderbarColor !== gtk4?.['--window-bg-color'],
+            `GTK 4 ${mode} Chromium tab strip differs from the window background`);
+        assert(chromiumHeaderbarColor !== chromium?.['background-color'],
+            `GTK 4 ${mode} Chromium tab strip differs from the location bar`);
+        assert(chromiumHeaderbar?.['background-image'] === 'none',
+            `GTK 4 ${mode} Chromium tab strip clears the headerbar gradient`);
+        const headerbarInk = gtk4?.['--headerbar-fg-color'];
+        assert(headerbarInk === deps.hexFromArgb(roles.onSurface) &&
+            deps.Contrast.ratioOfTones(tone(headerbarInk), tone(chromiumHeaderbarColor)) >= 4.5,
+        `GTK 4 ${mode} Chromium tab strip keeps at least 4.5:1 contrast with onSurface ink`);
         const gtk3 = Object.fromEntries([...gtk3Css(roles, isDark).matchAll(/^@define-color (\w+) (#[0-9a-f]{6});$/gm)]
             .map(([, name, color]) => [name, color]));
         const backgrounds = {
@@ -124,7 +263,6 @@ const fallback = read('stylesheet.css');
         for (const name of ['theme_bg_color', 'theme_base_color', 'theme_unfocused_bg_color', 'theme_unfocused_base_color'])
             assert(gtk3[name] === page, `GTK 3 ${mode} ${name} is ${page}`);
         if (isDark) {
-            const tone = color => deps.lstarFromArgb(parseInt(color.slice(1), 16));
             for (const name of ['view', 'card', 'popover', 'sidebar']) {
                 const fg = gtk4[`--${name}-fg-color`];
                 const bg = gtk4[`--${name}-bg-color`];
@@ -764,6 +902,9 @@ for (const style of ['standard', 'vivid', 'neutral']) {
             for (const css of [shell + generated + fallback, fallback + shell + generated]) {
                 const sheet = rules(css);
                 const runtime = actor(`andromeda-runtime ${menuLight ? 'andromeda-menus-light' : ''}`);
+                assertWindowButtonStyles(sheet, menuLight, {primary: deps.hexFromArgb(roles.primary),
+                    onPrimary: deps.hexFromArgb(roles.onPrimary), hover: layer(roles.primary, roles.onPrimary, 0.08),
+                    pressed: layer(roles.primary, roles.onPrimary, 0.12), secondary: deps.hexFromArgb(roles.secondary)});
                 for (const classes of ['andromeda-desktop-menu andromeda-taskbar-app-menu', 'andromeda-window-menu']) {
                     const menu = actor(classes, runtime);
                     const gap = computed(actor('andromeda-menu-group-separator', menu), sheet);

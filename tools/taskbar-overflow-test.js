@@ -5,6 +5,7 @@ const path = require('path');
 const assert = require('assert/strict');
 const read = name => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
 const plain = source => source.replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
+const {TASKBAR_START_INSET} = new Function(`${plain(read('lib/taskbarGeometry.js'))}\nreturn {TASKBAR_START_INSET};`)();
 {
     const method = read('features/taskbar.js').match(/^    _syncAppName\([\s\S]*?^    }/m)[0];
     const {_syncAppName: sync} = new Function(`return {${method}};`)();
@@ -166,11 +167,15 @@ const barClass = source.slice(source.indexOf('class Taskbar extends'), source.in
 // Rebuilding changes the edge before Shell replaces the old side strut. Both
 // initial app syncs can run before the bottom bar receives its first allocation.
 const reflowLaters = new Map();
+const removedSources = [];
 let reflowId = 0, allocating = false, workArea;
 const monitor = {x: 0, y: 0, width: 2560, height: 1600};
-const reflowMethods = ['vfunc_allocate', '_rowCapacity', '_dividerWidth', '_syncOverflow', 'destroy']
+const reflowMethods = ['vfunc_allocate', '_queueOverflow', '_rowBudget', '_rowCapacity', '_titleBudget', '_dividerWidth', '_syncOverflow',
+    '_cancelPhoneAlertTimeout', '_stopPhoneAlert', 'destroy']
     .map(name => barClass.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))?.[0] ?? '').join('\n');
 const dropReserve = barClass.match(/^    get _dropReserve\([\s\S]*?^    }/m)[0];
+const dropPitch = barClass.match(/^    get _dropPitch\([\s\S]*?^    }/m)[0];
+const allButtons = barClass.match(/^    \*_allButtons\([\s\S]*?^    }/m)[0];
 class AllocatedActor {
     vfunc_allocate(box) {
         Object.assign(this, {x: box.x1, y: box.y1, width: box.x2 - box.x1, height: box.y2 - box.y1});
@@ -178,10 +183,10 @@ class AllocatedActor {
     get_allocation_box() { assert.fail('overflow must not force allocation from its later'); }
     destroy() { this.destroyed = true; }
 }
-const ReflowBar = new Function('Actor', 'Main', 'St', 'global', 'Meta', 'GLib', 'appDragActive', `
+const ReflowBar = new Function('Actor', 'Main', 'St', 'global', 'Meta', 'GLib', 'appDragActive', 'TASKBAR_START_INSET', `
     const ROW_START = 76, APP_PITCH = 64, DIVIDER_A_WIDTH = 32, DIVIDER_B_WIDTH = 32;
     ${source.match(/^function stopNotificationGlow\([\s\S]*?^}/m)[0]}
-    return class extends Actor {${reflowMethods}${dropReserve}};`)(AllocatedActor,
+    return class extends Actor {${reflowMethods}${dropReserve}${dropPitch}${allButtons}};`)(AllocatedActor,
     {layoutManager: {monitors: [monitor], getWorkAreaForMonitor: () => workArea}},
     {ThemeContext: {get_for_stage: () => ({scale_factor: 1})}},
     {stage: {}, compositor: {get_laters: () => ({
@@ -192,19 +197,22 @@ const ReflowBar = new Function('Actor', 'Main', 'St', 'global', 'Meta', 'GLib', 
             return id;
         },
         remove(id) { reflowLaters.delete(id); },
-    })}}, {LaterType: {BEFORE_REDRAW: 'before-redraw'}}, {SOURCE_REMOVE: false}, b => b.dragging);
+    })}}, {LaterType: {BEFORE_REDRAW: 'before-redraw'}},
+    {SOURCE_REMOVE: false, source_remove: id => removedSources.push(id)}, b => b.dragging, TASKBAR_START_INSET);
 const shelfApps = Array.from({length: 49}, (_, i) => ({get_id: () => `shelf${i}`, is_window_backed: () => false}));
 function makeBar(edge, phoneVisible = true) {
     const row = {translation_x: 0, add_child(slot) { slot.parent = this; },
         remove_child(slot) { slot.parent = null; }, set_child_above_sibling() {}};
-    const bar = Object.assign(new ReflowBar(), {_side: edge !== 'bottom', _edgeName: edge,
+    const alertActor = {remove_all_transitions() { this.transition = null; }, hide() { this.visible = false; }};
+    const bar = Object.assign(new ReflowBar(), {_centered: true, _side: edge !== 'bottom', _edgeName: edge,
         monitorIndex: 0, _monitor: monitor, _contentInset: edge === 'bottom' ? 0 : 36,
         x: 0, width: edge === 'bottom' ? monitor.width : 56, height: edge === 'bottom' ? 56 : monitor.height,
         _destroying: false, _overflowLater: 0, _orderedApps: shelfApps, _pinnedIds: new Set(['shelf0']),
         _removingButtons: new Map(), _overflowButtons: new Map(), _hiddenApps: [], _closingDropSlots: new Set(),
+        _windowButtons: new Map(), _dropSlots: [],
         launcher: {disconnectObject() {}}, _launcherMotion: {stop() {}}, _phoneMotion: {stop() {}},
-        phone: {disconnectObject() {}},
-        _phoneGlow: {remove_all_transitions() { this.transition = null; }, hide() { this.visible = false; }},
+        phone: {styles: new Set(), disconnectObject() {}, remove_style_class_name(name) { this.styles.delete(name); }},
+        _phoneGlow: {...alertActor}, _phoneAlertFill: {...alertActor},
         phoneSlot: {visible: phoneVisible}, row, _overflowSlot: {get_parent() { return this.parent; }},
         _overflow: {_minis: [], setApps(apps) { this.apps = apps; }, setActive() {}},
         buttons: new Map(shelfApps.map(app => [app.get_id(), {app, _slot: {visible: true}}])),
@@ -214,6 +222,7 @@ function makeBar(edge, phoneVisible = true) {
         }},
         _syncDividers() { assert(!allocating, 'divider sizing must leave allocation'); },
         _animateButton() { assert(!allocating, 'slot sizing must leave allocation'); },
+        _setTitleSlotVisible(button, visible) { button._slot.visible = visible; },
         _destroyPopupMenus() {}, clearDrop() {}, remove_all_transitions() {},
         _dividerA: {remove_all_transitions() {}}, _dividerB: {remove_all_transitions() {}},
         _destroyButton(b) { this.buttons.delete(b.app.get_id()); }});
@@ -245,6 +254,11 @@ for (const edge of ['left', 'right']) {
     const bottomBar = makeBar('bottom');
     bottomBar._syncOverflow();
     bottomBar._syncOverflow(); // The queued app idle can also precede the new allocation/strut.
+    assert.equal(bottomBar.row.translation_x, edge === 'left' ? 28 : -28);
+    const startBar = makeBar('bottom');
+    startBar._centered = false;
+    startBar._syncOverflow();
+    assert.equal(startBar.row.translation_x, 0, 'start-aligned rows stay anchored to the monitor edge');
     assert.equal(shownApps(bottomBar), 35, 'old side work area reproduces the overnight count');
     allocateBar(bottomBar);
     allocateBar(bottomBar);
@@ -268,6 +282,7 @@ for (const edge of ['left', 'right']) {
 }
 const noPhone = makeBar('bottom', false);
 noPhone._syncOverflow();
+assert.equal(noPhone._rowBudget(), noPhone._rowBudget(32), 'the budget defaults to the current divider');
 assert.equal(noPhone._rowCapacity(32), 38, 'hidden Phone Link reserves no slot');
 assert.equal(shownApps(noPhone), noPhone._rowCapacity(32) - 1, 'hidden Phone Link reserves no slot');
 {
@@ -278,6 +293,8 @@ assert.equal(shownApps(noPhone), noPhone._rowCapacity(32) - 1, 'hidden Phone Lin
     const original = full.buttons.get('shelf0');
     full._dropApp = original.app;
     full._dropButton = original;
+    original._slot.child = original;
+    full._dropSlots = [original._slot];
     full._dropSlot = {};
     for (let i = 0; i < 2; i++)
         full._closingDropSlots.add({});
@@ -304,13 +321,102 @@ assert.equal(shownApps(draggingBar), 36);
 allocateBar(draggingBar);
 assert.equal(reflowLaters.size, 1);
 Object.assign(draggingBar._phoneGlow, {visible: true, opacity: 255, transition: {}});
+Object.assign(draggingBar._phoneAlertFill, {visible: true, opacity: 127, transition: {}});
+draggingBar.phone.styles.add('andromeda-taskbar-phone-alert');
+draggingBar._phoneAlertTimeout = 1;
 draggingBar.destroy();
 assert(draggingBar.destroyed && !draggingBar._overflowLater && reflowLaters.size === 0,
     'destroying a replaced bar cancels its pending capacity check before child disposal');
 assert(!draggingBar._phoneGlow.visible && draggingBar._phoneGlow.opacity === 0 && !draggingBar._phoneGlow.transition,
     'destroying a replaced bar stops its phone glow before child disposal');
+assert(!draggingBar._phoneAlertFill.visible && draggingBar._phoneAlertFill.opacity === 0 &&
+    !draggingBar._phoneAlertFill.transition && !draggingBar.phone.styles.size && !draggingBar._phoneAlertTimeout,
+    'destroying a replaced bar clears the phone fill, glyph color and timeout');
+assert.deepEqual(removedSources, [1]);
 flushReflow();
 console.log('overflow edge rebuild: left/right -> bottom with 49 apps and Phone Link fills capacity - 1 PASS');
+
+{
+    const bar = makeBar('bottom');
+    const budgets = [];
+    Object.assign(bar, {_showTitles: true, _orderedApps: [shelfApps[0]],
+        _rowOffsets: () => new Map(), _animateRowOffsets() {}, _canAnimateApps: () => false,
+        _syncTitleLayout(_apps, budget) {
+            assert(!allocating, 'title measurements must leave allocation');
+            budgets.push(budget);
+            this._titlesBudget = budget;
+            this._titleMode = 'labeled';
+        }});
+    bar._syncOverflow();
+    assert(!budgets.length, 'sync only queues the fit pass');
+    flushReflow();
+    const capacity = bar._overflowCapacity;
+    workArea.width--;
+    allocateBar(bar);
+    flushReflow();
+    assert.deepEqual(budgets, [budgets[0], budgets[0] - 1]);
+    assert.equal(bar._overflowCapacity, capacity, 'title fit sees pixel changes inside the same icon capacity');
+    bar._dropSource = {};
+    bar._closingDropSlots.add({});
+    assert.equal(bar._titleBudget(), bar._rowBudget(), 'the temporary gap does not lower the rest fit budget');
+    bar._queueOverflow(true);
+    flushReflow();
+    assert.equal(budgets.length, 2, 'fit is held during a drop');
+    bar._dropSource = null;
+    bar._closingDropSlots.clear();
+    const held = {width: 95, child: {}};
+    const animating = {width: 170, child: {_titleSlotAnimating: true}};
+    bar._length = 'width';
+    bar._heldSqueeze = new Map([[held, 95], [animating, 170]]);
+    bar._syncOverflow();
+    flushReflow();
+    assert.equal(budgets.length, 3, 'fit runs again after the drop');
+    assert.equal(held.width, -1, 'fit releases a held slot with no transition');
+    assert.equal(animating.width, 170, 'the shrink transition keeps its squeezed starting width');
+    assert.equal(bar._heldSqueeze, null);
+    bar.feature._dragging = true;
+    bar._queueOverflow(true);
+    flushReflow();
+    assert.equal(budgets.length, 3, 'titles stay frozen during a drawer drag before it reaches the bar');
+    const side = makeBar('left');
+    side.feature._dragging = true;
+    allocateBar(side);
+    flushReflow();
+    assert.equal(side._overflowCapacity, side._rowCapacity(), 'a drawer drag does not block reflow on an icon bar');
+}
+
+{
+    const bar = makeBar('bottom');
+    const app = shelfApps[0];
+    const button = bar.buttons.get(app.get_id());
+    const calls = [];
+    bar._showTitles = true;
+    bar._orderedApps = [app];
+    bar._syncTitleLayout = () => {
+        bar._titleMode = 'labeled';
+        button._grouped = true;
+        return 'fade';
+    };
+    button._menu = {close({animate}) {
+        assert(!animate && button._slot.visible);
+        calls.push('close menu');
+    }};
+    bar.feature.hideTooltip = target => {
+        if (target === button) {
+            assert(button._slot.visible);
+            calls.push('dismiss preview');
+        }
+    };
+    bar._setTitleSlotVisible = (target, visible, motion) => {
+        if (target === button) {
+            assert(!visible && motion === 'fade');
+            calls.push('hide slot');
+        }
+        target._slot.visible = visible;
+    };
+    bar._syncOverflow(false, true, true);
+    assert.deepEqual(calls, ['close menu', 'dismiss preview', 'hide slot']);
+}
 
 // The popup close reverses an active morph, then overflow can disappear from
 // the row in that same sync. Never detach the button with its timeline live.
@@ -334,7 +440,7 @@ console.log('overflow edge rebuild: left/right -> bottom with 49 apps and Phone 
     assert.equal(morph._active, false);
 }
 
-for (const name of ['sync', '_syncOverflow', '_rowCapacity', '_openOverflow', '_syncOverflowGrid']) {
+for (const name of ['sync', '_syncOverflow', '_rowBudget', '_rowCapacity', '_openOverflow', '_syncOverflowGrid']) {
     const method = barClass.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0];
     const entry = new Function('Main', `return {${method}};`)(Main);
     entry[name].call({monitorIndex: 1});

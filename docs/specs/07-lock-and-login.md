@@ -921,3 +921,169 @@ the rejection, and the saved image identity is invalidated before replacing eith
 
 An export interrupted between the wallpaper copy and cover.jpg (logout or power loss mid-write) can leave the greeter with the new wallpaper and the previous cover/palette until the next login re-exports; state stays 'pending' so the pair is always rewritten.
 A wallpaper file replaced on disk after the exporter's size check and before its copy can still reach the greeter; GDM's own byte limit then rejects it and the greeter falls back to the installed theme (fails closed) until the next export.
+
+## *Rev 34* Several users, paged user grid, per-user wallpaper, light small-display sheet (user request 2026-11-30)
+User requests after trying the login screen with several accounts: "When there's multiple users, swiping up from the
+login screen should show the row of users instead of defaulting to the last signed in user. There is no animation when
+clicking on the user... we shouldn't have a bottom arrow next to the user name; the back button should take the person
+back to the row of users. The row of users aren't middle aligned... When entering in other user name, the animation
+glitches out. Instead, enter password + field should fade in quickly, and the user account picture should not animate
+at all. Also, make sure that each user's wallpaper gets applied when selecting them." Plus: many accounts, a hidden user
+list, and "on a smaller display, the wallpaper goes dark... it should stay light with blur, just like on a bigger
+display" (lock screen too). Mockups: the "Andromeda login: multiple users (animated)" canvas, boards A, B, C, D, E, F1.
+Supersedes, where they conflict: Rev 3's preselected password step and name-pill chevron, Rev 14's 150 ms list/prompt
+cross-fade, Rev 19's "row scrolls", Rev 22's full-screen bouncer dim, Rev 23's Back-to-curtain on the login password
+step with several users.
+
+Users below means the items stock's user list shows (not system accounts). "Several users" means 2 or more items and
+the list is not disabled (`disable-user-list`).
+
+### A. User grid and navigation (`features/loginScreen.js`, `stylesheet.css`)
+1. **Swipe up / click / key on the curtain** with several users opens the users page, not a password step. With one
+   user it opens that user's password step as today. With a disabled list it opens the username step (E).
+2. **Centered.** The block of avatars and names (not the Other user button) is centered on the monitor both ways:
+   its vertical center within 1 logical px of the monitor's center y, at scales 1, 1.667 and 2 and with Large Text.
+3. **Sizes.** Up to 3 users: one row, 190 avatars, names as Rev 19. From 4 users: a grid of 120 avatars (Rev 19's
+   small size), at most 5 per row and 2 rows, each row centered; rows 32 apart. A page holds 10 users.
+   Narrow monitors: when 5 columns plus the arrows (24 px gap, 40 px button, 24 px margin each side) don't fit the
+   monitor's logical width, use 4, then 3 columns, keeping 2 rows; a page then holds columns x 2 users. Never fewer
+   than 3 columns; below that the arrows overlap the outer items' margins rather than shrink the avatars.
+   Known limit: a width change that reaches allocation without a monitor or scale signal (only synthetic in tests)
+   can paint one frame with the previous page membership before the idle repack; monitor/scale changes repack first.
+4. **Pages (more than 10 users).** Pages of 10 in stock's order. A round 40 px arrow button sits 24 px outside the
+   grid's widest row, vertically centered on the block: "next" on the right while a next page exists, "previous" on
+   the left while a previous one exists (mirrored in RTL). Page dots (8 px, 8 apart) 24 below the block. Next/previous
+   also by swipe, PgUp/PgDn, and arrow-key focus moving past the page edge. A page change slides the grid by one page
+   width, 250 ms emphasized decelerate; the incoming page is centered on its own (a 4-user last page is one row).
+   Reduced motion or animations off: instant. Accessible names: "Next page of users", "Previous page of users".
+5. **No chevron.** The password step shows the user's name as a plain label under the avatar (no pill button, no
+   chevron, not focusable). The Rev 23 focus order loses "name".
+6. **Back** on a listed user's password step returns to the users page (the reverse of B). With one user or a
+   disabled list Back returns to the curtain as today. On the users page, Escape and a swipe down return to the curtain;
+   the users page has no Back button (Rev 23).
+7. **Preselected user** (curtain wallpaper, the one-user case, the first focused grid item): the user with the most
+   recent AccountsService `LoginTime`, else stock's first item.
+
+8. **Keyboard on the grid.** Left/Right move in reading order across rows (Right on a row's last item goes to the
+   next row's first); only Right on the page's last item / Left on its first item changes page (when that page
+   exists, else nothing). Up/Down move by a column only when that row exists, else nothing.
+9. **Escape = Back** everywhere on the login screen: one level up. Password step (listed user, several users) and
+   both Other user steps (several users) -> users page; one user or a disabled list -> curtain; users page -> curtain.
+
+10. **Timed login (GDM automatic login after a delay).** Our grid only keeps the stock countdown working: the indicator
+   sits below the centered avatar and name block, the grid drops a removed item from its caches at once, and a page
+   jump to a non-adjacent page switches instantly. Stock's countdown, its batch, and what happens when the timed
+   account is removed or locked during the countdown stay exactly as in stock GNOME Shell 51 (stock leaves its 33 ms
+   indicator timeout running on a destroyed row; that is a known stock limitation we don't patch).
+   A countdown that starts while the curtain is up runs behind the curtain (pre-Rev 34 behavior, unchanged).
+   Known limit: a timed-login focus or jump request that arrives while a page slide is still running may land on
+   the slide's target page instead of the requested row; the countdown itself is unaffected.
+
+### B. Choosing a user (shared-element motion)
+On a tap/Enter on a grid item:
+- A `Clutter.Clone` of the tapped avatar glides from its grid slot to the password step's avatar slot, scaling to its
+  size, 300 ms emphasized decelerate; the real password-step avatar is shown when the clone lands.
+- The other items, all names and the Other user button fade out in 120 ms; the page arrows and dots too.
+- The selected user's wallpaper cross-fades in (C), 300 ms, starting with the glide.
+- Title, field, session line, Back and Sign in fade in over 150 ms starting 120 ms after the tap.
+- Back plays the same in reverse (clone glides back to the item's slot on the current page).
+- Starts at the tap without waiting for PAM's first prompt, after one painted frame, as Rev 14. Inputs during the motion
+  follow Rev 14's rules (ignored clicks; Back/Escape/swipe/sign-in/disable jump to the end first).
+- Reduced motion or animations off: no glide; a 100 ms cross-fade.
+- Never runs stock's `cloneAndFadeOutActor`; no frame may paint a grid item outside its slot or the clone outside the
+  line between the two slots (the probe's per-frame watcher, extended to the grid).
+
+### C. Each user's wallpaper (`lib/greeterExport.js`, `lib/greeterTheme.js`, `lib/wallpaperBlur.js`, `helper/andromeda-admin`)
+1. **Storage.** A root-owned `/var/lib/andromeda/greeter-users/` (root:root 0755) holds one `<uid>/` per human account
+   (owned by that uid, 0755), created only by root: the helper's `install`, `configure` and `refresh-login` create the
+   parent and one directory per passwd entry with `UID_MIN <= uid <= UID_MAX` (`/etc/login.defs`), with `dir_fd` and no
+   symlink following, never reading inside a user's directory; they remove directories whose uid has no passwd entry.
+   `uninstall`/purge delete the tree. Never under `/var/lib/andromeda/greeter` (its owner could replace a subtree).
+2. **Export.** Each session writes its own `greeter-users/<uid>/`: `cover.jpg`, `palette.json`, `state`, with today's
+   order and rules (state `pending` first, `state` last; silent no-op when not writable). No raw wallpaper copy per user.
+   The legacy shared directory is still written by its owner exactly as today and stays the device theme (shell theme,
+   blur flag, fallback wallpaper/cover).
+3. **Reader.** `readGreeterUserTheme(uid)` builds the path from the integer `user.get_uid()` only. The cover is opened
+   `O_NOFOLLOW|O_NONBLOCK`, must be a regular file owned by that uid, at most 16 MiB, a JPEG within the existing size
+   limits, decoded in the image helper off the main thread. Missing, invalid or `artworkRejected`: the shared backdrop.
+   If the user's `state` equals the shared one (same export), the user is the shared one: no extra decode.
+4. **Where it shows.** Curtain: the preselected user's wallpaper. Users page: the current wallpaper, blurred. Picking a
+   user cross-fades to theirs (B), blurred, through a second backdrop layer with eased opacity (no CSS transition, no
+   restyle in the fade); Back cross-fades to the preselected user's. **Sign-in keeps the selected user's wallpaper**
+   until the greeter is torn down, so it stays while their session loads. Other user and a disabled list always use
+   the shared wallpaper, so a typed name never reveals whether an account exists.
+   **Cold pick (decided 2026-11-30):** the pick never waits for loading. If the selected user's scene isn't ready
+   when the glide starts, that visit to the password step stays on the shared scene with no later switch (a late
+   switch would restyle the visible prompt); the result is cached for the next visit.
+   **Known limits (Beta 4, follow-up owed):** after a scene timeout the curtain may keep the shared wallpaper until
+   the next visit; a request that reuses the on-screen texture during a blur refresh can stay pending and stop later
+   prefetch (later picks then use the shared scene) — fix first; Back after a timeout can briefly show the shared
+   wallpaper before its blur; a header-valid but truncated cover whose identity matches the shared export can still
+   enable that user's (validated) palette.
+   Startup-cover handoff limits (follow-up): with the shared wallpaper missing, the last user's cover fades to the
+   black curtain; after a startup monitor change a slow reload can show black borders briefly, and a stalled cover
+   decode can end by the 4 s watchdog without the matched fade; a late wallpaper upload during the cover fade can blend
+   two images; the probe's cover replay can fail (not hang) if the watchdog fires first.
+5. **Load cost.** Preload the preselected user's images under the startup cover. On the users page, prefetch decoded
+   bytes for up to 3 more users on the current page, one at a time at idle; upload the texture in its own frame before
+   the fade starts; keep at most 2 user textures and release the outgoing blur entry after its fade. Main-thread blocks
+   stay within the probe's 50 ms per block / 80 ms total bound.
+6. **Startup cover.** The greeter writes the last signed-in uid (digits only) to its own config home at sign-in and
+   uses that user's `cover.jpg` for the next startup cover, else the shared cover.
+   The cover hands over to the settled curtain only when it paints the same image and dim (start frame == end
+   frame; a different preselected user is swapped under the opaque cover). On a monitor or scale change during startup
+   the current image stays, zoomed to cover the new monitor, until its replacement or the curtain is ready; image and
+   dim then change in the same frame. The login wallpaper covers the primary monitor (as before Rev 34).
+
+### D. Typed username (Other user and a disabled list)
+The username step shows the generic avatar. After Next, only the title ("Enter username" → "Enter password"), the field
+contents, the typed name under the avatar and the Next/Sign in label cross-fade, 100 ms, no translation. The avatar and the name well don't move, fade or
+rescale. Replaces `_crossFadePersona`'s 24 px slide and 200 ms fade for this step (the persona overlay is not used here).
+
+### E. Disabled user list
+Swipe up goes straight to the username step (D); no grid, no Other user button; Back returns to the curtain.
+
+### F. Small displays keep the light blurred look (lock and login; `lib/lockCurtain.js`, `lib/bouncer.js`)
+Without a card (`card._geometry` null, below 1600x900 logical), the password step in light mode is a full-screen
+"sheet": the wallpaper blur plus the card's light tint (surfaceContainerHigh at 58%, no frame, no radius, no shadow)
+instead of black 32%; text, field, eye and footer use the card's light-mode ink (Rev 20). The curtain → bouncer
+progress interpolates black `curtainDim * (1-p)` beneath the tint at `p`, as the light card does. Dark mode is
+unchanged (blur + black 32%, light text). Same on the lock screen's bouncer. Contrast: dark text on the 58% tint stays
+at or above 4.5:1 over a black wallpaper.
+
+### G. Each user's colors
+Decided 2026-11-30 (built with part C): **the palette belongs to the wallpaper shown**; the selected user's colors
+and light/dark switch in the same step as their wallpaper, never one without the other.
+- **Derived, not trusted.** The greeter derives the user's palette from a validated `theme` block
+  `{seed, style, contrast, light}` written into that user's `state` (atomically, with the cover identity), through a
+  pure lib function shared with the session exporter (`buildScheme` and the role mapping in
+  `features/dynamicColor.js` `_exportGreeterPalette` move to `lib/`; `readPalette`'s body becomes
+  `paletteFromData`). Hex roles in a user's `palette.json` are ignored. Read with the O_NONBLOCK|O_NOFOLLOW fd + fstat
+  pattern, at most 64 KiB. Derive at idle after the list loads (one user per idle, cached by uid), on demand at a pick.
+- **Per-user roles:** card/sheet fill, title, field, message and error ink, Back and Sign in, the name label and avatar
+  fallback; on small displays everything painted on the sheet (bottom button group, the panel's light-ink class); the
+  clock ink whenever that user's wallpaper is behind it. Every on-sheet ink reads one `sceneLight`.
+- **Device theme stays:** menus (quick settings, session, accessibility, power), the keyboard, the grid's hover/focus
+  ring, `dialog.style` and the `andromeda-login-light` class on the dialog root (no restyle of the whole dialog). The
+  users page keeps today's fixed light-on-blur ink. Blur on/off stays the device flag.
+- **When:** applied at the start of the users → password-step transition while the prompt and card are still hidden,
+  so the restyle lands on the frame before the fade; nothing restyles during the 300 ms fade (every `_sync` style write
+  compares strings first). Small displays: two CSS-colored sheet layers, the incoming one styled at opacity 0, then its
+  opacity eased with the wallpaper. Back returns to the device palette after the reverse fade hides the prompt.
+- **All-or-nothing fallback** to the device palette and shared wallpaper: missing/invalid cover or `theme`, a typed
+  username, Other user, a disabled list, greeter high contrast.
+- **Lock screen:** unchanged; it already uses the session user's palette (`readSessionBouncerPalette`).
+- **Cost:** derivation measured 1.3 ms median, 7 ms worst; probe: main-thread block <= 50 ms across a pick and zero
+  `style-changed` on the card, prompt and buttons between fade start and end, at scales 1, 1.667, 2. A unit test sweeps
+  seeds/hues for text-on-fill contrast >= 4.5:1.
+Parts A, B, D, E and F use the device palette until part C lands.
+
+### Probe (`tools/probe/probe-ext/extension.js`, gdm mode, scales 1, 1.667, 2, Large Text)
+Fake users through `list.addUser` (as the existing `GreeterProbeUser`): 1, 3, 9 and 14 users. Checks: A1 page after
+the swipe for each count; A2 block center; A3 sizes and per-row counts; A4 page count, arrow visibility, slide end
+positions, keyboard and swipe paging; A5 no chevron/pill; A6 Back targets; B per-frame watcher (no stray item or clone
+frame), clone end rect equals the real avatar rect within 1 px, end opacities; C a per-user fixture directory (probe
+env override) with two covers: cross-fade reaches the picked user's texture, shared fallback for invalid/missing/foreign-
+owned files, Other user keeps shared, sign-in keeps the picked one, main-thread block bounds; D avatar well transform
+and opacity unchanged across the username → password step; F lock and login sheet colors at 1366x768 light and dark.
+Helper tests (`tools/helper-test.sh`): directory creation, ownership, pruning, no-follow, uninstall.

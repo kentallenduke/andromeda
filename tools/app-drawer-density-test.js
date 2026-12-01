@@ -3,24 +3,28 @@
 const fs = require('fs');
 const path = require('path');
 const assert = require('assert/strict');
-const {taskbarEdge, barRestingRect, sideDrawerGeometry} = new Function(
+const {taskbarEdge, barRestingRect, bottomDrawerX, sideDrawerGeometry} = new Function(
     fs.readFileSync(path.join(__dirname, '..', 'lib/taskbarGeometry.js'), 'utf8').replace(/^export /gm, '') +
-    '\nreturn {taskbarEdge, barRestingRect, sideDrawerGeometry};')();
+    '\nreturn {taskbarEdge, barRestingRect, bottomDrawerX, sideDrawerGeometry};')();
 const source = fs.readFileSync(path.join(__dirname, '..', 'features/appDrawer.js'), 'utf8');
+const stylesheet = fs.readFileSync(path.join(__dirname, '..', 'stylesheet.css'), 'utf8');
+assert.match(stylesheet, /\.andromeda-drawer-app\s*\{[^}]*min-height:\s*108px/);
 Math.clamp ??= (value, low, high) => Math.min(high, Math.max(low, value));
-let monitor, area, bar = null, edge = 'bottom';
+let monitor, area, bar = null, edge = 'bottom', centered = true, rtl = false;
 const main = {layoutManager: {get monitors() { return [monitor]; }, getWorkAreaForMonitor: () => area}};
 const shell = {stage: {width: 10000, height: 5000}};
-const methods = ['_position', '_sizeSearchBody', '_cellWidth', '_updateScrollSections', '_buttonScrollBounds', '_scrollToButton']
+const methods = ['_position', '_sizeSearchBody', '_cellWidth', '_attachGridButton', '_gridButton',
+    '_updateScrollSections', '_buttonScrollBounds', '_scrollToButton']
     .map(name => source.match(new RegExp(`    ${name}\\([^]*?\\n    \\}`))[0]);
 class Margin {
     constructor({top = 0, right = 0, bottom = 0, left = 0}) {
         Object.assign(this, {top, right, bottom, left});
     }
 }
-const geometry = new Function('Main', 'global', 'Clutter', 'taskbarEdge', 'sideDrawerGeometry', `
+const geometry = new Function('Main', 'global', 'Clutter', 'taskbarEdge', 'bottomDrawerX', 'sideDrawerGeometry', 'entryId', `
     ${source.match(/const CELL_SIZE =[^]*?const SCROLL_FADE_HEIGHT =[^;]+;/)[0]}
-    return {${methods.join(',\n')}};`)(main, shell, {Margin}, taskbarEdge, sideDrawerGeometry);
+    return {${methods.join(',\n')}};`)(main, shell, {Margin, TextDirection: {RTL: 1}}, taskbarEdge, bottomDrawerX, sideDrawerGeometry,
+    entry => entry.app);
 const actor = () => ({set_size(width, height) { Object.assign(this, {width, height}); },
     set_position(x, y) { Object.assign(this, {x, y}); }});
 const apps = Array.from({length: 49}, (_, i) => ({get_id: () => String(i), get_name: () => i < 7 ? 'Alpha' : 'Beta'}));
@@ -29,13 +33,16 @@ const appButtons = new Map(apps.map(app => [app.get_id(), {...actor(),
 const result = actor();
 const fade = {};
 const scrollView = {...actor(), get_effect: name => name === 'andromeda-drawer-scroll-fade' ? fade : undefined};
-const drawer = {...geometry, _columns: 6, _monitorIndex: 0, _openProgress: 1, _apps: apps,
+const drawer = {...geometry, _columns: 6, _monitorIndex: 0, _openProgress: 1, _layoutSorted: true,
+    _gridEntries: apps.map(app => ({app: app.get_id()})), _appsById: new Map(apps.map(app => [app.get_id(), app])),
     _appButtons: appButtons, _resultRows: new Map([['applications:fixture', result]]),
-    _entry: actor(), _searchBox: actor(), _searchGap: actor(), _scroll: scrollView, _body: actor(), _panel: actor(),
+    _entry: actor(), _searchBox: actor(), _searchGap: actor(), _scroll: scrollView, _body: actor(),
+    _panel: {...actor(), get_text_direction: () => Number(rtl)},
     _handleBand: actor(), _handle: actor(), _scrim: actor(), _actor: actor(), _sheetClip: actor(), _sheetMotion: actor(),
     _grid: {layout_manager: {get_child_meta: (_grid, button) => button.meta}},
-    _fastScroller: {configure(...args) { this.config = args; }}, _taskbar: {getBarRect: () => bar}, _settings: {get_string: () => edge},
-    _setOpenProgress() {}, _clipSheet() {}};
+    _fastScroller: {configure(...args) { this.config = args; }}, _taskbar: {getBarRect: () => bar},
+    _settings: {get_string: () => edge, get_boolean: () => centered},
+    _setOpenProgress() {}, _clipSheet() {}, _syncRecentRow() {}};
 for (const [width, height, physicalScale, expectedHeight] of [
     [1366, 768, 1, 576], [2560, 1600, 1.667, 720],
     [3840, 2160, 1.5, 800], [3840, 2160, 2, 800], [5120, 2880, 2, 800],
@@ -66,10 +73,8 @@ for (const [width, height, physicalScale, expectedHeight] of [
                 assert.equal(button.meta['left-attach'], i % 6);
                 assert.equal(button.meta['top-attach'], Math.floor(i / 6));
                 assert.equal(button.width, 106 * uiScale);
-                assert.equal(button.height, 108 * uiScale);
             }
             assert.equal(result.width, 106 * uiScale);
-            assert.equal(result.height, 108 * uiScale);
         }
     }
 }
@@ -80,6 +85,15 @@ drawer._themeContext = {scale_factor: 1};
 drawer._position();
 assert.equal(drawer._panel.height, 368);
 assert.equal(drawer._panel.y, area.y + 8);
+centered = false;
+for (rtl of [false, true]) {
+    drawer._position();
+    assert.equal(drawer._panel.x, rtl ? 1880 : 8);
+    assert.equal(drawer._panel.y, area.y + 8);
+}
+edge = 'left';
+drawer._position();
+assert.equal(drawer._panel.x, 944, 'a missing side bar keeps the centered fallback');
 console.log('app-drawer: density, centering, grid/search cells, fade margin and scroller sections passed');
 for (edge of ['left', 'right']) {
     for (const scale of [1, 2]) {
@@ -177,8 +191,9 @@ const buttons = new Map(['0', '7', '8'].map(id => [id, {scale_x: 1, scale_y: 1, 
 const adjustment = {lower: 0, value: 0, upper: 1500, page_size: 500};
 const scroller = new Scroller();
 Object.assign(scroller, {_drawer: {_scroll: {vadjustment: adjustment}, _scrollSections: drawer._scrollSections,
-    _wheelScroll: {stop() {}}, _appButtons: buttons, _grid: {visible: true, opacity: 255}, _terms: []},
-_scale: 1, height: 400, _offset: 0, _thumb: {y: 0, height: 50}, _popup: {height: 48},
+    _wheelScroll: {stop() {}}, _appButtons: buttons, _grid: {visible: true, opacity: 255}, _terms: [],
+    _buttonScrollBounds: button => ({top: button === buttons.get('0') ? 133 : 241})},
+_scale: 1, height: 400, _offset: 0, _thumb: {translation_y: 0, height: 50}, _popup: {height: 48},
 get_transformed_position: () => [0, 0], _setActive(active) { this.active = active; }});
 const event = (type, y = 0) => ({type: () => type, get_button: () => 1, get_coords: () => [0, y]});
 const [first, second, other] = [...buttons.values()];
@@ -191,7 +206,7 @@ for (const type of ['SCROLL', 'MOTION', 'TOUCH_UPDATE'])
     assert.equal(scroller._event(event(type)), false);
 assert([...buttons.values()].every(button => !button.eases.length));
 adjustment.value = 0;
-scroller._thumb.y = 0;
+scroller._thumb.translation_y = 0;
 assert.equal(scroller._event(event('BUTTON_PRESS', 10)), true);
 assert(scroller._grab && pending.size === 1 && !first.eases.length, 'wait until the scroll settles');
 flush();
@@ -205,7 +220,7 @@ assert.equal(first.scale_y, 1.15);
 scroller._event(event('MOTION', 10));
 assert.equal(first.eases.length, 1);
 scroller._event(event('MOTION', 350));
-assert.equal(adjustment.value, 108);
+assert.equal(adjustment.value, 241);
 assert.equal(first.eases.at(-1).duration, 275);
 flush();
 assert.equal(scroller._highlightedButton, second);
@@ -248,3 +263,18 @@ for (const mode of ['close', 'animations off', 'reduced motion']) {
     assert(!scroller._highlightId && !scroller._highlightedButton && !scroller._grab);
 }
 console.log('app-drawer: two-letter highlight, exact motion timing/curve, ordinary scrolling and cancellation passed');
+
+drawer._layoutSorted = false;
+drawer._updateScrollSections();
+assert.deepEqual(drawer._scrollSections, []);
+scroller._drawer._scrollSections = drawer._scrollSections;
+adjustment.value = adjustment.lower;
+scroller.queueSync();
+flush();
+assert.equal(scroller._event(event('BUTTON_PRESS', 10)), true);
+assert.equal(scroller._event(event('MOTION', 185)), true);
+assert.equal(adjustment.value, 500, 'custom order scrolls to the exact fraction of the range');
+assert(!scroller._popup.text && !scroller._targetSection && !scroller._highlightId);
+scroller._event(event('BUTTON_RELEASE'));
+flush();
+console.log('app-drawer: custom order drags continuously without section selection');

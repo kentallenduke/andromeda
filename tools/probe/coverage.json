@@ -2,7 +2,7 @@
   "broad": ["startupModules", "shadeReveals", "qsEdit", "overviewStateRace", "taskbar", "overviewSnap"],
   "areas": {
     "startup": {
-      "globs": ["extension.js", "metadata.json", "features/extensionGuard.js", "lib/desktopStartup.js",
+      "globs": ["extension.js", "metadata.json", "lib/desktopStartup.js",
         "tools/probe/probe-ext/metadata.json", "tools/probe/probe-ext/shellLog.js", "tools/probe/check-shell-log.js"],
       "css": ["andromeda-debug-"],
       "steps": ["startupModules", "animationScale"],
@@ -10,6 +10,16 @@
       "needs": [],
       "scaled": false,
       "secs": {"startupModules": 1, "animationScale": 5}
+    },
+    "extension-guard": {
+      "globs": ["features/extensionGuard.js", "lib/extensionGuard.js", "lib/uninstall.js",
+        "tools/extension-guard-test.js", "tools/uninstall-test.js"],
+      "css": [],
+      "steps": ["extensionSelfGuard"],
+      "modes": [],
+      "needs": [],
+      "scaled": false,
+      "secs": {"extensionSelfGuard": 1}
     },
     "bars": {
       "globs": ["features/fullscreenFront.js", "features/fullscreenBars.js", "features/appDrawer.js",
@@ -130,13 +140,32 @@
       "secs": {"previewHoverStable": 12}
     },
     "taskbar-position": {
-      "globs": ["features/taskbar.js", "lib/taskbarOverflow.js"],
-      "css": [],
-      "steps": ["taskbarPosition"],
+      "globs": ["features/taskbar.js", "lib/taskbarGeometry.js", "lib/taskbarOverflow.js", "lib/taskbarTitles.js",
+        "lib/appMenuActions.js", "tools/taskbar-titles-test.js", "tools/probe/runprobe.sh"],
+      "css": ["andromeda-taskbar-window-slot", "andromeda-taskbar-window-label"],
+      "steps": ["taskbarPosition", "taskbarAlignment"],
       "modes": [],
       "needs": [],
-      "scaled": false,
-      "secs": {"taskbarPosition": 24}
+      "scaled": true,
+      "secs": {"taskbarPosition": 24, "taskbarAlignment": 8}
+    },
+    "taskbar-titles": {
+      "globs": [],
+      "css": [],
+      "steps": ["taskbarWindowTitles"],
+      "modes": ["taskbar-titles"],
+      "needs": [],
+      "scaled": true,
+      "secs": {"taskbarWindowTitles": 35}
+    },
+    "taskbar-title-motion": {
+      "globs": ["features/taskbar.js", "lib/taskbarTitles.js", "tools/probe/runprobe.sh"],
+      "css": ["andromeda-taskbar-window-slot", "andromeda-taskbar-window-label"],
+      "steps": ["taskbarWindowTitlesMotion"],
+      "modes": ["motion"],
+      "needs": [],
+      "scaled": true,
+      "secs": {"taskbarWindowTitlesMotion": 12}
     },
     "taskbar-notification-dots": {
       "globs": ["features/taskbar.js", "features/dynamicColor.js", "lib/taskbarDots.js", "lib/softShadow.js",
@@ -154,12 +183,12 @@
         "tools/app-drawer-test.js", "tools/app-icon-menu-test.js", "tools/taskbar-dots-test.js", "tools/taskbar-geometry-test.js",
         "tools/taskbar-icon-motion-test.js", "tools/taskbar-overflow-test.js", "tools/probe/taskbarIconMotion.js"],
       "css": ["andromeda-taskbar-launcher", "andromeda-taskbar-phone", "andromeda-taskbar-phone-pill",
-        "andromeda-taskbar-notification-glow"],
+        "andromeda-taskbar-phone-alert", "andromeda-taskbar-phone-alert-fill", "andromeda-taskbar-notification-glow"],
       "steps": ["taskbarIconMotion"],
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"taskbarIconMotion": 22}
+      "secs": {"taskbarIconMotion": 26}
     },
     "switcher": {
       "globs": ["features/quickSwitch.js"],
@@ -180,13 +209,18 @@
       "secs": {"systemTray": 22}
     },
     "drawer": {
-      "globs": ["features/appDrawer.js", "lib/smoothScroll.js"],
+      "globs": ["features/appDrawer.js", "features/desktopSnackbar.js", "lib/drawerLayout.js", "lib/drawerReorder.js",
+        "lib/appDrag.js", "lib/folderPreview.js", "lib/itemSwitch.js", "lib/smoothScroll.js", "tools/app-drawer-reorder-test.js",
+        "features/drawerDictionary.js", "lib/dictionary.js", "data/dictionary/oewn-2025.bin", "tools/gen-dictionary-data.py",
+        "tools/dictionary-test.js", "tools/data/dictionary-normalization.json"],
       "css": ["andromeda-drawer", "andromeda-app-drawer"],
-      "steps": ["appDrawer", "drawerOpenTrace", "drawerWheelScroll"],
+      "steps": ["appDrawer", "drawerDictionary", "drawerSortByName", "drawerRecentRow", "drawerDragReorder", "drawerFolder",
+        "drawerOpenTrace", "drawerWheelScroll", "drawerFilletsUndimmed"],
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"appDrawer": 65, "drawerOpenTrace": 14, "drawerWheelScroll": 35}
+      "secs": {"appDrawer": 65, "drawerDictionary": 18, "drawerSortByName": 14, "drawerRecentRow": 15, "drawerDragReorder": 28,
+        "drawerFolder": 45, "drawerOpenTrace": 14, "drawerWheelScroll": 35, "drawerFilletsUndimmed": 22}
     },
     "settings-drawer": {
       "globs": ["lib/settingsIndex.js", "features/appDrawer.js"],
@@ -216,7 +250,7 @@
       "secs": {"app-override": 35}
     },
     "app-icons": {
-      "globs": [],
+      "globs": ["features/dynamicColor.js", "lib/adwaitaTint.js", "lib/adwaitaTintMarker.js", "lib/appColors.js"],
       "css": ["andromeda-themed-icon", "andromeda-app-themed"],
       "steps": ["appThemingReach"],
       "modes": [],
@@ -233,8 +267,20 @@
       "scaled": false,
       "secs": {"themedIcons": 15}
     },
+    "icon-shapes": {
+      "globs": ["lib/iconPlate.js", "lib/iconShapeGeometry.js", "lib/taskbarDots.js",
+        "features/desktop.js", "features/taskbar.js", "features/dynamicColor.js", "prefsPages.js",
+        "schemas/org.gnome.shell.extensions.andromeda.gschema.xml"],
+      "css": ["andromeda-icon-plate", "andromeda-icon-plate-edge", "andromeda-desktop-folder-icon"],
+      "steps": ["iconShapes"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "lanes": ["s1", "s1667", "s2", "lt"],
+      "secs": {"iconShapes": 30}
+    },
     "desktop": {
-      "globs": ["features/desktop.js", "lib/windowEffects.js"],
+      "globs": ["features/desktop.js", "lib/folderPreview.js", "lib/itemSwitch.js", "lib/windowEffects.js"],
       "css": ["andromeda-desktop-icon", "andromeda-desktop-grid", "andromeda-desktop-drag", "andromeda-desktop-item"],
       "steps": ["desktopIcons", "desktopLaunchMotion", "untrustedLauncher", "desktopGroupDrag", "desktopAppDrop"],
       "modes": [],
@@ -592,14 +638,34 @@
       "scaled": false,
       "secs": {"clipboard": 2, "clipboardPins": 1}
     },
+    "clipboard-empty-paste": {
+      "globs": ["features/clipboard.js", "features/clipboardEmptyPaste.js", "lib/emptyPaste.js", "tools/empty-paste-test.js"],
+      "css": ["andromeda-empty-paste"],
+      "steps": ["clipboardEmptyPaste"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"clipboardEmptyPaste": 12}
+    },
     "quick-insert": {
-      "globs": ["features/quickInsert.js", "tools/probe/quick-insert-*.js"],
+      "globs": ["features/quickInsert.js", "lib/insertText.js", "tools/probe/quick-insert-*.js"],
       "css": ["andromeda-qi", "andromeda-quick-insert"],
       "steps": ["quickInsert"],
       "modes": [],
       "needs": [],
       "scaled": true,
       "secs": {"quickInsert": 25}
+    },
+    "dictation": {
+      "globs": ["features/rambler.js", "features/clipboard.js", "lib/ramblerHelper.js", "lib/ramblerSession.js", "lib/insertText.js",
+        "andromeda-rambler.py", "rambler_cleanup.py", "tools/rambler-session-test.js", "tools/rambler-helper-test.py",
+        "tools/probe/dictation*.js", "data/rambler-requirements.txt"],
+      "css": ["andromeda-dictation"],
+      "steps": ["dictationHold", "dictationEscape", "dictationTap", "dictationNoIm"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"dictationHold": 7, "dictationEscape": 3, "dictationTap": 5, "dictationNoIm": 5}
     },
     "focus": {
       "globs": ["features/focus.js", "features/focus/panel.js", "tools/probe/focus.js"],
@@ -676,6 +742,15 @@
       "scaled": true,
       "secs": {"sliderIconMotion": 12}
     },
+    "screen-keyboard": {
+      "globs": ["features/screenKeyboard.js", "features/dynamicColor.js", "lib/unifiedMenus.js"],
+      "css": ["keyboard-key", "keyboard-subkeys-boxpointer", "andromeda-osk-shift-on", "word-suggestions"],
+      "steps": ["screen-keyboard-theme"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"screen-keyboard-theme": 7}
+    },
     "capture": {
       "globs": ["features/screenCapture.js", "features/screenCaptureShelf.js", "lib/screenCapture.js", "lib/screenCaptureDrag.js", "tote-drag.js", "tools/probe/probe-ext/screenCapture.js"],
       "css": ["andromeda-capture", "andromeda-screenshot"],
@@ -695,16 +770,16 @@
       "secs": {"sessionExit": 76, "sessionRestore": 21}
     },
     "lock": {
-      "globs": ["features/lockScreen.js", "tools/probe/liveLockscreen.js"],
-      "css": ["andromeda-lock", "andromeda-unlock"],
-      "steps": ["lockNotifications", "liveLockscreen"],
+      "globs": ["features/lockScreen.js", "lib/bouncer.js", "lib/bouncerFingerprint.js", "lib/lockCurtain.js", "tools/probe/liveLockscreen.js"],
+      "css": ["andromeda-lock", "andromeda-unlock", "andromeda-bouncer-sheet-field"],
+      "steps": ["lockNotifications", "lockBouncerSheet", "liveLockscreen"],
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"lockNotifications": 19, "liveLockscreen": 4}
+      "secs": {"lockNotifications": 19, "lockBouncerSheet": 6, "liveLockscreen": 4}
     },
     "lock-auth": {
-      "globs": ["features/lockScreen.js", "features/passwordShapes.js", "lib/unlockAnimation.js", "tools/probe/unlockAnimation.js", "tools/probe/probe-ext/lottiePixels.js"],
+      "globs": ["features/lockScreen.js", "features/passwordShapes.js", "lib/bouncerFingerprint.js", "lib/unlockAnimation.js", "tools/probe/unlockAnimation.js", "tools/probe/probe-ext/lottiePixels.js"],
       "css": ["andromeda-lock-fingerprint", "andromeda-password", "andromeda-fingerprint"],
       "steps": ["lockFingerprint", "unlockAnimation"],
       "modes": [],
@@ -731,13 +806,23 @@
       "secs": {"lockTiming": 35, "wallLocked": 15}
     },
     "login": {
-      "globs": ["features/loginScreen.js", "lib/greeterCover.js", "lib/greeterImage.js", "lib/greeterTheme.js", "lib/wallpaper.js", "lib/wallpaperBlur.js", "lib/widgets/imageData.js", "lib/widgets/imageDecode.js", "tools/probe/greeter-assets-test.js", "tools/probe/probe-ext/wallpaperDecodeGap.js"],
-      "css": ["andromeda-gdm", "andromeda-login", "andromeda-greeter"],
-      "steps": ["greeterCoverProbe", "greeterLoginBlurProbe", "loginFooterRev23"],
+      "globs": ["features/loginScreen.js", "lib/loginGrid.js", "lib/bouncer.js", "lib/lockCurtain.js", "lib/greeterCover.js", "lib/greeterImage.js", "lib/greeterExport.js", "lib/greeterScene.js", "lib/greeterScheme.js", "lib/greeterTheme.js", "lib/wallpaper.js", "lib/wallpaperBlur.js", "lib/widgets/imageData.js", "lib/widgets/imageDecode.js", "tools/probe/greeter-assets-test.js", "tools/probe/probe-ext/greeterScenesProbe.js", "tools/probe/probe-ext/wallpaperDecodeGap.js"],
+      "css": ["andromeda-gdm", "andromeda-login", "andromeda-greeter", "andromeda-bouncer-sheet-field"],
+      "steps": ["greeterCoverProbe", "greeterLoginBlurProbe", "loginBouncerSheet", "loginFooterRev23", "loginGridRev34", "greeterUserScenes", "greeterQueuedDestroy"],
       "modes": ["gdm"],
       "needs": [],
       "scaled": true,
-      "secs": {"greeterCoverProbe": 16, "greeterLoginBlurProbe": 2, "loginFooterRev23": 5}
+      "secs": {"greeterCoverProbe": 16, "greeterLoginBlurProbe": 2, "loginBouncerSheet": 6, "loginFooterRev23": 5, "loginGridRev34": 12, "greeterUserScenes": 25, "greeterQueuedDestroy": 2}
+    },
+    "loginSceneCard": {
+      "globs": ["features/loginScreen.js", "lib/greeterScene.js", "lib/wallpaperBlur.js", "tools/probe/probe-ext/greeterScenesProbe.js"],
+      "css": [],
+      "steps": ["greeterUserScenesCard"],
+      "modes": ["gdm-card"],
+      "needs": [],
+      "lanes": ["s1"],
+      "scaled": true,
+      "secs": {"greeterUserScenesCard": 25}
     },
     "greeter": {
       "globs": ["features/loginScreen.js", "tools/probe/greeter-assets-test.js"],
@@ -789,7 +874,7 @@
       "secs": {"splitDivider": 29, "overviewSnap": 11, "snapAssist": 18}
     },
     "window-menu": {
-      "globs": ["features/windowMenu.js", "lib/windowMenuAnchor.js"],
+      "globs": ["features/windowMenu.js", "lib/windowMenuAnchor.js", "features/dynamicColor.js"],
       "css": ["andromeda-window-menu"],
       "steps": ["window-menu"],
       "modes": [],
@@ -924,6 +1009,15 @@
       "needs": [],
       "scaled": true,
       "secs": {"pixelShift": 40}
+    },
+    "cursor-shake": {
+      "globs": ["features/cursorShake.js", "lib/cursorShake.js", "lib/wiggleDetector.js", "tools/cursor-shake-test.js"],
+      "css": [],
+      "steps": ["cursorShake"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"cursorShake": 12}
     },
     "glint": {
       "globs": ["features/magicPointer.js", "features/magicPointerOverlay.js", "features/magicPointerSetup.js", "lib/magicPointerDesktopEntry.js", "lib/setupIllustration.js", "lib/wiggleDetector.js", "magic-pointer-web.js", "tools/probe/magic-pointer-window.js"],

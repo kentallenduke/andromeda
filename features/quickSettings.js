@@ -1763,7 +1763,8 @@ export class QuickSettingsFeature {
             item.connectObject('stream-updated', syncIcon, 'notify::icon-name', syncIcon, this);
             syncLevel();
             syncIcon();
-        } else if (item === Main.panel.statusArea.quickSettings._brightness?.quickSettingsItems[0]) {
+        } else if (item === Main.panel.statusArea.quickSettings._brightness?.quickSettingsItems[0] ||
+            item === this._extension._features?.get('ddc-brightness')?._item) {
             const glyph = installGlyph('brightness');
             const syncIcon = () => {
                 if (this._alive(glyph))

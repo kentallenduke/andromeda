@@ -203,6 +203,9 @@ gnome-extensions enable andromeda@kent
 A first-run setup walks you through the main choices. Everything can be changed later in
 Andromeda's preferences, opened from the Extensions app.
 
+Andromeda sets a system default of minimize, maximize and close on window title bars.
+Each account's own button layout takes precedence.
+
 An RPM spec is in `packaging/andromeda.spec`.
 
 ## Uninstall
@@ -214,7 +217,9 @@ pins, Glint sign-ins and downloaded models, and desk names. The files you pinned
 Use **Uninstall** in every account first. The button goes away when you delete the installed files.
 For the RPM package, run `sudo dnf remove andromeda`. For a Meson install, run
 `sudo ninja -C build uninstall` in the folder you installed from. The one-line install uses
-`~/.local/share/andromeda-source/build` as its Meson build folder. Then remove the rest of
+`~/.local/share/andromeda-source/build` as its Meson build folder. After Ninja removes the
+window button override, rebuild the system schema cache with
+`sudo glib-compile-schemas /usr/share/glib-2.0/schemas`. Then remove the rest of
 `/usr/share/gnome-shell/extensions/andromeda@kent` and `/usr/share/icons/Andromeda`. Meson leaves
 these files behind because the install scripts created them.
 

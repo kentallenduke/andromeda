@@ -222,6 +222,18 @@ class PlainActor extends Actor {}
 class StyledActor extends Actor {
     static [Symbol.hasInstance](actor) { return actor instanceof Actor && !(actor instanceof PlainActor); }
 }
+class Bin extends Actor {
+    get child() { return this.get_first_child(); }
+    set child(actor) {
+        if (this.child)
+            this.remove_child(this.child);
+        if (actor)
+            this.add_child(actor);
+    }
+}
+class SliderGlyph extends Actor {
+    setLevel(level) { this.level = level; }
+}
 class QuickToggle extends Actor {}
 class QuickMenuToggle extends Actor {}
 class QuickSlider extends Actor {}
@@ -363,7 +375,7 @@ const shellStyleListeners = new Map();
 let staticColors = false;
 let peripheralBatteryReleases = 0;
 const bindings = {Main: main, QuickToggle, QuickMenuToggle, QuickSlider, trackSliderDrag, activateTile, Pango,
-    Gio, stable: actor => actor, smoothWheelScroll,
+    Gio, stable: actor => actor, holdStable: () => () => {}, smoothWheelScroll,
     batteryModel: {ref: () => () => peripheralBatteryReleases++},
     connectShellStyle: (callback, owner) => shellStyleListeners.set(owner, callback),
     disconnectShellStyle: owner => shellStyleListeners.delete(owner),
@@ -386,7 +398,7 @@ const bindings = {Main: main, QuickToggle, QuickMenuToggle, QuickSlider, trackSl
     }, Settings: {get: () => ({connectObject() {}, reducedMotion: 1})}, ReducedMotion: {REDUCE: 1},
     ThemeContext: {get_for_stage: () => themeContext}},
     Clutter: {Actor: PlainActor, ActorAlign: {CENTER: 0}, Orientation: {HORIZONTAL: 0}, TextDirection: {RTL: 1}},
-    SliderFill: Actor, SliderOverlayLayout: class {
+    SliderGlyph, SliderFill: Actor, SliderOverlayLayout: class {
         constructor(_actors, onIconPlaced) { this.onIconPlaced = onIconPlaced; }
     },
     GObject: {signal_handler_find: () => 1, signal_handler_block() {}, signal_handler_unblock() {},
@@ -433,8 +445,9 @@ function makeSlider(SliderType) {
     const slider = new SliderType();
     slider.child = new Actor();
     slider.add_child(slider.child);
-    slider._iconButton = new Actor();
-    slider.slider = new Actor({value: 0.5, maximumValue: 1});
+    slider._iconButton = new Bin();
+    slider._iconButton.child = new Actor();
+    slider.slider = new Actor({value: 0.5, maximumValue: 1, maximum_value: 1});
     const bin = new Actor();
     bin.add_child(slider.slider);
     slider.child.add_child(slider._iconButton);
@@ -469,6 +482,8 @@ function fixture(nightLight = false, editor = false, isOpen = false) {
     item.add_child(item._box);
     item.add_child(item._menuButton);
     const slider = makeSlider(nightLight ? BrightnessItem : QuickSlider);
+    if (nightLight)
+        button._brightness = {quickSettingsItems: [slider]};
     grid.add_child(item);
     grid.add_child(slider);
     const night = nightLight ? new NightLightToggle({title: 'Night Light', checked: false, gicon: {}}) : null;
@@ -477,7 +492,7 @@ function fixture(nightLight = false, editor = false, isOpen = false) {
         night.add_child(night._title);
         grid.add_child(night);
     }
-    const feature = new QuickSettingsFeature({}, new Signals());
+    const feature = new QuickSettingsFeature({_features: new Map()}, new Signals());
     for (const method of ['_syncMedia', '_pinOverlay', '_syncMotionTrace'])
         feature[method] = () => {};
     if (!editor)
@@ -1465,9 +1480,20 @@ assert(newNightButton.dead && paired.night.visible && paired.night.get_parent() 
     'disable must restore the native tile and order and release every binding and deferred callback');
 
 {
+    const {feature, grid, slider: stock} = fixture(true);
+    const foreign = makeSlider(BrightnessItem);
+    const originalIcon = foreign._iconButton.child;
+    grid.add_child(foreign);
+    assert(stock._iconButton.child instanceof SliderGlyph && foreign._iconButton.child === originalIcon,
+        'only the stock BrightnessItem gets the sun when a foreign slider has the same class name');
+    feature.disable();
+}
+
+{
     const {feature, menu, grid, night, slider: stock} = fixture(true, true);
     const volume = makeSlider(QuickSlider);
     const ddc = makeSlider(DdcBrightnessItem);
+    feature._extension._features.set('ddc-brightness', {_item: ddc});
     grid.insert_child_below(volume, stock);
     grid.add_child(ddc);
     stock.hide();
@@ -1475,6 +1501,12 @@ assert(newNightButton.dead && paired.night.visible && paired.night.get_parent() 
     const ddcButton = feature._nightLight.button;
     assert(ddcButton.get_parent() === ddc.child && ddc.get_next_sibling() === volume,
         'Night Light pairs with the visible DDC slider and moves it above volume');
+    const glyph = ddc._iconButton.child;
+    assert(glyph instanceof SliderGlyph && glyph.kind === 'brightness' && glyph.level === 0.5,
+        'the DDC slider starts with the same sun glyph as stock brightness');
+    ddc.slider.value = 0.75;
+    ddc.slider.emit('notify::value');
+    assert(glyph.level === 0.75, 'the DDC sun follows changes to the main slider');
     stock.visible = true;
     redraw();
     assert(ddcButton.dead && feature._nightLight.brightness === stock && stock.get_next_sibling() === volume &&
@@ -1501,6 +1533,7 @@ assert(newNightButton.dead && paired.night.visible && paired.night.get_parent() 
 for (const target of ['grid', 'night-light']) {
     const {feature, menu, grid, night, slider: stock} = fixture(true, true);
     const ddc = makeSlider(DdcBrightnessItem);
+    feature._extension._features.set('ddc-brightness', {_item: ddc});
     grid.add_child(ddc);
     stock.hide();
     redraw();

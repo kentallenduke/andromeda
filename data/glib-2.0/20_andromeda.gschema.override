@@ -1,0 +1,3 @@
+# Googlebook windows have minimize, maximize and close. A user's own choice still wins.
+[org.gnome.desktop.wm.preferences]
+button-layout='appmenu:minimize,maximize,close'

@@ -1801,6 +1801,124 @@ print('desks-overview: PASS (single overflow repeat, desk pitch, end exit, sourc
     assert(!ui._deskDrag, 'a fresh wrapper for the owner slot ends the desk drag');
 }
 
+// A desk switch preserves the thumbnails already rounded by the clip batch.
+{
+    const workspace = {}, overview = {visible: true, visibleTarget: true};
+    const timeouts = new Map(), laters = new Map();
+    let nextSource = 0;
+    const schedule = (sources, run) => {
+        sources.set(++nextSource, run);
+        return nextSource;
+    };
+    const dispatch = (sources, id) => {
+        if (!sources.get(id)())
+            sources.delete(id);
+    };
+    class Clip {
+        _enabled = true;
+        writes = [];
+        get enabled() { return this._enabled; }
+        set enabled(value) {
+            this._enabled = value;
+            this.writes.push(value);
+            this.onEnabled?.(value);
+        }
+    }
+    const main = {...Main, overview};
+    const deps = {...bindings, Main: main, RoundedBoxClip: Clip,
+        St: {...St, ThemeContext: {get_for_stage: () => ({scale_factor: 1})}},
+        global: {workspace_manager: {get_active_workspace: () => workspace}, stage: {queue_redraw() {}},
+            compositor: {get_laters: () => ({add: (_type, run) => schedule(laters, run), remove: id => laters.delete(id)})}},
+        Meta: {LaterType: {BEFORE_REDRAW: 1}}, GLib: {PRIORITY_DEFAULT: 0, SOURCE_REMOVE: false, SOURCE_CONTINUE: true,
+            timeout_add(_priority, delay, run) {
+                assert.equal(delay, 100);
+                return schedule(timeouts, run);
+            }, source_remove: id => timeouts.delete(id)}};
+    const UI = new Function(...Object.keys(deps), `${plain(source)}\nreturn DesksOverview;`)(...Object.values(deps));
+    const attachThumbnail = ui => {
+        const actor = {metaWorkspace: workspace, add_effect_with_name(_name, clip) { this.clip = clip; }, connectObject() {}};
+        ui._clipThumbnail(actor);
+        return actor.clip;
+    };
+    const settle = ui => {
+        ui._syncClips();
+        dispatch(timeouts, ui._clipDelay);
+        ui._clipFrame++;
+        dispatch(laters, ui._clipLater);
+    };
+    const fixture = () => {
+        const ui = Object.assign(new UI({}, {}, {}), {_enabled: true, _adjustment: new Adjustment(1),
+            _scroll: new Adjustment(0), _controls: {_workspacesDisplay: {_gestureActive: false}},
+            _gnomeSearchActive: () => false, _removalGlides: new Set(), _clips: new Map(), _thumbnailClips: new Set(),
+            _clipFrame: 0, _clipBatchFrame: -1, _appGridActive: () => false, _releaseFirstFrame() {}, _queueRefresh() {},
+            _patch(target, name, create) { target[name] = create(target[name]); }});
+        const thumbnail = attachThumbnail(ui), window = new Clip();
+        ui._trackClip(window, workspace);
+        settle(ui);
+        assert(thumbnail.enabled && window.enabled && !ui._clipLater, 'picker starts with both clips enabled');
+        thumbnail.writes = [];
+        window.writes = [];
+        return {ui, thumbnail, window};
+    };
+    for (const [label, motion, property, moving, resting] of [
+        ['scroll transition', ui => ui._scroll, 'transition', {}, null],
+        ['fractional scroll', ui => ui._scroll, 'value', 0.5, 0],
+        ['desk swipe', ui => ui._controls._workspacesDisplay, '_gestureActive', true, false],
+    ]) {
+        const {ui, thumbnail, window} = fixture();
+        motion(ui)[property] = moving;
+        ui._syncClips();
+        ui._syncClips();
+        assert(thumbnail.enabled && !window.enabled && !ui._clipDelay, `${label} only stops the window clip`);
+        assert(!thumbnail.writes.length && window.writes.join() === 'false', `${label} stops a clip only once`);
+        motion(ui)[property] = resting;
+        settle(ui);
+        assert(thumbnail.enabled && window.enabled && !ui._clipLater, `${label} restarts the window clip`);
+        assert(!thumbnail.writes.length && window.writes.join() === 'false,true', `${label} keeps the thumbnail out of the batch`);
+    }
+    for (const [label, stop] of [
+        ['full stop', ui => ui._stopClips()],
+        ['overview gesture', ui => { ui._gesture = true; ui._syncClips(); }],
+        ['overview animation', ui => { overview.animationInProgress = true; ui._syncClips(); }],
+    ]) {
+        for (const switching of [false, true]) {
+            const {ui, thumbnail, window} = fixture();
+            if (switching) {
+                ui._scroll.value = 0.5;
+                ui._syncClips();
+            }
+            stop(ui);
+            const state = switching ? 'during a desk switch' : 'from rest';
+            assert(!thumbnail.enabled && !window.enabled, `${label} stops every clip ${state}`);
+            assert(thumbnail.writes.join() === 'false' && window.writes.join() === 'false', `${label} only writes a changed state`);
+            overview.animationInProgress = false;
+        }
+    }
+
+    const {ui, thumbnail, window} = fixture();
+    install(ui, "this._scroll, 'ease'", {Main: main});
+    const pending = attachThumbnail(ui);
+    const interruptedDelay = ui._clipDelay;
+    ui._scroll.ease(1, {duration: 250});
+    assert(thumbnail.enabled && !window.enabled, 'a timed switch preserves the thumbnail before the first scroll update');
+    assert(!pending.enabled && interruptedDelay && !timeouts.has(interruptedDelay),
+        'a timed switch cancels the batch and keeps pending thumbnails off');
+    const addedDuringBatch = new Clip();
+    window.onEnabled = enabled => {
+        if (enabled)
+            ui._trackClip(addedDuringBatch, workspace);
+    };
+    ui._scroll.transition.complete();
+    settle(ui);
+    assert(window.enabled && pending.enabled && !addedDuringBatch.enabled && !thumbnail.writes.length,
+        'the rest batch spends both frame slots on disabled clips');
+    dispatch(laters, ui._clipLater);
+    assert(!addedDuringBatch.enabled, 'a second dispatch in the same frame keeps the two-clip budget');
+    ui._clipFrame++;
+    dispatch(laters, ui._clipLater);
+    assert(addedDuringBatch.enabled && !ui._clipLater, 'a clip added by a batch notification joins the next frame');
+}
+
 // A snap executes after stock releases the drag, and only one tile request
 // can be pending. Losing the session during a configure never reopens it.
 {
@@ -2399,7 +2517,7 @@ return DesksOverview;`)(...Object.values(deps));
     Object.assign(focusUi, {_enabled: true, _controls: pickerControls, _injections: ui._injections, _patches: [],
         _windowDrags: new Map(), _halfOpacity: new Adjustment(1), _hideTooltip() {}, _syncSearch() {}, _createHalfSetup() {},
         _adjustment: new Adjustment(1), _scroll: new Adjustment(1), _gnomeSearchActive: () => false,
-        _removalGlides: new Set(), _clips: new Map([[clip, workspace]]), _clipsSettled: true,
+        _removalGlides: new Set(), _clips: new Map([[clip, {workspace, thumbnail: false}]]), _clipsSettled: true,
         _syncProgress() { if (this._half) this._hideHalfActor(chrome); }});
     assert.equal(primary.navigate_focus(null, DirectionType.TAB_FORWARD), 'stock focus');
     const focusPatches = {Workspace: PickerWorkspace, WorkspacesDisplay, ControlsManager};

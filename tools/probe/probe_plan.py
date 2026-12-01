@@ -13,7 +13,7 @@ PROBE = 'tools/probe/probe-ext/extension.js'
 COVERAGE = ROOT / 'tools/probe/coverage.json'
 BUDGET = 240
 CALL = re.compile(r'''\bstep\s*\(\s*['"]([^'"\n]+)['"]''')
-FUNCTION = re.compile(r'^(?:async )?function (\w+)\(.*?^}', re.M | re.S)
+FUNCTION = re.compile(r'^(?:async )?function (\w+)\(([^)]*)\).*?^}', re.M | re.S)
 STEP_BODY = re.compile(r'''^( +)await step\(['"]([^'"\n]+)['"],[^\n]*'''
                        r'''(?:\n(?:\1 +[^\n]*|(?=\n)))*(?:\n\1}\);)?''', re.M)
 FUNCTION_CALL = re.compile(r'\b(\w+)\s*\(')
@@ -23,6 +23,7 @@ MODE = re.compile(r"^    if \((?:mode === '([\w-]+)'(?: \|\| mode === '[\w-]+')*
 MODE_GUARD = re.compile(r'^(?P<indent> +)if \((?P<condition>[^\n]*?(?:\n(?P=indent) +(?=\S)[^\n]*?)*?)'
                         r'(?:\n(?P=indent))?\)(?P<brace> \{)?[ \t]*$', re.M)
 MODE_VALUE = re.compile(r'''(?<![\w.])mode\s*===\s*['"]([\w-]+)['"]''')
+MODE_PARAMETER = re.compile(r'(?:^|,)\s*mode\s*(?=[,=]|$)')
 HUNK = re.compile(r'^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@', re.M)
 RULE = re.compile(r'([^{}]+)\{[^{}]*\}')
 CLASS = re.compile(r'\.([\w-]+)')
@@ -171,8 +172,11 @@ def changed_steps(source, ranges):
                 if changed_guard:
                     guarded[mode].update(steps)
         elif overlaps(start, end):
+            # A helper's mode parameter describes a variant, independent of PROBE_MODE.
             functions_in_guard = {name for name, match in functions.items()
-                                  if match.start() <= start < match.end()}
+                                  if match.start() <= start < match.end() and not MODE_PARAMETER.search(match[2])}
+            if not functions_in_guard:
+                continue
             for mode in modes:
                 helpers[mode].update(functions_in_guard)
     for mode, names in helpers.items():
@@ -311,6 +315,11 @@ def plan(base, override):
         mode = inferred_modes.get(name)
         steps[name] = dict(modes=[mode] if mode else [], scaled=False, needs=[], secs={name: 30})
     selected = set(data['broad']) if broad else {step for name in names for step in areas[name]['steps']}
+    # Title coverage shares the taskbar-position mapping. Keep the dedicated run
+    # in broad plans when the taskbar or its title logic is edited directly.
+    if ((not broad and 'taskbar-position' in names) or
+            changes.keys() & {'features/taskbar.js', 'lib/taskbarTitles.js'}):
+        selected.update(areas['taskbar-titles']['steps'])
     selected = (selected | new | touched) & order.keys()
     for roots in guarded.values():
         roots.intersection_update(order)

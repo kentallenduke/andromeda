@@ -206,9 +206,10 @@ export class DesksOverview {
         this._removalCapture = null;
         this._reorderCapture = null;
         this._additionCapture = null;
-        // Both thumbnail and window clips share one motion state and frame budget.
+        // Thumbnail and window clips share one frame budget.
         this._clips = new Map();
         this._clipsSettled = false;
+        this._thumbnailClipsKept = false;
         this._halfSettling = null;
         this._clipDelay = this._clipLater = 0;
         this._clipFrame = 0;
@@ -946,7 +947,7 @@ export class DesksOverview {
                 return original.call(this, global.workspace_manager.get_active_workspace_index(), {...params, duration: 0});
             if (target !== this.value)
                 feature._releaseFirstFrame();
-            feature._stopClips();
+            feature._stopClips(feature._thumbnailClipsAtRest());
             const display = feature._controls._workspacesDisplay;
             const timed = Main.overview.visible && !feature._appGridActive() && !display._gestureActive;
             const onStopped = params.onStopped;
@@ -996,7 +997,7 @@ export class DesksOverview {
             return undefined;
         });
         this._patch(display, '_switchWorkspaceBegin', original => function (...args) {
-            feature._stopClips();
+            feature._stopClips(feature._thumbnailClipsAtRest());
             const result = original.apply(this, args);
             feature._syncClips();
             return result;
@@ -1010,7 +1011,7 @@ export class DesksOverview {
             // scale with the fingers but hold position, then jump when the ease ends.
             if (tracker._state === SCROLLING)
                 this._scroll.remove_transition('value');
-            this._stopClips();
+            this._stopClips(this._thumbnailClipsAtRest());
             this._syncClips();
             this._syncCardButtons();
         }, this);
@@ -4389,7 +4390,7 @@ export class DesksOverview {
         if (this._thumbnailClips.has(actor))
             return;
         const clip = new RoundedBoxClip(8 * unit());
-        this._trackClip(clip, actor.metaWorkspace);
+        this._trackClip(clip, actor.metaWorkspace, true);
         actor.add_effect_with_name(`${PREFIX}-thumbnail-clip`, clip);
         this._thumbnailClips.add(actor);
         actor.connectObject('destroy', () => {
@@ -4398,10 +4399,11 @@ export class DesksOverview {
         }, this);
     }
 
-    _trackClip(clip, workspace) {
+    _trackClip(clip, workspace, thumbnail = false) {
         // Even a live addition at rest must enter through the shared batch.
-        clip.enabled = false;
-        this._clips.set(clip, workspace);
+        if (clip.enabled)
+            clip.enabled = false;
+        this._clips.set(clip, {workspace, thumbnail});
         if (this._clipsSettled)
             this._queueClipBatch();
     }
@@ -4411,12 +4413,16 @@ export class DesksOverview {
         this._clips.delete(clip);
     }
 
-    _clipsAtRest() {
+    _thumbnailClipsAtRest() {
         return this._enabled && Main.overview.visibleTarget && !Main.overview.animationInProgress &&
             !this._halfSettling && !this._gnomeSearchActive() &&
             this._adjustment.value === 1 && !this._gesture && !this._adjustment.gestureInProgress &&
             !this._closing && !this._heldTransition && !this._adjustment.get_transition('value') &&
-            this._removalGlides.size === 0 &&
+            this._removalGlides.size === 0;
+    }
+
+    _clipsAtRest() {
+        return this._thumbnailClipsAtRest() &&
             !this._scroll.get_transition('value') && Number.isInteger(this._scroll.value) &&
             !this._controls._workspacesDisplay._gestureActive;
     }
@@ -4479,27 +4485,32 @@ export class DesksOverview {
             GLib.source_remove(hold.timeout);
     }
 
-    _stopClips() {
+    _stopClips(keepThumbnails = false) {
         if (this._clipDelay)
             GLib.source_remove(this._clipDelay);
         if (this._clipLater)
             global.compositor.get_laters().remove(this._clipLater);
         this._clipDelay = this._clipLater = 0;
-        if (!this._clipsSettled)
+        if (!this._clipsSettled && (keepThumbnails || !this._thumbnailClipsKept))
             return;
         this._clipsSettled = false;
-        for (const clip of this._clips.keys())
-            clip.enabled = false;
+        this._thumbnailClipsKept = keepThumbnails;
+        // The small thumbnails can stay rounded while the overview scrolls between desks.
+        for (const [clip, {thumbnail}] of this._clips) {
+            if ((!keepThumbnails || !thumbnail) && clip.enabled)
+                clip.enabled = false;
+        }
     }
 
     _syncClips() {
         if (!this._clipsAtRest()) {
-            this._stopClips();
+            this._stopClips(this._thumbnailClipsAtRest());
             return;
         }
         if (this._clipsSettled)
             return;
         this._clipsSettled = true;
+        this._thumbnailClipsKept = false;
         this._queueClipBatch();
     }
 
@@ -4509,14 +4520,14 @@ export class DesksOverview {
         this._clipDelay = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 100, () => {
             this._clipDelay = 0;
             if (!this._clipsAtRest()) {
-                this._stopClips();
+                this._stopClips(this._thumbnailClipsAtRest());
                 return GLib.SOURCE_REMOVE;
             }
             this._clipLater = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
                 const later = this._clipLater;
                 if (!this._clipsAtRest()) {
                     this._clipLater = 0;
-                    this._stopClips();
+                    this._stopClips(this._thumbnailClipsAtRest());
                     return GLib.SOURCE_REMOVE;
                 }
                 // A later may be dispatched again in the same update. Share the
@@ -4526,18 +4537,18 @@ export class DesksOverview {
                 this._clipBatchFrame = this._clipFrame;
                 const active = global.workspace_manager.get_active_workspace();
                 const pending = [...this._clips].filter(([clip]) => !clip.enabled)
-                    .sort((a, b) => Number(b[1] === active) - Number(a[1] === active));
+                    .sort(([, a], [, b]) => Number(b.workspace === active) - Number(a.workspace === active));
                 for (const [clip] of pending.slice(0, 2)) {
                     // enabled emits notify synchronously. A callback can start
                     // motion or disable the feature while this batch is running.
                     if (this._clipLater !== later || !this._enabled)
                         return GLib.SOURCE_REMOVE;
-                    if (this._clips.has(clip))
+                    if (this._clips.has(clip) && !clip.enabled)
                         clip.enabled = true;
                 }
                 if (this._clipLater !== later)
                     return GLib.SOURCE_REMOVE;
-                if (pending.length <= 2) {
+                if (pending.length <= 2 && ![...this._clips.keys()].some(clip => !clip.enabled)) {
                     this._clipLater = 0;
                     return GLib.SOURCE_REMOVE;
                 }

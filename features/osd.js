@@ -22,6 +22,14 @@ import {topBarRect} from '../lib/topBars.js';
 const KeyboardProxy = Gio.DBusProxy.makeProxyWrapper(
     loadInterfaceXML('org.gnome.SettingsDaemon.Power.Keyboard'));
 
+export function bottomOsdPosition(monitor, width, height, scale, settings) {
+    // TaskbarFeature creates a bar on every monitor, including when auto-hidden.
+    const hasTaskbar = Main.sessionMode.currentMode === 'user' && settings.get_boolean('taskbar-enabled');
+    const offset = (hasTaskbar && taskbarEdge(settings) === 'bottom' ? BAR_HEIGHT + 12 : 48) * scale;
+    return [monitor.x + Math.round((monitor.width - width) / 2),
+        monitor.y + monitor.height - height - offset];
+}
+
 // Owns one reactive surface; the feature owns its lifetime, including deferred layout.
 class Osd {
     constructor(feature, monitor) {
@@ -419,16 +427,13 @@ class Osd {
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         const [, width] = this.actor.get_preferred_width(-1);
         const [, height] = this.actor.get_preferred_height(width);
-        const top = this.kind === 'volume' || this.kind === 'brightness';
-        // TaskbarFeature creates a bar on every monitor, including when auto-hidden.
-        const hasTaskbar = Main.sessionMode.currentMode === 'user' &&
-            this.feature._settings.get_boolean('taskbar-enabled');
-        const bottomOffset = (hasTaskbar && taskbarEdge(this.feature._settings) === 'bottom' ? BAR_HEIGHT + 12 : 48) * scale;
+        if (this.kind !== 'volume' && this.kind !== 'brightness') {
+            this.actor.set_position(...bottomOsdPosition(m, width, height, scale, this.feature._settings));
+            return;
+        }
         const rtl = this.actor.get_text_direction() === Clutter.TextDirection.RTL;
-        this.actor.set_position(top ? (rtl ? m.x + 24 * scale : m.x + m.width - width - 24 * scale)
-            : m.x + Math.round((m.width - width) / 2), top
-            ? m.y + (topBarRect(this.monitor)?.height ?? 0) + 8 * scale
-            : m.y + m.height - height - bottomOffset);
+        this.actor.set_position(rtl ? m.x + 24 * scale : m.x + m.width - width - 24 * scale,
+            m.y + (topBarRect(this.monitor)?.height ?? 0) + 8 * scale);
     }
 
     hide(immediate = false) {

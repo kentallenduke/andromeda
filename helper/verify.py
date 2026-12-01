@@ -74,7 +74,11 @@ def verify(root, stream=None):
     stream = sys.stderr if stream is None else stream
     root = Path(root).resolve()
     errors = []
-    for required in ('extension.js', 'metadata.json', 'stylesheet.css', 'prefs.js', 'schemas/gschemas.compiled'):
+    required_files = ('extension.js', 'metadata.json', 'stylesheet.css', 'prefs.js', 'schemas/gschemas.compiled')
+    # Login refresh can also verify an installed copy from before Dictation shipped.
+    if (root / 'features/rambler.js').is_file():
+        required_files += ('andromeda-rambler.py', 'rambler_cleanup.py', 'data/rambler-requirements.txt')
+    for required in required_files:
         if not (root / required).is_file():
             errors.append(f'{required}: missing required runtime file')
     try:

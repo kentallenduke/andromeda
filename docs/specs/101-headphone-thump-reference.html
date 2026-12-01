@@ -1,0 +1,394 @@
+<title>Headphone Thump by Volume</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500&display=swap">
+<style>
+/* VOICE work: a motion review sheet, the follow-up to the slider icon motion sheet
+   IDEA a contact sheet of looping clips of the real Andromeda volume slider with headphones as the output
+   PICTURE four players: OSD or Quick Settings slider, a loupe with the icon enlarged, and a strength-vs-volume curve with the live level on it
+   COLOUR neutral page; clips use Andromeda's OSD colors (#303030 / #c6c6c6, accent #a8c7fa / #0b57d0)
+   TYPE Inter, JetBrains Mono for icon names
+   LAYOUT title + controls across the top; player cards 2 across wide, 1 on narrow screens */
+:root{color-scheme:light dark;--bg:light-dark(#f3f4f6,#111214);--ink:light-dark(#16181c,#e6e7ea);--muted:light-dark(#5b616e,#9aa0ac);--card:light-dark(#fff,#1a1c20);--line:light-dark(#dcdfe5,#2b2e35);--chip:light-dark(#e6e9ee,#24272d);--focus:light-dark(#0b57d0,#a8c7fa);--sans:"Inter","Adwaita Sans",system-ui,sans-serif;--mono:"JetBrains Mono",ui-monospace,monospace}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 var(--sans);overflow-x:clip;margin:0}
+.wrap{max-width:1240px;margin:0 auto;padding-block:32px 56px;padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+header{display:grid;gap:12px;margin-bottom:28px}
+h1{font-size:clamp(28px,4vw,40px);line-height:1.08;letter-spacing:-.02em;margin:0;font-weight:700}
+.lede{margin:0;max-width:76ch;color:var(--muted);font-size:16px}
+.controls{display:flex;flex-wrap:wrap;gap:10px 20px;align-items:center;margin-top:4px}
+.ctl{display:flex;align-items:center;gap:8px}
+.ctl>span{font-size:13px;color:var(--muted);font-weight:500}
+.seg{display:inline-flex;background:var(--chip);border-radius:999px;padding:3px;gap:2px}
+.seg button{border:0;background:transparent;color:var(--ink);font:500 13px var(--sans);padding:6px 12px;border-radius:999px;cursor:pointer;min-height:32px}
+.seg button[aria-pressed=true]{background:var(--card);box-shadow:0 1px 2px rgb(0 0 0/.18)}
+.btn{border:1px solid var(--line);background:var(--card);color:var(--ink);font:500 13px var(--sans);padding:7px 14px;border-radius:999px;cursor:pointer;min-height:34px}
+.btn:hover{border-color:var(--muted)}
+button:focus-visible,input:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.grid{display:grid;gap:18px;grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr))}
+.card{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:14px;display:grid;gap:10px;align-content:start}
+.card h3{margin:0;font-size:17px;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+.tag{font:500 12px var(--mono);background:var(--chip);color:var(--muted);padding:2px 8px;border-radius:6px}
+.now{font-size:12px;font-weight:600;color:var(--muted)}
+.card p{margin:0;color:var(--muted);font-size:14px;min-height:4.5em}
+.player{display:grid;gap:8px}
+canvas{width:100%;aspect-ratio:520/264;border-radius:14px;display:block;touch-action:none;cursor:pointer;background:#3a2fb8}
+.bar{display:flex;align-items:center;gap:10px}
+.play{width:36px;height:36px;border-radius:50%;border:0;background:var(--chip);color:var(--ink);display:grid;place-items:center;cursor:pointer;flex:none}
+.play svg{width:16px;height:16px;fill:currentColor}
+.bar input{flex:1;accent-color:var(--focus);height:28px}
+.time{font:500 12px var(--mono);color:var(--muted);white-space:nowrap;width:4.2em;text-align:right}
+.live{font-size:12px;color:var(--focus);font-weight:600;white-space:nowrap}
+.notes{margin-top:34px;display:grid;gap:6px;color:var(--muted);font-size:14px;max-width:82ch}
+.notes b{color:var(--ink);font-weight:600}
+</style>
+
+<div class="wrap">
+<header>
+  <h1>Headphone thump that hits harder the louder it gets</h1>
+  <p class="lede">The shipped thump (H1) flexes the band the same amount at every level, and only on the way up. In these, every step up <i>or down</i> thumps, and the strength follows the level: a soft pulse near 0%, a hard hit near 100%. Each clip loops small key presses at low volume, a drag to 100%, key presses back down, a drag to 5%, and a mute. The curve on the right of each clip shows strength against volume, with the current level on it. <b>Drag the slider in any clip to feel it</b>; tap the headphones in Quick Settings to mute.</p>
+  <div class="controls">
+    <div class="ctl"><span>Where</span><div class="seg" id="place"><button data-v="osd" aria-pressed="true">On-screen display</button><button data-v="qs" aria-pressed="false">Quick Settings</button></div></div>
+    <div class="ctl"><span>Theme</span><div class="seg" id="mtheme"><button data-v="dark" aria-pressed="true">Dark</button><button data-v="light" aria-pressed="false">Light</button></div></div>
+    <div class="ctl"><span>Speed</span><div class="seg" id="speed"><button data-v="1" aria-pressed="true">1×</button><button data-v="0.5" aria-pressed="false">½×</button><button data-v="0.25" aria-pressed="false">¼×</button></div></div>
+    <button class="btn" id="restart">Restart all together</button>
+  </div>
+</header>
+
+<div class="grid" id="g-h"></div>
+
+<div class="notes">
+  <p><b>What counts as a step.</b> Same as H1: a key press, or every 5.5% of a drag, now in both directions. Muted, or at 0%, nothing thumps and the slash draws in.</p>
+  <p><b>Strength.</b> H4 grows the flex in a straight line, 2.5% of the icon's width at 0% up to 16% at 100%. H5 and H6 follow a squared curve (1.5% to 21.5%), closer to how loudness is heard, so the bottom half stays calm and the top quarter really hits.</p>
+  <p><b>Spring.</b> H5 and H6 drive the icon with a spring (about 5.4 Hz). Near 0% it is damped enough to give one swell; near 100% it rebounds once or twice, and fast key presses stack into a throb. The flex is capped at 35% so a fast drag at full volume never blows the icon up.</p>
+  <p><b>Not shown.</b> With animations off or reduced motion there is no thump, as in spec 101.</p>
+</div>
+</div>
+
+<script>
+{
+const SW = 520, SH = 264, TAU = Math.PI * 2, H = 1 / 240;
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const lerp = (a, b, t) => a + (b - a) * t;
+const eoc = t => 1 - (1 - t) ** 3;
+const eio = t => t < .5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
+
+const HP = new Path2D('M8 0C6.769531 0 5.5625.324219 4.5.9375 2.335938 2.1875 1 4.5 1 7v6s0 2 2 2h1c.554688 0 1-.445312 1-1v-4c0-.554688-.5-1-1-1 0 0-1 0-1-1V7c0-1.785156.953125-3.4375 2.5-4.332031 1.546875-.890625 3.453125-.890625 5 0C12.046875 3.5625 13 5.214844 13 7v1c0 1-1 1-1 1-.5 0-1 .445312-1 1v4c0 .554688.445312 1 1 1h1c2 0 2-2 2-2V7c0-2.5-1.335938-4.8125-3.5-6.0625C10.4375.324219 9.230469 0 8 0z');
+function slash(ctx, x) {
+  if (x <= .002) return;
+  const e = lerp(1.5, 14.5, x);
+  ctx.save(); ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(1.5, 1.5); ctx.lineTo(e, e);
+  ctx.globalCompositeOperation = 'destination-out'; ctx.lineWidth = 4.2; ctx.stroke();
+  ctx.globalCompositeOperation = 'source-over'; ctx.lineWidth = 2; ctx.stroke(); ctx.restore();
+}
+function tw(v) { return {from: v, to: v, v, e: 1, d: .2}; }
+function twTo(o, to, d) { if (to !== o.to) { o.from = o.v; o.to = to; o.e = 0; o.d = d; } }
+function twStep(o, h) { o.e = Math.min(1, o.e + h / o.d); o.v = lerp(o.from, o.to, eoc(o.e)); }
+const hpMute = (st, h, i) => { twTo(st.x, i.muted || i.v < .005 ? 1 : 0, .24); twStep(st.x, h); };
+const hpInfo = S => S.muted || S.v < .005 ? 'audio-headphones · muted' : `audio-headphones · ${Math.round(S.v * 100)}%`;
+
+// A step is 5.5% of travel since the last thump; `both` also counts steps down.
+function stepped(st, i, both) {
+  if (i.muted || i.v < .005) { st.em = i.v; return 0; }
+  const d = i.v - st.em;
+  if (d >= .055 || (both && d <= -.055)) { st.em = i.v; return Math.sign(d); }
+  if (!both && i.v < st.em) st.em = i.v;
+  return 0;
+}
+// Spring that rings less the quieter it is: zeta 0.8 at 0%, 0.28 at 100%.
+const zetaOf = v => lerp(.8, .28, v), W = 34;
+const peakGain = z => Math.exp(-z / Math.sqrt(1 - z * z) * Math.atan2(Math.sqrt(1 - z * z), z));
+function springKick(st, amp, v) { st.s.vel += amp * W / peakGain(zetaOf(v)); }
+function springStep(st, h, v) {
+  const z = zetaOf(v);
+  st.s.vel += (-W * W * st.s.x - 2 * z * W * st.s.vel) * h; st.s.x += st.s.vel * h;
+  if (st.s.x > .35) { st.s.x = .35; st.s.vel = Math.min(0, st.s.vel); }
+  if (st.s.x < -.15) { st.s.x = -.15; st.s.vel = Math.max(0, st.s.vel); }
+}
+function flexed(ctx, sx, sy, rot = 0, dy = 0) {
+  ctx.save(); ctx.translate(8, 9 + dy); ctx.rotate(rot); ctx.scale(sx, sy); ctx.translate(-8, -9); ctx.fill(HP); ctx.restore();
+}
+const squared = v => .015 + .2 * v * v;
+
+const CONCEPTS = [
+  {id: 'H1', name: 'Thump (shipped)', now: 'In 1.0 Beta 3.1',
+    desc: 'For comparison: the same flex at every level, only on the way up. Turning it down from 100% does nothing.',
+    strength: () => .1, upOnly: true,
+    init: v => ({x: tw(v < .005 ? 1 : 0), kick: 1, em: v}),
+    step(st, h, i) { hpMute(st, h, i); if (stepped(st, i, false) > 0) st.kick = 0; st.kick = Math.min(1, st.kick + h / .24); },
+    flex: st => .1 * Math.sin(Math.PI * st.kick),
+    draw(ctx, st) { const b = Math.sin(Math.PI * st.kick); flexed(ctx, 1 + .1 * b, 1 - .04 * b); slash(ctx, st.x.v); }},
+  {id: 'H4', name: 'Scaled thump',
+    desc: 'H1\'s flex in both directions, sized by the level: a nudge at 10%, about H1 at 55%, half again more at 100%. Louder hits are also a little quicker.',
+    strength: v => .025 + .135 * v,
+    init: v => ({x: tw(v < .005 ? 1 : 0), kick: 1, em: v, amp: 0, dur: .26}),
+    step(st, h, i) {
+      hpMute(st, h, i);
+      if (stepped(st, i, true)) {
+        // Retrigger without a jump: a pulse past its peak mirrors back onto its rising side.
+        if (st.kick >= .5) st.kick = st.kick >= 1 ? 0 : 1 - st.kick;
+        st.amp = this.strength(i.v); st.dur = lerp(.3, .2, i.v);
+      }
+      st.kick = Math.min(1, st.kick + h / st.dur);
+    },
+    flex: st => st.amp * Math.sin(Math.PI * st.kick),
+    draw(ctx, st) { const f = this.flex(st); flexed(ctx, 1 + f, 1 - .4 * f); slash(ctx, st.x.v); }},
+  {id: 'H5', name: 'Bass punch',
+    desc: 'A spring instead of a fixed pulse, on a squared curve. Quiet steps give one soft swell; loud steps hit hard and rebound, and quick presses stack into a throb.',
+    strength: squared,
+    init: v => ({x: tw(v < .005 ? 1 : 0), em: v, s: {x: 0, vel: 0}, v}),
+    step(st, h, i) { hpMute(st, h, i); st.v = i.v; if (stepped(st, i, true)) springKick(st, squared(i.v), i.v); springStep(st, h, i.v); },
+    flex: st => st.s.x,
+    draw(ctx, st) { const f = st.s.x; flexed(ctx, 1 + f, 1 - .45 * f); slash(ctx, st.x.v); }},
+  {id: 'H6', name: 'Bass punch and rattle',
+    desc: 'H5, plus above 55% each hit also jolts the icon down and rattles it like a speaker at its limit. Below 55% it is exactly H5.',
+    strength: squared, rattle: .55,
+    init: v => ({x: tw(v < .005 ? 1 : 0), em: v, s: {x: 0, vel: 0}, r: 0, t: 0}),
+    step(st, h, i) {
+      hpMute(st, h, i); st.t += h;
+      if (stepped(st, i, true)) { springKick(st, squared(i.v), i.v); st.r = Math.max(st.r, clamp((i.v - .55) / .45)); }
+      st.r = Math.max(0, st.r - h / .32);
+      springStep(st, h, i.v);
+    },
+    flex: st => st.s.x,
+    draw(ctx, st) {
+      const f = st.s.x, rot = st.r * st.r * .12 * Math.sin(st.t * TAU * 17);
+      flexed(ctx, 1 + f, 1 - .45 * f, rot, Math.max(0, f) * 4);
+      slash(ctx, st.x.v);
+    }},
+];
+
+/* Timeline: value keyframes [t, v, how]: h/k = jump at t (k is a key press), d = drag from the previous keyframe ending at t. */
+const TL = {dur: 15, show: [.1, 14.4],
+  val: [[0, .10, 'h'], [.5, .16, 'k'], [.85, .22, 'k'], [1.2, .28, 'k'], [2.7, .28, 'h'], [5.3, 1, 'd'],
+    [6.2, .94, 'k'], [6.55, .88, 'k'], [6.9, .82, 'k'], [7.25, .76, 'k'], [8.3, .76, 'h'], [10.6, .05, 'd'],
+    [11.2, .11, 'k'], [11.55, .17, 'k']],
+  cur: [[0, 'off'], [1.6, 'off'], [2.35, 'thumb'], [5.4, 'thumb'], [5.9, 'off'], [7.4, 'off'], [8.1, 'thumb'], [10.7, 'thumb'], [11.1, 'off'], [12.1, 'mute'], [13.6, 'mute'], [14.1, 'off']],
+  press: [[2.4, 5.35], [8.15, 10.65], [12.3, 12.45], [13.3, 13.45]], mute: [[12.4, 13.4]]};
+function evalVal(t) {
+  const kf = TL.val; let i = 0;
+  while (i + 1 < kf.length && kf[i + 1][0] <= t) i++;
+  const j = kf[i + 1];
+  if (j && j[2] === 'd') return {v: lerp(kf[i][1], j[1], eio(clamp((t - kf[i][0]) / (j[0] - kf[i][0])))), drag: true};
+  return {v: kf[i][1], drag: false};
+}
+const within = (list, t) => list.some(([a, b]) => t >= a && t < b);
+
+const THEMES = {
+  dark: {bg: '#303030', ink: '#E3E3E3', accent: '#a8c7fa', on: '#062e6f', rest: 'rgba(128,128,128,.25)'},
+  light: {bg: '#c6c6c6', ink: '#1F1F1F', accent: '#0b57d0', on: '#ffffff', rest: 'rgba(128,128,128,.25)'},
+};
+let place = 'osd', mtheme = 'dark', speed = 1;
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+function geom() {
+  if (place === 'osd') return {box: [86, 40, 348, 56, 28], x0: 98, x1: 378, cy: 68, btn: [406, 16, '#d9dad3', '#1f1f1f'], size: 24, start: true};
+  return {box: [70, 36, 380, 64, 28], x0: 86, x1: 378, cy: 68, btn: [414, 20], size: 20, start: false};
+}
+function layout(g, v) {
+  const tx = g.x0 + 1.5 + v * (g.x1 - g.x0 - 3), fR = tx - 7.5, rL = tx + 7.5;
+  let icx, onFill;
+  if (g.start) { icx = g.x0 + 18; onFill = fR >= g.x0 + 36; }
+  else if (g.x1 - rL >= 36) { icx = g.x1 - 18; onFill = false; }
+  else { icx = fR - 18; onFill = true; }
+  return {tx, fR, rL, icx, onFill};
+}
+
+const OC = document.createElement('canvas'), OX = OC.getContext('2d');
+function drawIcon(ctx, p, cx, cy, size, col) {
+  // Own layer so the mute slash gap doesn't erase the slider.
+  const pad = size * .3, px = Math.ceil((size + 2 * pad) * p.k);
+  if (OC.width < px || OC.height < px) OC.width = OC.height = Math.max(px, OC.width);
+  OX.setTransform(1, 0, 0, 1, 0, 0); OX.clearRect(0, 0, OC.width, OC.height);
+  OX.globalAlpha = 1; OX.globalCompositeOperation = 'source-over';
+  OX.setTransform(p.k * size / 16, 0, 0, p.k * size / 16, pad * p.k, pad * p.k);
+  OX.fillStyle = OX.strokeStyle = col; p.c.draw(OX, p.sim.st);
+  ctx.drawImage(OC, 0, 0, px, px, cx - size / 2 - pad, cy - size / 2 - pad, px / p.k, px / p.k);
+}
+function tune(ctx, cx, cy, col) {
+  ctx.save(); ctx.fillStyle = ctx.strokeStyle = col; ctx.lineWidth = 1.6; ctx.lineCap = 'round'; ctx.beginPath();
+  for (const dy of [-4, 0, 4]) { ctx.moveTo(cx - 6, cy + dy); ctx.lineTo(cx + 6, cy + dy); }
+  ctx.stroke();
+  for (const [dy, kx] of [[-4, 3], [0, -3], [4, 1]]) { ctx.beginPath(); ctx.arc(cx + kx, cy + dy, 2, 0, TAU); ctx.fill(); }
+  ctx.restore();
+}
+function cursor(ctx, x, y, pressed) {
+  ctx.save(); ctx.translate(x, y); if (pressed) ctx.scale(.88, .88);
+  ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, 16); ctx.lineTo(4.2, 12.2); ctx.lineTo(7, 18.2); ctx.lineTo(9.6, 17); ctx.lineTo(6.9, 11.2); ctx.lineTo(12.2, 11.2); ctx.closePath();
+  ctx.fillStyle = '#fff'; ctx.strokeStyle = '#111'; ctx.lineWidth = 1.2; ctx.lineJoin = 'round'; ctx.fill(); ctx.stroke(); ctx.restore();
+}
+function rr(ctx, x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); }
+
+function wallpaper(ctx) {
+  const gr = ctx.createLinearGradient(0, 0, SW, SH);
+  gr.addColorStop(0, '#2f27a6'); gr.addColorStop(1, '#6f66f4');
+  ctx.fillStyle = gr; ctx.fillRect(0, 0, SW, SH);
+  ctx.save(); ctx.globalAlpha = .14; ctx.fillStyle = '#fff'; ctx.lineJoin = 'round'; ctx.lineWidth = 40; ctx.strokeStyle = '#fff';
+  ctx.beginPath(); ctx.moveTo(330, 300); ctx.lineTo(440, 120); ctx.lineTo(560, 300); ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.globalAlpha = .1; ctx.beginPath(); ctx.moveTo(-40, 300); ctx.lineTo(60, 150); ctx.lineTo(180, 300); ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.restore();
+  ctx.fillStyle = '#fff'; ctx.font = '600 13px Inter, sans-serif'; ctx.fillText('9:41', 14, 20);
+  rr(ctx, SW - 44, 9, 28, 14, 7); ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.fill();
+}
+
+// Strength vs volume, with the live level as a dot that swells on each thump.
+const GX = 424, GY = 120, GW = 84, GH = 122, YMAX = .24;
+function strengthGraph(ctx, p) {
+  const c = p.c, S = p.sim, x0 = GX + 10, x1 = GX + GW - 8, y0 = GY + GH - 22, y1 = GY + 24;
+  const X = v => lerp(x0, x1, v), Y = a => lerp(y0, y1, a / YMAX);
+  rr(ctx, GX, GY, GW, GH, 12); ctx.fillStyle = 'rgba(16,12,60,.42)'; ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.font = '600 11px Inter, sans-serif'; ctx.fillText('Strength', GX + 10, GY + 16);
+  if (c.rattle) { ctx.fillStyle = 'rgba(255,180,120,.22)'; ctx.fillRect(X(c.rattle), y1 - 4, x1 - X(c.rattle), y0 - y1 + 4); }
+  ctx.strokeStyle = 'rgba(255,255,255,.3)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(x0, y0 + .5); ctx.lineTo(x1, y0 + .5); ctx.stroke();
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.lineCap = 'round'; ctx.beginPath();
+  for (let n = 0; n <= 40; n++) { const v = n / 40; n ? ctx.lineTo(X(v), Y(c.strength(v))) : ctx.moveTo(X(v), Y(c.strength(v))); }
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(255,255,255,.7)'; ctx.font = '500 10.5px Inter, sans-serif';
+  ctx.fillText('0', x0 - 2, y0 + 14); ctx.textAlign = 'right'; ctx.fillText('100%', x1 + 4, y0 + 14); ctx.textAlign = 'left';
+  if (S.muted || S.v < .005) return;
+  const f = Math.abs(c.flex(S.st)), cx = X(S.v), cy = Y(c.strength(S.v));
+  ctx.beginPath(); ctx.arc(cx, cy, 3.5 + f * 40, 0, TAU); ctx.fillStyle = `rgba(255,214,102,${.35 + .65 * clamp(f * 8)})`; ctx.fill();
+  ctx.beginPath(); ctx.arc(cx, cy, 3.5, 0, TAU); ctx.fillStyle = '#ffd666'; ctx.fill();
+}
+
+function newSim(c, v0) { return {v: v0, tgt: v0, tw: null, muted: false, st: c.init(v0)}; }
+function simStep(S, c, h, inp) {
+  if (!inp.drag && Math.abs(inp.v - S.tgt) > .015) S.tw = {from: S.v, to: inp.v, e: 0};
+  S.tgt = inp.v;
+  if (S.tw) { S.tw.to = inp.v; S.tw.e = Math.min(1, S.tw.e + h / .1); const q = S.tw.e; S.v = lerp(S.tw.from, S.tw.to, 1 - (1 - q) * (1 - q)); if (q >= 1) S.tw = null; }
+  else S.v = inp.v;
+  S.muted = !!inp.muted;
+  c.step(S.st, h, {v: S.v, muted: S.muted});
+}
+function inputAt(t) { const r = evalVal(t); r.muted = within(TL.mute, t); return r; }
+function seek(p, t) {
+  p.t = t; p.sim = newSim(p.c, TL.val[0][1]);
+  for (let x = 0; x < t; x += H) simStep(p.sim, p.c, Math.min(H, t - x), inputAt(x));
+}
+
+function render(p) {
+  const ctx = p.ctx, T = THEMES[mtheme], g = geom(), S = p.sim;
+  ctx.setTransform(p.k, 0, 0, p.k, 0, 0); ctx.clearRect(0, 0, SW, SH);
+  wallpaper(ctx);
+  let op = 1;
+  if (place === 'osd' && p.mode === 'video') op = clamp((p.t - TL.show[0]) / .1) * (1 - clamp((p.t - TL.show[1]) / .1));
+  const L = layout(g, S.v);
+  if (op > 0) {
+    const [bx, by, bw, bh, br] = g.box;
+    ctx.save(); ctx.globalAlpha = op; ctx.shadowColor = 'rgba(0,0,0,.28)'; ctx.shadowBlur = 18; ctx.shadowOffsetY = 4;
+    rr(ctx, bx, by, bw, bh, br); ctx.fillStyle = T.bg; ctx.fill(); ctx.restore();
+    ctx.save(); ctx.globalAlpha = op;
+    if (L.fR - g.x0 > .5) { rr(ctx, g.x0, g.cy - 16, L.fR - g.x0, 32, [12, 2, 2, 12]); ctx.fillStyle = T.accent; ctx.fill(); }
+    if (g.x1 - L.rL > .5) { rr(ctx, L.rL, g.cy - 16, g.x1 - L.rL, 32, [2, 12, 12, 2]); ctx.fillStyle = T.rest; ctx.fill(); }
+    rr(ctx, L.tx - 1.5, g.cy - 20, 3, 40, 1.5); ctx.fillStyle = T.accent; ctx.fill();
+    const [bcx, brad, bfill, bink] = g.btn;
+    ctx.beginPath(); ctx.arc(bcx, g.cy, brad, 0, TAU); ctx.fillStyle = bfill || T.rest; ctx.fill();
+    tune(ctx, bcx, g.cy, bink || T.ink);
+    drawIcon(ctx, p, L.icx, g.cy, g.size, L.onFill ? T.on : T.ink);
+    ctx.restore();
+  }
+  // Loupe: the icon enlarged on whatever it sits on right now.
+  ctx.save(); rr(ctx, 86, 116, 128, 128, 28); ctx.fillStyle = L.onFill ? T.accent : T.bg; ctx.fill(); ctx.clip();
+  drawIcon(ctx, p, 150, 180, 80, L.onFill ? T.on : T.ink); ctx.restore();
+  ctx.fillStyle = '#fff'; ctx.font = '600 32px Inter, sans-serif'; ctx.fillText(`${Math.round(S.v * 100)}%`, 230, 166);
+  ctx.font = '500 12px "JetBrains Mono", monospace'; ctx.fillStyle = 'rgba(255,255,255,.88)'; ctx.fillText(hpInfo(S), 230, 192);
+  ctx.font = '500 12.5px Inter, sans-serif'; ctx.fillStyle = 'rgba(255,255,255,.7)';
+  ctx.fillText(p.mode === 'live' ? 'You are driving it' : 'Keys, drags, mute', 230, 214);
+  strengthGraph(ctx, p);
+  if (p.mode === 'video') {
+    let i = 0; const cur = TL.cur;
+    while (i + 1 < cur.length && cur[i + 1][0] <= p.t) i++;
+    const A = anchor(cur[i][1], g, L), B = cur[i + 1] ? anchor(cur[i + 1][1], g, L) : A;
+    const q = cur[i + 1] ? eio(clamp((p.t - cur[i][0]) / (cur[i + 1][0] - cur[i][0]))) : 0;
+    const x = lerp(A[0], B[0], q), y = lerp(A[1], B[1], q);
+    if (x < SW + 4) cursor(ctx, x, y, within(TL.press, p.t));
+  }
+}
+function anchor(name, g, L) {
+  if (name === 'thumb') return [L.tx, g.cy];
+  if (name === 'mute' && place === 'qs') return [L.icx, g.cy];
+  return [SW + 30, SH - 30];
+}
+
+const players = [];
+const PLAY = '<svg viewBox="0 0 16 16"><path d="M4 2.5v11l9.5-5.5z"/></svg>', PAUSE = '<svg viewBox="0 0 16 16"><path d="M3.5 2.5h3v11h-3zM9.5 2.5h3v11h-3z"/></svg>';
+for (const c of CONCEPTS) {
+  const card = document.createElement('article'); card.className = 'card';
+  card.innerHTML = `<h3><span class="tag">${c.id}</span>${c.name}${c.now ? `<span class="now">${c.now}</span>` : ''}</h3><p>${c.desc}</p>
+    <div class="player"><canvas aria-label="${c.id} ${c.name} mockup"></canvas>
+    <div class="bar"><button class="play" aria-label="Play or pause"></button><input type="range" min="0" max="${TL.dur * 1000}" step="10" value="0" aria-label="${c.id} position"><span class="time">0.0 s</span><span class="live" hidden>Live</span></div></div>`;
+  document.getElementById('g-h').appendChild(card);
+  const cv = card.querySelector('canvas');
+  const p = {c, cv, ctx: cv.getContext('2d'), k: 1, t: 0, mode: 'video', playing: !reduce, visible: true, live: null, press: null,
+    btn: card.querySelector('.play'), range: card.querySelector('input'), time: card.querySelector('.time'), liveTag: card.querySelector('.live')};
+  seek(p, reduce ? 5.3 : 0);
+  players.push(p);
+  const syncBtn = () => { p.btn.innerHTML = p.playing ? PAUSE : PLAY; p.liveTag.hidden = p.mode !== 'live'; };
+  p.syncBtn = syncBtn; syncBtn();
+  p.btn.addEventListener('click', () => {
+    if (p.mode === 'live') { p.mode = 'video'; p.live = null; seek(p, p.t); p.playing = true; }
+    else p.playing = !p.playing;
+    syncBtn();
+  });
+  p.range.addEventListener('input', () => { p.mode = 'video'; p.live = null; seek(p, p.range.value / 1000); syncBtn(); });
+  const toScene = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * SW / r.width, (e.clientY - r.top) * SW / r.width]; };
+  const setV = sx => { const g = geom(); p.live.v = clamp((sx - g.x0 - 1.5) / (g.x1 - g.x0 - 3)); };
+  cv.addEventListener('pointerdown', e => {
+    const [sx, sy] = toScene(e), g = geom(), L = layout(g, p.sim.v);
+    const onIcon = Math.hypot(sx - L.icx, sy - g.cy) < 16;
+    if (!onIcon && !(sx > g.x0 - 8 && sx < g.x1 + 8 && Math.abs(sy - g.cy) < 26)) return;
+    if (p.mode !== 'live') { p.mode = 'live'; p.playing = false; p.live = {v: p.sim.v, muted: p.sim.muted}; syncBtn(); }
+    p.press = {sx, sy, onIcon, moved: false};
+    cv.setPointerCapture(e.pointerId);
+    if (!onIcon) setV(sx);
+  });
+  cv.addEventListener('pointermove', e => {
+    if (!p.press) return;
+    const [sx, sy] = toScene(e);
+    if (!p.press.moved && Math.hypot(sx - p.press.sx, sy - p.press.sy) > 4) p.press.moved = true;
+    if (!p.press.onIcon || p.press.moved) setV(sx);
+  });
+  const up = () => { if (p.press && p.press.onIcon && !p.press.moved) p.live.muted = !p.live.muted; p.press = null; };
+  cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', () => { p.press = null; });
+  const ro = new ResizeObserver(() => { const w = cv.clientWidth, d = devicePixelRatio || 1; cv.width = Math.round(w * d); cv.height = Math.round(w * SH / SW * d); p.k = w * d / SW; render(p); });
+  ro.observe(cv);
+  const io = new IntersectionObserver(es => { p.visible = es[0].isIntersecting; });
+  io.observe(cv);
+}
+
+function seg(id, set) {
+  const el = document.getElementById(id);
+  el.addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    for (const x of el.children) x.setAttribute('aria-pressed', x === b);
+    set(b.dataset.v);
+  });
+}
+seg('place', v => { place = v; for (const p of players) render(p); });
+seg('mtheme', v => { mtheme = v; for (const p of players) render(p); });
+seg('speed', v => { speed = +v; });
+document.getElementById('restart').addEventListener('click', () => {
+  for (const p of players) { p.mode = 'video'; p.live = null; seek(p, 0); p.playing = true; p.syncBtn(); }
+});
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(.05, (now - last) / 1000) * speed; last = now;
+  for (const p of players) {
+    if (!p.visible) continue;
+    if (p.mode === 'live') {
+      for (let x = 0; x < dt; x += H) simStep(p.sim, p.c, Math.min(H, dt - x), {v: p.live.v, drag: true, muted: p.live.muted});
+    } else if (p.playing) {
+      if (p.t + dt >= TL.dur) seek(p, 0);
+      else { for (let x = 0; x < dt; x += H) simStep(p.sim, p.c, Math.min(H, dt - x), inputAt(p.t + x)); p.t += dt; }
+      p.range.value = Math.round(p.t * 1000); p.time.textContent = `${p.t.toFixed(1)} s`;
+    }
+    render(p);
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+}
+</script>

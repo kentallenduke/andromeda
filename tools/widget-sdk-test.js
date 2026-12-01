@@ -158,16 +158,11 @@ print(`Model-only cases:\n${exceptions.map(reason => `  - ${reason}`).join('\n')
 // Run the same pure scheme builder as the theme, including its neutral palettes.
 // The public table must change if the vendored Material code or defaults change.
 const guide = read('docs/widgets/README.md');
-const colorSource = read('features/dynamicColor.js'), colorDeps = {Gio, GLib};
-for (const [, names, path] of colorSource.matchAll(/import \{([^}]+)\} from '([^']*material-color-utilities[^']+)'/g)) {
-    const module = await import(repo.get_child('features').resolve_relative_path(path).get_uri());
-    for (const name of names.split(',').map(value => value.trim())) colorDeps[name] = module[name];
-}
-const buildScheme = new Function(...Object.keys(colorDeps), colorSource.slice(0, colorSource.indexOf('export class DynamicColorFeature'))
-    .replace(/^import[\s\S]*?;\n/gm, '').replace(/^export /gm, '') + '\nreturn buildScheme;')(...Object.values(colorDeps));
+const {buildScheme} = await import('../lib/greeterScheme.js');
+const {hexFromArgb} = await import('../lib/material-color-utilities/utils/string_utils.js');
 const light = buildScheme(0xff1b6ef3, false, 'standard', 'standard').roles;
 const dark = buildScheme(0xff1b6ef3, true, 'standard', 'standard').roles;
-for (const role of ROLES) assert(guide.includes(`| \`${role}\` | \`${colorDeps.hexFromArgb(light[role])}\` | \`${colorDeps.hexFromArgb(dark[role])}\` |`),
+for (const role of ROLES) assert(guide.includes(`| \`${role}\` | \`${hexFromArgb(light[role])}\` | \`${hexFromArgb(dark[role])}\` |`),
     `Documented ${role} light/dark swatches match vendored Material code`);
 for (const [, block] of guide.matchAll(/```json\n([\s\S]*?)\n```/g)) {
     const value = JSON.parse(block);

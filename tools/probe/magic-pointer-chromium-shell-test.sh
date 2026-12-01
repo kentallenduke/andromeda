@@ -280,7 +280,13 @@ export default class FixtureDesktop extends Extension {
             St.Clipboard.get_default().set_text(St.ClipboardType.CLIPBOARD, command.text);
             reply({copied: true});
         } else if (command.action === 'disable') {
-            reply({requested: Main.extensionManager.disableExtension(uuid)});
+            // Spec 77 Rev 2 refuses disableExtension for Andromeda; write the keys as stock does.
+            const enabled = global.settings.get_strv('enabled-extensions').filter(item => item !== uuid);
+            global.settings.set_strv('enabled-extensions', enabled);
+            const disabled = global.settings.get_strv('disabled-extensions');
+            if (!disabled.includes(uuid))
+                global.settings.set_strv('disabled-extensions', [...disabled, uuid]);
+            reply({requested: true});
         } else if (command.action === 'enable') {
             reply({requested: Main.extensionManager.enableExtension(uuid)});
         } else if (command.action === 'quit') {

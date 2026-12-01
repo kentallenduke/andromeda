@@ -641,7 +641,10 @@ export class WindowMenuFeature {
         if (!taskbar?.interactive)
             return;
         const bars = [...taskbar._bars].sort((a, b) => (b.monitorIndex === monitor) - (a.monitorIndex === monitor));
-        const button = bars.map(bar => bar.buttons.get(app.get_id())).find(candidate => candidate && !candidate._overflowed);
+        const button = bars.map(bar => {
+            const candidate = bar.buttons.get(app.get_id());
+            return candidate?._grouped ? bar._appSlots(candidate)[0]?.child : candidate;
+        }).find(candidate => candidate && !candidate._overflowed);
         const windows = appWindows(app);
         if (windows.length < 2)
             return;

@@ -525,6 +525,9 @@ binding and sensitivity (follows `app-icon-circles`) are unchanged.
 
 ## Settings app icon (user, 2026-11-14)
 
+*Superseded 2026-11-30: the gear below was replaced by a control panel (see "Redesign" at the end of this
+section). The gear geometry, discs and scale notes are history; the override plumbing and plate rules still apply.*
+
 User: "Settings icon needs to be redesigned as well, close to the Googlebook one, since it's hard
 to see on the white circle background". GNOME's `org.gnome.Settings` icon is a light gray and
 white gear, which nearly vanishes on Andromeda's white icon plate.
@@ -552,7 +555,7 @@ Andromeda version:
   `Shell.App` or the icon theme. Stock shell surfaces Andromeda doesn't own (stock alt-tab,
   overview search providers) are out of scope.
 - **Themed icons mode** (spec 19): the glyph for Settings comes from
-  `icons/andromeda-settings-symbolic.svg` (the existing gear), so themed tinting still works.
+  `icons/andromeda-settings-symbolic.svg` (now the control-panel glyph), so themed tinting still works.
 - The plate classifier must treat the new SVG as `plate` (transparent corners), so it gets the
   white disc in both themes like other plated icons.
 - Tests: the helper (override and passthrough), classification of the SVG, and that each
@@ -574,3 +577,13 @@ symmetrically: 8 parallel-sided teeth 9 units wide, root radius 19.93, outer rad
 2.05× group scale). Tooth-tip corners get 4.3-unit fillets, which makes the tips nearly fully
 round knobs. Root corners get 2.4-unit fillets, and the root arcs between teeth stay true arcs.
 Colors, discs and the gradient are unchanged.
+
+Redesign (user, 2026-11-30): the gear read too close to the Android/Googlebook Settings icon. After two rounds
+of concepts (sliders, switches, control panel and others) the user picked the **Classic control panel**.
+`icons/andromeda-app-settings.svg` is now an 84/108 rounded tile (rx 25, centered) in the About icon's
+`#3186FF` → `#7473FE` vertical gradient. On it, in `#9DD2FF` (85% where it's a track) and `#2C3796`: a slider
+whose left part is filled navy up to a light knob, and below it a toggle with a navy knob beside a light status
+dot. The tile must leave more than 10% of the classifier's center disc bare: a 94/108 tile classified as `full`
+and lost its white plate. At 84 it is `plate` and sits at 0.7 of the plate, as the gear did.
+`icons/andromeda-settings-symbolic.svg` is the same panel as one even-odd path on the 960 viewport with fill
+`#bebebe` (the format every menu symbolic uses), so themed tinting keeps working. File names are unchanged.

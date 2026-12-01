@@ -25,11 +25,13 @@ import {removeWallpaperBlur} from '../lib/wallpaperBlur.js';
 import {PowerSaverWatch} from '../lib/powerSaver.js';
 import {WeatherBadge} from '../lib/weather.js';
 import {createCurtain, syncCurtainClock, sizeCurtain, allocateCurtain, curtainProgress, easeCurtain,
-    curtainDim, BOUNCER_DIM, syncCurtainBackdrop, TO_BOUNCER_TIME, FROM_BOUNCER_TIME} from '../lib/lockCurtain.js';
+    createCurtainScrim, syncCurtainVeil, syncCurtainBackdrop,
+    TO_BOUNCER_TIME, FROM_BOUNCER_TIME} from '../lib/lockCurtain.js';
 import {dressBouncerPrompt, undressBouncerPrompt, hideCancelButton, bouncerActions, allocateBouncer,
     dressBouncerUser, undressBouncerUser, bouncerAvatarFallback, bouncerControls, BouncerFocus, ENTER_PASSWORD,
-    bindBouncerActions, createBouncerCard, bouncerCardStyle, syncBouncerCard, syncBouncerUser, bouncerInk} from '../lib/bouncer.js';
-import {readSessionBouncerPalette, greeterTint} from '../lib/greeterTheme.js';
+    bindBouncerActions, createBouncerCard, bouncerCardStyle, syncBouncerCard, syncBouncerUser,
+    bouncerInk, syncBouncerFieldInk, syncBouncerMessageInk} from '../lib/bouncer.js';
+import {readSessionBouncerPalette} from '../lib/greeterTheme.js';
 import {NotificationCorners, updateNotificationStack} from './notifications.js';
 import {NotificationHeightMotion, notificationPill, syncNotificationPill, reserveNotificationPill} from '../lib/notificationMotion.js';
 import {NotificationTitleLayout} from '../lib/notificationTitle.js';
@@ -49,7 +51,7 @@ import {UnlockAnimation} from '../lib/unlockAnimation.js';
 //   over a light one, judged by the wallpaper behind the clock (RegionSampler).
 // - Desktop lockscreen_behind_scrim_alpha: black 24% light / 32% dark on the curtain.
 //   Card bouncer: white 24% light / black 32% dark, with no blur outside the card;
-//   full-screen bouncer: blurred wallpaper with black 32%.
+//   full-screen bouncer: blurred wallpaper with the light sheet tint or black 32%.
 // - The shared bouncer puts the avatar at left, password at right and actions below.
 // - Scene transitions: ToBouncerTransition runs 250ms (tween, FastOutSlowIn) or follows a swipe
 //   over half the screen height; the background fades in and the content fades in from 48dp
@@ -234,14 +236,11 @@ class LockScreen {
         dialog.add_style_class_name('chromeos-lock');
         this._dialogStyle = dialog.style;
         dialog.style = `color: ${this._palette.onSurface};`;
-        this._scrim = stable(new St.Widget({
-            style_class: 'chromeos-lock-scrim',
-            style: `background-color: rgba(0, 0, 0, ${BOUNCER_DIM});`,
-        }));
-        this._veil = stable(new St.Widget({visible: false, opacity: 0,
-            style: `background-color: rgba(255, 255, 255, ${curtainDim(true)});`}));
+        this._scrim = createCurtainScrim();
+        this._scrim.add_style_class_name('chromeos-lock-scrim');
+        this._veil = stable(new St.Widget({visible: false, opacity: 0}));
         for (const actor of [this._scrim, this._veil]) {
-            actor.add_constraint(new Clutter.BindConstraint({source: dialog, coordinate: Clutter.BindCoordinate.ALL}));
+            actor.add_constraint(new Clutter.BindConstraint({source: dialog, coordinate: Clutter.BindCoordinate.SIZE}));
             dialog.insert_child_above(actor, actor === this._scrim ? dialog._backgroundGroup : this._scrim);
         }
 
@@ -741,8 +740,13 @@ class LockScreen {
     }
 
     _syncLargeSize() {
+        // The fixed layout asks for preferred sizes before applying constraints. A bind to
+        // the parent only supplies an allocation, so give the layers a full-screen request too.
+        for (const actor of [this._scrim, this._veil])
+            actor.set_size(global.screen_width, global.screen_height);
         sizeCurtain(this._curtain, Main.layoutManager.primaryMonitor, this._themeContext.scale_factor);
         syncBouncerCard(this._card, Main.layoutManager.primaryMonitor, this._noBlur);
+        syncCurtainVeil(this._veil, this._palette, this._card._geometry);
         for (const prompt of this.dialog._promptBox.get_children()) {
             if (prompt instanceof AuthPrompt && prompt._chromeosTitle)
                 this._syncPromptInk(prompt);
@@ -753,13 +757,17 @@ class LockScreen {
     _syncPromptInk(prompt) {
         if (!this._alive || !this.dialog.get_stage())
             return;
+        const wasSheet = prompt._chromeosInk?.sheet;
         const ink = bouncerInk(this._card, this._palette);
         prompt._chromeosInk = ink;
         prompt.style = `color: ${ink.text};`;
-        prompt[this._palette.light && this._card._geometry ? 'add_style_class_name' : 'remove_style_class_name'](
+        prompt[this._palette.light ? 'add_style_class_name' : 'remove_style_class_name'](
             'andromeda-bouncer-on-light');
-        for (const entry of [prompt._textEntry, prompt._passwordEntry])
-            entry.style = `color: ${ink.text}; background-color: ${greeterTint(ink.text)};`;
+        syncBouncerFieldInk(prompt, ink);
+        if (ink.sheet)
+            syncBouncerMessageInk(prompt);
+        else if (wasSheet)
+            prompt._message.style = prompt._chromeosMessageStyle;
         prompt._chromeosSyncSubmit();
         prompt._chromeosFingerprint?.sync();
     }
@@ -837,8 +845,13 @@ class LockScreen {
     dressPrompt(prompt) {
         if (prompt._chromeosTitle)
             return;
+        prompt._chromeosMessageStyle = prompt._message.style;
         dressBouncerPrompt(prompt, {card: false, blur: false, palette: this._palette, fingerprint: true});
         prompt._chromeosPromptStyle = prompt.style;
+        prompt._message.connectObject('notify::style-class', () => {
+            if (prompt._chromeosInk?.sheet)
+                syncBouncerMessageInk(prompt);
+        }, prompt);
         bindBouncerActions(prompt, this.signInButton);
         prompt._chromeosSessionSpace = stable(new St.Widget({style: 'height: 48px;'}));
         prompt._inputWell.insert_child_above(prompt._chromeosSessionSpace, prompt._mainBox);
@@ -957,8 +970,11 @@ class LockScreen {
             delete widget._andromedaBouncer;
         }
         prompt._userWell.disconnectObject(prompt);
+        prompt._message.disconnectObject(prompt);
         this.dialog._otherUserButton.disconnectObject(prompt);
+        const messageStyle = prompt._chromeosMessageStyle;
         undressBouncerPrompt(prompt);
+        prompt._message.style = messageStyle;
     }
 
     cancelPromptPaint() {
@@ -1039,7 +1055,7 @@ class LockScreen {
 
     _syncBackdrop() {
         syncCurtainBackdrop(this._scrim, this._veil, this._progress, this._noBlur, !!this._card._geometry,
-            this._palette.light && !this.liveBackground);
+            this._palette.light && (!this.liveBackground || !this._card._geometry));
         const cardBlur = this._card.get_effect('chromeos-blur');
         if (cardBlur)
             cardBlur.opacity = this._noBlur ? 0 : 1;

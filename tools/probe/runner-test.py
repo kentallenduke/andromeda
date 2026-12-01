@@ -24,6 +24,7 @@ class ProbeRunnerTest(unittest.TestCase):
         self.addCleanup(root.cleanup)
         self.out = Path(root.name)
         self.changed = []
+        self.tracked = []
         self.untracked = []
         self.patches = {}
         self.failure = self.flake = self.incomplete = self.skipped = False
@@ -36,7 +37,7 @@ class ProbeRunnerTest(unittest.TestCase):
         if args[0] == 'rev-parse':
             return 'sha\n'
         if args[0] == 'ls-files':
-            return '\0'.join(self.untracked) if '--others' in args else ''
+            return '\0'.join(self.untracked if '--others' in args else self.tracked)
         if args[0] == 'show':
             return (probe_plan.ROOT / args[1].split(':', 1)[1]).read_text()
         if args[0] == 'diff' and '--name-only' in args:
@@ -116,6 +117,46 @@ class ProbeRunnerTest(unittest.TestCase):
         self.patches[probe_plan.PROBE] = f'@@ -{line} +{line} @@\n-old line\n+new line\n'
         self.assertIn('PROBE_STEPS=notifications ', self.cli('select', 'base')[1])
 
+    def test_taskbar_title_selection(self):
+        self.tracked = ['features/taskbar.js']
+        broad = 'PROBE_STEPS=startupModules,shadeReveals,qsEdit,overviewStateRace,taskbar,overviewSnap PROBE_MODE= '
+        titles = 'PROBE_STEPS=taskbarWindowTitles PROBE_MODE=taskbar-titles '
+        plain = 'PROBE_STEPS=taskbarPosition,taskbarAlignment PROBE_MODE= '
+        motion = 'PROBE_STEPS=taskbarWindowTitlesMotion PROBE_MODE=motion '
+        source = (probe_plan.ROOT / 'stylesheet.css').read_text().splitlines()
+        line = next(i for i, value in enumerate(source, 1) if value.startswith('.andromeda-taskbar-window-slot {'))
+        self.patches['stylesheet.css'] = f'@@ -{line} +{line} @@\n-{source[line - 1]}\n+{source[line - 1]}\n'
+        cases = [('features/taskbar.js', [broad, titles]),
+                 ('lib/taskbarTitles.js', [broad, titles]),
+                 ('metadata.json', [broad]),
+                 ('stylesheet.css', [plain, motion, titles])]
+        for path, expected in cases:
+            with self.subTest(path=path):
+                self.changed = [path]
+                status, output = self.cli('select', 'base', '--scales', 's1667')
+                self.assertEqual(status, 0)
+                runs = [line[line.index('PROBE_STEPS='):].split('SESSION_MODE=')[0]
+                        for line in output.splitlines() if 'PROBE_STEPS=' in line]
+                self.assertEqual(runs, expected)
+
+    def test_taskbar_title_helper_variant_does_not_route_probe_modes(self):
+        source = (probe_plan.ROOT / probe_plan.PROBE).read_text()
+        signature = "async function taskbarWindowTitles(ext, check, variant = 'shots')"
+        body = source[source.index(signature):source.index('\nasync function taskbarDots(')]
+        before = source.replace(body, body.replace('variant', 'mode'))
+        first = next(i for i, line in enumerate(before.splitlines(), 1) if line == signature.replace('variant', 'mode') + ' {')
+        count = len(body.splitlines())
+        self.changed = [probe_plan.PROBE]
+        self.patches[probe_plan.PROBE] = f'@@ -{first},{count} +{first},{count} @@\n'
+        contents = probe_plan.contents
+        with patch.object(probe_plan, 'contents', side_effect=lambda path, revision:
+                          before if path == probe_plan.PROBE and revision == 'base' else contents(path, revision)):
+            status, output = self.cli('select', 'base', '--scales', 's1')
+        self.assertEqual(status, 0)
+        self.assertIn('PROBE_STEPS=taskbarWindowTitlesMotion PROBE_MODE=motion ', output)
+        self.assertIn('PROBE_STEPS=taskbarWindowTitles PROBE_MODE=taskbar-titles ', output)
+        self.assertNotIn('PROBE_MODE=shots ', output)
+
     def test_mode_guard_edits_select_the_modes_from_both_sides(self):
         self.changed = [probe_plan.PROBE]
         source = (probe_plan.ROOT / probe_plan.PROBE).read_text()
@@ -179,6 +220,20 @@ class ProbeRunnerTest(unittest.TestCase):
                     lanes = [line.split()[0] for line in output.splitlines() if 'PROBE_STEPS=' in line and
                              step in line.split('PROBE_STEPS=')[1].split()[0].split(',')]
                     self.assertEqual(lanes, expected)
+
+    def test_scale_one_greeter_keeps_sheet_and_card_in_separate_runs(self):
+        self.changed = ['lib/greeterScene.js']
+        status, output = self.cli('select', 'base', '--scales', 's1')
+        self.assertEqual(status, 0)
+        runs = [dict(field.split('=', 1) for field in line.split() if '=' in field)
+                for line in output.splitlines() if 'SESSION_MODE=gdm' in line]
+        sheet = next(run for run in runs if run['PROBE_MODE'] == '')
+        card = next(run for run in runs if run['PROBE_MODE'] == 'gdm-card')
+        self.assertEqual(sheet['MONITOR'], '1366x768')
+        self.assertIn('loginBouncerSheet', sheet['PROBE_STEPS'].split(','))
+        self.assertIn('loginGridRev34', sheet['PROBE_STEPS'].split(','))
+        self.assertIn('greeterUserScenes', sheet['PROBE_STEPS'].split(','))
+        self.assertEqual((card['MONITOR'], card['PROBE_STEPS']), ('2560x1600', 'greeterUserScenesCard'))
 
     def test_only_text_scale_steps_without_checks_are_skipped(self):
         log = self.out / 'log.txt'

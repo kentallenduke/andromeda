@@ -5,6 +5,7 @@ import argparse
 import ast
 from collections import deque
 from contextlib import contextmanager, ExitStack, nullcontext, redirect_stderr, suppress
+import errno
 import fcntl
 import fnmatch
 import hashlib
@@ -49,6 +50,8 @@ DCONF_PROFILE_CONTENTS = (f'{DCONF_PROFILE_MARKER}\nuser-db:user\nsystem-db:gdm\
                           'file-db:/usr/share/gdm/greeter-dconf-defaults\n')
 GREETER_ASSETS = Path(PATHS.get('greeter-assets', '/usr/share/andromeda/greeter'))
 GREETER_LIVE = Path('/var/lib/andromeda/greeter')
+GREETER_USERS = Path('/var/lib/andromeda/greeter-users')
+LOGIN_DEFS = Path('/etc/login.defs')
 GREETER_MONITORS = Path('/var/lib/andromeda/greeter-monitors')
 GREETER_OPERATION_LOCK = Path('/run/andromeda-greeter.lock')
 GDM_STATE = Path('/var/lib/gdm')
@@ -1913,6 +1916,76 @@ def prepare_live_directory(transaction, directory, test_mode, *, reset=False):
         os.chown(target, uid, user.pw_gid)
 
 
+def human_uid_range():
+    limits = {'UID_MIN': 1000, 'UID_MAX': 60000}
+    with suppress(OSError, UnicodeError):
+        for line in LOGIN_DEFS.read_text(encoding='utf-8').splitlines():
+            fields = line.partition('#')[0].split()
+            if len(fields) == 2 and fields[0] in limits and re.fullmatch(r'[0-9]{1,10}', fields[1]):
+                limits[fields[0]] = int(fields[1])
+    return limits['UID_MIN'], limits['UID_MAX']
+
+
+def prune_user_directory(parent, name):
+    try:
+        with open_directory(name, parent) as directory:
+            for child in os.listdir(directory):
+                with suppress(FileNotFoundError):
+                    if stat.S_ISREG(os.stat(child, dir_fd=directory, follow_symlinks=False).st_mode):
+                        os.unlink(child, dir_fd=directory)
+        os.rmdir(name, dir_fd=parent)
+    except OSError as error:
+        if error.errno == errno.ENOTEMPTY:
+            # Free the UID even if recursive cleanup fails. The trusted parent
+            # keeps the renamed directory out of the way of future accounts.
+            stale = f'.stale-{name}-{secrets.token_hex(8)}'
+            os.rename(name, stale, src_dir_fd=parent, dst_dir_fd=parent)
+            remove_stale_user_directory(parent, stale)
+        elif error.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+            raise
+
+
+def remove_stale_user_directory(parent, name):
+    if shutil.rmtree.avoids_symlink_attacks:
+        with suppress(FileNotFoundError):
+            if stat.S_ISDIR(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode):
+                shutil.rmtree(name, dir_fd=parent)
+
+
+def prepare_user_directories(path, test_mode):
+    minimum, maximum = human_uid_range()
+    accounts = {str(user.pw_uid): user for user in pwd.getpwall()}
+    with open_directory_path(path.parent, trusted=True, test_mode=test_mode) as state:
+        with suppress(FileExistsError):
+            os.mkdir(path.name, 0o755, dir_fd=state)
+        with open_directory(path.name, state) as parent:
+            if not test_mode:
+                info = os.fstat(parent)
+                if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+                    raise PermissionError('Untrusted per-user greeter directory')
+                os.fchown(parent, 0, 0)
+            os.fchmod(parent, 0o755)
+            for name, user in accounts.items():
+                if minimum <= user.pw_uid <= maximum:
+                    with suppress(FileExistsError):
+                        os.mkdir(name, 0o755, dir_fd=parent)
+                    with open_directory(name, parent) as directory:
+                        os.fchmod(directory, 0o755)
+                        if not test_mode:
+                            os.fchown(directory, user.pw_uid, user.pw_gid)
+            for name in os.listdir(parent):
+                try:
+                    if re.fullmatch(r'\.stale-(0|[1-9][0-9]{0,9})-[0-9a-f]{16}', name):
+                        remove_stale_user_directory(parent, name)
+                    elif re.fullmatch(r'(0|[1-9][0-9]{0,9})', name) and name not in accounts:
+                        try:
+                            pwd.getpwuid(int(name))
+                        except KeyError:
+                            prune_user_directory(parent, name)
+                except (OSError, OverflowError) as error:
+                    greeter_warning(f'Greeter user directory {name}', error)
+
+
 def command_output(command):
     try:
         result = subprocess.run(command, capture_output=True, text=True, check=False)
@@ -2121,6 +2194,7 @@ def wifi_direct_status(destination, test_mode):
 def greeter_paths(destination, test_mode):
     if not test_mode:
         return SimpleNamespace(dconf=DCONF, locks=DCONF_LOCKS, assets=GREETER_ASSETS, live=GREETER_LIVE,
+                               users=GREETER_USERS,
                                state=GDM_STATE, monitors=GREETER_MONITORS, operation_lock=GREETER_OPERATION_LOCK,
                                icons=SYSTEM_DATA / 'icons')
 
@@ -2129,7 +2203,8 @@ def greeter_paths(destination, test_mode):
 
     dconf = sibling('greeter-dconf') / DCONF.name
     return SimpleNamespace(dconf=dconf, locks=dconf.parent / 'locks' / DCONF_LOCKS.name,
-                           assets=sibling('greeter-assets'), live=sibling('greeter-live'), state=sibling('gdm'),
+                           assets=sibling('greeter-assets'), live=sibling('greeter-live'),
+                           users=sibling('greeter-users'), state=sibling('gdm'),
                            monitors=sibling('greeter-monitors'), operation_lock=sibling('greeter.lock'),
                            icons=sibling('icons'))
 
@@ -2360,12 +2435,15 @@ def refresh_login(destination, test_mode):
     with redirect_stderr(io.StringIO()) as diagnostics:
         try:
             paths = greeter_paths(destination, test_mode)
-            if not login_configured(paths) or not installing_uid(
-                    paths.live, owner_fallback=True, test_mode=test_mode):
+            if not login_configured(paths):
                 return 0
             with greeter_operation_lock(paths.operation_lock, test_mode):
                 if not login_configured(paths):
                     return 0
+                try:
+                    prepare_user_directories(paths.users, test_mode)
+                except (OSError, ValueError) as error:
+                    greeter_warning('Greeter user directories', error)
                 uid = installing_uid(paths.live, owner_fallback=True, test_mode=test_mode)
                 user = display_cursor_user(destination, test_mode, uid=uid) if uid else None
                 if user is None:
@@ -2533,7 +2611,7 @@ def main(argv=None, *, login_result=None, bundle_ready=False, skip_wifi_migratio
     paths = greeter_paths(destination, test_mode)
     purging = args.action == 'purge'
     if purging:
-        purge_paths = [destination, paths.live, previous.parent, themes / 'andromeda']
+        purge_paths = [destination, paths.live, paths.users, previous.parent, themes / 'andromeda']
         if remove_wifi_direct:
             purge_paths.append(wifi_direct_rule)
         if not test_mode:
@@ -2594,6 +2672,11 @@ def main(argv=None, *, login_result=None, bundle_ready=False, skip_wifi_migratio
                 for path in reversed(helper_paths):
                     transaction.delete(path)
             transaction.delete(paths.live)
+            try:
+                with open_directory_path(paths.users.parent, trusted=True, test_mode=test_mode):
+                    transaction.delete(paths.users)
+            except FileNotFoundError:
+                pass
             remove_greeter_sound_theme(transaction, sound_roots)
             remove_greeter_cursor_themes(transaction, cursor_locks, paths.icons, test_mode)
             if (destination / COPY_MARKER).is_file():
@@ -2669,6 +2752,11 @@ def main(argv=None, *, login_result=None, bundle_ready=False, skip_wifi_migratio
         # Commit the system transaction before touching the greeter-owned
         # directory, but keep the operation lock across both updates.
         system.close()
+        if not uninstalling:
+            try:
+                prepare_user_directories(paths.users, test_mode)
+            except (OSError, ValueError) as error:
+                greeter_warning('Greeter user directories', error)
         if assets_parent is not None and not PATHS:
             with suppress(OSError):
                 assets_parent.rmdir()

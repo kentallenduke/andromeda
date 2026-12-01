@@ -37,6 +37,8 @@ Recommends:     nautilus-python
 Recommends:     ddcutil
 Requires:       python3
 Requires:       python3-gobject
+Requires:       gstreamer1-plugins-good
+Requires:       pipewire-gstreamer
 Requires:       polkit
 Requires:       dconf
 Requires:       NetworkManager >= 1.58
@@ -64,6 +66,9 @@ tar --zstd -xf %{SOURCE1} -C connect
 
 %install
 %meson_install
+test -f "%{buildroot}%{_datadir}/gnome-shell/extensions/andromeda@kent/andromeda-rambler.py"
+test -f "%{buildroot}%{_datadir}/gnome-shell/extensions/andromeda@kent/rambler_cleanup.py"
+test -f "%{buildroot}%{_datadir}/gnome-shell/extensions/andromeda@kent/data/rambler-requirements.txt"
 # A source checkout can omit either signed browser artifact.
 : > browser-files.list
 if test -f browser/andromeda-stash.crx; then
@@ -112,6 +117,7 @@ fi
 %license LICENSE NOTICE.md
 %license %{_licensedir}/%{name}/connect-vendor
 %{_datadir}/gnome-shell/extensions/andromeda@kent/
+%{_datadir}/glib-2.0/schemas/20_andromeda.gschema.override
 %{_datadir}/sounds/andromeda-os/
 %{_datadir}/icons/Andromeda/
 %dir %{_datadir}/andromeda

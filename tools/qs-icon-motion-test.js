@@ -284,6 +284,20 @@ class Actor extends Signals {
         this.emit('notify::content');
     }
 
+    get visible() { return this._visible ?? true; }
+    set visible(value) {
+        if (this.visible !== value) {
+            this._visible = value;
+            this.emit('notify::visible');
+        }
+    }
+
+    hide() {
+        if (!this.visible && !this.parent)
+            this.showOnSetParent = false;
+        this.visible = false;
+    }
+
     get_parent() { return this.parent ?? null; }
     notify(property) { this.emit(`notify::${property}`); }
     get_paint_opacity() { return this.opacity * (this.parent?.get_paint_opacity() ?? 255) / 255; }
@@ -293,6 +307,8 @@ class Actor extends Signals {
     insert_child_at_index(child, index) {
         this.children.splice(index, 0, child);
         child.parent = this;
+        if (child.showOnSetParent !== false)
+            child.visible = true;
         this.emit('child-added', child);
     }
 
@@ -494,6 +510,23 @@ function sync() {
 const quickSettingsSource = plain('features/quickSettings.js');
 const settleShade = new Function(quickSettingsSource.slice(quickSettingsSource.indexOf('class QuickSettingsFeature')) +
     '\nreturn QuickSettingsFeature.prototype._settleShade;')();
+
+for (const Parent of [Actor, Bin]) {
+    for (const visible of [false, true]) {
+        const parent = new Parent();
+        const icon = new Icon();
+        parent.add_child(icon);
+        icon.visible = visible;
+        let showed = false;
+        icon.connect('notify::visible', () => { showed ||= icon.visible; });
+        const view = new IconOverlay(icon, ICON_MOTIONS['night-light'], () => {});
+        assert(icon.visible === visible && !showed, `${Parent.name}: wrapping preserves icon visibility`);
+        icon.hide();
+        view.destroy();
+        assert(!icon.visible && !showed && icon.get_parent() === parent,
+            `${Parent.name}: restoring a hidden icon never shows it`);
+    }
+}
 
 for (const [id, definition] of Object.entries(ICON_MOTIONS)) {
     const host = new Bin();

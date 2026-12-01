@@ -9,9 +9,14 @@ import GObject from 'gi://GObject';
 import {deleteFile, identity, identitySync, io, RELOAD_ICON_THEME, isChromiumWindowClass, reloadIconThemeText,
     parseReloadIconTheme, readReloadIconTheme, writeReloadIconTheme, restoreReloadIconTheme,
     removeReloadIconTheme} from '../lib/appColors.js';
+import {tintAdwaitaSvg} from '../lib/adwaitaTint.js';
+import {ADWAITA_TINT_MARKER} from '../lib/adwaitaTintMarker.js';
 import {WINDOW_FILE, RESTORE_FILE, gtk3WindowCss, gtk4WindowCss, restoreGlyphSvg} from '../lib/appWindowShape.js';
+import {Hct} from '../lib/material-color-utilities/hct/hct.js';
+import {SchemeTonalSpot} from '../lib/material-color-utilities/scheme/scheme_tonal_spot.js';
 import {fold, QuickInsertSources, rank, recentFiles} from '../lib/quickInsertSources.js';
 import {BOUNCER_DIM, curtainDim} from '../lib/lockCurtainDim.js';
+import {canPersistReconciledLayout, compareNames, entryId, isSorted, parseLayout, reconcile, serializeLayout} from '../lib/drawerLayout.js';
 import {mergePeripherals, upowerPeripheral} from '../lib/peripheralBattery.js';
 import {quickShareAvailable, setQuickShareEntry, shareWithQuickShare} from '../lib/quickShareEntry.js';
 import {DownloadStore, downloadStatus, isDownloadPlaceholder, PARTIAL_DOWNLOAD_SOURCE,
@@ -19,6 +24,7 @@ import {DownloadStore, downloadStatus, isDownloadPlaceholder, PARTIAL_DOWNLOAD_S
 import {resolveWallpaper, wallpaperSlideTimeout} from '../lib/wallpaper.js';
 import {cancelImage} from '../lib/widgets/imageData.js';
 import {withImageFallback} from '../lib/widgets/imagePixbuf.js';
+import {shouldDisableCursorShake} from '../lib/cursorShake.js';
 
 // Shell's signalTracker installs these helpers on GObject.Object. Supply the
 // same ownership surface here while exercising actual Gio monitor signals.
@@ -96,7 +102,7 @@ function loaderFixture(mode, cover = null) {
     const filesComputerSyncs = [];
     const off = new Set();
     let signal = 0;
-    const settings = {get_boolean: key => !off.has(key), get_string: () => 'finished',
+    const settings = {get_boolean: key => !off.has(key), get_string: () => 'finished', get_user_value: () => null,
         connect: () => ++signal, disconnect() {}};
     const main = {sessionMode: {currentMode: mode, connectObject() {}, disconnectObject() {}},
         layoutManager: {_startingUp: false, disconnectObject() {},
@@ -121,10 +127,12 @@ function loaderFixture(mode, cover = null) {
     const ExtensionClass = new Function('Gio', 'St', 'Extension', 'Main', 'ExtensionState',
         'clearBlurSurfaces', 'clearWallpaperCache', 'PowerSaverWatch', 'PowerSaverAnimations', 'sessionExit', 'DesktopStartup', 'WindowMenuAnchor', 'UnifiedMenus',
         'SessionCleanup', 'loadFeature', 'logError', 'wallpaperBlur', 'batteryModel', 'createGreeterCover', 'restoreDesksSettings', 'AnimationScale',
-        'releaseGreeterSoundTheme', 'soundThemeWrapper', 'syncFilesComputer', loaderSource)(Gio, {Settings: {get: () => ({})}}, Base, main, {DEACTIVATING: 7},
+        'releaseGreeterSoundTheme', 'soundThemeWrapper', 'syncFilesComputer', 'shouldDisableCursorShake',
+        loaderSource)(Gio, {Settings: {get: () => ({})}}, Base, main, {DEACTIVATING: 7},
         () => {}, () => {}, Helper, Apps, sessionExit, Helper, Helper, Helper, Helper, loadFeature, error => errors.push(error),
         {enable() {}, disable() {}}, {disable() { disabled.push('battery-model'); }}, () => cover, () => {},
-        class { enable() {} disable() {} }, () => {}, {enable() {}, disable() {}, sync() {}}, syncFilesComputer);
+        class { enable() {} disable() {} }, () => {}, {enable() {}, disable() {}, sync() {}}, syncFilesComputer,
+        shouldDisableCursorShake);
     const extension = new ExtensionClass();
     const resolve = request => {
         const entry = registry.find(item => item.path === request.path);
@@ -460,7 +468,7 @@ function colorFixture(holdWrites = false) {
             return () => directory.get_child('cache').get_path();
         if (name === 'timeout_add') {
             return (_priority, ms, callback) => {
-                assert(ms === 150 || ms === 300, 'app reload timers use the 150 ms hold or 300 ms scheme delay');
+                assert([150, 300, 2000].includes(ms), 'app reload timers use the 150 ms hold or the scheme delays');
                 const id = nextReloadTimer--;
                 reloadTimers.set(id, {ms, callback});
                 return id;
@@ -484,7 +492,7 @@ function colorFixture(holdWrites = false) {
             stats.quantizations++;
             return file.equal(darkWallpaper) ? 2 : 1;
         },
-        SCHEMES: {standard: true}, CONTRAST_LEVELS: {standard: 0}, GOOGLE_BLUE: 0xff1b6ef3,
+        knownScheme: (style, contrast) => style === 'standard' && contrast === 'standard', GOOGLE_BLUE: 0xff1b6ef3,
         readGreeterTheme: () => ({shellTheme: main.greeterTheme}),
         LiveGreeterExport: class { disable() {} },
         St: {Theme, ThemeContext: {get_for_stage: () => ctx}, Settings: {get: () => system}},
@@ -542,7 +550,7 @@ function colorFixture(holdWrites = false) {
         assert(callback() === GLib.SOURCE_REMOVE, 'app reload timers run once');
     };
     return {feature, newFeature, requests, writeRequests, writes, css, stats, values, settings,
-        settingWrites, reloadTimers, reloadIo, windows, runReloadTimer,
+        settingWrites, reloadTimers, reloadIo, windows, runReloadTimer, motionSettings,
         apps, ctx, stock, stockFiles, config, main, system, put, directory, runtime, cache,
         wallpaper, darkWallpaper, dot, otherDot, isLightShell, seedCache, colorIdle,
         generatorIdentity: () => generatorIdentity(extension)};
@@ -1111,7 +1119,7 @@ assert(!reload.reloadTimers.size, 'ordinary GTK reload schedules no extra timer'
 
 reload.settingWrites.length = 0;
 reload.windows.push('brave-abcdef-Default');
-reloader._reloadRunningApps();
+reloader._reloadRunningApps({gtk4Changed: true, iconsChanged: true});
 expectReloadWrites(motionFlip.slice(0, 1), 'reduced motion flips first');
 reload.runReloadTimer();
 expectReloadWrites(motionFlip, 'reduced motion is restored before the icon theme flip');
@@ -1119,7 +1127,58 @@ await reloader.whenIdle();
 expectReloadWrites(chromiumFlip.slice(0, 3), 'the alias is active for the second timer');
 assert(fileText(aliasFile) === moreWaitaAlias, 'the alias inherits the actual theme before it is selected');
 reload.runReloadTimer();
-expectReloadWrites(chromiumFlip, 'the icon theme is restored last');
+expectReloadWrites(chromiumFlip, 'a combined GTK and icon update shares one round trip with Chromium');
+assert(!reload.reloadTimers.size, 'a combined update leaves no additional timer');
+
+reload.settingWrites.length = 0;
+const brave = reload.windows.pop();
+reloader._reloadRunningApps({gtk4Changed: false, iconsChanged: true});
+reloader._reloadRunningApps({gtk4Changed: false, iconsChanged: true});
+reloader._reloadRunningApps();
+reload.runReloadTimer();
+await reloader.whenIdle();
+expectReloadWrites(chromiumFlip.slice(0, 3), 'an icon-only apply selects the alias without Chromium');
+reload.runReloadTimer();
+reload.runReloadTimer();
+await reloader.whenIdle();
+reload.runReloadTimer();
+expectReloadWrites([...chromiumFlip, ...chromiumFlip], 'a coalesced GTK request preserves the queued icon refresh');
+assert(!reload.reloadTimers.size, 'the coalesced applies add one round trip');
+
+reload.settingWrites.length = 0;
+setReloadMode('unlock-dialog');
+reloader._reloadRunningApps({gtk4Changed: false, iconsChanged: true});
+reloader._reloadRunningApps({gtk4Changed: true, iconsChanged: false});
+expectReloadWrites([], 'a locked app reload leaves settings alone');
+assert(!reload.reloadTimers.size, 'locked app reload requests leave no timer');
+setReloadMode('user');
+reload.runReloadTimer();
+await reloader.whenIdle();
+reload.runReloadTimer();
+expectReloadWrites(chromiumFlip, 'unlock runs the coalesced app reload with the icon refresh even without Chromium');
+assert(!reload.reloadTimers.size, 'unlock runs the locked app requests once');
+
+reload.settingWrites.length = 0;
+reloader._reloadRunningApps({gtk4Changed: false, iconsChanged: true});
+setReloadMode('unlock-dialog');
+reload.runReloadTimer();
+await reloader.whenIdle();
+expectReloadWrites(motionFlip, 'a lock before the icon refresh defers the round trip');
+assert(!reload.reloadTimers.size, 'the locked session leaves no active reload timer');
+setReloadMode('user');
+await reloader.whenIdle();
+reload.runReloadTimer();
+expectReloadWrites(chromiumFlip, 'unlock completes the icon refresh without Chromium or another motion flip');
+
+reload.settingWrites.length = 0;
+const setMotion = reload.motionSettings.set_string;
+reload.motionSettings.set_string = () => false;
+reloader._reloadRunningApps({gtk4Changed: false, iconsChanged: true});
+reload.motionSettings.set_string = setMotion;
+await reloader.whenIdle();
+reload.runReloadTimer();
+expectReloadWrites(iconFlip, 'an unavailable reduced-motion flip still allows the icon refresh');
+reload.windows.push(brave);
 
 const aliasIdentity = identitySync(aliasFile);
 reload.settingWrites.length = 0;
@@ -1310,25 +1369,33 @@ const changeReloadScheme = () => {
     reload.values.set('color-scheme', reload.values.get('color-scheme') === 'prefer-dark' ? 'default' : 'prefer-dark');
     reload.settings.emit('changed::color-scheme');
 };
-const restoreSchemeFlip = async (previousWrites, message) => {
+const expectSchemeTimers = (expected, message) => {
+    const delays = [...reload.reloadTimers.values()].map(timer => timer.ms);
+    assert(JSON.stringify(delays) === JSON.stringify(expected), `${message}. Timers: ${delays}`);
+};
+const restoreSchemeFlip = async (previousWrites, message, pending = []) => {
     await reloader.whenIdle();
     expectReloadWrites([...previousWrites, iconFlip[0]], `${message} selects the alias`);
     reload.runReloadTimer();
     await reloader.whenIdle();
     expectReloadWrites([...previousWrites, ...iconFlip], `${message} restores the theme`);
-    assert(!reload.reloadTimers.size, `${message} leaves no timer`);
+    expectSchemeTimers(pending, `${message} leaves the expected timers`);
 };
 
 changeReloadScheme();
 await reloader.whenIdle();
 expectReloadWrites([], 'a color-scheme change waits for the portal delay');
+expectSchemeTimers([300, 2000], 'a color-scheme change schedules both delays');
 reload.runReloadTimer(300);
-await restoreSchemeFlip([], 'a color-scheme change reloads Chromium only');
+await restoreSchemeFlip([], 'the 300 ms reload flips Chromium only', [2000]);
+reload.runReloadTimer(2000);
+await restoreSchemeFlip(iconFlip, 'the 2000 ms settle reload flips Chromium only');
 
 reload.settingWrites.length = 0;
 const browser = reload.windows.pop();
 changeReloadScheme();
 reload.runReloadTimer(300);
+reload.runReloadTimer(2000);
 await reloader.whenIdle();
 expectReloadWrites([], 'a color-scheme change with no Chromium window leaves settings alone');
 assert(!reload.reloadTimers.size, 'a color-scheme change with no Chromium window leaves no timer');
@@ -1342,11 +1409,14 @@ assert(!reload.reloadTimers.size, 'a color-scheme change with app theming off le
 reload.values.set('dynamic-color-apps', true);
 
 changeReloadScheme();
-const firstSchemeTimer = reload.reloadTimers.keys().next().value;
+const firstSchemeTimers = [...reload.reloadTimers.keys()];
 changeReloadScheme();
-assert(!reload.reloadTimers.has(firstSchemeTimer), 'a second color-scheme change restarts the delay');
+assert(firstSchemeTimers.every(id => !reload.reloadTimers.has(id)), 'a second color-scheme change restarts both delays');
+expectSchemeTimers([300, 2000], 'two rapid changes leave one timer at each delay');
 reload.runReloadTimer(300);
-await restoreSchemeFlip([], 'two rapid color-scheme changes coalesce into one Chromium flip');
+await restoreSchemeFlip([], 'two rapid changes coalesce into one early Chromium flip', [2000]);
+reload.runReloadTimer(2000);
+await restoreSchemeFlip(iconFlip, 'two rapid changes coalesce into one settle flip');
 
 for (const aliasActive of [false, true]) {
     reload.settingWrites.length = 0;
@@ -1360,8 +1430,20 @@ for (const aliasActive of [false, true]) {
     await reloader.whenIdle();
     expectReloadWrites(chromiumFlip.slice(0, 3), 'a color-scheme change waits for the running reload');
     reload.runReloadTimer();
-    await restoreSchemeFlip(chromiumFlip, 'a color-scheme change during a reload adds one Chromium-only flip');
+    await restoreSchemeFlip(chromiumFlip, 'the 300 ms delay adds one Chromium-only flip after a running reload', [2000]);
+    reload.runReloadTimer(2000);
+    await restoreSchemeFlip([...chromiumFlip, ...iconFlip], 'the settle flip follows the earlier reloads');
 }
+
+reload.settingWrites.length = 0;
+changeReloadScheme();
+reload.runReloadTimer(300);
+await reloader.whenIdle();
+reload.runReloadTimer(2000);
+expectReloadWrites(iconFlip.slice(0, 1), 'the settle timer waits for the active 300 ms flip');
+expectSchemeTimers([150], 'the first flip is still holding the alias after the settle timer fires');
+reload.runReloadTimer();
+await restoreSchemeFlip(iconFlip, 'the settle timer adds one Chromium-only flip after the first flip');
 
 for (const switchAgain of [false, true]) {
     reload.settingWrites.length = 0;
@@ -1378,25 +1460,74 @@ for (const switchAgain of [false, true]) {
         expectReloadWrites([], 'unlock honors the latest color-scheme delay');
         reload.runReloadTimer(300);
     }
-    await restoreSchemeFlip([], 'unlock resumes the deferred Chromium-only flip');
+    await restoreSchemeFlip([], 'unlock resumes the deferred Chromium-only flip', [2000]);
+    reload.runReloadTimer(2000);
+    await restoreSchemeFlip(iconFlip, 'the settle flip follows the resumed flip');
 }
 
 reload.settingWrites.length = 0;
+setReloadMode('unlock-dialog');
 changeReloadScheme();
-assert(reload.reloadTimers.size === 1, 'the color-scheme delay is active before disable');
-reloader.disable();
-await reloader.whenIdle();
-expectReloadWrites([], 'disable during the color-scheme delay leaves settings alone');
-assert(!reload.reloadTimers.size, 'disable removes the color-scheme timer');
-print('Chromium color-scheme reload: PASS (300 ms delay, window and theming gates, coalescing, unlock, disable)');
+reload.runReloadTimer(300);
+reload.runReloadTimer(2000);
+reloader._reloadRunningApps({gtk4Changed: true, iconsChanged: false});
+expectReloadWrites([], 'a locked GTK update and Chromium timers leave settings alone');
+setReloadMode('user');
+reload.runReloadTimer();
+await restoreSchemeFlip(motionFlip, 'unlock shares the deferred GTK and Chromium refresh');
+
+for (const appsEnabled of [true, false]) {
+    reload.settingWrites.length = 0;
+    changeReloadScheme();
+    reload.runReloadTimer(300);
+    await restoreSchemeFlip([], 'the 300 ms flip runs before lock', [2000]);
+    setReloadMode('unlock-dialog');
+    reload.runReloadTimer(2000);
+    await reloader.whenIdle();
+    expectReloadWrites(iconFlip, 'a settle timer firing while locked defers the flip');
+    expectSchemeTimers([], 'the settle timer has expired while locked');
+    reload.values.set('dynamic-color-apps', appsEnabled);
+    setReloadMode('user');
+    if (appsEnabled) {
+        await restoreSchemeFlip(iconFlip, 'unlock resumes the deferred settle flip');
+    } else {
+        await reloader.whenIdle();
+        expectReloadWrites(iconFlip, 'unlock skips the deferred settle flip if app theming was turned off');
+        expectSchemeTimers([], 'unlock with app theming off leaves no timer');
+    }
+}
+reload.values.set('dynamic-color-apps', true);
+
+for (const afterFirstFlip of [false, true]) {
+    reload.settingWrites.length = 0;
+    changeReloadScheme();
+    if (afterFirstFlip) {
+        reload.runReloadTimer(300);
+        await restoreSchemeFlip([], 'the 300 ms flip completes before disable', [2000]);
+    } else {
+        expectSchemeTimers([300, 2000], 'both delays are active before disable');
+    }
+    reloader.disable();
+    await reloader.whenIdle();
+    expectReloadWrites(afterFirstFlip ? iconFlip : [], 'disable discards the remaining scheme work');
+    expectSchemeTimers([], 'disable removes all scheme timers');
+    if (!afterFirstFlip) {
+        reloader.enable();
+        await reloader.whenIdle();
+    }
+}
+print('Chromium color-scheme reload: PASS (300 ms and 2000 ms flips, window and theming gates, coalescing, unlock, disable)');
 
 // Exercise the real async app I/O in an isolated data/config tree. Hold a producer
 // and then the Flatpak write to reproduce idle between invalidated generations.
 const appColorSource = read('lib/appColors.js').replace(/^import[^;]+;\n/gmu, '').replaceAll('export ', '');
 const reachDirectory = Gio.File.new_for_path(GLib.dir_make_tmp('andromeda-app-reach-XXXXXX'));
+const iconSources = ['system', 'fallback'].map(name => reachDirectory.get_child(name));
 const reachGLib = new Proxy(GLib, {get(target, name) {
     if (['get_user_data_dir', 'get_user_config_dir', 'get_user_runtime_dir'].includes(name))
         return () => reachDirectory.get_path();
+    if (name === 'get_system_data_dirs')
+        return () => iconSources.map(dir => dir.get_path());
     return target[name];
 }});
 const reachSettings = {apps: true, accent: 'red', get_boolean() { return this.apps; },
@@ -1404,13 +1535,19 @@ const reachSettings = {apps: true, accent: 'red', get_boolean() { return this.ap
 const reachTheme = {unload_stylesheet() {}};
 const ReachFeature = new Function('Gio', 'GLib', 'St', 'Main', 'nearestAccent', 'gtk3Css', 'gtk4Css',
     'WINDOW_FILE', 'RESTORE_FILE', 'gtk3WindowCss', 'gtk4WindowCss', 'restoreGlyphSvg', 'global', 'cancelImage',
+    'buildScheme', 'tintAdwaitaSvg', 'ADWAITA_TINT_MARKER',
     shellStyleBindings + colorHelpers + colorQueues +
     appColorSource + '\n' +
     colorSource.slice(colorSource.indexOf('export class DynamicColorFeature'))
         .replace('export class', 'return class'))(Gio, reachGLib,
-    {Settings: {get: () => ({disconnectObject() {}})}, ThemeContext: {get_for_stage: () => ({get_theme: () => reachTheme})}},
+    {Settings: {get: () => ({disconnectObject() {}})}, ThemeContext: {get_for_stage: () => ({get_theme: () => reachTheme})},
+        TextureCache: {get_default: () => ({rescan_icon_theme() {}})}},
     {sessionMode: {disconnectObject() {}}, layoutManager: {disconnectObject() {}}, loadTheme() {}}, () => 'yellow', () => 'gtk3 colors', () => 'gtk4 colors',
-    WINDOW_FILE, RESTORE_FILE, gtk3WindowCss, gtk4WindowCss, restoreGlyphSvg, {stage: {}}, cancelImage);
+    WINDOW_FILE, RESTORE_FILE, gtk3WindowCss, gtk4WindowCss, restoreGlyphSvg, {stage: {}}, cancelImage,
+    (seed, isDark, style, contrast) => {
+        assert(!isDark && style === 'standard' && contrast === 'standard', 'icons use the light Standard palette');
+        return {scheme: new SchemeTonalSpot(Hct.fromInt(seed), isDark, 0, '2025', 'phone')};
+    }, tintAdwaitaSvg, ADWAITA_TINT_MARKER);
 const deferred = () => {
     let resolve;
     const promise = new Promise(done => (resolve = done));
@@ -1420,9 +1557,13 @@ const reachFixture = () => {
     const feature = new ReachFeature({}, reachSettings);
     Object.assign(feature, {_enabled: true, _seed: 1, _interface: reachSettings,
         _background: reachSettings, _themeContext: {disconnectObject() {}},
-        _wallpaperUri: () => 'file:///fixture', _setLightOverview() {}});
+        _wallpaperUri: () => 'file:///fixture', _setLightOverview() {}, appsStyle: 'standard',
+        reloads: [], _reloadRunningApps({gtk4Changed = true, iconsChanged = false} = {}) {
+            this.reloads.push([gtk4Changed, iconsChanged]);
+        }});
     feature._apply = async function () {
-        const inputs = {generation: this._applyGeneration = {}, gtk3Dark: false};
+        const inputs = {generation: this._applyGeneration = {}, gtk3Dark: false,
+            seed: 0xff327f0e, appsStyle: this.appsStyle};
         if (this.gate) {
             const gate = this.gate;
             this.gate = null;
@@ -1468,6 +1609,21 @@ try {
     readers.write(reachFile, null);
     readers.write(reachState, null);
 
+    const adwaita = reachDirectory.resolve_relative_path('icons/Adwaita');
+    const tintManifest = adwaita.get_child('.andromeda-tint');
+    const folder = adwaita.resolve_relative_path('scalable/places/folder.svg');
+    const documents = adwaita.resolve_relative_path('scalable/places/folder-documents.svg');
+    const computer = adwaita.resolve_relative_path('scalable/devices/computer.svg');
+    const iconFixture = '<svg fill="#438de6"></svg>';
+    const tintedIcon = fill => `<svg fill="${fill}">${ADWAITA_TINT_MARKER}</svg>`;
+    readers.write(folder, 'user folder');
+    readers.write(computer, tintedIcon('#438de6'));
+    const installSource = (dir, path, text) => readers.write(dir.resolve_relative_path(`icons/Adwaita/scalable/${path}.svg`), text);
+    installSource(iconSources[0], 'places/folder', iconFixture);
+    installSource(iconSources[0], 'devices/computer', iconFixture);
+    installSource(iconSources[1], 'devices/computer', '<svg fill="#1c71d8"/>');
+    installSource(iconSources[1], 'places/folder-documents', iconFixture);
+
     GLib.mkdir_with_parents(reachDirectory.get_child('flatpak').get_path(), 0o700);
     const feature = reachFixture();
     const gate = feature.gate = deferred();
@@ -1495,6 +1651,28 @@ try {
         'xdg-config/gtk-3.0:ro;xdg-config/gtk-4.0:ro' && JSON.parse(reachRead(reachState)).added.length === 2 &&
         reachRead(reachDirectory.resolve_relative_path('gtk-4.0/gtk.css')).includes('@import'),
     'idle must cover the fresh Flatpak file, committed ownership and GTK imports');
+    assert(reachRead(folder) === 'user folder' && reachRead(computer) === tintedIcon('#739561') &&
+        reachRead(documents) === reachRead(computer) &&
+        reachRead(tintManifest) === 'scalable/devices/computer.svg\nscalable/places/folder-documents.svg\n',
+    'apply retints and adopts the marker-only orphan, uses the first system source and preserves the user override');
+    assert(JSON.stringify(feature.reloads) === '[[true,true]]', 'GTK CSS and tinted icons request one shared reload');
+
+    const manifestIdentity = identitySync(tintManifest);
+    const computerIdentity = identitySync(computer);
+    const applyAgain = async () => {
+        feature._queueApply();
+        await feature.whenIdle();
+    };
+    const stagingFile = folder.get_parent().get_child('.andromeda-tint-stale-apply');
+    readers.write(stagingFile, 'leftover icon write');
+    await applyAgain();
+    assert(!stagingFile.query_exists(null), 'an unchanged apply removes a leftover staging file');
+    assert(feature.reloads.length === 1 && identitySync(tintManifest) === manifestIdentity &&
+        identitySync(computer) === computerIdentity, 'unchanged SVGs and manifest are reused without a reload');
+    feature.appsStyle = 'vivid';
+    await applyAgain();
+    assert(JSON.stringify(feature.reloads) === '[[true,true],[false,true]]' && reachRead(computer) === tintedIcon('#5a9b3d'),
+        'an icon-only change triggers the shared reload');
 
     // An old instance's undo and a newly enabled instance share the write queues.
     feature.disable();
@@ -1525,6 +1703,18 @@ try {
     assert(!next._applyId && !next._applyRetryId && !next._pendingWork.size &&
         !reachFile.query_exists(null) && !reachState.query_exists(null) && reachSettings.accent === 'red',
     'disable must release queued idle promises and settle only after complete undo');
+    assert(reachRead(folder) === 'user folder' && !computer.get_parent().query_exists(null) &&
+        !documents.query_exists(null) && !tintManifest.query_exists(null),
+    'disable removes manifested icons and empty directories while preserving the user override');
+
+    readers.write(computer, tintedIcon('#438de6'));
+    reachSettings.apps = false;
+    const removing = reachFixture();
+    removing._queueApply();
+    await removing.whenIdle();
+    assert(!computer.get_parent().query_exists(null) && !tintManifest.query_exists(null) && reachRead(folder) === 'user folder',
+        'teardown removes the marker-only orphan and its empty directory without a manifest');
+    assert(!removing.reloads.length, 'icon-only teardown requests no settings round trip');
 } finally {
     holdReach = false;
     Object.defineProperty(Gio.File.prototype, 'replace_contents_bytes_async', replaceReach);
@@ -1814,10 +2004,14 @@ const drawerMatcher = drawerSource.slice(drawerSource.indexOf('function normaliz
     drawerSource.indexOf('\nfunction label(')).replace(/^export /gm, '');
 // The grid geometry constants are plain numbers at the top of the module.
 const drawerSizes = drawerSource.match(/^const (?:CELL_SIZE|GUTTER|ROW_HEIGHT) = [^;]+;$/gmu).join('\n');
-const AppDrawerFeature = new Function('GLib', 'global', 'SETTINGS_ID', `${drawerSizes}\n${drawerMatcher}\n${
+const AppDrawerFeature = new Function('GLib', 'global', 'SETTINGS_ID', 'canPersistReconciledLayout', 'compareNames', 'entryId', 'isSorted', 'parseLayout',
+    'reconcile', 'serializeLayout', `${drawerSizes}\n${drawerMatcher}\n${
     drawerSource.slice(drawerSource.indexOf('export class AppDrawerFeature')).replace('export class', 'return class')}`)(
-    idleGLib, {stage: {key_focus: null}}, 'org.gnome.Settings.desktop');
-const drawer = new AppDrawerFeature({}, {});
+    idleGLib, {stage: {key_focus: null}}, 'org.gnome.Settings.desktop', canPersistReconciledLayout, compareNames, entryId, isSorted, parseLayout,
+    reconcile, serializeLayout);
+let storedDrawerLayout = '';
+const drawer = new AppDrawerFeature({}, {get_string: () => storedDrawerLayout,
+    set_string(_key, value) { storedDrawerLayout = value; return true; }});
 let appIds = Array.from({length: 250}, (_, i) => `app-${i.toString().padStart(3, '0')}`);
 let keywordReads = 0;
 const makeApp = id => ({get_id: () => id, get_name: () => id, get_app_info: () => ({
@@ -1826,14 +2020,23 @@ const makeApp = id => ({get_id: () => id, get_name: () => id, get_app_info: () =
 const apps = new Map(appIds.map(id => [id, makeApp(id)]));
 drawer._appSystem = {get_installed: () => appIds.map(id => ({should_show: () => true, get_id: () => id})),
     lookup_app: id => apps.get(id)};
-drawer._parentalControls = {shouldShowApp: () => true};
+drawer._parentalControls = {initialized: true, shouldShowApp: () => true};
 drawer._themeContext = {scale_factor: 1};
+drawer._columns = 6;
 drawer._appButtons = new Map();
+drawer._folderButtons = new Map();
 drawer._providerResults = new Map();
 drawer._panelKeywords = new Map();
 drawer._apps = [];
-drawer._grid = {layout_manager: {attach() {}, get_child_meta: () => ({set_property() {}})}};
+drawer._grid = {layout_manager: {
+    attach(button, column, row) {
+        button.meta = {left_attach: column, top_attach: row,
+            set_property(name, value) { this[name.replace('-', '_')] = value; }};
+    },
+    get_child_meta: (_grid, button) => button.meta,
+}};
 drawer._queueLayout = () => {};
+drawer._syncRecentRow = () => {};
 let created = 0;
 drawer._createAppButton = app => {
     created++;
@@ -1871,10 +2074,19 @@ drain();
 assert(created === 251 && drawer._gridButtons.length === 250 && drawer._gridButtons.every(button =>
     button.app.get_id() === 'app-new' || originalButtons.get(button.app.get_id()) === button),
     'installed-changed must create only the new app and retain all unchanged actors');
+const reversed = [...appIds].reverse();
+storedDrawerLayout = serializeLayout(reversed.map(app => ({app})));
+drawer._buildGrid();
+assert(!idles.size && drawer._gridButtons.every((button, i) => button.app.get_id() === reversed[i] &&
+    button.meta.left_attach === i % drawer._columns && button.meta.top_attach === Math.floor(i / drawer._columns)),
+'the full retained grid moves into its new order before any idle can run');
+const laterId = 'app-later';
+appIds.push(laterId);
+apps.set(laterId, makeApp(laterId));
 drawer._buildGrid();
 const superseded = drawer._gridBuildId;
 drawer._buildGrid();
-assert(!idles.has(superseded) && idles.size === 1, 'a new refresh must cancel the pending build');
+assert(superseded && !idles.has(superseded) && idles.size === 1, 'a new refresh must cancel the pending build');
 drain();
 print('drawer population: PASS (250 apps, 4 ms chunks, keyed reuse, refresh cancellation)');
 

@@ -202,7 +202,7 @@ function fixture(scale = 1, alwaysShow = true) {
         queuePanelInset() { this.insetSyncs++; },
         _appSystem: {get_running: () => []}, _drawer() {}, _clearIconGeometry() {}, hideTooltip() {},
         _cancelDrags() {}, _restoreBarStacking() {}, _syncPanelInset() {}, _syncStyle() {},
-        _syncApps() {}, queueApps() {}, syncVisibility() {}};
+        _syncApps() {}, queueApps() {}, syncVisibility() {}, _stopWindowTitleUpdates() {}};
     const features = new Map([['taskbar', taskbar]]);
     const extension = {_features: features};
     taskbar._extension = extension;

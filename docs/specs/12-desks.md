@@ -2372,3 +2372,26 @@ overview's modal is still held during the close (checked 2026-11-29: `begin_grab
    (floating size, frame under the pointer, other windows' frames, left-edge re-snap, click, no errors, disable with a
    queued later) still pass. The close takes ≤ 500 ms, so the existing 500 ms wait for `hidden` holds; raise it only if
    the probe shows otherwise.
+
+## *Rev 62* Desk thumbnails stay round while switching desks (user report 2026-11-30)
+User report (screencast, 10:42): in the overview, the desk bar thumbnails go square every time you switch between
+desk 1 and desk 2, then pop back to round once the ring stops. Cause: Rev 10 disables every `-thumbnail-clip` along with
+the `-window-clip` effects on any motion, including a desk scroll. Rev 10 measured the cost on window-sized preview
+buffers (14 maximized windows, open and close). The thumbnails are small and don't move during a desk scroll (only the
+ring and the cards do), so their clip costs next to nothing there.
+- `features/desksOverview.js`: an already enabled `-thumbnail-clip` stays enabled while the overview is moving only
+  because of a desk switch: the workspace scroll adjustment easing or off an integer, or the desk swipe
+  (`_workspacesDisplay._gestureActive`, the display swipe tracker's `begin`, the `_switchWorkspaceBegin` patch). Every
+  other condition in `_clipsAtRest()` still turns all clips off at once, in the same frame, as in Rev 10: overview
+  open, close, an overview gesture, half settling, GNOME search, removal glides and held transitions. Window clips go
+  off on a desk switch as before.
+- A thumbnail clip that was still disabled when the switch began (the batch hadn't reached it) stays disabled until rest
+  and comes back through the batch. New clips still start disabled. The batch rules (100 ms, two per frame, active desk
+  first) are unchanged; they only re-enable what is off.
+- A full stop (open, close, hidden, disable) must also turn off thumbnail clips kept on during a switch, even though the
+  clip state is no longer "settled" at that point.
+- Probe: the Rev 10 clip monitor allows an enabled thumbnail clip on a frame that is moving only because of a desk
+  switch, and still fails any enabled window clip on a moving frame and any enabled clip on other motion. A new check in
+  the desks step: settled at the window picker with 2 desks, all clips enabled, switch desks by activating the other desk
+  (and back): on every sampled frame of the switch every thumbnail clip is enabled and every window clip is disabled;
+  all clips are enabled within 1 s of rest.

@@ -27,6 +27,12 @@ extension_dir = datadir / 'gnome-shell/extensions/andromeda@kent'
 helper_dir = libexecdir / 'andromeda'
 wifi_direct_dir = '/usr/libexec/andromeda'
 
+foreach rambler_file : ['andromeda-rambler.py', 'rambler_cleanup.py', 'data/rambler-requirements.txt']
+  if not fs.is_file(rambler_file)
+    error('Missing Dictation runtime file: ' + rambler_file)
+  endif
+endforeach
+
 # Use the helper's traversal and exclusions, including symlink checks, verbatim.
 manifest = run_command(python, '-I', files('packaging/extension-files.py'),
   meson.project_source_root(), check: true).stdout().strip().split('\n')
@@ -49,6 +55,14 @@ custom_target('build-info', output: 'build-info.json',
   install: true, install_dir: extension_dir, install_mode: 'rw-r--r--')
 meson.add_install_script(python, '-I', files('packaging/compile-schemas.py'),
   glib_compile_schemas, extension_dir, datadir / 'sounds/andromeda-os')
+
+system_schemas_dir = datadir / 'glib-2.0/schemas'
+install_data('data/glib-2.0/20_andromeda.gschema.override',
+  install_dir: system_schemas_dir, install_mode: 'rw-r--r--')
+# glib2's file triggers compile system schemas when RPM installs or erases the override.
+meson.add_install_script('sh', '-c', '''
+  "$1" "$2" || echo "Warning: could not compile system GSettings schemas in $2." >&2
+''', 'compile-system-schemas', glib_compile_schemas, system_schemas_dir, skip_if_destdir: true)
 
 paths = configuration_data()
 paths.set('ADMIN_HELPER', libexecdir / 'andromeda-admin')

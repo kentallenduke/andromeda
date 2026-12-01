@@ -55,11 +55,14 @@ def parse_scales(value):
 
 def environment(lane, mode, steps):
     scale, monitor, text = LANES[lane]
+    gdm = mode in ('gdm', 'gdm-card')
     env = dict(PROBE_CONTINUE='1', PROBE_SCALE=scale, MONITOR=monitor, PROBE_TEXT_SCALE=text,
-               PROBE_STEPS=','.join(steps), PROBE_MODE=mode if mode != 'gdm' else '',
-               SESSION_MODE='gdm' if mode == 'gdm' else 'user')
+               PROBE_STEPS=','.join(steps), PROBE_MODE='' if mode == 'gdm' else mode,
+               SESSION_MODE='gdm' if gdm else 'user')
     if {'secondaryTopBar', 'secondaryDesks'}.intersection(steps) or mode == 'secondary-top-bar':
         env.update(MONITOR=os.getenv('MONITOR') or '2560x1600', MONITOR2='1920x1080')
+    if mode == 'gdm-card':
+        env['MONITOR'] = '2560x1600'
     return env
 
 
@@ -165,6 +168,8 @@ def run_probe(lane, mode, steps, path, *, sweep=False, skip=(), expected=None):
     requested = set(steps if expected is None else expected)
     required_checks = {name for area in areas.values() if 'text_scale' in area and step_supported(area, lane)
                        for name in area['steps'] if name in requested}
+    if lane == 's1' and mode == 'gdm':
+        required_checks.update({'loginBouncerSheet', 'loginGridRev34'} & requested)
     complete, failed, skipped = results(plain_log, required_checks)
     if not complete:
         failed.add('[incomplete run]')
@@ -328,8 +333,8 @@ def run_sweep(out, update_times, no_hw):
             if complete:
                 logs.append(full / 'shell.log')
             for mode, requested in sorted(supplements.items()):
-                if lane == 's1':
-                    break  # Mode fixtures can require the larger monitor.
+                if lane == 's1' and mode not in ('gdm', 'gdm-card'):
+                    continue  # Other mode fixtures can require the larger monitor.
                 if lane in ('s2', 'lt'):
                     requested = {step for step in requested if by_step[step]['scaled']}
                 requested = {step for step in requested if step_closure({step}, by_step) <= supported}

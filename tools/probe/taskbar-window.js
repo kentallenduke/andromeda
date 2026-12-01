@@ -1,6 +1,8 @@
 // Usage: gjs -m tools/probe/taskbar-window.js <application-id> [--fixed-size] [--refuse-close] [--gtk-headerbar] [--min-width=N]
-//        [--windows=N] [--title=TEXT]
+//        [--windows=N] [--title=TEXT] [--renamed-title=TEXT (SIGUSR1)] [--background=CSS-COLOR]
+import Gdk from 'gi://Gdk?version=4.0';
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import Adw from 'gi://Adw?version=1';
 import Gtk from 'gi://Gtk?version=4.0';
 import System from 'system';
@@ -11,9 +13,17 @@ const count = Number(System.programArgs.find(arg => arg.startsWith('--windows=')
 const windowCount = Number.isSafeInteger(count) && count > 0 ? count : 1;
 const title = System.programArgs.find(arg => arg.startsWith('--title='))?.slice('--title='.length) ??
     'Andromeda taskbar probe';
+const renamedTitle = System.programArgs.find(arg => arg.startsWith('--renamed-title='))?.slice('--renamed-title='.length);
+const background = System.programArgs.find(arg => arg.startsWith('--background='))?.slice('--background='.length);
 const app = new (plainGtk ? Gtk.Application : Adw.Application)({application_id: System.programArgs[0],
     flags: Gio.ApplicationFlags.NON_UNIQUE});
 app.connect('activate', () => {
+    if (background) {
+        const provider = new Gtk.CssProvider();
+        provider.load_from_string(`window, window > * { background-color: ${background}; }`);
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider,
+            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
+    }
     for (let i = 0; i < windowCount; i++) {
         const window = new (plainGtk ? Gtk.ApplicationWindow : Adw.ApplicationWindow)({application: app,
             title, default_width: 360, default_height: 260,
@@ -35,4 +45,11 @@ app.connect('activate', () => {
         window.present();
     }
 });
+if (renamedTitle) {
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, 10, () => {
+        for (const window of app.get_windows())
+            window.set_title(renamedTitle);
+        return GLib.SOURCE_CONTINUE;
+    });
+}
 app.run([]);

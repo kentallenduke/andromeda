@@ -303,6 +303,27 @@ assert(!stock.box.has_style_class_name('andromeda-foreign-menu') &&
     stock.box.has_style_class_name('andromeda-unified-menu') &&
     stock.actor.has_style_class_name('andromeda-owned-menu') && separator.hairline,
 'extension rows, submenus and sections preserve the stock menu styling and hairlines');
+for (const styledBeforeExclusion of [false, true]) {
+    const accent = new Menu();
+    accent.box.remove_style_class_name('popup-menu-content');
+    accent.box.add_style_class_name('key-container');
+    const accentSeparator = new Actor('popup-separator-menu-item-separator');
+    accent.box.add_child(accentSeparator);
+    if (styledBeforeExclusion) {
+        accent.open();
+        assert(accent.box.has_style_class_name('andromeda-unified-menu') &&
+            accent.actor.has_style_class_name('andromeda-owned-menu') && accentSeparator.hairline,
+        'the unmarked menu receives the generic style');
+    }
+    accent.actor.add_style_class_name('keyboard-subkeys-boxpointer');
+    assert(!accent.box.has_style_class_name('andromeda-unified-menu') &&
+        !accent.actor.has_style_class_name('andromeda-owned-menu') && !accentSeparator.hairline,
+    'marking an accent popup clears any generic styling immediately');
+    assert(accent.open() === 'opened' && !accent.box.has_style_class_name('andromeda-unified-menu') &&
+        !accent.box.has_style_class_name('andromeda-foreign-menu') &&
+        !accent.actor.has_style_class_name('andromeda-owned-menu') && !accentSeparator.hairline &&
+        !accent.actor.shadow && !accent.box.shadow, 'opening an accent popup leaves the BoxPointer surface alone');
+}
 const foreign = new Menu(lateChild);
 const foreignSeparator = new Actor('popup-separator-menu-item-separator');
 foreign.box.add_child(foreignSeparator);

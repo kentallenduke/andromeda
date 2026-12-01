@@ -12,6 +12,7 @@ import {adminArgv, AdminHelperError, adminHelperUpdateNotice, changeWifiDirectAc
     watchWifiDirectAccess, wifiDirectAccessAvailable, wifiDirectAllowed, wifiDirectCleanupPending, wifiDirectGrantPresent,
     wifiDirectStatus, WIFI_DIRECT_MANUAL_INSTALL, WIFI_DIRECT_PACKAGE_REQUIRED, WIFI_DIRECT_TITLE} from './lib/adminHelper.js';
 import {snapAnimationScale} from './lib/animationScale.js';
+import {ICON_SHAPES, iconShapeOutline} from './lib/iconShapeGeometry.js';
 import {readDisplayEdids} from './lib/oledDetect.js';
 import {visionCommand, visionRowSubtitle, visionStatusFile} from './lib/magicPointerVision.js';
 import {run as uninstall} from './lib/uninstall.js';
@@ -27,6 +28,7 @@ import {browserHostStatus} from './lib/browserHost.js';
 import {hasNautilusPython, installStash, stashInstalled, uninstallStash} from './lib/toteScripts.js';
 import {DEVELOPER_MODE_KEY, UpdatesPreferences} from './lib/updatePreferences.js';
 import {PublishPreferences} from './lib/publishPreferences.js';
+import {RAMBLER_BUS_NAME, RAMBLER_OBJECT_PATH, RamblerStatusProxy} from './lib/ramblerHelper.js';
 
 const AUTHOR = 'Kent Duke';
 const RELEASE_TAG = 'Beta';
@@ -119,6 +121,48 @@ export class PreferencesPages {
         return row;
     }
 
+    _iconShapeRow(settings) {
+        const key = 'app-icon-shape';
+        const row = new Adw.ActionRow({title: 'Icon shape'});
+        const tiles = new Gtk.Box({spacing: 6, valign: Gtk.Align.CENTER});
+        const labels = ['Circle', 'Square', '4-sided cookie', '7-sided cookie', 'Arch'];
+        const buttons = new Map();
+        const sync = () => buttons.get(settings.get_string(key)).active = true;
+        for (const [index, shape] of ICON_SHAPES.entries()) {
+            const label = labels[index];
+            const [[firstX, firstY], ...outline] = iconShapeOutline(shape);
+            const area = new Gtk.DrawingArea({content_width: 20, content_height: 20});
+            area.set_draw_func((_area, cr, width, height) => {
+                const size = Math.min(width, height);
+                const color = row.get_color();
+                cr.translate(width / 2, height / 2);
+                cr.moveTo(firstX * size, firstY * size);
+                for (const [x, y] of outline)
+                    cr.lineTo(x * size, y * size);
+                cr.closePath();
+                cr.setSourceRGBA(color.red, color.green, color.blue, color.alpha);
+                cr.fill();
+            });
+            const button = new Gtk.ToggleButton({child: area, tooltip_text: label});
+            button.update_property([Gtk.AccessibleProperty.LABEL], [label]);
+            if (buttons.size)
+                button.set_group(buttons.get('circle'));
+            button.connect_after('clicked', () => {
+                if (!this._uninstalling && settings.get_string(key) !== shape)
+                    settings.set_string(key, shape);
+                sync();
+            });
+            tiles.append(button);
+            buttons.set(shape, button);
+        }
+        row.add_suffix(tiles);
+        const id = settings.connect(`changed::${key}`, sync);
+        row.connect('destroy', () => settings.disconnect(id));
+        settings.bind('app-icon-circles', row, 'sensitive', Gio.SettingsBindFlags.GET);
+        sync();
+        return row;
+    }
+
     _shortcut(settings, key, title) {
         const row = new Adw.EntryRow({title, text: settings.get_strv(key).join(', ')});
         row.add_suffix(new Gtk.Image({icon_name: 'preferences-desktop-keyboard-shortcuts-symbolic'}));
@@ -150,6 +194,7 @@ export class PreferencesPages {
                 "Shows what's playing in the top bar, with play and pause"),
         ]));
         page.add(this._createMenuGroup(settings));
+        page.add(this._createDictationGroup(settings));
         const openComputer = this._switch(settings, 'files-computer-on-launch', 'Open Files on Computer',
             'Start Files on the Computer page');
         settings.bind('files-computer-enabled', openComputer, 'sensitive', Gio.SettingsBindFlags.GET);
@@ -203,6 +248,76 @@ export class PreferencesPages {
         return this._group('Menus', rows);
     }
 
+    _createDictationGroup(settings) {
+        const enabled = this._switch(settings, 'rambler-enabled', 'Use Dictation',
+            'Hold the shortcut to speak into the focused field');
+        const shortcut = this._shortcut(settings, 'rambler-shortcut', 'Dictation shortcut');
+        shortcut.name = 'dictation-shortcut';
+        const status = new Adw.ActionRow({visible: false});
+        const retry = new Gtk.Button({label: 'Retry', visible: false, valign: Gtk.Align.CENTER});
+        status.add_suffix(retry);
+        const group = this._group('Dictation', [enabled, shortcut, status],
+            'Experimental. Speech is turned into text on this device.');
+        let cancellable, proxy, proxySignal;
+        const update = ([state, progress] = ['installing', 0]) => {
+            status.title = {
+                installing: 'Installing speech engine…',
+                ready: 'Ready',
+                downloading: `Downloading speech model ${progress}%`,
+                'engine-install-failed': "Couldn't install the speech engine.",
+                'download-failed': "Couldn't download the speech model.",
+                'no-network': 'No internet connection.',
+            }[state] ?? 'Installing speech engine…';
+            retry.visible = !!proxy && ['engine-install-failed', 'download-failed', 'no-network'].includes(state);
+        };
+        const stop = () => {
+            cancellable?.cancel();
+            if (proxySignal)
+                proxy.disconnect(proxySignal);
+            cancellable = proxy = null;
+            proxySignal = 0;
+        };
+        const sync = () => {
+            stop();
+            status.visible = settings.get_boolean('rambler-enabled');
+            if (!status.visible)
+                return;
+            update();
+            const request = new Gio.Cancellable();
+            cancellable = request;
+            new RamblerStatusProxy(Gio.DBus.session, RAMBLER_BUS_NAME, RAMBLER_OBJECT_PATH, (object, error) => {
+                if (request.is_cancelled())
+                    return;
+                if (error) {
+                    update(['engine-install-failed', 0]);
+                    return;
+                }
+                proxy = object;
+                const refresh = () => update(proxy.get_cached_property('ModelStatus')?.deep_unpack());
+                proxySignal = proxy.connect('g-properties-changed', refresh);
+                refresh();
+            }, request);
+        };
+        const retrySignal = retry.connect('clicked', () => {
+            if (!proxy)
+                return;
+            update();
+            const request = cancellable;
+            proxy.RetryRemote((_result, error) => {
+                if (error && !request.is_cancelled())
+                    update(['engine-install-failed', 0]);
+            }, request);
+        });
+        const stateSignal = settings.connect('changed::rambler-enabled', sync);
+        this._dictationCleanup = () => {
+            settings.disconnect(stateSignal);
+            retry.disconnect(retrySignal);
+            stop();
+        };
+        sync();
+        return group;
+    }
+
     _createAppearancePage(settings) {
         const page = new Adw.PreferencesPage({name: 'appearance', title: 'Appearance', icon_name: 'applications-graphics-symbolic'});
         page.add(this._createColorGroup(settings));
@@ -225,6 +340,9 @@ export class PreferencesPages {
                 [['auto', 'Automatic'], ['always', 'Always'], ['never', 'Never']]),
             searchEngine,
             webSuggestions,
+            this._switch(settings, 'drawer-dictionary', 'Dictionary in search',
+                'Shows definitions from a built-in dictionary. Nothing is sent online.'),
+            this._switch(settings, 'drawer-show-recent', 'Show recent apps'),
         ]));
         const restoreRow = this._choice(settings, 'session-restore-mode', 'Restore apps on sign-in',
             'Reopens apps on the same desks and puts their windows back',
@@ -371,8 +489,9 @@ export class PreferencesPages {
         themedIcons.activatable_widget = themedSwitch;
         settings.bind('app-icon-circles', themedIcons, 'sensitive', Gio.SettingsBindFlags.GET);
         page.add(this._group('Appearance', [
-            this._switch(settings, 'app-icon-circles', 'App icons in circles',
-                'A white circle behind app icons on the desktop, taskbar and in the app drawer'),
+            this._switch(settings, 'app-icon-circles', 'App icon backgrounds',
+                'A white shape behind app icons on the desktop, taskbar and in the app drawer'),
+            this._iconShapeRow(settings),
             themedIcons,
             this._switch(settings, 'desktop-icon-labels', 'Icon labels', 'Show names below desktop icons'),
         ]));
@@ -381,6 +500,10 @@ export class PreferencesPages {
                 'Turn off to hide the taskbar when it overlaps a window'),
             this._choice(settings, 'taskbar-position', 'Taskbar position', null,
                 [['left', 'Left'], ['bottom', 'Bottom'], ['right', 'Right']]),
+            this._switch(settings, 'taskbar-centered', 'Center taskbar items',
+                'Turn off to line up apps from the left, or from the top of a side taskbar'),
+            this._switch(settings, 'taskbar-window-titles', 'Show window titles',
+                'One button per window, with its title. Bottom taskbar only'),
             this._switch(settings, 'taskbar-notification-dots', 'Notification dot on app icon',
                 'Mark taskbar apps that have notifications'),
         ]));
@@ -727,6 +850,8 @@ export class PreferencesPages {
 
     destroy() {
         this.closeAboutSubpage();
+        this._dictationCleanup?.();
+        this._dictationCleanup = null;
         this._darkThemeCleanup?.();
         this._gdmCleanup?.();
         this._gdmCleanup = null;
@@ -738,12 +863,28 @@ export class PreferencesPages {
 
     _createMagicPointerPage(settings) {
         const page = new Adw.PreferencesPage({name: 'glint', title: 'Glint', icon_name: 'input-mouse-symbolic'});
+        page.add(this._group('Cursor', [
+            this._switch(settings, 'cursor-shake-enabled', 'Shake to find cursor',
+                'Shake the pointer to make it bigger for a moment. Turns off Wiggle to start in Glint'),
+        ]));
         page.add(this._createMagicPointerGroup(settings));
         return page;
     }
 
     _createMagicPointerGroup(settings) {
+        const wiggle = this._switch(settings, 'magic-pointer-wiggle', 'Wiggle to start');
         const sensitivity = new Adw.ActionRow({title: 'Cursor wiggling sensitivity'});
+        for (const row of [wiggle, sensitivity]) {
+            const sync = () => {
+                const shake = settings.get_boolean('cursor-shake-enabled');
+                row.sensitive = !shake;
+                if (row === wiggle)
+                    wiggle.subtitle = shake ? 'Off while Shake to find cursor is on' : '';
+            };
+            const id = settings.connect('changed::cursor-shake-enabled', sync);
+            row.connect('destroy', () => settings.disconnect(id));
+            sync();
+        }
         const scale = new Gtk.Scale({
             orientation: Gtk.Orientation.HORIZONTAL,
             adjustment: new Gtk.Adjustment({lower: 0, upper: 3, step_increment: 1, page_increment: 1}),
@@ -780,7 +921,7 @@ export class PreferencesPages {
         return this._group('', [
             this._expander(settings, 'magic-pointer-enabled', 'Use Glint',
                 'Select something on screen with Super+G or a cursor wiggle', [
-                    this._switch(settings, 'magic-pointer-wiggle', 'Wiggle to start'),
+                    wiggle,
                     sensitivity,
                     shortcut,
                     ...this._assistantRows(settings),

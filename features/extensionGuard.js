@@ -2,7 +2,7 @@ import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
-import {ExtensionState} from 'resource:///org/gnome/shell/misc/extensionUtils.js';
+import {ExtensionState, serializeExtension} from 'resource:///org/gnome/shell/misc/extensionUtils.js';
 import * as Dialog from 'resource:///org/gnome/shell/ui/dialog.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
@@ -10,10 +10,23 @@ import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
 
 import {checkPolkitAction} from '../lib/adminHelper.js';
 import {ALLOWED_EXTENSIONS, BLOCKED_EXTENSIONS, DEVELOPER_MODE, FEATURE_KEYS,
-    guardPreference, isBlocked, UNSUPPORTED_EXTENSION_ACTION, UNTESTED_EXTENSIONS, WARNINGS_SHOWN}
+    guardPreferences, isBlocked, UNSUPPORTED_EXTENSION_ACTION, UNTESTED_EXTENSIONS, WARNINGS_SHOWN}
     from '../lib/extensionGuard.js';
+import {SETTINGS_INDEX} from '../lib/settingsIndex.js';
 
 let missingInstallLogged = false;
+let missingUninstallLogged = false;
+const SELF_DISABLE = Symbol('disable Andromeda');
+const SELF_UNINSTALL = Symbol('remove Andromeda');
+const SELF_NOTICES = new Map([
+    [SELF_DISABLE, {title: 'Use Uninstall to turn off Andromeda',
+        body: "Turning it off here would leave Andromeda's login screen, boot animation and other system changes " +
+            'in place. Uninstall in Andromeda settings returns you to stock GNOME.'}],
+    [SELF_UNINSTALL, {title: 'Use Uninstall to remove Andromeda',
+        body: "Removing it here would leave Andromeda's login screen, boot animation and other system changes " +
+            'in place. Uninstall in Andromeda settings returns you to stock GNOME and removes Andromeda.'}],
+]);
+const UNINSTALL_ROW = SETTINGS_INDEX.find(row => row.id === 'uninstall-andromeda');
 const noticesToRepost = new Map();
 const NOTICE_KEEP_TIME = 5 * GLib.USEC_PER_SEC;
 const NOTICE_REPOST_TIME = 10 * GLib.USEC_PER_SEC;
@@ -60,14 +73,23 @@ export class ExtensionGuardFeature {
                 if (canAuthenticate() && !this._request)
                     this._authorize(uuid);
                 else if (this._request?.uuid !== uuid)
-                    this._queue(uuid).refresh = true;
+                    this._queue(uuid).switchState = ExtensionState.ACTIVE;
                 // The stock installer has already installed the extension and treats false as ENABLE_FAILED.
                 return true;
             }
             return original.apply(receiver, args);
         });
         this._patch(manager, 'disableExtension', (original, receiver, args) => {
-            this._cancelRequest(true, args[0]);
+            const [uuid] = args;
+            // Direct writes to enabled-extensions or disabled-extensions, the global
+            // disable-user-extensions switch, and Shell's unloadExtension/reloadExtension
+            // (including session mode changes and logout) stay available for recovery.
+            // Andromeda never re-enables itself.
+            if (uuid === this._extension.uuid && !this._developerMode()) {
+                this._queue(SELF_DISABLE, true);
+                return false;
+            }
+            this._cancelRequest(true, uuid);
             return original.apply(receiver, args);
         });
 
@@ -85,6 +107,19 @@ export class ExtensionGuardFeature {
         } else if (!missingInstallLogged) {
             missingInstallLogged = true;
             console.warn('Andromeda extension guard: Shell extension install service is unavailable');
+        }
+        if (typeof service?.UninstallExtension === 'function') {
+            this._patch(service, 'UninstallExtension', (original, receiver, args) => {
+                const [uuid] = args;
+                if (uuid === this._extension.uuid) {
+                    this._queue(SELF_UNINSTALL, true);
+                    return false;
+                }
+                return original.apply(receiver, args);
+            });
+        } else if (!missingUninstallLogged) {
+            missingUninstallLogged = true;
+            console.warn('Andromeda extension guard: Shell extension uninstall service is unavailable');
         }
 
         manager.connectObject('extension-state-changed', (_manager, extension) => {
@@ -206,7 +241,7 @@ export class ExtensionGuardFeature {
         }
         const missingPolicy = result?.registered === false;
         const work = this._queue(uuid, missingPolicy);
-        work.refresh = true;
+        work.switchState = ExtensionState.ACTIVE;
         work.missingPolicy = missingPolicy;
     }
 
@@ -230,7 +265,18 @@ export class ExtensionGuardFeature {
         request.dialog?.popModal();
         request.dialog?.destroy();
         if (refresh)
-            this._queue(uuid).refresh = true;
+            this._queue(uuid).switchState = ExtensionState.ACTIVE;
+    }
+
+    _refreshSwitch(extension, state) {
+        const dbus = Main.shellDBusService?._extensionsService?._dbusImpl;
+        if (!dbus || !extension)
+            return;
+        // GTK needs a state change to move the switch back. Only tell the D-Bus clients.
+        for (const current of [{...extension, state}, extension]) {
+            dbus.emit_signal('ExtensionStateChanged',
+                new GLib.Variant('(sa{sv})', [current.uuid, serializeExtension(current)]));
+        }
     }
 
     _disabledChanged() {
@@ -279,18 +325,18 @@ export class ExtensionGuardFeature {
                 continue;
             const work = this._queue(uuid);
             work.settingsChanged = true;
-            if (developerOff || entry.keys?.includes(key))
+            if (developerOff || entry.keys?.includes(key) || entry.anyKeys?.includes(key))
                 work.blockedAgain = true;
             work.developerOff ||= developerOff;
         }
     }
 
-    _queue(uuid, hasNotice = false) {
-        if (!this._work.has(uuid)) {
-            this._work.set(uuid, {});
+    _queue(key, hasNotice = false) {
+        if (!this._work.has(key)) {
+            this._work.set(key, {});
             this._ensureIdle();
         }
-        const work = this._work.get(uuid);
+        const work = this._work.get(key);
         if (hasNotice)
             work.noticeTime = GLib.get_monotonic_time();
         return work;
@@ -305,16 +351,16 @@ export class ExtensionGuardFeature {
             const generation = this._generation;
             const pending = new Set([...noticesToRepost.keys(), ...this._work.keys()]);
             const now = GLib.get_monotonic_time();
-            for (const uuid of pending) {
+            for (const key of pending) {
                 if (this._generation !== generation)
                     break;
-                const work = this._work.get(uuid);
-                this._work.delete(uuid);
-                const notice = work && this._flush(uuid, work);
+                const work = this._work.get(key);
+                this._work.delete(key);
+                const notice = work && this._flush(key, work);
                 if (this._generation !== generation)
                     break;
-                const saved = noticesToRepost.get(uuid);
-                noticesToRepost.delete(uuid);
+                const saved = noticesToRepost.get(key);
+                noticesToRepost.delete(key);
                 if (notice)
                     this._postNotice(notice);
                 else if (saved && now - saved.time <= NOTICE_REPOST_TIME)
@@ -324,8 +370,16 @@ export class ExtensionGuardFeature {
         });
     }
 
-    _flush(uuid, work) {
+    _flush(key, work) {
         const manager = Main.extensionManager;
+        const selfNotice = SELF_NOTICES.get(key);
+        if (selfNotice) {
+            if (key === SELF_DISABLE)
+                this._refreshSwitch(manager.lookup(this._extension.uuid), ExtensionState.INACTIVE);
+            return this._rememberNotice(key, selfNotice);
+        }
+
+        const uuid = key;
         const extension = manager.lookup(uuid);
         const configured = (work.startupSweep || work.reconcile) &&
             global.settings.get_strv('enabled-extensions').includes(uuid) &&
@@ -344,6 +398,8 @@ export class ExtensionGuardFeature {
             manager._onEnabledExtensionsChanged().catch(logError);
         } else if (turnOff) {
             this._disableForGuard(uuid, work, extension);
+        } else if (work.switchState !== undefined) {
+            this._refreshSwitch(extension, work.switchState);
         } else if (work.refresh && extension) {
             manager.emit('extension-state-changed', extension);
         }
@@ -373,7 +429,7 @@ export class ExtensionGuardFeature {
 
     _noticeFor(uuid, work, extension, turnOff) {
         if (turnOff && work.blockedAgain && !this._developerMode()) {
-            const row = guardPreference(BLOCKED_EXTENSIONS[uuid]);
+            const [row] = guardPreferences(BLOCKED_EXTENSIONS[uuid], this._settings);
             const body = work.developerOff ? 'Developer mode is off.'
                 : `Andromeda's ${row.title} is on again, and it does the same thing.`;
             return {title: `${this._name(uuid, extension)} was turned off`, body};
@@ -415,24 +471,26 @@ export class ExtensionGuardFeature {
     _blockedNotice(uuid, extension, body) {
         const entry = BLOCKED_EXTENSIONS[uuid];
         const name = this._name(uuid, extension);
-        const row = guardPreference(entry);
+        const rows = guardPreferences(entry, this._settings);
         if (!body) {
             body = `Andromeda already has ${entry.has}, so ${name} stays off.`;
-            if (row)
-                body += ` To use ${name}, turn off ${row.title} in Andromeda settings.`;
+            if (rows.length) {
+                const switches = new Intl.ListFormat('en-US').format(rows.map(row => row.title));
+                body += ` To use ${name}, turn off ${switches} in Andromeda settings.`;
+            }
         }
-        return {title: `${name} can't be turned on`, body, row};
+        return {title: `${name} can't be turned on`, body, row: rows[0] ?? null};
     }
 
-    _rememberNotice(uuid, details, time = GLib.get_monotonic_time()) {
-        const notice = {uuid, urgency: MessageTray.Urgency.NORMAL, row: null, ...details, time};
+    _rememberNotice(key, details, time = GLib.get_monotonic_time()) {
+        const notice = {key, urgency: MessageTray.Urgency.NORMAL, row: null, ...details, time};
         const now = GLib.get_monotonic_time();
         this._notices = this._notices.filter(item => now - item.time <= NOTICE_KEEP_TIME);
         this._notices.push(notice);
         return notice;
     }
 
-    _postNotice({uuid, title, body, urgency, row, warning}) {
+    _postNotice({key, title, body, urgency, row, warning}) {
         if (!this._source) {
             const icon = Gio.icon_new_for_string(`${this._extension.path}/icons/restore-symbolic.svg`);
             const source = new MessageTray.Source({title: 'Andromeda', icon});
@@ -441,22 +499,31 @@ export class ExtensionGuardFeature {
             Main.messageTray.add(source);
         }
         const source = this._source;
+        const selfNotice = SELF_NOTICES.has(key);
+        const target = selfNotice ? UNINSTALL_ROW : row;
         const notification = new MessageTray.Notification({source, title, body, gicon: source.icon, urgency});
-        if (row) {
+        if (target) {
             const generation = this._generation;
-            notification.addAction('Open Settings', () => {
+            notification.addAction(selfNotice ? 'Uninstall…' : 'Open Settings', () => {
                 if (this._generation !== generation || !canAuthenticate())
                     return;
                 this._settings.reset('prefs-initial-search');
-                this._settings.set_string('prefs-initial-page', row.id ? `${row.page}/${row.id}` : row.page);
+                this._settings.set_string('prefs-initial-page', target.id ? `${target.page}/${target.id}` : target.page);
                 this._extension.openPreferences();
             });
         }
+        let previous = selfNotice ? source.notifications.find(item => item.title === title) : null;
+        if (previous && source.notifications.length > 1) {
+            previous.destroy(MessageTray.NotificationDestroyedReason.REPLACED);
+            previous = null;
+        }
+        // Replace the sole notification after adding its successor to keep the source alive.
         source.addNotification(notification);
+        previous?.destroy(MessageTray.NotificationDestroyedReason.REPLACED);
         if (warning) {
             const shown = this._settings.get_strv(WARNINGS_SHOWN);
-            if (!shown.includes(uuid))
-                this._settings.set_strv(WARNINGS_SHOWN, [...shown, uuid]);
+            if (!shown.includes(key))
+                this._settings.set_strv(WARNINGS_SHOWN, [...shown, key]);
         }
     }
 
@@ -475,21 +542,21 @@ export class ExtensionGuardFeature {
         this._idle = 0;
         const now = GLib.get_monotonic_time();
         // Also preserve notices whose idle did not get to post them.
-        for (const [uuid, work] of this._work) {
+        for (const [key, work] of this._work) {
             if (work.noticeTime === undefined || now - work.noticeTime > NOTICE_KEEP_TIME)
                 continue;
-            const notice = this._noticeFor(uuid, work, Main.extensionManager.lookup(uuid), false);
+            const notice = SELF_NOTICES.get(key) ?? this._noticeFor(key, work, Main.extensionManager.lookup(key), false);
             if (notice)
-                this._rememberNotice(uuid, notice, work.noticeTime);
+                this._rememberNotice(key, notice, work.noticeTime);
         }
-        for (const [uuid, notice] of noticesToRepost) {
+        for (const [key, notice] of noticesToRepost) {
             if (now - notice.time > NOTICE_REPOST_TIME)
-                noticesToRepost.delete(uuid);
+                noticesToRepost.delete(key);
         }
         for (const notice of this._notices) {
-            const saved = noticesToRepost.get(notice.uuid);
+            const saved = noticesToRepost.get(notice.key);
             if (now - notice.time <= NOTICE_KEEP_TIME && (!saved || notice.time >= saved.time))
-                noticesToRepost.set(notice.uuid, notice);
+                noticesToRepost.set(notice.key, notice);
         }
         this._notices = [];
         this._work.clear();

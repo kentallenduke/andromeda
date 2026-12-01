@@ -9,9 +9,10 @@ Scope: **GTK 4** (libadwaita and plain GTK 4) **and GTK 3** apps, through the us
 override and GTK 4 live reload that spec 20 built for app colors. One switch covers both toolkits.
 Out of scope: Chromium/Electron, Qt and Firefox frames. Not reachable from CSS and not attempted: Googlebook's
 app-name chip and its handle menu, removing the centered title, and merging a split view's two header bars.
-**No app icon** (user decision 2026-11-22, after testing showed most GTK 4 apps set none): Andromeda never changes
-`org.gnome.desktop.wm.preferences button-layout`, and the stylesheets don't size the title-bar icon. Ignore the icon
-on board Main.
+**No app icon** (user decision 2026-11-22, after testing showed most GTK 4 apps set none). The extension leaves
+`org.gnome.desktop.wm.preferences button-layout` to GNOME, and the stylesheets leave title-bar icon sizing alone.
+[Spec 93 Rev 6](93-one-line-install.md#rev-6-2026-11-30-minimize-maximize-and-close-by-default-on-every-install)
+sets the system default at install time. Ignore the icon on board Main.
 
 ## Window and caption dimensions
 | Measurement | dp |

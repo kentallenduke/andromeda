@@ -14,6 +14,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
+import {ClipboardEmptyPaste} from './clipboardEmptyPaste.js';
 import {IconChip} from './iconChip.js';
 import {bindCardScrollbar} from '../lib/cardScrollbar.js';
 import {isTerminal, pressKey} from '../lib/insertText.js';
@@ -37,6 +38,7 @@ const clipboardPins = [];
 let pinWrites = Promise.resolve();
 let pinsLogged = false;
 const ignoredCopies = [];
+const privateOwners = new WeakSet();
 const entryWatchers = new Map();
 let entryWatchId = 0;
 let activeClipboard = null;
@@ -105,6 +107,13 @@ export function ignoreNextCopy(textOrMime, bytes = null, {ownerChange = false} =
     }
     const hash = bytes ? GLib.compute_checksum_for_bytes(GLib.ChecksumType.SHA256, bytes) : null;
     ignoredCopies.push({textOrMime, hash, until: GLib.get_monotonic_time() + 2000000});
+}
+
+export function copyPrivateText(text) {
+    const bytes = new GLib.Bytes(new TextEncoder().encode(text));
+    const owner = Meta.SelectionSourceMemory.new('text/plain;charset=utf-8', bytes);
+    privateOwners.add(owner);
+    global.display.get_selection().set_owner(Meta.SelectionType.SELECTION_CLIPBOARD, owner);
 }
 
 function ignoreCopy(item) {
@@ -214,10 +223,12 @@ export class ClipboardFeature {
             Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW | Shell.ActionMode.POPUP,
             () => this._togglePopup());
         this._selection = global.display.get_selection();
-        this._selectionId = this._selection.connect('owner-changed', (_selection, type) => {
+        this._selectionId = this._selection.connect('owner-changed', (_selection, type, owner) => {
             if (type === Meta.SelectionType.SELECTION_CLIPBOARD)
-                this._readClipboard();
+                this._readClipboard(owner);
         });
+        this._emptyPaste = new ClipboardEmptyPaste(() => this._togglePopup());
+        this._emptyPaste.enable();
         // PopupMenu.open() ignores empty menus, so the panel menu is kept
         // rendered rather than built lazily on open.
         this._refresh();
@@ -410,11 +421,13 @@ export class ClipboardFeature {
         return token.hash;
     }
 
-    _readClipboard() {
+    _readClipboard(owner) {
         const serial = ++this._readSerial;
         // Claim the token before starting the async read. Its timeout only
         // bounds the wait for an owner change, and later owners get a new read.
         const ignoredTextHash = this._takeIgnoredOwnerCopy();
+        if (privateOwners.has(owner))
+            return;
         const valid = () => this._enabled && serial === this._readSerial;
         const remember = item => {
             if (ignoreCopy(item))
@@ -625,6 +638,7 @@ export class ClipboardFeature {
     }
 
     _refresh() {
+        this._emptyPaste?.setHistoryAvailable(this._pins.length > 0 || this._items.length > 0);
         entriesChanged();
         this._render(this._panel.menu);
         if (this._popup.isOpen)
@@ -951,6 +965,12 @@ export class ClipboardFeature {
 
     disable() {
         this._enabled = false;
+        try {
+            this._emptyPaste?.disable();
+        } catch (error) {
+            logError(error, 'Andromeda clipboard: could not disable the empty-paste nudge');
+        }
+        this._emptyPaste = null;
         this._takeIgnoredOwnerCopy();
         if (activeClipboard === this)
             activeClipboard = null;

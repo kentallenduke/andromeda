@@ -1,0 +1,944 @@
+#!/usr/bin/env python3
+"""Capture and transcribe dictation locally. Stdout carries only JSON lines."""
+
+import argparse
+import asyncio
+from contextlib import ExitStack, contextmanager, suppress
+import fcntl
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import socket
+import stat
+import struct
+import sys
+import threading
+import time
+
+from rambler_cleanup import ENERGY_FLOOR_DBFS, SAMPLE_RATE, clean, passes_audio_gate, pcm_rms, pcm_samples
+
+
+CACHE_LIMIT = 2_000_000_000
+CACHE_GRACE_NS = 60 * 1_000_000_000
+MODEL_IDLE_SECONDS = 300
+CAPTURE_SECONDS = 30
+CAPTURE_BYTES = CAPTURE_SECONDS * SAMPLE_RATE * 2
+LEVEL_INTERVAL = 0.1
+MIC_TIMEOUT = 2
+INSTALL_TERM_TIMEOUT = 1
+FRAME_SIZE = struct.Struct('<I')
+ENGINE = 'ov-genai'
+MODEL = 'whisper-small.en-int8-ov'
+MODEL_REPO = f'OpenVINO/{MODEL}'
+REQUIREMENTS = Path(__file__).resolve().parent / 'data/rambler-requirements.txt'
+COMMANDS = ('start', 'stop', 'cancel', 'status', 'prepare')
+CAPTURE_COMMANDS = ('start', 'stop', 'cancel')
+STAGES = ('engine', 'model')
+PIP_NETWORK_ERROR = re.compile(
+    rb'name resolution|name or service not known|getaddrinfo failed|network is unreachable|'
+    rb'connection refused|no route to host|newconnectionerror|connecttimeout|readtimeout|'
+    rb'connection (?:reset|timed out)|read timed out', re.IGNORECASE)
+
+
+class Failure(Exception):
+    """An error code safe to send over the protocol."""
+
+    def __init__(self, code, *, stage=None, progress=None):
+        super().__init__(code)
+        self.stage = stage
+        self.progress = progress
+
+
+def data_root():
+    return Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local/share') / 'andromeda'
+
+
+def model_path():
+    return data_root() / 'models/rambler' / MODEL
+
+
+def venv_python():
+    return data_root() / 'rambler-venv/bin/python'
+
+
+def cache_root():
+    return Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'andromeda/rambler'
+
+
+def cpu_fallback():
+    return cache_root() / '.cpu-fallback'
+
+
+def prune_cache(directory, limit=CACHE_LIMIT):
+    cutoff = time.time_ns() - CACHE_GRACE_NS
+    fallback = cpu_fallback()
+    files = []
+    for path in directory.rglob('*'):
+        if path == fallback:
+            continue
+        try:
+            info = path.lstat()
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode):
+            files.append((info.st_mtime_ns, path, info.st_size))
+
+    remaining = sum(size for _, _, size in files)
+    for modified, path, size in sorted(files):
+        if remaining <= limit or modified > cutoff:
+            break
+        try:
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_mtime_ns != modified:
+                continue
+            path.unlink(missing_ok=True)
+        except OSError:
+            continue
+        remaining -= size
+
+
+def model_available(directory):
+    files = ('generation_config.json', 'preprocessor_config.json',
+             *(f'openvino_{part}.{extension}'
+               for part in ('encoder_model', 'decoder_model', 'tokenizer', 'detokenizer')
+               for extension in ('xml', 'bin')))
+    return all((directory / name).is_file() for name in files)
+
+
+def emit(event, **fields):
+    print(json.dumps(dict(event=event, **fields), allow_nan=False), flush=True)
+
+
+def audio_ms(pcm):
+    return round(len(pcm) * 1000 / (2 * SAMPLE_RATE))
+
+
+def emit_failure(error, **fields):
+    if error.stage is not None:
+        fields['stage'] = error.stage
+    if error.progress is not None:
+        fields['progress'] = error.progress
+    emit('error', code=str(error), **fields)
+
+
+def openvino_device():
+    if cpu_fallback().is_file():
+        return 'CPU'
+    try:
+        from openvino import Core
+        # Use Magic Pointer's device enumeration. OpenVINO exposes Intel NPUs.
+        if any(device.split('.')[0] == 'NPU' for device in Core().available_devices):
+            return 'NPU'
+    except Exception:
+        pass
+    return 'CPU'
+
+
+def load_model(factory, directory, device):
+    cache = cache_root()
+    cache.mkdir(parents=True, exist_ok=True)
+    emit('loading', device=device)
+    try:
+        pipeline = factory(str(directory), device, CACHE_DIR=str(cache))
+    except Exception:
+        if device != 'NPU':
+            raise
+        cpu_fallback().touch()
+        device = 'CPU'
+        emit('loading', device=device)
+        pipeline = factory(str(directory), device, CACHE_DIR=str(cache))
+
+    def transcribe(pcm):
+        audio = [sample / 32768 for sample in pcm_samples(pcm)]
+        return ' '.join(pipeline.generate(audio).texts).strip()
+
+    return transcribe, device
+
+
+def speech_worker():
+    sys.modules['openvino_telemetry'] = None
+    from openvino_genai import WhisperPipeline
+
+    directory = model_path()
+    device = openvino_device()
+    emit('ready', engine=ENGINE, device=device)
+    transcribe = None
+    stream = sys.stdin.buffer
+    # An empty frame loads the model. Nonempty frames carry bounded S16LE PCM.
+    while header := stream.read(FRAME_SIZE.size):
+        if len(header) != FRAME_SIZE.size:
+            return
+        size, = FRAME_SIZE.unpack(header)
+        if size > CAPTURE_BYTES:
+            return
+        if not size:
+            try:
+                if transcribe is None:
+                    # Loading can outlast the hold and its lock.
+                    with shared_download_lock(directory):
+                        if not model_available(directory):
+                            raise Failure('no-model')
+                        transcribe, device = load_model(WhisperPipeline, directory, openvino_device())
+                    prune_cache(cache_root())
+                emit('loaded', device=device)
+            except Failure as error:
+                emit_failure(error)
+            except Exception:
+                emit('error', code='model-load-failed')
+            continue
+        pcm = stream.read(size)
+        if len(pcm) != size:
+            return
+        try:
+            started = time.monotonic()
+            raw = transcribe(pcm)
+            text = clean(raw)
+            emit('result', raw=raw, text=text, audio_ms=audio_ms(pcm),
+                 engine_ms=round((time.monotonic() - started) * 1000), device=device)
+        except Exception:
+            emit('error', code='transcription-failed')
+        finally:
+            del pcm
+
+
+def download_lock(path):
+    return path.with_name(f'.{path.name}.lock')
+
+
+@contextmanager
+def shared_download_lock(path):
+    # A setup in another helper can replace either the model or the venv.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with os.fdopen(os.open(download_lock(path), os.O_CREAT | os.O_RDONLY, 0o600), 'rb') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            state = lock.read(2)
+            stage, progress = state if len(state) == 2 else (0, 0)
+            raise Failure('downloading', stage=STAGES[min(stage, 1)], progress=progress / 100) from None
+        yield
+
+
+def is_network_error(error):
+    transport_errors = {'ConnectError', 'ConnectTimeout', 'ReadTimeout', 'NetworkError',
+                        'ProxyError', 'OfflineModeIsEnabled'}
+    while error is not None:
+        if isinstance(error, (socket.gaierror, ConnectionError, TimeoutError)):
+            return True
+        if any(cls.__name__ in transport_errors for cls in type(error).__mro__):
+            return True
+        error = error.__cause__
+    return False
+
+
+def download_model():
+    os.environ['HF_HUB_DISABLE_TELEMETRY'] = '1'
+    os.environ['HF_HUB_CACHE'] = str(cache_root() / 'hub')
+    os.environ['HF_XET_CACHE'] = str(cache_root() / 'xet')
+    from huggingface_hub import snapshot_download
+    from tqdm.auto import tqdm
+
+    path = model_path()
+    staging = path.with_name(f'.{path.name}.partial')
+    progress = 0.0
+
+    class Progress(tqdm):
+        def update(self, n=1):
+            nonlocal progress
+            updated = super().update(n)
+            if self.total:
+                value = min(0.99, self.n / self.total)
+                if value > progress:
+                    progress = value
+                    emit('progress', stage='model', value=value)
+            return updated
+
+    # Keep interrupted downloads resumable and publish only complete models.
+    target = path if path.is_dir() else staging
+    target.mkdir(exist_ok=True)
+    patterns = ['*.json', 'openvino_*.xml', 'openvino_*.bin', 'merges.txt']
+    try:
+        snapshot_download(MODEL_REPO, local_dir=target, allow_patterns=patterns, tqdm_class=Progress, token=False)
+    except Exception as error:
+        raise Failure('no-network' if is_network_error(error) else 'download-failed') from None
+    if not model_available(target):
+        raise Failure('download-failed')
+    cpu_fallback().unlink(missing_ok=True)
+    if target == staging:
+        staging.replace(path)
+
+
+class Capture:
+    def __init__(self, loop, stop, no_mic, session_id):
+        self._loop = loop
+        self._stop = stop
+        self._no_mic = no_mic
+        self._id = session_id
+        self._pcm = bytearray()
+        self._lock = threading.Lock()
+        self._listening = False
+        self._pipeline = None
+        self._meter = self._limit = self._timeout = None
+
+        import gi
+        gi.require_version('Gst', '1.0')
+        from gi.repository import Gst
+
+        self._gst = Gst
+        Gst.init(None)
+        self._pipeline = Gst.parse_launch(
+            'pipewiresrc name=mic on-disconnect=error ! audioconvert ! audioresample ! '
+            f'audio/x-raw,format=S16LE,rate={SAMPLE_RATE},channels=1 ! '
+            'appsink name=sink emit-signals=true sync=false')
+        try:
+            properties = Gst.Structure.new_empty('props')
+            properties.set_value('application.name', 'Dictation')
+            properties.set_value('application.id', 'andromeda-dictation')
+            self._pipeline.get_by_name('mic').set_property('stream-properties', properties)
+            self._sink = self._pipeline.get_by_name('sink')
+            self._sample_handler = self._sink.connect('new-sample', self._on_sample)
+            self._pipeline.get_bus().set_sync_handler(self._on_bus)
+            if self._pipeline.set_state(Gst.State.PLAYING) == Gst.StateChangeReturn.FAILURE:
+                raise Failure('no-mic')
+            self._meter = loop.call_later(LEVEL_INTERVAL, self._emit_level)
+            self._limit = loop.call_later(CAPTURE_SECONDS, stop, session_id)
+            self._timeout = loop.call_later(MIC_TIMEOUT, no_mic, self)
+        except Exception:
+            self.close()
+            raise
+
+    def _on_bus(self, _bus, message):
+        gst = self._gst
+        if message.type in (gst.MessageType.ERROR, gst.MessageType.EOS):
+            self._loop.call_soon_threadsafe(self._no_mic, self)
+        return gst.BusSyncReply.DROP
+
+    def _on_sample(self, sink):
+        sample = sink.emit('pull-sample')
+        if sample is None:
+            return self._gst.FlowReturn.ERROR
+        buffer = sample.get_buffer()
+        with self._lock:
+            size = min(buffer.get_size(), CAPTURE_BYTES - len(self._pcm)) & ~1
+            if size:
+                self._pcm.extend(buffer.extract_dup(0, size))
+        return self._gst.FlowReturn.OK
+
+    def _emit_level(self):
+        with self._lock:
+            recent = self._pcm[-round(SAMPLE_RATE * LEVEL_INTERVAL) * 2:]
+        if recent:
+            if not self._listening:
+                self._listening = True
+                self._timeout.cancel()
+                emit('listening', id=self._id)
+            rms = pcm_rms(recent)
+            dbfs = 20 * math.log10(rms) if rms else ENERGY_FLOOR_DBFS
+            emit('level', id=self._id, value=min(1.0, max(0.0, 1 - dbfs / ENERGY_FLOOR_DBFS)))
+        self._meter = self._loop.call_later(LEVEL_INTERVAL, self._emit_level)
+
+    def close(self):
+        for handle in (self._meter, self._limit, self._timeout):
+            if handle is not None:
+                handle.cancel()
+        if self._pipeline is not None:
+            self._pipeline.set_state(self._gst.State.NULL)
+            self._pipeline.get_bus().set_sync_handler(None)
+            if hasattr(self, '_sample_handler'):
+                self._sink.disconnect(self._sample_handler)
+                self._sink = None
+            self._pipeline = None
+        with self._lock:
+            pcm = bytes(self._pcm)
+            self._pcm.clear()
+        return pcm
+
+
+async def read_worker(process):
+    line = await process.stdout.readline()
+    if not line:
+        raise EOFError
+    return json.loads(line)
+
+
+def terminate(process):
+    if process is not None and process.returncode is None:
+        with suppress(ProcessLookupError):
+            process.terminate()
+
+
+def install_group_running(pgid):
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    # A dead descendant may still be waiting for its new parent to reap it.
+    group = str(pgid).encode()
+    with os.scandir('/proc') as processes:
+        for process in processes:
+            if not process.name.isdecimal():
+                continue
+            with suppress(OSError):
+                status = (Path(process.path) / 'stat').read_bytes()
+                fields = status.rpartition(b') ')[2].split(maxsplit=3)
+                if len(fields) > 2 and fields[2] == group and fields[0] not in (b'Z', b'X'):
+                    return True
+    return False
+
+
+async def finish_install_command(process):
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    else:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + INSTALL_TERM_TIMEOUT
+        while install_group_running(process.pid):
+            if loop.time() >= deadline:
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                break
+            await asyncio.sleep(0.05)
+        while install_group_running(process.pid):
+            await asyncio.sleep(0.05)
+    await process.communicate()
+
+
+class Rambler:
+    def __init__(self):
+        self.loop = asyncio.get_running_loop()
+        self.children = set()
+        self.tasks = set()
+        self.capture = None
+        self.session = None
+        self.session_id = None
+        self.release = None
+        self.transcribing = False
+        self.engine = None
+        self.connection = None
+        self.loading = None
+        self.idle = None
+        self.prepare_task = None
+        self.stage = 'engine'
+        self.progress = 0.0
+
+    def _task(self, operation):
+        task = self.loop.create_task(operation)
+        self.tasks.add(task)
+
+        def done(task):
+            self.tasks.discard(task)
+            if not task.cancelled():
+                task.exception()
+
+        task.add_done_callback(done)
+        return task
+
+    async def _spawn(self, command, **options):
+        process = await asyncio.create_subprocess_exec(*command, stdout=asyncio.subprocess.PIPE, **options)
+        self.children.add(process)
+
+        async def reap():
+            await process.wait()
+            self.children.discard(process)
+
+        self.loop.create_task(reap())
+        return process
+
+    async def _worker(self, role, **options):
+        command = [str(venv_python()), '-E', '-s', '-B', str(Path(__file__).resolve()), '--worker', role]
+        return await self._spawn(command, **options)
+
+    async def _connect(self):
+        try:
+            self.engine = await self._worker('speech', stdin=asyncio.subprocess.PIPE)
+            info = await read_worker(self.engine)
+        except (OSError, EOFError):
+            # No venv yet means "not set up", not a failed install.
+            raise Failure('engine-install-failed' if venv_python().exists() else 'no-engine') from None
+        if info['event'] == 'error':
+            raise Failure(info['code'])
+        return info
+
+    async def _engine_info(self):
+        # The load task handles the worker exit and can replace the connection itself.
+        loading = self.loading is not None and not self.loading.done()
+        if self.engine is not None and self.engine.returncode is not None and not loading:
+            self._drop_engine()
+        if self.connection is None:
+            self.connection = self._task(self._connect())
+        connection = self.connection
+        try:
+            return await asyncio.shield(connection)
+        except Exception:
+            if connection is self.connection:
+                self._disconnect_engine()
+            raise
+        finally:
+            if self.session is None and self.idle is None:
+                self._schedule_idle()
+
+    def _drop_engine(self):
+        if self.idle is not None:
+            self.idle.cancel()
+            self.idle = None
+        if self.loading is not None and not self.loading.done():
+            self.loading.cancel()
+        self.loading = None
+        self._disconnect_engine()
+
+    def _disconnect_engine(self):
+        if self.connection is not None and not self.connection.done():
+            self.connection.cancel()
+        if self.engine is not None:
+            terminate(self.engine)
+            prune_cache(cache_root())
+        self.engine = self.connection = None
+
+    def _schedule_idle(self):
+        if self.idle is not None:
+            self.idle.cancel()
+        self.idle = self.loop.call_later(MODEL_IDLE_SECONDS, self._drop_engine)
+
+    def _check_prepare(self, **fields):
+        if self.prepare_task is not None and not self.prepare_task.done():
+            emit('error', code='downloading', stage=self.stage, progress=self.progress, **fields)
+            return True
+        return False
+
+    async def _status(self):
+        try:
+            path = model_path()
+            with shared_download_lock(path):
+                info = await self._engine_info()
+                if not model_available(path):
+                    raise Failure('no-model')
+                emit(**info)
+        except Failure as error:
+            emit_failure(error)
+        except Exception:
+            emit('error', code='engine-install-failed')
+
+    def status(self):
+        if not self._check_prepare():
+            self._task(self._status())
+
+    def _prepare_progress(self, lock, stage, value):
+        self.stage, self.progress = stage, value
+        os.pwrite(lock, bytes([STAGES.index(stage), round(value * 100)]), 0)
+        emit('progress', stage=stage, value=value)
+
+    async def _run_install_command(self, command, lock, **options):
+        spawn = self.loop.create_task(self._spawn(
+            command, stdin=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.STDOUT,
+            start_new_session=True, pass_fds=(lock,), **options))
+        process = None
+        try:
+            process = await asyncio.shield(spawn)
+            stdout, _ = await process.communicate()
+            return process.returncode, stdout
+        finally:
+            # Cancellation can arrive after the fork but before _spawn returns.
+            if process is None:
+                with suppress(OSError):
+                    process = await spawn
+            if process is not None:
+                await finish_install_command(process)
+
+    async def _engine_available(self, lock):
+        if not venv_python().is_file():
+            return False
+        try:
+            code, _ = await self._run_install_command(
+                [str(venv_python()), '-I', '-B', '-c', 'import openvino_genai, huggingface_hub'], lock)
+        except OSError:
+            return False
+        return code == 0
+
+    async def _install_engine(self, lock):
+        venv = venv_python().parents[1]
+        fingerprint = venv / '.requirements.sha256'
+        requirements_hash = hashlib.sha256(REQUIREMENTS.read_bytes()).hexdigest().encode('ascii')
+        installed_hash = None
+        with suppress(OSError):
+            installed_hash = fingerprint.read_bytes()
+        if installed_hash == requirements_hash and await self._engine_available(lock):
+            return
+        self._drop_engine()
+        if venv.is_symlink() or not venv.is_dir():
+            venv.unlink(missing_ok=True)
+        else:
+            shutil.rmtree(venv)
+        venv.mkdir()
+        installed = False
+        try:
+            python = os.environ.get('ANDROMEDA_RAMBLER_VENV_PYTHON') or 'python3'
+            code, _ = await self._run_install_command([python, '-m', 'venv', str(venv)], lock)
+            if code:
+                raise Failure('engine-install-failed')
+            self._prepare_progress(lock, 'engine', 0.25)
+            code, output = await self._run_install_command(
+                [str(venv_python()), '-I', '-B', '-m', 'pip', 'install', '--require-hashes', '--no-deps',
+                 '--only-binary=:all:', '--disable-pip-version-check', '-r', str(REQUIREMENTS)], lock,
+                env=os.environ | {'PIP_NO_CACHE_DIR': '1'})
+            if code:
+                network_error = PIP_NETWORK_ERROR.search(output)
+                raise Failure('no-network' if network_error else 'engine-install-failed')
+            if not await self._engine_available(lock):
+                raise Failure('engine-install-failed')
+            fingerprint.write_bytes(requirements_hash)
+            installed = True
+        finally:
+            if not installed:
+                shutil.rmtree(venv)
+
+    async def _prepare_model(self, lock, path):
+        self._prepare_progress(lock, 'model', 0.0)
+        if not model_available(path):
+            self._drop_engine()
+            process = await self._worker('model', stdin=asyncio.subprocess.DEVNULL, pass_fds=(lock,))
+            try:
+                while line := await process.stdout.readline():
+                    event = json.loads(line)
+                    if event['event'] == 'error':
+                        raise Failure(event['code'])
+                    self._prepare_progress(lock, 'model', event['value'])
+                if await process.wait() or not model_available(path):
+                    raise Failure('download-failed')
+            finally:
+                terminate(process)
+                await process.communicate()
+
+    async def _prepare(self):
+        path = model_path()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with os.fdopen(os.open(download_lock(path), os.O_CREAT | os.O_RDWR, 0o600), 'rb+') as lock:
+                fd = lock.fileno()
+                while True:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        await asyncio.sleep(0.1)
+                self._prepare_progress(fd, 'engine', 0.0)
+                await self._install_engine(fd)
+                self._prepare_progress(fd, 'engine', 1.0)
+                await self._prepare_model(fd, path)
+                self._prepare_progress(fd, 'model', 1.0)
+                info = await self._engine_info()
+            emit(**info)
+        except Failure as error:
+            emit_failure(error)
+        except Exception:
+            if self.stage == 'engine':
+                emit('error', code='engine-install-failed')
+            else:
+                emit('error', code='download-failed')
+
+    def prepare(self):
+        if not self._check_prepare():
+            self.stage = 'engine'
+            self.progress = 0.0
+            self.prepare_task = self._task(self._prepare())
+
+    async def _frame(self, pcm):
+        for retry in (False, True):
+            process = self.engine
+            # The pipe can close before drain sees a load announcement already on stdout.
+            with suppress(ConnectionError):
+                process.stdin.write(FRAME_SIZE.pack(len(pcm)))
+                process.stdin.write(pcm)
+                await process.stdin.drain()
+            device = None
+            try:
+                while (reply := await read_worker(process))['event'] == 'loading':
+                    device = reply['device']
+            except EOFError:
+                if pcm:
+                    raise
+                self._disconnect_engine()
+                if retry or device != 'NPU':
+                    raise Failure('model-load-failed') from None
+                cpu_fallback().touch()
+                await self._engine_info()
+                continue
+            if reply['event'] == 'error':
+                raise Failure(reply['code'], stage=reply.get('stage'), progress=reply.get('progress'))
+            return reply
+
+    async def _load(self):
+        # Keep setup out between the crashed worker releasing its lock and the CPU retry.
+        with shared_download_lock(model_path()):
+            return await self._frame(b'')
+
+    async def _dictate(self, release, session_id, resources):
+        try:
+            info = await self._engine_info()
+            if self.loading is None or (self.loading.done() and
+                                        (self.loading.cancelled() or self.loading.exception() is not None)):
+                self.loading = self._task(self._load())
+            loading = self.loading
+            # Fail promptly during a hold, but let a silent release finish while the model warms.
+            done, _ = await asyncio.wait((loading, release), return_when=asyncio.FIRST_COMPLETED)
+            if loading in done:
+                loading.result()
+            pcm = await release
+            if passes_audio_gate(pcm):
+                await asyncio.shield(loading)
+                self.transcribing = True
+                emit(**await self._frame(pcm), id=session_id)
+            else:
+                device = loading.result()['device'] if loading.done() else info['device']
+                emit('result', raw='', text='', audio_ms=audio_ms(pcm), engine_ms=0, device=device, id=session_id)
+        except asyncio.CancelledError:
+            if self.release is release:
+                self._close_capture()
+                emit('error', code='model-load-failed', id=session_id)
+            raise
+        except Failure as error:
+            self._close_capture()
+            emit_failure(error, id=session_id)
+        except Exception:
+            self._close_capture()
+            self._drop_engine()
+            emit('error', code='transcription-failed', id=session_id)
+        finally:
+            resources.close()
+            if self.release is release:
+                self.session = self.session_id = self.release = None
+                self.transcribing = False
+                self._schedule_idle()
+
+    def start(self, session_id):
+        if self.session is not None or self._check_prepare(id=session_id):
+            return
+        path = model_path()
+        release = self.loop.create_future()
+        with ExitStack() as resources:
+            try:
+                resources.enter_context(shared_download_lock(path))
+                if not model_available(path):
+                    raise Failure('no-model')
+                try:
+                    self.capture = Capture(self.loop, self.stop, self._no_mic, session_id)
+                except Exception:
+                    raise Failure('no-mic') from None
+            except Failure as error:
+                emit_failure(error, id=session_id)
+                return
+            except OSError:
+                emit('error', code='transcription-failed', id=session_id)
+                return
+            resources = resources.pop_all()
+        if self.idle is not None:
+            self.idle.cancel()
+            self.idle = None
+        self.session_id = session_id
+        self.release = release
+        self.session = self._task(self._dictate(release, session_id, resources))
+        # A task cancelled before its first turn never enters _dictate's finally.
+        self.session.add_done_callback(lambda _task: resources.close())
+
+    def stop(self, session_id):
+        if self.session_id == session_id and self.release is not None and not self.release.done():
+            self.release.set_result(self._close_capture())
+
+    def _close_capture(self):
+        capture, self.capture = self.capture, None
+        return capture.close() if capture is not None else b''
+
+    def _no_mic(self, capture):
+        if capture is self.capture:
+            session_id = self.session_id
+            self.cancel(session_id)
+            emit('error', code='no-mic', id=session_id)
+
+    def cancel(self, session_id):
+        if self.session is not None and self.session_id == session_id:
+            self.session.cancel()
+            self.session = self.session_id = self.release = None
+            self._close_capture()
+            if self.transcribing:
+                self._drop_engine()
+                self.transcribing = False
+            self._schedule_idle()
+
+    async def close(self):
+        self.cancel(self.session_id)
+        self._drop_engine()
+        tasks = list(self.tasks)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        children = list(self.children)
+        for process in children:
+            terminate(process)
+        await asyncio.gather(*(process.wait() for process in children))
+
+
+class FakeRambler:
+    def __init__(self, text):
+        self.text = text
+        self.loop = asyncio.get_running_loop()
+        self.session_id = None
+        self.started = 0
+        self.meter = self.limit = self.result = None
+
+    def _level(self, remaining):
+        emit('level', id=self.session_id, value=0.4)
+        if remaining > 1:
+            self.meter = self.loop.call_later(LEVEL_INTERVAL, self._level, remaining - 1)
+
+    def start(self, session_id):
+        if self.session_id is not None:
+            return
+        self.session_id = session_id
+        self.started = self.loop.time()
+        emit('listening', id=session_id)
+        self._level(3)
+        self.limit = self.loop.call_later(CAPTURE_SECONDS, self.stop, session_id)
+
+    def stop(self, session_id):
+        if self.session_id != session_id or self.result is not None:
+            return
+        self.cancel(session_id)
+        self.session_id = session_id
+        duration = round((self.loop.time() - self.started) * 1000)
+        self.result = self.loop.call_later(0.3, self._result, session_id, duration)
+
+    def _result(self, session_id, duration):
+        self.cancel(session_id)
+        emit('result', id=session_id, raw=self.text, text=clean(self.text), audio_ms=duration,
+             engine_ms=300, device='CPU')
+
+    def cancel(self, session_id):
+        if self.session_id != session_id:
+            return
+        for handle in (self.meter, self.limit, self.result):
+            if handle is not None:
+                handle.cancel()
+        self.meter = self.limit = self.result = None
+        self.session_id = None
+
+    def status(self):
+        emit('ready', engine='fake', device='CPU')
+
+    def prepare(self):
+        for stage in STAGES:
+            emit('progress', stage=stage, value=1.0)
+        self.status()
+
+    async def close(self):
+        self.cancel(self.session_id)
+
+
+def dispatch(helper, line):
+    try:
+        request = json.loads(line.decode('utf-8'))
+        if not isinstance(request, dict) or request.get('cmd') not in COMMANDS:
+            raise ValueError
+        cmd = request['cmd']
+        if cmd in CAPTURE_COMMANDS:
+            if request.keys() != {'cmd', 'id'} or type(request['id']) is not int or request['id'] < 1:
+                raise ValueError
+            args = (request['id'],)
+        else:
+            if request.keys() != {'cmd'}:
+                raise ValueError
+            args = ()
+    except (ValueError, RecursionError):
+        emit('error', code='bad-request')
+        return
+    getattr(helper, cmd)(*args)
+
+
+async def serve():
+    loop = asyncio.get_running_loop()
+    done = loop.create_future()
+    fake = os.environ.get('ANDROMEDA_RAMBLER_FAKE')
+    if fake is None:
+        prune_cache(cache_root())
+    helper = Rambler() if fake is None else FakeRambler(fake)
+    fd = sys.stdin.fileno()
+    pending = bytearray()
+
+    def quit_helper():
+        if not done.done():
+            done.set_result(None)
+
+    def read_input():
+        try:
+            chunk = os.read(fd, 65536)
+        except OSError:
+            quit_helper()
+            return
+        if not chunk:
+            if pending:
+                dispatch(helper, pending)
+            quit_helper()
+            loop.remove_reader(fd)
+            return
+        pending.extend(chunk)
+        lines = pending.split(b'\n')
+        pending[:] = lines.pop()
+        for line in lines:
+            dispatch(helper, line)
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, quit_helper)
+    try:
+        try:
+            loop.add_reader(fd, read_input)
+        except PermissionError:
+            # epoll cannot watch a redirected regular file or /dev/null.
+            while not done.done():
+                read_input()
+                await asyncio.sleep(0)
+        await done
+    finally:
+        loop.remove_reader(fd)
+        await helper.close()
+
+
+def worker_main(role):
+    # Keep native diagnostics or exceptions out of both protocol streams.
+    protocol = os.fdopen(os.dup(sys.stdout.fileno()), 'w', encoding='utf-8')
+    with open(os.devnull, 'w') as sink:
+        os.dup2(sink.fileno(), sys.stdout.fileno())
+        os.dup2(sink.fileno(), sys.stderr.fileno())
+
+    def reply(event, **fields):
+        print(json.dumps(dict(event=event, **fields), allow_nan=False), file=protocol, flush=True)
+
+    global emit
+    emit = reply
+    try:
+        if role == 'speech':
+            speech_worker()
+        else:
+            download_model()
+    except Failure as error:
+        emit_failure(error)
+    except Exception:
+        emit('error', code='download-failed' if role == 'model' else 'engine-install-failed')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--worker', choices=('speech', 'model'), help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.worker:
+        worker_main(args.worker)
+    else:
+        asyncio.run(serve())
+
+
+if __name__ == '__main__':
+    main()

@@ -186,6 +186,7 @@ class IconOverlay {
             icon.connectObject(`notify::${property.replace('_', '-')}`, align, this);
         align();
 
+        const visible = icon.visible;
         const index = this.parent.get_children().indexOf(icon);
         const release = holdStable(this.parent);
         if (this.single) {
@@ -195,6 +196,9 @@ class IconOverlay {
             this.parent.remove_child(icon);
             this.parent.insert_child_at_index(this.wrapper, index);
         }
+        // Clear show-on-set-parent while the hidden icon has no parent.
+        if (!visible)
+            icon.hide();
         this.wrapper.add_child(icon);
         this.wrapper.add_child(this.area);
         release();
@@ -306,8 +310,11 @@ class IconOverlay {
             return;
         if (this.icon && this.wrapper && this.parent &&
             this.icon.get_parent() === this.wrapper && this.wrapper.get_parent() === this.parent) {
+            const visible = this.icon.visible;
             const release = holdStable(this.parent);
             this.wrapper.remove_child(this.icon);
+            if (!visible)
+                this.icon.hide();
             if (this.single) {
                 this.parent.child = this.icon;
             } else {

@@ -331,3 +331,180 @@ right ≤ the bar's inner edge for a right bar; Quick Settings opens above the b
 The mid-grey `paletteKeyColorNeutral` ring read as a muddy outline on the light bar ("this
 looks pretty ugly"). The ring now takes the bar's own surface color, so it reads as a cut-out
 between stacked mini icons. Geometry, order and the active collapse stay as the Googlebook's.
+
+## *Rev 4* Windows 11 mode: alignment and window titles (user, 2026-11-30)
+
+The user asked for Windows 11's left-aligned taskbar and its labeled buttons. Mockups:
+https://claude.ai/artifact/BGEMD21ntNcR9YYjoAWueQ (boards Main, WhenFull, Desktop, DesktopLight,
+Drawer, Menu, CenteredTitles, SideBars, Side). The user's picks:
+- window titles are **one button per window** (Windows 11 "Combine taskbar buttons: when taskbar is full");
+- when they don't fit, **drop the titles first** (back to one icon per app), then overflow;
+- with the bar not centered, the **drawer opens above the launcher**;
+- defaults keep the Googlebook look (centered, no titles);
+- right-click menu **A**: two more switches in the first group;
+- side bars get the alignment setting but **never titles** (one icon per app, as today).
+
+Both settings are independent: centered + titles is allowed (board CenteredTitles); the row then
+re-centers as windows open, which is why left is the suggested pairing, but nothing enforces it.
+
+Parts, one commit each: **A** alignment, **B** variable-width plumbing (no visible change),
+**C** window buttons + fit fallback, **D** polish and probes.
+
+### A. Alignment
+- Key `taskbar-centered` (b, default true). Summary "Center taskbar items"; description "Off lines
+  the taskbar's apps up from the start: the left of a bottom taskbar (the right in right-to-left
+  languages) or the top of a side taskbar."
+- **Off, bottom bar**: the row starts **8 dp** from the bar's leading edge (left in LTR, right in
+  RTL): the launcher slot's leading edge sits at 8. Off, **side bar**: the column starts 8 dp below
+  the content inset (`_contentInset`: the bottom of that monitor's top bar, the primary's or a spec 84
+  secondary top bar; 0 on a monitor without one).
+  On: today's centering, unchanged.
+- Implement with START alignment plus the 8 dp lead as an inline style or a scaled translation, not a
+  JS margin (AGENTS.md: St drops JS margins on restyle). One helper (e.g. `_rowLead(rowLength)`)
+  gives the row's leading offset for both modes; use it everywhere the code now assumes a centered
+  row (`(this[this._length] - inset - rowWidth) / 2`, the drop index and the icon-bounds math).
+  Overflow capacity subtracts the 8 dp lead when off.
+- RTL mirrors the bottom bar (START follows text direction); side bars have no RTL change.
+- **Drawer**: with a bottom bar and the key off, the sheet's leading edge is 8 dp from the
+  monitor's leading edge (x = monitor.x + 8 in LTR; monitor right − 8 − width in RTL); vertical
+  placement, size and motion unchanged. Put the x math in a pure helper in
+  `lib/taskbarGeometry.js` (e.g. `bottomDrawerX(monitor, width, centered, rtl, scale)`) with a unit
+  test, so `appDrawer.js` changes one expression (`panelX`, ~line 1797). Side bars: unchanged.
+- **Changing the key** at runtime rebuilds the bars like `taskbar-position` does, and closes an
+  open drawer first. No stale laters or signal handlers survive.
+- **Right-click menu (board Menu, A)**: the first group becomes, in order: Always show Taskbar ·
+  Show window titles (added in part C; bottom bar only) · **Center taskbar items** (new switch row,
+  same Material 3 switch and wiring as Always show; glyph `icons/andromeda-center-items-symbolic.svg`
+  from Material Symbols outlined `align_horizontal_center` fill, vendored in
+  `tools/icons/vendor/material-symbols-svg-400-0.48.3/outlined/`, converted the same way as the
+  existing menu glyphs). The Left/Bottom/Right group is unchanged. On a side bar the row reads the
+  same and means top alignment.
+- **Prefs**: a switch row "Center taskbar items" in the Taskbar group (prefsPages.js, after
+  Taskbar position), subtitle "Turn off to line up apps from the left, or from the top of a side
+  taskbar". `lib/settingsIndex.js` entry with keywords `align, left, center, start, windows`.
+  `NOTICE.md`: add the new glyph to the taskbar-menus Material Symbols row.
+
+### B. Variable-width plumbing (no visible change)
+Window buttons (part C) are wider than 64 dp and vary. Make the row code width-agnostic first:
+- `_rowCapacity` becomes `_rowBudget()` in logical px; the icon-only (combined) row still computes
+  `floor(budget / 64)`.
+- A button's rest length `_restLength` (64 × scale for app/overflow slots, measured preferred
+  length for others) replaces `APP_PITCH` where a slot grows back (`_animateButton`, `clearDrop`,
+  the `length < _dropPitch` test, `dropFavorite`'s grow target). The ghost gap during a drag stays 64.
+- Window groups: drop-slot code (`_showDrop`, `_moveDropLength`, `_dropSlotsAdjacent`, `clearDrop`)
+  handles a group of slots that collapse and return together; `_dropPosition` uses the center of a
+  group's span for an app whose own slot is hidden.
+- `_iconBounds` gets a plate-rect variant (the 40 dp plate at the button's leading edge) for
+  minimize targets and `syncIconPhase`.
+- `_allButtons()` iterates app, window and overflow buttons; use it in every loop over
+  `buttons.values()` that must reach window buttons.
+- Every measurement stays in the existing Meta laters (`_overflowLater`, `queueApps`,
+  `queueIconGeometry`); never from `notify::width`/allocation; never `get_preferred_*` on the bar
+  itself (a uiGroup child). Unit tests in tools/taskbar-{overflow,drag,order,geometry}-test.js.
+
+### C. Window titles
+- Key `taskbar-window-titles` (b, default false). Summary "Show window titles"; description "One
+  button per window, with its title, on a bottom taskbar". Prefs switch row after Center taskbar
+  items, subtitle "One button per window, with its title. Bottom taskbar only". Menu: the second row
+  of the first group (glyph `andromeda-window-titles-symbolic.svg` from outlined `subtitles` fill,
+  vendored like part A's), **hidden on side bars**. Side bars ignore the key; it stays set and
+  applies again when the bar returns to the bottom.
+- **Model**: app buttons stay canonical in `this.buttons` (keyed by app id; windowMenu.js and the
+  probe read it). Add `this._windowButtons` keyed by `window.get_stable_sequence()`, holding
+  `TaskbarWindowButton` (subclass of TaskbarAppButton). Field names: `_window`, `_titleLabel`
+  (never `label`, an St.Button property whose assignment aborts the Shell, nor `metaWindow`, which
+  `getAppFromSource` and the workspace thumbnails read).
+- **Order**: pinned apps in favorites order (a pinned app with no windows stays an icon-only app
+  button there; one with windows shows its window buttons at that spot), divider B, then unpinned
+  running apps in launch order, each followed by its windows in open order (stable sequence, not
+  `app.get_windows()`, which is MRU). Labeled vs combined only toggles visibility: an app with
+  window buttons shown has its own slot hidden (`_grouped`), like `_overflowed`.
+- **Which windows**: the current desk's; see "C6 Desk scope" below.
+- **Look (boards Desktop, DesktopLight)**: 48 dp tall, fully rounded; padding 0 16 0 4 (mirrored in
+  RTL); the 40 dp plate at the leading edge, 10 dp gap, then the title: 14px (10.5pt) medium,
+  `onSurface`, one line, ellipsized at the end, `max-width` in CSS em (~160 dp at default text size,
+  so Large Text grows it). 4 dp margin each side (8 between buttons). Width from the label's
+  preferred size; override `vfunc_get_preferred_width` to return ceil'd values with natural ≥
+  minimum (never `natural_width = 0`: fatal Clutter-ERROR). The **focused** window's button fills
+  with `surfaceContainerHighest` (the launcher pill's color); one `global.display`
+  `notify::focus-window` handler in the feature drives it (`focus_window.find_root_ancestor()`).
+  Hover/pressed: `onSurface` 8/12% as on app buttons, same radius.
+- **Running line**: under the plate, as on app buttons (12×2 `tertiary`; minimized window 6×2
+  `outline`), so a mode switch doesn't move it. Bounce on that window's minimize/restore.
+- **Clicks**: primary = focus the window, or minimize it if it's already focused and shown;
+  middle = new window of its app (as the app button); secondary/long-press = the same app menu as
+  its app. Drag = drags its app (pin/reorder the app; its window group moves together).
+- **Tooltip and previews**: the tooltip shows only when the title is ellipsized, with the full
+  title. Hover/click previews show that one window (`showFor(button, [window], ...)`); the slide
+  check compares buttons, not apps.
+- **Notification dot/glow**: per app, shown on the first window button of the group only.
+- **Minimize target**: a window's icon geometry is its window button's plate rect while labeled,
+  its app button's while combined.
+- **Titles change**: each window button connects `notify::title`; changes coalesce into one
+  BEFORE_REDRAW later per frame that sets label texts, refreshes an open tooltip/preview of that
+  button and queues icon geometry, then rechecks the fit (below). Never resize from the signal.
+- **Fit** (board WhenFull), in the existing `_syncOverflow` later: sum the shown buttons' preferred
+  lengths (window buttons measured, icon-only app buttons 64, dividers, the phone slot) against
+  `_rowBudget()`. Labeled iff the sum fits **and** the sum of the window buttons' *minimum* lengths
+  (title fully ellipsized) plus the other slots plus one 64 dp drop gap fits (so a drag can always
+  open a full gap, below). Otherwise combined (today's row), then today's count-based overflow.
+  Hysteresis: go back from combined to labeled only when the labeled sum is ≥ 64 dp under the
+  budget. The mode never changes during a drag (`_dropSource` set). The switch is instant in part C;
+  part D adds motion.
+- **Drag onto a labeled row** (fable-solver decision 2026-11-30, after three attempts failed review):
+  the mode stays frozen and the drop gap is always 64 dp. If the row has less than 64 dp spare, the
+  window buttons outside the dragged group give up the shortfall in proportion to (rest − minimum),
+  integer lengths, never below their minimum (titles ellipsize), in the same timeline as the gap; the
+  row ends at the budget, never past it. Moving the gap slides only the icons between old and new
+  position (squeezed lengths stay). Cancel/leave: squeezed slots grow back with the closing gap and
+  return to natural size (-1); the mode never left labeled. Accept: the new 64 dp icon takes the gap;
+  the squeeze is held until the queued fit pass runs (normal rule, no hysteresis), which normally
+  combines; part D's shrink starts from the squeezed width. Any other immediate clear (destroy,
+  unmap, desk change) releases the squeeze at once. Combined rows and side bars keep today's
+  count-based reserve.
+- **C6 Desk scope** (fable-solver decision, delegated by the user 2026-11-30): **window buttons list the
+  current desk's windows only; the app set stays all-desk exactly as today; no new setting.** Window-level UI
+  already works this way (click, Manage Windows and previews use `appWindows(app, activeWorkspace)`; spec 24
+  Rev 18/19; spec 12's overview), and all-desk titles would overflow to combined almost always.
+  1. An app's window buttons are `appWindows(app, activeWorkspace)` (lib/appMenuActions.js; it uses
+     `located_on_workspace`, so sticky windows and secondary-monitor windows under
+     workspaces-only-on-primary show on every desk). Never compare `get_workspace()` to the active one.
+     Sort by `get_stable_sequence()`.
+  2. Labeled mode, per app: windows here → hide the app slot, show those window slots. None here → the app
+     slot, icon-only, with today's indicator (pinned idle apps, pinned apps running elsewhere, unpinned apps
+     running only elsewhere, which keep their running-section position and are never hidden).
+  3. An app only on other desks behaves exactly as today (click switches desk per spec 24 Rev 18, hover
+     previews per Rev 19, same menu). An app here and elsewhere: only this desk's windows get buttons.
+  4. Window button click: focused and shown → minimize; otherwise `Main.activateWindow(window)` (also covers a
+     stale button whose window just left). A minimized window on this desk keeps its button.
+  5. Multi-monitor: every bar shows the same list, as today; the fit is decided per bar.
+  6. Resync: add `active-workspace-changed` and each tracked window's `workspace-changed`, both calling
+     `queueApps()` (the existing coalesced pass, which reads the active desk when it runs). Never from swipe
+     progress, allocation or `notify::width`. Connected only while titles are on and the bar is at the bottom;
+     disconnected on rebuild/disable.
+  7. A desk switch only toggles visibility: keep a slot for every window of a shown app on all desks (created on
+     `windows-changed`, hidden while off-desk, titles tracked while hidden); never create or destroy buttons
+     during the desk slide. Move hidden slots by unparent → `hide()` → add; persistent accessible state on slots.
+  8. Slots shown or hidden by a desk switch or a window moving desks don't play the launch/close scale or the
+     indicator bounce: opacity only, plus the existing offset slide for surviving slots.
+  9. The fit may flip on a desk switch; that's expected (hysteresis applies only to same-desk changes).
+  10. Minimize target per window: its own visible window slot, else the app slot, else the app's first visible
+      window slot, else the overflow button as today.
+  11. A desk switch during an app drag: `queueApps()` skips while dragging; the existing drag-end resync must
+      pick the new desk up (probe step).
+  Unit test: a pure helper `(apps, windows by desk, active desk, budget) → visible slots + mode` with sticky,
+  only-elsewhere, here-and-elsewhere, a fit flip between desks, and stable order after a focus change.
+  Probe: desk 1 with 2 windows, desk 2 with 8 → labeled then combined across the switch; no CRITICAL or "Can't
+  update stage views"; icon geometry non-null for every window on the active desk; `PROBE_MODE=motion` frame
+  check of the switch with 5 + 5 windows at 1, 1.667 and 2 (if frames drop, do the swap at the end of the desk
+  slide, `features/desksAnimation.js` `_finishWorkspaceSwitch`, not a different scope).
+
+### D. Polish and checks
+- Labeled ↔ combined motion: window slots shrink/grow with the existing add/remove durations
+  (250/200 ms); reduced motion and animations off: instant.
+- Probe steps (tools/probe/coverage.json): key off/on for both settings on bottom/left/right; labeled
+  row with 3 and 6 windows; fallback to combined and then overflow as windows are added; title
+  change of an open window (no CRITICALs, no "Can't update stage views"); minimize target on the
+  plate; drag of a pinned app with two windows; drawer x with the bar not centered; RTL; at
+  `PROBE_SCALE=1|1.6666667|2 MONITOR=2560x1600` and with Large Text.
+- Shots compared against the boards: Main, WhenFull, Desktop, DesktopLight, Drawer, SideBars.

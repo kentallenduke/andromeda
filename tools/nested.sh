@@ -378,7 +378,7 @@ fi
 
 # greeterTheme.js takes the live greeter directory from these, so nothing writes the real one.
 GREETER_ENV=(PROBE_OUT="$H/out" PROBE_SESSION="$MODE" ANDROMEDA_PROBE_GREETER_LIVE_DIR="$H/greeter-live"
-  ANDROMEDA_PROBE_GREETER_DIR="$H/greeter-missing")
+  ANDROMEDA_PROBE_GREETER_DIR="$H/greeter-missing" ANDROMEDA_PROBE_GREETER_USERS_DIR="$H/greeter-users")
 if [ "$MODE" = gdm ]; then
   cp /var/lib/andromeda/greeter/palette.json /var/lib/andromeda/greeter/wallpaper \
     /var/lib/andromeda/greeter/cover.jpg "$H/greeter-live/" 2>/dev/null || true

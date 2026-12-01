@@ -88,16 +88,19 @@ export class MagicPointerFeature {
         this._settings.connectObject('changed::magic-pointer-sensitivity', () =>
             this._detector.setSensitivity(this._settings.get_int('magic-pointer-sensitivity')),
         'changed::magic-pointer-wiggle', () => this._detector.reset(),
+        'changed::cursor-shake-enabled', () => this._detector.reset(),
         'changed::magic-pointer-web-engine', () => this._queueDesktopEntry(),
         'changed::magic-pointer-assistant', () => this._syncAssistant(), this);
         this._deviceChanged(global.backend.get_last_input_device());
         global.backend.connectObject('last-device-changed', (_backend, device) => this._deviceChanged(device),
             'keymap-layout-group-changed', () => this._detector.reset(), this);
         global.backend.get_cursor_tracker().connectObject('position-invalidated', () => {
-            if (this._pointerLater || !this._settings.get_boolean('magic-pointer-wiggle'))
+            if (this._pointerLater || !this._wiggleEnabled())
                 return;
             this._pointerLater = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
                 this._pointerLater = 0;
+                if (!this._wiggleEnabled())
+                    return GLib.SOURCE_REMOVE;
                 const [x, y] = global.get_pointer();
                 const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
                 this._detector.feed(x / scale, y / scale, GLib.get_monotonic_time() / 1000, this._touchpad);
@@ -176,6 +179,15 @@ export class MagicPointerFeature {
         this._detector.reset();
     }
 
+    _wiggleEnabled() {
+        return this._settings.get_boolean('magic-pointer-wiggle') &&
+            !this._settings.get_boolean('cursor-shake-enabled');
+    }
+
+    get active() {
+        return this._active;
+    }
+
     toggle() {
         if (this._enabled)
             this._setActive(!this._active);
@@ -191,6 +203,7 @@ export class MagicPointerFeature {
         this._icon?.[active ? 'add_style_pseudo_class' : 'remove_style_pseudo_class']('active');
         this._detector.reset();
         if (active) {
+            this._extension._features.get('cursor-shake')?.stop();
             this._overlay.open().then(opened => {
                 if (this._enabled && this._activationSerial === serial && !opened)
                     this._setActive(false);

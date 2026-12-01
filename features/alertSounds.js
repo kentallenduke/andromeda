@@ -61,7 +61,6 @@ export class AlertSoundsFeature {
             if (!this._soundSettings.get_boolean('event-sounds')) {
                 this._cancel('notification');
                 this._cancel('dialog');
-                this._cancel('screencast');
                 this._stopRing();
             }
         }, this);
@@ -157,14 +156,6 @@ export class AlertSoundsFeature {
                 feature._play('not-responding');
             return result;
         });
-
-        let screencastInProgress = Main.screenshotUI.screencastInProgress;
-        Main.screenshotUI.connectObject('notify::screencast-in-progress', ui => {
-            if (ui.screencastInProgress !== screencastInProgress) {
-                screencastInProgress = ui.screencastInProgress;
-                this._play('screencast', 'screencast');
-            }
-        }, this);
 
         this._callBus = Gio.DBus.session;
         this._callSubscription = this._callBus.signal_subscribe(
@@ -365,7 +356,7 @@ export class AlertSoundsFeature {
     }
 
     _allowed(category) {
-        return (category === 'screencast' || this._settings.get_boolean(`${category}-sounds-enabled`)) &&
+        return this._settings.get_boolean(`${category}-sounds-enabled`) &&
             this._soundSettings.get_boolean('event-sounds');
     }
 
@@ -418,7 +409,6 @@ export class AlertSoundsFeature {
         this._stopRing();
         this._silencedDevices.clear();
         this._talkingDevices.clear();
-        Main.screenshotUI?.disconnectObject(this);
         Main.messageTray.disconnectObject(this);
         for (const notification of this._callNotifications.values())
             notification.disconnectObject(this);
@@ -432,7 +422,6 @@ export class AlertSoundsFeature {
         this._settings.disconnectObject(this);
         this._cancel('notification');
         this._cancel('dialog');
-        this._cancel('screencast');
         this._cancellables = null;
         this._soundSettings = null;
         this._notificationSettings = null;

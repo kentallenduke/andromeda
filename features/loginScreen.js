@@ -1,6 +1,5 @@
 import Atk from 'gi://Atk';
 import Clutter from 'gi://Clutter';
-import Cogl from 'gi://Cogl';
 import Gio from 'gi://Gio';
 import GnomeDesktop from 'gi://GnomeDesktop';
 import Shell from 'gi://Shell';
@@ -11,6 +10,7 @@ import St from 'gi://St';
 import Gettext from 'gettext';
 
 import {adjustAnimationTime} from 'resource:///org/gnome/shell/misc/animationUtils.js';
+import * as LoginManager from 'resource:///org/gnome/shell/misc/loginManager.js';
 
 import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
 import {LoginDialog} from 'resource:///org/gnome/shell/gdm/loginDialog.js';
@@ -20,66 +20,100 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {dressBouncerPrompt, undressBouncerPrompt, bouncerActions, allocateBouncer,
     dressBouncerUser, undressBouncerUser, bouncerAvatarFallback, bouncerControls, BouncerFocus, ENTER_PASSWORD,
-    bindBouncerActions, createBouncerCard, syncBouncerCard, syncBouncerUser, bouncerInk} from '../lib/bouncer.js';
-import {destroyFromStockParent, holdStable, isDisposed, stableTree} from '../lib/a11y.js';
+    bindBouncerActions, bouncerCardStyle, createBouncerCard, syncBouncerActions, syncBouncerCard, syncBouncerUser,
+    bouncerInk, syncBouncerFieldInk, syncBouncerMessageInk} from '../lib/bouncer.js';
+import {destroyFromStockParent, holdStable, isDisposed, stable} from '../lib/a11y.js';
+import {allocateGreeterWallpaper, greeterScenePixelSize, greeterWallpaperTexture, rememberGreeterUid,
+    userGreeterAllowed} from '../lib/greeterCover.js';
 import {clearGreeterImageCache, loadGreeterImage, releaseGreeterImage} from '../lib/greeterImage.js';
-import {readGreeterTheme, greeterTint} from '../lib/greeterTheme.js';
+import {GreeterScenes, greeterSceneUid} from '../lib/greeterScene.js';
+import {readGreeterTheme, validGreeterUid} from '../lib/greeterTheme.js';
 import {createCurtain, syncCurtainClock, sizeCurtain, allocateCurtain, curtainProgress, easeCurtain,
-    curtainDim, BOUNCER_DIM, syncCurtainBackdrop, TO_BOUNCER_TIME, FROM_BOUNCER_TIME} from '../lib/lockCurtain.js';
+    createCurtainScrim, syncCurtainVeil, syncCurtainBackdrop, TO_BOUNCER_TIME, FROM_BOUNCER_TIME} from '../lib/lockCurtain.js';
 import {setTimelineBezier} from '../lib/easing.js';
 import * as SwipeTracker from 'resource:///org/gnome/shell/ui/swipeTracker.js';
 import {pixbufFromImage} from '../lib/widgets/imagePixbuf.js';
 import {supportsDarkText, wallpaperRegion} from './statusBar.js';
-import {removeWallpaperBlur} from '../lib/wallpaperBlur.js';
+import {addWallpaperBlur, removeWallpaperBlur} from '../lib/wallpaperBlur.js';
 import {PowerSaverWatch} from '../lib/powerSaver.js';
-import {motionTime, easeAdjustment, easeActor, EMPHASIZED_ACCELERATE, EMPHASIZED_DECELERATE,
+import {motionTime, easeActor, easeAdjustment, EMPHASIZED_DECELERATE,
     STANDARD_ACCELERATE, STANDARD_DECELERATE} from '../lib/motion.js';
+import {loginBackTarget, loginGridColumns, loginGridGeometry, loginGridKeyTarget, loginGridSlideOffset,
+    loginRepack, PAGE_ARROW_SIZE, PAGE_ARROW_GAP, PAGE_ARROW_MARGIN} from '../lib/loginGrid.js';
 
 const shellText = text => Gettext.dgettext('gnome-shell', text);
+const PANEL_LIGHT = 'chromeos-status-bar-light';
+const SCENE_FADE_TIME = 300;
+const SCENE_COVER_GRACE = 1500;
+const SCENE_NAVIGATION_GRACE = 300;
 const scale = () => St.ThemeContext.get_for_stage(global.stage).scale_factor;
+const GRID_DIRECTIONS = new Map([
+    [Clutter.KEY_Left, 'left'], [Clutter.KEY_Right, 'right'],
+    [Clutter.KEY_Up, 'up'], [Clutter.KEY_Down, 'down'],
+]);
 
 function allocate(actor, x, y, width, height) {
     actor.allocate(new Clutter.ActorBox({x1: Math.floor(x), y1: Math.floor(y),
         x2: Math.floor(x) + Math.ceil(Math.max(0, width)), y2: Math.floor(y) + Math.ceil(Math.max(0, height))}));
 }
 
-// Keep allocations out of signals: stock's list navigation uses the positions remembered
-// here rather than forcing a synchronous relayout with get_allocation_box().
+const motionEnabled = () => {
+    const settings = St.Settings.get();
+    return settings.enable_animations && settings.reducedMotion !== St.ReducedMotion.REDUCE;
+};
+
+function allocateRect(actor, {x, y, width, height}) {
+    allocate(actor, x, y, width, height);
+}
+
+function setStyle(actor, style) {
+    if (actor.style !== style)
+        actor.style = style;
+}
+
+function setClass(actor, name, enabled) {
+    if (actor.has_style_class_name(name) !== enabled)
+        actor[enabled ? 'add_style_class_name' : 'remove_style_class_name'](name);
+}
+
+// All login children share the dialog's coordinates. Read the boxes from the
+// painted frame, without forcing a pending layout or including motion offsets.
+function loginRect(actor, dialog) {
+    const box = actor.allocation;
+    let x = 0, y = 0;
+    for (let parent = actor; parent && parent !== dialog; parent = parent.get_parent()) {
+        x += parent.allocation.x1;
+        y += parent.allocation.y1;
+    }
+    return {x, y, width: box.get_width(), height: box.get_height()};
+}
+
 class UserSelectionLayout extends Clutter.LayoutManager {
     static {
         GObject.registerClass(this);
     }
 
-    constructor(login) {
+    constructor(login, grid = false) {
         super();
         this._login = login;
+        this._grid = grid;
     }
 
-    vfunc_get_preferred_width(_container, forHeight) {
-        return this._login.dialog._userList.get_preferred_width(forHeight);
+    vfunc_get_preferred_width() {
+        return [0, 0];
     }
 
-    vfunc_get_preferred_height(_container, forWidth) {
-        return this._login.dialog._userList.get_preferred_height(forWidth);
+    vfunc_get_preferred_height() {
+        return [0, 0];
     }
 
     vfunc_allocate(_container, box) {
-        const {dialog} = this._login;
+        const login = this._login;
         const [width, height] = box.get_size();
-        const s = scale();
-        const list = dialog._userList;
-        // Center the viewport itself. ScrollView allocates its scrollable child
-        // from its origin, so child alignment cannot center the first allocation.
-        const [, naturalWidth] = list.get_preferred_width(-1);
-        // The ScrollView reports stock's 23em; its box knows a wider row of avatars.
-        const [, rowWidth] = list._box.get_preferred_width(-1);
-        const listWidth = Math.min(Math.max(naturalWidth, rowWidth), Math.max(0, width - 64 * s));
-        const [, naturalHeight] = list.get_preferred_height(listWidth);
-        allocate(list, (width - listWidth) / 2, height * 0.2875 - 5 * s, listWidth,
-            Math.min(naturalHeight, Math.max(0, height * 0.7125 - 112 * s)));
-        const other = dialog._notListedButton;
-        const [, w] = other.get_preferred_width(52 * s);
-        allocate(other, (width - w) / 2, height - 100 * s, w, 52 * s);
+        if (this._grid)
+            login._allocateGrid(width, height);
+        else
+            login._allocateSelection(width, height);
     }
 }
 
@@ -102,7 +136,13 @@ export class LoginScreen {
         this._avatars = new Set();
         this._avatarSizes = new Map();
         this.theme = readGreeterTheme();
-        const {palette} = this.theme;
+        const palette = this._devicePalette = this.theme.palette;
+        this._scenes = new GreeterScenes(undefined, () => this._prefetchGreeterScenes());
+        this._sceneListDeadline = GLib.get_monotonic_time() + SCENE_COVER_GRACE * 1000;
+        this._loginSettings = new Gio.Settings({schema_id: 'org.gnome.login-screen'});
+        this._loginSettings.connectObject('changed::disable-user-list', () => this.queueSync(), this);
+        St.Settings.get().connectObject('notify::high-contrast', () => this.queueSync(), this);
+        this._panelLight = Main.panel.has_style_class_name(PANEL_LIGHT);
         this._restoreAccessible = [dialog, dialog._userSelectionBox, dialog._bottomButtonGroup,
             dialog._userList._box].map(holdStable);
         dialog.add_style_class_name('andromeda-login');
@@ -110,56 +150,10 @@ export class LoginScreen {
             dialog.add_style_class_name('andromeda-login-light');
         this._style = dialog.style;
         dialog.style = `color: ${palette.onSurface};`;
-        // Keep stock's show/hide/fade target, but let a plain widget own the child layout.
-        // St.BoxLayout always uses its own manager, even if another one is assigned.
-        this._selectionLayout = new UserSelectionLayout(this);
-        this._selectionAlign = {x_align: dialog._userSelectionBox.x_align,
-            y_align: dialog._userSelectionBox.y_align};
-        this._selectionMotion = {opacity: dialog._userSelectionBox.opacity,
-            translation_y: dialog._userSelectionBox.translation_y};
-        this._bottomMotion = {opacity: dialog._bottomButtonGroup.opacity,
-            translation_y: dialog._bottomButtonGroup.translation_y};
-        this._selectionChildren = [dialog._userList, dialog._notListedButton].map(actor =>
-            [actor, dialog._userSelectionBox.get_children().indexOf(actor)]);
-        this._selection = new St.Widget({layout_manager: this._selectionLayout,
-            x_expand: true, y_expand: true});
-        this._selection.add_accessible_state(Atk.StateType.HORIZONTAL);
-        dialog._userSelectionBox.add_child(this._selection);
-        // The stock box may be hidden while its children are reparented (AGENTS.md).
-        for (const [actor] of this._selectionChildren) {
-            dialog._userSelectionBox.remove_child(actor);
-            this._selection.add_child(actor);
-        }
-        dialog._userSelectionBox.set({x_align: Clutter.ActorAlign.FILL, y_align: Clutter.ActorAlign.FILL});
-
-        const list = dialog._userList;
-        this._listProps = {hscrollbar_policy: list.hscrollbar_policy, vscrollbar_policy: list.vscrollbar_policy};
-        // Scrollable (keyboard, wheel, stock scrollToItem) without a visible bar under the row.
-        list.set_policy(St.PolicyType.EXTERNAL, St.PolicyType.NEVER);
+        this._setupUserGrid();
         // The board has no distributor logo; stock places it where Other user now sits.
         this._logoOpacity = dialog._logoBin.opacity;
         dialog._logoBin.opacity = 0;
-        this._boxProps = {orientation: list._box.orientation, x_align: list._box.x_align};
-        list._box.set({orientation: Clutter.Orientation.HORIZONTAL, x_align: Clutter.ActorAlign.FILL});
-        this._patch(list, 'scrollToItem', original => function (item) {
-            if (!login._enabled)
-                return original.call(this, item);
-            login.scrollToItem(item, true);
-        });
-        this._patch(list, 'jumpToItem', original => function (item) {
-            if (!login._enabled)
-                return original.call(this, item);
-            login.scrollToItem(item, false);
-        });
-        list.connectObject('item-added', (_list, item) => this._dressItem(item), this);
-        // Stock focuses an added item before emitting item-added. Dress it before
-        // that focus can ask ScrollView for its first allocation.
-        list._box.connectObject('child-added', (_box, item) => {
-            this._dressItem(item);
-            this.queueSync();
-        }, 'child-removed', () => this.queueSync(), this);
-        for (const item of list._items.values())
-            this._dressItem(item);
 
         this._otherText = dialog._notListedButton.child.text;
         dialog._notListedButton.child.text = 'Other user';
@@ -169,12 +163,21 @@ export class LoginScreen {
         this._bottomStyle = dialog._bottomButtonGroup.style;
         dialog._bottomButtonGroup.style = `color: ${palette.onPill};`;
 
-        this._background = new St.Widget({style_class: 'andromeda-login-wallpaper',
+        // Keep the black fallback beneath the wallpaper textures.
+        this._blackBackdrop = new St.Widget({style: 'background-color: black;'});
+        const backdrop = opacity => new St.Widget({style_class: 'andromeda-login-wallpaper',
+            opacity,
             content_gravity: Clutter.ContentGravity.CENTER, clip_to_allocation: true});
-        this._scrim = new St.Widget({style: `background-color: rgba(0, 0, 0, ${BOUNCER_DIM});`});
-        this._veil = new St.Widget({visible: false, opacity: 0,
-            style: `background-color: rgba(255, 255, 255, ${curtainDim(true)});`});
-        for (const [index, actor] of [this._background, this._scrim, this._veil].entries()) {
+        this._background = backdrop(255);
+        this._incomingBackground = backdrop(0);
+        this._scrim = createCurtainScrim();
+        this._veil = new St.Widget({visible: false, opacity: 0});
+        this._panelContrast = ['black', 'white'].map(color => new St.Widget({opacity: 0,
+            style: `background-color: ${color};`}));
+        this._panelInkLight = this._panelLight;
+        this._incomingVeil = new St.Widget({opacity: 0});
+        for (const [index, actor] of [this._blackBackdrop, this._background, this._incomingBackground,
+            this._scrim, this._veil, this._incomingVeil, ...this._panelContrast].entries()) {
             actor.add_accessible_state(Atk.StateType.HORIZONTAL);
             dialog.insert_child_at_index(actor, index);
         }
@@ -182,12 +185,14 @@ export class LoginScreen {
         this._card = createBouncerCard(palette, this.theme.blur);
         dialog.insert_child_below(this._card, dialog._authPrompt);
         this._setupCurtain();
+        addWallpaperBlur(this._scrim, {opacity: 0});
+        this._syncSceneBlur();
         const prompt = dialog._authPrompt;
         this._promptStyle = prompt.style;
         this._entryStyles = [prompt._textEntry.style, prompt._passwordEntry.style];
         this._messageStyle = prompt._message.style;
-        this._wellMotion = [prompt._userWell, prompt._inputWell].map(actor => [actor,
-            {opacity: actor.opacity, translation_x: actor.translation_x, translation_y: actor.translation_y}]);
+        this._bannerStyle = dialog._bannerLabel.style;
+        this._bannerMotion = {opacity: dialog._bannerView.opacity, visible: dialog._bannerView.visible};
         dressBouncerPrompt(prompt, {card: false, blur: false, palette});
         this._syncPromptInk();
         prompt.add_style_class_name('andromeda-login-prompt');
@@ -199,13 +204,13 @@ export class LoginScreen {
             const username = this._entry === this._textEntry;
             this._chromeosTitle.text = username && question === shellText('Username') ? 'Enter username'
                 : question === shellText('Password') ? ENTER_PASSWORD : question;
-            if (login._personaOverlay) {
-                if (login._otherUser && !username && login.page === 'bouncer' && !login._returning)
-                    login._crossFadePersona();
-                else
-                    login._clearPersonaOverlay();
-            }
             this._entry.hint_text = '';
+            if (login._usernameFade) {
+                login._usernameFade.forcedEntryVisible = false;
+                this._entryArea.remove_transition('opacity');
+                this._entryArea.opacity = 255;
+                login._startUsernameFade();
+            }
         });
         this._patch(prompt, 'setUser', original => function (...args) {
             original.apply(this, args);
@@ -226,14 +231,52 @@ export class LoginScreen {
         this._patch(prompt, '_activateNext', original => function (...args) {
             if (!login._enabled)
                 return original.apply(this, args);
+            if (login._userTransition)
+                return;
             const submitting = this._entry.reactive && this._entry.text.length > 0;
             const secret = this._entry === this._passwordEntry;
-            if (submitting && !secret && login._otherUser) {
+            let fade;
+            if (submitting && !secret && login._otherUser && !login._otherUsername) {
                 login._otherUsername = this._entry.text;
-                login._prepareOtherTransition();
+                try {
+                    login._captureUsernameQuestion();
+                    login._mountUsernameFade();
+                    fade = login._usernameFade;
+                } catch {
+                    // A missing snapshot must never block the verifier's next step.
+                    login._clearUsernameFade();
+                }
             }
-            return original.apply(this, args);
+            const result = original.apply(this, args);
+            if (fade && login._usernameFade === fade && !fade.started) {
+                // Stock clears and hides the field while waiting for PAM.
+                fade.forcedEntryVisible = !this._entryArea.visible;
+                this._entryArea.show();
+                this._entryArea.remove_transition('opacity');
+                this._entryArea.opacity = 255;
+                const [next] = fade.pieces.at(-1);
+                next.set_color(login.signInButton.get_theme_node().get_foreground_color());
+            }
+            return result;
         });
+        this._patch(prompt, '_fadeInElement', original => function (actor) {
+            const result = original.call(this, actor);
+            if (login._enabled && actor === this._entryArea && login._pickField && actor.visible) {
+                // Both fields inherit the controls fade from the input well.
+                actor.remove_transition('opacity');
+                actor.opacity = login._pickField.opacity;
+                login._clearPickField();
+            }
+            return result;
+        });
+        for (const actor of [prompt._authButton, prompt._authList, prompt._webLoginDialog]) {
+            actor.connectObject('notify::visible', () => {
+                if (!this._enabled || !actor.visible)
+                    return;
+                this._clearPickField();
+                this._clearUsernameFade();
+            }, this);
+        }
         this._dressPromptUser();
 
         // GNOME 51 combines session selection and authentication mechanisms in AuthMenuButton.
@@ -269,7 +312,7 @@ export class LoginScreen {
         session.connectObject('active-item-changed', () => this.queueSync(), this);
         session._menu.actor.connectObject('notify::mapped', () => this.queueSync(), this);
 
-        const actions = bouncerActions(() => this.showCurtain(), palette);
+        const actions = bouncerActions(() => this.goBack(), palette);
         this.backButton = actions.back;
         this.signInButton = actions.signIn;
         bindBouncerActions(prompt, this.signInButton);
@@ -279,8 +322,11 @@ export class LoginScreen {
         });
         dialog.add_child(this.backButton);
         dialog.add_child(this.signInButton);
+        this._tail = new St.Widget();
+        this._tail.add_accessible_state(Atk.StateType.HORIZONTAL);
+        dialog.add_child(this._tail);
         for (const [actor, signals] of [
-            [prompt, ['notify::visible', 'notify::verification-status', 'prompted', 'reset', 'child-added', 'child-removed']],
+            [prompt, ['notify::visible', 'notify::verification-status', 'prompted', 'child-added', 'child-removed']],
             [prompt._entryArea, ['notify::visible']],
             [prompt._mainBox, ['notify::visible']],
             [prompt._message, ['notify::style-class']],
@@ -289,6 +335,11 @@ export class LoginScreen {
             for (const signal of signals)
                 actor.connectObject(signal, () => this.queueSync(), this);
         }
+        prompt.connectObject('reset', () => {
+            this._clearPickField();
+            this._clearUsernameFade();
+            this.queueSync();
+        }, this);
         prompt.connectObject('loading', (_prompt, loading) => {
             this._loading = loading;
             this.queueSync();
@@ -300,10 +351,11 @@ export class LoginScreen {
         this._focus = new BouncerFocus(dialog, () => {
             if (!this._enabled || this._signingIn || this._returning)
                 return [];
+            if (this._userTransition || this._pageSlide)
+                return [];
             if (this.page === 'users')
-                return [...dialog._userList._box.get_children(), dialog._notListedButton];
-            return this.page === 'bouncer' ? bouncerControls(prompt, this.backButton,
-                this._promptUsers.get(prompt._userWell.child)?.button, [session]) : [];
+                return [...this._pageItems(), ...this._pageArrows, dialog._notListedButton];
+            return this.page === 'bouncer' ? bouncerControls(prompt, this.backButton, null, [session]) : [];
         });
         this._focus.enable();
         this._powerSaver = new PowerSaverWatch(active => {
@@ -325,6 +377,333 @@ export class LoginScreen {
         this.sync();
         this._dressed = true;
         dialog.queue_relayout();
+    }
+
+    _setupUserGrid() {
+        const dialog = this.dialog;
+        const list = dialog._userList;
+        const selection = dialog._userSelectionBox;
+        const other = dialog._notListedButton;
+        this._selectionAlign = {x_align: selection.x_align, y_align: selection.y_align};
+        this._selectionMotion = {opacity: selection.opacity, translation_y: selection.translation_y,
+            offscreen_redirect: selection.offscreen_redirect};
+        this._bottomMotion = {opacity: dialog._bottomButtonGroup.opacity,
+            translation_y: dialog._bottomButtonGroup.translation_y};
+        this._otherIndex = selection.get_children().indexOf(other);
+        this._otherReactive = other.reactive;
+        this._stockBox = list._box;
+        this._stockListVisible = list.visible;
+        list.hide();
+        this._selection = new St.Widget({layout_manager: new UserSelectionLayout(this),
+            x_expand: true, y_expand: true});
+        this._gridViewport = new St.Widget({layout_manager: new Clutter.BinLayout(), clip_to_allocation: true});
+        this._grid = new St.Widget({layout_manager: new UserSelectionLayout(this, true), style: 'color: #fafafb;',
+            x_expand: true, y_expand: true, style_class: `${this._stockBox.style_class} andromeda-login-grid`});
+        for (const actor of [this._selection, this._gridViewport, this._grid])
+            actor.add_accessible_state(Atk.StateType.HORIZONTAL);
+        selection.add_child(this._selection);
+        selection.set({x_align: Clutter.ActorAlign.FILL, y_align: Clutter.ActorAlign.FILL,
+            offscreen_redirect: Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY});
+        this._selection.add_child(this._gridViewport);
+        this._gridViewport.add_child(this._grid);
+        selection.remove_child(other);
+        this._selection.add_child(other);
+
+        // AccountsService updates still enter through UserList.addUser/removeUser.
+        // The stock items, selection signal and timed login indicator stay intact.
+        for (const item of this._stockBox.get_children()) {
+            this._stockBox.remove_child(item);
+            this._grid.add_child(item);
+            this._dressItem(item);
+        }
+        list._box = this._grid;
+        const login = this;
+        for (const method of ['scrollToItem', 'jumpToItem']) {
+            this._patch(list, method, original => function (item) {
+                if (!login._enabled)
+                    return original.call(this, item);
+                if (login.page !== 'users')
+                    return;
+                if (login._gridDirty && login._grid.get_children().includes(item)) {
+                    login._syncPods();
+                    login._syncGrid();
+                }
+                const page = login._pages.findIndex(items => items.includes(item));
+                if (page >= 0 && page !== login._gridPage)
+                    login._changeGridPage(page, method === 'scrollToItem', item);
+            });
+        }
+        this._grid.connectObject('child-added', (_grid, item) => {
+            this._gridDirty = true;
+            item.hide();
+            this._dressItem(item);
+            this.queueSync();
+        }, 'child-removed', (_grid, item) => {
+            // The stock list destroys the item synchronously. Layout and motion
+            // callbacks may run before the idle repacks the remaining pages.
+            for (const page of this._pages) {
+                const index = page.indexOf(item);
+                if (index >= 0)
+                    page.splice(index, 1);
+            }
+            this._gridSlots?.delete(item);
+            this._gridDirty = true;
+            this.queueSync();
+        },
+        'notify::text-direction', () => this._syncGridPage(), this);
+        this._pages = [];
+        this._gridPage = 0;
+        this._pageDots = new St.BoxLayout({style_class: 'andromeda-login-page-dots'});
+        this._pageDots.add_accessible_state(Atk.StateType.HORIZONTAL);
+        this._selection.add_child(this._pageDots);
+        this._pageArrows = [-1, 1].map(direction => {
+            const button = new St.Button({style_class: 'andromeda-login-page-arrow',
+                accessible_name: direction < 0 ? 'Previous page of users' : 'Next page of users',
+                reactive: true, can_focus: true, visible: false,
+                child: new St.Icon({icon_size: 20, text_direction: Clutter.TextDirection.LTR})});
+            button.connect('clicked', () => this._changeGridPage(this._gridPage + direction));
+            this._selection.add_child(button);
+            return button;
+        });
+    }
+
+    _restoreUserGrid() {
+        const dialog = this.dialog;
+        const list = dialog._userList;
+        list._box = this._stockBox;
+        for (const item of this._grid.get_children()) {
+            this._grid.remove_child(item);
+            item.show();
+            this._stockBox.add_child(item);
+        }
+        list.visible = this._stockListVisible;
+        const other = dialog._notListedButton;
+        this._selection.remove_child(other);
+        dialog._userSelectionBox.insert_child_at_index(other, this._otherIndex);
+        other.reactive = this._otherReactive;
+        destroyFromStockParent(this._selection);
+        this._selection = this._grid = null;
+        dialog._userSelectionBox.set(this._selectionAlign);
+    }
+
+    get _severalUsers() {
+        return !this.dialog._disableUserList && this.dialog._userList.numItems() > 1;
+    }
+
+    _preselectedItem() {
+        const items = this._grid.get_children();
+        let latest = 0;
+        let preferred = items[0];
+        for (const item of items) {
+            const time = item.user.get_login_time?.() ?? 0;
+            if (time > latest) {
+                latest = time;
+                preferred = item;
+            }
+        }
+        return preferred;
+    }
+
+    _syncGrid() {
+        const items = this._grid.get_children();
+        const width = this._gridWidth ?? Main.layoutManager.primaryMonitor?.width ?? global.stage.width;
+        const columns = loginGridColumns(width, scale());
+        const oldItems = this._pages.flat();
+        if (!this._gridDirty && columns === this._gridColumns && items.length === oldItems.length &&
+            items.every((item, i) => item === oldItems[i]))
+            return;
+        const anchor = this._gridAnchor(new Set(items));
+        const {pages, page} = loginRepack(items, columns, this._gridPage, anchor);
+        this._gridDirty = false;
+        this._gridColumns = columns;
+        this._pages = pages;
+        this._gridPage = page;
+        this._finishPageSlide();
+        this._finishUsersFade();
+        this._syncGridPage();
+        const focus = global.stage.key_focus;
+        if (this.page === 'users' && (!focus || focus === global.stage))
+            this._pageItems()[0]?.grab_key_focus();
+        if (this.page === 'curtain' && !this._returning)
+            this._userBackdropChanged(this.dialog._disableUserList ? null : this._preselectedItem()?.user ?? null, 0);
+    }
+
+    _gridAnchor(children) {
+        const arriving = this._pageSlide?.item;
+        if (children.has(arriving))
+            return arriving;
+        const focus = global.stage.key_focus;
+        const oldPage = this._pageItems(this._gridPage, children);
+        return oldPage.includes(focus) ? focus : oldPage[0];
+    }
+
+    _pageItems(page = this._gridPage, children = new Set(this._grid.get_children())) {
+        return (this._pages[page] ?? []).filter(item => children.has(item));
+    }
+
+    _syncGridPage() {
+        const rtl = this._grid.get_text_direction() === Clutter.TextDirection.RTL;
+        const pages = this._pages;
+        for (const [direction, arrow] of this._pageArrows.entries()) {
+            arrow.visible = direction === 0 ? this._gridPage > 0 : this._gridPage + 1 < pages.length;
+            arrow.child.icon_name = (direction === 0) !== rtl
+                ? 'go-previous-symbolic' : 'go-next-symbolic';
+        }
+        this._pageDots.visible = pages.length > 1;
+        if (this._pageDots.get_n_children() !== pages.length) {
+            this._pageDots.destroy_all_children();
+            for (const _page of pages)
+                this._pageDots.add_child(new St.Widget({style_class: 'andromeda-login-page-dot'}));
+        }
+        for (const [i, dot] of this._pageDots.get_children().entries())
+            dot[i === this._gridPage ? 'add_style_class_name' : 'remove_style_class_name']('current');
+        const visible = new Set([...pages[this._gridPage] ?? [], ...pages[this._pageSlide?.from] ?? []]);
+        for (const item of this._grid.get_children())
+            item.visible = visible.has(item);
+        this._grid.queue_relayout();
+        this._prefetchGreeterScenes();
+    }
+
+    _allocateSelection(width, height) {
+        const s = scale();
+        const other = this.dialog._notListedButton;
+        const [, w] = other.get_preferred_width(52 * s);
+        allocate(other, Math.round((width - w) / 2), height - 100 * s, w, 52 * s);
+        allocate(this._gridViewport, 0, 0, width, height);
+        const bounds = this._gridBounds;
+        if (!bounds)
+            return;
+        const rtl = this._grid.get_text_direction() === Clutter.TextDirection.RTL;
+        const arrowSize = PAGE_ARROW_SIZE * s;
+        const arrowGap = PAGE_ARROW_GAP * s;
+        const arrowMargin = PAGE_ARROW_MARGIN * s;
+        for (const [i, arrow] of this._pageArrows.entries()) {
+            if (!arrow.visible)
+                continue;
+            const left = (i === 0) !== rtl;
+            const x = left ? Math.max(arrowMargin, bounds.x - arrowGap - arrowSize)
+                : Math.min(width - arrowMargin - arrowSize, bounds.x + bounds.width + arrowGap);
+            allocate(arrow, x, Math.round(bounds.y + (bounds.height - arrowSize) / 2), arrowSize, arrowSize);
+        }
+        if (this._pageDots.visible) {
+            const dots = this._pageDots.get_children();
+            const w = (16 * dots.length - 8) * s;
+            allocate(this._pageDots, Math.round((width - w) / 2), bounds.y + bounds.height + 24 * s, w, 8 * s);
+        }
+    }
+
+    _allocateGrid(width, height) {
+        const s = scale();
+        const rtl = this._grid.get_text_direction() === Clutter.TextDirection.RTL;
+        const itemWidth = (this._manyUsers ? 130 : 200) * s;
+        this._gridSlots = new Map();
+        this._gridBounds = null;
+        const itemsInOrder = this._grid.get_children();
+        const children = new Set(itemsInOrder);
+        const columns = loginGridColumns(width, s);
+        const repacked = columns !== this._gridColumns
+            ? loginRepack(itemsInOrder, columns, this._gridPage, this._gridAnchor(children)) : null;
+        const currentPage = repacked?.page ?? this._gridPage;
+        const pages = !repacked && this._pageSlide ? [currentPage, this._pageSlide.from] : [currentPage];
+        const translation = repacked ? this._grid.translation_x : 0;
+        for (const page of pages) {
+            const items = repacked ? repacked.pages[page] ?? [] : this._pageItems(page, children);
+            if (!items.length)
+                continue;
+            const extras = items.map(item => {
+                const indicator = item._timedLoginIndicator;
+                // Clutter includes the CSS margin in the preferred height.
+                return indicator.visible ? Math.ceil(indicator.get_preferred_height(itemWidth)[1]) : 0;
+            });
+            const heights = items.map((item, i) => Math.ceil(item.get_preferred_height(itemWidth)[1]) - extras[i]);
+            const {bounds, slots} = loginGridGeometry(heights, width, height, s, this._manyUsers, rtl, columns, extras);
+            if (page === currentPage)
+                this._gridBounds = bounds;
+            const offset = (page - currentPage) * width * (rtl ? -1 : 1);
+            for (const [i, item] of items.entries()) {
+                const slot = {...slots[i], x: Math.round(slots[i].x + offset - translation)};
+                this._gridSlots.set(item, slot);
+                allocateRect(item, slot);
+            }
+        }
+        if (repacked) {
+            // Sync settles the slide and switches visibility. Until then, keep
+            // outgoing items beyond the clip, even if the grid is still translating.
+            for (const item of children) {
+                if (item.visible && !this._gridSlots.has(item))
+                    allocate(item, Math.ceil(width - translation), 0, itemWidth, item.allocation.get_height());
+            }
+        }
+    }
+
+    _changeGridPage(page, animate = true, target = null) {
+        if (this.page !== 'users' || this._returning || this._userTransition || this._pageSlide ||
+            page === this._gridPage)
+            return false;
+        const items = this._pageItems(page);
+        if (!items.length)
+            return false;
+        const from = this._gridPage;
+        this._progress.remove_transition('value');
+        this._progress.value = 1;
+        this._gridPage = page;
+        const edge = page > from ? 0 : -1;
+        const item = items.includes(target) ? target : items.at(edge);
+        const rtl = this._grid.get_text_direction() === Clutter.TextDirection.RTL;
+        const offset = animate && this._gridWidth && motionEnabled()
+            ? loginGridSlideOffset(from, page, this._gridWidth, rtl) : 0;
+        if (offset) {
+            const slide = this._pageSlide = {from, item, edge};
+            this._grid.translation_x = offset;
+            this._syncGridPage();
+            this._afterPagePaint(() => easeActor(this._grid, {translation_x: 0, duration: 250,
+                onComplete: () => {
+                    if (this._pageSlide === slide)
+                        this._finishPageSlide();
+                }}, EMPHASIZED_DECELERATE));
+        } else {
+            this._syncGridPage();
+            item?.grab_key_focus();
+        }
+        return true;
+    }
+
+    _finishPageSlide() {
+        const slide = this._pageSlide;
+        if (!slide)
+            return;
+        this._pageSlide = null;
+        this._cancelPagePaint();
+        this._grid.remove_transition('translation-x');
+        this._grid.translation_x = 0;
+        this._syncGridPage();
+        const items = this._pageItems();
+        const item = items.includes(slide.item) ? slide.item : items.at(slide.edge);
+        item?.grab_key_focus();
+    }
+
+    _gridKey(key) {
+        if (key === Clutter.KEY_Page_Down || key === Clutter.KEY_Page_Up) {
+            this._changeGridPage(this._gridPage + (key === Clutter.KEY_Page_Down ? 1 : -1));
+            return true;
+        }
+        const direction = GRID_DIRECTIONS.get(key);
+        if (!direction)
+            return false;
+        const items = this._pageItems();
+        const index = items.indexOf(global.stage.key_focus);
+        if (index < 0)
+            return false;
+        const rtl = this._grid.get_text_direction() === Clutter.TextDirection.RTL;
+        const target = loginGridKeyTarget(this._pages, this._gridPage, index, this._gridColumns, direction, rtl);
+        if (target) {
+            const [page, next] = target;
+            if (page === this._gridPage)
+                items[next]?.grab_key_focus();
+            else
+                this._changeGridPage(page, true, this._pages[page][next]);
+        }
+        return true;
     }
 
     _moveA11y() {
@@ -397,20 +776,29 @@ export class LoginScreen {
         const {palette} = this.theme;
         const ink = bouncerInk(this._card, palette);
         prompt._chromeosInk = ink;
-        prompt.style = `color: ${ink.text};`;
-        prompt[palette.light && this._card._geometry ? 'add_style_class_name' : 'remove_style_class_name'](
-            'andromeda-bouncer-on-light');
-        for (const entry of [prompt._textEntry, prompt._passwordEntry])
-            entry.style = `color: ${ink.text}; background-color: ${greeterTint(ink.text)};`;
+        setStyle(prompt, `color: ${ink.text};`);
+        setClass(prompt, 'andromeda-bouncer-on-light', palette.light);
+        syncBouncerFieldInk(prompt, ink);
+        if (this._pickField) {
+            setStyle(this._pickField, prompt._passwordEntry.style);
+            if (this._pickField.style_class !== prompt._passwordEntry.style_class)
+                this._pickField.style_class = prompt._passwordEntry.style_class;
+        }
+        syncBouncerMessageInk(prompt);
         prompt._chromeosSyncSubmit();
     }
 
     get _wallpaperSettled() {
         const load = this._wallpaperLoad;
-        return !load || load.done || GLib.get_monotonic_time() >= load.image.revealAt;
+        const now = GLib.get_monotonic_time();
+        return (!load || load.done || now >= load.image.revealAt) &&
+            (this.dialog._userListLoaded || this.dialog._disableUserList || now >= this._sceneListDeadline) &&
+            (this._noBlur || this._sceneBlurEffects().every(effect => effect.sourceReady(null)) ||
+                now >= this._sceneListDeadline) &&
+            (!this._sceneChange || now >= this._sceneChange.revealAt);
     }
 
-    async _loadWallpaper(monitor, monitorScale) {
+    _loadWallpaper(monitor, monitorScale) {
         const previous = this._wallpaperLoad;
         const image = loadGreeterImage(this.theme.wallpaper, monitor, monitorScale, this);
         if (!image || (previous?.image === image && previous.scale === monitorScale))
@@ -418,16 +806,20 @@ export class LoginScreen {
         const load = this._wallpaperLoad = {image, scale: monitorScale, done: false};
         if (previous?.image !== image)
             releaseGreeterImage(previous?.image, this);
-        const decoded = await image.promise;
+        load.ready = this._finishWallpaperLoad(load, monitorScale);
+    }
+
+    async _finishWallpaperLoad(load, monitorScale) {
+        const decoded = await load.image.promise;
         if (!this._enabled || this._wallpaperLoad !== load)
             return;
         try {
             if (decoded)
                 this._uploadWallpaper(decoded, monitorScale);
             else
-                this._wallpaper = this._background.content = null;
+                this._setSharedWallpaper(null, null);
         } catch (error) {
-            this._wallpaper = this._background.content = null;
+            this._setSharedWallpaper(null, null);
             console.warn(`andromeda login wallpaper: ${error.message}`);
         }
         this._sampleArea = this._sampleWallpaper = null;
@@ -437,13 +829,19 @@ export class LoginScreen {
     }
 
     _uploadWallpaper(decoded, monitorScale) {
-        const {bytes, width, height, stride, alpha} = decoded;
-        const content = St.ImageContent.new_with_preferred_size(
-            Math.round(width / monitorScale), Math.round(height / monitorScale));
-        content.set_bytes(global.stage.context.get_backend().get_cogl_context(), bytes,
-            alpha ? Cogl.PixelFormat.RGBA_8888 : Cogl.PixelFormat.RGB_888, width, height, stride);
-        this._wallpaper = pixbufFromImage(decoded);
-        this._background.content = content;
+        this._setSharedWallpaper(this._wallpaperTexture(decoded, monitorScale), pixbufFromImage(decoded));
+    }
+
+    _wallpaperTexture(decoded, monitorScale, size = null) {
+        return greeterWallpaperTexture(decoded, monitorScale, size);
+    }
+
+    _setSharedWallpaper(content, pixbuf) {
+        this._sharedBackdrop = {content, pixbuf};
+        if (!this._scene?.source) {
+            this._wallpaper = pixbuf;
+            this._background.content = content;
+        }
     }
 
     _setupCurtain() {
@@ -462,21 +860,55 @@ export class LoginScreen {
         this._interface.connectObject('changed::clock-format', syncClock, this);
         syncClock();
         const size = () => {
-            sizeCurtain(this._curtain, Main.layoutManager.primaryMonitor, scale());
-            syncBouncerCard(this._card, Main.layoutManager.primaryMonitor, this._noBlur);
+            this._finishUsersFade();
+            this._finishPageSlide();
+            const {primaryMonitor} = Main.layoutManager;
+            sizeCurtain(this._curtain, primaryMonitor, scale());
+            syncBouncerCard(this._card, primaryMonitor, this._noBlur);
+            this._syncSceneBlur();
+            syncCurtainVeil(this._veil, this._sceneChange?.outgoingPalette ?? this.theme.palette, this._card._geometry);
+            // Let a sheet-to-card resize hand the banner back at its current opacity.
             this._syncPromptInk();
+            this._clearUsernameFade();
+            this._gridWidth = primaryMonitor?.width;
+            if (this._dressed)
+                this._syncGrid();
             this.queueSync();
         };
         const monitorsChanged = () => {
+            this._finishUsersFade();
             const {primaryMonitor, primaryIndex} = Main.layoutManager;
-            if (primaryMonitor)
-                this._loadWallpaper(primaryMonitor, global.display.get_monitor_scale(primaryIndex));
+            if (primaryMonitor) {
+                const monitorScale = global.display.get_monitor_scale(primaryIndex);
+                this._loadWallpaper(primaryMonitor, monitorScale);
+                const {width, height} = primaryMonitor;
+                const pixels = greeterScenePixelSize(primaryMonitor, monitorScale);
+                const logicalSizeChanged = width !== this._sceneSize?.width || height !== this._sceneSize?.height;
+                this._sceneSize = {width, height};
+                const decodeSizeChanged = this._scenes.resize(pixels.width, pixels.height);
+                if (logicalSizeChanged || decodeSizeChanged) {
+                    this._sceneResolution = (this._sceneResolution ?? 0) + 1;
+                    if (!this._signingIn)
+                        this._finishSceneChange();
+                    this._clearPreparedScene();
+                    this._sceneRequest = null;
+                    this._sceneReload = true;
+                }
+            }
             size();
         };
         Main.layoutManager.connectObject('monitors-changed', monitorsChanged, this);
         St.ThemeContext.get_for_stage(global.stage).connectObject('notify::scale-factor', size, this);
         monitorsChanged();
         this._progress = new St.Adjustment({actor: dialog, lower: 0, upper: 2, page_size: 1});
+        this._sheetTint = new St.Adjustment({actor: dialog, lower: 0, upper: 1, value: 1});
+        this._sheetDim = new St.Adjustment({actor: dialog, lower: 0, upper: 1});
+        for (const adjustment of [this._sheetTint, this._sheetDim]) {
+            adjustment.connectObject('notify::value', () => {
+                if (this._enabled && !this._signingIn)
+                    this._syncBackdrop();
+            }, this);
+        }
         this._progress.connectObject('notify::value', () => {
             this._syncProgress();
             if (this._progress.value === 0 || this._progress.value === 1)
@@ -487,14 +919,17 @@ export class LoginScreen {
             if (this._signingIn)
                 return Clutter.EVENT_STOP;
             const [, key] = this._keys.get_key();
+            if (key === Clutter.KEY_Escape) {
+                this.goBack();
+                return Clutter.EVENT_STOP;
+            }
             if (this.page === 'curtain') {
                 this.raiseCurtain();
                 return Clutter.EVENT_STOP;
             }
-            if (key === Clutter.KEY_Escape) {
-                this.showCurtain();
+            if (this._userTransition || this._pageSlide || this._returning ||
+                this.page === 'users' && this._gridKey(key))
                 return Clutter.EVENT_STOP;
-            }
             return Clutter.EVENT_PROPAGATE;
         });
         dialog.add_action_full('andromeda-curtain-keys', Clutter.EventPhase.CAPTURE, this._keys);
@@ -515,20 +950,42 @@ export class LoginScreen {
         this._swipe = new SwipeTracker.SwipeTracker(swipeActor, Clutter.Orientation.VERTICAL,
             Shell.ActionMode.LOGIN_SCREEN, {name: 'Andromeda login curtain'});
         this._swipe.connectObject('begin', tracker => {
-            this._progress.remove_transition('value');
             this._finishUsersFade();
+            if (this._signingIn)
+                return;
+            this._finishPageSlide();
+            this._clearUsernameFade();
+            this._cancelPagePaint();
+            this._progress.remove_transition('value');
             this._fromBouncer = this.page !== 'curtain';
             this.raiseCurtain(false);
+            if (this.page === 'bouncer' && !this._sheetBannerReady) {
+                this._afterPagePaint(() => {
+                    this._sheetBannerReady = true;
+                    this._syncBackdrop();
+                });
+            }
             tracker.confirmSwipe((Main.layoutManager.primaryMonitor?.height ?? global.stage.height) * 0.5,
                 [0, 1], this._progress.value, Math.round(this._progress.value));
         }, 'update', (_tracker, progress) => {
             this._progress.value = progress;
         }, 'end', (_tracker, duration, progress) => {
-            if (progress)
+            if (progress) {
+                this._focusRaisedGrid();
                 easeCurtain(this._progress, 1, duration);
-            else
+            } else {
                 this.showCurtain(true, duration);
+            }
         }, this);
+        this._gridSwipe = new SwipeTracker.SwipeTracker(dialog, Clutter.Orientation.HORIZONTAL,
+            Shell.ActionMode.LOGIN_SCREEN, {name: 'Andromeda login user pages', allowScroll: false});
+        this._gridSwipe.enabled = false;
+        this._gridSwipe.connectObject('begin', tracker => {
+            const page = this._gridPage;
+            const points = [page - 1, page, page + 1].filter(candidate => this._pages[candidate]?.length);
+            tracker.confirmSwipe((this._gridWidth || Main.layoutManager.primaryMonitor.width) * 0.5, points, page, page);
+        }, 'end', (_tracker, _duration, page) => this._changeGridPage(page), this);
+
         for (const name of ['_showUserList', '_hideUserListAskForUsernameAndBeginVerification',
             '_hideUserListAndBeginVerification', '_askForUsernameAndBeginVerification']) {
             this._patch(dialog, name, original => function (...args) {
@@ -538,35 +995,34 @@ export class LoginScreen {
                     login.queueSync();
                     return;
                 }
-                // Stock's Other user button retains a bound _hideUserListAsk...;
-                // its inner call still reaches this username method after dressing.
-                if (name === '_askForUsernameAndBeginVerification') {
-                    login._otherUser = true;
-                    login._otherUsername = '';
-                }
                 if (name === '_showUserList') {
                     login._finishUsersFade();
                     if (login.page === 'bouncer' && !login._signingIn) {
-                        if (this._userList.numItems() > 1)
+                        if (login._severalUsers)
                             login.showUsers();
                         else
                             login.showCurtain();
-                        return;
                     }
+                    return;
+                }
+                // The stock Other user button retains its bound outer method.
+                if (name === '_askForUsernameAndBeginVerification') {
+                    if (login._userTransition || login._pageSlide || login._signingIn)
+                        return;
+                    login._otherUser = true;
+                    login._otherUsername = '';
+                    login._selectedGridUser = null;
+                    if (login.page !== 'users')
+                        login._userBackdropChanged(null, SCENE_FADE_TIME, true);
                 }
                 return original.apply(this, args);
             });
         }
         this._patch(dialog, '_hideUserList', original => function (...args) {
-            if (!login._enabled || login.page !== 'users')
+            if (!login._enabled)
                 return original.apply(this, args);
-            this._userList.updateStyle(false);
-            if (login._switchingUsers) {
-                login._cancelPagePaint();
-                this._authPrompt.remove_transition('opacity');
-                this._userSelectionBox.remove_transition('opacity');
-                login._switchingUsers = false;
-            }
+            if (login.page !== 'users')
+                this._setUserListExpanded(false);
         });
         this._patch(dialog, '_loadUserList', original => function (...args) {
             const result = original.apply(this, args);
@@ -577,36 +1033,32 @@ export class LoginScreen {
         this._patch(dialog, '_onUserListActivated', original => function (item) {
             if (!login._enabled)
                 return original.call(this, item);
-            if (login._toBouncer || login._returning)
+            const fromUsers = login.page === 'users';
+            if (login._userTransition || login._pageSlide || login._returning || login._signingIn ||
+                fromUsers && !login._pageItems().includes(item))
                 return;
             login._otherUser = false;
             login._otherUsername = '';
-            const fromUsers = login.page === 'users';
-            login._cancelPagePaint();
-            if (login._switchingUsers) {
-                this._authPrompt.remove_transition('opacity');
-                this._userSelectionBox.remove_transition('opacity');
-                login._resetPrompt();
-                login._switchingUsers = false;
-            }
-            if (!fromUsers)
-                login.page = 'bouncer';
-            // Cloning either the hidden curtain list or the visible users page flashes at (0, 0).
+            // Preserve stock authentication and session selection; the grid owns its animation.
             this._user = item.user;
             this._updateSessions();
             this._updateCancelButton();
             this._conflictingSessionNotification?.destroy();
-            this._authPrompt._chromeosTitle.text = ENTER_PASSWORD;
-            this._beginVerificationForItem(item);
+            const prompt = this._authPrompt;
+            prompt.setUser(item.user);
+            login._showPickField();
+            prompt._chromeosTitle.text = ENTER_PASSWORD;
+            login._selectedGridUser = item.user.get_user_name();
             if (fromUsers)
-                login._showBouncerFromUsers();
+                login._showBouncerFromUsers(item);
+            else
+                login.page = 'bouncer';
+            this._beginVerificationForItem(item);
         });
         this._patch(dialog, '_showPrompt', original => function (...args) {
             if (!login._enabled)
                 return original.apply(this, args);
-            if (login._returning || login._switchingUsers)
-                return;
-            if (login._toBouncer)
+            if (login._returning || login._userTransition)
                 return;
             if (login.page === 'users') {
                 login._showBouncerFromUsers();
@@ -618,21 +1070,31 @@ export class LoginScreen {
             this._userSelectionBox.hide();
             const result = original.apply(this, args);
             this._authPrompt.remove_transition('opacity');
-            if (fromCurtain)
+            if (fromCurtain) {
+                login._userBackdropChanged(null, SCENE_FADE_TIME, true);
+                login._easeSheetBackdrop(true);
                 login._raiseAfterPaint();
-            else
+            } else {
                 login._syncProgress();
+            }
             return result;
+        });
+        this._patch(dialog, '_fadeInBannerView', original => function (...args) {
+            // The sheet owns the banner until it can fade after the first paint.
+            if (!login._enabled || login.page !== 'bouncer' ||
+                (!login._sheetBannerControlled && !this._authPrompt._chromeosInk?.sheet))
+                return original.apply(this, args);
+            login._syncBackdrop();
         });
         this._patch(dialog, 'cancel', original => function (...args) {
             if (!login._enabled)
                 return original.apply(this, args);
-            login.showCurtain();
+            login.goBack();
         });
         this._patch(dialog._authPrompt, '_handleCancel', original => function (...args) {
             if (!login._enabled)
                 return original.apply(this, args);
-            login.showCurtain();
+            login.goBack();
         });
         this._patch(dialog, 'activate', original => function (...args) {
             if (!login._enabled)
@@ -645,6 +1107,16 @@ export class LoginScreen {
             if (!login._enabled)
                 return original.call(this, serviceName);
             login.startSession(serviceName);
+        });
+        this._patch(dialog, '_findConflictingSession', original => function (sessionId) {
+            if (login._enabled) {
+                // Timed login and some authentication services have no AccountsService user on the prompt.
+                const uid = this._user?.get_uid?.();
+                login._sessionUid = validGreeterUid(uid) ? null
+                    : LoginManager.getLoginManager().listSessions()
+                        .then(sessions => sessions.find(([id]) => id === sessionId)?.[1]).catch(() => null);
+            }
+            return original.call(this, sessionId);
         });
         this._patch(dialog, '_loginScreenSessionActivated', original => function (...args) {
             if (!login._enabled)
@@ -669,21 +1141,45 @@ export class LoginScreen {
             this._resetPrompt();
         this._raisePending = false;
         this._raising = true;
-        this.page = 'bouncer';
         this._fromBouncer = false;
-        const first = !dialog._disableUserList && dialog._userList._box.get_first_child();
-        if (first)
-            dialog._onUserListActivated(first);
-        else
-            dialog._hideUserListAskForUsernameAndBeginVerification();
-        dialog._userSelectionBox.hide();
+        this._selectedGridUser = null;
+        const first = !dialog._disableUserList && this._preselectedItem();
+        let ready;
+        if (this._severalUsers) {
+            this._openGrid(first);
+            this._initialGridFocus = first;
+        } else {
+            this.page = 'bouncer';
+            this._easeSheetBackdrop(true);
+            if (first) {
+                dialog._onUserListActivated(first);
+                ready = this._userBackdropChanged(first.user, 0, true, true);
+            } else {
+                dialog._hideUserListAskForUsernameAndBeginVerification();
+            }
+            dialog._userSelectionBox.hide();
+        }
         this._raising = false;
-        if (animate)
-            this._raiseAfterPaint();
+        const reveal = () => {
+            if (animate)
+                this._raiseAfterPaint();
+            else
+                this._syncProgress();
+        };
+        if (ready && this._sceneChange) {
+            const generation = this._pagePaintGeneration;
+            void ready.then(() => {
+                if (this._enabled && generation === this._pagePaintGeneration && !this._signingIn)
+                    reveal();
+            });
+        } else {
+            reveal();
+        }
         this.queueSync();
     }
 
     _cancelPagePaint() {
+        this._pagePaintGeneration = (this._pagePaintGeneration ?? 0) + 1;
         if (this._pageIdle)
             GLib.source_remove(this._pageIdle);
         if (this._pagePaint)
@@ -691,11 +1187,16 @@ export class LoginScreen {
         this._pageIdle = this._pagePaint = 0;
     }
 
-    _afterPagePaint(start) {
+    _afterPagePaint(start, beforePaint = null) {
         this._cancelPagePaint();
-        this._pageIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+        const generation = this._pagePaintGeneration;
+        const priority = beforePaint ? GLib.PRIORITY_HIGH_IDLE : GLib.PRIORITY_DEFAULT_IDLE;
+        this._pageIdle = GLib.idle_add(priority, () => {
             this._pageIdle = 0;
+            beforePaint?.();
             this.sync();
+            if (generation !== this._pagePaintGeneration)
+                return GLib.SOURCE_REMOVE;
             this._pagePaint = global.stage.connect('after-paint', () => {
                 global.stage.disconnect(this._pagePaint);
                 this._pagePaint = 0;
@@ -710,20 +1211,33 @@ export class LoginScreen {
         this._fromBouncer = false;
         this._progress.remove_transition('value');
         this._progress.value = Math.max(this._progress.value, 1 / 255);
-        this.dialog._authPrompt.show();
-        this._afterPagePaint(() => easeCurtain(this._progress, 1, TO_BOUNCER_TIME));
+        if (this.page === 'bouncer')
+            this.dialog._authPrompt.show();
+        this._afterPagePaint(() => {
+            if (this.page === 'bouncer') {
+                this._sheetBannerReady = true;
+                this._syncBackdrop();
+            }
+            this._focusRaisedGrid();
+            easeCurtain(this._progress, 1, TO_BOUNCER_TIME);
+        });
+    }
+
+    _focusRaisedGrid() {
+        const item = this._initialGridFocus;
+        this._initialGridFocus = null;
+        if (this.page === 'users' && item) {
+            const items = this._pageItems();
+            (items.includes(item) ? item : items[0])?.grab_key_focus();
+        }
     }
 
     _resetPrompt() {
         // Reset/hide rebuilds the user widget and clears editable entries. Run only
         // after the outgoing content has finished painting, with IM-safe entries.
         this._returning = true;
-        this._clearPersonaOverlay();
+        this._clearUsernameFade();
         const prompt = this.dialog._authPrompt;
-        for (const well of [prompt._userWell, prompt._inputWell].filter(Boolean)) {
-            well.remove_all_transitions();
-            well.set({opacity: 255, translation_y: 0, translation_x: 0});
-        }
         const entries = [prompt._textEntry, prompt._passwordEntry].map(entry =>
             [entry.clutter_text, entry.clutter_text.editable]);
         for (const [text] of entries) {
@@ -732,12 +1246,15 @@ export class LoginScreen {
         }
         try {
             this.dialog._user = null;
+            this._otherUser = false;
+            this._otherUsername = '';
             prompt.reset();
             prompt.hide();
             if (this._returningUsers) {
                 this.dialog._userSelectionBox.hide();
                 this.dialog._userSelectionBox.set({opacity: 255, translation_y: 0});
                 this.dialog._bottomButtonGroup.set({visible: false, opacity: 255, translation_y: 0});
+                this.dialog._notListedButton.reactive = this._otherReactive;
                 this._returningUsers = false;
             }
         } finally {
@@ -754,23 +1271,39 @@ export class LoginScreen {
         if (animate && this.page === 'curtain' && this._returning)
             return;
         this._finishUsersFade();
+        if (this._signingIn)
+            return;
+        this._finishPageSlide();
+        this._clearUsernameFade();
         this._cancelPagePaint();
-        this._switchingUsers = false;
+        this._hideBanner();
         this._progress.remove_transition('value');
         this._returningUsers = this.page === 'users';
+        if (this._returningUsers)
+            this._easeSheetBackdrop(false);
         this.page = 'curtain';
+        this._initialGridFocus = null;
+        this._selectedGridUser = null;
+        this._gridSwipe.enabled = false;
+        this._userBackdropChanged(this.dialog._disableUserList ? null : this._preselectedItem()?.user ?? null,
+            animate ? SCENE_FADE_TIME : 0);
         this._raisePending = false;
         this._fromBouncer = true;
         const dialog = this.dialog;
         dialog._userSelectionBox.remove_transition('opacity');
         dialog._userSelectionBox.visible = this._returningUsers;
+        if (this._returningUsers)
+            dialog._notListedButton.reactive = false;
         dialog._authPrompt.remove_transition('opacity');
         dialog._authMenuButton._menu.close({animate: false});
         dialog.grab_key_focus();
         this._returning = true;
         const done = () => {
-            if (this._enabled && this.page === 'curtain')
+            if (this._enabled && this.page === 'curtain') {
                 this._resetPrompt();
+                this._applyBouncerPalette(this._devicePalette);
+                this._easeSheetBackdrop(true);
+            }
             this._syncProgress();
         };
         if (animate) {
@@ -791,88 +1324,631 @@ export class LoginScreen {
         this.queueSync();
     }
 
+    _openGrid(focus = null) {
+        this.page = 'users';
+        this._easeSheetBackdrop(false);
+        this._syncGrid();
+        const page = focus ? this._pages.findIndex(items => items.includes(focus)) : -1;
+        if (page >= 0)
+            this._gridPage = page;
+        this._syncGridPage();
+        for (const actor of [this.backButton, this.signInButton, this._card])
+            actor.hide();
+        this.dialog._setUserListExpanded(true);
+        this.dialog._notListedButton.show();
+        const items = this._pageItems();
+        (items.includes(focus) ? focus : items[0])?.grab_key_focus();
+        this._syncProgress();
+    }
+
     showUsers() {
-        if (this._signingIn || this.dialog._disableUserList)
+        if (this._signingIn || !this._severalUsers)
             return;
         this._finishUsersFade();
+        if (this._signingIn)
+            return;
+        this._finishPageSlide();
         this._cancelPagePaint();
-        if (this._returning)
-            this._resetPrompt();
-        this._switchingUsers = true;
-        this.page = 'users';
-        const dialog = this.dialog;
-        dialog._authPrompt.remove_transition('opacity');
-        dialog._authMenuButton._menu.close({animate: false});
+        this._resetPrompt();
+        this.dialog._authMenuButton._menu.close({animate: false});
+        this._hideBanner();
+        this._applyBouncerPalette(this._devicePalette);
+        this._selectedGridUser = null;
         this._progress.remove_transition('value');
         this._progress.value = 1;
-        this._syncProgress();
-        dialog._ensureUserListLoaded();
-        dialog._setUserListExpanded(true);
-        dialog._notListedButton.show();
-        const selection = dialog._userSelectionBox;
-        selection.remove_transition('opacity');
-        selection.opacity = 1;
-        this._afterPagePaint(() => {
-            easeActor(selection, {opacity: 255, duration: 150}, STANDARD_DECELERATE);
-            easeActor(dialog._authPrompt, {opacity: 0, duration: 150,
-                onComplete: () => {
-                    if (!this._enabled || this.page !== 'users')
-                        return;
-                    this._resetPrompt();
-                    this._switchingUsers = false;
-                    dialog._showUserList();
-                    this.queueSync();
-                }}, STANDARD_ACCELERATE);
-            dialog._userList.grab_key_focus();
-        });
+        this._openGrid();
         this.queueSync();
     }
 
-    _showBouncerFromUsers() {
+    goBack() {
+        if (this.page === 'curtain' || this._signingIn ||
+            this.dialog._authPrompt.verificationStatus === AuthPromptStatus.VERIFICATION_SUCCEEDED)
+            return;
+        this._finishUsersFade();
+        if (this._signingIn)
+            return;
+        const several = this._severalUsers;
+        let item, page = -1;
+        if (this.page === 'bouncer' && several && this._selectedGridUser) {
+            this._syncGrid();
+            item = this.dialog._userList.getItemFromUserName(this._selectedGridUser);
+            page = this._pages.findIndex(items => items.includes(item));
+        }
+        const target = loginBackTarget(this.page, several, page >= 0);
+        if (target === 'curtain') {
+            this.showCurtain();
+        } else {
+            if (target === 'reverse') {
+                this._gridPage = page;
+                this._syncGridPage();
+            }
+            this.dialog._authMenuButton._menu.close({animate: false});
+            this._startUserTransition(target === 'reverse' ? item : null, true);
+        }
+    }
+
+    _showBouncerFromUsers(item = null) {
+        this._finishPageSlide();
+        this._startUserTransition(item, false);
+    }
+
+    _showPickField() {
+        this._clearPickField();
+        const prompt = this.dialog._authPrompt;
+        if ([prompt._entryArea, prompt._authButton, prompt._authList, prompt._webLoginDialog].some(actor => actor.visible))
+            return;
+        // AuthPrompt shows the real entry when PAM asks a question or offers
+        // preemptive input. Only the empty field and eye paint before then.
+        const entry = prompt._passwordEntry;
+        const eye = entry.get_secondary_icon();
+        const field = this._pickField = stable(new St.Widget({style_class: entry.style_class, style: entry.style,
+            x_expand: true, y_expand: true, layout_manager: new Clutter.BinLayout()}));
+        if (eye) {
+            field.add_child(new St.Icon({gicon: eye.gicon, style_class: eye.style_class, icon_size: eye.icon_size,
+                x_expand: true, y_expand: true, x_align: Clutter.ActorAlign.END, y_align: Clutter.ActorAlign.CENTER}));
+        }
+        prompt._mainBox.insert_child_below(field, prompt._entryArea);
+    }
+
+    _clearPickField() {
+        const field = this._pickField;
+        if (!field)
+            return;
+        this._pickField = null;
+        destroyFromStockParent(field);
+    }
+
+    _userThemesAllowed() {
+        return !this.dialog._disableUserList && userGreeterAllowed(this._loginSettings);
+    }
+
+    _greeterUid(user) {
+        return greeterSceneUid(user, this._userThemesAllowed());
+    }
+
+    _prefetchGreeterScenes() {
+        if (!this._scenes || !this._enabled || this._signingIn)
+            return;
+        const page = this.page === 'users' && !this._pageSlide ? this._pageItems() : [];
+        const allowed = this._userThemesAllowed();
+        const uid = item => greeterSceneUid(item?.user, allowed);
+        const preselected = uid(this._preselectedItem());
+        const current = this._scene?.uid ?? null;
+        const uids = page.map(uid);
+        const priority = [this._sceneFocusItem, global.stage.key_focus].map(uid)
+            .find(candidate => candidate !== null && candidate !== current && uids.includes(candidate));
+        const recent = uids.includes(this._lastPickedUid) && this._lastPickedUid !== current ? this._lastPickedUid : null;
+        this._scenes.prefetch(preselected, uids, current, priority ?? recent);
+        if (!page.length || this._userTransition || this._sceneChange)
+            return;
+        const warm = priority ?? recent ?? uids.find(candidate => candidate !== null && candidate !== current);
+        if (warm !== undefined && this._scenes.lookup(warm) !== undefined)
+            this._warmGreeterScene(warm, this._scenes.lookup(warm));
+        else if (this._preparedScene?.uid !== warm)
+            this._clearPreparedScene();
+    }
+
+    _userBackdropChanged(user, duration, bouncer = false, raising = false) {
+        if (!this._scenes)
+            return;
+        const uid = this._greeterUid(user);
+        const apply = change => {
+            if (raising)
+                this._pickedShared = uid !== null && !change.scene;
+            const palette = bouncer
+                ? (change ? change.scene : this._scene)?.palette ?? this._devicePalette
+                : this.theme.palette;
+            if (change?.fade) {
+                this._stageSceneVeil(change, this.theme.palette, palette);
+                if (bouncer && this.page === 'bouncer' && !this._card._geometry &&
+                    this.theme.palette.light !== palette.light) {
+                    this._finishPanelInk();
+                    this._holdPanelInk = change.holdPanelInk = true;
+                }
+            }
+            if (bouncer)
+                this._applyBouncerPalette(palette);
+            if (change)
+                this._startSceneFade(change, motionEnabled() ? duration || 100 : 100);
+        };
+        const pending = this._prepareSceneChange(uid, {
+            replace: raising, grace: raising ? SCENE_NAVIGATION_GRACE : 0,
+        });
+        if (pending?.prepared)
+            apply(pending);
+        else if (pending)
+            return pending.ready.then(() => {
+                if (this._sceneChange === pending)
+                    apply(pending);
+            });
+        else
+            apply(null);
+    }
+
+    _prepareSceneChange(uid, {replace = false, grace = 0} = {}) {
+        const request = this._scenes.select(uid);
+        if (this._sceneRequest === request && !replace && (uid !== null || this._sceneChange || !this._scene))
+            return this._sceneChange;
+        this._finishSceneChange();
+        this._sceneRequest = request;
+        const change = this._sceneChange = {request, scene: null, mix: 0,
+            revealAt: GLib.get_monotonic_time() + (grace || SCENE_COVER_GRACE) * 1000};
+        const decoded = this._scenes.lookup(uid);
+        const warm = uid === null ? null : this._warmGreeterScene(uid, decoded === undefined ? request.ready : decoded);
+        change.warm = warm;
+        if (this._sceneReadyAtPaint(change)) {
+            change.ready = Promise.resolve();
+        } else {
+            change.ready = new Promise(resolve => {
+                change.finishWait = () => {
+                    if (change.timeout)
+                        GLib.source_remove(change.timeout);
+                    change.timeout = 0;
+                    change.finishWait = null;
+                    resolve();
+                };
+                if (grace) {
+                    change.timeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, grace, () => {
+                        change.timeout = 0;
+                        this._sceneReadyAtPaint(change, true);
+                        return GLib.SOURCE_REMOVE;
+                    });
+                }
+            });
+            void Promise.resolve(warm?.ready).then(() => {
+                if (this._sceneChange === change)
+                    this._sceneReadyAtPaint(change);
+            });
+        }
+        return change;
+    }
+
+    _warmGreeterScene(uid, theme) {
+        if (this._preparedScene?.uid === uid)
+            return this._preparedScene;
+        this._clearPreparedScene();
+        const warm = this._preparedScene = {uid};
+        if (this._scene?.uid === uid && this._scene.resolution === this._sceneResolution) {
+            warm.scene = this._scene;
+            warm.prepared = true;
+            return warm;
+        }
+        const current = () => this._enabled && this._preparedScene === warm && this._userThemesAllowed();
+        warm.ready = (async () => {
+            const artwork = await theme;
+            if (!current() || !artwork)
+                return;
+            if (artwork.sameAsShared) {
+                if (!this._sharedBackdrop?.content)
+                    await this._wallpaperLoad?.ready;
+                if (current() && this._sharedBackdrop?.content)
+                    warm.scene = {uid, palette: artwork.palette, resolution: this._sceneResolution, source: null};
+                return;
+            }
+            if (this._scene?.source?.identity === artwork.identity && this._scene.resolution === this._sceneResolution) {
+                warm.scene = {...this._scene, uid, palette: artwork.palette};
+                return;
+            }
+            if (!await this._waitForScenePaint(warm) || !current())
+                return;
+            // Upload between frames. Prepare the blur in a separate idle.
+            const content = this._wallpaperTexture(artwork.image, null, this._sceneSize);
+            const source = {file: artwork.cover, identity: artwork.identity, content};
+            warm.source = source;
+            this._syncSceneBlur();
+            const ready = this._noBlur || (await Promise.all(this._sceneBlurEffects()
+                .map(effect => effect.whenSourceReady(source)))).every(Boolean);
+            if (ready && current())
+                warm.scene = {uid, palette: artwork.palette, pixbuf: pixbufFromImage(artwork.image),
+                    resolution: this._sceneResolution, source};
+        })().catch(error => {
+            if (current())
+                console.warn(`andromeda login wallpaper: ${error.message}`);
+        }).finally(() => {
+            warm.prepared = true;
+        });
+        return warm;
+    }
+
+    _clearPreparedScene() {
+        const warm = this._preparedScene;
+        if (!warm)
+            return;
+        this._preparedScene = null;
+        warm.finishPaint?.(false);
+        this._syncSceneBlur();
+    }
+
+    _sceneReadyAtPaint(change, fallback = false) {
+        if (change.prepared)
+            return true;
+        const warm = change.warm;
+        if (warm && !warm.prepared && !fallback)
+            return false;
+        let scene = this._userThemesAllowed() && warm?.prepared ? warm.scene ?? null : null;
+        const blurReady = source => this._noBlur || this._sceneBlurEffects().every(effect => effect.sourceReady(source));
+        if (scene?.source && !blurReady(scene.source)) {
+            if (!fallback)
+                return false;
+            scene = null;
+        }
+        const source = scene?.source ?? null;
+        const content = source?.content ?? this._sharedBackdrop?.content ?? null;
+        // The shared wallpaper can take over immediately while its blur is pending.
+        const fade = content !== this._background.content && (source !== null || blurReady(null));
+        Object.assign(change, {scene, prepared: true, fade});
+        change.finishWait?.();
+        return true;
+    }
+
+    _stageSceneVeil(change, from, to) {
+        change.outgoingPalette = from;
+        change.incomingPalette = to;
+        syncCurtainVeil(this._incomingVeil, to, this._card._geometry);
+    }
+
+    _syncSceneBlur() {
+        const source = this._scene?.source ?? null;
+        const incoming = this._sceneChange?.fade ? this._sceneChange.scene?.source ?? null : undefined;
+        const standby = this._preparedScene?.source;
+        const prepared = standby ? [null, standby] : [null];
+        for (const effect of this._sceneBlurEffects())
+            effect.setSources(source, incoming, prepared);
+    }
+
+    _waitForScenePaint(change) {
+        return new Promise(resolve => {
+            const paint = global.stage.connect('after-paint', () => change.finishPaint(true));
+            change.finishPaint = painted => {
+                global.stage.disconnect(paint);
+                change.finishPaint = null;
+                resolve(painted);
+            };
+            global.stage.queue_redraw();
+        });
+    }
+
+    _sceneBlurEffects() {
+        return [this._scrim, this._card].map(actor => actor.get_effect('chromeos-blur')).filter(Boolean);
+    }
+
+    _startSceneFade(change, duration) {
+        if (this._sceneChange !== change || change.started)
+            return;
+        if (!change.prepared) {
+            this._finishSceneChange(false);
+            return;
+        }
+        change.started = true;
+        if (!change.fade) {
+            this._finishSceneChange();
+            return;
+        }
+        this._incomingBackground.content = change.scene?.source?.content ?? this._sharedBackdrop?.content ?? null;
+        setStyle(this._incomingBackground, this._incomingBackground.content ? '' : 'background-color: black;');
+        this._syncSceneBlur();
+        this.dialog.queue_relayout();
+        const timeline = change.timeline = new Clutter.Timeline({actor: global.stage,
+            duration: adjustAnimationTime(motionTime(duration), {animationRequired: true})});
+        setTimelineBezier(timeline, ...EMPHASIZED_DECELERATE);
+        timeline.connectObject('new-frame', () => {
+            change.mix = timeline.get_progress();
+            this._incomingBackground.opacity = Math.round(change.mix * 255);
+            for (const effect of this._sceneBlurEffects())
+                effect.mix = change.mix;
+            this._syncBackdrop();
+        }, 'completed', () => this._finishSceneChange(), this);
+        timeline.start();
+    }
+
+    _finishSceneChange(commit = this._sceneChange?.started, dying = false) {
+        const change = this._sceneChange;
+        if (!change)
+            return;
+        this._sceneChange = null;
+        change.finishWait?.();
+        change.timeline?.disconnectObject(this);
+        change.timeline?.stop();
+        if (dying)
+            return;
+        if (commit)
+            this._scene = change.scene;
+        const source = this._scene?.source ?? null;
+        this._background.content = source?.content ?? this._sharedBackdrop?.content ?? null;
+        this._wallpaper = source ? this._scene.pixbuf : this._sharedBackdrop?.pixbuf;
+        this._incomingBackground.opacity = this._incomingVeil.opacity = 0;
+        this._incomingBackground.content = null;
+        this._syncSceneBlur();
+        syncCurtainVeil(this._veil, this.theme.palette, this._card._geometry);
+        if (change.holdPanelInk)
+            this._finishPanelInk(true);
+        this.dialog.queue_relayout();
+        this._prefetchGreeterScenes();
+        this.queueSync();
+    }
+
+    _applyBouncerPalette(palette) {
+        if (!palette || this.theme.palette === palette)
+            return;
+        this.theme.palette = palette;
+        setStyle(this._card, bouncerCardStyle(palette, this.theme.blur));
+        if (!this._sceneChange?.outgoingPalette)
+            syncCurtainVeil(this._veil, palette, this._card._geometry);
+        this._syncPromptInk();
+        syncBouncerActions(this.dialog._authPrompt, this.backButton, this.signInButton, palette);
+        this._dressPromptUser();
+        this._syncSceneInk();
+    }
+
+    _syncSceneInk() {
+        if (!this._devicePalette)
+            return;
+        const ink = this.dialog._authPrompt._chromeosInk;
+        const bouncer = this.page === 'bouncer' || this._userTransition?.reverse || this._returning && !this._returningUsers;
+        const sheet = !!(bouncer && ink?.sheet);
+        if (!this._holdPanelInk) {
+            setClass(Main.panel, PANEL_LIGHT, sheet);
+            this._panelInkLight = sheet;
+        }
+        setStyle(this.dialog._bottomButtonGroup, `color: ${sheet ? ink.text : this._devicePalette.onPill};`);
+    }
+
+    _finishPanelInk(afterPaint = false, dying = false) {
+        if (this._panelInkPaint)
+            global.stage.disconnect(this._panelInkPaint);
+        this._panelInkPaint = 0;
+        if (afterPaint && this._holdPanelInk) {
+            this._panelInkPaint = global.stage.connect('after-paint', () => this._finishPanelInk());
+            global.stage.queue_redraw();
+            return;
+        }
+        this._holdPanelInk = false;
+        if (!dying) {
+            for (const actor of this._panelContrast ?? [])
+                actor.opacity = 0;
+        }
+        if (this._enabled)
+            this._syncSceneInk();
+    }
+
+    _syncPanelContrast() {
+        if (!this._holdPanelInk || !this._panelContrast)
+            return;
+        const tint = Math.min(1, (this._veil.opacity + this._incomingVeil.opacity) / 255);
+        // Preserve contrast for the old ink until the panel can restyle after the fade.
+        this._panelContrast[0].opacity = this._panelInkLight ? 0 : Math.round(153 * tint);
+        this._panelContrast[1].opacity = this._panelInkLight ? Math.round(128 * (1 - tint)) : 0;
+    }
+
+    _startUserTransition(item, reverse) {
         this._cancelPagePaint();
-        this._switchingUsers = false;
+        this._clearUsernameFade();
+        this._finishPanelInk();
+        this._holdPanelInk = !this._card._geometry;
         this._progress.remove_transition('value');
+        this._easeSheetBackdrop(reverse);
         this._progress.value = 1;
-        this.page = 'bouncer';
-        this._toBouncer = true;
         const dialog = this.dialog;
         const prompt = dialog._authPrompt;
         const selection = dialog._userSelectionBox;
+        const bouncerActors = [prompt, this.backButton, this.signInButton, this._card];
+        const animated = motionEnabled();
+        const transition = this._userTransition = {item, reverse, bouncerActors, faded: []};
+        this.page = reverse ? 'users' : 'bouncer';
         dialog._notListedButton.reactive = false;
-        for (const actor of [prompt, this.backButton, this.signInButton, selection, dialog._bottomButtonGroup])
+        for (const actor of [...bouncerActors, selection]) {
             actor.remove_transition('opacity');
-        this.backButton.opacity = this.signInButton.opacity = 1;
-        if (!prompt.visible) {
-            prompt.opacity = 1;
-            prompt.show();
+            actor.translation_y = 0;
         }
-        dialog._fadeInBannerView();
-        this._afterPagePaint(() => {
-            easeActor(prompt, {opacity: 255, duration: 150}, STANDARD_DECELERATE);
-            easeActor(this.backButton, {opacity: 255, duration: 150}, STANDARD_DECELERATE);
-            easeActor(this.signInButton, {opacity: 255, duration: 150}, STANDARD_DECELERATE);
-            easeActor(selection, {opacity: 0, duration: 150,
-                onComplete: () => this._finishUsersFade()}, STANDARD_ACCELERATE);
-            easeActor(dialog._bottomButtonGroup, {opacity: 255, duration: 150}, STANDARD_DECELERATE);
-        });
-        this.queueSync();
+        selection.opacity = reverse ? 0 : 255;
+        selection.show();
+        for (const actor of bouncerActors)
+            actor.opacity = reverse ? 255 : 0;
+        const user = reverse ? this._preselectedItem()?.user : item?.user;
+        const uid = this._scenes ? this._greeterUid(user) : null;
+        if (!reverse) {
+            this._lastPickedUid = uid;
+            this._pickedShared = false;
+        }
+        const change = transition.sceneChange = this._scenes ? this._prepareSceneChange(uid, {
+            replace: true, grace: reverse ? SCENE_NAVIGATION_GRACE : 0,
+        }) : null;
+        const stage = (fallback = false) => {
+            if (!change || transition.staged || this._sceneChange !== change ||
+                !this._sceneReadyAtPaint(change, fallback))
+                return;
+            transition.staged = true;
+            if (!reverse) {
+                this._pickedShared = uid !== null && !change.scene;
+                const palette = change.scene?.palette ?? this._devicePalette;
+                if (change.fade)
+                    this._stageSceneVeil(change, this.theme.palette, palette);
+                this._applyBouncerPalette(palette);
+            } else if (change.fade) {
+                this._stageSceneVeil(change, this.theme.palette, this._devicePalette);
+            }
+        };
+        const warmUp = () => {
+            stage();
+            prompt.show();
+            if (reverse)
+                this._hideBanner();
+            else
+                dialog._fadeInBannerView();
+            this._syncSceneInk();
+            this._syncBackdrop();
+            this._afterPagePaint(() => {
+                if (this._userTransition !== transition)
+                    return;
+                if (!reverse) {
+                    stage(true); // Freeze the choice at the first painted frame.
+                    if (!transition.staged)
+                        this._pickedShared = uid !== null;
+                }
+                transition.running = true;
+                this._drainPendingSession();
+                if (this._signingIn)
+                    return;
+                prompt._chromeosDeferSubmitStyle = true;
+                const gridAvatar = this._items.has(item) ? item._userWidget._avatar : null;
+                const bouncerAvatar = prompt._userWell.child?._avatar;
+                const glide = animated && gridAvatar?.mapped && bouncerAvatar?.mapped;
+                const duration = animated ? (glide || change?.fade ? SCENE_FADE_TIME : 150) : 100;
+                if (change)
+                    this._startSceneFade(change, duration);
+                if (glide) {
+                    this._glideUser(transition, gridAvatar, bouncerAvatar);
+                } else {
+                    this._startSheetFade(reverse, duration);
+                    for (const actor of bouncerActors)
+                        easeActor(actor, {opacity: reverse ? 0 : 255, duration, animationRequired: true},
+                            STANDARD_DECELERATE);
+                    easeActor(selection, {opacity: reverse ? 255 : 0, duration, animationRequired: true,
+                        onComplete: () => {
+                            if (this._userTransition === transition)
+                                this._finishUsersFade();
+                        }}, STANDARD_ACCELERATE);
+                }
+            }, stage);
+        };
+        if (reverse && change && !change.prepared) {
+            void change.ready.then(() => {
+                if (this._userTransition === transition)
+                    warmUp();
+            });
+        } else {
+            warmUp();
+        }
     }
 
-    _finishUsersFade() {
-        if (!this._toBouncer)
-            return;
-        this._toBouncer = false;
-        this._cancelPagePaint(); // A swipe can end the fade before its first frame starts it.
+    _glideUser(transition, gridAvatar, bouncerAvatar) {
+        const {reverse} = transition;
+        const duration = SCENE_FADE_TIME;
+        this._startSheetFade(reverse, duration);
         const dialog = this.dialog;
+        const prompt = dialog._authPrompt;
         const selection = dialog._userSelectionBox;
-        for (const actor of [dialog._authPrompt, this.backButton, this.signInButton, selection, dialog._bottomButtonGroup])
-            actor.remove_transition('opacity');
-        selection.hide();
-        dialog._bottomButtonGroup.show();
-        selection.opacity = dialog._bottomButtonGroup.opacity = 255;
-        dialog._notListedButton.reactive = true;
+        const source = reverse ? bouncerAvatar : gridAvatar;
+        const target = reverse ? gridAvatar : bouncerAvatar;
+        const from = loginRect(source, dialog);
+        const to = loginRect(target, dialog);
+        const clone = new Clutter.Clone({source});
+        Object.assign(transition, {clone, from, to, target});
+        dialog.insert_child_below(clone, this.backButton);
+        const controls = [prompt._inputWell, prompt._userWell.child._label,
+            this.backButton, this.signInButton, this._card];
+        for (const actor of [source, target, ...controls])
+            transition.faded.push([actor, actor.opacity]);
+        source.opacity = target.opacity = 0;
+        prompt.opacity = 255;
+        for (const actor of controls) {
+            actor.opacity = reverse ? 255 : 0;
+            easeActor(actor, {opacity: reverse ? 0 : 255, duration: 150, delay: reverse ? 30 : 120},
+                STANDARD_DECELERATE);
+        }
+        easeActor(selection, {opacity: reverse ? 255 : 0, duration: 120, delay: reverse ? 180 : 0},
+            STANDARD_ACCELERATE);
+        // The clone starts in the source's local slot, so a common interpolation
+        // of position and scale keeps all four edges between the two endpoints.
+        const timeline = transition.timeline = new Clutter.Timeline({actor: global.stage,
+            duration: adjustAnimationTime(motionTime(duration))});
+        setTimelineBezier(timeline, ...EMPHASIZED_DECELERATE);
+        timeline.connectObject('new-frame', () => {
+            const p = timeline.get_progress();
+            clone.set({translation_x: p * (to.x - from.x), translation_y: p * (to.y - from.y),
+                scale_x: 1 + p * (to.width / from.width - 1), scale_y: 1 + p * (to.height / from.height - 1)});
+        }, 'completed', () => {
+            if (this._userTransition === transition)
+                this._finishUsersFade();
+        }, this);
+        timeline.start();
+    }
+
+    _finishUsersFade(settle = true) {
+        const transition = this._userTransition;
+        if (!transition)
+            return;
+        this._userTransition = null;
+        this._cancelPagePaint();
+        const change = transition.sceneChange;
+        if (change && this._sceneChange === change) {
+            if (settle && !transition.staged) {
+                this._sceneReadyAtPaint(change, true);
+                if (!transition.reverse) {
+                    this._applyBouncerPalette(change.scene?.palette ?? this._devicePalette);
+                    this._pickedShared = change.request.uid !== null && !change.scene;
+                }
+            }
+            this._finishSceneChange(settle && change.prepared);
+        }
+        transition.timeline?.disconnectObject(this);
+        transition.timeline?.stop();
+        if (!isDisposed(transition.clone)) {
+            transition.clone.source = null;
+            destroyFromStockParent(transition.clone);
+        }
+        const dialog = this.dialog;
+        const prompt = dialog._authPrompt;
+        prompt._chromeosDeferSubmitStyle = false;
+        prompt._chromeosSyncSubmit?.();
+        const selection = dialog._userSelectionBox;
+        for (const [actor, opacity] of transition.faded) {
+            if (!isDisposed(actor)) {
+                actor.remove_transition('opacity');
+                actor.opacity = opacity;
+            }
+        }
+        for (const actor of [...transition.bouncerActors, selection]) {
+            if (!isDisposed(actor)) {
+                actor.remove_transition('opacity');
+                actor.opacity = 255;
+            }
+        }
+        dialog._notListedButton.reactive = this._otherReactive;
+        if (!settle) {
+            this._finishPanelInk();
+            return;
+        }
+        if (transition.reverse) {
+            this._resetPrompt();
+            this._applyBouncerPalette(this._devicePalette);
+            this._selectedGridUser = null;
+            const item = this._items.has(transition.item) ? transition.item : null;
+            this._openGrid(item);
+        } else {
+            this._sheetBannerReady = true;
+            this._easeSheetBackdrop(true);
+            selection.hide();
+            dialog._bottomButtonGroup.show();
+            if (dialog._authPrompt._entry.reactive)
+                dialog._authPrompt._entry.grab_key_focus();
+        }
+        this._syncSceneInk();
         this._syncProgress();
+        this._finishPanelInk(true);
+        this._prefetchGreeterScenes();
         this.queueSync();
+        this._drainPendingSession();
     }
 
     _syncProgress() {
@@ -881,13 +1957,15 @@ export class LoginScreen {
         const state = curtainProgress(this._progress.value, this._fromBouncer, scale());
         this._curtain.large.set({opacity: state.clockOpacity, translation_y: state.clockTranslation});
         this._curtain.lockIcon.opacity = state.clockOpacity;
-        for (const actor of [this.dialog._authPrompt, this.backButton, this.signInButton, this._card].filter(Boolean))
-            actor.set({opacity: state.opacity, translation_y: state.translation});
-        if (this._returningUsers) {
+        if (!this._userTransition) {
+            for (const actor of [this.dialog._authPrompt, this.backButton, this.signInButton, this._card].filter(Boolean))
+                actor.set({opacity: state.opacity, translation_y: state.translation});
+        }
+        if (this._returningUsers || this.page === 'users' && !this._userTransition) {
             for (const actor of [this.dialog._userSelectionBox, this.dialog._bottomButtonGroup])
                 actor.set({opacity: state.opacity, translation_y: state.translation});
         }
-        if (this.page === 'bouncer' && !this._toBouncer)
+        if (this.page === 'bouncer' && !this._userTransition)
             this.dialog._bottomButtonGroup.set({opacity: state.opacity, translation_y: state.translation});
         this._syncBackdrop();
     }
@@ -896,20 +1974,145 @@ export class LoginScreen {
         return this._powerSaving || !this.theme.blur;
     }
 
+    _startSheetFade(reverse, duration) {
+        this._sheetBannerReady = !reverse;
+        this._easeSheetBackdrop(!reverse, duration);
+        this._syncBackdrop();
+    }
+
+    _easeSheetBackdrop(sheet, duration = 0) {
+        // Fade each layer with the page it sits behind.
+        for (const [adjustment, showing] of [[this._sheetTint, sheet], [this._sheetDim, !sheet]]) {
+            adjustment.remove_transition('value');
+            if (duration)
+                easeAdjustment(adjustment, +showing, {duration, animationRequired: true},
+                    showing ? STANDARD_DECELERATE : STANDARD_ACCELERATE);
+            else
+                adjustment.value = +showing;
+        }
+    }
+
     _syncBackdrop() {
+        const change = this._sceneChange;
+        const palette = change?.outgoingPalette ?? this.theme.palette;
+        const reverse = this._userTransition?.reverse;
+        const forward = reverse === false;
+        const incoming = change?.incomingPalette && {
+            actor: this._incomingVeil, light: change.incomingPalette.light,
+            tint: forward ? 1 : reverse ? 0 : this._sheetTint.value,
+            dim: forward ? 0 : reverse ? 1 : this._sheetDim.value,
+            curtainLight: change.scene?.palette.light ?? this._devicePalette.light, mix: change.mix,
+        };
         syncCurtainBackdrop(this._scrim, this._veil, this._progress.value,
-            this._noBlur, !!this._card._geometry, this.theme.palette.light);
+            this._noBlur, !!this._card._geometry, palette.light, {
+                tint: incoming && this._userTransition ? +reverse : this._sheetTint.value,
+                dim: incoming && this._userTransition ? +forward : this._sheetDim.value,
+                curtainLight: this._scene?.palette.light ?? this.theme.palette.light,
+                incoming,
+                showTint: this._userTransition?.reverse === false, // Map the transparent veil during warm-up.
+            });
+        this._syncPanelContrast();
+        const {_authPrompt: prompt, _bannerLabel: label, _bannerView: view} = this.dialog;
+        const ink = prompt?._chromeosInk;
+        if (this.page === 'bouncer' && ink?.sheet) {
+            if (!this._sheetBannerControlled) {
+                this._sheetBannerControlled = true;
+                view.remove_transition('opacity');
+            }
+            const style = this._sheetBannerReady ? `color: ${ink.text};` : this._bannerStyle;
+            if (label.style !== style)
+                label.style = style;
+            view.opacity = this._sheetBannerReady ? Math.min(255, this._veil.opacity + (this._incomingVeil?.opacity ?? 0)) : 0;
+        } else if (this._sheetBannerControlled) {
+            if (label.style !== this._bannerStyle)
+                label.style = this._bannerStyle;
+            if (this.page === 'bouncer' && !this._sheetBannerReady)
+                return;
+            this._sheetBannerControlled = false;
+            if (this.page === 'bouncer') {
+                // Match LoginDialog._fadeInBannerView() from the current opacity.
+                view.ease({opacity: 255, duration: 250, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
+            }
+        }
+    }
+
+    _hideBanner() {
+        this._sheetBannerReady = false;
+        this._sheetBannerControlled = false;
+        this.dialog._hideBannerView();
+        setStyle(this.dialog._bannerLabel, this._bannerStyle);
     }
 
     startSession(serviceName) {
-        if (this._signingIn)
+        if (this._signingIn || this._startingSession || this._pendingSession)
             return;
+        this._pendingSession = {serviceName};
+        if (this._userTransition && !this._userTransition.running) {
+            this._pendingSessionWatchdog = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1500, () => {
+                this._pendingSessionWatchdog = 0;
+                this._finishUsersFade();
+                this._drainPendingSession();
+                return GLib.SOURCE_REMOVE;
+            });
+        }
+        this._drainPendingSession();
+    }
+
+    _takePendingSession() {
+        const pending = this._pendingSession;
+        this._pendingSession = null;
+        if (this._pendingSessionWatchdog)
+            GLib.source_remove(this._pendingSessionWatchdog);
+        this._pendingSessionWatchdog = 0;
+        return pending;
+    }
+
+    _drainPendingSession() {
+        if (!this._pendingSession || this._signingIn || this._userTransition && !this._userTransition.running)
+            return;
+        const {serviceName} = this._takePendingSession();
+        this._startingSession = true;
+        try {
+            this._beginSession(serviceName);
+        } finally {
+            this._startingSession = false;
+        }
+    }
+
+    _handoffSession(serviceName) {
+        try {
+            const greeter = this.dialog._greeter;
+            if (!greeter)
+                return;
+            const sessionUid = this._sessionUid;
+            if (sessionUid) {
+                void sessionUid.then(uid => {
+                    if (this._sessionUid === sessionUid)
+                        rememberGreeterUid(uid);
+                }).catch(logError);
+            } else if (this.dialog._user?.get_uid) {
+                rememberGreeterUid(this.dialog._user.get_uid());
+            }
+            void Promise.resolve(greeter.call_start_session_when_ready(serviceName, true, null)).catch(logError);
+        } catch (error) {
+            logError(error);
+        }
+    }
+
+    _beginSession(serviceName) {
         this._finishUsersFade();
+        this._finishPageSlide();
+        this._finishSceneChange();
+        this._clearUsernameFade();
+        this._clearPreparedScene();
+        this._finishPanelInk();
         this._signingIn = true;
         this._cancelPagePaint();
         this.backButton.reactive = this.backButton.can_focus = false;
         this._progress.remove_transition('value');
         this._swipe.enabled = false;
+        if (this._gridSwipe)
+            this._gridSwipe.enabled = false;
         const content = [this.dialog._authPrompt, this.backButton, this.signInButton, this._card,
             this.dialog._bottomButtonGroup,
             this.dialog._userSelectionBox, this.dialog._bannerView, this._curtain.large, this._curtain.lockIcon,
@@ -931,7 +2134,7 @@ export class LoginScreen {
                 GLib.source_remove(this._sessionWatchdog);
             this._sessionWatchdog = 0;
             this._sessionCalled = true;
-            Promise.resolve(this.dialog._greeter.call_start_session_when_ready(serviceName, true, null)).catch(logError);
+            this._handoffSession(serviceName);
         };
         const finish = () => {
             if (!this._enabled || !this._signingIn || this._sessionCalled || this._sessionPaintId)
@@ -1001,6 +2204,7 @@ export class LoginScreen {
                 actor.opacity = opacity;
         }
         this._signInActors = null;
+        this._sessionUid = null;
         this._signingIn = this._sessionCalled = false;
     }
 
@@ -1015,8 +2219,20 @@ export class LoginScreen {
     }
 
     _teardownCurtain(dying) {
+        const pending = this._takePendingSession();
+        if (pending && !dying)
+            this._handoffSession(pending.serviceName);
         this._stopSignIn(dying);
+        this._finishPanelInk(false, dying);
         this._cancelPagePaint();
+        this._finishSceneChange(false, dying);
+        this._preparedScene?.finishPaint?.(false);
+        this._preparedScene = null;
+        this._scenes.clear();
+        this._loginSettings.disconnectObject(this);
+        St.Settings.get().disconnectObject(this);
+        setClass(Main.panel, PANEL_LIGHT, this._panelLight);
+        this._scene = this._sceneRequest = this._sharedBackdrop = null;
         this._focus.destroy();
         releaseGreeterImage(this._wallpaperLoad?.image, this);
         this._wallpaperLoad = null;
@@ -1032,14 +2248,28 @@ export class LoginScreen {
         this._swipe = null;
         this._progress.remove_transition('value');
         this._progress.disconnectObject(this);
+        for (const adjustment of [this._sheetTint, this._sheetDim]) {
+            adjustment.remove_transition('value');
+            adjustment.disconnectObject(this);
+        }
         this._clock.disconnectObject(this);
         this._clock.run_dispose();
         this._interface.disconnectObject(this);
         Main.layoutManager.disconnectObject(this);
-        if (dying)
-            this._toBouncer = false;
-        else
-            this._finishUsersFade();
+        this._gridSwipe.disconnectObject(this);
+        this._gridSwipe.enabled = false;
+        this.dialog.disconnectObject(this._gridSwipe._touchpadGesture);
+        this._gridSwipe.destroy();
+        this._gridSwipe = null;
+        this._pageSlide = null;
+        if (dying) {
+            const timeline = this._userTransition?.timeline;
+            this._userTransition = this._usernameFade = null;
+            timeline?.disconnectObject(this);
+            timeline?.stop();
+        } else {
+            this._finishUsersFade(false);
+        }
         if (!dying) {
             this.dialog._authPrompt.remove_transition('opacity');
             this.dialog._userSelectionBox.remove_transition('opacity');
@@ -1058,12 +2288,19 @@ export class LoginScreen {
         this._injections.overrideMethod(target, name, create);
     }
 
-    _dressAvatar(avatar) {
-        if (this._avatars.has(avatar))
+    _dressAvatar(avatar, palette = this._devicePalette, bouncer = false) {
+        const palettes = this._feature._avatars;
+        const previous = palettes.get(avatar);
+        if (this._avatars.has(avatar)) {
+            if (previous?.palette !== palette || previous?.bouncer !== bouncer) {
+                palettes.set(avatar, {palette, bouncer});
+                avatar.update();
+            }
             return;
+        }
         this._avatars.add(avatar);
         this._avatarSizes.set(avatar, avatar._iconSize);
-        this._feature._avatars.set(avatar, this.theme.palette);
+        palettes.set(avatar, {palette, bouncer});
         avatar.connectObject('destroy', () => {
             this._avatars.delete(avatar);
             this._avatarSizes.delete(avatar);
@@ -1078,28 +2315,56 @@ export class LoginScreen {
             return;
         const widget = item._userWidget;
         const avatar = widget._avatar;
+        const labels = [widget._label, widget._label._realNameLabel, widget._label._userNameLabel];
         const saved = {orientation: widget.orientation, style_class: widget.style_class,
-            x_expand: item.x_expand, x_align: item.x_align};
+            x_expand: item.x_expand, x_align: item.x_align, widgetAlign: widget.x_align,
+            labels: labels.map(label => [label, {x_align: label.x_align, x_expand: label.x_expand}])};
         this._items.set(item, saved);
-        item.connectObject('destroy', () => this._items.delete(item), this);
-        // Stock's list is 23em wide, so a lone avatar has to center inside it.
+        const user = item.user;
+        user.connectObject('changed', () => this.queueSync(), this);
+        item.connectObject('destroy', () => {
+            user.disconnectObject(this);
+            this._items.delete(item);
+            if (this._sceneFocusItem === item)
+                this._sceneFocusItem = null;
+        }, this);
+        // Keep each stock button centered in its assigned slot.
         item.x_expand = true;
         item.x_align = Clutter.ActorAlign.CENTER;
         widget.orientation = Clutter.Orientation.VERTICAL;
         widget.style_class = 'user-widget vertical';
+        widget.x_align = Clutter.ActorAlign.FILL;
+        widget._label.set({x_align: Clutter.ActorAlign.FILL, x_expand: true});
+        for (const label of labels.slice(1))
+            label.set({x_align: Clutter.ActorAlign.CENTER, x_expand: true});
         this._dressAvatar(avatar);
         // The 200px ring encloses the 190px avatar; 38px between rings gives 48px between faces.
         const index = widget.get_children().indexOf(avatar);
         widget.remove_child(avatar);
         const ring = new St.Bin({style_class: 'andromeda-login-avatar-ring', child: avatar,
-            style: `border-color: transparent;`});
+            x_align: Clutter.ActorAlign.CENTER, style: `border-color: transparent;`});
         ring.add_accessible_state(Atk.StateType.HORIZONTAL);
         widget.insert_child_at_index(ring, index);
         saved.ring = ring;
         const syncRing = () => {
-            ring.style = `border-color: ${item.hover || item.has_key_focus() ? this.theme.palette.primary : 'transparent'};`;
+            const color = item.hover || item.has_key_focus() ? this._devicePalette.primary : 'transparent';
+            setStyle(ring, `border-color: ${color};`);
         };
-        item.connectObject('notify::hover', syncRing, 'key-focus-in', syncRing, 'key-focus-out', syncRing, this);
+        item.connectObject('notify::hover', () => {
+            if (item.hover || this._sceneFocusItem === item)
+                this._sceneFocusItem = item.hover ? item : null;
+            syncRing();
+            this._prefetchGreeterScenes();
+        }, 'key-focus-in', () => {
+            this._sceneFocusItem = item;
+            syncRing();
+            this._prefetchGreeterScenes();
+        }, 'key-focus-out', () => {
+            if (this._sceneFocusItem === item && !item.hover)
+                this._sceneFocusItem = null;
+            syncRing();
+            this.queueSync();
+        }, this);
         syncRing();
         if (this._manyUsers) {
             avatar._iconSize = 120;
@@ -1108,20 +2373,19 @@ export class LoginScreen {
     }
 
     _dressPromptUser() {
-        const widget = this.dialog._authPrompt._userWell.child;
+        const prompt = this.dialog._authPrompt;
+        const widget = prompt._userWell.child;
         if (!widget)
             return;
-        this._dressAvatar(widget._avatar);
-        if (this._promptUsers.has(widget)) {
-            syncBouncerUser(this._promptUsers.get(widget), !this._otherUser &&
-                !this.dialog._disableUserList && this.dialog._userList.numItems() > 1, this.theme.palette);
-            return;
+        const {palette} = this.theme;
+        this._dressAvatar(widget._avatar, palette, true);
+        let saved = this._promptUsers.get(widget);
+        if (!saved) {
+            saved = dressBouncerUser(widget, null, palette, {plainLabel: true, name: this._otherUsername});
+            this._promptUsers.set(widget, saved);
+            widget.connectObject('destroy', () => this._promptUsers.delete(widget), this);
         }
-        const saved = dressBouncerUser(widget, () => this.showUsers(), this.theme.palette,
-            {switchable: !this._otherUser && !this.dialog._disableUserList && this.dialog._userList.numItems() > 1,
-                name: this._otherUsername});
-        this._promptUsers.set(widget, saved);
-        widget.connectObject('destroy', () => this._promptUsers.delete(widget), this);
+        syncBouncerUser(saved, false, palette, prompt._chromeosInk?.text ?? palette.onSurface);
     }
 
     _syncPods() {
@@ -1129,6 +2393,7 @@ export class LoginScreen {
         if (this._manyUsers === many)
             return;
         this._manyUsers = many;
+        this._finishUsersFade();
         this.dialog[many ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-login-many');
         for (const item of this._items.keys()) {
             const avatar = item._userWidget._avatar;
@@ -1142,74 +2407,118 @@ export class LoginScreen {
             return;
         const prompt = this.dialog._authPrompt;
         const widget = prompt._userWell.child;
-        const saved = this._promptUsers.get(widget);
-        if (!saved)
+        if (!widget || widget._user || this._usernameFade?.name === widget._label)
             return;
-        const username = prompt._entry === prompt._textEntry;
-        // Reserve the plain pill's space so the avatar does not jump between steps.
-        saved.button.set({visible: true, opacity: username ? 0 : 255});
-        widget._label.text = this._otherUsername || 'Other user';
+        // Keep the label allocated in the username step, so showing the name
+        // on the password step leaves the avatar at the same height.
+        const label = widget._label;
+        label.text = this._otherUsername || 'Other user';
+        label.opacity = this._otherUsername ? 255 : 0;
     }
 
-    _clearPersonaOverlay() {
-        this._personaOverlay?.actor.destroy();
-        this._personaOverlay = null;
-    }
-
-    _prepareOtherTransition() {
-        this._clearPersonaOverlay();
+    _captureUsernameQuestion() {
+        this._clearUsernameFade();
         const prompt = this.dialog._authPrompt;
-        // Remember the already allocated username screen before stock clears it.
-        // These copies contain only the public username, never a password.
-        const rect = actor => {
-            const box = actor.allocation;
-            let x = 0, y = 0;
-            for (let parent = actor; parent && parent !== this.dialog; parent = parent.get_parent()) {
-                x += parent.allocation.x1;
-                y += parent.allocation.y1;
-            }
-            return {x, y, width: box.get_width(), height: box.get_height()};
-        };
-        const actor = new St.Widget({visible: false, style_class: 'chromeos-bouncer andromeda-bouncer'});
-        actor.add_accessible_state(Atk.StateType.HORIZONTAL);
-        const title = new St.Label({text: prompt._chromeosTitle.text, style_class: 'chromeos-bouncer-title'});
-        const field = new St.Bin({style_class: 'login-dialog-prompt-entry', style: prompt._textEntry.style,
-            child: new St.Label({text: this._otherUsername, y_align: Clutter.ActorAlign.CENTER})});
-        const avatar = new Clutter.Clone({source: prompt._userWell.child._avatar});
-        const pieces = [[title, rect(prompt._chromeosTitle)], [field, rect(prompt._textEntry)],
-            [avatar, rect(prompt._userWell.child._avatar)]];
-        for (const [piece] of pieces)
-            actor.add_child(piece);
-        stableTree(actor);
-        this.dialog.add_child(actor);
-        this._personaOverlay = {actor, pieces};
+        const texts = [prompt._chromeosTitle.clutter_text, prompt._textEntry.clutter_text,
+            this.signInButton.child];
+        if (!texts.every(text => text instanceof Clutter.Text && !isDisposed(text)))
+            return;
+        const outgoing = texts.map(text => ({
+            rect: loginRect(text, this.dialog),
+            text: text.text,
+            // Shell 51's typelib marks the borrowed font description as owned.
+            font_name: text.get_font_name(),
+            color: text.get_color(),
+            line_alignment: text.line_alignment,
+            ellipsize: text.ellipsize,
+        }));
+        if (outgoing.every(({rect}) => rect.width > 0 && rect.height > 0))
+            this._usernameFade = {outgoing};
     }
 
-    _crossFadePersona() {
-        const prompt = this.dialog._authPrompt;
-        const settings = St.Settings.get();
-        if (!settings.enable_animations || settings.reducedMotion === St.ReducedMotion.REDUCE) {
-            this._clearPersonaOverlay();
+    _mountUsernameFade() {
+        const fade = this._usernameFade;
+        if (!fade)
+            return;
+        if (this.page !== 'bouncer' || this._returning || !this._otherUser || this._userTransition) {
+            this._clearUsernameFade();
             return;
         }
-        const outgoing = this._personaOverlay;
-        outgoing?.actor.show();
-        for (const actor of [prompt._userWell, prompt._inputWell]) {
-            actor.remove_transition('opacity');
-            actor.remove_transition('translation-y');
-            actor.set({opacity: 1, translation_y: 24 * scale()});
+        const prompt = this.dialog._authPrompt;
+        const name = prompt._userWell.child?._label;
+        const hidden = [prompt._chromeosTitle.clutter_text, prompt._textEntry.clutter_text,
+            this.signInButton.child, name];
+        if (hidden.some(isDisposed)) {
+            this._clearUsernameFade();
+            return;
+        }
+        const actor = new Clutter.Actor();
+        Object.assign(fade, {actor, pieces: [], hidden: new Set(hidden), name});
+        for (const {rect, ...text} of fade.outgoing) {
+            const piece = new Clutter.Text(text);
+            actor.add_child(piece);
+            fade.pieces.push([piece, rect]);
+        }
+        for (const child of hidden)
+            child.opacity = 0;
+        this.dialog.insert_child_below(actor, this._tail);
+    }
+
+    _startUsernameFade() {
+        const fade = this._usernameFade;
+        if (fade.started)
+            return;
+        fade.started = true;
+        const prompt = this.dialog._authPrompt;
+        const name = prompt._userWell.child?._label;
+        if (!isDisposed(name)) {
+            name.text = this._otherUsername;
+            fade.name = name;
+        }
+        const incoming = [prompt._chromeosTitle.clutter_text, prompt._entry.clutter_text,
+            this.signInButton.child, name].filter(child => !isDisposed(child));
+        for (const child of incoming) {
+            child.opacity = 0;
+            fade.hidden.add(child);
         }
         this._afterPagePaint(() => {
-            if (outgoing) {
-                easeActor(outgoing.actor, {opacity: 0, translation_y: -24 * scale(), duration: 200,
-                    onComplete: () => {
-                        if (this._personaOverlay === outgoing)
-                            this._clearPersonaOverlay();
-                    }}, EMPHASIZED_ACCELERATE);
+            fade.paintGeneration = null;
+            if (this._usernameFade !== fade)
+                return;
+            for (const child of incoming) {
+                if (!isDisposed(child))
+                    easeActor(child, {opacity: 255, duration: 100, animationRequired: true}, STANDARD_DECELERATE);
             }
-            for (const actor of [prompt._userWell, prompt._inputWell])
-                easeActor(actor, {opacity: 255, translation_y: 0, duration: 200}, EMPHASIZED_DECELERATE);
+            easeActor(fade.actor, {opacity: 0, duration: 100, animationRequired: true,
+                onComplete: () => {
+                    if (this._usernameFade === fade)
+                        this._clearUsernameFade();
+                }}, STANDARD_ACCELERATE);
         });
+        fade.paintGeneration = this._pagePaintGeneration;
+    }
+
+    _clearUsernameFade() {
+        const fade = this._usernameFade;
+        if (!fade)
+            return;
+        this._usernameFade = null;
+        if (!fade.actor)
+            return;
+        if (fade.forcedEntryVisible)
+            this.dialog._authPrompt._entryArea.hide();
+        if (fade.paintGeneration != null && fade.paintGeneration === this._pagePaintGeneration)
+            this._cancelPagePaint();
+        if (!isDisposed(fade.actor)) {
+            fade.actor.remove_transition('opacity');
+            destroyFromStockParent(fade.actor);
+        }
+        for (const child of fade.hidden) {
+            if (!isDisposed(child)) {
+                child.remove_transition('opacity');
+                child.opacity = 255;
+            }
+        }
     }
 
     queueSync() {
@@ -1226,11 +2535,39 @@ export class LoginScreen {
         return supportsDarkText(wallpaperRegion(this._wallpaper, 'zoom', Main.layoutManager.primaryMonitor, area));
     }
 
+    _syncGreeterScene() {
+        if (!this._scenes || this._signingIn)
+            return;
+        if (!this._userThemesAllowed()) {
+            if (this._sceneRequest?.uid != null || !this._sceneRequest && this._scene) {
+                this._finishUsersFade();
+                if (this._signingIn)
+                    return;
+                this._clearPreparedScene();
+                this._scenes.clear();
+                this._sceneRequest = null;
+                this._userBackdropChanged(null, SCENE_FADE_TIME, true);
+            }
+        } else if (this.page === 'curtain' && !this._returning) {
+            this._userBackdropChanged(this._preselectedItem()?.user ?? null, 0);
+        } else if (this._sceneReload && this.page === 'bouncer' && !this._otherUser && !this._pickedShared) {
+            this._userBackdropChanged(this.dialog._user, 0, true);
+        } else if (this._sceneReload && this.page === 'users') {
+            const current = this._grid.get_children().find(item => this._greeterUid(item.user) === this._scene?.uid);
+            if (current)
+                this._userBackdropChanged(current.user, 0);
+            this._prefetchGreeterScenes();
+        }
+        this._sceneReload = false;
+    }
+
     sync() {
         const dialog = this.dialog;
         if (this._raisePending && dialog._userListLoaded)
             this.raiseCurtain();
         const prompt = dialog._authPrompt;
+        if (this.page !== 'bouncer')
+            this._clearUsernameFade();
         const cardBlur = this._card.get_effect('chromeos-blur');
         if (cardBlur)
             cardBlur.opacity = this._noBlur ? 0 : 1;
@@ -1239,28 +2576,39 @@ export class LoginScreen {
         const session = dialog._authMenuButton;
         if (!session._menu.isOpen && session._menu.actor.mapped)
             return; // The menu's unmap notification queues the update after its close animation.
-        const moving = !!this._progress.get_transition('value') || this._signingIn;
+        const moving = !!this._progress.get_transition('value') || !!this._userTransition?.running || this._signingIn;
         if (this._avatarsDirty && !moving) {
             this._avatarsDirty = false;
             for (const avatar of this._avatars)
                 avatar.update();
         }
         this._syncPods();
-        this._dressPromptUser();
+        this._syncGrid();
+        this._syncGreeterScene();
+        this._prefetchGreeterScenes();
+        this._gridSwipe.enabled = this.page === 'users' && this._pages.length > 1 &&
+            !this._userTransition && !this._signingIn;
+        if (dialog._disableUserList)
+            dialog._notListedButton.hide();
+        if (!this._userTransition?.running)
+            this._dressPromptUser();
         this._syncOtherUser();
         const area = this._curtain.area;
         const sampleKey = JSON.stringify(area);
-        if (!moving && (this._sampleArea !== sampleKey || this._sampleWallpaper !== this._wallpaper)) {
+        const clockPalette = this._scene?.palette ?? this._devicePalette ?? palette;
+        if (!moving && (this._sampleArea !== sampleKey || this._sampleWallpaper !== this._wallpaper ||
+            this._sampleClockPalette !== clockPalette)) {
             this._sampleArea = sampleKey;
             this._sampleWallpaper = this._wallpaper;
+            this._sampleClockPalette = clockPalette;
             const light = this._wallpaper && area && this._wallpaperSupportsDarkText(area);
-            const clockColor = light ? palette.clockLight : palette.clock;
+            const clockColor = light ? clockPalette.clockLight : clockPalette.clock;
             for (const label of this._curtain.digits.get_children())
-                label.style = `color: ${clockColor};`;
-            this._curtain.date.style = `color: ${light ? '#1f1f1f' : '#ffffff'};`;
+                setStyle(label, `color: ${clockColor};`);
+            setStyle(this._curtain.date, `color: ${light ? '#1f1f1f' : '#ffffff'};`);
         }
         this.backButton.visible = this.signInButton.visible = !this._returningUsers &&
-            (this.page === 'bouncer' || this._returning && this._progress.value > 0);
+            (this.page === 'bouncer' || this._userTransition?.reverse || this._returning && this._progress.value > 0);
         this._card.visible = !!this._card._geometry && this.backButton.visible;
         const sectionName = shellText('Session Type');
         const active = session.getActiveItem({sectionName});
@@ -1270,7 +2618,7 @@ export class LoginScreen {
         const name = active?.name || (fallback ? Gdm.get_session_name_and_description(fallback)[0] : 'Default');
         this._sessionLabel.text = `Session: ${name}`;
         session.accessible_name = this._sessionLabel.text;
-        session.visible = (this.page === 'bouncer' || this._returning) && prompt.visible &&
+        session.visible = (this.page === 'bouncer' || this._userTransition?.reverse || this._returning) && prompt.visible &&
             (!!dialog._user || !!session._targetVisibility) && prompt._entry === prompt._passwordEntry;
         // Stock updateVisibility() fades the button to 0 when there is no choice to make;
         // the Session pill still names the session, insensitive (reactive below).
@@ -1278,37 +2626,19 @@ export class LoginScreen {
             session.remove_transition('opacity');
             session.opacity = 255;
         }
-        session.reactive = !this._returning && !succeeded && !this._loading &&
+        session.reactive = !this._returning && !this._userTransition && !succeeded && !this._loading &&
             session.getItems().length > 1;
         session.can_focus = session.reactive;
-        this.backButton.reactive = this.backButton.can_focus = !this._returning && !succeeded && !this._signingIn;
+        if (!this._userTransition?.running)
+            this.backButton.reactive = this.backButton.can_focus = !this._returning && !succeeded && !this._signingIn;
         if (!this._signingIn)
             this._syncBackdrop();
-        dialog._bottomButtonGroup.visible = this.page === 'users' || this.page === 'bouncer' || !!this._returningUsers || !!this._toBouncer;
+        dialog._bottomButtonGroup.visible = this.page === 'users' || this.page === 'bouncer' || !!this._returningUsers || !!this._userTransition;
         dialog._bannerView.visible = this.page === 'bouncer' && !!dialog._bannerLabel.text;
-        const ink = bouncerInk(this._card, palette);
-        const messageStyle = `color: ${prompt._message.has_style_class_name('login-dialog-message-warning')
-            ? ink.error : ink.variant};`;
-        if (prompt._message.style !== messageStyle)
-            prompt._message.style = messageStyle;
-    }
-
-    scrollToItem(item, animate) {
-        // Items have a fixed face/ring width, so focus and timed login need no allocation read.
-        const list = this.dialog._userList;
-        const items = list._box.get_children();
-        let index = items.indexOf(item);
-        if (index < 0)
-            return;
-        if (list.get_text_direction() === Clutter.TextDirection.RTL)
-            index = items.length - index - 1;
-        const adjustment = list.hadjustment;
-        const value = Math.max(adjustment.lower, Math.min(adjustment.upper - adjustment.page_size,
-            (index * (this._manyUsers ? 152 : 238) + (this._manyUsers ? 65 : 100)) * scale() - adjustment.page_size / 2));
-        if (animate)
-            easeAdjustment(adjustment, value, {duration: 250});
-        else
-            adjustment.value = value;
+        if (!this._userTransition?.running) {
+            this._syncSceneInk();
+            syncBouncerMessageInk(prompt);
+        }
     }
 
     allocate(box) {
@@ -1316,26 +2646,29 @@ export class LoginScreen {
         dialog.set_allocation(box);
         const [width, height] = box.get_size();
         const s = scale();
-        const content = this._background.content;
-        if (content) {
-            // CENTER clamps the content box to the actor's allocation. Give the
-            // texture its preferred size and clip the centered actor to the dialog.
-            const w = content.get_preferred_width(), h = content.get_preferred_height();
-            const x = Math.floor((width - w) / 2), y = Math.floor((height - h) / 2);
-            this._background.set_clip(-x, -y, width, height);
-            allocate(this._background, x, y, w, h);
-        } else {
-            if (this._background.has_clip)
-                this._background.remove_clip();
-            allocate(this._background, 0, 0, width, height);
+        if (width !== this._gridWidth) {
+            this._gridWidth = width;
+            this._gridDirty = true;
+            this.queueSync();
         }
+        for (const actor of this._panelContrast ?? [])
+            allocate(actor, 0, 0, width, Main.panel.allocation.get_height());
+        // The dialog is on the primary monitor. Paint the fallback in stage coordinates.
+        allocate(this._blackBackdrop, -box.x1, -box.y1, global.stage.width, global.stage.height);
+        for (const backdrop of [this._background, this._incomingBackground].filter(Boolean))
+            allocateGreeterWallpaper(backdrop, width, height, allocate);
         allocate(this._scrim, 0, 0, width, height);
         allocate(this._veil, 0, 0, width, height);
-        if (this._personaOverlay?.actor.visible) {
-            allocate(this._personaOverlay.actor, 0, 0, width, height);
-            for (const [piece, rect] of this._personaOverlay.pieces)
-                allocate(piece, rect.x, rect.y, rect.width, rect.height);
+        if (this._incomingVeil)
+            allocate(this._incomingVeil, 0, 0, width, height);
+        allocate(this._tail, 0, 0, 0, 0);
+        if (this._usernameFade?.actor) {
+            allocate(this._usernameFade.actor, 0, 0, width, height);
+            for (const [piece, rect] of this._usernameFade.pieces)
+                allocateRect(piece, rect);
         }
+        if (this._userTransition?.clone)
+            allocateRect(this._userTransition.clone, this._userTransition.from);
         if (dialog._userSelectionBox.visible)
             allocate(dialog._userSelectionBox, 0, 0, width, height);
         allocateCurtain(this._curtain, width, height, Main.layoutManager.panelBox.visible
@@ -1361,16 +2694,14 @@ export class LoginScreen {
     }
 
     destroy(dying = false) {
+        if (!this._enabled)
+            return;
         this._enabled = false;
-        if (!dying)
-            this._clearPersonaOverlay();
-        this._teardownCurtain(dying);
         if (!dying) {
-            for (const [well, properties] of this._wellMotion) {
-                well.remove_all_transitions();
-                well.set(properties);
-            }
+            this._clearPickField();
+            this._clearUsernameFade();
         }
+        this._teardownCurtain(dying);
         if (this._syncId)
             GLib.source_remove(this._syncId);
         this._syncId = 0;
@@ -1387,9 +2718,11 @@ export class LoginScreen {
             else
                 delete target[name];
         }
-        for (const actor of [dialog, dialog._userList, dialog._userList._box, prompt, prompt._entryArea, prompt._mainBox, prompt._message,
+        for (const actor of [dialog, this._grid, prompt, prompt._entryArea, prompt._mainBox, prompt._message,
+            prompt._authButton, prompt._authList, prompt._webLoginDialog,
             prompt._nextButton, prompt.cancelButton, dialog._authMenuButton, dialog._authMenuButton._menu.actor,
             ...this._items.keys(),
+            ...[...this._items.keys()].map(item => item.user),
             ...this._avatars, ...this._promptUsers.keys()]) {
             if (!isDisposed(actor))
                 actor.disconnectObject(this);
@@ -1427,6 +2760,9 @@ export class LoginScreen {
             widget.insert_child_at_index(avatar, index);
             widget.orientation = saved.orientation;
             widget.style_class = saved.style_class;
+            widget.x_align = saved.widgetAlign;
+            for (const [label, props] of saved.labels)
+                label.set(props);
             item.x_expand = saved.x_expand;
             item.x_align = saved.x_align;
         }
@@ -1435,16 +2771,7 @@ export class LoginScreen {
         dialog.remove_style_class_name('andromeda-login-many');
         dialog._bottomButtonGroup.style = this._bottomStyle;
         dialog.style = this._style;
-        for (const [actor, index] of this._selectionChildren) {
-            this._selection.remove_child(actor);
-            dialog._userSelectionBox.insert_child_at_index(actor, index);
-        }
-        destroyFromStockParent(this._selection);
-        this._selection = null;
-        this._selectionLayout = null;
-        dialog._userSelectionBox.set(this._selectionAlign);
-        dialog._userList.set(this._listProps);
-        dialog._userList._box.set(this._boxProps);
+        this._restoreUserGrid();
         dialog._notListedButton.child.text = this._otherText;
         dialog._notListedButton.style = this._otherStyle;
         dialog._logoBin.opacity = this._logoOpacity ?? 255;
@@ -1454,20 +2781,19 @@ export class LoginScreen {
         [prompt._textEntry, prompt._passwordEntry].forEach((entry, i) => (entry.style = this._entryStyles[i]));
         prompt._message.style = this._messageStyle;
         undressBouncerPrompt(prompt);
-        const widget = prompt._userWell.child;
-        if (widget && !widget._user) {
-            widget._label.set({text: 'Empty User', opacity: 0});
-            widget._label.remove_style_class_name('andromeda-login-other-name');
-        }
         for (const [avatar, size] of this._avatarSizes) {
             avatar._iconSize = size;
             avatar.update();
         }
-        for (const actor of [this.backButton, this.signInButton, this._card, this._scrim, this._veil, this._background])
+        for (const actor of [this._tail, this.backButton, this.signInButton, this._card, this._scrim, this._veil, this._incomingVeil,
+            this._background, this._incomingBackground, this._blackBackdrop, ...this._panelContrast])
             actor.destroy();
         dialog._bottomButtonGroup.show();
         if (dialog._userListLoaded)
             dialog._authPrompt.reset();
+        dialog._bannerLabel.style = this._bannerStyle;
+        dialog._bannerView.remove_transition('opacity');
+        dialog._bannerView.set(this._bannerMotion);
         this._restoreAccessible.reverse().forEach(restore => restore());
         dialog.queue_relayout();
     }
@@ -1503,12 +2829,12 @@ export class LoginScreenFeature {
             login.allocate(box);
         });
         this._injections.overrideMethod(Avatar.prototype, 'update', original => function () {
-            const dressed = feature._enabled && feature._avatars.has(this);
+            const dressed = feature._enabled && feature._avatars.get(this);
             const restore = dressed ? holdStable(this) : null;
             try {
                 original.call(this);
                 if (dressed)
-                    bouncerAvatarFallback(this, feature._avatars.get(this));
+                    bouncerAvatarFallback(this, dressed.palette, dressed.bouncer);
             } finally {
                 restore?.();
             }

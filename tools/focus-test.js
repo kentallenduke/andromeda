@@ -7,6 +7,7 @@ import PangoCairo from 'gi://PangoCairo';
 import Cairo from 'cairo';
 import * as Model from '../lib/focusModel.js';
 import * as Progress from '../lib/focusProgress.js';
+import {buildScheme as createScheme, GOOGLE_BLUE, MIN_CHROMA, ROLES} from '../lib/greeterScheme.js';
 
 const {SECOND, MINUTE, ENDING_TIME, TRANSITION_TIME, clampDuration, stepDuration, clampBreak, stepBreak, FocusModel, FocusDnd,
     timerSchedule, focusStrings, focusAction, focusVisible, digitalTime, durationText, focusAllowsSource} = Model;
@@ -498,7 +499,8 @@ assert(focusIconStyle['background-color'] === '#3d3d3d' &&
     tileStyle('.quick-settings-grid .chromeos-qs-tile .quick-toggle:ltr > StBoxLayout').padding === '0 12px 0 6px',
 'Focus keeps the unchecked icon container and the same 6px start inset as Wi-Fi');
 {
-    const source = read('features/dynamicColor.js'), deps = {Gio, GLib};
+    const source = read('features/dynamicColor.js');
+    const deps = {Gio, GLib, createScheme, GOOGLE_BLUE, MIN_CHROMA, ROLES};
     for (const [, names, path] of source.matchAll(/import \{([^}]+)\} from '([^']*material-color-utilities[^']+)'/g)) {
         const module = await import(root.get_child('features').resolve_relative_path(path).get_uri());
         for (const name of names.split(',').map(value => value.trim()))

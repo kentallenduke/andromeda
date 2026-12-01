@@ -5,12 +5,15 @@ import Cairo from 'cairo';
 import GdkPixbuf from 'gi://GdkPixbuf';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
-import {readGreeterTheme, NEUTRAL_GREETER_PALETTE, GREETER_ROLES, greeterTint, greeterImageFits, snapshotGreeterImage,
+import {readGreeterTheme, NEUTRAL_GREETER_PALETTE, greeterTint, greeterImageFits, snapshotGreeterImage,
     MAX_IMAGE_BYTES} from '../lib/greeterTheme.js';
 import {LiveGreeterExport} from '../lib/greeterExport.js';
+import {buildScheme, greeterPaletteData} from '../lib/greeterScheme.js';
 import {BOUNCER_DIM, curtainDim} from '../lib/lockCurtainDim.js';
+import {linearized} from '../lib/material-color-utilities/utils/color_utils.js';
 import {resolveWallpaper, wallpaperIdentity} from '../lib/wallpaper.js';
 import {decodeImage} from '../lib/widgets/imageData.js';
+import {loginBackTarget, loginGridColumns} from '../lib/loginGrid.js';
 
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const read = path => new TextDecoder().decode(root.resolve_relative_path(path).load_contents(null)[1]);
@@ -20,25 +23,90 @@ const assert = (value, message) => {
 };
 
 const loginSource = read('features/loginScreen.js');
+const coverSource = read('lib/greeterCover.js');
+const allocateGreeterWallpaper = new Function(
+    `${coverSource.slice(coverSource.indexOf('function allocateGreeterWallpaper('),
+        coverSource.indexOf('class GreeterCoverLayout'))}
+    return allocateGreeterWallpaper;`)();
+{
+    const texture = (width, height) => ({get_preferred_width: () => width, get_preferred_height: () => height});
+    const place = (content, width, height, fill) => {
+        const actor = {content, set_clip(...clip) { this.clip = clip; }};
+        let box;
+        allocateGreeterWallpaper(actor, width, height, (_actor, ...rect) => (box = rect), fill);
+        return [box, actor.clip];
+    };
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    assert(same(place(texture(1280, 800), 2560, 1600, false), [[640, 400, 1280, 800], [-640, -400, 2560, 1600]]) &&
+        same(place(texture(2560, 1600), 2560, 1600, true), [[0, 0, 2560, 1600], [0, 0, 2560, 1600]]),
+    'a wallpaper texture keeps its preferred size unless it is asked to fill');
+    assert(same(place(texture(1280, 800), 2560, 1600, true), [[0, 0, 2560, 1600], [0, 0, 2560, 1600]]) &&
+        same(place(texture(2560, 1600), 1366, 768, true), [[0, -43, 1366, 854], [0, 43, 1366, 768]]) &&
+        same(place(texture(1366, 768), 1536, 960, true), [[-86, 0, 1708, 960], [86, 0, 1536, 960]]),
+    'a texture sized for another monitor covers the new one with no uncovered edge');
+    print('Startup cover: a kept texture is zoomed to cover a resized monitor PASS');
+}
 let units = 1;
 const placements = new Map();
 const idles = new Map(), paints = new Map();
 let sourceId = 0;
 const motionSettings = {enable_animations: true, reducedMotion: 0};
+class FadeActor {
+    constructor(props) {
+        Object.assign(this, {opacity: 255, children: [], destroys: 0}, props);
+    }
+
+    add_child(actor) { this.children.push(actor); }
+    insert_child_below(actor) { this.add_child(actor); }
+    ease(params) { this.transition = params; }
+    remove_transition() { this.transition = null; }
+    destroy() { this.destroys++; }
+}
+class FadeText extends FadeActor {
+    get_font_name() { return 'Sans 12'; }
+    get_color() { return this.color; }
+    set_color(color) { this.color = color; }
+}
+class GlideTimeline {
+    constructor({duration}) { this.duration = duration; }
+    connectObject(_frame, move, _completed, complete) { this.move = move; this.complete = complete; }
+    get_progress() { return this.progress; }
+    frame(progress) { this.progress = progress; this.move(); }
+    disconnectObject() {}
+    start() {}
+    stop() {}
+}
 const paintStage = {connect(_signal, callback) { paints.set(++sourceId, callback); return sourceId; },
     disconnect(id) { paints.delete(id); }, queue_redraw() {}};
-const idleApi = {PRIORITY_DEFAULT_IDLE: 0, SOURCE_REMOVE: false,
+const idleApi = {PRIORITY_DEFAULT_IDLE: 0, PRIORITY_HIGH_IDLE: 0, PRIORITY_DEFAULT: 0, SOURCE_REMOVE: false,
+    get_monotonic_time: () => 0,
+    timeout_add(_priority, ms, callback) { callback.delay = ms; idles.set(++sourceId, callback); return sourceId; },
     idle_add(_priority, callback) { idles.set(++sourceId, callback); return sourceId; },
     source_remove(id) { idles.delete(id); }};
-const loginMain = {layoutManager: {panelBox: {visible: false}}};
+const loginMain = {layoutManager: {panelBox: {visible: false}, disconnectObject() {}}, panel: {
+    light: false, has_style_class_name() { return this.light; },
+    add_style_class_name() { this.light = true; }, remove_style_class_name() { this.light = false; },
+}};
+const handoffErrors = [];
 const LoginScreen = new Function('scale', 'allocate', 'allocateCurtain', 'allocateBouncer', 'Main',
-    'Clutter', 'GLib', 'global', 'St', 'AuthPromptStatus', 'easeCurtain', 'FROM_BOUNCER_TIME',
-    `${loginSource.slice(loginSource.indexOf('class LoginScreen {'),
+    'Clutter', 'GLib', 'global', 'St', 'AuthPromptStatus', 'easeCurtain', 'FROM_BOUNCER_TIME', 'motionEnabled',
+    'easeActor', 'isDisposed', 'loginGridColumns',
+    'loginRect', 'destroyFromStockParent', 'removeWallpaperBlur', 'undressBouncerPrompt',
+    'TO_BOUNCER_TIME', 'syncCurtainBackdrop', 'loginBackTarget', 'setTimelineBezier', 'SCENE_FADE_TIME', 'syncCurtainVeil',
+    'PANEL_LIGHT', 'SCENE_COVER_GRACE', 'SCENE_NAVIGATION_GRACE', 'logError', 'rememberGreeterUid', 'releaseGreeterImage',
+    'allocateGreeterWallpaper',
+    `${loginSource.slice(loginSource.indexOf('function setStyle('), loginSource.indexOf('// All login children'))}
+    ${loginSource.slice(loginSource.indexOf('class LoginScreen {'),
         loginSource.indexOf('export class LoginScreenFeature'))}\nreturn LoginScreen;`)(
     () => units, (actor, x, y, width, height) => placements.set(actor, {x, y, width, height}),
-    () => {}, () => {}, loginMain, {AnimationMode: {EASE_OUT_QUAD: 1}, TextDirection: {RTL: 1}, ActorAlign: {FILL: 0}},
+    () => {}, () => {}, loginMain, {AnimationMode: {EASE_OUT_QUAD: 1}, TextDirection: {RTL: 1}, ActorAlign: {FILL: 0},
+        Actor: FadeActor, Text: FadeText, Clone: FadeActor, Timeline: GlideTimeline},
     idleApi, {stage: paintStage}, {Settings: {get: () => motionSettings}, ReducedMotion: {REDUCE: 1}, Side: {TOP: 0}},
-    {VERIFICATION_SUCCEEDED: 4}, (progress, value, duration, onComplete) => progress.ease(value, {duration, onComplete}), 500);
+    {VERIFICATION_SUCCEEDED: 4}, (progress, value, duration, onComplete) => progress.ease(value, {duration, onComplete}), 500,
+    () => motionSettings.enable_animations, (actor, params) => actor.ease(params), actor => !actor, loginGridColumns,
+    () => ({x: 0, y: 0, width: 18, height: 12}), actor => actor.destroy(), () => {}, () => {},
+    250, (...args) => syncCurtainBackdrop(...args), loginBackTarget, () => {}, 300, () => {}, 'chromeos-status-bar-light',
+    1500, 300, error => handoffErrors.push(error), () => {}, () => {}, allocateGreeterWallpaper);
 const warming = new LoginScreen({}, {});
 let syncs = 0, starts = 0;
 warming.sync = () => syncs++;
@@ -62,163 +130,397 @@ warming._cancelPagePaint();
 assert(!idles.size && !paints.size && starts === 1, 'disable after the idle must disconnect the pending paint');
 print('Login transitions: deferred setup, paint-before-timer and cancellation at both warm-up stages PASS');
 const user = {name: 'Alex'};
-let resets = 0, begins = 0, shown = 0, paint, fade;
 const textEntry = {clutter_text: {editable: true, has_key_focus: () => false}};
 const passwordEntry = {clutter_text: {editable: true, has_key_focus: () => false}};
-const dialog = {_user: user, _disableUserList: false,
-    _authMenuButton: {_menu: {close() {}}}, _notListedButton: {show() {}},
-    _userSelectionBox: {remove_transition() {}, get_transition() { return null; }, ease() {}},
-    _ensureUserListLoaded() {}, _setUserListExpanded() {}, _userList: {grab_key_focus() {}}};
-const login = new LoginScreen(dialog, {});
-login._enabled = true;
-login.page = 'bouncer';
-login.queueSync = () => {};
-login._syncProgress = () => {};
-login._afterPagePaint = callback => { paint = callback; };
-let transition = true;
-login._progress = {remove_transition() { transition = false; },
-    set value(value) { assert(value === 1 && !transition, 'switching must cancel the pending curtain ease'); }};
-dialog._authPrompt = {_textEntry: textEntry, _passwordEntry: passwordEntry,
-    remove_transition() {}, get_transition() { return null; }, ease(params) { fade = params.onComplete; }, hide() {}, reset() {
+{
+    const dialog = {_user: user, _disableUserList: false,
+        _authMenuButton: {_menu: {close() {}}}, _userList: {numItems: () => 2},
+        _bannerLabel: {}, _hideBannerView() {}};
+    const login = new LoginScreen(dialog, {});
+    login._enabled = true;
+    login.page = 'bouncer';
+    login.queueSync = () => {};
+    login._syncProgress = () => {};
+    login._openGrid = () => { login.page = 'users'; };
+    login._progress = {remove_transition() {}, value: 1};
+    let resets = 0;
+    dialog._authPrompt = {_textEntry: textEntry, _passwordEntry: passwordEntry, hide() {}, reset() {
         resets++;
-        assert(!textEntry.clutter_text.editable && !passwordEntry.clutter_text.editable,
-            'clearing entries away from IM focus must temporarily disable editing');
-        if (dialog._user) {
-            begins++;
-            login.page = 'bouncer';
-        } else {
-            assert(login._returning, 'reset callbacks must stay suppressed until cancellation finishes');
-        }
+        assert(login._returning && dialog._user === null &&
+            !textEntry.clutter_text.editable && !passwordEntry.clutter_text.editable,
+        'the verifier reset must suppress callbacks and turn editing off for nonfocused entries');
     }};
-dialog._showUserList = () => {
-    assert(!login._returning, 'the explicit switcher request must run after the reset guard');
-    shown++;
-};
-login.showUsers();
-assert(login.page === 'users' && !shown && !resets && !transition,
-    'switching must prepare the list without resetting PAM or rebuilding the outgoing user');
-paint();
-assert(!resets && !shown, 'the first painted frame must only start the fades');
-fade();
-assert(shown === 1 && resets === 1 && begins === 0 && dialog._user === null &&
-    textEntry.clutter_text.editable && passwordEntry.clutter_text.editable,
-    'fade completion must reset once, restore editing and show users without restarting authentication');
-dialog._disableUserList = true;
-login.showUsers();
-assert(shown === 1 && resets === 1, 'disable-user-list must reject switching');
-dialog._disableUserList = false;
-login.showUsers();
-paint();
-login.page = 'bouncer';
-fade();
-assert(shown === 1 && resets === 1, 'selecting another page must invalidate the old fade completion');
-dialog._authPrompt.reset = () => { throw new Error('cancel failed'); };
-try {
-    login._resetPrompt();
-} catch (error) {
-    assert(error.message === 'cancel failed', 'unexpected reset failure');
+    login.showUsers();
+    assert(login.page === 'users' && resets === 1 && !login._returning &&
+        textEntry.clutter_text.editable && passwordEntry.clutter_text.editable,
+    'showing the grid after stock reset must restore editing and leave authentication idle');
+    dialog._disableUserList = true;
+    login.showUsers();
+    assert(resets === 1, 'a disabled user list must reject showing the grid');
+    dialog._authPrompt.reset = () => { throw new Error('cancel failed'); };
+    try {
+        login._resetPrompt();
+    } catch (error) {
+        assert(error.message === 'cancel failed', 'unexpected reset failure');
+    }
+    assert(!login._returning && textEntry.clutter_text.editable && passwordEntry.clutter_text.editable,
+        'a reset failure must release the callback guard and restore editing');
 }
-assert(!login._returning && textEntry.clutter_text.editable && passwordEntry.clutter_text.editable,
-    'an auth reset failure must release the callback guard and restore editing');
-print('Login switcher: paint/fade ordering, interruption, disabled list and reset failure cleanup PASS');
+print('Login grid reset: callback guard, disabled list and IM-safe cleanup PASS');
 
 {
-    const eases = [];
-    let removed = 0, queued = 0, synced = 0, dressed = 0, banners = 0;
-    const actor = (visible = true, opacity = 255) => ({visible, opacity, transitions: new Map(),
-        show() { this.shownOpacity = this.opacity; this.visible = true; },
-        hide() { this.visible = false; },
-        remove_transition(name) { this.transitions.delete(name); removed++; },
-        get_transition() { return null; },
-        ease(params) {
-            assert(params.duration === 150 && params.mode === 3, 'users fade must use 150 ms M3 deceleration');
-            eases.push({actor: this, ...params});
-            this.transitions.set('opacity', params);
-        }});
-    const prompt = actor(false, 0), back = actor(), signIn = actor();
-    const selection = actor(true, 173), bottom = actor();
-    const dialog = {_authPrompt: prompt, _userSelectionBox: selection, _bottomButtonGroup: bottom,
-        _notListedButton: {reactive: true}, _fadeInBannerView() { banners++; }};
+    const eases = [], backdrops = [];
+    let dressed = 0, resets = 0, banners = 0;
+    const actor = () => ({visible: true, mapped: true, opacity: 255,
+        show() { this.shownOpacity = this.opacity; this.visible = true; }, hide() { this.visible = false; },
+        remove_transition() {}, ease(params) { eases.push({actor: this, ...params}); }});
+    const name = actor();
+    const prompt = {...actor(), visible: false, _inputWell: actor(),
+        _userWell: {child: {_avatar: actor(), _label: name}}, _entry: {}};
+    const selection = actor();
+    const item = {_userWidget: {_avatar: actor()}, user: {get_user_name: () => 'alex'}};
+    const dialog = new FadeActor({_authPrompt: prompt, _userSelectionBox: selection, _bottomButtonGroup: actor(),
+        _userList: {numItems: () => 2, getItemFromUserName: () => item},
+        _authMenuButton: {_menu: {close() {}}}, _notListedButton: {reactive: true},
+        _bannerLabel: {}, _hideBannerView() {}, _fadeInBannerView() { banners++; }});
     const login = new LoginScreen(dialog, {});
-    login.backButton = back;
-    login.signInButton = signIn;
-    login.page = 'users';
-    login._switchingUsers = true;
-    login.queueSync = () => queued++;
-    login.sync = () => dressed++;
-    login._syncProgress = () => { prompt.opacity = back.opacity = signIn.opacity = 255; synced++; };
-    let progress = 0, transition = true;
-    login._progress = {remove_transition(name) {
-        assert(name === 'value', 'the curtain progress transition must be canceled');
-        transition = false;
-    }, get value() { return progress; }, set value(value) {
-        assert(!transition && value === 1, 'curtain progress must settle before preparing the users fade');
-        if (value !== progress) {
-            progress = value;
-            login._syncProgress();
+    Object.assign(login, {_enabled: true, backButton: actor(), signInButton: actor(), _card: actor(),
+        _items: new Map([[item, {}]]), _pages: [[item]], _otherReactive: true, _preselectedItem: () => item,
+        _syncGrid: () => {}, _syncGridPage: () => {}, queueSync: () => {}, sync: () => dressed++,
+        _syncBackdrop: () => {}, _syncProgress: () => { prompt.opacity = 255; },
+        _resetPrompt() { resets++; prompt.hide(); },
+        _openGrid(focus) {
+            assert(focus === item, 'reverse must restore focus to the picked item');
+            this.page = 'users';
+            this._easeSheetBackdrop(false);
+        },
+        _easeSheetBackdrop(sheet, duration = 0) { backdrops.push([sheet, duration]); }});
+    let progress = 0, curtainEase = true;
+    login._progress = {remove_transition() { curtainEase = false; }, get value() { return progress; },
+        set value(value) {
+            assert(!curtainEase && value === 1, 'cancel the curtain ease before setting its endpoint');
+            if (value !== progress) {
+                progress = value;
+                login._syncProgress();
+            }
+        }};
+
+    const paint = () => {
+        runIdle();
+        assert(paints.size === 1, 'finish dressing before starting the ease');
+        [...paints.values()][0]();
+    };
+    const finishPanelPaint = () => {
+        if (login._panelInkPaint)
+            paints.get(login._panelInkPaint)();
+    };
+    const finished = () => !selection.visible && selection.opacity === 255 && prompt.opacity === 255 &&
+        dialog._notListedButton.reactive && !login._userTransition && String(backdrops.at(-1)) === 'true,0';
+    for (const [animated, picked, duration] of [[false, item, 100], [true, null, 150], [true, item, 300]]) {
+        login.page = 'users';
+        login._sheetBannerReady = false;
+        motionSettings.enable_animations = animated;
+        const before = eases.length;
+        login._showBouncerFromUsers(picked);
+        assert(login.page === 'bouncer' && login._userTransition && prompt.visible && prompt.shownOpacity === 0 &&
+            !dialog._notListedButton.reactive && eases.length === before && !login._sheetBannerReady &&
+            String(backdrops.at(-1)) === 'false,0', 'hold the prompt, banner and backdrop until paint');
+        paint();
+        assert(String(backdrops.at(-1)) === `true,${duration}` && login._sheetBannerReady,
+            'the painted frame must start a sheet fade of the same duration as the page transition');
+        if (duration === 300) {
+            const {timeline, clone} = login._userTransition;
+            assert(timeline.duration === duration && clone.source === item._userWidget._avatar &&
+                eases.at(-1).duration === 120 && eases.at(-2).duration === 150 && eases.at(-2).delay === 120,
+            'glide forward with the 120 ms grid fade and the delayed 150 ms controls fade');
+            timeline.complete();
+        } else {
+            assert(eases.slice(before).length === 5 && eases.slice(before).every(
+                ease => ease.duration === duration && ease.animationRequired) && eases.at(-1).actor === selection,
+            'cross-fade the grid and the four bouncer actors together');
+            eases.at(-1).onComplete();
         }
-    }};
-    login._showBouncerFromUsers();
-    assert(login.page === 'bouncer' && login._toBouncer && !login._switchingUsers &&
-        !dialog._notListedButton.reactive && banners === 1, 'choosing a user must prepare and guard the bouncer');
-    assert(synced === 1 && prompt.visible && prompt.opacity === 1 && prompt.shownOpacity === 1 &&
-        back.opacity === 1 && selection.opacity === 173,
-    'the prompt must show at opacity 1 after progress notification without changing the list opacity');
-    assert(!eases.length && idles.size === 1 && !paints.size, 'the users fade must wait for dressing and paint');
-    runIdle();
-    assert(dressed === 1 && !eases.length && paints.size === 1, 'dressing must finish before the users fade starts');
-    [...paints.values()][0]();
-    assert(eases.length === 5 && eases[0].actor === prompt && eases[0].opacity === 255 &&
-        eases[1].actor === back && eases[1].opacity === 255 && eases[2].actor === signIn &&
-        eases[2].opacity === 255 && eases[3].actor === selection && eases[3].opacity === 0 &&
-        eases[4].actor === bottom && eases[4].opacity === 255 &&
-        eases.filter(ease => ease.onComplete).length === 1 && eases[3].onComplete,
-    'one painted frame must start both page fades with completion owned by the list');
-    const finished = () => !login._toBouncer && !selection.visible && bottom.visible && prompt.visible &&
-        [prompt, back, signIn, selection, bottom].every(actor => actor.opacity === 255 && !actor.transitions.size) &&
-        dialog._notListedButton.reactive;
-    selection.opacity = 0;
-    selection.transitions.get('opacity').onComplete();
-    assert(finished(), 'fade completion must hide the list, restore footer opacities and enable the pill');
+        finishPanelPaint();
+        assert(finished(), 'completion settles the bouncer and both backdrop layers');
+    }
+    assert(dressed === 3 && banners === 3, 'each visit dresses and requests the banner once');
+
+    for (const afterPaint of [false, true]) {
+        login._selectedGridUser = 'alex';
+        login.goBack();
+        assert(login.page === 'users' && login._userTransition?.reverse && prompt.visible && !resets &&
+            String(backdrops.at(-1)) === 'true,0', 'Back prepares the reverse without resetting the outgoing prompt');
+        let complete;
+        if (afterPaint) {
+            paint();
+            complete = login._userTransition.timeline.complete;
+            assert(String(backdrops.at(-1)) === 'false,300' &&
+                login._userTransition.clone.source === prompt._userWell.child._avatar &&
+                eases.at(-1).delay === 180 && eases.at(-2).delay === 30,
+            'the reverse glide starts the backdrop and reverses the controls and grid timing');
+        }
+        login._finishUsersFade();
+        const settled = backdrops.length;
+        finishPanelPaint();
+        complete?.();
+        login._finishUsersFade();
+        assert(resets === 1 && !prompt.visible && !login._userTransition && !idles.size && !paints.size &&
+            !login._sheetBannerReady && String(backdrops.at(-1)) === 'false,0' && backdrops.length === settled,
+        'interruption must settle the reverse, clear pending work and reset once');
+        resets = 0;
+        login._showBouncerFromUsers();
+        login._finishUsersFade();
+        finishPanelPaint();
+        assert(finished() && !idles.size && !paints.size,
+            'forward interruption before paint cancels the pending fade and settles the sheet');
+    }
+
+    const device = {light: false};
+    const userPalette = {light: true};
+    const personal = {palette: userPalette, source: {content: {}}};
+    const sharedContent = {};
+    const events = [];
+    const effects = [{sourceReady: () => true, setSources() {}}];
+    let incoming, warm, finishRead;
+    const prepare = (scene, prepared) => {
+        const ready = new Promise(done => { finishRead = done; });
+        warm = {scene, prepared, ready};
+    };
+    prompt.hide();
+    Object.assign(login, {page: 'users', _scenes: {select: uid => ({uid}), lookup() {}},
+        theme: {palette: device, blur: true}, _devicePalette: device, _warmGreeterScene: () => warm,
+        _prepareSceneChange(...args) {
+            incoming = LoginScreen.prototype._prepareSceneChange.apply(this, args);
+            incoming.resolve = () => {
+                warm.prepared = true;
+                finishRead();
+            };
+            return incoming;
+        },
+        _greeterUid: () => 1200, _userThemesAllowed: () => true, _sceneBlurEffects: () => effects,
+        _sharedBackdrop: {content: sharedContent}, _background: {content: personal.source.content},
+        _prefetchGreeterScenes() {}, _veil: {opacity: 0}, _incomingVeil: {opacity: 0}, _panelContrast: [{}, {}],
+        _applyBouncerPalette(palette) {
+            events.push(['dress', palette, prompt.opacity, this._card.opacity, prompt.visible]);
+            this.theme.palette = palette;
+            prompt._chromeosInk = {sheet: palette.light, text: palette.light ? '#000000' : '#ffffff'};
+            this._syncSceneInk();
+        },
+        _startSceneFade(change, duration) { events.push(['fade', duration, change.scene]); },
+        _finishSceneChange(commit) {
+            if (!this._sceneChange)
+                return;
+            if (commit)
+                this._background.content = this._sceneChange.scene?.source?.content ?? sharedContent;
+            events.push(['settle', commit]);
+            this._sceneChange = null;
+        },
+        _beginSession(service) { events.push(['session', service]); this._signingIn = true; },
+    });
+    prepare(personal, false);
+    login._showBouncerFromUsers(item);
+    assert(prompt.visible && prompt.shownOpacity === 0 && idles.size === 1,
+        'A cold pick schedules the paint without waiting for the user scene');
+    paint();
+    assert(login._userTransition.clone && login._pickedShared && events.at(-1)[0] === 'fade' &&
+        events.at(-1)[2] === null && login.theme.palette === device, 'The first frame starts a glide to shared');
+    incoming.resolve();
+    await incoming.ready;
+    assert(incoming.scene === null && login.theme.palette === device,
+        'A late preparation remains unavailable to the current visit');
+    login._userTransition.timeline.complete();
+    finishPanelPaint();
+    assert(login._background.content === sharedContent, 'The cold visit ends on shared');
 
     login.page = 'users';
-    login._switchingUsers = true;
-    prompt.opacity = 96;
-    selection.visible = true;
-    selection.opacity = 143;
-    login._showBouncerFromUsers();
-    assert(prompt.opacity === 96 && back.opacity === 1 && selection.opacity === 143 && eases.length === 5,
-        'an interrupted chevron fade must retain the visible prompt and list opacities until paint');
+    login._resetPrompt();
+    prepare(personal, false);
+    login._showBouncerFromUsers(item);
     runIdle();
+    incoming.resolve(); // Ready between the setup idle and the first painted frame.
+    await incoming.ready;
     [...paints.values()][0]();
-    prompt.opacity = 120;
-    selection.opacity = 70;
-    bottom.opacity = 90;
-    login._finishUsersFade();
-    assert(finished(), 'interrupting before completion must reach the same final state');
-    const calls = [removed, queued, synced];
-    login._finishUsersFade();
-    assert(finished() && [removed, queued, synced].every((value, i) => value === calls[i]),
-        'finishing the users fade twice must be a no-op');
-    login.page = 'users';
-    selection.visible = true;
-    const easesBefore = eases.length;
-    login._showBouncerFromUsers();
-    login._finishUsersFade();
-    assert(!idles.size && !paints.size && eases.length === easesBefore && finished(),
-        'finishing during the warm-up must cancel the pending fade');
-    login._showBouncerFromUsers();
-    runIdle();
-    login._finishUsersFade();
-    assert(!idles.size && !paints.size && eases.length === easesBefore && finished(),
-        'finishing after the idle must disconnect the pending paint');
-    const activated = loginSource.slice(loginSource.indexOf("this._patch(dialog, '_onUserListActivated'"),
-        loginSource.indexOf("this._patch(dialog, '_showPrompt'"));
-    assert(!loginSource.includes('cloneAndFadeOutActor') &&
-        activated.includes('if (login._toBouncer || login._returning)'),
-    'avatar activation must skip stock cloning and reject re-entry during either outgoing fade');
+    const [dressedEvent, dressedPalette, promptOpacity, cardOpacity] = events.at(-2);
+    assert(dressedEvent === 'dress' && dressedPalette === userPalette && promptOpacity === 0 && cardOpacity === 0 &&
+        events.at(-1)[2] === personal && login._userTransition.clone &&
+        !loginMain.panel.light, 'A warm pick stages hidden controls and starts a wallpaper fade with the glide');
+    login._incomingVeil.opacity = 127;
+    login._syncPanelContrast();
+    assert(!loginMain.panel.light && login._panelContrast[0].opacity > 0,
+        'White panel ink keeps its contrast strip during a partial light tint');
+    login._userTransition.timeline.complete();
+    assert(!loginMain.panel.light, 'The panel keeps its ink through the final frame of the fade');
+    finishPanelPaint();
+    assert(loginMain.panel.light && login._panelContrast[0].opacity === 0,
+        'The panel switches to dark ink after paint and clears the contrast strip');
+
+    login._selectedGridUser = 'alex';
+    prepare(null, false);
+    login.goBack();
+    assert(login._userTransition.reverse && idles.size === 1 && idles.get(incoming.timeout)?.delay === 300 &&
+        login.theme.palette === userPalette && prompt.visible,
+    'Back gives the return scene 300 ms with the old controls in place');
+    incoming.resolve();
+    await incoming.ready;
+    paint();
+    assert(login._userTransition.clone && events.at(-1).join() === ['fade', 300, null].join() &&
+        incoming.fade && login.theme.palette === userPalette && loginMain.panel.light,
+        'Back fades to shared in the same frame as the reverse glide');
+    login._incomingVeil.opacity = login._veil.opacity = 0;
+    login._syncPanelContrast();
+    assert(login._panelContrast[1].opacity > 0 && loginMain.panel.light,
+        'Dark panel ink has a light contrast strip as the outgoing tint disappears');
+    login._userTransition.timeline.complete();
+    assert(login.theme.palette === device && !prompt.visible && loginMain.panel.light,
+        'Back restores device ink after the prompt hides, keeping panel ink through that frame');
+    finishPanelPaint();
+    assert(!loginMain.panel.light && login._panelContrast[1].opacity === 0, 'The grid panel has white ink');
+
+    login.page = 'bouncer';
+    login._selectedGridUser = 'alex';
+    login._background.content = personal.source.content;
+    login.theme.palette = userPalette;
+    prepare(personal, false);
+    login.goBack();
+    runIdle(); // The reader is stalled until after the navigation deadline.
+    await incoming.ready;
+    paint();
+    assert(login._userTransition.running && incoming.scene === null && !incoming.timeout,
+        'A stalled return scene starts the reverse glide on the shared scene at the deadline');
+    incoming.resolve();
+    await warm.ready;
+    assert(incoming.scene === null, 'A late return scene stays cached');
+    login._userTransition.timeline.complete();
+    finishPanelPaint();
+    assert(login._background.content === sharedContent && login.theme.palette === device,
+        'Back finishes on the shared texture and device palette');
+
+    delete login._warmGreeterScene;
+    for (const palette of [userPalette, {light: false}]) {
+        const uid = 1200 + Number(!palette.light);
+        login._greeterUid = () => uid;
+        const prepared = login._warmGreeterScene(uid, {sameAsShared: true, palette});
+        await prepared.ready;
+        login._showBouncerFromUsers(item);
+        assert(login.theme.palette === palette && !incoming.fade && prompt.opacity === 0 &&
+            incoming.scene.uid === uid && incoming.scene.source === null && !paints.size,
+        'Each matching wallpaper keeps its own palette, staged while credentials are still hidden');
+        paint();
+        login._userTransition.timeline.complete();
+        finishPanelPaint();
+        assert(login._background.content === sharedContent && login.theme.palette === palette,
+            'Both accounts reuse the shared texture and blur source');
+        login.page = 'users';
+        login._resetPrompt();
+    }
+    login._warmGreeterScene = () => warm;
+
+    for (const interrupted of [false, true]) {
+        login.page = 'users';
+        prepare(personal, false);
+        login._showBouncerFromUsers(item);
+        login.startSession('gdm-password');
+        login.startSession('duplicate');
+        assert(login._pendingSession.serviceName === 'gdm-password' && login._pendingSessionWatchdog,
+            'The first service request survives preparation independently of the transition');
+        if (interrupted)
+            login._finishUsersFade(); // The monitors-changed handler settles the animation.
+        else {
+            idles.delete(login._pendingSessionWatchdog); // The paint wins over the watchdog.
+            paint();
+        }
+        finishPanelPaint();
+        incoming.resolve();
+        await incoming.ready;
+        assert(events.filter(([event]) => event === 'session').length === Number(interrupted) + 1 &&
+            events.at(-1).join() === 'session,gdm-password' && !login._pendingSession && !login._pendingSessionWatchdog,
+        'Preparation completed or interrupted hands off the pending service exactly once');
+        login._signingIn = false;
+    }
+
 }
-print('Login users fade: paint ordering, warm prompt, completion, interruption and re-entry guard PASS');
+print('Login page transitions: paint gate, cross-fade, glide, reverse and backdrop settling PASS');
+
+{
+    const shared = {content: {}, pixbuf: {}};
+    const source = {content: {}};
+    const device = {};
+    const login = new LoginScreen({queue_relayout() {}}, {});
+    const effects = [];
+    let sharedBlurReady = false;
+    const effect = {sourceReady: candidate => candidate === null && sharedBlurReady,
+        setSources(...args) { effects.push(args); }};
+    Object.assign(login, {_enabled: true, theme: {blur: true, palette: {}}, _devicePalette: device,
+        _card: {}, _background: {content: source.content},
+        _incomingBackground: {opacity: 0}, _incomingVeil: {}, _sharedBackdrop: shared, _scene: {source},
+        _scenes: {select: uid => ({uid}), lookup() {}}, _greeterUid: () => null,
+        _sceneBlurEffects: () => [effect], _userThemesAllowed: () => true,
+        _applyBouncerPalette(palette) { this.theme.palette = palette; },
+        _syncBackdrop() {}, _prefetchGreeterScenes() {}, queueSync() {}});
+    const load = login._wallpaperLoad = {image: {promise: Promise.resolve(shared)}};
+    login._uploadWallpaper = ({content, pixbuf}) => login._setSharedWallpaper(content, pixbuf);
+    await login._finishWallpaperLoad(load, 1);
+    assert(load.done && login._sharedBackdrop.content === shared.content && login._background.content === source.content,
+        'The shared wallpaper uploads independently of its blur while the personal scene is still active');
+    login._userBackdropChanged(null, 300, true);
+    assert(login._background.content === shared.content && login._wallpaper === shared.pixbuf && !login._sceneChange &&
+        !login._scene && effects.at(-1)[0] === null && login.theme.palette === device,
+    'The username prompt takes the shared wallpaper, blur source and device palette without waiting for blur');
+    login._scene = {source};
+    login._background.content = source.content;
+    sharedBlurReady = true;
+    const change = login._sceneChange = {scene: null};
+    assert(login._sceneReadyAtPaint(change, true) && change.fade,
+        'A prepared shared texture is a fade destination');
+    login._startSceneFade(change, 300);
+    assert(effects.at(-1)[0] === source && effects.at(-1)[1] === null &&
+        login._incomingBackground.content === shared.content && login._incomingBackground.opacity === 0,
+    'The incoming actor uses the existing shared content and the effect receives a null incoming source');
+    change.timeline.frame(0.4);
+    assert(effect.mix === 0.4 && login._incomingBackground.opacity === 102 && login._background.content === source.content,
+        'The shared texture and its blur fade together above the outgoing texture');
+    change.timeline.complete();
+    assert(login._background.content === shared.content && login._wallpaper === shared.pixbuf &&
+        !login._scene && !login._incomingBackground.content && effects.at(-1)[0] === null,
+    'The shared layer is promoted once its fade completes');
+}
+print('Greeter shared scene: blur readiness, matching wallpaper mix and promotion PASS');
+
+{
+    const device = {}, personal = {palette: {}, source: {content: {}}}, shared = {content: {}};
+    let complete, reveals = 0, selectedPalette;
+    const warm = {ready: new Promise(resolve => { complete = resolve; })};
+    const request = {uid: 1200};
+    const first = {user: {}};
+    const login = new LoginScreen({_userListLoaded: true, _userList: {numItems: () => 1},
+        _userSelectionBox: {hide() {}}, _onUserListActivated() {}, queue_relayout() {}}, {});
+    Object.assign(login, {_enabled: true, page: 'curtain', theme: {palette: device, blur: true},
+        _devicePalette: device, _background: {content: personal.source.content}, _scene: personal,
+        _sharedBackdrop: shared, _incomingBackground: {}, _incomingVeil: {}, _veil: {}, _card: {},
+        _scenes: {select: () => request, lookup() {}}, _userThemesAllowed: () => true, _greeterUid: () => request.uid,
+        _warmGreeterScene: () => warm, _preselectedItem: () => first, _sceneBlurEffects: () => [{sourceReady: () => false,
+            setSources() {}}],
+        _easeSheetBackdrop() {}, _prefetchGreeterScenes() {}, queueSync() {},
+        _raiseAfterPaint() { reveals++; }, _applyBouncerPalette(palette) { selectedPalette = palette; }});
+    const startup = login._prepareSceneChange(request.uid);
+    assert(startup.revealAt === 1500000 && !idles.size, 'The startup cover can time out independently of prefetch');
+    login.raiseCurtain();
+    const navigation = login._sceneChange;
+    assert(!startup.timeout && idles.size === 1 && idles.get(navigation.timeout)?.delay === 300 && !reveals,
+        'Raising the one-user curtain replaces the startup wait with the shorter navigation deadline');
+    runIdle();
+    await navigation.ready;
+    await Promise.resolve();
+    assert(reveals === 1 && login._background.content === shared.content && selectedPalette === device &&
+        login._pickedShared && !login._sceneChange, 'The stalled single-user visit reveals on shared at the deadline');
+    warm.prepared = true;
+    warm.scene = personal;
+    complete();
+    await warm.ready;
+    assert(login._background.content === shared.content && selectedPalette === device && reveals === 1 && !idles.size,
+        'The late scene never changes the revealed one-user visit');
+}
+print('One-user curtain: bounded navigation and late scene caching PASS');
 
 const footer = {visible: true};
 const allocating = new LoginScreen({set_allocation() {}, _userSelectionBox: {visible: false},
@@ -226,27 +528,35 @@ const allocating = new LoginScreen({set_allocation() {}, _userSelectionBox: {vis
     _bottomButtonGroup: footer, _notListedButton: {get_preferred_width: () => [0, 100]}, _bannerView: {visible: false}, _logoBin: {visible: false}}, {});
 allocating._curtain = {area: {}};
 allocating.page = 'bouncer';
+allocating._blackBackdrop = {};
 allocating._background = {};
 allocating._scrim = {};
 allocating._veil = {};
 allocating.queueSync = () => {};
 for (units of [1, 2]) {
     const height = 768 * units;
-    allocating.allocate({get_size: () => [1366 * units, height]});
+    const x = 1920 * units;
+    paintStage.width = x + 1366 * units;
+    paintStage.height = 1080 * units;
+    allocating.allocate({x1: x, y1: 0, get_size: () => [1366 * units, height]});
     assert(Object.values(placements.get(footer)).every(value => value === 0),
         'the empty footer must have a zero allocation instead of the old accessibility box');
-    assert([allocating._scrim, allocating._veil].every(actor => {
+    assert([allocating._background, allocating._scrim, allocating._veil].every(actor => {
         const rect = placements.get(actor);
         return rect.x === 0 && rect.y === 0 && rect.width === 1366 * units && rect.height === height;
-    }), 'both wallpaper surfaces must use the same full-dialog allocation at every UI scale');
+    }), 'the empty wallpaper, scrim and veil must fill the primary monitor at every UI scale');
+    const fallback = placements.get(allocating._blackBackdrop);
+    assert(fallback.x === -x && fallback.y === 0 &&
+        fallback.width === paintStage.width && fallback.height === paintStage.height,
+    'the black fallback must cover both outputs when the primary is on the right');
 }
-print('Login layout: zero-sized empty footer and full-dialog wallpaper at both UI scales PASS');
+print('Login layout: zero-sized empty footer, primary wallpaper and stage-sized fallback at both UI scales PASS');
 
 {
     const clips = [];
     allocating._background.content = {get_preferred_width: () => 1536, get_preferred_height: () => 1536};
     allocating._background.set_clip = (...args) => clips.push(args);
-    allocating.allocate({get_size: () => [1536, 960]});
+    allocating.allocate({x1: 0, y1: 0, get_size: () => [1536, 960]});
     const placement = placements.get(allocating._background);
     assert(placement.x === 0 && placement.y === -288 && placement.width === 1536 && placement.height === 1536 &&
         clips[0].join() === '0,288,1536,960', 'Wallpaper keeps its preferred size and clips evenly into the dialog');
@@ -277,6 +587,7 @@ print('Login layout: zero-sized empty footer and full-dialog wallpaper at both U
         assert(!menu.isOpen, 'close the popup before transferring its modal manager');
         this._menus.splice(this._menus.indexOf(menu), 1);
     }});
+    const originalPanel = loginMain.panel;
     for (const rtl of [false, true]) {
         for (const dying of [false, true]) {
             const bottom = parent(), right = parent();
@@ -344,6 +655,7 @@ print('Login layout: zero-sized empty footer and full-dialog wallpaper at both U
             }
         }
     }
+    loginMain.panel = originalPanel;
 }
 print('Login accessibility: panel ownership, LTR/RTL alignment, repeated restore and dying-dialog cleanup PASS');
 
@@ -516,7 +828,7 @@ print('Avatar fallback: no recursive style writes, generic Bin/icon, lock/login 
         _hideUserListAskForUsernameAndBeginVerification() { this._askForUsernameAndBeginVerification(); }};
     // The stock button captures this method before the feature patches the instance.
     const clicked = dialog._hideUserListAskForUsernameAndBeginVerification.bind(dialog);
-    const login = {_enabled: true, page: 'users',
+    const login = {_enabled: true, page: 'users', _userBackdropChanged() {},
         _patch(target, name, factory) { target[name] = factory(target[name]); }};
     const start = loginSource.indexOf("for (const name of ['_showUserList'");
     const end = loginSource.indexOf("        this._patch(dialog, '_hideUserList',", start);
@@ -531,20 +843,18 @@ print('Avatar fallback: no recursive style writes, generic Bin/icon, lock/login 
 
     const entry = {};
     const label = {};
-    const button = {reactive: false, can_focus: false, set(props) { Object.assign(this, props); }};
     const widget = {_label: label};
     const prompt = {_textEntry: entry, _entry: entry, _userWell: {child: widget}};
     const other = new LoginScreen({_authPrompt: prompt}, {});
     other._otherUser = true;
-    other._promptUsers = new Map([[widget, {button}]]);
     other._syncOtherUser();
-    assert(button.visible && button.opacity === 0 && !button.reactive && !button.can_focus,
+    assert(label.opacity === 0,
         'step one must hide the name control while reserving its layout space');
     other._otherUsername = 'typed-user';
     prompt._entry = {};
     other._syncOtherUser();
-    assert(button.visible && button.opacity === 255 && label.text === 'typed-user',
-        'step two must reveal the same reserved pill with the submitted username');
+    assert(label.opacity === 255 && label.text === 'typed-user',
+        'step two must reveal the same reserved label with the submitted username');
 }
 print('Other user: retained stock button, disable fallback, hidden reserved name and typed password-step name PASS');
 
@@ -637,36 +947,204 @@ focus.destroy();
 assert(removed === 1 && !focus._filter && focus._held.size === 0, 'teardown removes input and held-key state');
 print('Alt focus: order, wrap, both keys, sensitivity, combinations, pointer, curtain and teardown PASS');
 
-const {syncCurtainBackdrop} = new Function('clamp', 'addWallpaperBlur', 'BOUNCER_DIM', 'curtainDim',
-    curtainSource.slice(curtainSource.indexOf('export function syncCurtainBackdrop(')).replace('export ', '') +
-    '\nreturn {syncCurtainBackdrop};')(value => Math.max(0, Math.min(1, value)), actor => actor.blur, BOUNCER_DIM, curtainDim);
+const sheetAlphaSource = curtainSource.match(/^export const LIGHT_SHEET_ALPHA = .+;$/m)[0].replace('export ', '');
+const fillAlign = 0;
+class BackdropActor {
+    constructor(props) {
+        this.opacity = 255;
+        Object.assign(this, props);
+    }
+}
+const {createCurtainScrim, syncCurtainBackdrop, syncCurtainVeil, LIGHT_SHEET_ALPHA} = new Function(
+    'clamp', 'addWallpaperBlur', 'BOUNCER_DIM', 'curtainDim', 'greeterTint', 'St', 'Clutter', 'stable',
+    `${sheetAlphaSource}\n` +
+    curtainSource.slice(curtainSource.indexOf('export function createCurtainScrim(')).replaceAll('export ', '') +
+    '\nreturn {createCurtainScrim, syncCurtainBackdrop, syncCurtainVeil, LIGHT_SHEET_ALPHA};')(
+    value => Math.max(0, Math.min(1, value)), actor => actor.blur, BOUNCER_DIM, curtainDim, greeterTint,
+    {Bin: BackdropActor, Widget: BackdropActor}, {ActorAlign: {FILL: fillAlign}}, actor => actor);
 assert(curtainDim(true) === 0.24 && curtainDim(false) === 0.32, 'desktop curtain dim must follow the palette');
-const scrim = {opacity: 255, blur: {opacity: 0}, get_effect() { return this.blur; }};
+const backdropScrim = () => Object.assign(createCurtainScrim(), {blur: {opacity: 0}, get_effect() { return this.blur; }});
+const scrim = backdropScrim();
+assert(scrim.child.x_expand && scrim.child.y_expand && scrim.child.x_align === fillAlign && scrim.child.y_align === fillAlign,
+    'the black fill must expand to the scrim allocation on both axes');
 const veil = {visible: false, opacity: 0};
-for (const actor of [scrim, veil]) {
+for (const actor of [scrim, scrim.child, veil]) {
     Object.defineProperty(actor, 'style', {set() { throw new Error('animation must never invalidate St styles'); }});
 }
 for (const card of [false, true]) {
+    const styledVeil = {};
+    syncCurtainVeil(styledVeil, {card: '#e9ecdc'}, card);
+    assert(styledVeil.style === (card ? 'background-color: rgba(255, 255, 255, 0.24);' :
+        'background-color: rgba(233, 236, 220, 0.58);'), 'the fixed veil uses white for the card and the palette tint for the sheet');
     for (const light of [false, true]) {
         for (const powerSaving of [false, true]) {
             for (const progress of [-1, 0, 0.004, 0.25, 0.5, 0.75, 1, 2, 0.5, 0]) {
                 const p = Math.max(0, Math.min(1, progress));
                 scrim.blur.opacity = 1;
                 syncCurtainBackdrop(scrim, veil, progress, powerSaving, card, light);
-                const black = !light ? 0.32 : card ? 0.24 * (1 - p) : 0.24 + 0.08 * p;
-                const white = card && light ? 0.24 * p : 0;
-                assert(Math.abs(scrim.opacity / 255 * 0.32 - black) < 0.001 &&
-                    Math.abs(veil.opacity / 255 * 0.24 - white) < 0.001,
+                const black = light ? 0.24 * (1 - p) : 0.32;
+                const tint = card ? 0.24 : 0.58;
+                assert(Math.abs(scrim.child.opacity / 255 * 0.32 - black) < 0.001 &&
+                    Math.abs(veil.opacity / 255 * tint - (light ? tint * p : 0)) < tint / 510 + 1e-6,
                 `wrong wallpaper opacities: card=${card} light=${light} powerSaving=${powerSaving} p=${p}`);
-                assert(veil.visible === (card && light && p > 0), 'white veil must hide outside the light card and at p=0');
-                assert(card || powerSaving ? scrim.blur.opacity === 0 :
-                    Math.abs(scrim.opacity / 255 * scrim.blur.opacity - p) < 0.00001,
-                'only full-screen bouncers blur wallpaper, compensated for the scrim opacity');
+                assert(veil.visible === (light && p > 0), 'the veil must be visible only on light bouncers at p>0');
+                assert(scrim.opacity === 255 && scrim.blur.opacity === (card || powerSaving ? 0 : p),
+                    'full-screen blur must track progress independently of the black fill');
             }
         }
     }
 }
-print('Curtain backdrop: light/dark, card/full-screen veil at p=0/0.5/1, return, clamping and power saving PASS');
+syncCurtainBackdrop(scrim, veil, 1, false, false, true, {tint: 0, dim: 1});
+assert(scrim.child.opacity === 255 && !veil.visible && veil.opacity === 0 && scrim.blur.opacity === 1,
+    'the light login users page must keep its existing full-screen blur and dim');
+print('Curtain backdrop: light/dark, card/sheet tint at p=0/0.5/1, return, clamping and power saving PASS');
+
+{
+    const login = new LoginScreen({}, {});
+    login.theme = {palette: {light: true}, blur: true};
+    login._scrim = scrim;
+    login._veil = veil;
+    login._card = {};
+    login._progress = {value: 1};
+    const adjustment = start => ({
+        current: start,
+        get value() { return this.current; },
+        set value(value) { this.current = value; login._syncBackdrop(); },
+        remove_transition() { this.transition = null; },
+        get_transition() { return this.transition; },
+        ease(target, params) { this.transition = {target, ...params}; },
+    });
+    login._sheetTint = adjustment(0);
+    login._sheetDim = adjustment(1);
+    for (const sheet of [true, false]) {
+        login._userTransition = {reverse: !sheet};
+        login._syncBackdrop();
+        const [startTint, startDim] = [veil.opacity, scrim.child.opacity];
+        assert(startTint === (sheet ? 0 : 255) && startDim === (sheet ? 255 : 0) && veil.visible,
+            'the warm-up must hold the starting opacities with the tint ready to paint');
+        login._easeSheetBackdrop(sheet, 150);
+        for (const [actor, showing] of [[login._sheetTint, sheet], [login._sheetDim, !sheet]]) {
+            const {target, duration, bezier, animationRequired} = actor.get_transition('value');
+            const pageCurve = showing ? [0, 0, 0, 1] : [0.3, 0, 1, 1];
+            assert(actor.value === +!showing && target === +showing && duration === 150 &&
+                animationRequired && String(bezier) === String(pageCurve),
+            'the tint and black fill must follow the incoming and outgoing page curves');
+            actor.value = showing ? 0.7 : 0.4;
+        }
+        assert(veil.opacity === Math.round(255 * (sheet ? 0.7 : 0.4)) &&
+            scrim.child.opacity === Math.round(255 * (sheet ? 0.4 : 0.7)) && scrim.blur.opacity === 1,
+        'both fills must paint their intermediate opacities over steady blur');
+        login._userTransition = null;
+        login._easeSheetBackdrop(sheet);
+        assert(veil.visible === sheet && veil.opacity === (sheet ? 255 : 0) &&
+            scrim.child.opacity === (sheet ? 0 : 255) && scrim.blur.opacity === 1 &&
+            !login._sheetTint.get_transition('value') && !login._sheetDim.get_transition('value'),
+        'interruption must stop both eases and apply the target opacities immediately');
+    }
+}
+print('Users backdrop: paint warm-up, page curves, intermediate opacities and interruption endpoints PASS');
+
+{
+    const stockStyle = 'font-weight: bold;';
+    const stockFade = {opacity: 255, duration: 250, mode: 1}; // EASE_OUT_QUAD in the Clutter stub.
+    const label = {style: stockStyle};
+    const view = {
+        opacity: 0,
+        remove_transition() { this.transition = null; },
+        ease(params) { this.transition = {...params, from: this.opacity, style: label.style}; },
+        advance(fraction) {
+            const {from, opacity} = this.transition;
+            this.opacity = Math.round(from + (opacity - from) * (1 - (1 - fraction) ** 2));
+            if (fraction === 1)
+                this.remove_transition('opacity');
+        },
+    };
+    const prompt = {_chromeosInk: {sheet: true, text: '#191d14'}, show() {}, remove_transition() {}};
+    const dialog = {_authPrompt: prompt, _bannerLabel: label, _bannerView: view,
+        _fadeInBannerView() { view.ease(stockFade); },
+        _hideBannerView() { view.remove_transition('opacity'); view.opacity = 0; },
+        _userSelectionBox: {remove_transition() {}}, _authMenuButton: {_menu: {close() {}}}, grab_key_focus() {}};
+    const login = new LoginScreen(dialog, {});
+    login._enabled = true;
+    login._patch = (target, name, factory) => { target[name] = factory(target[name]); };
+    const patchStart = loginSource.indexOf("this._patch(dialog, '_fadeInBannerView'");
+    const patchEnd = loginSource.indexOf("this._patch(dialog, 'cancel'", patchStart);
+    new Function('login', 'dialog', loginSource.slice(patchStart, patchEnd)).call(login, login, dialog);
+    login._bannerStyle = stockStyle;
+    login._gridSwipe = {};
+    login._preselectedItem = () => null;
+    login.theme = {palette: {light: true}, blur: true};
+    login._card = {};
+    login._scrim = backdropScrim();
+    login._veil = {};
+    login._sheetTint = {value: 1, remove_transition() {}};
+    login._sheetDim = {value: 0, remove_transition() {}};
+    login._progress = {current: 0, remove_transition() {}, ease(value) { this.target = value; },
+        get value() { return this.current; }, set value(value) { this.current = value; login._syncBackdrop(); }};
+    login.queueSync = login._resetPrompt = () => {};
+    login._syncProgress = login.sync = () => login._syncBackdrop();
+    for (let visit = 0; visit < 2; visit++) {
+        login.page = 'bouncer';
+        dialog._fadeInBannerView();
+        login._raiseAfterPaint();
+        runIdle();
+        assert(label.style === stockStyle && view.opacity === 0 && login._veil.opacity === 1,
+            'the sheet banner must keep stock ink and zero opacity through warm-up');
+        [...paints.values()][0]();
+        assert(label.style === 'color: #191d14;' && login._progress.target === 1 && view.opacity === login._veil.opacity,
+            'the first painted frame must start the banner and tint together');
+        for (const value of [0.4, 1]) {
+            login._progress.value = value;
+            assert(view.opacity === Math.round(value * 255), 'banner opacity must follow the tint');
+        }
+        login.showCurtain(false);
+        assert(label.style === stockStyle && view.opacity === 0 && !login._sheetBannerReady,
+            'leaving resets the banner so another visit can fade in');
+    }
+    for (const afterPaint of [false, true]) {
+        prompt._chromeosInk.sheet = true;
+        login._card._geometry = null;
+        login.page = 'bouncer';
+        dialog._fadeInBannerView();
+        login._raiseAfterPaint();
+        runIdle();
+        if (afterPaint) {
+            [...paints.values()][0]();
+            login._progress.value = 0.4;
+        }
+        const from = afterPaint ? 102 : 0;
+        assert(label.style === (afterPaint ? 'color: #191d14;' : stockStyle) &&
+            view.opacity === from && !view.transition, 'the sheet must own banner opacity during warm-up and fade');
+        login._card._geometry = {width: 1280};
+        prompt._chromeosInk.sheet = false;
+        login.sync();
+        assert(label.style === stockStyle && view.opacity === from,
+            `growing into card mode ${afterPaint ? 'during the fade' : 'before the first paint'} must restore ink without an opacity jump`);
+        if (!afterPaint) {
+            assert(!view.transition && paints.size === 1, 'the card banner must wait for the existing paint gate');
+            dialog._fadeInBannerView();
+            assert(!view.transition && view.opacity === 0, 'another fade request must also wait for the first paint');
+            [...paints.values()][0]();
+        }
+        const fade = view.transition;
+        assert(view.opacity === from && fade?.from === from && fade.style === stockStyle &&
+            Object.entries(stockFade).every(([key, value]) => fade[key] === value),
+        'hand-back must ease from the current opacity with the stock ink, duration and curve');
+        view.advance(0.5);
+        const midway = view.opacity;
+        login.sync();
+        assert(midway > from && midway < 255 && view.opacity === midway && view.transition === fade,
+            'the banner must keep its intermediate opacity and running fade through backdrop syncs');
+        view.advance(1);
+        login.sync();
+        assert(view.opacity === 255 && !view.transition, 'the hand-back fade must finish at full opacity');
+        login.showCurtain(false);
+    }
+    dialog._fadeInBannerView();
+    view.advance(1);
+    assert(view.opacity === 255 && label.style === stockStyle, 'the other bouncers use the stock banner fade');
+}
+print('Sheet banner: painted-frame start, shared opacity, reset, revisit and stock hand-back PASS');
 
 {
     const directory = Gio.File.new_for_path(GLib.dir_make_tmp('andromeda-footer-test-XXXXXX'));
@@ -973,12 +1451,12 @@ print('Live greeter export: oversize wallpaper publishes its palette without wri
     });
     const main = {sessionMode: {currentMode: 'user'},
         layoutManager: {primaryMonitor: {width: 1366, height: 768}, primaryIndex: 0}};
-    const Feature = new Function('Gio', 'GLib', 'Main', 'global', 'hexFromArgb', 'GREETER_ROLES', 'writeText', 'exportGreeterBlur',
+    const Feature = new Function('Gio', 'GLib', 'Main', 'global', 'greeterPaletteData', 'writeText', 'exportGreeterBlur',
         source.slice(source.indexOf('let appReachWrites'), source.indexOf('const seedCache')) +
         `return class {${source.slice(source.indexOf('    _trackWork('), source.indexOf('    async _apply()'))}
         ${source.slice(source.indexOf('    async _exportGreeterPalette('), source.indexOf('    // Custom gives'))}};`)(
         Gio, {get_user_cache_dir: () => '/fixture', build_filenamev: parts => parts.join('/')}, main,
-        {display: {get_monitor_scale: () => 1}}, () => '#123456', GREETER_ROLES,
+        {display: {get_monitor_scale: () => 1}}, greeterPaletteData,
         async (_file, json) => {
             if (cacheWrite)
                 await cacheWrite;
@@ -995,8 +1473,7 @@ print('Live greeter export: oversize wallpaper publishes its palette without wri
             livePalette = palette;
             liveWallpaper = file;
         })}});
-    const scheme = {primaryPalette: {tone: () => 0}, secondaryPalette: {tone: () => 0}};
-    const palette = {scheme, roles: {}};
+    const palette = buildScheme(1, true, 'standard', 'standard');
     await feature._exportGreeterPalette(palette, palette, inputs);
     await feature.whenIdle();
     assert(cached.blur === false && live.at(-1).blur === false,
@@ -1230,7 +1707,7 @@ print('Lock teardown: detached layout/measurement guards and notification styles
 {
     const actions = new Function('St', 'stable',
         bouncerSource.slice(bouncerSource.indexOf('export function bouncerActions('),
-            bouncerSource.indexOf('export function bindBouncerActions(')).replace('export ', '') +
+            bouncerSource.indexOf('export function syncBouncerActions(')).replace('export ', '') +
         '\nreturn bouncerActions;')({Button: class {
         constructor(properties) { Object.assign(this, properties); }
         connect() {}
@@ -1272,13 +1749,16 @@ print('Footer focus: Back and Sign in select light/dark rings independently of c
     const FakeGLib = {PRIORITY_DEFAULT: 0, SOURCE_REMOVE: false,
         timeout_add(_priority, ms, callback) { watchdogs.set(++watchdogId, {ms, callback}); return watchdogId; },
         source_remove(id) { watchdogs.delete(id); }};
+    const recordedUids = [];
     const SessionLogin = new Function('Main', 'Clutter', 'St', 'global', 'setTimelineBezier', 'logError', 'GLib',
+        'rememberGreeterUid',
         'adjustAnimationTime', 'motionTime',
         `class SessionLogin {${loginSource.slice(loginSource.indexOf('    startSession('),
             loginSource.indexOf('    _teardownCurtain('))}}\nreturn SessionLogin;`)(
         {panel}, {Timeline}, {Settings: {get: () => settings}, ReducedMotion: {REDUCE: 1}},
-        {stage: paintStage}, () => {}, error => { throw error; }, FakeGLib, ms => ms, Math.round);
+        {stage: paintStage}, () => {}, error => { throw error; }, FakeGLib, uid => recordedUids.push(uid), ms => ms, Math.round);
     Object.defineProperty(SessionLogin.prototype, '_noBlur', Object.getOwnPropertyDescriptor(LoginScreen.prototype, '_noBlur'));
+    SessionLogin.prototype._finishSceneChange = LoginScreen.prototype._finishSceneChange;
     const actor = (opacity = 255) => ({opacity, remove_transition() {}});
     let calls = 0;
     const fixture = (light, card, blur = true) => {
@@ -1286,7 +1766,7 @@ print('Footer focus: Back and Sign in select light/dark rings independently of c
         login.theme = {blur};
         login._enabled = true;
         login.dialog = {_authPrompt: actor(), _bottomButtonGroup: actor(), _userSelectionBox: actor(),
-            _bannerView: actor(), _greeter: {call_start_session_when_ready() { calls++; }},
+            _bannerView: actor(), _user: {get_uid: () => 1234}, _greeter: {call_start_session_when_ready() { calls++; }},
             remove_transition() {}};
         login.backButton = actor();
         login.signInButton = actor();
@@ -1294,9 +1774,10 @@ print('Footer focus: Back and Sign in select light/dark rings independently of c
         login._curtain = {large: actor(), lockIcon: actor()};
         login._progress = {value: 1, remove_transition() {}};
         login._swipe = {enabled: true};
-        login._scrim = {opacity: 255, blur: {opacity: 0}, get_effect() { return this.blur; }};
+        login._scrim = backdropScrim();
         login._veil = actor(0);
-        login._finishUsersFade = login._cancelPagePaint = () => {};
+        login._finishUsersFade = login._finishPageSlide = login._clearUsernameFade = login._cancelPagePaint =
+            login._clearPreparedScene = login._finishPanelInk = () => {};
         login.showCurtain = animate => {
             assert(!animate && login._restoring, 'restoring a session must return directly to the curtain');
             login._progress.value = 0;
@@ -1319,7 +1800,7 @@ print('Footer focus: Back and Sign in select light/dark rings independently of c
             assert(unblur.duration === 400, 'the wallpaper fade must use its 400 ms source duration');
             unblur.frame(0.5);
             assert(initial.every((opacity, i) => [login._scrim, login._veil][i].opacity === Math.round(opacity / 2)),
-                'black and white wallpaper surfaces must fade together');
+                'black fill, blur and veil must fade together');
             login._stopSignIn();
             assert(backdropRestored() && panel.opacity === 197 && !unblur.running && !login._signingIn,
                 'interrupting sign-in must stop the timeline and restore both surfaces');
@@ -1330,10 +1811,11 @@ print('Footer focus: Back and Sign in select light/dark rings independently of c
                 'session switching must wait for a painted plain wallpaper with neither veil');
             login.restoreSession();
             assert(!paints.size && !login._veil.visible && login._veil.opacity === 0 && login._swipe.enabled &&
-                Math.abs(login._scrim.opacity / 255 * 0.32 - (light ? 0.24 : 0.32)) < 0.001,
+                Math.abs(login._scrim.child.opacity / 255 * 0.32 - (light ? 0.24 : 0.32)) < 0.001,
             'restoring before the paint must cancel session switching and return to the correct curtain');
         }
     }
+    assert(!recordedUids.length, 'A canceled sign-in must leave the previous UID record alone');
     for (const blur of [false, true]) {
         for (const powerSaving of [false, true]) {
             const login = fixture(false, false, blur);
@@ -1384,6 +1866,8 @@ print('Footer focus: Back and Sign in select light/dark rings independently of c
         login._stopSignIn();
         assert(!watchdogs.size, 'canceling sign-in must remove its watchdog');
     }
+    assert(recordedUids.length === calls && recordedUids.every(uid => uid === 1234),
+        'A completed sign-in remembers the UID once through the paint or the watchdog');
     settings.enable_animations = true;
 }
 print('Login session fade: both veils, interruption, restore-to-curtain, paint gate and reduced/no motion PASS');
@@ -1545,15 +2029,16 @@ print('Name pill: natural label sizes, real-name/username selection, ellipsis an
 const geometrySource = bouncerSource.slice(bouncerSource.indexOf('export function bouncerCardGeometry('),
     bouncerSource.indexOf('class NameLayout ')).replaceAll('export function ', 'function ');
 const cardEffects = new Map(), cardShadows = new Set();
-const {bouncerCardGeometry, bouncerCardStyle, allocateBouncer, syncBouncerCard} = new Function('Clutter',
+const {bouncerCardGeometry, bouncerCardStyle, bouncerInk, syncBouncerFieldInk, allocateBouncer, syncBouncerCard} = new Function('Clutter',
     'addSoftShadow', 'removeSoftShadow', 'addWallpaperBlur', 'removeWallpaperBlur', 'greeterTint',
-    `${geometrySource}\nreturn {bouncerCardGeometry, bouncerCardStyle, allocateBouncer, syncBouncerCard};`)(
+    'linearized', 'LIGHT_SHEET_ALPHA',
+    `${geometrySource}\nreturn {bouncerCardGeometry, bouncerCardStyle, bouncerInk, syncBouncerFieldInk, allocateBouncer, syncBouncerCard};`)(
     {TextDirection: {RTL: 1}}, card => cardShadows.add(card), card => cardShadows.delete(card),
     card => {
         if (!cardEffects.has(card))
             cardEffects.set(card, {});
         return cardEffects.get(card);
-    }, card => cardEffects.delete(card), greeterTint);
+    }, card => cardEffects.delete(card), greeterTint, linearized, LIGHT_SHEET_ALPHA);
 for (const light of [false, true]) {
     const palette = {...NEUTRAL_GREETER_PALETTE, light};
     for (const blur of [false, true]) {
@@ -1562,6 +2047,92 @@ for (const light of [false, true]) {
         'only the master switch makes the card fill opaque in either palette');
     }
 }
+const lightInk = {...NEUTRAL_GREETER_PALETTE, light: true, card: '#e9ecdc',
+    onCard: '#191d14', onCardVariant: '#44483d', cardError: '#ba1a1a'};
+const lowContrast = {...lightInk, onCard: '#42453d'};
+const rgb = hex => [1, 3, 5].map(offset => parseInt(hex.slice(offset, offset + 2), 16));
+const luminance = color => {
+    const [r, g, b] = color.map(linearized);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const composite = (front, back, alpha) => {
+    const coverage = Math.floor(alpha * 255) / 255;
+    return front.map((channel, i) => Math.floor(channel * coverage + back[i] * (1 - coverage)));
+};
+const contrast = (ink, background) => (luminance(background) + 5) / (luminance(rgb(ink)) + 5);
+const overBlack = composite(rgb(lightInk.card), rgb('#000000'), LIGHT_SHEET_ALPHA);
+assert(bouncerInk({_geometry: null}, lightInk).text === lightInk.onCard &&
+    [lowContrast.onCard, lightInk.onCardVariant, lightInk.cardError].every(color => contrast(color, overBlack) < 4.5),
+'the light fixtures must exercise both the retained and adjusted ink roles');
+for (const palette of [lightInk, lowContrast]) {
+    const ink = bouncerInk({_geometry: null}, palette);
+    const [, r, g, b, alpha, border] = ink.fieldStyle.match(
+        /background-color: rgba\((\d+), (\d+), (\d+), ([\d.]+)\); border: 1px solid (#[\da-f]{6});$/);
+    assert(border === ink.text, 'the one logical pixel outline must use the sheet ink');
+    for (const wallpaper of ['#000000', '#ffffff']) {
+        const sheet = composite(rgb(palette.card), rgb(wallpaper), LIGHT_SHEET_ALPHA);
+        const field = composite([+r, +g, +b], sheet, +alpha);
+        for (const [role, color, background, minimum] of [
+            ['title', ink.text, sheet, 4.5],
+            ['field text', ink.text, field, 4.5],
+            ['eye', ink.text, field, 3],
+            ['field outline', border, sheet, 3],
+            ['hint', ink.variant, sheet, 4.5],
+            ['error', ink.error, sheet, 4.5],
+        ]) {
+            assert(contrast(color, background) >= minimum, `${role} must reach ${minimum}:1 over ${wallpaper}`);
+        }
+    }
+    const cardInk = bouncerInk({_geometry: {width: 1280}}, palette);
+    assert(!cardInk.sheet && cardInk.text === palette.onCard && cardInk.variant === palette.onCardVariant &&
+        cardInk.error === palette.cardError &&
+        cardInk.fieldStyle === `color: ${palette.onCard}; background-color: ${greeterTint(palette.onCard)};`,
+    'the light card must retain its original inks and field fill');
+}
+const darkInk = {...lightInk, light: false};
+const dark = bouncerInk({_geometry: null}, darkInk);
+assert(!dark.sheet && dark.text === darkInk.onSurface && dark.variant === darkInk.onSurfaceVariant &&
+    dark.error === darkInk.error &&
+    dark.fieldStyle === `color: ${darkInk.onSurface}; background-color: ${greeterTint(darkInk.onSurface)};`,
+'the dark full-screen bouncer must retain the wallpaper ink roles');
+print('Light sheet contrast: title, field text and outline, eye, hint and error over black and white wallpaper PASS');
+
+{
+    const fieldRules = [...read('stylesheet.css').replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)];
+    const makeEntry = () => ({classes: new Set(),
+        has_style_class_name(name) { return this.classes.has(name); },
+        add_style_class_name(name) { this.classes.add(name); }, remove_style_class_name(name) { this.classes.delete(name); }});
+    const prompt = {_textEntry: makeEntry(), _passwordEntry: makeEntry()};
+    for (const geometry of [null, {width: 1280}]) {
+        const ink = bouncerInk({_geometry: geometry}, lightInk);
+        syncBouncerFieldInk(prompt, ink);
+        for (const entry of [prompt._textEntry, prompt._passwordEntry]) {
+            const sheet = entry.classes.has('andromeda-bouncer-sheet-field');
+            assert(sheet === !geometry, 'the sheet field sizing class must follow mode changes');
+            for (const rtl of [false, true]) {
+                const base = '.chromeos-bouncer.andromeda-bouncer .login-dialog-prompt-entry';
+                const selectors = [base, ...(sheet ? [`${base}.andromeda-bouncer-sheet-field`] : [])].flatMap(selector =>
+                    [selector, ...(rtl ? [`${selector}.andromeda-bouncer-rtl`] : [])]);
+                const rules = fieldRules.filter(([, group]) => group.split(',').some(selector => selectors.includes(selector.trim())));
+                const css = rules.map(([, , declarations]) => declarations).join(' ');
+                const style = Object.fromEntries([...`${css} ${entry.style}`.matchAll(/([\w-]+):\s*([^;]+);/g)]
+                    .map(([, property, value]) => [property, value.trim()]));
+                for (const scale of [1, 2]) {
+                    const pixels = value => parseFloat(value) * scale;
+                    const border = pixels(style.border);
+                    const [top, right, bottom, left] = style.padding.split(/\s+/).map(pixels);
+                    assert(border === (sheet ? scale : 0) && pixels(style.width) + left + right + 2 * border === 300 * scale &&
+                        [style.height, style['max-height']].every(value => pixels(value) + top + bottom + 2 * border === 56 * scale),
+                    `field outline and outer size at scale ${scale} must be ${sheet ? scale : 0}px and ${300 * scale}x${56 * scale}`);
+                    assert(left + border === (rtl ? 8 : 16) * scale && right + border === (rtl ? 16 : 8) * scale,
+                        'the outline must preserve the text and eye insets in both directions');
+                }
+            }
+        }
+    }
+}
+print('Bouncer fields: outline and 300x56 outer size at scales 1 and 2 in LTR and RTL PASS');
+
 const hiddenCard = {visible: false};
 syncBouncerCard(hiddenCard, {width: 1600, height: 900});
 const hiddenBlur = cardEffects.get(hiddenCard);
@@ -1593,23 +2164,8 @@ for (const [width, height, cw, ch] of [[1600, 900, 1280, 720], [1800, 1000, 1296
 }
 print('Bouncer card: hidden blur warm-up, card-only attachment, power saving, logical thresholds, clamps, footer and RTL PASS');
 
-const visual = () => ({get_transition(name) { return this.transitions.get(name); }, opacity: 255, translation_x: 0, translation_y: 0, removed: [], transitions: new Map(),
-    set(values) { Object.assign(this, values); },
-    remove_transition(name) { this.removed.push(name); this.transitions.delete(name); },
-    remove_all_transitions() {
-        for (const name of this.transitions.keys())
-            this.remove_transition(name);
-    },
-    ease(values) {
-        this.lastEase = values;
-        Object.assign(this, values);
-        for (const property of ['opacity', 'translation_x', 'translation_y']) {
-            if (property in values)
-                this.transitions.set(property.replaceAll('_', '-'), values);
-        }
-    },
-    show() { this.visible = true; }, hide() { this.visible = false; },
-    destroy() { this.destroyed = true; }});
+const visual = () => ({opacity: 255, translation_x: 0, translation_y: 0,
+    remove_transition() {}, show() { this.visible = true; }, hide() { this.visible = false; }});
 const patchQuestion = (login, prompt) => {
     login._patch = (target, name, factory) => { target[name] = factory(target[name]); };
     const start = loginSource.indexOf("this._patch(prompt, 'setQuestion'");
@@ -1617,6 +2173,44 @@ const patchQuestion = (login, prompt) => {
     new Function('login', 'prompt', 'shellText', 'ENTER_PASSWORD', loginSource.slice(start, end))
         .call(login, login, prompt, text => text, 'Enter password');
 };
+const alternatePrompts = ['_authButton', '_authList', '_webLoginDialog'];
+const patchPromptActivation = (login, prompt) => {
+    for (const name of alternatePrompts) {
+        prompt[name] = {visible: false, connectObject(signal, callback) {
+            assert(signal === 'notify::visible', 'watch alternate prompt visibility');
+            this.onVisible = callback;
+        }, show() { this.visible = true; this.onVisible(); }};
+    }
+    const start = loginSource.indexOf("this._patch(prompt, '_activateNext'");
+    const end = loginSource.indexOf('        this._dressPromptUser();', start);
+    new Function('login', 'prompt', loginSource.slice(start, end)).call(login, login, prompt);
+};
+
+{
+    const area = new FadeActor({visible: false});
+    const prompt = {_entryArea: area, _fadeInElement(actor) {
+        actor.visible = true;
+        actor.opacity = 0;
+        actor.ease({opacity: 255, duration: 500});
+        return actor;
+    }};
+    const login = new LoginScreen({_authPrompt: prompt}, {});
+    login._patch = (target, method, factory) => { target[method] = factory(target[method]); };
+    login._enabled = true;
+    const field = login._pickField = new FadeActor({opacity: 143, destroy() {
+        assert(area.visible && area.opacity === this.opacity && !area.transition,
+            'the real entry must inherit the stand-in opacity before the stand-in is destroyed');
+        this.destroys++;
+    }});
+    patchPromptActivation(login, prompt);
+    assert(prompt._fadeInElement(area) === area && !login._pickField && field.destroys === 1,
+        'stock must show the real entry and release the stand-in in the same call');
+    area.visible = false;
+    prompt._fadeInElement(area);
+    assert(area.visible && area.opacity === 0 && area.transition.duration === 500,
+        'without a stand-in, the real entry must keep its stock fade');
+}
+print('Login field swap: stock visibility and same-frame opacity handoff PASS');
 
 for (const afterIdle of [false, true]) {
     let resets = 0, returns = 0;
@@ -1624,7 +2218,7 @@ for (const afterIdle of [false, true]) {
         _chromeosTitle: {}, _userWell: visual(), _inputWell: visual(),
         setQuestion() {}, reset() { resets++; }};
     const dialog = {_authPrompt: prompt, _userSelectionBox: visual(),
-        _authMenuButton: {_menu: {close() {}}}, grab_key_focus() {}};
+        _authMenuButton: {_menu: {close() {}}}, _bannerLabel: {}, _hideBannerView() {}, grab_key_focus() {}};
     const login = new LoginScreen(dialog, {});
     login._enabled = login._otherUser = true;
     login.page = 'bouncer';
@@ -1636,96 +2230,72 @@ for (const afterIdle of [false, true]) {
         params.onComplete();
     }};
     login.sync = login.queueSync = login._syncProgress = () => {};
+    login._easeSheetBackdrop = () => {};
     patchQuestion(login, prompt);
-    const outgoing = visual();
-    login._personaOverlay = {actor: outgoing};
+    login._usernameFade = {outgoing: []};
+    login._gridSwipe = {};
+    login._preselectedItem = () => null;
     login.showCurtain();
     if (afterIdle)
         runIdle();
     const idle = login._pageIdle, paint = login._pagePaint;
     prompt.setQuestion('Password');
-    assert(outgoing.destroyed && !login._personaOverlay && login._pageIdle === idle && login._pagePaint === paint,
-        'a late password question must clear its overlay and preserve the pending curtain return');
+    assert(!login._usernameFade && login._pageIdle === idle && login._pagePaint === paint,
+        'a late password question must preserve the pending curtain return');
     if (!afterIdle)
         runIdle();
     [...paints.values()][0]();
     assert(returns === 1 && resets === 1 && !login._returning && !idles.size && !paints.size,
         'Escape must still finish the return animation and reset the prompt after a late question');
 }
-print('Other user cancellation: late password preserves return paint/idle, clears overlay and resets prompt PASS');
-
-{
-    const prompt = {_textEntry: {}, _passwordEntry: {}, _chromeosTitle: {},
-        _userWell: visual(), _inputWell: visual(), setQuestion() {}};
-    prompt._entry = prompt._passwordEntry;
-    const login = new LoginScreen({_authPrompt: prompt}, {});
-    login._enabled = login._otherUser = true;
-    login.page = 'bouncer';
-    login.sync = () => {};
-    patchQuestion(login, prompt);
-    const outgoing = visual(), returning = {translation_x: 0};
-    login._personaOverlay = {actor: outgoing};
-    prompt._userWell.transitions.set('translation-x', returning);
-    prompt.setQuestion('Password');
-    assert(prompt._userWell.transitions.get('translation-x') === returning,
-        'the username-to-password cross-fade must preserve the persona horizontal return transition');
-    assert(idles.size === 1 && !paints.size && outgoing.visible && prompt._inputWell.opacity === 1,
-        'a pending username overlay on the bouncer must prepare exactly one cross-fade');
-    runIdle();
-    [...paints.values()][0]();
-    outgoing.lastEase.onComplete();
-    assert(outgoing.destroyed && !login._personaOverlay, 'the completed cross-fade must clear its overlay');
-    const inputFade = prompt._inputWell.lastEase;
-    prompt.setQuestion('New password');
-    assert(prompt._userWell.transitions.get('translation-x') === returning &&
-        prompt._inputWell.lastEase === inputFade && !idles.size && !paints.size &&
-        prompt._chromeosTitle.text === 'New password',
-    'a later secret question without an overlay must preserve the return transition without another cross-fade');
-    for (const [page, returning] of [['users', false], ['bouncer', true]]) {
-        const suppressed = visual();
-        login._personaOverlay = {actor: suppressed};
-        login.page = page;
-        login._returning = returning;
-        prompt.setQuestion('Password');
-        assert(suppressed.destroyed && !login._personaOverlay && !idles.size && !paints.size,
-            'a pending overlay must be cleared off the bouncer or while returning');
-    }
-}
-print('Other user persona: single cross-fade, horizontal transition preserved and suppressed overlays cleared PASS');
+print('Other user cancellation: late password preserves the return paint/idle and resets prompt PASS');
 
 {
     let submitted = 0, prepared = 0;
     const entry = {reactive: true, text: ''};
-    const prompt = {_entry: entry, _passwordEntry: entry,
+    const area = {...visual(), visible: true, remove_transition(name) { this.removed = name; }};
+    const next = {set_color(color) { this.color = color; }};
+    const disabledInk = {};
+    const prompt = {_entry: entry, _passwordEntry: entry, _entryArea: area,
         _activateNext() {
             if (!this._entry.reactive)
                 return;
             this._entry.reactive = false;
             this.verificationStatus = 5;
+            if (this._entry !== this._passwordEntry) {
+                area.hide();
+                area.opacity = 0;
+            }
             return ++submitted;
         }};
     const login = {_enabled: true, _otherUser: true,
+        signInButton: {get_theme_node: () => ({get_foreground_color: () => disabledInk})},
         _patch(target, name, factory) { target[name] = factory(target[name]); },
-        _prepareOtherTransition() {
+        _captureUsernameQuestion() {
             assert(this._otherUsername === prompt._entry.text && prompt._entry.reactive,
-                'the username and outgoing persona must be captured before stock disables the entry');
+                'the username and outgoing text must be captured before stock disables the entry');
             prepared++;
-        }};
-    const start = loginSource.indexOf("this._patch(prompt, '_activateNext'");
-    const end = loginSource.indexOf('        this._dressPromptUser();', start);
-    new Function('login', 'prompt', loginSource.slice(start, end)).call(login, login, prompt);
+        },
+        _mountUsernameFade() {
+            assert(prompt._entry.reactive, 'the snapshot must mount before stock disables the entry');
+            this._usernameFade = {pieces: [[next]]};
+        },
+        _clearUsernameFade() { this._usernameFade = null; }};
+    patchPromptActivation(login, prompt);
     prompt.verificationStatus = 1; // begin() sets VERIFYING before any question.
-    assert(!prepared, 'begin/VERIFYING alone must not start a persona transition');
+    assert(!prepared, 'begin/VERIFYING alone must not start a text transition');
     assert(prompt._activateNext() === 1 && !prepared,
-        'an empty password activation must retain stock behavior without a persona transition');
+        'an empty password activation must retain stock behavior without a text transition');
     entry.reactive = true;
     entry.text = 'secret';
     assert(prompt._activateNext() === 2 && !entry.reactive && prompt.verificationStatus === 5 &&
         !prepared && !login._otherUsername,
-    'a password activation must retain stock sensitivity, status and return value without a persona transition');
+    'a password activation must retain stock sensitivity, status and return value without a text transition');
     prompt._entry = {reactive: true, text: 'alex'};
     assert(prompt._activateNext() === 3 && prepared === 1 && login._otherUsername === 'alex',
-        'a username submission must retain its persona name and prepare its cross-fade');
+        'a username submission must retain the typed name and prepare its cross-fade');
+    assert(area.visible && area.opacity === 255 && area.removed === 'opacity' && next.color === disabledInk,
+        'after stock clears the entry, the field must be restored immediately with the disabled Next text');
     prompt._entry.reactive = true;
     prompt._entry.text = '';
     prompt._activateNext();
@@ -1740,5 +2310,161 @@ print('Other user persona: single cross-fade, horizontal transition preserved an
     login._otherUser = prompt._entry.reactive = true;
     assert(prompt._activateNext() === 6 && prepared === 1 && login._otherUsername === 'alex',
         'a retained activation wrapper must fall through to stock after disable');
+    login._enabled = prompt._entry.reactive = true;
+    login._otherUsername = '';
+    login._captureUsernameQuestion = () => { throw new Error('No painted text to capture'); };
+    assert(prompt._activateNext() === 7 && !prompt._entry.reactive && login._otherUsername === 'sam',
+        'a failed capture must leave stock submission and the typed name intact');
 }
 print('Login activation: stock password submit, Other-user transition guards and disable fallback PASS');
+
+{
+    const sheetInk = {red: 25, green: 29, blue: 20, alpha: 255};
+    const title = new FadeText({text: 'Enter username', color: sheetInk});
+    const button = new FadeText({text: 'Next'});
+    const name = new FadeActor({text: 'Other user', opacity: 0});
+    const textEntry = {clutter_text: new FadeText({text: 'typed-user', color: sheetInk})};
+    const passwordEntry = {clutter_text: new FadeText()};
+    const area = {...visual(), visible: true};
+    const prompt = {_chromeosTitle: {clutter_text: title}, _textEntry: textEntry, _passwordEntry: passwordEntry,
+        _entry: textEntry, _entryArea: area, _userWell: {child: {_label: name}}, setQuestion() { area.show(); }};
+    const dialog = new FadeActor({_authPrompt: prompt, _notListedButton: {}, _userSelectionBox: new FadeActor()});
+    const login = new LoginScreen(dialog, {});
+    Object.assign(login, {_enabled: true, page: 'bouncer', _otherUser: true, _otherUsername: 'typed-user', signInButton: {child: button}});
+    login.sync = () => login._syncOtherUser();
+    patchQuestion(login, prompt);
+    login._captureUsernameQuestion();
+    const fade = login._usernameFade;
+    assert(fade.outgoing.map(({text}) => text).join('|') === 'Enter username|typed-user|Next' &&
+        fade.outgoing.every(({font_name}) => font_name === 'Sans 12'),
+    'capture must read the button’s direct text actor and snapshot only font strings');
+
+    login._mountUsernameFade();
+    login.sync();
+    assert(fade.pieces.slice(0, 2).every(([piece]) => piece.color === sheetInk),
+        'the title and username snapshots must carry the painted sheet ink');
+    assert(fade.actor.children.length === 3 && name.text === 'Other user' && !idles.size && !paints.size &&
+        [title, textEntry.clutter_text, button, name].every(actor => actor.opacity === 0),
+    'the submitted username must stay mounted with the real text hidden while waiting for the question');
+
+    prompt._entry = passwordEntry;
+    fade.forcedEntryVisible = true;
+    prompt.setQuestion('Password');
+    const incoming = [title, passwordEntry.clutter_text, button, name];
+    runIdle();
+    assert(name.text === 'typed-user' && incoming.every(actor => actor.opacity === 0),
+        'stock sync must let the fade own the typed name’s opacity');
+    [...paints.values()][0]();
+    assert(incoming.every(actor => actor.transition.duration === 100 && actor.transition.opacity === 255),
+        'all incoming text must fade together for 100 ms');
+    const complete = fade.actor.transition.onComplete;
+    login._clearUsernameFade();
+    complete();
+    login._clearUsernameFade();
+    assert(area.visible && fade.actor.destroys === 1 &&
+        [...incoming, textEntry.clutter_text].every(actor => actor.opacity === 255 && !actor.transition),
+        'interruption and a late completion must destroy once and restore incoming text');
+
+    const clone = new FadeActor({source: new FadeActor()});
+    login._userTransition = {clone, faded: [], bouncerActors: [], timeline: {
+        disconnectObject() {}, stop() { login._finishUsersFade(false); },
+    }};
+    login._finishUsersFade(false);
+    login._finishUsersFade(false);
+    assert(!clone.source && clone.destroys === 1, 'clone teardown must release the source and destroy once');
+}
+print('Login fades: direct button text, safe font capture, typed-name motion and idempotent teardown PASS');
+
+for (const alternate of alternatePrompts) {
+    const title = new FadeText({text: 'Enter username'});
+    const button = new FadeText({text: 'Next'});
+    const name = new FadeActor({text: 'Other user', opacity: 0});
+    const entry = {reactive: true, text: 'typed-user', clutter_text: new FadeText({text: 'typed-user'})};
+    const area = {...visual(), visible: true};
+    const prompt = {_chromeosTitle: {clutter_text: title}, _textEntry: entry, _passwordEntry: {},
+        _entry: entry, _entryArea: area, _userWell: {child: {_label: name}},
+        _activateNext() { entry.reactive = false; area.hide(); }};
+    const dialog = new FadeActor({_authPrompt: prompt, _authMenuButton: {_menu: {isOpen: false, actor: {mapped: true}}}});
+    const login = new LoginScreen(dialog, {});
+    Object.assign(login, {_enabled: true, page: 'bouncer', _otherUser: true, _card: {get_effect: () => null},
+        theme: {palette: {}}, signInButton: {child: button, get_theme_node: () => ({get_foreground_color() {}})},
+        _patch(target, method, factory) { target[method] = factory(target[method]); }});
+    patchPromptActivation(login, prompt);
+    prompt._activateNext();
+    const fade = login._usernameFade;
+    assert(area.visible && fade.actor.children.length === 3, 'submission must force the waiting field visible and mount a snapshot');
+    area.hide();
+    login.sync();
+    assert(login._usernameFade === fade, 'the waiting snapshot must survive hidden entry sync');
+    if (alternate === '_authButton')
+        area.show(); // Stock can show the button without changing the entry area.
+    prompt[alternate].show();
+    assert(prompt[alternate].visible && !area.visible && !login._usernameFade && fade.actor.destroys === 1 &&
+        !fade.actor.transition && [title, entry.clutter_text, button, name].every(actor => actor.opacity === 255),
+    `${alternate} must clear the snapshot and unwind the forced entry visibility immediately`);
+}
+print('Other user: hidden-entry wait and immediate cleanup for button, choice list and web auth PASS');
+
+{
+    const actor = () => ({...visual(), disconnectObject() {}, destroy() {}, set() {}, remove_style_class_name() {}});
+    const prompt = {...actor(), _textEntry: {}, _passwordEntry: {}, _message: actor()};
+    const sessionParent = {remove_child() {}, insert_child_at_index() {}};
+    const session = {...actor(), child: actor(), _menu: {close() {}},
+        get_parent: () => sessionParent, updateVisibility() {}};
+    const dialog = {...actor(), _authPrompt: prompt, _authMenuButton: session,
+        _bannerLabel: {}, _bannerView: new FadeActor({set(props) { Object.assign(this, props); }}),
+        _bottomButtonGroup: actor(), _userSelectionBox: actor(), _notListedButton: {child: {}}, _logoBin: {},
+        queue_relayout() {}, disconnect() {}, remove_action() {}};
+    const oldDisconnect = motionSettings.disconnectObject;
+    motionSettings.disconnectObject = () => {};
+    const failures = [
+        ['destroy with stock greeter already cleared', true, null],
+        ['destroy with greeter still present', true, () => { throw new Error('Unexpected handoff'); }],
+        ['disable with a synchronous handoff failure', false, () => { throw new Error('Closed greeter'); }],
+        ['disable with a rejected handoff', false, () => Promise.reject(new Error('Closed greeter'))],
+    ];
+    for (const [label, dying, handoff] of failures) {
+        let attempts = 0, restored = false, stopped = 0, backdropDestroys = 0;
+        const stock = () => 'stock';
+        session.child = actor();
+        dialog._startSession = () => 'patched';
+        dialog._greeter = handoff && {call_start_session_when_ready() { attempts++; return handoff(); }};
+        const login = new LoginScreen(dialog, {});
+        const timeline = {disconnectObject() {}, stop() { stopped++; }};
+        Object.assign(login, {_enabled: true, _powerSaver: actor(), _themeContext: actor(),
+            _injections: {clear() { restored = true; }},
+            _savedMethods: [[dialog, '_startSession', {value: stock, configurable: true, writable: true}]],
+            _avatars: new Set(), _items: new Map(), _promptUsers: new Map(), _avatarSizes: new Map(),
+            _sessionParent: sessionParent, _restoreA11y() {}, _entryStyles: [], _restoreAccessible: [],
+            _restoreUserGrid() {}, backButton: actor(), signInButton: actor(), _tail: actor(),
+            _card: actor(), _scrim: actor(), _veil: actor(), _incomingVeil: actor(),
+            _blackBackdrop: {...actor(), destroy() { backdropDestroys++; }},
+            _background: actor(), _incomingBackground: actor(), _panelContrast: [actor(), actor()],
+            _bannerStyle: 'font-weight: bold;', _bannerMotion: {opacity: 109, visible: true},
+            theme: {palette: {}}, _sceneBlurEffects: () => [], _prefetchGreeterScenes() {},
+            _scenes: {clear() {}}, _loginSettings: actor(), _focus: actor(), _clock: {...actor(), run_dispose() {}},
+            _interface: actor(), _swipe: actor(), _gridSwipe: actor(), _progress: actor(), _sheetTint: actor(),
+            _sheetDim: actor(), _curtain: {large: actor(), lockIcon: actor()},
+            _userTransition: {timeline, faded: [], bouncerActors: []}, _signInTimeline: timeline,
+            _sceneChange: {timeline}, _preparedScene: {}, sync() {}});
+        login._afterPagePaint(() => {});
+        runIdle();
+        login._panelInkPaint = paintStage.connect('after-paint', () => {});
+        const warmPaint = login._waitForScenePaint(login._preparedScene);
+        login.startSession('gdm-password');
+        assert(login._pendingSession && idles.size === 1 && paints.size === 3, 'A sign-in is queued behind the first paint');
+        const errors = handoffErrors.length;
+        login.destroy(dying);
+        assert(restored && dialog._startSession === stock && stopped === 3 && !paints.size && !idles.size &&
+            !login._pendingSession && !login._pendingSessionWatchdog && !await warmPaint,
+        `${label} must restore methods, stop timelines and disconnect all stage work`);
+        assert(attempts === Number(!dying) && handoffErrors.length === errors + Number(!dying),
+            `${label} must skip or contain the handoff`);
+        assert(backdropDestroys === Number(!dying), `${label} must leave the fallback layer to a dying dialog`);
+        if (!dying)
+            assert(dialog._bannerLabel.style === login._bannerStyle && dialog._bannerView.opacity === 109 &&
+                dialog._bannerView.visible && !dialog._bannerView.transition, 'disable must restore the stock banner');
+    }
+    motionSettings.disconnectObject = oldDisconnect;
+}
+print('Login teardown: queued sign-in, handoff failures and stock banner restoration PASS');

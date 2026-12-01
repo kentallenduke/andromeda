@@ -211,3 +211,8 @@ drift apart). The extra skip list is a pure function next to `taskbarNotificatio
 makes the pill glow's opacity non-zero within 300 ms and 0 again after 1.5 s; with High Contrast on it stays 0
 while the buzz still plays; the glow is the pill's size and no ancestor clips it, bottom and side, at the probe
 scale.
+
+
+## Rev 4 (2026-11-30): moved
+
+The phone pill's notification fill lives in spec 39 section O (Rev 2026-11-30). The Rev 3 glow above still plays with it.

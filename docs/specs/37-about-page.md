@@ -195,3 +195,20 @@ a version name, a git tag (Claude adds it after the merge; not part of this comm
   pills (`RELEASE_TAG`) stay as they are.
 - Git tag `v1.0-beta3` on the stable commit that carries this change.
 - **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 3`.
+
+## *Rev 6* 1.0 Beta 3.1 (user request 2026-11-30; first tagged v1.0-beta3.0.1, renamed the same day)
+
+- **metadata.json:** `"version": 4`, `"version-name": "1.0 Beta 3.1"`, a fix release on top of Beta 3 (specs 10 drawer scrim
+  fillets, 12 Rev 62, 20 Rev 6-7, 39 O, 40 Rev 6, 42 Rev 4, 58 Rev 15, 60 3C-8 Rev 7, 93 Rev 5, 100 Rev 2, 101 Rev 3). About › Version, the updater rows and install.sh read
+  `version-name`, so they show "1.0 Beta 3.1" with no code change. The `Beta` pills (`RELEASE_TAG`) stay as they are.
+- Git tag `v1.0-beta3.1` on the stable commit that carries this change.
+- **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 3.1`.
+
+## *Rev 7* 1.0 Beta 4 (user request 2026-11-30)
+
+- **metadata.json:** `"version": 5`, `"version-name": "1.0 Beta 4"`, a feature release on top of Beta 3.1 (specs 07 Rev 34
+  A-G, 08 "Nothing to paste", 10 "Your own order", 19 Settings icon, 20 Rev 8-9, 38 Rev 4, 77 Rev 2, 93 Rev 6, 101 Rev 4,
+  102 Rev 1-2, 103 dictation (Experimental), 104, 105, 106). About › Version, the updater rows and install.sh read
+  `version-name`, so they show "1.0 Beta 4" with no code change. The `Beta` pills (`RELEASE_TAG`) stay as they are.
+- Git tag `v1.0-beta4` on the stable commit that carries this change.
+- **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 4`.

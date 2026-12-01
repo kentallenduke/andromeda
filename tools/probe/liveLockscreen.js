@@ -90,8 +90,12 @@ export async function liveLockscreenProbe(ext, check, {featureReady, poll, probe
         await until('live background and settled prompt', () => lock.liveBackground && dialog._adjustment.value === 1);
         check('live-lockscreen: prompt suppresses both wallpaper effects',
             blur(lock._scrim) === 0 && blur(lock._card) === 0);
-        const dim = lock._scrim.get_theme_node().get_background_color().alpha * lock._scrim.opacity / (255 * 255);
-        check('live-lockscreen: prompt keeps the 32% black scrim', Math.abs(dim - 0.32) < 0.005 && !lock._veil.visible);
+        const lightSheet = lock._palette.light && !lock._card._geometry;
+        const black = lock._scrim.child.get_theme_node().get_background_color().alpha *
+            lock._scrim.child.get_paint_opacity() / 255 ** 2;
+        check('live-lockscreen: prompt keeps its no-blur backdrop',
+            lightSheet ? black === 0 && lock._veil.visible && lock._veil.opacity === 255
+                : Math.abs(black - 0.32) < 0.005 && !lock._veil.visible);
         check('live-lockscreen: card uses its no-blur style',
             !lock._card._geometry || lock._card.get_theme_node().get_background_color().alpha === 255);
         check('live-lockscreen: live background uses light clock ink', !lightClock() && lock._sampled === null);

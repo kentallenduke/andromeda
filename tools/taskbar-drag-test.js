@@ -4,9 +4,17 @@ const fs = require('fs');
 const path = require('path');
 const assert = require('assert/strict');
 const source = fs.readFileSync(path.join(__dirname, '../features/taskbar.js'), 'utf8');
-const methods = source.slice(source.indexOf('    get _dropPitch()'), source.indexOf('    handleDragOver('));
+const methods = source.slice(source.indexOf('    _appSlots('), source.indexOf('    handleDragOver('));
 const syncOverflow = source.slice(source.indexOf('    _syncOverflow('), source.indexOf('    _openOverflow('));
+const destroyButton = source.match(/^    _destroyButton\([\s\S]*?^    }/m)[0];
+const allButtons = source.match(/^    \*_allButtons\([\s\S]*?^    }/m)[0];
+const queueOverflow = source.match(/^    _queueOverflow\([\s\S]*?^    }/m)[0];
+const rowBudget = source.match(/^    _rowBudget\([\s\S]*?^    }/m)[0];
+const syncPhone = source.match(/^    syncPhone\([\s\S]*?^    }/m)[0];
+const titleHelpers = fs.readFileSync(path.join(__dirname, '../lib/taskbarTitles.js'), 'utf8').replace(/^export /gm, '');
 const curve = [0.05, 0.7, 0.1, 1];
+const laters = [];
+const workArea = {x: 0, width: 800};
 let scale = 1;
 
 class Actor {
@@ -21,8 +29,8 @@ class Actor {
         this.destroyed = true;
         this.parent.remove_child(this);
     }
-    get_preferred_width() { return [0, this.width >= 0 ? this.width : 64 * scale]; }
-    get_preferred_height() { return [0, this.height >= 0 ? this.height : 64 * scale]; }
+    get_preferred_width() { return [0, this.width >= 0 ? this.width : this.child?._restLength ?? 64 * scale]; }
+    get_preferred_height() { return [0, this.height >= 0 ? this.height : this.child?._restLength ?? 64 * scale]; }
 }
 
 class Timeline {
@@ -42,11 +50,17 @@ class Timeline {
 }
 
 const Bar = new Function('Main', 'St', 'global', 'Clutter', 'getAppFromSource', 'adjustAnimationTime', 'motionTime',
-    'setTimelineBezier', 'easeActor', 'EMPHASIZED_DECELERATE', `
-    const APP_PITCH = 64, APP_ADD_DURATION = 250;
-    return class { ${syncOverflow} ${methods} };`)(
-    {layoutManager: {monitors: [{}], getWorkAreaForMonitor: () => ({x: 0, width: 800})}},
-    {ThemeContext: {get_for_stage: () => ({scale_factor: scale})}, DrawingArea: Actor, Bin: Actor}, {},
+    'setTimelineBezier', 'easeActor', 'EMPHASIZED_DECELERATE', 'Meta', 'GLib', `
+    const APP_PITCH = 64, APP_ADD_DURATION = 250, ROW_START = 76;
+    const appDragActive = button => button._dragging;
+    ${titleHelpers}
+    return class {
+        ${syncOverflow} ${methods} ${destroyButton} ${allButtons} ${queueOverflow} ${rowBudget} ${syncPhone}
+    };`)(
+    {layoutManager: {monitors: [{}], getWorkAreaForMonitor: () => workArea},
+        sessionMode: {currentMode: 'user'}},
+    {ThemeContext: {get_for_stage: () => ({scale_factor: scale})}, DrawingArea: Actor, Bin: Actor},
+    {compositor: {get_laters: () => ({add: (_type, callback) => laters.push(callback)})}},
     {Timeline, ActorAlign: {CENTER: 1}, AnimationMode: {CUBIC_BEZIER: 1}},
     source => source.app, duration => duration * 2, duration => duration,
     (_timeline, ...bezier) => assert.deepEqual(bezier, curve),
@@ -54,11 +68,17 @@ const Bar = new Function('Main', 'St', 'global', 'Clutter', 'getAppFromSource', 
         assert.equal(params.duration, 250);
         assert.deepEqual(bezier, curve);
         button.transition = params;
-    }, curve);
+    }, curve, {LaterType: {BEFORE_REDRAW: 0}}, {SOURCE_REMOVE: false});
+
+function makeButton(app, length = 64 * scale) {
+    const button = new Actor({app, _restLength: length, opacity: 255, _destroyMenu() {}, _finishBounce() {}});
+    button._slot = new Actor({child: button});
+    return button;
+}
 
 function fixture(side, pinCount = 4, capacity = 4) {
     const apps = Array.from({length: 4}, (_, id) => ({get_id: () => id, is_window_backed: () => false}));
-    const buttons = apps.map(app => Object.assign(new Actor(), {app, _slot: new Actor(), opacity: 255}));
+    const buttons = apps.map(app => makeButton(app));
     const divider = new Actor({width: pinCount < apps.length ? 32 * scale : 0,
         height: pinCount < apps.length ? 32 * scale : 0});
     const row = {
@@ -85,15 +105,16 @@ function fixture(side, pinCount = 4, capacity = 4) {
     };
     row.children.splice(pinCount, 0, divider);
     const bar = Object.assign(new Bar(), {
-        _side: side, _length: side ? 'height' : 'width', row, _dividerB: divider,
-        _dropPositionIndex: null, _closingDropSlots: new Set(), _dropSource: null,
+        _centered: true, _side: side, _length: side ? 'height' : 'width', row, _dividerB: divider,
+        _dropPositionIndex: null, _closingDropSlots: new Set(), _dropSource: null, _dropSlots: [], _dropBudget: null,
         monitorIndex: 0, _monitor: {x: 0, width: 800}, _orderedApps: apps,
         _hiddenApps: [], _overflowSlot: new Actor(), _removingButtons: new Map(), _overflowButtons: new Map(),
+        _windowButtons: new Map(),
         _overflow: {setApps() {}, setActive() {}},
         buttons: new Map(buttons.map(button => [button.app.get_id(), button])),
         feature: {_favorites: {getFavorites: () => apps.slice(0, pinCount)}, _enabled: true,
             hideTooltip() {}, queueIconGeometry() {}},
-        _rowCapacity: () => capacity, _dividerWidth() {}, _syncDividers() {},
+        _rowCapacity: () => capacity, _dividerWidth: () => 0, _syncDividers() {},
         animate: true, _canAnimateApps() { return this.animate; },
         _animateButton(button, _showing, animate) {
             button.remove_all_transitions();
@@ -308,6 +329,307 @@ for (const side of [false, true]) {
             bar.clearDrop();
             assert.deepEqual(layout(), rest);
         }
+
+        {
+            const {bar, buttons, layout} = fixture(side);
+            const [before, original, after] = buttons;
+            const first = makeButton(original.app, 120 * scale);
+            const second = makeButton(original.app, 80 * scale);
+            original._grouped = true;
+            for (const button of [first, second])
+                bar.row.insert_child_below(button._slot, after._slot);
+            bar._syncOverflow();
+            assert(!original._slot.visible);
+            const rest = layout();
+
+            bar._showDrop(first, 1);
+            const gap = bar._dropSlot;
+            assert.deepEqual(bar._dropSlots, [first._slot, second._slot]);
+            assert(bar._dropSlotsAdjacent(bar._dropSlots, gap));
+            assert(first._dropCollapsed && second._dropCollapsed && first.opacity === 0 && second.opacity === 0);
+            bar._dropTimeline.frame(0.25);
+            assert.equal(bar._dropSlotLength(first._slot), 90 * scale);
+            assert.equal(bar._dropSlotLength(second._slot), 60 * scale);
+            assert.equal(bar._dropSlotLength(gap), pitch / 4);
+            assert.equal(layout().positions.get(before._slot), rest.positions.get(before._slot));
+
+            bar.clearDrop();
+            assert.equal(bar._dropReserve, 0, 'visible grouped slots can take back the closing gap');
+            bar._dropTimeline.frame(0.5);
+            assert.equal(bar._dropSlotLength(first._slot), 105 * scale);
+            assert.equal(bar._dropSlotLength(second._slot), 70 * scale);
+            bar._dropTimeline.frame(1);
+            assert(gap.destroyed && !first._dropCollapsed && !second._dropCollapsed);
+            assert(first.opacity === 255 && second.opacity === 255);
+            assert(!first._slotAnimating && !second._slotAnimating && !original._slot.visible);
+            assert.deepEqual(layout(), rest);
+
+            bar._showDrop(second, 1);
+            bar._dropTimeline.frame(1);
+            assert.equal(bar._dropSlotLength(bar._dropSlot), pitch);
+            assert.equal(bar._dropSlotLength(first._slot) + bar._dropSlotLength(second._slot), 0);
+            bar.clearDrop(true);
+            assert.deepEqual(layout(), rest);
+
+            bar._showDrop(before, 0);
+            const children = bar.row.get_children().filter(slot => slot.visible);
+            assert.equal(children.indexOf(bar._dropSlot) + 1, children.indexOf(first._slot),
+                'the gap goes before the visible group when the canonical slot is hidden');
+            bar.clearDrop(true);
+        }
+
+        for (const closing of [false, true]) {
+            const {bar, buttons} = fixture(side);
+            const [, original, after] = buttons;
+            const first = makeButton(original.app, 120 * scale);
+            const second = makeButton(original.app, 80 * scale);
+            for (const [sequence, button] of [first, second].entries()) {
+                button._window = {get_stable_sequence: () => sequence};
+                bar._windowButtons.set(sequence, button);
+                bar.row.insert_child_below(button._slot, after._slot);
+            }
+            original._grouped = true;
+            bar._syncOverflow();
+            bar._showDrop({app: original.app}, 1);
+            bar._dropTimeline.frame(0.25);
+            if (closing)
+                bar.clearDrop();
+            const interrupted = bar._dropTimeline;
+            const destroy = first._slot.destroy.bind(first._slot);
+            first._slot.destroy = () => {
+                assert(interrupted.stopped && !interrupted.update, 'stop the drop timeline before disposing its slot');
+                destroy();
+                Object.defineProperty(first._slot, bar._length, {set() { assert.fail('disposed slot was resized'); }});
+            };
+            bar._destroyButton(first);
+            assert(!bar._windowButtons.has(0) && bar.buttons.get(original.app.get_id()) === original);
+            assert.deepEqual(bar._dropSlots, closing ? [] : [second._slot]);
+            bar.clearDrop(true);
+            assert(!bar._dropSource && !bar._dropSlots.length && second.opacity === 255);
+            assert.equal(bar._dropSlotLength(second._slot), 80 * scale);
+        }
+    }
+}
+
+function labeledFixture(restLengths) {
+    const setup = fixture(false);
+    const {bar, buttons} = setup;
+    Object.assign(bar, {_showTitles: true, _titleMode: 'labeled', mapped: true,
+        _finishTitleSlotMotion() {}, _syncTitleLayout() { assert.fail('a drag never runs the title fit'); }});
+    const grouped = buttons[0];
+    grouped._grouped = true;
+    grouped._slot.visible = false;
+    const windows = restLengths.map((rest, i) => {
+        const button = makeButton(grouped.app, rest * scale);
+        button._minLength = 78 * scale;
+        button._window = {get_stable_sequence: () => i};
+        button._slot.width = -1;
+        bar._windowButtons.set(i, button);
+        bar.row.insert_child_below(button._slot, buttons[1]._slot);
+        return button;
+    });
+    return {...setup, windows, source: {app: {get_id: () => 'drawer-app'}}};
+}
+
+function animateWithinBudget(bar, layout, budget, onFrame = () => {}) {
+    const timeline = bar._dropTimeline;
+    for (let frame = 0; frame <= 100; frame++) {
+        const progress = frame / 100;
+        timeline.frame(progress);
+        assert(layout().length <= budget, `row fits at scale ${scale}, progress ${progress}`);
+        onFrame();
+    }
+}
+
+for (scale of [1, 2]) {
+    const {bar, buttons, layout, windows, source} = labeledFixture([200, 120]);
+    const pitch = 64 * scale;
+    const widths = () => windows.map(button => button._slot.width);
+    const lengths = () => windows.map(button => bar._dropSlotLength(button._slot));
+    const rests = lengths();
+    const sum = layout().length;
+    let budget = sum + 20;
+    let queued = 0;
+    const refits = [];
+    Object.assign(bar, {_rowBudget: () => budget,
+        _queueOverflow: dirty => refits.push(dirty),
+        _syncOverflow(_removing, updateTitles) {
+            assert(!updateTitles, 'a drag never runs the title fit');
+        }, feature: {...bar.feature, queueApps() { queued++; }}});
+    const animate = expectedWidths => animateWithinBudget(bar, layout, budget, () => {
+        if (expectedWidths)
+            assert.deepEqual(widths(), expectedWidths, 'moving the gap keeps squeezed widths');
+    });
+    bar._showDrop(source, 0);
+    animate();
+    const squeezed = widths();
+    const squeeze = bar._dropSqueeze;
+    assert(squeezed.every((width, i) => width >= windows[i]._minLength && width < rests[i]));
+    assert.equal(bar._dropSlotLength(bar._dropSlot), pitch);
+    assert.equal(layout().length, budget);
+    assert.equal(bar._titleMode, 'labeled');
+    bar._showDrop(source, 1);
+    animate(squeezed);
+    bar.clearDrop();
+    bar._dropTimeline.frame(0.5);
+    bar._showDrop(source, 1);
+    assert.equal(bar._dropSqueeze, squeeze, 're-entry reuses the same squeeze');
+    animate();
+    assert.deepEqual(widths(), squeezed);
+    bar.clearDrop();
+    animate();
+    assert.deepEqual(widths(), [-1, -1]);
+    assert.equal(bar._dropSqueeze, null);
+    assert.equal(layout().length, sum);
+    assert.equal(queued, 1);
+
+    bar._showDrop(source, 0);
+    bar._dropTimeline.frame(0.5);
+    bar._dropAccepted = true;
+    bar.clearDrop(true);
+    assert.deepEqual(widths(), squeezed, 'accept keeps the squeeze until fit');
+    assert.deepEqual([...bar._heldSqueeze.values()], squeezed);
+    assert.equal(bar._dropSqueeze, null);
+    assert.deepEqual(refits, [true]);
+    assert.equal(queued, 1);
+    bar.clearDrop(true);
+    assert.equal(bar._heldSqueeze, null);
+    assert.deepEqual(widths(), [-1, -1]);
+
+    bar._showDrop(source, 0);
+    bar._dropTimeline.frame(1);
+    bar.clearDrop(true, false);
+    assert.deepEqual(widths(), [-1, -1], 'changing desks releases widths immediately');
+    assert.equal(bar._dropSqueeze, null);
+
+    budget = sum + pitch;
+    bar._showDrop(source, 0);
+    animate();
+    assert.equal(bar._dropSqueeze, null);
+    assert.deepEqual(widths(), [-1, -1]);
+    bar.clearDrop(true);
+    budget = sum;
+    bar._showDrop(windows[0], 0);
+    animate();
+    assert.equal(bar._dropSlotLength(bar._dropSlot), pitch);
+    assert.equal(bar._dropSqueeze, null, 'the dragged window group supplies the gap space');
+    assert.equal(buttons[1]._slot.width, undefined);
+    bar.clearDrop(true);
+    assert.deepEqual(widths(), [-1, -1]);
+}
+
+for (scale of [1, 2]) {
+    const pitch = 64 * scale;
+    {
+        const {bar, layout, source} = labeledFixture([100]);
+        const budget = 356 * scale;
+        bar._rowBudget = () => budget;
+        bar._rowCapacity = () => 5;
+        const exiting = makeButton({get_id: () => 'exiting'});
+        exiting._removing = true;
+        exiting._slot.width = pitch;
+        bar._removingButtons.set(exiting.app.get_id(), exiting);
+        bar.row.add_child(exiting._slot);
+        const start = layout().length;
+        bar._showDrop(source, 0);
+        assert.equal(layout().length, start, 'opening the gap leaves the exiting icon in place');
+        const timeline = bar._dropTimeline;
+        let previousGap = 0;
+        for (let frame = 0; frame <= 100; frame++) {
+            const t = frame / 100;
+            if (frame <= 80)
+                exiting._slot.width = Math.round(pitch * (1 - (t / 0.8) ** 3));
+            if (frame === 80)
+                bar._destroyButton(exiting);
+            timeline.frame(1 - (1 - t) ** 3);
+            const gap = bar._dropSlotLength(bar._dropSlot);
+            assert(layout().length <= budget, `exit and gap fit at scale ${scale}, frame ${frame}`);
+            assert(gap >= previousGap, 'the opening gap grows as the exiting icon makes room');
+            previousGap = gap;
+        }
+        assert(exiting._slot.destroyed && !bar._removingButtons.size);
+        assert.equal(bar._dropSlotLength(bar._dropSlot), pitch);
+        assert.equal(bar._dropSqueeze, null);
+    }
+
+    {
+        const {bar, layout, windows, source} = labeledFixture([180, 112]);
+        const phone = {_enabled: false, view: {name: 'Phone Link', glyph: 'phone'}};
+        bar.feature._extension = {_features: new Map([['phone', phone]])};
+        bar.phoneSlot = new Actor({visible: false});
+        bar.phone = new Actor();
+        bar._setPhoneGlyph = () => {};
+        const rest = layout().length;
+        let queued = 0;
+        bar.feature.queueApps = () => queued++;
+        bar._monitor.width = 1600 * scale;
+        workArea.width = rest + (76 + 16) * scale;
+        const budget = bar._rowBudget();
+        bar._showDrop(source, 0);
+        animateWithinBudget(bar, layout, budget);
+        const widths = () => windows.map(button => bar._dropSlotLength(button._slot));
+        const before = widths();
+        assert.equal(bar._dropSlotLength(bar._dropSlot), pitch);
+
+        phone._enabled = true;
+        bar.syncPhone();
+        assert(bar.phoneSlot.visible);
+        assert.equal(bar._rowBudget(), budget - pitch);
+        assert.deepEqual(widths(), before, 'enabling Phone Link animates from the current title widths');
+        assert(layout().length <= bar._rowBudget());
+        animateWithinBudget(bar, layout, bar._rowBudget(), () => assert.equal(bar._titleMode, 'labeled'));
+        assert(widths().every((width, i) => width < before[i] && width >= windows[i]._minLength));
+        assert.equal(bar._dropSlotLength(bar._dropSlot), pitch);
+        assert.equal(layout().length, bar._rowBudget());
+
+        workArea.width = rest + 76 * scale + 2 * pitch;
+        bar._queueOverflow();
+        laters.shift()();
+        animateWithinBudget(bar, layout, bar._rowBudget());
+        assert.equal(bar._dropSlotLength(bar._dropSlot), pitch);
+        assert(windows.every(button => button._slot.width === -1), 'a wider row restores natural title widths');
+
+        workArea.width = (400 + 76 + 64) * scale;
+        bar._queueOverflow();
+        laters.shift()();
+        assert(layout().length <= bar._rowBudget(), 'the budget can shrink by more than the entire gap');
+        animateWithinBudget(bar, layout, bar._rowBudget());
+        assert.equal(bar._dropSlotLength(bar._dropSlot), 0);
+        bar.clearDrop();
+        animateWithinBudget(bar, layout, bar._rowBudget());
+        assert.equal(queued, 1, 'the fit pass can change modes after a canceled drag');
+        workArea.width = 800;
+    }
+
+    {
+        const {bar, layout, windows: [window], source} = labeledFixture([100]);
+        let budget = 346 * scale;
+        let queued = 0;
+        bar._rowBudget = () => budget;
+        bar.feature.queueApps = () => queued++;
+        bar._showDrop(source, 0);
+        animateWithinBudget(bar, layout, budget);
+        assert.equal(bar._dropSlotLength(bar._dropSlot), pitch);
+        assert(window._slot.width < window._restLength);
+
+        budget = 320 * scale;
+        bar._queueOverflow();
+        laters.shift()();
+        const retarget = bar._dropTimeline;
+        bar._queueOverflow();
+        laters.shift()();
+        assert.equal(bar._dropTimeline, retarget, 'the same budget leaves the animation running');
+        assert(layout().length <= budget);
+        animateWithinBudget(bar, layout, budget, () => assert.equal(bar._titleMode, 'labeled'));
+        assert.equal(window._slot.width, -1, 'falling back to a smaller gap releases the squeeze');
+        assert.equal(bar._dropSqueeze, null);
+        assert.equal(bar._dropSlotLength(bar._dropSlot), 28 * scale);
+        bar.clearDrop();
+        animateWithinBudget(bar, layout, budget);
+        assert.equal(queued, 1, 'ending the drag queues the normal fit');
     }
 }
 console.log('taskbar drag: still start/cancel, overflow cancel, partial slots, rapid moves and reversal, cleanup and animations off PASS');
+console.log('taskbar drag groups: ordered slots, shared motion, fixed ghost pitch and individual rest lengths PASS');
+console.log('taskbar labeled drag: full gap, bounded squeeze, re-entry, desk change and accept at scales 1 and 2 PASS');
+console.log('taskbar labeled drag: exiting slots, Phone Link and work-area budget changes at scales 1 and 2 PASS');

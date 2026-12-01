@@ -99,7 +99,7 @@ function makeSource(path) {
 
 function stubs({system = false, active = false, cancel = false, invalid = false,
     helperOwned = false, states = [2], onState = null, onStop = null, resetApps = null, rpmError = null,
-    dconfError = null} = {}) {
+    dconfError = null, disableError = null} = {}) {
     const calls = [];
     let elapsed = 0;
     let polls = 0;
@@ -147,10 +147,21 @@ function stubs({system = false, active = false, cancel = false, invalid = false,
                 argv[1] === 'status' && argv[2] === '--json', 'Unexpected subprocess');
             return JSON.stringify(invalid ? {} : {installed: helperOwned, gdmConfigured: false, plymouth: {active: false}});
         },
+        disableSelf(uuid) {
+            calls.push(['disableSelf', uuid]);
+            assert(uuid === UUID, 'Disable only Andromeda');
+            if (disableError)
+                throw new Error(disableError);
+            const enabled = shell.get_strv('enabled-extensions');
+            if (enabled.includes(uuid))
+                shell.set_strv('enabled-extensions', enabled.filter(item => item !== uuid));
+            const disabled = shell.get_strv('disabled-extensions');
+            if (!disabled.includes(uuid))
+                shell.set_strv('disabled-extensions', [...disabled, uuid]);
+        },
         async shell(method) {
             calls.push(method);
-            if (method !== 'GetExtensionInfo')
-                return true;
+            assert(method === 'GetExtensionInfo', `Unexpected Shell D-Bus method: ${method}`);
             const state = active ? 1 : states[Math.min(polls++, states.length - 1)];
             onState?.(state);
             return state;
@@ -390,6 +401,28 @@ const userStyle = `${config}/gtk-3.0/my-style.css`;
 write(userStyle, 'user style');
 await writeReloadIconTheme('OriginalIcons');
 const reloadTheme = `${data}/icons/${RELOAD_ICON_THEME}`;
+const adwaitaOverlay = `${data}/icons/Adwaita`;
+const tintManifest = `${adwaitaOverlay}/.andromeda-tint`;
+const listedIcon = 'scalable/places/folder.svg';
+const orphanIcon = 'scalable/devices/computer.svg';
+const userIcon = `${adwaitaOverlay}/scalable/places/folder-documents.svg`;
+const manifestStaging = `${adwaitaOverlay}/.andromeda-tint-stale`;
+const placeStaging = `${adwaitaOverlay}/scalable/places/.andromeda-tint-stale`;
+const deviceStaging = `${adwaitaOverlay}/scalable/devices/.andromeda-tint-stale`;
+const stagingLink = `${adwaitaOverlay}/scalable/places/.andromeda-tint-link`;
+const stagingDir = `${adwaitaOverlay}/scalable/places/.andromeda-tint-dir`;
+const similarFile = `${adwaitaOverlay}/scalable/places/.andromeda-tint`;
+const userSvg = '<svg><!-- user icon --></svg>\n';
+function seedFolderTint() {
+    write(`${adwaitaOverlay}/${listedIcon}`, '<svg></svg>\n');
+    write(`${adwaitaOverlay}/${orphanIcon}`, '<svg><!-- andromeda-tint --></svg>\n');
+    write(tintManifest, `${listedIcon}\n`);
+}
+seedFolderTint();
+write(userIcon, userSvg);
+write(similarFile, 'user file');
+link(stagingLink, userIcon);
+GLib.mkdir_with_parents(stagingDir, 0o700);
 iface.set_string('icon-theme', RELOAD_ICON_THEME);
 iface.set_string('color-scheme', 'prefer-dark');
 iface.set_double('text-scaling-factor', 1.25);
@@ -420,6 +453,13 @@ const protectedFile = `${root}/user-files/pinned.txt`;
 write(protectedFile, 'user content must survive');
 write(`${data}/andromeda/clipboard/pins.json`, 'private clipboard');
 write(`${data}/andromeda/models/model`, 'private model');
+const dictationPaths = [
+    [`${data}/andromeda/rambler-venv`, 'bin/python'],
+    [`${data}/andromeda/models/rambler`, 'whisper-small.en-int8-ov/openvino_encoder_model.bin'],
+    [`${cache}/andromeda/rambler`, '.cpu-fallback'],
+];
+for (const [directory, file] of dictationPaths)
+    write(`${directory}/${file}`, 'dictation data');
 write(`${stateDir}/andromeda/session.json`, 'previous session');
 write(`${stateDir}/andromeda/quick-share-received.json`, 'received files');
 write(`${data}/andromeda/web/gemini/cookies.sqlite`, 'private WebKit profile');
@@ -444,7 +484,7 @@ for (const provider of ASSISTANTS) {
 }
 settings.set_int('magic-pointer-sensitivity', 3);
 shell.set_strv('enabled-extensions', ['before@example', UUID, 'after@example']);
-shell.set_strv('disabled-extensions', [UUID, 'disabled@example']);
+shell.set_strv('disabled-extensions', ['disabled@example']);
 notifications.set_boolean('show-banners', false);
 const motionSchema = Gio.SettingsSchemaSource.get_default().lookup('org.gnome.desktop.a11y.interface', true);
 const motion = motionSchema?.has_key('reduced-motion') ? new Gio.Settings({settings_schema: motionSchema}) : null;
@@ -454,12 +494,23 @@ const stateBeforeStop = [`${data}/andromeda/clipboard/pins.json`, `${stateDir}/a
     `${config}/gtk-4.0/gtk.css`, `${reloadTheme}/index.theme`, scriptPath('Unpin from Tote'), extension];
 let absentAtStop;
 let iconAtStop;
-const ops = stubs({onStop() {
-    absentAtStop = stateBeforeStop.filter(path => !exists(path));
-    iconAtStop = iface.get_string('icon-theme');
-    throw new Error('systemctl could not connect to the service manager');
-}});
+const disableWrites = [];
+const shellChanged = shell.connect('changed', (_settings, key) => disableWrites.push(key));
+const ops = stubs({
+    onState() {
+        assert(disableWrites.join() === 'enabled-extensions,disabled-extensions' &&
+            shell.get_strv('enabled-extensions').join() === 'before@example,after@example' &&
+            shell.get_strv('disabled-extensions').join() === `disabled@example,${UUID}`,
+        'The injected disable operation must update both Shell keys before polling');
+    },
+    onStop() {
+        absentAtStop = stateBeforeStop.filter(path => !exists(path));
+        iconAtStop = iface.get_string('icon-theme');
+        throw new Error('systemctl could not connect to the service manager');
+    },
+});
 const result = await run({settings, path: worktree}, ops);
+shell.disconnect(shellChanged);
 assert(!result.failures.length, result.failures.join('\n'));
 assert(!result.packageOwned && !exists(extension), 'The user extension symlink must be removed');
 const stop = ops.calls.findIndex(call => call[0] === 'systemctl');
@@ -495,6 +546,7 @@ assert(!exists(shareScript) && !exists(stashProvider) && !exists(homeProvider) &
 assert(read(scriptPath('Pin to Tote')) === unrelatedScript && !exists(scriptPath('Unpin from Tote')),
     'Legacy script ownership check failed');
 assert(read(`${config}/autostart/libcanberra-login-sound.desktop`) === '[Desktop Entry]\nHidden=true\n', 'Unmanaged autostart entry was touched');
+assert(dictationPaths.every(([directory]) => !exists(directory)), 'Uninstall removes the Dictation venv, models and cache');
 for (const path of [`${data}/andromeda`, `${data}/tote`, `${cache}/andromeda`, `${runtime}/andromeda`, `${stateDir}/andromeda`,
     `${GLib.get_home_dir()}/.cache/andromeda`,
     ...['andromeda', 'chromeos-gnome', 'tonal'].map(theme => `${data}/sounds/${theme}`),
@@ -512,6 +564,11 @@ for (const gtk of ['gtk-3.0', 'gtk-4.0']) {
 }
 assert(read(userStyle) === 'user style', 'Uninstall changed a user file beside the window shapes');
 assert(iface.get_string('icon-theme') === 'OriginalIcons' && !exists(reloadTheme), 'Icon theme was not restored and removed');
+assert(!exists(`${adwaitaOverlay}/${listedIcon}`) && !exists(`${adwaitaOverlay}/${orphanIcon}`) && !exists(tintManifest),
+    'Uninstall must remove manifest-listed and marker-only tint SVGs and the manifest');
+assert(exists(`${adwaitaOverlay}/scalable/places`) && read(userIcon) === userSvg,
+    'Uninstall must preserve the user SVG and its directories');
+assert(!exists(`${adwaitaOverlay}/scalable/devices`), 'Uninstall must remove the empty devices directory');
 for (const entry of [phone, device]) {
     for (const key of entry.settings_schema.list_keys())
         assert(entry.get_user_value(key) === null, `Legacy phone setting was not reset: ${key}`);
@@ -526,12 +583,65 @@ assert(!motion || motion.get_value('reduced-motion').print(true) === reducedMoti
 assert(iface.get_string('color-scheme') === 'prefer-dark' && iface.get_double('text-scaling-factor') === 1.25 &&
     !iface.get_boolean('enable-animations'), 'First-run appearance preferences were changed');
 assert(!ops.calls.some(call => Array.isArray(call) && call[0] === 'pkexec'), 'Empty system state prompted for privileges');
-assert(ops.calls.indexOf('DisableExtension') < ops.calls.indexOf('GetExtensionInfo') && ops.calls.includes(1000), 'Disable/poll/drain ordering failed');
+const disableIndex = ops.calls.findIndex(call => call[0] === 'disableSelf');
+assert(disableIndex === 1 && ops.calls[disableIndex + 1] === 'GetExtensionInfo' && ops.calls[disableIndex + 2] === 1000 &&
+    !ops.calls.includes('DisableExtension'), 'System status, direct disable, D-Bus poll and drain must run in order');
 print('PASS: symlinked worktree and nested targets survive; saved settings, GTK/Flatpak edits, owned data and settings are restored');
 print('PASS: best-effort daemon stop precedes deletion; state, window shapes, reload theme and legacy phone settings are cleaned up');
 
 const second = await run({settings, path: worktree}, stubs());
 assert(!second.failures.length && !second.packageOwned, `Second run failed: ${second.failures}`);
+removeFixture(userIcon);
+assert(read(similarFile) === 'user file' && exists(stagingLink) && exists(stagingDir),
+    'Staging cleanup must preserve the exact manifest basename, symlinks and directories');
+for (const path of [similarFile, stagingLink, stagingDir])
+    removeFixture(path);
+seedFolderTint();
+assert(!(await restoreFixture()).length && !exists(adwaitaOverlay),
+    'Uninstall must remove the Adwaita overlay when it contains only generated files');
+
+write(manifestStaging, `${listedIcon}\n`);
+assert(!(await restoreFixture()).length && !exists(adwaitaOverlay),
+    'Uninstall must remove an Adwaita overlay containing only a staged manifest');
+
+for (const path of [placeStaging, deviceStaging])
+    write(path, 'leftover icon write');
+assert(!(await restoreFixture()).length && !exists(adwaitaOverlay),
+    'Uninstall must sweep staging files and remove an overlay containing only those files');
+
+const userFolder = `${adwaitaOverlay}/${listedIcon}`;
+const latin1Svg = Uint8Array.from('<?xml version="1.0" encoding="ISO-8859-1"?>\n' +
+    '<svg xmlns="http://www.w3.org/2000/svg"><title>Café</title></svg>\n', char => char.charCodeAt(0));
+write(userFolder, latin1Svg);
+assert(!(await restoreFixture()).length, 'Strict uninstall must succeed with a non-UTF-8 user folder icon');
+const [, remainingSvg] = Gio.File.new_for_path(userFolder).load_contents(null);
+assert(remainingSvg.length === latin1Svg.length && latin1Svg.every((byte, i) => byte === remainingSvg[i]),
+    'Uninstall must preserve the bytes of the user folder icon');
+removeFixture(userFolder);
+
+seedFolderTint();
+for (const path of [placeStaging, deviceStaging])
+    write(path, 'leftover icon write');
+write(manifestStaging, `${listedIcon}\n`);
+const blockedTintPaths = [`${adwaitaOverlay}/${listedIcon}`, placeStaging, manifestStaging];
+const deleteAsync = Object.getOwnPropertyDescriptor(Gio.File.prototype, 'delete_async');
+Gio.File.prototype.delete_async = function (...args) {
+    if (blockedTintPaths.includes(this.get_path()))
+        throw new GLib.Error(Gio.io_error_quark(), Gio.IOErrorEnum.PERMISSION_DENIED, 'fixture deletion failure');
+    return deleteAsync.value.apply(this, args);
+};
+try {
+    const failures = await restoreFixture();
+    assert(failures.length === 1 && failures[0].startsWith('Folder icon tint:') &&
+        blockedTintPaths.every(path => failures[0].includes(path) && exists(path)),
+    'Strict folder tint removal must report all failed paths as one uninstall failure');
+    assert(!exists(`${adwaitaOverlay}/${orphanIcon}`) && !exists(deviceStaging) &&
+        read(tintManifest) === `${listedIcon}\n`, 'Strict removal cleans up other files and retains ownership for retry');
+} finally {
+    Object.defineProperty(Gio.File.prototype, 'delete_async', deleteAsync);
+}
+assert(!(await restoreFixture()).length && !exists(adwaitaOverlay), 'Uninstall can retry failed folder tint removals');
+print('PASS: folder tint cleanup preserves user overrides, sweeps staging files and reports partial uninstall failures');
 phone.set_string('name', 'Computer without legacy schemas');
 const missingSchemaOps = stubs({dconfError: 'dconf could not connect to the session bus'});
 const missingSchemas = await run({settings, path: absentSource}, missingSchemaOps);
@@ -699,7 +809,7 @@ settings.set_string('desks-saved-dynamic', 'true');
 settings.set_int('desks-saved-count', 5);
 settings.set_int('magic-pointer-sensitivity', 3);
 write(`${data}/andromeda/clipboard/keep`, 'state before disable');
-for (const options of [{system: true, cancel: true}, {invalid: true},
+for (const options of [{system: true, cancel: true}, {invalid: true}, {disableError: 'Cannot update enabled-extensions'},
     {active: true}, {states: [7]}, {states: [8]}]) {
     const blocked = stubs(options);
     const failed = await run({settings, path: extension}, blocked);
@@ -708,8 +818,11 @@ for (const options of [{system: true, cancel: true}, {invalid: true},
     assert(settings.get_string('desks-saved-dynamic') === 'true', 'A blocked flow changed saved settings');
     if (options.active || options.states) {
         assert(blocked.now() === 15000 && blocked.calls.filter(call => call === 100).length === 150 && !blocked.calls.includes(1000), 'Disable timeout did not stop before drain/user steps');
+    } else if (options.disableError) {
+        assert(failed.failures[0] === `Disable extension: ${options.disableError}` && !blocked.calls.includes('GetExtensionInfo'),
+            'A rejected settings write must stop before polling');
     } else {
-        assert(!blocked.calls.includes('DisableExtension'), 'System failure did not stop before disable');
+        assert(!blocked.calls.some(call => call[0] === 'disableSelf'), 'System failure did not stop before disable');
     }
 }
 print('PASS: canceled purge, invalid system status and 15 s timeouts in states 1, 7 and 8 run no user or extension cleanup');
@@ -726,6 +839,8 @@ print('PASS: canceled purge, invalid system status and 15 s timeouts in states 1
 write(`${data}/andromeda/flatpak-override.json`, '{broken journal');
 write(`${data}/andromeda/web/gemini/cookies.sqlite`, 'private WebKit profile');
 write(`${data}/andromeda/web-chromium/brave-origin-stable/Default/Cookies`, 'private Chromium profile');
+for (const [directory, file] of dictationPaths)
+    write(`${directory}/${file}`, 'dictation data');
 for (const provider of ASSISTANTS) {
     write(`${data}/applications/org.gnome.Andromeda.MagicPointer.${provider.name}.desktop`, 'owned provider entry');
     write(`${data}/andromeda/assistant-icons/${provider.id}.svg`, 'owned site icon');
@@ -736,6 +851,7 @@ assert(exists(extension) && read(`${data}/andromeda/clipboard/keep`) === 'state 
 assert(settings.get_int('magic-pointer-sensitivity') === 3, 'Failure erased retry settings');
 assert(!exists(`${data}/andromeda/web`) && !exists(`${data}/andromeda/web-chromium`),
     'Both private browser profiles must be removed even when the restore journal is retained');
+assert(dictationPaths.every(([directory]) => !exists(directory)), 'Dictation data is removed even on a partial uninstall');
 assert(!exists(`${data}/andromeda/assistant-icons`) && ASSISTANTS.every(provider =>
     !exists(`${data}/applications/org.gnome.Andromeda.MagicPointer.${provider.name}.desktop`)),
 'Provider entries and site icons must be removed even when the restore journal is retained');
@@ -743,7 +859,7 @@ write(`${data}/andromeda/flatpak-override.json`, JSON.stringify({added: [], acce
 const retryOps = stubs({system: true});
 const retry = await run({settings, path: extension}, retryOps);
 assert(!retry.failures.length && !exists(extension), `Retry failed: ${retry.failures}`);
-assert(retryOps.calls[1][0] === 'pkexec' && retryOps.calls.indexOf('DisableExtension') === 2, 'Purge must finish before disabling');
+assert(retryOps.calls[1][0] === 'pkexec' && retryOps.calls[2][0] === 'disableSelf', 'Purge must finish before disabling');
 assert(mutter.get_boolean('dynamic-workspaces') && wm.get_int('num-workspaces') === 5, 'Saved dynamic workspace setting failed');
 print('PASS: named restore failure retains code and journal for a successful retry; a real installed directory is removed');
 

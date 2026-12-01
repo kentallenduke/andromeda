@@ -89,7 +89,6 @@ class DdcBrightnessItem extends QuickSlider {
         const visible = !this._stockVisible && available.length > 0;
         if ((!visible || !this.menuEnabled) && this.menu.isOpen)
             this.menu.close({animate: false});
-        this.visible = visible;
 
         // Preserve focused rows and pointer grabs when only brightness values change.
         if (displays.length !== this._rows.size || displays.some(display => !this._rows.has(display))) {
@@ -109,6 +108,7 @@ class DdcBrightnessItem extends QuickSlider {
         }
         this._syncSlider(this.slider, Math.max(0, ...available.map(fraction)));
         this._blockBrightnessAdjust = false;
+        this.visible = visible;
     }
 
     _syncSlider(slider, value) {

@@ -24,11 +24,13 @@ import {canShowAppDetails, hasDesktopEntry, showAppDetails} from '../lib/appMenu
 import {ABOUT_COMPUTER_DESKTOP_ID, aboutComputerDesktopEntry} from '../lib/settingsDesktopEntry.js';
 import {isLightShell, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
 import {subtractBar, taskbarEdge} from '../lib/taskbarGeometry.js';
-import {IconPlate, setIconCircles, setThemedIcons} from '../lib/iconPlate.js';
+import {IconPlate, IconPlateBackground, setIconCircles, setIconShape, setThemedIcons} from '../lib/iconPlate.js';
+import {FOLDER_DISSOLVE_DURATION, FOLDER_ICON_SIZE, FOLDER_ICON_STYLE, folderPreview} from '../lib/folderPreview.js';
 import {watchAppIdentity} from '../lib/appIdentity.js';
 import {addSoftShadow} from '../lib/softShadow.js';
 import {guardAppDrag} from '../lib/appDrag.js';
 import {trackDesktopMenuFocus} from '../lib/desktopMenuFocus.js';
+import {ItemSwitch} from '../lib/itemSwitch.js';
 import {setTimelineBezier} from '../lib/easing.js';
 import {DESKTOP_PITCH, MAX_WIDGET_COPIES, canAddWidget, widgetCount, desktopChanged, desktopStore, ensureDirectory, enumerate, freeCell, fromDisplay, gridSize, legacyGridSize, groupDragCells,
     defaultLayout, io, keepBothName, nearestFreeCells, overlaps, placeDrives, setDesktopHost, spans, toDisplay} from '../lib/desktopStore.js';
@@ -65,9 +67,6 @@ const FOLDER_ACCEPT_SCALE = 1.2;
 const FOLDER_ACCEPT_DURATION = 100;
 // PreviewItemManager.createFirstItemAnimation(false) and FolderIcon.onDrop → DragLayer.animateView.
 const FOLDER_FIRST_DURATION = 350;
-// LauncherDelegate.replaceFolderWithFinalItem → createFirstItemAnimation(true): the reverse
-// branch uses ArrowPopup.OPEN_DURATION_U, 200 ms.
-const FOLDER_DISSOLVE_DURATION = 200;
 const FOLDER_DROP_DURATION = 400;
 const INTERFACE = `<node><interface name="org.gnome.Shell.Extensions.Andromeda.Desktop">
     <method name="AddPlaces"><arg type="as" direction="in" name="uris"/></method>
@@ -91,17 +90,6 @@ export function folderLayout(count) {
     return {columns, rows, pages: Math.max(1, Math.ceil(count / 9)),
         width: 32 + columns * 96 + (columns - 1) * 16,
         height: 16 + rows * 96 + (rows - 1) * 16 + 64};
-}
-
-export function folderPreview(count) {
-    const n = Math.min(count, 4);
-    // ClippedFolderIconLayoutRule's .51/.44 scales and 1.2 radius, inside
-    // a 40 dp preview area on the 48 dp circle. Three items keep the 2 × 2 grid.
-    const size = 40 * (n <= 3 ? 0.51 : 0.44);
-    const offset = n === 2 ? 12 : 12 * 1.12 / Math.SQRT2;
-    return Array.from({length: n}, (_, i) => ({size,
-        x: 24 - size / 2 + (n === 1 ? 0 : (i % 2 ? offset : -offset)),
-        y: 24 - size / 2 + (n <= 2 ? 0 : (i < 2 ? -offset : offset))}));
 }
 
 // Stage coordinates and saved grid cells only; never force an actor allocation.
@@ -210,23 +198,6 @@ class NoteColourRow extends PopupMenu.PopupMenuItem {
     activate() {
         if (this.sensitive)
             this._toggle();
-    }
-});
-
-const ItemSwitch = GObject.registerClass(
-class ItemSwitch extends PopupMenu.PopupSwitchMenuItem {
-    _init(label, state) {
-        super._init(label, state);
-        this.add_style_class_name('andromeda-desktop-rev2-row');
-        this.add_style_class_name('andromeda-desktop-toggle-row');
-        this.set_style('height: auto;');
-        this.label.clutter_text.set({line_wrap: true, line_wrap_mode: Pango.WrapMode.WORD_CHAR,
-            ellipsize: Pango.EllipsizeMode.NONE});
-        this.label.x_expand = true;
-    }
-
-    activate() {
-        this.toggle();
     }
 });
 
@@ -847,11 +818,15 @@ export class DesktopFeature {
             if (!sleeping) thirdPartyWidgets.refresh('resume');
         }, this);
         this._appSystem.connectObject('installed-changed', () => this._appsChanged(), this);
-        setIconCircles(this._settings.get_boolean('app-icon-circles'));
+        const syncIconShape = () => {
+            setIconCircles(this._settings.get_boolean('app-icon-circles'));
+            setIconShape(this._settings.get_string('app-icon-shape'));
+        };
+        syncIconShape();
         setThemedIcons(this._settings.get_boolean('themed-icons'));
-        this._settings.connectObject('changed::app-icon-circles', () =>
-            setIconCircles(this._settings.get_boolean('app-icon-circles')),
-        'changed::themed-icons', () => setThemedIcons(this._settings.get_boolean('themed-icons')), this);
+        this._settings.connectObject('changed::app-icon-circles', syncIconShape,
+            'changed::app-icon-shape', syncIconShape,
+            'changed::themed-icons', () => setThemedIcons(this._settings.get_boolean('themed-icons')), this);
         this._watchClearRequest();
         this._syncFiles();
         for (const key of ['desktop-icons-enabled', 'desktop-widgets-enabled',
@@ -1951,9 +1926,9 @@ export class DesktopFeature {
         if (item.type === 'app') {
             icon = new IconPlate(this._appSystem.lookup_app(item.app), 48, {themable: true});
         } else if (item.type === 'folder') {
-            icon = accessible(new St.Widget({style_class: 'andromeda-desktop-folder-icon',
-                width: 48 * unit(), height: 48 * unit(), x_align: Clutter.ActorAlign.CENTER,
-                layout_manager: new Clutter.FixedLayout()}));
+            icon = new IconPlateBackground(FOLDER_ICON_SIZE, {style_class: FOLDER_ICON_STYLE,
+                width: FOLDER_ICON_SIZE * unit(), height: FOLDER_ICON_SIZE * unit(), x_align: Clutter.ActorAlign.CENTER,
+                layout_manager: new Clutter.FixedLayout()});
             const apps = this._folderEntries(item).slice(0, 4).map(entry => this._shortcutIcon(this._entryItem(entry)));
             const preview = folderPreview(apps.length);
             apps.forEach((app, i) => {
@@ -4709,11 +4684,10 @@ export class DesktopFeature {
         return actor === ancestor ? {x, y, width: box.get_width(), height: box.get_height()} : null;
     }
 
-    _folderCircle(box) {
-        // Reuse Rev 5's class so light/dark and dynamic folderPreviewColor match exactly.
-        const background = accessible(new St.Widget({style_class: 'andromeda-desktop-folder-icon',
-            width: box.width, height: box.height}));
-        background.set_position(box.x, box.y);
+    _folderBackground(box) {
+        const background = new IconPlateBackground(Math.max(box.width, box.height) / unit(),
+            {style_class: 'andromeda-desktop-folder-icon', width: Math.round(box.width), height: Math.round(box.height)});
+        background.set_position(Math.round(box.x), Math.round(box.y));
         background.set_pivot_point(0.5, 0.5);
         return background;
     }
@@ -4734,7 +4708,7 @@ export class DesktopFeature {
             const box = this._iconBounds(feedback.actor?._content.get_first_child());
             if (!box)
                 return GLib.SOURCE_REMOVE;
-            const background = feedback.background = this._folderCircle(box);
+            const background = feedback.background = this._folderBackground(box);
             this._layer.insert_child_below(background, feedback.actor);
             // PreviewBackground.animateToAccept: 100 ms, ACCELERATE_DECELERATE.
             // Spec 33 keeps the source duration and uses M3 STANDARD.
@@ -4797,7 +4771,7 @@ export class DesktopFeature {
             this._destroyFolderFeedback(feedback);
         }
         if (!drop.background) {
-            drop.background = this._folderCircle(box);
+            drop.background = this._folderBackground(box);
             this._layer.add_child(drop.background);
         }
         drop.background.remove_all_transitions();
@@ -4901,7 +4875,7 @@ export class DesktopFeature {
         if (!box || !this._layer.visible)
             return null;
         const removal = {item: folder, count: kept.length, box, visuals: [], later: 0,
-            background: this._folderCircle(box)};
+            background: this._folderBackground(box)};
         this._layer.add_child(removal.background);
         const oldEntries = this._folderEntries(folder);
         const entries = kept.filter(entry => this._entryVisible(entry)).slice(0, 4);
@@ -5495,6 +5469,7 @@ export class DesktopFeature {
         this._toyLayer = null;
         const taskbar = this._extension._features.get('taskbar');
         setIconCircles(taskbar?._enabled ? this._settings.get_boolean('app-icon-circles') : true);
+        setIconShape(taskbar?._enabled ? this._settings.get_string('app-icon-shape') : 'circle');
         setThemedIcons(!!taskbar?._enabled && this._settings.get_boolean('themed-icons'));
         this._groupOutlines = [];
         this._actors?.clear();

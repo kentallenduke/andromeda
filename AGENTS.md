@@ -50,6 +50,8 @@ Specs and the per-spec workflow are in `docs/specs/README.md`.
   (journal: "Can't update stage views"). Defer to a Meta later or idle.
 - Never touch stock actors inside a map/unmap or while a popup is still unmapping; defer it.
 - An actor destroyed with its parent is disposed: don't call methods on it afterwards.
+- Adding a hidden actor to a parent shows it unless `hide()` ran while it had no parent.
+  To move a hidden actor, unparent it, `hide()`, then add.
 - A hidden, non-reactive, unfocusable St actor has an empty accessible state set; when it loses
   a child or is destroyed with one, AT-SPI logs Atk/GObject CRITICALs. Give such containers a
   persistent state (`add_accessible_state(Atk.StateType.HORIZONTAL)`).
@@ -86,6 +88,9 @@ Specs and the per-spec workflow are in `docs/specs/README.md`.
   Re-stack it on `global.display` `restacked`.
 - `Clutter.Settings.get_default()` is gone in GNOME 51; use
   `global.stage.get_context().get_settings()` (`double_click_time`, `double_click_distance`).
+- St cancels a running CSS `transition-duration` fade on any restyle of that widget once it has started (a pseudo class
+  such as `:first-child` moving when a sibling hides, hover, a class change): it snaps to the end. For fades that must
+  finish, ease the `opacity` of a CSS-colored layer instead (spec 39 O: the glow hiding cut the pill fill's fade).
 - Opacity on a container fades each child separately (`offscreen_redirect` is 0 by default), so overlapping
   children show through each other mid-fade. Set `Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY` on it to fade
   one flattened image (it only uses an FBO while opacity < 255).

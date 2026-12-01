@@ -105,7 +105,6 @@ for (const [kind, available, expected] of [
     ['permission', ['dialog-question', 'dialog-information'], 'dialog-question'], ['permission', [], 'dialog-information'],
     ['ring', ['phone-incoming-call'], 'phone-incoming-call'], ['ring', [], 'message-new-instant'],
     ['hangup', ['phone-hangup'], 'phone-hangup'], ['hangup', [], null],
-    ['screencast', ['camera-shutter'], 'camera-shutter'], ['screencast', [], 'screen-capture'],
     ['question', [], null], ['error', [], null], ['unknown', [], null],
 ]) {
     assert(alertSoundName(kind, themed(available)) === expected, `${kind}: themed name/fallback ${expected}`);
@@ -373,7 +372,7 @@ class Tray {
     }
 }
 class ScreenshotUI {
-    screencastInProgress = true;
+    screencastInProgress = false;
     handlers = new Map();
 
     connectObject(signal, callback, owner) {
@@ -505,8 +504,8 @@ assert(settingsCreated === 0 && resolved === 0 && !subscriptions.size && !watche
     'constructor only stores state');
 feature.enable();
 assert(settingsCreated === 2 && subscriptions.size === 2 && watches.size === 1 && !timeouts.size &&
-    screenshotUI.handlers.has(feature) && !played.length && console.warn === origWarn,
-    'enable listens for calls and recording transitions without playing or altering console.warn');
+    !played.length && console.warn === origWarn, 'enable listens for calls without playing or altering console.warn');
+assert(!screenshotUI.handlers.size, 'enable leaves recording transitions unconnected');
 const arrive = (itemSource = existingSource, properties = {}) => {
     const item = notification({source: itemSource, ...properties});
     itemSource.addNotification(item);
@@ -859,36 +858,22 @@ for (const [missing, name] of [
     missingSounds.clear();
 }
 extensionSettings.change('dialog-sounds-enabled', false);
-const startRecording = played.length;
+const beforePrompts = played.length;
 new Modal(['access-dialog']).open();
 new Modal(['extension-dialog']).open();
 new InhibitShortcuts().vfunc_show()(true);
 new Modal(['processes-dialog']).open();
-assert(played.length === startRecording, 'permission prompts honor the dialog switch and mount processes stay silent');
-extensionSettings.change('notification-sounds-enabled', false);
-screenshotUI.change(true);
-screenshotUI.change(false);
-screenshotUI.change(false);
-screenshotUI.change(true);
-assert(played.length === startRecording + 2 &&
-    played.slice(startRecording).every(sound => sound.name === 'camera-shutter'),
-    'recording start and stop each sound once with both Andromeda switches off');
-missingSounds.add('camera-shutter');
-screenshotUI.change(false);
-assert(played.length === startRecording + 3 && played.at(-1).name === 'screen-capture',
-    'recording falls back to screen-capture');
-missingSounds.clear();
-const recordingToken = played.at(-1).cancellable;
-soundSettings.change('event-sounds', false);
-screenshotUI.change(true);
-assert(recordingToken.cancelled && played.length === startRecording + 3,
-    'event-sounds off cancels shutter playback and silences recording transitions');
+assert(played.length === beforePrompts, 'permission prompts honor the dialog switch and mount processes stay silent');
+const beforeRecording = played.length;
+for (const [andromedaEnabled, eventSoundsEnabled] of [[true, true], [false, true], [false, false]]) {
+    extensionSettings.change('notification-sounds-enabled', andromedaEnabled);
+    extensionSettings.change('dialog-sounds-enabled', andromedaEnabled);
+    soundSettings.change('event-sounds', eventSoundsEnabled);
+    screenshotUI.change(true);
+    screenshotUI.change(false);
+}
+assert(played.length === beforeRecording, 'recording start and stop stay silent with sound switches on and off');
 soundSettings.change('event-sounds', true);
-screenshotUI.change(true);
-main.sessionMode.currentMode = 'unlock-dialog';
-screenshotUI.change(false);
-main.sessionMode.currentMode = 'user';
-assert(played.length === startRecording + 3, 'duplicate and lock-screen recording notifications stay silent');
 extensionSettings.change('notification-sounds-enabled', true);
 extensionSettings.change('dialog-sounds-enabled', true);
 
@@ -1224,8 +1209,6 @@ advanceTime(600);
 assert(played.length === startHangup + 1, 'hangup stays silent in gdm');
 main.sessionMode.currentMode = 'user';
 extensionSettings.change('dialog-sounds-enabled', true);
-screenshotUI.change(true);
-const lastShutterToken = played.at(-1).cancellable;
 callState('talking', 'other');
 callState('talking', 'pending');
 callState('idle', 'pending');
@@ -1256,13 +1239,11 @@ assert(lastRingToken.cancelled && !timeouts.size && !subscriptions.size && !watc
     !phoneSource.handlers.has(feature) && !feature._silencedDevices.size && !feature._talkingDevices.size &&
     !feature._hangupTimers.size && hangupPolicy.destroyed,
     'disable releases playback, timers, D-Bus subscriptions and phone policies, and clears the call state');
-assert(lastShutterToken.cancelled && !screenshotUI.handlers.size, 'disable cancels shutter playback and disconnects the recording signal');
 ringStart = played.length;
 callState('ringing', 'device', retainedCallSignal);
 devicePropertiesChanged({Reachable: false}, 'pending', retainedPropertiesSignal);
 nameVanished(bus, 'org.gnome.Andromeda.Connect');
 advanceTime(600);
-screenshotUI.change(false);
 new InhibitShortcuts().vfunc_show()(true);
 assert(retainedAction.call(liveAction) === 'stock action after disable' && played.length === ringStart && !timeouts.size,
     'retained ring hooks are safe after disable');
@@ -1392,6 +1373,7 @@ try {
         {SwitchRow: Row, PreferencesGroup: Group, PreferencesPage: Group, Banner: Group}, Gio);
     const pages = new Pages({});
     pages._createMenuGroup = () => new Group({}); pages._expander = () => new Group({});
+    pages._createDictationGroup = () => new Group({});
     const group = pages._createTopBarPage(settings).rows.find(item => item.title === 'Sounds');
     const expected = [
         ['notification-sounds-enabled', 'Notification sounds', 'Including sounds apps choose'],

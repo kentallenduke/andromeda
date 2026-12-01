@@ -1,6 +1,7 @@
 // No display, Shell or session bus: gjs -m tools/themed-icons-test.js
 import {withImageFallback} from '../lib/widgets/imagePixbuf.js';
 import {appIcon} from '../lib/appIconOverrides.js';
+import {generateIconShapeMask, iconShapeRadii} from '../lib/iconShapeGeometry.js';
 import {shellStyleBindings} from './shell-style-test-utils.js';
 import GdkPixbuf from 'gi://GdkPixbuf';
 import Gio from 'gi://Gio';
@@ -24,12 +25,12 @@ function assert(value, message) {
 const settingsInfo = {get_id: () => 'org.gnome.Andromeda.Settings.desktop',
     get_icon: () => new Gio.ThemedIcon({name: 'org.gnome.Settings'})};
 const settingsApp = {get_id: settingsInfo.get_id, get_app_info: () => settingsInfo,
-    create_icon_texture() { throw new Error('Andromeda Settings must use the cog override'); }};
+    create_icon_texture() { throw new Error('Andromeda Settings must use the bundled icon override'); }};
 const settingsColor = appIcon(settingsInfo), settingsSymbolic = appIcon(settingsApp, {symbolic: true});
 assert(settingsColor instanceof Gio.FileIcon && settingsColor.get_file().equal(root.resolve_relative_path('icons/andromeda-app-settings.svg')) &&
     appIcon(settingsApp).equal(settingsColor), 'Andromeda Settings Shell.App and AppInfo use the same bundled full-color icon');
 assert(settingsSymbolic.get_file().equal(root.resolve_relative_path('icons/andromeda-settings-symbolic.svg')),
-    'Andromeda Settings themed mode uses the existing symbolic gear');
+    'Andromeda Settings themed mode uses the bundled symbolic control panel');
 const gnomeSettingsIcon = new Gio.ThemedIcon({name: 'org.gnome.Settings'});
 const gnomeSettingsInfo = {get_id: () => 'org.gnome.Settings.desktop', get_icon: () => gnomeSettingsIcon};
 const gnomeSettingsApp = {get_id: gnomeSettingsInfo.get_id, get_app_info: () => gnomeSettingsInfo};
@@ -46,11 +47,11 @@ for (const source of [new Gio.ThemedIcon({name: 'test-app'}), new Gio.FileIcon({
 assert(appIcon(null) === null && appIcon({get_id: () => 'unknown.desktop'}) === null,
     'missing apps and icons preserve the caller fallback');
 const settingsSvg = new TextDecoder().decode(settingsColor.get_file().load_contents(null)[1]);
-assert((settingsSvg.match(/<path\b/gu) ?? []).length === 1 && (settingsSvg.match(/<use\b/gu) ?? []).length === 2 &&
-    (settingsSvg.match(/<linearGradient\b/gu) ?? []).length === 1 && (settingsSvg.match(/<circle\b/gu) ?? []).length === 2 &&
-    settingsSvg.includes('viewBox="0 0 108 108"') && settingsSvg.includes('r="14.18"') && settingsSvg.includes('r="7.09"') &&
-    ['#3186FF', '#3A4BDF', '#7473FE', '#9DD2FF', '#2C3796'].every(color => settingsSvg.includes(color)) && settingsSvg.length < 4000,
-'our small Settings SVG reuses one gear, one gradient and the two specified discs');
+assert((settingsSvg.match(/<rect\b/gu) ?? []).length === 1 && (settingsSvg.match(/<path\b/gu) ?? []).length === 3 &&
+    (settingsSvg.match(/<linearGradient\b/gu) ?? []).length === 1 && (settingsSvg.match(/<circle\b/gu) ?? []).length === 3 &&
+    settingsSvg.includes('viewBox="0 0 108 108"') && settingsSvg.includes('rx="25"') && !settingsSvg.includes('<use') &&
+    ['#3186FF', '#7473FE', '#9DD2FF', '#2C3796'].every(color => settingsSvg.includes(color)) && settingsSvg.length < 4000,
+'our small Settings SVG is one gradient tile with a slider and a toggle, not a gear');
 
 {
     const read = path => new TextDecoder().decode(root.resolve_relative_path(path).load_contents(null)[1]);
@@ -863,13 +864,19 @@ class Actor {
     }
     add_accessible_state() { this.live(); }
     set_size(width, height) { this.live(); this.width = width; this.height = height; }
+    set_position(x, y) { this.live(); this.x = x; this.y = y; }
+    set_style(style) { this.live(); this.style = style; }
     set(props) { this.live(); Object.assign(this, props); }
     set_scale() { this.live(); }
     set_pivot_point() { this.live(); }
     add_child(child) { this.live(); this.children.push(child); child.parent = this; }
+    has_mapped_clones() { return Boolean(this.mappedClone || this.parent?.has_mapped_clones()); }
     add_style_class_name(name) { this.live(); this.classes.add(name); }
     remove_style_class_name(name) { this.live(); this.classes.delete(name); }
-    get_theme_node() { this.live(); return {get_foreground_color: () => inkColor}; }
+    get_theme_node() {
+        this.live();
+        return {get_foreground_color: () => inkColor, lookup_color: () => [true, plateColor]};
+    }
     bind_property(_source, target) {
         return {unbound: false, unbind() { target.live(); this.unbound = true; }};
     }
@@ -887,8 +894,11 @@ class Actor {
 }
 class Icon extends Actor {}
 const context = new Actor({scale_factor: 1}), textureCache = new Actor();
+const layoutManager = new Actor();
 const stSettings = new Actor({color_scheme: 0, notify() {}}), sessionMode = new Actor({colorScheme: 'prefer-dark'});
 let inkColor = {red: 17, green: 137, blue: 231, alpha: 255};
+let plateColor = {red: 255, green: 255, blue: 255, alpha: 255};
+let monitorScales = [1];
 const idles = new Map();
 let sourceId = 0, lookups = 0, decodes = 0;
 const glib = {get_user_config_dir: () => '/tmp/themed-config', PRIORITY_DEFAULT: 0,
@@ -999,13 +1009,13 @@ async function streamPlate(file, width, height) {
 }
 const source = new TextDecoder().decode(root.resolve_relative_path('lib/iconPlate.js').load_contents(null)[1]);
 const code = source.replace(/^import .*;\n/gm, '').replaceAll('export function ', 'function ')
-    .replace('export const IconPlate', 'const IconPlate');
-const {IconPlate, setThemedIcons, setIconCircles, classifyIcon} = new Function(
+    .replaceAll('export const IconPlate', 'const IconPlate');
+const {IconPlate, IconPlateBackground, setThemedIcons, setIconCircles, setIconShape, classifyIcon} = new Function(
     'Atk', 'Clutter', 'Cogl', 'Gio', 'GdkPixbuf', 'GLib', 'GObject', 'St', 'Main', 'global', 'generateThemedMask',
     'io', 'findChromiumMonochrome', 'isWebApp', 'shippedThemedIcon', 'themedIconNames', 'appIcon', 'currentApp', 'watchAppIdentity',
-    'cancelImage', 'decodeImage', 'pixbufFromImage', 'streamPixbufFallback', 'withImageFallback',
-    `${shellStyleBindings}\nsetDynamicShell(true);\n${code}\nreturn {IconPlate, setThemedIcons, setIconCircles, classifyIcon};`)(
-    {StateType: {HORIZONTAL: 1}}, {BinLayout: class {}, Actor, ActorAlign: {CENTER: 1},
+    'cancelImage', 'decodeImage', 'pixbufFromImage', 'streamPixbufFallback', 'withImageFallback', 'generateIconShapeMask', 'iconShapeRadii',
+    `${shellStyleBindings}\nsetDynamicShell(true);\n${code}\nreturn {IconPlate, IconPlateBackground, setThemedIcons, setIconCircles, setIconShape, classifyIcon};`)(
+    {StateType: {HORIZONTAL: 1}}, {BinLayout: class {}, FixedLayout: class {}, Actor, ActorAlign: {CENTER: 1},
         ContentGravity: {RESIZE_FILL: 1}}, {PixelFormat: {RGBA_8888: 1, RGB_888: 2}}, Gio, GdkPixbuf, glib,
     {registerClass: klass => klass, BindingFlags: {SYNC_CREATE: 1}},
     {Widget: Actor, Icon, ThemeContext: {get_for_stage: () => context},
@@ -1019,11 +1029,11 @@ const {IconPlate, setThemedIcons, setIconCircles, classifyIcon} = new Function(
                 return true;
             },
         })}},
-    {sessionMode, getStyleVariant: () => sessionMode.colorScheme === 'prefer-light' &&
+    {layoutManager, sessionMode, getStyleVariant: () => sessionMode.colorScheme === 'prefer-light' &&
         stSettings.color_scheme !== 1 ? 'light' : 'dark'}, {stage: {context: {get_backend: () => ({get_cogl_context: () => null})}},
-        display: {get_n_monitors: () => 1, get_monitor_scale: () => 1}},
+        display: {get_n_monitors: () => monitorScales.length, get_monitor_scale: i => monitorScales[i]}},
     generateThemedMask, io, findManifest, isWebApp, shippedThemedIcon, themedIconNames, appIcon, app => app, () => {},
-    token => token.cancel(), decodePlate, pixbuf => pixbuf, streamPlate, withImageFallback);
+    token => token.cancel(), decodePlate, pixbuf => pixbuf, streamPlate, withImageFallback, generateIconShapeMask, iconShapeRadii);
 let metadataReads = 0, manifestChecks = 0, manifestHold = null;
 const manifests = new Map();
 async function findManifest(exec, _configDir, cancellable) {
@@ -1064,7 +1074,9 @@ assert(!drawerView._glyph && !drawerView._themable && !fileView._glyph && !fileV
     'drawer app views and Gio.Icon views retain normal plates');
 const drawerSource = new TextDecoder().decode(root.resolve_relative_path('features/appDrawer.js').load_contents(null)[1]);
 const drawerPlates = drawerSource.match(/new IconPlate\([^;\n]+/g);
-assert(drawerPlates.length === 3 && drawerPlates.every(call => !call.includes('themable')) &&
+const drawerPreviewPlate = 'new IconPlate(this._appsById.get(apps[i]), size, {themable: true})';
+assert(drawerPlates.length === 4 && drawerPlates.includes(drawerPreviewPlate) &&
+    drawerPlates.filter(call => call !== drawerPreviewPlate).every(call => !call.includes('themable')) &&
     !drawerSource.includes('TEMPORARY (spec 19'),
 'drawer app buttons, result icons and drag actors keep normal plates (spec 19 Rev 12)');
 const beforeSharedDecode = decodes;
@@ -1346,18 +1358,15 @@ await flush();
 assert(lookups > previousLookups && fresh._glyphResult.mask !== finalMask, 'last view frees cached masks and resolutions');
 fresh.destroy();
 await flush();
-// The whole color composition grows 2.05x about the center (user: bigger), within the 108 canvas.
+// The control-panel tile is centered and unclipped; at 84/108 it leaves >10% of the center disc bare, so it stays a plate icon.
 {
-    const base = Rsvg.Handle.new_from_data(new TextEncoder().encode(settingsSvg.replace(/ transform="[^"]+"/u, '')));
-    const scaled = Rsvg.Handle.new_from_data(new TextEncoder().encode(settingsSvg));
+    const handle = Rsvg.Handle.new_from_data(new TextEncoder().encode(settingsSvg));
     const viewport = new Rsvg.Rectangle({x: 0, y: 0, width: 108, height: 108});
-    const [baseOk, before] = base.get_geometry_for_layer('#artwork', viewport);
-    const [scaledOk, after] = scaled.get_geometry_for_layer('#artwork', viewport);
-    assert(baseOk && scaledOk && Math.abs(after.width / before.width - 2.05) < 1e-3 &&
-        Math.abs(after.height / before.height - 2.05) < 1e-3 && after.x >= 0 && after.y >= 0 &&
-        after.x + after.width <= 108 && after.y + after.height <= 108 &&
-        Math.abs(after.x + after.width / 2 - 54) < 1e-6 && Math.abs(after.y + after.height / 2 - 54) < 1e-6,
-    'Settings artwork grows exactly 2.05x about the center without clipping');
+    const [ok, box] = handle.get_geometry_for_layer('#artwork', viewport);
+    assert(ok && box.width >= 80 && box.height >= 80 && box.x >= 0 && box.y >= 0 &&
+        box.x + box.width <= 108 && box.y + box.height <= 108 &&
+        Math.abs(box.x + box.width / 2 - 54) < 1e-6 && Math.abs(box.y + box.height / 2 - 54) < 1e-6,
+    'Settings artwork is centered, at least 80/108 wide and tall, and stays inside the canvas');
 }
 // Color classification and the shared view's live Settings artwork in both schemes.
 for (const size of [48, 96]) {
@@ -1371,13 +1380,13 @@ for (const scheme of ['prefer-light', 'force-dark']) {
     const view = new IconPlate(settingsApp, 48, {themable: true});
     await flush();
     assert(view.kind === 'plate' && view._plate.visible && view._icon.gicon.equal(settingsColor),
-        `${scheme}: Settings uses the blue gear and a white plate`);
+        `${scheme}: Settings uses the blue control panel and a white plate`);
     setThemedIcons(true);
     await flush();
     assert(view._glyphResult?.name === 'andromeda-settings-symbolic.svg' &&
-        decodedSources.includes(settingsSymbolic.get_file().get_path()), `${scheme}: theming decodes our existing symbolic Settings gear`);
+        decodedSources.includes(settingsSymbolic.get_file().get_path()), `${scheme}: theming decodes our symbolic Settings control panel`);
     setThemedIcons(false);
-    assert(!view._glyph && view._icon.gicon.equal(settingsColor), 'switching theming off restores the custom color gear');
+    assert(!view._glyph && view._icon.gicon.equal(settingsColor), 'switching theming off restores the custom color control panel');
     view.destroy(); await flush();
 }
 
@@ -1408,4 +1417,110 @@ for (const path of ['features/taskbar.js', 'features/appDrawer.js', 'features/de
     assert(!/get_app_info\(\)\?\.get_icon\(/u.test(code), `${path}: no raw app-info icon bypass`);
 }
 assert(!idles.size && !context.signals.size && !textureCache.signals.size, 'Settings overrides release their sources and subscriptions');
+
+const shaped = new IconPlate(native, 48);
+const folder = new IconPlateBackground(48, {width: 48, height: 48, mapped: true});
+const desktopLayer = new Actor();
+desktopLayer.add_child(folder);
+shaped._plate.mapped = true;
+await flush();
+shaped.setKind('full');
+setIconShape('cookie7');
+monitorScales = [1, 1.6666667];
+await flush();
+const sharedShape = shaped._plate.content;
+assert(shaped.kind === 'full' && shaped._plate.visible && shaped._icon.icon_size === 34 &&
+    sharedShape === folder.content && sharedShape.pixels.length === 80 ** 2 * 4,
+'a cookie adds an inset plate to full artwork and shares the largest-monitor mask with the folder');
+shaped.setDeviceScale(1);
+await flush();
+assert(shaped._plate.content.pixels.length === 48 ** 2 * 4 && folder.content === sharedShape,
+    'a known device scale takes precedence over the largest monitor');
+plateColor = {red: 22, green: 16, blue: 31, alpha: 255};
+folder.emit('style-changed');
+await flush();
+assert(folder.content !== sharedShape && folder.content.pixels[0] === 22 &&
+    folder.content.pixels.every((value, index) => index % 4 !== 3 || value === sharedShape.pixels[index]),
+'a CSS color change replaces the cookie content and preserves its alpha mask');
+folder.mapped = false;
+folder.emit('notify::mapped');
+assert(!folder._shapeColorIdle, 'an unmapped plate without a mapped clone skips uploads');
+desktopLayer.mappedClone = true;
+plateColor = {red: 255, green: 255, blue: 255, alpha: 255};
+folder.emit('style-changed');
+assert(folder._shapeColorIdle, 'a mapped clone of the desktop layer schedules work for its unmapped plate');
+await flush();
+assert(folder.content === sharedShape, 'the idle recolors the plate visible through its ancestor clone');
+desktopLayer.mappedClone = false;
+folder.mapped = true;
+setIconCircles(false);
+assert(!shaped._plate.visible && !folder.content && folder.style === null, 'the backgrounds switch makes the shape inactive');
+setIconCircles(true);
+setIconShape('circle');
+assert(!shaped._plate.visible && shaped._icon.icon_size === 48 && shaped._plate.style === null,
+    'Circle restores the original full artwork size without texture or inline CSS');
+setIconShape('cookie4');
+assert(shaped._plate._shapeColorIdle && folder._shapeColorIdle, 'cookie uploads are queued');
+shaped.destroy();
+desktopLayer.destroy();
+setIconShape('circle');
+await flush();
+assert(!idles.size && !layoutManager.signals.size && !textureCache.signals.size,
+    'destroying the last plate cancels cookie uploads and disconnects monitor and theme signals');
+
+const taskbarPlate = new IconPlate(native, 40, {edgeStyleClass: 'andromeda-icon-plate-edge'});
+const edge = taskbarPlate._plateEdge;
+const front = taskbarPlate._plate;
+assert(taskbarPlate._plateLayer.children[0] === edge && taskbarPlate._plateLayer.children[1] === front,
+    'the edge sits immediately under the plate in the same motion layer');
+for (const enabled of [false, true]) {
+    setIconCircles(enabled);
+    for (const shape of ['circle', 'square', 'arch', 'cookie4', 'cookie7']) {
+        setIconShape(shape);
+        assert(edge.visible === (enabled && ['arch', 'cookie4', 'cookie7'].includes(shape)),
+            `${shape}: edge visibility with backgrounds ${enabled ? 'on' : 'off'}`);
+    }
+}
+front.mapped = edge.mapped = true;
+const cssArch = new IconPlateBackground(40, {});
+cssArch.mapped = true;
+for (const [scale, stScale] of [[1, 1], [1.6666667, 1], [2, 2]]) {
+    context.scale_factor = stScale;
+    context.emit('notify::scale-factor');
+    taskbarPlate.setDeviceScale(scale);
+    const size = Math.round(40 * scale), w = Math.max(1, Math.round(scale));
+    const extent = (size + 2 * w) / scale * stScale;
+    const centered = (40 * stScale - extent) / 2;
+    for (const shape of ['arch', 'cookie7']) {
+        setIconShape(shape);
+        await flush();
+        assert(edge.width === extent && edge.height === extent && edge.x === centered && edge.y === edge.x &&
+            Math.abs((front.x - edge.x) * scale / stScale - w) < 1e-6,
+        `${shape}: taskbar plate and edge are centered with a ${w}px physical inset at scale ${scale}`);
+        for (const [actor, grow] of [[front, 0], [edge, w]]) {
+            const mask = generateIconShapeMask(shape, size, grow);
+            assert(actor.style === 'background-color: transparent;' && actor.content.pixels.length === mask.length * 4 &&
+                mask.every((alpha, i) => actor.content.pixels[i * 4 + 3] === alpha),
+            `${shape}: taskbar plate and edge upload their masks at scale ${scale}`);
+        }
+        if (shape === 'arch') {
+            assert(cssArch.style === 'border-radius: 20px 20px 4.4px 4.4px;' && !cssArch.content,
+                'Arch plates outside the taskbar keep CSS radii');
+        }
+    }
+    taskbarPlate._plateLayer.translation_y = 3;
+    taskbarPlate.setPlateAlignmentOffset(0.25, -0.5);
+    assert(edge.x === centered + 0.25 && edge.y === centered - 0.5 &&
+        Math.abs((front.y - edge.y) * scale / stScale - w) < 1e-6 && taskbarPlate._plateLayer.translation_y === 3,
+    'the plate and edge receive the same alignment offset inside their motion layer');
+    setIconShape('square');
+    assert(front.x === 0 && front.y === 0 && !edge.visible && !front.content && !edge.content,
+        'returning to a CSS plate clears the alignment offset and both masks');
+}
+cssArch.destroy();
+taskbarPlate.destroy();
+setIconShape('circle');
+await flush();
+assert(edge.dead && !idles.size && !context.signals.size && !layoutManager.signals.size && !textureCache.signals.size,
+    'destroying the taskbar plate destroys its edge and releases scale and theme signals');
 print(`Themed icons: ${checks} checks passed; ${installed} installed icons rendered without a display.`);

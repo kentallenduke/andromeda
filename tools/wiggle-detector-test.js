@@ -4,14 +4,14 @@ import {readFileSync} from 'node:fs';
 import {URL} from 'node:url';
 
 class EventEmitter {
+    callbacks = new Map();
+
     connect(signal, callback) {
-        assert.equal(signal, 'triggered');
-        this.callback = callback;
+        this.callbacks.set(signal, callback);
     }
 
     emit(signal) {
-        assert.equal(signal, 'triggered');
-        this.callback();
+        this.callbacks.get(signal)?.();
     }
 }
 
@@ -19,12 +19,14 @@ const source = readFileSync(new URL('../lib/wiggleDetector.js', import.meta.url)
 const WiggleDetector = new Function('EventEmitter',
     source.replace(/^import [^\n]+\n/mu, '').replace(/^export /mu, '') + '\nreturn WiggleDetector;')(EventEmitter);
 
-function fixture(level, touchpad = false) {
-    const detector = new WiggleDetector(level);
+function fixture(level, touchpad = false, options) {
+    const detector = new WiggleDetector(level, options);
     let triggers = 0;
+    const signals = [];
+    detector.connect('reversal', () => signals.push(detector.chain));
     detector.connect('triggered', () => triggers++);
     return {
-        detector,
+        detector, signals,
         get triggers() { return triggers; },
         feed(points, start = 0, device = touchpad) {
             for (const [x, y, t] of points)
@@ -149,5 +151,26 @@ for (const touchpad of [false, true]) {
     switched.feed(zigzag(4, 80, 60));
     switched.feed(zigzag(4, 80, 60), 300, !touchpad);
     assert.equal(switched.triggers, 0, 'changing device clears the reversal chain');
+}
+
+for (const touchpad of [false, true]) {
+    const test = fixture(2, touchpad, {cooldownMs: 0});
+    const events = [];
+    test.detector.connect('reversal', () => events.push(test.detector.chain));
+    test.detector.connect('triggered', () => events.push('triggered'));
+    test.feed(zigzag(9, 80, 60));
+    assert.deepEqual(events, [2, 3, 4, 'triggered', 5, 6, 7, 8],
+        'reversals include the trigger stroke and four uninterrupted growth strokes');
+    test.feed(zigzag(5, 80, 60), 760);
+    assert.deepEqual(events.slice(-4), [2, 3, 4, 'triggered'], 'a new shake can trigger without cooldown');
+
+    const cooldown = fixture(2, touchpad, {cooldownMs: 100});
+    cooldown.feed(zigzag(5, 80, 60));
+    assert.deepEqual(cooldown.signals, [2, 3, 4]);
+    cooldown.feed(zigzag(9, 80, 10), 302);
+    assert.equal(cooldown.triggers, 1);
+    assert.deepEqual(cooldown.signals, [2, 3, 4], 'cooldown suppresses reversals too');
+    cooldown.feed(zigzag(5, 80, 60), 410);
+    assert.equal(cooldown.triggers, 2);
 }
 console.log(`Wiggle detector: ${rows.length} gesture traces at all levels on both device kinds, plus stateful checks PASS`);

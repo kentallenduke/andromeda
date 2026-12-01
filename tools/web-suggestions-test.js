@@ -6,9 +6,11 @@ import Soup from 'gi://Soup?version=3.0';
 
 import {SEARCH_ENGINES, WebSuggestions} from '../lib/webSuggestions.js';
 import {appIcon} from '../lib/appIconOverrides.js';
+import {compareNames} from '../lib/drawerLayout.js';
+import {Dictionary, parseDictionaryQuery} from '../lib/dictionary.js';
 import {SETTINGS_INDEX} from '../lib/settingsIndex.js';
 import {SYSTEM_TOGGLES} from '../lib/systemSettings.js';
-import {plain} from './widget-test-utils.js';
+import {plain, read} from './widget-test-utils.js';
 
 const activateTile = new Function(`${plain('lib/qsTileWatch.js')}\nreturn activateTile;`)();
 
@@ -161,6 +163,7 @@ class Actor {
     add_child(child) { this.children.push(child); child.parent = this; }
     insert_child_at_index(child, index) { this.children.splice(index, 0, child); child.parent = this; }
     get_child_at_index(index) { return this.children[index]; }
+    get first_child() { return this.children[0] ?? null; }
     set_child_at_index(child, index) {
         this.children.splice(this.children.indexOf(child), 1);
         this.children.splice(index, 0, child);
@@ -235,7 +238,10 @@ class MenuItem extends Actor {
     setOrnament(ornament) { this.ornament = ornament; }
 }
 class Label extends Actor {
-    constructor(params) { super(params); this.clutter_text = {}; }
+    constructor(params) {
+        super(params);
+        this.clutter_text = {set(properties) { Object.assign(this, properties); }};
+    }
 }
 class Settings {
     constructor(values) { this.values = new Map(values); this.connections = new Set(); }
@@ -286,10 +292,38 @@ const actionModes = {NORMAL: 1, OVERVIEW: 2};
 let lightShell = false;
 let loadedProviders = [];
 const pendingMenuDestruction = [];
+const drawerSt = {Button: Actor, BoxLayout: Actor, Widget: Actor, Icon: Actor, Bin: Actor, Label, Side: {TOP: 0},
+    Settings: {get: () => ({enable_animations: false})}};
+const drawerClutter = {ActorAlign: {CENTER: 1, FILL: 2, END: 3, START: 4}, Orientation: {VERTICAL: 1}, BUTTON_PRIMARY: 1,
+    RequestMode: {HEIGHT_FOR_WIDTH: 1}, OffscreenRedirect: {AUTOMATIC_FOR_OPACITY: 1},
+    GridLayout: class { attach() {} },
+    EventType: {KEY_PRESS: 1}, EventFlags: eventFlags, KEY_Down: 2, KEY_Up: 3, KEY_Return: 4, KEY_space: 5, KEY_KP_Enter: 6,
+    keysym_to_unicode: key => key === 5 ? 32 : 0,
+    ModifierType: {SHIFT_MASK: 1, CONTROL_MASK: 4, MOD1_MASK: 8, SUPER_MASK: 1 << 26},
+    EVENT_STOP: true, EVENT_PROPAGATE: false, TextDirection: {RTL: 1}};
+const pango = {EllipsizeMode: {NONE: 0}, WrapMode: {WORD_CHAR: 1}};
+const copies = [];
+class DictionaryButton extends Actor {
+    constructor(...args) { super(); this._init(...args); }
+    _init(properties) {
+        Object.assign(this, properties);
+        if (properties.child)
+            this.set_child(properties.child);
+    }
+    connect(name, callback) { this.signals.set(name, callback); }
+    get_child() { return this.child; }
+}
+const [DrawerDictionary, DrawerDictionaryCard] = new Function('Clutter', 'Gio', 'GLib', 'GObject', 'Pango', 'St',
+    'stableTree', 'Dictionary', 'parseDictionaryQuery',
+    `${plain('features/drawerDictionary.js')}\nreturn [DrawerDictionary, DrawerDictionaryCard];`)(
+    drawerClutter, Gio, GLib, {registerClass: klass => klass}, pango, {...drawerSt, Button: DictionaryButton,
+        ClipboardType: {CLIPBOARD: 1}, Clipboard: {get_default: () => ({set_text: (_type, text) => copies.push(text)})}},
+    actor => actor, Dictionary, parseDictionaryQuery);
 const AppDrawerFeature = new Function('Gio', 'GLib', 'St', 'Clutter', 'Atk', 'label', 'ResultTextLayout', 'global',
     'SEARCH_DELAY', 'SEARCH_ENGINES', 'SETTINGS_ID', 'FILES_ID', 'GioUnix', 'SETTINGS_INDEX', 'hasNautilusPythonAsync', 'appIcon', 'PopupMenu', 'stableTree',
     'loadRemoteSearchProviders', 'watchTiles', 'activateTile', 'SYSTEM_TOGGLES', 'Main',
-    'isLightShell', 'addGroupedMenuShadow', 'destroyMenuAfterPaint', 'Pango', 'Meta', 'Shell',
+    'isLightShell', 'addGroupedMenuShadow', 'destroyMenuAfterPaint', 'Pango', 'Meta', 'Shell', 'compareNames',
+    'DrawerDictionaryCard', 'parseDictionaryQuery',
     `${source.match(/^const SCROLL_FADE_HEIGHT = [^;]+;/m)[0]}\n` +
     source.slice(source.indexOf('function normalize('), source.indexOf('\nfunction label(')).replace(/^export /gm, '') +
     source.slice(source.indexOf('export class AppDrawerFeature')).replace('export class', 'return class'))(
@@ -299,12 +333,7 @@ const AppDrawerFeature = new Function('Gio', 'GLib', 'St', 'Clutter', 'Atk', 'la
             return null;
         },
         launch_default_for_uri: uri => webSearches.push(uri)}, icon_new_for_string: path => path},
-    GLib, {Button: Actor, BoxLayout: Actor, Widget: Actor, Icon: Actor, Bin: Actor, Label, Side: {TOP: 0},
-        Settings: {get: () => ({enable_animations: false})}},
-    {ActorAlign: {CENTER: 1, FILL: 2, END: 3}, Orientation: {VERTICAL: 1}, BUTTON_PRIMARY: 1,
-        GridLayout: class { attach() {} },
-        EventType: {KEY_PRESS: 1}, EventFlags: eventFlags, KEY_Down: 2, KEY_Up: 3, KEY_Return: 4, KEY_space: 5,
-        EVENT_STOP: true, EVENT_PROPAGATE: false, TextDirection: {RTL: 1}},
+    GLib, drawerSt, drawerClutter,
     {Role: {TOGGLE_BUTTON: 2, COMBO_BOX: 3}, StateType: {HORIZONTAL: 1, CHECKED: 2}}, text => new Actor({text}), class {},
     {stage, window_group: windowGroup, top_window_group: topWindowGroup,
         display: {get_current_monitor: () => 0}, compositor: {get_laters: () => laters},
@@ -322,7 +351,8 @@ const AppDrawerFeature = new Function('Gio', 'GLib', 'St', 'Clutter', 'Atk', 'la
         layoutManager: {primaryIndex: 0}, pushModal: (_actor, {actionMode}) => new Actor({actionMode, is_revoked: () => false}),
         popModal() {}, panel: {statusArea: {quickSettings: {menu: {open: () => quickSettingsOpens++}}}}},
     () => lightShell, menu => { menu.shadow = true; }, (menu, owner) => pendingMenuDestruction.push({menu, owner}),
-    {EllipsizeMode: {NONE: 0}}, {LaterType: {BEFORE_REDRAW: 0}}, {ActionMode: actionModes, util_set_hidden_from_pick() {}});
+    pango, {LaterType: {BEFORE_REDRAW: 0}}, {ActionMode: actionModes, util_set_hidden_from_pick() {}}, compareNames,
+    DrawerDictionaryCard, parseDictionaryQuery);
 const settings = new Settings([['drawer-web-suggestions', false], ['drawer-web-suggestions-asked', false],
     ['drawer-search-engine', 'duckduckgo'], ['screen-corners-enabled', true], ['dark-theme-schedule', 'sunset']]);
 const drawer = new AppDrawerFeature({path: root.get_path()}, settings);
@@ -345,13 +375,15 @@ Object.assign(drawer, {
     _resultRows: new Map(), _resultSections: new Map(), _foreignSettings: new Map(), _resultButtons: [],
     _pressedResultButtons: new Set(),
     _results: new Actor(), _content: new Actor(), _webSuggestions: [], _searching: false,
+    _dictionary: {cancel() {}, trim() {}, resultFor: () => null},
     _tileIndex: [], _panelKeywords: new Map(), _themeContext: {scale_factor: 1},
     _searchDataCancellable: new Gio.Cancellable(),
     _entry: new Actor(), _previous: new Map(), _panel: new Actor(), _actor: new Actor(), _clearIcon: {}, _micIcon: {},
     _menuManager: {menus: new Set(), addMenu(menu) { this.menus.add(menu); }, removeMenu(menu) { this.menus.delete(menu); }},
     _fastScroller: {stop() {}, queueSync() {}}, _scroll: {vadjustment: {}}, _wheelScroll: {stop() {}},
     _appSystem: {lookup_app: () => null, get_installed: () => []}, _parentalControls: {shouldShowApp: () => true},
-    _grid: {get_text_direction: () => 0},
+    _grid: {get_text_direction: () => 0}, _recentSection: {visible: false},
+    _browse: {remove_transition() {}}, _syncRecentRow() {},
     _resultIcon: (icon, app) => icon ?? new Actor({app}), _iconApp: () => null,
     _applySearchProgress() {}, _queueLayout() {}, _animateSearchState() {},
     close() { throw new Error('in-place controls must not close the drawer'); },
@@ -359,7 +391,8 @@ Object.assign(drawer, {
 drawer._content.add_child(drawer._results);
 drawer._entry.get_text = () => query;
 drawer._entry.set_text = text => { query = text; drawer._queryChanged(); };
-drawer._entry.clutter_text = {set_cursor_position: value => { cursor = value; }};
+drawer._entry.clutter_text = {set_cursor_position: value => { cursor = value; },
+    insert_text: text => drawer._entry.set_text(query + text)};
 drawer._flushResults();
 const prewarm = drawer._prewarmSearch();
 let prompt = drawer._resultRows.get('web-prompt');
@@ -556,6 +589,207 @@ assert(webSearches.length === webSearchCount + 1 &&
 drawer.close = originalClose;
 drawer._cancelSearch();
 print('Drawer search: synchronous edits, deferred Enter, web fallback and focus reveal after Settings insertion PASS');
+
+{
+    const originalDictionary = drawer._dictionary;
+    const dictionary = drawer._dictionary = new DrawerDictionary('unused');
+    let finishLookup;
+    dictionary._dictionary.lookup = () => new Promise(resolve => { finishLookup = resolve; });
+    const definition = {word: 'ad hoc', parts: [{pos: 'a', total: 1, senses: [{definition: 'improvised', example: ''}]}]};
+    let fileOpens = 0;
+    drawer.close = () => {};
+    drawer._providers = [{id: 'org.gnome.Nautilus.desktop', getInitialResultSet: async () => ['file'],
+        getResultMetas: async () => [{id: 'file', name: 'A matching file'}], activateResult: () => fileOpens++}];
+    settings.set_boolean('drawer-dictionary', true);
+    const start = async text => {
+        drawer._entry.set_text(text);
+        GLib.source_remove(drawer._searchTimeoutId);
+        drawer._searchTimeoutId = 0;
+        drawer._startSearch();
+        await idle();
+        assert(drawer._firstSearchResult() === drawer._resultRows.get('org.gnome.Nautilus.desktop:file'),
+            'Files renders before the dictionary reply');
+    };
+    await start('what is ad-hoc');
+    const pendingEnter = drawer._activateFirst();
+    assert(!fileOpens && !copies.length, 'Enter waits for the pending explicit definition instead of opening Files');
+    finishLookup(definition);
+    await pendingEnter;
+    assert(!fileOpens && copies[0] === 'ad hoc\nadjective\n1. improvised',
+        'when the explicit definition arrives, Enter copies it and skips Files');
+
+    const card = drawer._resultRows.get('dictionary');
+    const content = card.get_child();
+    assert(content.x_expand && content.x_align === drawerClutter.ActorAlign.FILL,
+        'the dictionary card content fills the available width');
+    const copyButton = card._drawerButtons[1];
+    const {KEY_space, KEY_Return, KEY_KP_Enter} = drawerClutter;
+    const press = (key, flags = 0) => drawer._capturedEvent({type: () => 1, get_key_symbol: () => key,
+        get_state: () => 0, get_flags: () => flags});
+    for (const button of [card, copyButton]) {
+        button.grab_key_focus();
+        for (const key of [KEY_space, KEY_Return, KEY_KP_Enter]) {
+            const count = copies.length;
+            assert(press(key) && copies.length === count + 1 && copies.at(-1) === copies[0] &&
+                query === 'what is ad-hoc' && stage.key_focus === button,
+                'Space, Return and keypad Enter copy with the card or Copy focused and preserve the query and focus');
+        }
+        const count = copies.length;
+        assert(press(KEY_space, eventFlags.FLAG_REPEATED) && copies.length === count && stage.key_focus === button,
+            'repeated Space keeps dictionary focus without copying again');
+    }
+    const copyCount = copies.length;
+    const firstHeaderClass = 'andromeda-drawer-section-first';
+    assert(drawer._results.first_child === card &&
+        !drawer._resultSections.get('web').header.has_style_class_name(firstHeaderClass),
+        'a section header following the card keeps its normal spacing');
+    for (const scale of [1, 2]) {
+        card.get_theme_node = () => ({adjust_for_width: width => width - 48 * scale,
+            adjust_preferred_height: (_minimum, natural) => [36 * scale, natural + 36 * scale]});
+        let measuredWidth;
+        content.get_preferred_height = width => {
+            measuredWidth = width;
+            return [66 * scale, (width < 250 * scale ? 300 : 200) * scale];
+        };
+        for (const [width, height] of [[280, 336], [340, 236]]) {
+            const [minimum, natural] = card.vfunc_get_preferred_height(width * scale);
+            assert(measuredWidth === (width - 48) * scale, 'the card measures wrapped content at its full inner width');
+            assert(minimum === height * scale && natural === minimum,
+                'the card reserves the complete wrapped height plus theme padding');
+        }
+    }
+
+    drawer._matchApps = () => ['first', 'second'].map(id => ({get_id: () => id}));
+    drawer._createAppButton = () => new Actor({can_focus: true});
+    drawer._syncAppButton = () => {};
+    drawer._renderResults();
+    const firstApp = drawer._resultRows.get('applications:first');
+    const secondApp = drawer._resultRows.get('applications:second');
+    const webHeader = drawer._resultSections.get('web').header;
+    const arrow = (key, expected) => {
+        assert(drawer._capturedEvent({type: () => 1, get_key_symbol: () => key, get_state: () => 0}) &&
+            stage.key_focus === expected, 'Up and Down follow the card, Copy and the Apps row');
+    };
+    card.grab_key_focus();
+    arrow(2, copyButton);
+    arrow(3, card);
+    arrow(3, drawer._entry);
+    arrow(2, card);
+    arrow(2, copyButton);
+    arrow(2, firstApp);
+    arrow(2, webHeader);
+    secondApp.grab_key_focus();
+    arrow(3, copyButton);
+    delete drawer._matchApps;
+    delete drawer._createAppButton;
+    delete drawer._syncAppButton;
+
+    const pressButton = button => { button.pressed = true; button.emit('notify::pressed'); };
+    const releaseButton = button => {
+        button.pressed = false;
+        button.emit('notify::pressed');
+        button.emit('clicked', 1);
+    };
+    pressButton(copyButton);
+    settings.set_boolean('drawer-dictionary', false);
+    drawer._dictionaryQueryEnabled = false;
+    dictionary.trim();
+    drawer._flushResults();
+    assert(drawer._resultsPending && !card.destroyed, 'a pressed Copy button stays mapped through release');
+    releaseButton(copyButton);
+    await idle();
+    assert(card.destroyed && copies.length === copyCount && webHeader.has_style_class_name(firstHeaderClass),
+        'turning the key off blocks the release and restores first-header spacing');
+
+    settings.set_boolean('drawer-dictionary', true);
+    await start('define ad hoc');
+    finishLookup(definition);
+    await drawer._searchPromise;
+    drawer._flushResults();
+    const staleCard = drawer._resultRows.get('dictionary');
+    pressButton(staleCard);
+    drawer._entry.set_text('different query');
+    assert(drawer._resultsPending && !staleCard.destroyed, 'editing the query leaves a pressed card mapped');
+    releaseButton(staleCard);
+    await idle();
+    assert(staleCard.destroyed && copies.length === copyCount, 'a stale card cannot copy on release after an edit');
+
+    await start('define missing');
+    const missing = drawer._activateFirst();
+    finishLookup(null);
+    await missing;
+    assert(fileOpens === 1, 'an explicit dictionary miss falls back to Files');
+
+    let finishSettings;
+    const settingsOpens = [];
+    drawer._providers.push({...provider,
+        getInitialResultSet: () => new Promise(resolve => { finishSettings = resolve; }),
+        getResultMetas: async () => [{id: 'fixture', name: 'Define fixture'}],
+        activateResult: id => settingsOpens.push(id)});
+    drawer._entry.set_text('define fixture');
+    assert(!drawer._firstSearchResult(), 'no provider result is visible when Enter is pressed');
+    const rankedEnter = drawer._activateFirst();
+    await idle();
+    assert(finishSettings && drawer._firstSearchResult() === drawer._resultRows.get('org.gnome.Nautilus.desktop:file'),
+        'Files renders while Settings and the dictionary are pending');
+    finishLookup(null);
+    await idle();
+    assert(fileOpens === 1 && !settingsOpens.length, 'a dictionary miss waits for the pending Settings provider');
+    finishSettings(['fixture']);
+    await rankedEnter;
+    assert(fileOpens === 1 && settingsOpens.join() === 'fixture', 'Enter opens the higher-ranked Settings result');
+    drawer._providers.pop();
+
+    await start('serendipity');
+    await drawer._activateFirst();
+    assert(fileOpens === 2 && copies.length === copyCount, 'a lone word can still open a visible result before the lookup replies');
+    finishLookup(null);
+    await drawer._searchPromise;
+    settings.set_boolean('drawer-dictionary', false);
+    drawer._providers = [];
+    drawer._entry.set_text('fixture without matches');
+    drawer._cancelSearch();
+    dictionary.destroy();
+    drawer._dictionary = originalDictionary;
+    drawer.close = originalClose;
+}
+print('Drawer dictionary: deferred Enter, provider ranking, Copy keys, arrow order, card height and header spacing PASS');
+
+{
+    const probe = read('tools/probe/probe-ext/extension.js');
+    const step = probe.match(/^async function drawerDictionary\([\s\S]*?^}/m)[0];
+    const settings = {get_user_value: () => null, set_boolean() {}, reset() {}};
+    const ext = {stateObj: {_settings: settings, _features: new Map()}};
+    const clipboard = {get_text: (_type, callback) => callback(null, ''), set_text() {}};
+    const St = {Clipboard: {get_default: () => clipboard}, ClipboardType: {CLIPBOARD: 1}};
+    const Main = {layoutManager: {primaryIndex: 0}};
+    const scaleChecked = new Error('stop after the scale check to exercise cleanup');
+    const build = new Function('GLib', 'Gio', 'St', 'Main', 'global', 'shellLogOffset', 'probeScale', 'featureReady', 'poll',
+        `${step}\nreturn drawerDictionary;`);
+    for (const [original, requested, expectedCalls] of [[1.6666667, 1, 1], [1, 1.6666667, 1], [1.667, 1.6666667, 0]]) {
+        let scale = original, calls = 0, restored = 0;
+        const probeScale = async (_check, target) => {
+            calls++;
+            scale = target;
+            return async () => { scale = original; restored++; };
+        };
+        const run = build({getenv: () => 'keyfile'}, {Settings: class { constructor() { return settings; } }},
+            St, Main, {display: {get_monitor_scale: () => scale}}, () => 0, probeScale,
+            async () => ({isOpen: true, open() {}, close() {}}), async predicate => predicate());
+        await run(ext, (name, passed) => {
+            assert(name === 'drawerDictionary: requested scale is active' && passed,
+                `the drawer dictionary probe activates ${requested} from ${original}`);
+            throw scaleChecked;
+        }, requested).catch(error => {
+            if (error !== scaleChecked)
+                throw error;
+        });
+        assert(calls === expectedCalls && restored === expectedCalls && scale === original,
+            'the dictionary probe changes and restores the monitor only when the requested scale differs');
+    }
+}
+print('Drawer dictionary probe: scale 1, fractional scale and restoration PASS');
+
 const otherProvider = {id: 'other-provider.desktop', appInfo: {get_name: () => 'Other provider'}};
 const filesProvider = {id: 'org.gnome.Nautilus.desktop'};
 drawer._providers = [otherProvider, filesProvider, provider];
@@ -709,7 +943,7 @@ const cornersKey = 'andromeda-settings:rounded-screen-corners';
 const corners = drawer._resultRows.get(cornersKey);
 const iconCircles = drawer._resultRows.get('andromeda-settings:app-icon-circles');
 const windowShape = drawer._resultRows.get('andromeda-settings:app-window-shape');
-assert(iconCircles?.accessible_name === 'App icons in circles, Andromeda · Home screen' &&
+assert(iconCircles?.accessible_name === 'App icon backgrounds, Andromeda · Home screen' &&
     windowShape?.accessible_name === 'Googlebook windows, Andromeda · Appearance' &&
     [...drawer._resultRows.keys()].filter(key => key.startsWith('andromeda-settings:')).length === 3,
     'round finds the screen corners, app icons and GTK window shape settings');
@@ -760,7 +994,7 @@ assert(drawer._resultRows.get(cornersKey) === corners &&
     [...settings.connections].filter(connection => connection.owner === corners).length === 1,
     'value changes reuse the row without duplicating its live connection');
 press(2);
-assert(stage.key_focus === iconCircles, 'Down moves to the App icons in circles Settings row');
+assert(stage.key_focus === iconCircles, 'Down moves to the App icon backgrounds Settings row');
 press(2);
 assert(stage.key_focus === windowShape, 'Down moves to the Googlebook windows Settings row');
 press(2);
@@ -768,7 +1002,7 @@ assert(stage.key_focus === drawer._resultRows.get('web-header'), 'Down follows S
 press(3);
 assert(stage.key_focus === windowShape, 'Up returns to the Googlebook windows Settings row');
 press(3);
-assert(stage.key_focus === iconCircles, 'Up returns to the App icons in circles Settings row');
+assert(stage.key_focus === iconCircles, 'Up returns to the App icon backgrounds Settings row');
 press(3);
 assert(stage.key_focus === corners, 'Up moves to the Rounded screen corners Settings row');
 settings.set_string('prefs-initial-search', 'display scale');

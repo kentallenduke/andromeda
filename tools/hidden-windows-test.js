@@ -71,8 +71,8 @@ const {appWindows, visibleApp, runningApp, unlockItems} = new Function('Shell',
 const normal = {get_compositor_private: () => ({get_parent: () => windowGroup})};
 let windows = [window];
 const app = {get_windows: () => windows, state: 1, get_id: () => 'mpv.desktop', is_window_backed: () => false};
-const button = {app, visible: true, _overflowed: false};
-const bar = {_bars: [{visible: true, _hidden: false, buttons: new Map([[app.get_id(), button]])}]};
+const button = {app, visible: true, _overflowed: false, _slot: {visible: true}};
+const bar = {_bars: [{visible: true, _hidden: false, _allButtons: () => [button]}]};
 assert(runningApp(app));
 assert.deepEqual(unlockItems.call(bar), [button]);
 reparent(liftGroup);

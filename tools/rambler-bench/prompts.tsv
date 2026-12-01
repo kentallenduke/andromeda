@@ -1,0 +1,23 @@
+id	kind	topic	spoken	expected
+s01	scripted		um so let's meet on Tuesday no wait Thursday at uh three and grab a table by the window	So let's meet on Thursday at three and grab a table by the window.
+s02	scripted		you know I I think the the delivery van should get here before lunch so please call me when it arrives	I think the delivery van should get here before lunch so please call me when it arrives.
+s03	scripted		er please put the check for twenty dollars in the lobby. Scratch that. Please leave the check in my mailbox before lunch	Please leave the check in my mailbox before lunch.
+s04	scripted		I found the key under the flowerpot. The porch light is still on, scratch that, hmm please tell the neighbor about the key	I found the key under the flowerpot. Please tell the neighbor about the key.
+s05	scripted		like we could ask Alice Chen I mean Maya Singh to meet us there around er two pm actually three pm if she's free	We could ask Maya Singh to meet us there around three pm if she's free.
+s06	scripted		umm reserve fourteen no twelve seats for the show on Friday actually Saturday and uh tell everyone to use the side entrance	Reserve twelve seats for the show on Saturday and tell everyone to use the side entrance.
+s07	scripted		for the weekend shopping list new line apples and pears new line milk and eggs new paragraph please leave the bag by the back door	For the weekend shopping list\nApples and pears\nMilk and eggs\n\nPlease leave the bag by the back door.
+s08	scripted		here is the schedule for tomorrow new paragraph pick up the rental van at nine new line take the boxes to the second floor before lunch	Here is the schedule for tomorrow\n\nPick up the rental van at nine\nTake the boxes to the second floor before lunch.
+s09	scripted		uhh you know we should we should meet in June or rather July when everyone gets back and bring three no four extra chairs for the patio	We should meet in July when everyone gets back and bring four extra chairs for the patio.
+s10	scripted		erm the demo starts at eleven sorry noon so let's ask Ravi no wait Nina to bring an adapter for the projector	The demo starts at noon so let's ask Nina to bring an adapter for the projector.
+s11	scripted		hmm the first box holds twenty one I mean twenty two books and the second holds mm fifteen or rather sixteen books for the library	The first box holds twenty two books and the second holds sixteen books for the library.
+s12	scripted		Please leave the signed form on my desk before you head downstairs to meet the delivery driver.	Please leave the signed form on my desk before you head downstairs to meet the delivery driver.
+s13	scripted		I packed a water bottle, a rain jacket, and two maps for our walk around the lake this afternoon.	I packed a water bottle, a rain jacket, and two maps for our walk around the lake this afternoon.
+s14	scripted		I actually liked it when the band played the last song a little slower than on the record, so um please ask Jonah sorry Noah for a copy.	I actually liked it when the band played the last song a little slower than on the record, so please ask Noah for a copy.
+f01	free	Plans for the weekend		
+f02	free	A short update for a teammate		
+f03	free	Directions to a familiar place		
+f04	free	A grocery or packing list		
+f05	free	Rescheduling an appointment		
+f06	free	A recent book, movie, or meal		
+z01	silence	Stay silent for 3 seconds	""	""
+z02	silence	Type on the keyboard or tap the desk for 3 seconds, don't speak	""	""

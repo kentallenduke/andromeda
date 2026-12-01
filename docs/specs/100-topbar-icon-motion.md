@@ -113,3 +113,21 @@ the Focus tile motion is unavailable and panel animation is allowed.
 
 With animations off, reduced motion, or any other Behavior 4 condition, the Focus chip and its
 neighbors have their final allocation in the first frame.
+
+## Rev 2: hidden status icons stay hidden (user report, 2026-11-30)
+
+Bug: after login the top bar pill showed Night Light and Airplane Mode icons while both were off
+(Keep display on too, until it was toggled). `IconOverlay` moves the stock `St.Icon` into its
+wrapper on enable and back on teardown. Clutter shows a child when it is added to a parent unless
+`hide()` was called while it had no parent (`show-on-set-parent`), so every move made a hidden
+indicator visible. Night Light re-syncs only when `NightLightActive` changes and Airplane only when
+the rfkill toggle changes, so those ghosts stayed.
+
+- Moving the icon into the wrapper and back keeps its `visible` value exactly, without a transient
+  show (no `notify::visible` with `true` for a hidden icon): call `hide()` on a hidden icon while it
+  is unparented, before adding it to the new parent. This covers the `St.Bin` (`single`) path too.
+- The wrapper's visibility follows the icon after the move, as before.
+- Probe (`topBarIconMotion`): with Night Light inactive and airplane mode off, after the feature's
+  enable and after a disable and enable cycle, the stock Night Light and Airplane indicators are
+  hidden, their wrappers are hidden, no `notify::visible` reported `true` for them, and the pill
+  width equals the width without them.

@@ -307,6 +307,121 @@ Lock cancels pending authentication and keeps extension blocks in effect.
 result while locked or while another request is pending. Polkit receives the guard-list name in
 `andromeda.extension`. The helper retries without details if the authority rejects them.
 
+## Rev 2: Andromeda itself (2026-11-30)
+
+User request 2026-11-30: "add a guard ... where you can't turn off andromeda unless you go through the
+uninstall flow. When the user clicks on the toggle to turn off andromeda, a notification should show up
+prompting them to uninstall using the andromeda uninstaller to ensure a clean uninstall and revert back to
+GNOME defaults." User choices the same day: no "Turn off anyway" action; the Extensions app's Remove button is
+guarded too. Target: 1.0 Beta 4.
+
+Why: turning Andromeda off in the Extensions app runs `disable()`, which undoes the in-session changes but
+leaves everything only Uninstall (spec 28) undoes: the login screen, boot animation, cursor theme copies,
+Flatpak overrides, `gtk.css` blocks and Andromeda's files. Remove is worse: stock `uninstallExtension`
+deletes the children of `extension.dir` through a symlink (spec 28's first rule) and skips every cleanup.
+
+Stock paths (GNOME Shell 51, Extensions app 50): the Extensions app switch, Extension Manager and
+`gnome-extensions disable` all call D-Bus `DisableExtension`, which is
+`Main.extensionManager.disableExtension(uuid)`. The app's Remove button (after its own confirmation) calls
+D-Bus `UninstallExtension`, which the service object
+`Main.shellDBusService._extensionsService.UninstallExtension(uuid)` forwards to the module function
+`ExtensionDownloader.uninstallExtension` (sync, returns a boolean).
+
+### I. Turning Andromeda off is refused
+
+In the existing `disableExtension` patch: when `uuid` is Andromeda's own uuid (`this._extension.uuid`) and
+developer mode (G) is off, don't call the original. Return `false` and queue notification L1 and the switch
+flip-back (K) in the guard's idle. The existing `_cancelRequest` behavior for other uuids is unchanged. With
+developer mode on, forward to the original with no notification, so development can still toggle it.
+
+Left alone on purpose, so a broken session always has a way out (say so in a code comment, and never
+re-enable Andromeda after any of them):
+- writing `enabled-extensions` / `disabled-extensions` directly (`gsettings` from a TTY, dconf-editor);
+- the global Extensions switch (`disable-user-extensions`, stock `_disableAllExtensions`);
+- Shell's own unload and reload paths (`unloadExtension`, `reloadExtension`), session mode changes, logout.
+
+### J. Remove is refused
+
+Instance patch `UninstallExtension` on `Main.shellDBusService._extensionsService`, with `_patch` like B
+(`wrapJSObject` looks the method up at call time). For Andromeda's own uuid: return `false` without unloading
+or deleting anything, and queue notification L2. This holds **with developer mode on too**: Remove deletes
+through the development symlink. Other uuids, and every call once the feature is off, go to the original. If
+the service or the method is missing, log once (like B) and skip J; I still works.
+
+### K. The Extensions app switch flips back
+
+`extensionRow.js` (org.gnome.Extensions 50): the switch's `state-set` handler calls `DisableExtension` and
+returns `true`; the switch's `state` is bound to the extension's `state` property, and
+`gtk_switch_set_state` returns early when the state doesn't change. A refused disable therefore leaves the
+switch half moved (`active` off, `state` on), and re-emitting an unchanged `extension-state-changed`
+doesn't move it.
+
+To flip it back, in the idle after the refusal, emit `ExtensionStateChanged` twice on the D-Bus object only
+(`Main.shellDBusService._extensionsService._dbusImpl.emit_signal`, signature `(sa{sv})`, as stock
+`_extensionStateChanged` builds it with `ExtensionUtils.serializeExtension` from
+`resource:///org/gnome/shell/misc/extensionUtils.js`): first a serialized shallow copy of the extension
+whose `state` is `ExtensionState.INACTIVE`, then the real extension. Never emit a fake state on
+`Main.extensionManager`: Shell and other extensions listen to it. If `_dbusImpl` is missing, skip K.
+
+H's flip-back after a canceled or failed authentication has the same problem (its extension is INACTIVE and
+the switch was turned on): move it to the same helper, with the fake state `ExtensionState.ACTIVE` there.
+
+### L. Notifications
+
+Same source and coalescing as D/E (one notice per kind per idle; a new one replaces a still-shown notice
+of the same kind instead of stacking). Urgency normal. American English, no em dashes.
+- **L1 (turn off):** title `Use Uninstall to turn off Andromeda`, body `Turning it off here would leave
+  Andromeda's login screen, boot animation and other system changes in place. Uninstall in Andromeda
+  settings returns you to stock GNOME.`
+- **L2 (remove):** title `Use Uninstall to remove Andromeda`, body `Removing it here would leave Andromeda's
+  login screen, boot animation and other system changes in place. Uninstall in Andromeda settings returns
+  you to stock GNOME and removes Andromeda.`
+- Both have one action **Uninstall…**, which only opens the row (it never starts Uninstall): the same code
+  as D's Open Settings with `prefs-initial-page` = `lock-login/uninstall-andromeda`. Add that entry to
+  `lib/settingsIndex.js` beside `run-setup-again`: title `Uninstall Andromeda`, subtitle `Restore stock
+  GNOME and remove this extension` (the row's own title and subtitle in `prefsPages.js`), keywords
+  `['remove', 'turn off', 'disable', 'stock gnome']`, `key: null`, `kind: 'action'`. Check that opening it
+  scrolls to and highlights the row in the Uninstall group.
+
+### M. Uninstall (spec 28 step 2) no longer uses D-Bus
+
+`lib/uninstall.js` `run()` disables Andromeda with D-Bus `DisableExtension`, which I now refuses. Replace that
+call with a direct settings write, the same as stock `disableExtension`: on
+`new Gio.Settings({schema_id: 'org.gnome.shell'})`, remove the uuid from `enabled-extensions` and add it to
+`disabled-extensions` (write each key only if it changes). Keep it behind the injected `operations` object
+(for example `operations.disableSelf(uuid)`) so `tools/uninstall-test.js` stubs it. The `GetExtensionInfo`
+poll, the 1 s wait and everything after are unchanged; restoreUser's last step still removes the uuid from both
+keys.
+
+### Checks (Rev 2)
+
+- `tools/extension-guard-test.js`: disabling Andromeda's uuid returns false, never calls the original, writes
+  no setting, and posts L1 once per idle with the Uninstall… action, which sets
+  `prefs-initial-page` to `lock-login/uninstall-andromeda` and opens preferences; with developer mode on it
+  forwards and posts nothing; other uuids are unchanged. `UninstallExtension` for Andromeda returns false,
+  never calls the original, posts L2, also in developer mode; other uuids forward; after `disable()` both
+  patches are gone (the instance property is deleted) and calls go to the originals. K: the fake D-Bus object
+  receives two `ExtensionStateChanged` signals, INACTIVE then the real state, and `Main.extensionManager`
+  emits nothing; H's cancel path now emits ACTIVE then the real state. A fake `disable-user-extensions` or a
+  direct `enabled-extensions` write is never undone.
+- `tools/uninstall-test.js`: step 2 writes both keys through `operations`, never calls `DisableExtension`,
+  and the existing ordering and timeout cases still pass.
+- Unit tests and lint. A probe step if `tools/probe/select.sh` picks the guard.
+- Nested shell, by the manager (labeled wallpaper "77 self guard"): with the real Extensions app,
+  `gnome-extensions disable andromeda@kent` and the switch → Andromeda stays on, L1 shows, the switch flips
+  back on; Uninstall… opens preferences on the Uninstall row; Remove → nothing deleted (on a symlinked copy,
+  the target is intact), L2 shows; developer mode on → the switch turns it off; the global Extensions
+  switch turns it off; `grep CRITICAL` in the journal.
+
+### Rev 2 review notes (2026-11-30, Claude's verdicts)
+- Fixed: a locked `disabled-extensions` (or `enabled-extensions`) key made Uninstall's step 2 fail on every
+  retry after purge; either write now suffices and the state poll decides.
+- Rejected: "the Extensions app binds the switch to `enabled`". Extensions 50 `extensionRow.js` binds the
+  switch's `state` to the extension's `state` only; the nested check saw INACTIVE then ACTIVE arrive.
+- Skipped: first-run setup runs before the guard, but setup is a `ModalDialog`, so the Extensions app can't be
+  reached, and a failing setup keeps its way out. Skipped: a Shell rebase in the same main-loop turn as a refused
+  disable can drop the switch reset (the notice still shows); rare and cosmetic.
+
 ## Not in scope
 
 - Matching by name or by forks with other uuids: only the uuids above.

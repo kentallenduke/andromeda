@@ -8,6 +8,7 @@ import {SETTINGS_INDEX} from '../lib/settingsIndex.js';
 
 const {ALLOWED_EXTENSIONS, COMPATIBLE_EXTENSIONS, DEVELOPER_MODE, DEVELOPER_MODE_ACTION, FEATURE_KEYS,
     UNSUPPORTED_EXTENSION_ACTION, WARNINGS_SHOWN, isBlocked} = guard;
+const ANDROMEDA = 'andromeda@kent';
 const CAFFEINE = 'caffeine@patapon.info';
 const DOCK = 'dash-to-dock@micxgx.gmail.com';
 const APP_INDICATOR = 'appindicatorsupport@rgcjonas.gmail.com';
@@ -21,8 +22,8 @@ const source = path => new TextDecoder().decode(root.resolve_relative_path(path)
 const assert = (value, message) => { if (!value) throw new Error(message); };
 const equal = (actual, expected, message) => assert(JSON.stringify(actual) === JSON.stringify(expected),
     `${message}: got ${JSON.stringify(actual)}, expected ${JSON.stringify(expected)}`);
-const loadFeature = new Function('Gio', 'GLib', 'Clutter', 'Dialog', 'ModalDialog', 'ExtensionState', 'Main',
-    'MessageTray', 'global', 'checkPolkitAction',
+const loadFeature = new Function('Gio', 'GLib', 'Clutter', 'Dialog', 'ModalDialog', 'ExtensionState', 'serializeExtension',
+    'Main', 'MessageTray', 'global', 'checkPolkitAction', 'SETTINGS_INDEX', 'console',
     'logError', ...Object.keys(guard), `${source('features/extensionGuard.js')}\nreturn ExtensionGuardFeature;`);
 
 class Signals {
@@ -154,13 +155,33 @@ class Manager extends Signals {
     }
 }
 
-class InstallService {
+class ExtensionsService {
     calls = [];
+    uninstalls = [];
+    emissions = [];
+
+    _dbusImpl = {
+        emit_signal: (name, value) => {
+            equal(name, 'ExtensionStateChanged', 'Extensions D-Bus signal');
+            equal(value.get_type_string(), '(sa{sv})', 'Extensions D-Bus signal signature');
+            this.emissions.push(value.recursiveUnpack());
+        },
+    };
 
     InstallRemoteExtensionAsync([uuid]) {
         this.calls.push(uuid);
         return 'forwarded';
     }
+
+    UninstallExtension(uuid) {
+        this.uninstalls.push(uuid);
+        return true;
+    }
+}
+
+function serializeExtension({uuid, metadata, state, enabled}) {
+    return {uuid: new GLib.Variant('s', uuid), name: new GLib.Variant('s', metadata.name),
+        state: new GLib.Variant('d', state), enabled: new GLib.Variant('b', enabled)};
 }
 
 class Authority {
@@ -209,9 +230,10 @@ function makeSettings(overrides = {}) {
 
 function fixture(values, shellValues) {
     const settings = makeSettings(values);
-    const shell = new Settings({'enabled-extensions': [], 'disabled-extensions': [], ...shellValues});
+    const shell = new Settings({'enabled-extensions': [], 'disabled-extensions': [],
+        'disable-user-extensions': false, ...shellValues});
     const manager = new Manager(shell);
-    const service = new InstallService();
+    const service = new ExtensionsService();
     const layoutManager = {_startingUp: false};
     const sessionMode = Object.assign(new Signals(['updated']), {currentMode: 'user', isLocked: false});
     const setLocked = locked => {
@@ -252,6 +274,7 @@ function fixture(values, shellValues) {
     const authorize = (action, request, options) => checkPolkitAction(action, request, {...options, bus: authority});
     const sources = [];
     const loggedErrors = [];
+    const warnings = [];
     const idles = new Map();
     let idleCount = 0;
     let prefsOpened = 0;
@@ -263,31 +286,53 @@ function fixture(values, shellValues) {
     });
     const MessageTray = {
         Urgency: {NORMAL: 1, HIGH: 2},
+        NotificationDestroyedReason: {SOURCE_CLOSED: 3, REPLACED: 4},
         Source: class extends Signals {
+            notifications = [];
+
             constructor(props) { super(['destroy']); Object.assign(this, props); }
-            addNotification(notification) { notifications.push(notification); }
-            destroy() { this.destroyed = true; this.emit('destroy'); }
+            addNotification(notification) {
+                notifications.push(notification);
+                this.notifications.push(notification);
+                notification.connectObject('destroy', () => {
+                    this.notifications.splice(this.notifications.indexOf(notification), 1);
+                    if (!this.destroyed && !this.notifications.length)
+                        this.destroy();
+                }, this);
+            }
+            destroy() {
+                this.destroyed = true;
+                for (const notification of [...this.notifications])
+                    notification.destroy(MessageTray.NotificationDestroyedReason.SOURCE_CLOSED);
+                this.emit('destroy');
+            }
         },
-        Notification: class {
+        Notification: class extends Signals {
             actions = [];
 
-            constructor(props) { Object.assign(this, props); }
+            constructor(props) { super(['destroy']); Object.assign(this, props); }
             addAction(label, callback) { this.actions.push({label, callback}); }
+            destroy(reason) {
+                assert(!this.destroyed, 'Destroy a notification once');
+                this.destroyed = reason;
+                this.emit('destroy', reason);
+            }
         },
     };
     const Main = {extensionManager: manager, shellDBusService: {_extensionsService: service}, layoutManager, sessionMode,
         messageTray: {add: source => sources.push(source)}};
-    const Feature = loadFeature(Gio, glib, {KEY_Escape: 0xff1b}, Dialog, ModalDialog, ExtensionState, Main, MessageTray, {settings: shell},
-        authorize, error => loggedErrors.push(error), ...Object.values(guard));
-    const makeFeature = () => new Feature({path: root.get_path(), openPreferences: () => prefsOpened++}, settings);
+    const Feature = loadFeature(Gio, glib, {KEY_Escape: 0xff1b}, Dialog, ModalDialog, ExtensionState, serializeExtension,
+        Main, MessageTray, {settings: shell}, authorize, SETTINGS_INDEX, {warn: message => warnings.push(message)},
+        error => loggedErrors.push(error), ...Object.values(guard));
+    const makeFeature = () => new Feature({uuid: ANDROMEDA, path: root.get_path(), openPreferences: () => prefsOpened++}, settings);
     const flush = () => {
         for (const [id, callback] of [...idles]) {
             idles.delete(id);
             assert(callback() === GLib.SOURCE_REMOVE, 'Guard idle runs once');
         }
     };
-    return {feature: makeFeature(), makeFeature, manager, settings, shell, service, layoutManager, authority, setLocked, sessionMode,
-        confirmations, dialogOptions, notifications, sources, loggedErrors, idles, flush,
+    return {feature: makeFeature(), makeFeature, manager, settings, shell, service, Main, layoutManager, authority, setLocked,
+        sessionMode, confirmations, dialogOptions, notifications, sources, loggedErrors, warnings, idles, flush,
         idleCount: () => idleCount, prefsOpened: () => prefsOpened,
         advance: seconds => time += seconds * GLib.USEC_PER_SEC};
 }
@@ -297,6 +342,8 @@ function install(uuid, method, receiver) {
     const forwarded = method.call(receiver, [uuid], {return_value: value => reply = value});
     return reply ? reply.deep_unpack() : forwarded;
 }
+
+const switchStates = service => service.emissions.map(([uuid, {state}]) => [uuid, state]);
 
 async function settle() {
     for (let i = 0; i < 8; i++)
@@ -352,6 +399,122 @@ async function settle() {
     feature.disable();
     assert(Object.hasOwn(service, 'InstallRemoteExtensionAsync') && service.InstallRemoteExtensionAsync === ownInstall,
         'Restore a preexisting own install method');
+}
+
+{
+    const {feature, manager, service, settings, shell, notifications, sources, idles, flush, prefsOpened} =
+        fixture({}, {'enabled-extensions': [ANDROMEDA, UNKNOWN]});
+    manager.add(ANDROMEDA, ExtensionState.ACTIVE, true, 'Andromeda');
+    manager.add(UNKNOWN, ExtensionState.ACTIVE);
+    const originalDisable = manager.disableExtension;
+    const originalUninstall = service.UninstallExtension;
+    feature.enable();
+    const disable = manager.disableExtension.bind(manager);
+    const uninstall = service.UninstallExtension.bind(service);
+    for (let i = 0; i < 2; i++) {
+        assert(disable(ANDROMEDA) === false, 'Refuse turning off Andromeda');
+        assert(uninstall(ANDROMEDA) === false, 'Refuse removing Andromeda');
+    }
+    equal([manager.disables, service.uninstalls, settings.writes, shell.writes], [[], [], [], []],
+        'Both refusals leave the originals and settings untouched');
+    assert(idles.size === 1 && !notifications.length && !service.emissions.length, 'Refusals share one deferred idle');
+    flush();
+    const [turnOff, remove] = notifications;
+    equal(notifications.map(({title, body, urgency, actions}) => [title, body, urgency, actions.map(action => action.label)]), [
+        ['Use Uninstall to turn off Andromeda', "Turning it off here would leave Andromeda's login screen, boot animation " +
+            'and other system changes in place. Uninstall in Andromeda settings returns you to stock GNOME.', 1, ['Uninstall…']],
+        ['Use Uninstall to remove Andromeda', "Removing it here would leave Andromeda's login screen, boot animation " +
+            'and other system changes in place. Uninstall in Andromeda settings returns you to stock GNOME and removes Andromeda.',
+        1, ['Uninstall…']],
+    ], 'Post L1 and L2 once each with normal urgency and one action');
+    equal(service.emissions, [ExtensionState.INACTIVE, ExtensionState.ACTIVE].map(state => [ANDROMEDA,
+        {uuid: ANDROMEDA, name: 'Andromeda', state, enabled: true}]), 'Send a serialized INACTIVE then the real state to D-Bus');
+    equal(manager.lookup(ANDROMEDA).state, ExtensionState.ACTIVE, 'The switch refresh leaves the real state intact');
+    equal(manager.emissions, [], 'The self guard emits no manager signal');
+    equal([settings.writes, shell.writes], [[], []], 'Showing the refusals writes no settings');
+
+    for (const notice of [turnOff, remove]) {
+        settings.set_string('prefs-initial-search', 'prior search');
+        notice.actions[0].callback();
+        equal(settings.values['prefs-initial-page'], 'lock-login/uninstall-andromeda', 'Open the Uninstall row');
+        equal(settings.values['prefs-initial-search'], '', 'Clear the previous settings search');
+    }
+    equal([prefsOpened(), shell.writes, manager.disables, service.uninstalls], [2, [], [], []],
+        'The actions open preferences without starting Uninstall');
+    const entry = SETTINGS_INDEX.find(row => row.id === 'uninstall-andromeda');
+    equal([entry.page, entry.title, entry.subtitle, entry.keywords, entry.key, entry.kind],
+        ['lock-login', 'Uninstall Andromeda', 'Restore stock GNOME and remove this extension',
+            ['remove', 'turn off', 'disable', 'stock gnome'], null, 'action'], 'Index the preferences row by its title');
+
+    assert(disable(ANDROMEDA) === false, 'Refuse another self-disable');
+    flush();
+    equal([sources.length, sources[0].notifications.length, turnOff.destroyed, remove.destroyed], [1, 2, 4, undefined],
+        'A new L1 replaces only the previous L1 on the same source');
+    settings.set_boolean(DEVELOPER_MODE, true);
+    assert(disable(ANDROMEDA), 'Developer mode forwards self-disable');
+    flush();
+    equal(notifications.length, 3, 'Developer-mode self-disable posts no notice');
+    assert(uninstall(ANDROMEDA) === false, 'Developer mode still refuses self-remove');
+    flush();
+    equal([sources.length, sources[0].notifications.length, remove.destroyed, notifications.at(-1).title],
+        [1, 2, 4, remove.title], 'A developer-mode L2 replaces the previous L2');
+    assert(disable(UNKNOWN) && uninstall(UNKNOWN), 'Forward disable and uninstall for another uuid');
+    equal([manager.disables, service.uninstalls], [[ANDROMEDA, UNKNOWN], [UNKNOWN]], 'Only forwarded calls reach stock');
+
+    feature.disable();
+    settings.set_boolean(DEVELOPER_MODE, false);
+    assert(!Object.hasOwn(manager, 'disableExtension') && manager.disableExtension === originalDisable &&
+        !Object.hasOwn(service, 'UninstallExtension') && service.UninstallExtension === originalUninstall,
+    'Disable removes both instance patches');
+    assert(manager.disableExtension(ANDROMEDA) && service.UninstallExtension(ANDROMEDA) &&
+        disable(ANDROMEDA) && uninstall(ANDROMEDA), 'Stock and stale wrappers both forward after disable');
+    equal([manager.disables.slice(2), service.uninstalls.slice(1), idles.size],
+        [[ANDROMEDA, ANDROMEDA], [ANDROMEDA, ANDROMEDA], 0], 'No refusal work is queued after disable');
+}
+
+{
+    const {feature, manager, Main, service, notifications, sources, warnings, flush, advance} = fixture();
+    manager.add(ANDROMEDA, ExtensionState.ACTIVE);
+    Main.shellDBusService._extensionsService = null;
+    feature.enable();
+    assert(manager.disableExtension(ANDROMEDA) === false, 'Self-disable is refused with no Extensions service');
+    flush();
+    equal(notifications.length, 1, 'L1 still posts without the D-Bus service');
+    manager.disableExtension(ANDROMEDA);
+    flush();
+    equal([sources.length, sources[0].notifications.length, notifications[0].destroyed], [1, 1, 4],
+        'Replacing the sole notice keeps its source alive');
+    feature.disable();
+    advance(11);
+    Main.shellDBusService._extensionsService = service;
+    service.UninstallExtension = undefined;
+    service._dbusImpl = null;
+    feature.enable();
+    assert(manager.disableExtension(ANDROMEDA) === false, 'Self-disable is refused with no uninstall method or D-Bus impl');
+    flush();
+    equal(notifications.length, 3, 'Only the switch refresh is skipped when the D-Bus implementation is absent');
+    equal(warnings.filter(message => message.includes('uninstall')).length, 1, 'Log missing uninstall support only once');
+    feature.disable();
+}
+
+{
+    const {feature, manager, shell, notifications, flush} = fixture({}, {'enabled-extensions': [ANDROMEDA]});
+    manager.add(ANDROMEDA, ExtensionState.ACTIVE);
+    manager.extensionOrder.push(ANDROMEDA);
+    // Model stock unloading directly on the global switch and reconciling direct list edits.
+    shell.connectObject('changed::disable-user-extensions', () => manager.change(ANDROMEDA, ExtensionState.INACTIVE, false), manager);
+    shell.connectObject('changed::enabled-extensions', () => manager._onEnabledExtensionsChanged(), manager);
+    feature.enable();
+    shell.set_boolean('disable-user-extensions', true);
+    flush();
+    assert(shell.get_boolean('disable-user-extensions') && manager.lookup(ANDROMEDA).state === ExtensionState.INACTIVE,
+        'Leave the global disable and resulting unload intact');
+    shell.set_strv('enabled-extensions', []);
+    flush();
+    equal(shell.get_strv('enabled-extensions'), [], 'Leave a direct enabled-extensions write intact');
+    equal(shell.writes, ['disable-user-extensions', 'enabled-extensions'], 'The guard writes no settings on the recovery paths');
+    equal([manager.enables, manager.disables, notifications], [[], [], []], 'Recovery paths bypass the self guard');
+    feature.disable();
 }
 
 {
@@ -518,12 +681,53 @@ async function settle() {
     equal(notifications.map(({title, body, actions}) => [title, body, actions]), [
         ['AppIndicator was turned off', "Andromeda's System tray is on again, and it does the same thing.", []],
     ], 'F describes the switch and has no action');
-    assert(isBlocked(WIGGLE, settings), 'Wiggle is blocked with both switches on');
+    const wiggle = guard.BLOCKED_EXTENSIONS[WIGGLE];
+    assert(isBlocked(WIGGLE, settings) && guard.guardPreferences(wiggle, settings)[0]?.key === 'cursor-shake-enabled',
+        'Wiggle points to shake while shake owns the gesture');
+    settings.set_boolean('magic-pointer-enabled', false);
+    assert(isBlocked(WIGGLE, settings), 'Shake blocks Wiggle independently of Glint');
+    settings.set_boolean('magic-pointer-enabled', true);
+    settings.set_boolean('cursor-shake-enabled', false);
+    assert(isBlocked(WIGGLE, settings) && guard.guardPreferences(wiggle, settings)[0]?.key === 'magic-pointer-wiggle',
+        'Wiggle points to Glint when Glint owns the gesture');
     for (const key of ['magic-pointer-enabled', 'magic-pointer-wiggle']) {
         settings.set_boolean(key, false);
         assert(!isBlocked(WIGGLE, settings) && manager.enableExtension(WIGGLE), `Wiggle passes with ${key} off`);
         settings.set_boolean(key, true);
     }
+    feature.disable();
+}
+
+{
+    const {feature, manager, settings, notifications, flush} = fixture({
+        'cursor-shake-enabled': true, 'magic-pointer-enabled': true, 'magic-pointer-wiggle': true,
+    });
+    manager.add(WIGGLE, ExtensionState.INACTIVE, false, 'Wiggle');
+    feature.enable();
+    assert(!manager.enableExtension(WIGGLE), 'Refuse Wiggle with both gestures on');
+    flush();
+    equal(notifications[0].body, 'Andromeda already has cursor wiggle features, so Wiggle stays off. ' +
+        'To use Wiggle, turn off Shake to find cursor and Wiggle to start in Andromeda settings.',
+    'The blocked notice names both switches');
+    notifications[0].actions[0].callback();
+    equal(settings.values['prefs-initial-page'], 'glint/shake-to-find-cursor', 'Open the Shake to find cursor row');
+    feature.disable();
+}
+
+{
+    const {feature, manager, settings, notifications, flush} = fixture({
+        'cursor-shake-enabled': false, 'magic-pointer-wiggle': false,
+    });
+    manager.add(WIGGLE, ExtensionState.INACTIVE, false, 'Wiggle');
+    feature.enable();
+    assert(manager.enableExtension(WIGGLE), 'Wiggle can be enabled when both gestures are off');
+    manager.change(WIGGLE, ExtensionState.ACTIVE);
+    settings.set_boolean('cursor-shake-enabled', true);
+    flush();
+    equal(manager.disables, [WIGGLE], 'Turning Shake to find cursor back on disables Wiggle once');
+    equal(notifications.map(({title, body, actions}) => [title, body, actions]), [
+        ['Wiggle was turned off', "Andromeda's Shake to find cursor is on again, and it does the same thing.", []],
+    ], 'F describes the Shake to find cursor switch and has no action');
     feature.disable();
 }
 
@@ -617,14 +821,17 @@ async function settle() {
     const savedWrites = [...settings.writes];
     const savedShellWrites = [...shell.writes];
     const previousEmissions = manager.emissions.length;
+    const previousSignals = service.emissions.length;
     manager.enableExtension(CAFFEINE);
     equal(authority.checks.length, 2, 'A second enable requests fresh authorization');
     const noticesBeforeCancel = notifications.length;
     authority.respond([false, false, {}]);
     await settle();
-    equal(manager.emissions.length, previousEmissions, 'State refresh waits for idle');
+    equal(service.emissions.length, previousSignals, 'State refresh waits for idle');
     flush();
-    equal(manager.emissions.slice(previousEmissions), [CAFFEINE], 'Canceled authorization refreshes the switch exactly once');
+    equal(switchStates(service).slice(previousSignals), [[CAFFEINE, ExtensionState.ACTIVE], [CAFFEINE, ExtensionState.INACTIVE]],
+        'Canceled authorization sends ACTIVE then the real state');
+    equal(manager.emissions.length, previousEmissions, 'Canceled authorization does not emit a manager signal');
     equal(settings.writes, savedWrites, 'Cancel saves no authorization or warning');
     equal(shell.writes, savedShellWrites, 'Cancel leaves Shell settings untouched');
     equal(notifications.length, noticesBeforeCancel, 'Cancel posts no further notification');
@@ -635,6 +842,9 @@ async function settle() {
     flush();
     assert(!manager.enables.includes(DOCK) && notifications.at(-1).body === "Developer mode needs Andromeda's system package.",
         'Unregistered action denies enable and explains the missing package');
+    equal(switchStates(service).slice(-2), [[DOCK, ExtensionState.ACTIVE], [DOCK, ExtensionState.INACTIVE]],
+        'Failed authorization sends ACTIVE then the real state');
+    equal(manager.emissions.length, previousEmissions, 'Failed authorization does not emit a manager signal');
 
     manager.enableExtension(CAFFEINE);
     authority.respond([true, false, {}]);
@@ -701,7 +911,9 @@ async function settle() {
             !settings.get_strv(ALLOWED_EXTENSIONS).length && !authority.checks.length && confirmations.length === 1,
         'A deferred install stays off without opening another prompt or writing a grant');
         flush();
-        assert(manager.emissions.includes(uuid), 'Refresh the installed extension state after deferring authorization');
+        equal(switchStates(service).slice(-2), [[uuid, ExtensionState.ACTIVE], [uuid, ExtensionState.INACTIVE]],
+            'Refresh the installed extension state after deferring authorization');
+        equal(manager.emissions, [], 'Deferred authorization uses only the D-Bus signal');
     }
     setLocked(false);
     assert(manager.enableExtension(APP_INDICATOR) && confirmations.length === 2,
@@ -823,7 +1035,7 @@ async function settle() {
 }
 
 {
-    const {feature, manager, settings, shell, authority, flush} = fixture({[DEVELOPER_MODE]: true},
+    const {feature, manager, service, settings, shell, authority, flush} = fixture({[DEVELOPER_MODE]: true},
         {'disabled-extensions': [CAFFEINE]});
     const originalDisable = manager.disableExtension;
     manager.add(CAFFEINE);
@@ -840,17 +1052,21 @@ async function settle() {
     authority.respond([true, false, {}]);
     await settle();
     equal(manager.emissions, [CAFFEINE], 'Only stock emits synchronously on an explicit disable');
+    equal(service.emissions, [], 'An explicit disable defers the switch refresh');
     flush();
-    equal(manager.emissions, [CAFFEINE, CAFFEINE], 'An explicit disable queues one switch refresh');
+    equal(switchStates(service), [[CAFFEINE, ExtensionState.ACTIVE], [CAFFEINE, ExtensionState.INACTIVE]],
+        'An explicit disable queues one switch refresh');
 
     manager.enableExtension(DOCK);
     shell.set_strv('disabled-extensions', [CAFFEINE, UNKNOWN, DOCK]);
     assert(authority.checks[1].cancellable.is_cancelled(), 'Adding a pending uuid to disabled-extensions cancels it');
     authority.respond([true, false, {}]);
     await settle();
-    equal(manager.emissions, [CAFFEINE, CAFFEINE], 'Settings cancellation defers the switch refresh');
+    equal(service.emissions.length, 2, 'Settings cancellation defers the switch refresh');
     flush();
-    equal(manager.emissions, [CAFFEINE, CAFFEINE, DOCK], 'Settings cancellation refreshes the switch once');
+    equal(switchStates(service).slice(2), [[DOCK, ExtensionState.ACTIVE], [DOCK, ExtensionState.INACTIVE]],
+        'Settings cancellation refreshes the switch once');
+    equal(manager.emissions, [CAFFEINE], 'Only the original disable emits on the manager');
     equal(settings.get_strv(ALLOWED_EXTENSIONS), [], 'Late approvals of canceled requests save no grants');
     equal(manager.enables, [], 'Late approvals of canceled requests cannot enable');
     manager.enableExtension(DOCK);

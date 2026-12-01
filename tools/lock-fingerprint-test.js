@@ -55,7 +55,13 @@ const FingerprintReaderType = {NONE: 0, PRESS: 1, SWIPE: 2};
 const manager = new Actor({readerType: 1});
 Object.defineProperty(manager, 'readerFound', {get: () => manager.readerType !== 0});
 const timers = new Map();
+const idles = new Map();
 let timerId = 0, wiggles = 0, completes = 0, stockFailures = 0, fades = 0, finishes = 0;
+const runIdle = () => {
+    const [id, callback] = idles.entries().next().value;
+    idles.delete(id);
+    callback();
+};
 const animations = new Map(['fingerprint_to_error', 'error_to_fingerprint', 'fingerprint_to_unlock'].map(name =>
     [name, new LottieAnimation(new TextDecoder().decode(animationFile(name).load_contents(null)[1]))]));
 const motion = {animated: true, factor: 1};
@@ -83,9 +89,10 @@ const BouncerFingerprint = new Function('Clutter', 'GLib', 'St', 'Role', 'AuthPr
     'wiggle', 'global', 'destroyFromStockParent', 'stable', 'animationFile', 'loadAnimation', 'LottieActor', 'motionTime', 'adjustAnimationTime',
     `${source.slice(source.indexOf('export class')).replace('export class', 'class')}\nreturn BouncerFingerprint;`)(
     {BinLayout: class {}, ActorAlign: {CENTER: 1}, AnimationMode: {EASE_OUT_QUAD: 'out', LINEAR: 'linear', EASE_IN_QUAD: 'in'}},
-    {PRIORITY_DEFAULT: 0, SOURCE_REMOVE: false,
+    {PRIORITY_DEFAULT: 0, PRIORITY_DEFAULT_IDLE: 1, SOURCE_REMOVE: false,
         timeout_add(_priority, ms, callback) { timers.set(++timerId, {ms, callback}); return timerId; },
-        source_remove(id) { timers.delete(id); }},
+        idle_add(_priority, callback) { idles.set(++timerId, callback); return timerId; },
+        source_remove(id) { timers.delete(id); idles.delete(id); }},
     {Widget: Actor, Settings: {get: () => ({enable_animations: true})},
         ThemeContext: {get_for_stage: () => ({scale_factor: 1})}}, {FINGERPRINT: 'fingerprint'}, {VERIFICATION_FAILED: 2},
     () => manager, FingerprintReaderType, 'enable-fingerprint-authentication', MessageType,
@@ -156,11 +163,23 @@ assert(glyph.colours.primary.fl === '#00000000' && glyph.colours.primary.st === 
     assert(!state._errorTimeout && !glyph.complete && !state._wiggleToken,
         'unmap cancels feedback timers and animation continuations');
     assert(!state._error, 'unmap mid-error drops the error state');
+    message.style = 'color: #123456;';
     prompt.mapped = true;
     prompt.emit('notify::mapped');
+    prompt.emit('notify::mapped');
+    assert(idles.size === 1 && message.style === 'color: #123456;',
+        'map notifications must coalesce and leave the stock message alone');
+    prompt.mapped = false;
+    prompt.emit('notify::mapped');
+    runIdle();
+    assert(message.style === 'color: #123456;' && !state._mapIdle,
+        'the queued sync must skip a prompt that has unmapped');
+    prompt.mapped = true;
+    prompt.emit('notify::mapped');
+    runIdle();
     assert(!state._error && glyph.animation === animations.get('fingerprint_to_error') &&
-        glyph.frame === animations.get('fingerprint_to_error').data.ip,
-        'a remap after a reversed swipe shows the idle fingerprint, not a stuck error');
+        glyph.frame === animations.get('fingerprint_to_error').data.ip && message.style === 'color: #dddddd;',
+        'the deferred remap refreshes the message and returns the glyph to its idle frame');
     state._reset();
 }
 const send = async (serviceName, text, type) => {
@@ -254,8 +273,11 @@ await send('gdm-fingerprint', 'bad scan during disable', MessageType.ERROR);
 const retained = prompt._onShowMessage;
 const retainedSuccess = service._onVerificationComplete;
 const icons = state._icons;
+prompt.emit('notify::mapped');
+assert(idles.size === 1, 'remap schedules a sync before live teardown');
 state.disable();
-assert(timers.size === 0 && icons.dead && message.text === 'bad scan during disable' && message.style === null,
+assert(!idles.size && !state._mapIdle && timers.size === 0 && icons.dead &&
+    message.text === 'bad scan during disable' && message.style === null,
     'disable cancels feedback, removes actors, and restores raw stock message/style');
 assert([...originals].every(([name, original]) => prompt[name] === original), 'all prompt method descriptors restored');
 assert([prompt, prompt._entryArea, message, settings, manager, service].every(actor => actor.signals.length === 0),
@@ -310,11 +332,52 @@ const pendingWiggle = send('gdm-fingerprint', 'bad scan during destroy', Message
 // AuthPrompt destroys the verifier (including its settings reference) before its
 // own later destroy handlers; children must not be accessed by our teardown.
 verifier._settings = null;
+prompt.emit('notify::mapped');
+assert(idles.size === 1, 'remap schedules a sync before destruction');
 state.disable(false);
 message.dead = true;
 await pendingWiggle;
 assert(!state._wiggleToken, 'destroy invalidates pending wiggle continuations');
-assert(timers.size === 0 && manager.signals.length === 0 && settings.signals.length === 0,
+assert(!idles.size && !state._mapIdle && timers.size === 0 && manager.signals.length === 0 && settings.signals.length === 0,
     'destroy cleanup survives the stock verifier clearing its settings');
 assert(completes === beforeDestroy && !state._completion, 'destroy never calls back into a disposed verifier');
+
+{
+    const methods = lockSource.slice(lockSource.indexOf('    dressPrompt(prompt) {'),
+        lockSource.indexOf('    cancelPromptPaint() {'));
+    const lockPrompt = new Function('St', 'Clutter', 'stable', 'dressBouncerPrompt',
+        'undressBouncerPrompt', 'bindBouncerActions', 'hideCancelButton', `return class {${methods}};`)(
+        {Widget: Actor, BoxLayout: Actor, Button: class extends Actor { connect() {} }, Label: Actor, Icon: Actor},
+        {Orientation: {VERTICAL: 1}, ActorAlign: {CENTER: 1}}, actor => actor,
+        (prompt, {palette}) => {
+            prompt._chromeosTitle = {};
+            prompt._chromeosFingerprint = new BouncerFingerprint(prompt, palette);
+            prompt._chromeosFingerprint.enable();
+        }, prompt => {
+            prompt._chromeosFingerprint.disable();
+            delete prompt._chromeosMessageStyle;
+        }, () => {}, () => {});
+    const stockStyle = 'font-weight: bold;';
+    const label = new Actor({text: '', opacity: 0, style: stockStyle});
+    const entry = new Actor();
+    const inputWell = new Actor({insert_child_above() {}});
+    const dressed = new Actor({_userVerifier: {_authServices: [service], _settings: settings},
+        _message: label, _entry: entry, _passwordEntry: entry, _textEntry: new Actor(),
+        _entryArea: new Actor(), _inputWell: inputWell, _userWell: new Actor(),
+        connect() {}, disconnect() {}, remove_style_class_name() {},
+        setMessage(text) { label.text = text; label.opacity = text ? 255 : 0; }});
+    const palette = {onSurface: '#ffffff', onSurfaceVariant: '#eeeeee', error: '#ffb4ab'};
+    const context = Object.assign(new lockPrompt(), {dialog: {_otherUserButton: new Actor()}, _palette: palette,
+        _settings: {connect() {}, disconnect() {}, get_boolean: () => false},
+        _syncPromptInk(prompt) {
+            assert(label.style === 'color: #eeeeee;', 'an active reader can restyle the message during attachment');
+            prompt._chromeosInk = {sheet: true};
+            label.style = 'color: #333333;';
+        }});
+    context.dressPrompt(dressed);
+    assert(dressed._chromeosMessageStyle === stockStyle, 'the lock must capture the style before fingerprint attaches');
+    context.undressPrompt(dressed);
+    assert(label.style === stockStyle && !dressed._chromeosFingerprint._enabled,
+        'undressing the sheet restores stock after fingerprint teardown');
+}
 print(`Lock fingerprint: ${checks} checks PASS`);

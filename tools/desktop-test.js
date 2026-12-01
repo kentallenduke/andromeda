@@ -2,6 +2,8 @@
 // Run without a display or session bus: gjs -m tools/desktop-test.js
 import {appIcon} from '../lib/appIconOverrides.js';
 import {ABOUT_COMPUTER_DESKTOP_ID, aboutComputerDesktopEntry} from '../lib/settingsDesktopEntry.js';
+import {ICON_SHAPES, iconShapeOutline} from '../lib/iconShapeGeometry.js';
+import {FOLDER_DISSOLVE_DURATION, FOLDER_ICON_SIZE, FOLDER_ICON_STYLE, folderPreview} from '../lib/folderPreview.js';
 import {SETTINGS_INDEX} from '../lib/settingsIndex.js';
 import {shellStyleBindings} from './shell-style-test-utils.js';
 import './motion-test-utils.js';
@@ -398,13 +400,12 @@ const main = {sessionMode: new Signals({currentMode: 'user'}), getStyleVariant: 
     layoutManager: {get primaryMonitor() { return monitor; },
     getWorkAreaForMonitor: () => workArea ?? ({x: monitor.x, y: monitor.y + 32, width: monitor.width, height: monitor.height - 32}),
     uiGroup: new Actor(), trackChrome(actor) { pinnedChrome.add(actor); },
-    untrackChrome(actor) { pinnedChrome.delete(actor); }, disconnectObject() {}}, overview: new Signals()};
+    untrackChrome(actor) { pinnedChrome.delete(actor); }, connect: () => 1, disconnect() {}, disconnectObject() {}}, overview: new Signals()};
 const monitorForIconRect = new Function('Main', windowEffectsSource
     .match(/export function monitorForIconRect[\s\S]*?\n\}/)[0].replace('export ', 'return '))(main);
 const bandItems = new Function('spans',
     `${source.match(/export function bandItems\([\s\S]*?\n\}/)[0].replace('export ', '')}; return bandItems;`)(spans);
 const folderLayout = new Function(source.match(/export function folderLayout\([\s\S]*?\n\}/)[0].replace('export ', 'return '))();
-const folderPreview = new Function(source.match(/export function folderPreview\([\s\S]*?\n\}/)[0].replace('export ', 'return '))();
 const launcherSource = source.match(/export async function desktopLauncher\([\s\S]*?\n\}/)[0].replace('export ', '');
 const desktopLauncher = new Function('Gio', 'GioUnix', 'GLib', 'io',
     `${launcherSource}; return desktopLauncher;`)(Gio, GioUnix, GLib, io);
@@ -436,8 +437,9 @@ const plateSt = {...st, SystemColorScheme: {PREFER_DARK: 2}, ThemeContext: {get_
 // live circles switch without loading Shell's icon theme or a display.
 const plates = new Function('Atk', 'Clutter', 'Cogl', 'Gio', 'GdkPixbuf', 'GLib', 'GObject', 'St', 'global', 'Main', 'appIcon',
     'currentApp', 'watchAppIdentity', 'cancelImage',
-    shellStyleBindings + plateSource.replace(/^import .*;$/gmu, '').replace(/^export /gmu, '') + '\nreturn {IconPlate, setIconCircles, setThemedIcons};')(
-    {StateType: {HORIZONTAL: 0}}, clutter, {}, Gio, {},
+    shellStyleBindings + plateSource.replace(/^import .*;$/gmu, '').replace(/^export /gmu, '') +
+    '\nreturn {IconPlate, IconPlateBackground, setIconCircles, setIconShape, setThemedIcons};')(
+    {StateType: {HORIZONTAL: 0}}, {...clutter, ContentGravity: {RESIZE_FILL: 1}}, {}, Gio, {},
     {idle_add: () => 1, source_remove() {}}, {registerClass: klass => klass}, plateSt, shell, main, appIcon, app => app, () => {}, token => token.cancel());
 let dialogTypes;
 const busRequests = [];
@@ -559,8 +561,10 @@ const popup = {PopupMenuItem: MenuRow, PopupBaseMenuItem, Ornament: {NONE: 0, CH
         constructor() { super(); this.actor = new Actor(); this.rows = []; }
         addMenuItem(row) { this.rows.push(row); }
     }};
+const itemSwitchSource = new TextDecoder().decode(root.resolve_relative_path('lib/itemSwitch.js').load_contents(null)[1]);
 const {NoteColourRow, ItemSwitch} = new Function('GObject', 'PopupMenu', 'St', 'Clutter', 'Pango',
-    source.slice(source.indexOf('const NoteColourRow ='), source.indexOf('const RenameDialog =')) + '\nreturn {NoteColourRow, ItemSwitch};')(
+    source.slice(source.indexOf('const NoteColourRow ='), source.indexOf('const RenameDialog =')) +
+    itemSwitchSource.replace(/^import[^;]+;\n/gmu, '').replace(/^export /gmu, '') + '\nreturn {NoteColourRow, ItemSwitch};')(
     {registerClass: klass => klass}, popup, {...st, Bin: Actor}, clutter, Pango);
 const faceRequests = [];
 let soundThemeDisposals = 0;
@@ -574,9 +578,10 @@ let deleteTreeCalls = 0, rejectTargetIo = false;
 const {DesktopFeature: Host, PROPERTIES_LAUNCH} = new Function('Gio', 'GioUnix', 'GLib', 'GObject', 'arrange', 'enumerate', 'freeCell', 'gridSize', 'legacyGridSize', 'DESKTOP_PITCH', 'io',
     'keepBothName', 'overlaps', 'placeDrives', 'spans', 'desktopChanged', 'allWidgets', 'widgetDefinition', 'thirdPartyWidgets', 'providerWidgets', 'LoginManager', 'clipboardFiles', 'ATTRIBUTES',
     'Clutter', 'St', 'Main', 'global', 'unit', 'accessible', 'NOTE_COLORS', 'BALL_COLORS', 'BALL_SIZES', 'ballColor', 'ballSize',
-    'PopupMenu', 'NoteColourRow', 'ItemSwitch', 'setIconCircles', 'setThemedIcons', 'DND', 'setDesktopHost', 'Mtk', 'setTimelineBezier',
-    'bandItems', 'desktopLauncher', 'defaultLayout', 'Meta', 'desktopMenuItem', 'roundRows', 'Pango', 'PLACE_ATTRIBUTES', 'DesktopItem', 'IconPlate',
-    'folderLayout', 'folderPreview', 'Shell', 'addSoftShadow', 'watchAppIdentity', 'canShowAppDetails', 'hasDesktopEntry', 'showAppDetails',
+    'PopupMenu', 'NoteColourRow', 'ItemSwitch', 'setIconCircles', 'setIconShape', 'setThemedIcons', 'DND', 'setDesktopHost', 'Mtk', 'setTimelineBezier',
+    'bandItems', 'desktopLauncher', 'defaultLayout', 'Meta', 'desktopMenuItem', 'roundRows', 'Pango', 'PLACE_ATTRIBUTES', 'DesktopItem', 'IconPlate', 'IconPlateBackground',
+    'folderLayout', 'folderPreview', 'FOLDER_DISSOLVE_DURATION', 'FOLDER_ICON_SIZE', 'FOLDER_ICON_STYLE',
+    'Shell', 'addSoftShadow', 'watchAppIdentity', 'canShowAppDetails', 'hasDesktopEntry', 'showAppDetails',
     'RenameDialog', 'CompressDialog', 'UntrustedLauncherDialog', 'applicationsForType', 'archiveFormats', 'archiveCommand', 'openLocationInNewWindow',
     'desktopCall', 'deleteTree', 'validName', 'nearestFreeCells', 'DesktopDropTarget', 'DesktopSnackbar', 'ShellMountOperation', 'widgetResize', 'groupDragCells', 'subtractBar', 'taskbarEdge', 'showClockFaces', 'disposeSoundTheme', 'ShortcutChooser', 'syncDesktop', 'toDisplay', 'fromDisplay', 'appIcon', 'quickShareAvailable', 'shareWithQuickShare', 'DesktopDragSurface', 'MAX_WIDGET_COPIES', 'canAddWidget', 'widgetCount',
     'ABOUT_COMPUTER_DESKTOP_ID', 'aboutComputerDesktopEntry',
@@ -589,7 +594,8 @@ const {DesktopFeature: Host, PROPERTIES_LAUNCH} = new Function('Gio', 'GioUnix',
     {connectObject() {}, disconnectObject() {}, enable() {}, disable() {}, async rescan() {}, refresh() {}, cancelCommands() {}},
     {syncInstances() {}}, {getLoginManager: () => new Signals()},
     async () => clipboardUris, attributes, clutter, st, main, shell, () => themeScale, actor => actor, NOTE_COLORS,
-    BALL_COLORS, BALL_SIZES, ballColor, ballSize, popup, NoteColourRow, ItemSwitch, plates.setIconCircles, plates.setThemedIcons, dnd, () => {},
+    BALL_COLORS, BALL_SIZES, ballColor, ballSize, popup, NoteColourRow, ItemSwitch,
+    plates.setIconCircles, plates.setIconShape, plates.setThemedIcons, dnd, () => {},
     {Rectangle: class { constructor() { Object.assign(this, {x: 0, y: 0, width: 0, height: 0}); } }},
     (transition, ...points) => { transition.bezier = points; }, bandItems, desktopLauncher, defaultLayout,
     {BackgroundActor, LaterType: {BEFORE_REDRAW: 1}},
@@ -600,7 +606,8 @@ const {DesktopFeature: Host, PROPERTIES_LAUNCH} = new Function('Gio', 'GioUnix',
         new Function('PopupMenu', source.match(/function roundRows\([\s\S]*?\n\}/)[0] + '; return roundRows;')(popup)(actors);
     },
     {SCALE: 1024, WrapMode: {WORD_CHAR: 1}, EllipsizeMode: {END: 1}}, placeAttributes,
-    function (...args) { return new Item(...args); }, plates.IconPlate, folderLayout, folderPreview,
+    function (...args) { return new Item(...args); }, plates.IconPlate, plates.IconPlateBackground, folderLayout, folderPreview,
+    FOLDER_DISSOLVE_DURATION, FOLDER_ICON_SIZE, FOLDER_ICON_STYLE,
     {App, ActionMode: {POPUP: 1, DND: 2}, util_set_hidden_from_pick: (actor, hidden) => { actor.hiddenFromPick = hidden; },
         WindowTracker: {get_default: () => ({get_window_app: window => window.app})}}, () => {}, () => {},
     canShowAppDetails, hasDesktopEntry, showAppDetails,
@@ -1012,6 +1019,7 @@ workArea = null;
         {overview: {beginItemDrag() { begins++; }, cancelledItemDrag() { cancelled++; }, endItemDrag() { ends++; }}}, guardAppDrag);
     const taskbar = {syncVisibility() {}, clearDropTargets() {}};
     const drawer = {_enabled: true, _taskbar: taskbar, close() { this.closed = true; },
+        _gridEntries: [], _beginGridDrag: DrawerHost.prototype._beginGridDrag, _endGridDrag: DrawerHost.prototype._endGridDrag,
         _queueRefresh: DrawerHost.prototype._queueRefresh,
         _buildGrid() { builds++; }, _reloadProviders() {}, _terms: [],
         _clearResults() { this._resultsPending = false; }};
@@ -1019,7 +1027,7 @@ workArea = null;
     const icon = button._iconPlate = new Actor();
     button.add_child(icon);
     const draggable = button._draggable;
-    draggable._grab = {};
+    draggable._grab = new Signals();
     draggable._dragActor = new Actor();
     draggable.emit('drag-begin');
     draggable.emit('drag-cancelled');
@@ -1055,6 +1063,7 @@ workArea = null;
             const button = {app: new App('one.desktop'), _draggable: {}};
             (phase === '_dragging' ? button : button._draggable)[phase] = true;
             const bar = {monitorIndex: 0, buttons: new Map(overflow ? [] : [['one.desktop', button]]),
+                _allButtons: Bar.prototype._allButtons, _windowButtons: new Map(),
                 _overflowButtons: new Map(overflow ? [['one.desktop', button]] : []), _removingButtons: new Map()};
             Bar.prototype.sync.call(bar, [], 0);
             if (overflow)
@@ -5857,8 +5866,8 @@ try {
             css.includes('.andromeda-desktop-snackbar .andromeda-desktop-snackbar-action'),
         'snackbar maps the source colorPrimary background and accent action beside the desktop dialog rules');
     }
-    assert(stylesheet.includes('.andromeda-desktop-folder-icon { background-color: #1e1f20; border-radius: 24px; }') &&
-        stylesheet.includes('.andromeda-desktop-light .andromeda-desktop-folder-icon { background-color: #ccc2dc; }') &&
+    assert(stylesheet.includes('.andromeda-desktop-folder-icon { background-color: #1e1f20; -andromeda-plate-color: #1e1f20; border-radius: 24px; }') &&
+        stylesheet.includes('.andromeda-desktop-light .andromeda-desktop-folder-icon { background-color: #ccc2dc; -andromeda-plate-color: #ccc2dc; }') &&
         stylesheet.includes('.andromeda-desktop-app-folder.andromeda-desktop-light { background-color: #f0eded;'),
     'dynamic-colors-off fallbacks keep circular previews and a light folder panel');
     const unifiedRules = new Function('rule', 'rgba', 'c', 'ink', 'let css = "";\n' +
@@ -8820,7 +8829,7 @@ try {
         menuSettings.emit('changed::desktop-drives-enabled');
         assert(menuRefreshes === 1, 'the Home settings menu observes external mounted-drive setting changes');
         const bindings = [];
-        const PrefSwitch = GObject.registerClass({Properties: {
+        const PrefSwitch = GObject.registerClass({Signals: {destroy: {}}, Properties: {
             active: GObject.ParamSpec.boolean('active', '', '', GObject.ParamFlags.READWRITE, false),
             sensitive: GObject.ParamSpec.boolean('sensitive', '', '', GObject.ParamFlags.READWRITE, true),
         }}, class PrefSwitch extends GObject.Object {
@@ -8841,6 +8850,17 @@ try {
             get selected() { return this._selected; }
             set selected(value) { this._selected = value; this.emit('notify::selected'); }
         }
+        class PrefToggle extends PrefNode {
+            update_property(_properties, [label]) { this.accessibleLabel = label; }
+            set_group(first) { this.group = first.group ??= [first]; this.group.push(this); }
+            get active() { return this._active ?? false; }
+            set active(value) {
+                if (value)
+                    this.group?.forEach(button => button._active = false);
+                this._active = value;
+            }
+            connect_after(name, callback) { this.connect(name, callback); }
+        }
         const alerts = [], iconPaths = [];
         class PrefAlert extends PrefNode {
             constructor(props) { super(props); this.responses = new Map(); this.appearances = new Map(); alerts.push(this); }
@@ -8856,16 +8876,20 @@ try {
         }});
         const prefsSource = new TextDecoder().decode(root.get_child('prefsPages.js').load_contents(null)[1]);
         const providers = [];
-        const Pages = new Function('Adw', 'Gdk', 'Gio', 'GLib', 'Gtk', 'Config', 'runChecks', 'parsePretend',
+        const Pages = new Function('Adw', 'Gdk', 'Gio', 'GLib', 'Gtk', 'Config', 'runChecks', 'parsePretend', 'ICON_SHAPES', 'iconShapeOutline',
             prefsSource.replace(/^import[^;]+;\n/gmu, '').replaceAll('export ', '') + '\nreturn PreferencesPages;')(
             {PreferencesPage: PrefNode, PreferencesGroup: PrefNode, ActionRow: PrefSwitch, SwitchRow: PrefSwitch, ComboRow: PrefChoice,
                 AlertDialog: PrefAlert, ResponseAppearance: {DESTRUCTIVE: 'destructive'}},
             {Display: {get_default: () => ({})}}, prefsGio, GLib,
-            {StringList: {new: labels => labels}, Button: PrefNode, LinkButton: PrefNode, Label: PrefNode, Switch: PrefSwitch, Align: {CENTER: 0}, STYLE_PROVIDER_PRIORITY_APPLICATION: 600,
+            {StringList: {new: labels => labels}, Button: PrefNode, LinkButton: PrefNode, Label: PrefNode, Switch: PrefSwitch,
+                Box: class extends PrefNode { append(child) { this.add(child); } },
+                DrawingArea: class extends PrefNode { set_draw_func(draw) { this.draw = draw; } },
+                ToggleButton: PrefToggle, AccessibleProperty: {LABEL: 0}, Align: {CENTER: 0}, STYLE_PROVIDER_PRIORITY_APPLICATION: 600,
                 CssProvider: class { load_from_string(css) { this.css = css; } },
                 IconTheme: {get_for_display: () => ({add_search_path: path => iconPaths.push(path)})},
                 StyleContext: {add_provider_for_display: (_display, provider) => providers.push(provider)}},
-            {PACKAGE_VERSION: '51'}, () => ({blocked: {gnome: false, packages: false, displayManager: false}}), () => ({}));
+            {PACKAGE_VERSION: '51'}, () => ({blocked: {gnome: false, packages: false, displayManager: false}}), () => ({}),
+            ICON_SHAPES, iconShapeOutline);
         const pages = new Pages({path: root.get_path()});
         const page = pages._createHomePage(settings);
         assert(page.title === 'Home screen' && page.name === 'home-screen' && page.icon_name === 'user-desktop-symbolic',
@@ -8877,7 +8901,7 @@ try {
             ['Desktop icons', 'desktop-icons-enabled'], ['Widgets', 'desktop-widgets-enabled'],
             ['Mounted drives', 'desktop-drives-enabled'],
             ['Add new apps to home screen', 'desktop-add-new-apps'],
-            ['App icons in circles', 'app-icon-circles'], ['Icon labels', 'desktop-icon-labels'],
+            ['App icon backgrounds', 'app-icon-circles'], ['Icon labels', 'desktop-icon-labels'],
             ['Always show Taskbar', 'taskbar-always-show'], ['Home settings toggles in the right-click menu', 'desktop-menu-enabled'],
         ]);
         for (const [title, key] of rowKeys) {
@@ -8888,6 +8912,22 @@ try {
             row.active = !row.active;
             assert(row.active === settings.get_boolean(key), `${key} writes through the row into memory settings`);
         }
+        const shapeRow = rows.find(row => row.title === 'Icon shape');
+        const [tiles] = shapeRow.children;
+        assert(rows[rows.indexOf(shapeRow) - 1].title === 'App icon backgrounds' &&
+            tiles.children.every(button => button.tooltip_text === button.accessibleLabel && !!button.child.draw) &&
+            tiles.children.filter(button => button.active).map(button => button.tooltip_text).join() === 'Circle',
+        'Icon shape follows App icon backgrounds and starts with a single labeled Circle tile');
+        for (const [index, shape] of ICON_SHAPES.entries()) {
+            tiles.children[index].emit('clicked');
+            assert(settings.get_string('app-icon-shape') === shape, 'clicking a shape tile updates the setting');
+            settings.set_string('app-icon-shape', 'circle');
+            assert(tiles.children[0].active && tiles.children.filter(button => button.active).length === 1,
+                'an external change selects exactly one tile');
+        }
+        settings.set_boolean('app-icon-circles', false);
+        assert(!shapeRow.sensitive, 'Icon shape is disabled with app icon backgrounds off');
+        settings.set_boolean('app-icon-circles', true);
         const position = rows.find(row => row.title === 'Taskbar position');
         const taskbarRows = page.children.find(group => group.title === 'Taskbar').children;
         assert(taskbarRows[1] === position && position.model.join() === 'Left,Bottom,Right' && position.selected === 1,

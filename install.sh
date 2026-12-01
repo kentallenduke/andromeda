@@ -31,7 +31,8 @@ run() {
 
 install_dependencies() {
     local packages=(meson glib2-devel python3 gjs cargo rust gcc
-        python3-cairo python3-gobject librsvg2 python3-numpy python3-pillow git curl)
+        python3-cairo python3-gobject librsvg2 python3-numpy python3-pillow
+        gstreamer1-plugins-good pipewire-gstreamer git curl)
     local optional=(python3-openvino ddcutil)
     if ! command -v dnf >/dev/null; then
         printf 'Install these packages, then rerun with --skip-deps.\n%s\nOptional packages: %s\n' \
@@ -68,21 +69,6 @@ checkout_source() {
                 return 1
             fi
             run env GIT_TERMINAL_PROMPT=0 gh repo clone "$repo" "$source" -- --branch "$ref"
-        fi
-    fi
-}
-
-set_button_layout() {
-    # dconf read also returns system defaults, so ask GSettings for the user's own value.
-    local state=unset
-    if [[ $dry_run == false ]] && ! state=$(gjs -m tools/button-layout-unset.js); then
-        echo 'Could not read the window button layout; leaving it alone.' >&2
-        return 0
-    fi
-    if [[ $state == unset ]]; then
-        echo 'Setting the window button layout to minimize, maximize and close'
-        if ! run gsettings set org.gnome.desktop.wm.preferences button-layout 'appmenu:minimize,maximize,close'; then
-            echo 'Could not set the window button layout.' >&2
         fi
     fi
 }
@@ -199,7 +185,6 @@ main() {
     if ! run gnome-extensions enable andromeda@kent; then
         echo 'Restart, then enable Andromeda in the Extensions app.'
     fi
-    set_button_layout
     run python3 -c 'import json; print("Installed Andromeda " + json.load(open("metadata.json"))["version-name"])'
     run git log -1 --format='Commit %H'
     echo 'Restart your computer to finish installing Andromeda.'

@@ -2439,6 +2439,12 @@ an empty line (18 dp) below the buttons.
 2. The body scroll uses overlay scrollbars like the send panel; the card is measured at the width it gets.
 Rev 5 is the 6 dp status-line gap (commit 52e530ba), which had no heading.
 
+#### 3C-8 Rev 7 (2026-11-30): more room between the squiggle and the status line
+User, 2026-11-30: "when a phone is sending a file over to swoop share, the ETA and connection status is too
+close to the squiggle, causing some graphical artifacts. Fix this".
+1. The receive card's status line sits 12 dp below the squiggle's 16 dp box (Rev 5: 6).
+   CSS only (`.andromeda-notification-progress-label`), so it holds at every scale and with Large Text.
+
 ### 3C-10 (2026-11-21): Quick Share sounds
 User, 2026-11-21: "There's no sound when quick share is complete"; Android plays one when it finds a device, when a
 transfer succeeds and when it fails. This adds Quick Share to the short list of sounds Andromeda plays (spec 58

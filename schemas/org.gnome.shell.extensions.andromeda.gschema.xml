@@ -263,6 +263,10 @@
       <default>false</default>
       <summary>Open setup again from preferences</summary>
     </key>
+    <key name="cursor-shake-enabled" type="b">
+      <default>true</default>
+      <summary>Shake the pointer to make it bigger for a moment</summary>
+    </key>
     <key name="magic-pointer-enabled" type="b">
       <default>true</default>
       <summary>Use Glint</summary>
@@ -381,6 +385,23 @@
       <default>false</default>
       <summary>The web suggestions prompt has been answered</summary>
     </key>
+    <key name="drawer-layout" type="s">
+      <default>''</default>
+      <summary>App drawer custom order and folders</summary>
+      <description>The app drawer writes its custom app order and folders as JSON.</description>
+    </key>
+    <key name="drawer-show-recent" type="b">
+      <default>true</default>
+      <summary>Show recent apps in the app drawer</summary>
+    </key>
+    <key name="drawer-recent-apps" type="as">
+      <default>[]</default>
+      <summary>Recently launched app IDs in the drawer</summary>
+    </key>
+    <key name="drawer-dictionary" type="b">
+      <default>true</default>
+      <summary>Show offline dictionary definitions in app drawer search</summary>
+    </key>
     <key name="taskbar-enabled" type="b">
       <default>true</default>
       <summary>Use the optional taskbar desktop layout</summary>
@@ -404,6 +425,16 @@
       <summary>Notification dot on app icon</summary>
       <description>Show a dot on taskbar apps with notifications when Do Not Disturb and Focus are off.</description>
     </key>
+    <key name="taskbar-centered" type="b">
+      <default>true</default>
+      <summary>Center taskbar items</summary>
+      <description>Off lines the taskbar's apps up from the start: the left of a bottom taskbar (the right in right-to-left languages) or the top of a side taskbar.</description>
+    </key>
+    <key name="taskbar-window-titles" type="b">
+      <default>false</default>
+      <summary>Show window titles</summary>
+      <description>One button per window, with its title, on a bottom taskbar</description>
+    </key>
     <key name="fullscreen-bar-slide-enabled" type="b">
       <default>true</default>
       <summary>Slide the top bar and taskbar away when a window goes fullscreen</summary>
@@ -414,7 +445,18 @@
     </key>
     <key name="app-icon-circles" type="b">
       <default>true</default>
-      <summary>Circles behind app icons</summary>
+      <summary>App icon backgrounds</summary>
+    </key>
+    <key name="app-icon-shape" type="s">
+      <choices>
+        <choice value="circle"/>
+        <choice value="square"/>
+        <choice value="cookie4"/>
+        <choice value="cookie7"/>
+        <choice value="arch"/>
+      </choices>
+      <default>'circle'</default>
+      <summary>Shape of app icon backgrounds</summary>
     </key>
     <key name="themed-icons" type="b">
       <default>false</default>
@@ -472,6 +514,14 @@
     <key name="quick-insert-shortcut" type="as">
       <default>['&lt;Super&gt;q', '&lt;Super&gt;&lt;Shift&gt;F23']</default>
       <summary>Open Drop-in</summary>
+    </key>
+    <key name="rambler-enabled" type="b">
+      <default>false</default>
+      <summary>Enable Dictation</summary>
+    </key>
+    <key name="rambler-shortcut" type="as">
+      <default>['&lt;Super&gt;d']</default>
+      <summary>Hold to dictate into the focused field</summary>
     </key>
     <key name="clipboard-show-icon" type="b">
       <default>true</default>

@@ -437,10 +437,10 @@ write(paths.assets / 'palette.json', 'installed palette')
 assert json.loads(run('status', '--json', *flags).stdout)['gdmConfigured']
 result = run('refresh-login', *flags)
 assert result.returncode == 0 and not result.stderr, result
-assert paths.dconf.read_text() == 'old dconf' and not paths.operation_lock.exists()
+assert paths.dconf.read_text() == 'old dconf' and paths.operation_lock.is_file() and paths.users.is_dir()
 paths.live.symlink_to(paths.assets)
 result = run('refresh-login', *flags)
-assert result.returncode == 0 and not result.stderr and not paths.operation_lock.exists(), result
+assert result.returncode == 0 and not result.stderr and paths.dconf.read_text() == 'old dconf', result
 paths.live.unlink()
 
 home = temporary / 'extension-greeter-home'

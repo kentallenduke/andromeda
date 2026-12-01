@@ -9,6 +9,7 @@ import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 
 import {hardRequirementsMet, parsePretend, runChecks} from './lib/compatibility.js';
 import {AnimationScale} from './lib/animationScale.js';
+import {shouldDisableCursorShake} from './lib/cursorShake.js';
 import {releaseGreeterSoundTheme, soundThemeWrapper} from './lib/soundThemeWrapper.js';
 
 async function loadRuntime() {
@@ -89,7 +90,9 @@ const FEATURES = [
     ['system-tray', ['systemTray.js', 'SystemTrayFeature'], ['user']],
     ['panel-overflow', ['panelOverflow.js', 'PanelOverflowFeature'], ['user']],
     ['quick-insert', ['quickInsert.js', 'QuickInsertFeature'], ['user']],
+    ['rambler', ['rambler.js', 'RamblerFeature'], ['user']],
     ['magic-pointer', ['magicPointer.js', 'MagicPointerFeature'], ['user']],
+    ['cursor-shake', ['cursorShake.js', 'CursorShakeFeature'], ['user', 'unlock-dialog']],
     ['tote', ['tote.js', 'ToteFeature'], ['user']],
     ['battery', ['battery.js', 'BatteryFeature'], ['user', 'unlock-dialog', 'gdm']],
     // Shell's fixed-file sounds follow event-sounds, without a switch.
@@ -128,6 +131,7 @@ const FEATURES = [
     ['session-restore', ['sessionRestore.js', 'SessionRestoreFeature'], ['user']],
     ['osd', ['osd.js', 'OsdFeature'], ['user', 'unlock-dialog', 'gdm']],
     ['osd-top-right', ['osdPosition.js', 'OsdPositionFeature'], ['user', 'unlock-dialog']],
+    ['screen-keyboard', ['screenKeyboard.js', 'ScreenKeyboardFeature'], ['user', 'unlock-dialog', 'gdm']],
     ['screen-capture', ['screenCapture.js', 'ScreenCaptureFeature'], ['user']],
     ['quick-settings', ['quickSettings.js', 'QuickSettingsFeature'], ['user', 'unlock-dialog', 'gdm']],
     ['qs-icon-motion', ['qsIconMotion.js', 'QSIconMotionFeature'], ['user']],
@@ -182,6 +186,8 @@ export default class Andromeda extends Extension {
         }
         const generation = this._loadGeneration;
         const mode = Main.sessionMode.currentMode;
+        if (mode === 'user' && shouldDisableCursorShake(this._settings))
+            this._settings.set_boolean('cursor-shake-enabled', false);
         if (mode === 'gdm') {
             try {
                 releaseGreeterSoundTheme(this._settings, this._soundSettings);
@@ -499,7 +505,8 @@ export default class Andromeda extends Extension {
 
     _featureKey(name) {
         return ['login-screen', 'desktop', 'window-menu', 'focus', 'alert-sounds', 'sound-theme', 'dark-theme',
-            'keep-display-on', 'session-restore', 'eject-help', 'app-uninstall', 'redundant-apps', 'updater'].includes(name) ? null
+            'keep-display-on', 'session-restore', 'eject-help', 'app-uninstall', 'redundant-apps', 'updater',
+            'screen-keyboard'].includes(name) ? null
             : name === 'screen-capture' ? 'screen-capture-redesign'
             : name === 'window-tiling' ? 'window-tiling-quarters'
             : name === 'wallpaper-parallax' ? 'wallpaper-parallax'

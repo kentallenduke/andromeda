@@ -17,6 +17,7 @@ function fillWidth(fill) {
 
 export async function ddcBrightness(ext, check, {featureReady, paintFrame, poll, probeScale, shellLogOffset, shellErrorsSince}) {
     const {monitorName} = await import(`file://${ext.path}/lib/ddcBrightness.js`);
+    const {SliderGlyph} = await import(`file://${ext.path}/lib/sliderGlyph.js`);
     check('DDC: uses the isolated probe settings', GLib.getenv('GSETTINGS_BACKEND') === 'keyfile');
     const start = shellLogOffset();
     const panel = Main.panel.statusArea.quickSettings;
@@ -83,13 +84,19 @@ export async function ddcBrightness(ext, check, {featureReady, paintFrame, poll,
                 [first.label, firstSlider, second.label, secondSlider].every(actor =>
                     actor.mapped && actor.allocation.get_height() >= actor.get_preferred_height(actor.width)[0]));
             check('DDC: main slider starts at the brightest fraction', item.slider.value === 0.8);
+            const sun = item._iconButton.child;
+            const sunFollowsSlider = () => sun?._target === item.slider.value / item.slider.maximum_value;
+            check('DDC: main slider shows the brightness sun at its initial level',
+                sun instanceof SliderGlyph && sun._kind === 'brightness' && sun.mapped && sunFollowsSlider());
             item.slider.value = 0.5;
             check('DDC: main slider keeps the per-monitor ratio', firstSlider.value === 0.25 && secondSlider.value === 0.5);
+            check('DDC: sun follows the main slider', sunFollowsSlider());
             await paintFrame();
             const previousWidths = parts.map(({fill}) => fillWidth(fill));
             firstSlider.value = 0.75;
             check('DDC: per-monitor slider updates the main slider and leaves the other display at its value',
                 item.slider.value === 0.75 && secondSlider.value === 0.5);
+            check('DDC: sun follows the main slider when an individual display changes', sunFollowsSlider());
             secondSlider.value = 0.65;
             await paintFrame();
             check('DDC: both expanded fills get wider as their values increase',

@@ -356,9 +356,11 @@ export class MagicPointerSetup {
             this._settingsText();
             this._gap(24);
             this._actions([["Don't allow", () => {
+                this._settings.set_boolean('cursor-shake-enabled', true);
                 this._settings.set_boolean('magic-pointer-wiggle', false);
                 this._screen(4);
             }], ['Allow', () => {
+                this._settings.set_boolean('cursor-shake-enabled', false);
                 this._settings.set_boolean('magic-pointer-wiggle', true);
                 this._screen(4);
             }]]);

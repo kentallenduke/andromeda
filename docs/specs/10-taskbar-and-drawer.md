@@ -1163,3 +1163,174 @@ The CSS `:active` tint stays.
     the spring time after release. A drag started after a 200 ms hold hides the source immediately, and the sprite
     reaches the plate's unscaled width within the spring time.
 - Run at `PROBE_SCALE=1`, `1.6666667 MONITOR=2560x1600`, `2`, and with Large Text, on the bottom and a side bar.
+
+## Rev — The drawer scrim leaves the taskbar's fillets and seam undimmed (user report, 2026-11-30)
+User (screenshot, light theme, split windows): "when a window is split and the app drawer opens, the corners of the
+taskbar become dark, which is incorrect."
+
+**Cause.** The scrim covers the drawer monitor down to the bar's resting rect (`bar.y` on a bottom bar, the side clip on
+a side bar). The taskbar paints two things just outside that rect, inside its `_background`: the 1 px seam overhang of
+`.andromeda-taskbar-surface` (`y: -1`, `x: -1` on a right bar) and the concave tile fillets from spec 12 Rev 53/59. The
+scrim dims both (light: 20% black, so `#eeecf4` reads `rgb(191,188,196)`) while the bar itself stays bright, so the
+fillets look like dark corners and a darker line runs along the bar's inner edge.
+
+**Behavior.** The taskbar looks the same with the drawer open as with it closed: its fillets and seam overhang keep the
+bar's exact color, at every point of the open and close motion, a drag of the sheet included. Windows, wallpaper and the
+top bar under the scrim are dimmed as before. The client's own rounded corner inside each fillet stays dimmed.
+
+**How.** The scrim leaves the drawer root and becomes its own non-reactive `Main.uiGroup` child, stacked directly
+below the drawer monitor's taskbar actor, so the bar (surface, seam overhang, fillets) paints once, above the dimming.
+A repaint of the fillets above the scrim (a `Clutter.Clone`) was tried and rejected: the fillet's antialiased arc
+pixels got the bar color twice, a light halo on every curve. The drawer root and its sheet stay where they are (just
+below the shield), so the sheet and drawer menus stay above the bar, and the root's pick still gives the bars input.
+Taskbar hover previews are top chrome above the root, as before. The scrim shows and hides with the root, keeps its
+opacity progress and geometry (`_position`), and is restacked wherever the drawer already re-syncs against a rebuilt bar
+(`syncStacking`). With no taskbar on that monitor it sits directly below the root, as today. On a side bar the rail sits
+directly above its top bar, so the top bar stays under the scrim, as today. `disable()` destroys the scrim, which no
+longer dies with the root.
+
+**Checks.** Unit test in `tools/app-drawer-test.js`: the scrim is a uiGroup child directly below the drawer monitor's bar
+(bottom and side), follows a rebuilt bar, falls back to directly below the root with no bar, shows and hides with the
+root, and is destroyed on disable. Probe step
+`drawerFilletsUndimmed` (drawer group in `coverage.json`): with a snapped left/right pair and an always-shown bottom
+taskbar, open the drawer and compare a fillet pixel and a seam pixel against the bar's own color in a screenshot
+(within 2 per channel), and a window pixel against its dimmed value. Scale 1, 1.6666667 at 2560x1600, and 2; no JS
+ERROR or CRITICAL.
+
+## Rev — Your own order, folders, Sort by name and recent apps (user, 2026-11-30)
+User: "be able to sort both alphabetically and by your own. With by your own, you can move icons around and also
+create folders. ... an option to show your most recently opened apps at the top, similar to how android does it."
+User decisions: no Sort by color (ChromeOS has one; user said no, 2026-11-30). The **ChromeOS model** (your own order is the only order, "Sort by name" is a one-time action with
+Undo) and a top row of the apps you **opened last**, newest first.
+
+This replaces Rev 12's "The order is always this, with no other source". Rev 12's comparator (`compareApps`) stays:
+search tie-breaks and Sort by name use it. Search is unchanged and flat: apps inside folders show as ordinary results.
+Each part below is one commit, in order.
+
+### A. Layout model (`lib/drawerLayout.js`, pure, no St/Clutter/Shell imports)
+- A layout is an ordered array of entries: `{app: '<desktop id>'}` or `{folder: '<id>', name: '<text>', apps: [ids]}`.
+  Folder ids are generated (`folder-<n>`, unique in the layout) and never shown.
+- `parseLayout(json)` → entries; invalid JSON, unknown entry shapes, duplicate apps (keep the first) and folders with
+  fewer than 2 apps (turn into a plain app entry, or drop when empty) are repaired, never thrown.
+- `serializeLayout(entries)` → compact JSON string.
+- `reconcile(entries, apps, compare)`: `apps` is the drawer's filtered app list (NoDisplay and parental filtering as
+  now). Drop ids no longer in `apps`, including inside folders (then apply the 2-app rule). Add new ids: if the layout
+  is currently **sorted** (`isSorted`), insert each one at its sorted position; otherwise put them at the **front**,
+  sorted among themselves (ChromeOS; user, 2026-11-30). An empty or missing stored layout reconciles to the fully sorted list. Returns
+  `{entries, changed}`.
+- `sortByName(entries, nameOf, compare)`: folders sort by folder name with apps by app name, in one sequence, using
+  the same locale rule as `compareApps` (whole words, `sensitivity: 'base'`, `numeric: true`, ties by id); the apps
+  inside each folder are sorted too. A folder with an empty name sorts as "Unnamed" (ChromeOS
+  `reorder_util.cc`). `features/appDrawer.js` imports `compareNames` from this module instead of keeping its own copy.
+- `isSorted(entries, ...)`: true when the top level and every folder are in that order.
+- Moves, all returning new arrays: `move(entries, id, toIndex)` (top level), `createFolder(entries, targetId, draggedId,
+  name)` (the folder takes the target's index; default name `''` shows as "Unnamed" in the UI, as Launcher3 does),
+  `addToFolder`, `removeFromFolder(entries, folderId, appId, toIndex)` (a folder left with one app becomes that app
+  in the folder's place), `renameFolder`.
+- Storage: new key `drawer-layout` (type `s`, default `''`), data only, no prefs row. Write it only when the layout
+  actually changes (moves, folders, rename, sort, reconcile with `changed`), never per frame.
+- Unit tests in `tools/app-drawer-layout-test.js` (registered with `tools/run-unit-tests.sh`): repairs, reconcile in
+  sorted and unsorted layouts, the Rev 12 names ("Eye of GNOME, Eyedropper", "File Roller, File Shredder, Files"),
+  folder create/add/remove/dissolve, move bounds, sort inside folders.
+
+### B. Grid from the layout, Sort by name with Undo
+- `_buildGrid` builds cells from the reconciled layout instead of sorting `_apps`; it writes back only if `changed`.
+  The cell list becomes "entries" (an app cell or a folder cell); `_gridButtons` and keyboard navigation follow the
+  layout order. Folder cells render in part E; until then a folder entry is laid out as its apps in order (part B
+  must not lose folders read from the key).
+- **Empty-space menu:** secondary click or long press on drawer space that isn't a cell, the search pill, the fast
+  scroller or the handle opens a two-item menu, **Sort by name** then **Show recent apps** (part C), built like the
+  drawer's app menu (same classes:
+  `andromeda-desktop-menu andromeda-taskbar-menu andromeda-drawer-menu`, grouped shadow, light variant, menu manager,
+  `destroyMenuAfterPaint`), anchored at the pointer. Menu key with focus on the grid background opens it too. Sort by
+  name is insensitive when the layout is already sorted.
+- **Sort by name** saves the previous layout, applies `sortByName`, and shows the existing `DesktopSnackbar`
+  ("Apps are sorted by name", action **Undo**, plus a close button) at the bottom of the drawer's monitor work area,
+  above the drawer. As in ChromeOS (`toast_container_view.cc`, `chrome_app_list_model_updater.cc`) it has **no
+  timeout**: Undo restores the saved layout; the close button, the drawer closing, an app install, or any layout change
+  by the user (move, folder create/add/remove/rename) dismisses it and forgets the saved layout. Add a no-timeout +
+  close-button option to `DesktopSnackbar` without changing its desktop behavior; it fades out over 200 ms. Cells move to their new places with
+  the Rev 17 order ease if one exists, else at once (no new animation is required here).
+- **Fast scroller:** the letter popup and section jumps work only while `isSorted`; otherwise the scroller stays as a
+  plain scrollbar thumb (drag scrolls, no letter popup, no section snapping).
+
+### C. Recent apps row
+- New keys: `drawer-show-recent` (`b`, default `true`, prefs row "Show recent apps" on the drawer's existing prefs
+  page) and `drawer-recent-apps` (`as`, default `[]`, data only).
+- **Menu toggle (user, 2026-11-30):** the empty-space menu (part B) has a second item below Sort by name, **Show
+  recent apps**, a switch row bound to `drawer-show-recent` (same row type as the desktop menu's `ItemSwitch` in
+  `features/desktop.js`, with a clock icon). Toggling it keeps the menu open and shows or hides the row at once (the
+  grid moves up or down by the row height, eased 250 ms `STANDARD`, at once with animations off); it follows
+  `changed::drawer-show-recent` so the prefs row and the menu stay in sync. Part B adds the item; part C wires it.
+- Track launches in the drawer feature: `Shell.AppSystem` `app-state-changed` when an app goes from `STOPPED` to
+  `STARTING` or `RUNNING`. Move its id to the front, keep at most 12 ids, and write only when the list changes. Ids of
+  apps not in the drawer's app list are skipped. Turning the key off clears the list and stops tracking.
+- The row sits between the search pill and the grid, one row of `this._columns` cells, same cell type and size as the
+  grid, with a 1 px `outlineVariant` divider 8 dp below it (the grid moves down by the row height + 16 dp). It shows
+  only when the key is on, the search is empty and the list has at least **4** apps (ChromeOS `kMinRecommendedApps`);
+  otherwise no space is reserved.
+  Apps also stay in their grid place (Android does the same). The row scrolls with the grid.
+- Recent cells launch, open the app menu and drag to the taskbar like grid cells, but they are not reorder or folder
+  targets and can't be moved within the drawer.
+
+### D. Drag to reorder inside the drawer
+- An app drag no longer closes the drawer on `drag-begin`. While the pointer is over the sheet, the drag reorders:
+  - The target slot is the cell under the pointer's center, computed from the stored grid geometry (cell width,
+    `ROW_HEIGHT`, columns, scroll offset), never from `get_allocation_box()`.
+  - The target slot changes only after the pointer has rested on it for **120 ms** (ChromeOS `kReorderDelay`), so
+    sweeping across the grid doesn't ripple every cell.
+  - Cells between the source slot and the target slot ease one slot over with `translation_x/y` over **300 ms plus
+    50 ms per row** of distance (ChromeOS cascade), curve `cubic-bezier(0.4, 0, 0, 1)` (ChromeOS
+    `ACCEL_40_DECEL_100_3`), animations off → at once; the grid's attachments change only on drop. No sizes or styles
+    change during motion.
+  - Over the top or bottom **32 dp** of the scroll view the list auto-scrolls at **400 dp/s**, from a frame clock or
+    timeline (not a GLib timeout loop); never while the pointer is more than 8 dp outside the scroll view (ChromeOS
+    `scrollable_apps_grid_view.cc`).
+  - The drag sprite grows to 1.2x over 200 ms when the drag starts (ChromeOS `app_list_item_view.cc`).
+  - Drop on a slot: `move()` the entry, save, re-attach the cells, clear translations in the same frame.
+- When the pointer leaves the sheet (and its blurred backdrop) the drawer closes as today and the drag continues to
+  the taskbar and desktop targets. Cells snap back to rest. Coming back over the taskbar keeps today's pin drop.
+- Escape or a cancel restores every cell to rest; snap-back still goes to the source plate.
+- Rev 27's body drag (drag to close) still never starts from an app cell.
+- Keyboard (ChromeOS `HandleKeyboardMove`): **Ctrl+Left/Right/Up/Down** moves the focused grid entry one slot
+  (keeps focus on it, scrolls into view, saves). **Ctrl+Shift+arrow** moves a focused app into the neighbor in that
+  direction (an app → new folder, which opens; a folder → joins it); inside an open folder it moves the app out to the
+  grid, next to the folder. Not in the recent row or search results, and ignored during a pointer drag.
+
+### E. Folders
+- **Create/join:** while dragging an app, a pointer within **38 dp** of another app's or a folder's icon center
+  (ChromeOS `folder_bubble_radius`, no delay) shows folder accept feedback at once: the
+  `andromeda-desktop-folder-icon` circle behind the target, eased from the icon size to **1.27x** over **125 ms**,
+  ease-in (ChromeOS 60 → 76 dp). Dropping then creates a folder (`createFolder`) or adds to it (`addToFolder`).
+  Leaving that circle cancels the feedback and resumes slot reordering. A folder holds at most **48** apps; a full
+  folder shows no feedback.
+- **Folder cell:** same size as an app cell. The icon is the 48 dp `andromeda-desktop-folder-icon` circle with up to
+  4 app icons placed by `folderPreview()` from `features/desktop.js` (move `folderPreview` and the folder constants to
+  a small `lib/folderPreview.js` and import it from both features). Caption = folder name, or "Unnamed".
+- **Open folder:** click, Enter or Space opens a folder panel (open/close **250 ms**, ChromeOS) centered over the
+  drawer's grid area: the desktop
+  folder's light/dark surface (radius 28 dp, `lib/softShadow.js`, no blurred `box-shadow`), the name as a flat
+  inline-rename label at the top, then a grid of up to 4 columns with the same cells, scrolling past 4 rows. The grid
+  under it dims to 40% and ignores input. Esc, a click outside the panel, or the drawer closing closes it.
+- **Rename:** click the name (or right-click the folder cell → **Rename**) to edit inline. The entry stays
+  `editable = false` until it has key focus (AGENTS.md); Enter or focus loss saves, Esc cancels. Runs of whitespace
+  collapse, at most **28** characters (ChromeOS `folder_header_view.cc`). Empty → shown as "Unnamed".
+- **Inside a folder:** apps launch and open their menu as in the grid. Dragging reorders within the folder; dragging
+  out of the panel closes it and continues as a grid drag (drop in the grid → `removeFromFolder` at that slot; out of
+  the sheet → taskbar/desktop as in D). A folder left with one app dissolves into that app at the folder's slot,
+  with the desktop's dissolve motion (200 ms) if available. (ChromeOS keeps a one-app folder and deletes only empty
+  ones; the user chose Android's and Andromeda's desktop behavior, 2026-11-30.)
+- Folder cells take part in reorder (D) and Sort by name (B) like apps. A folder can't be dropped into another folder.
+- Accessibility: folder cells have role button and accessible name "Folder: <name>"; the panel is a focus group.
+
+### F. Tests and probe
+- Unit: part A tests; recent-list update (front, dedupe, cap 12, skip unknown); `isSorted` gate for the scroller.
+- Probe steps under `drawer` in `tools/probe/probe-ext/extension.js`, registered in `tools/probe/coverage.json`:
+  `drawerSortByName` (fixture order shuffled → menu → sorted; Undo restores; item insensitive when sorted),
+  `drawerRecentRow` (launch 2 fixture apps → row shows them newest first; key off → no row and empty list; hidden
+  while searching), `drawerDragReorder` (virtual pointer drag one slot over → cells ease, drop saves, layout order
+  changed; drag out of the sheet → drawer closes and the taskbar pin target still works; Escape restores),
+  `drawerFolder` (app on app → folder with 2-item preview; add a third; rename; open/close; drag out → dissolves at
+  one app; Sort by name sorts inside), plus disable with the drawer open, a folder panel open and a drag in progress:
+  no JS ERROR or CRITICAL.
+- Run at `PROBE_SCALE=1`, `1.6666667 MONITOR=2560x1600`, `2`, and with Large Text; bottom and side taskbar.

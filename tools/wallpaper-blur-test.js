@@ -429,6 +429,38 @@ cache.invalidate();
 await tick();
 assert(effect._samples[0].entry !== retained && !retained.texture && draws === prepared + 1,
     'new identities must replace the texture and unref the old key');
+const device = effect._samples[0].entry;
+const userSource = {file: Gio.File.new_for_path('/fixture/greeter/cover.jpg'), identity: 'user-cover', content: {}};
+const incoming = effect.setSources(null, userSource);
+await tick();
+const user = effect._samples[1]?.entry;
+assert(await incoming && effect._samples[0].entry === device && user?.texture && user !== device &&
+    user.key.includes(userSource.file.get_uri()) && user.key.includes(userSource.identity),
+'The per-effect override readies the incoming blur and retains the outgoing entry');
+effect.mix = 0.5;
+assert(effect._mix === 0.5 && cache.stats.references === 2, 'The effect can blend both live blur entries');
+await effect.setSources(userSource);
+assert(effect._samples.length === 1 && effect._samples[0].entry === user && effect._mix === 0 &&
+    !device.texture && cache.stats.references === 1, 'Completing the fade promotes the prepared blur and releases the outgoing one');
+await effect.setSources(userSource, undefined, [null]);
+assert(await effect.whenSourceReady(null) && effect.sourceReady(null) && effect._incoming === undefined,
+    'The shared blur can remain prepared without appearing in the blend');
+const preparedShared = effect._samples.find(({source}) => source === null).entry;
+const beforeShared = draws;
+assert(await effect.setSources(userSource, null, [null]) && effect.sourceReady(null) &&
+    effect._samples.find(({source}) => source === null).entry === preparedShared && draws === beforeShared,
+    'A fade to shared uses the same prepared blur without uploading it again');
+await effect.setSources(null, undefined, [null]);
+assert(effect._samples.length === 1 && effect._samples[0].entry === preparedShared && !user.texture,
+    'Finishing the shared fade releases the outgoing user blur');
+cache.describe = async () => ({...solid, identity: ['resized-device']});
+effect.refresh();
+await effect._ready;
+assert(effect._samples[0].entry !== preparedShared && !effect._samples[0].entry.texture &&
+    effect.sourceReady(null) && effect._paintSamples(null)[0].entry === preparedShared,
+    'Refresh can blend the old shared blur until its replacement is ready');
+assert(await effect.whenSourceReady(null) && effect.sourceReady(null) && !preparedShared.texture,
+    'The replacement releases the previous shared blur');
 let describeDone;
 cache.describe = () => new Promise(resolve => (describeDone = resolve));
 effect.refresh();

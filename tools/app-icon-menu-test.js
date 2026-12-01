@@ -1354,6 +1354,9 @@ const barMethods = new Function('PopupMenu', 'Main', 'GroupedMenu', 'setMenuItem
     `const isLightShell = () => Main.getStyleVariant() === 'light';
     ${taskbarSource.match(/^function stopNotificationGlow\([\s\S]*?^}/m)[0]}
     return {${taskbarSource.match(/^    _phonePopupMenu\([\s\S]*?^    }/m)[0]},
+    ${taskbarSource.match(/^    _cancelPhoneAlertTimeout\([\s\S]*?^    }/m)[0]},
+    ${taskbarSource.match(/^    _stopPhoneAlert\([\s\S]*?^    }/m)[0]},
+    ${taskbarSource.match(/^    _addMenuSwitch\([\s\S]*?^    }/m)[0]},
     ${taskbarSource.match(/^    popupMenu\(x\)[\s\S]*?^    }/m)[0]},
     ${taskbarSource.match(/^    _destroyPopupMenus\([\s\S]*?^    }/m)[0]}};`)(
     plainPopup, {uiGroup: new Actor(), getStyleVariant: () => 'light'}, class extends GroupedMenu {
@@ -1373,8 +1376,10 @@ for (const edge of ['left', 'bottom', 'right']) {
         openPreferences() { preferences++; }};
     const bar = {...barMethods, phone: new Actor(), _menuAnchor: {}, _menuSide: `side-${edge}`,
         _phoneGlow: new Actor({visible: true, opacity: 255}),
+        _phoneAlertFill: new Actor({visible: true, opacity: 255}),
         _edgeName: edge, _side: edge !== 'bottom', _background: new Actor({position: [1920, 132]}), x: 1920, y: 132,
-        width: edge === 'bottom' ? 1920 : 56, height: edge === 'bottom' ? 56 : 1048, _alwaysShow: true,
+        width: edge === 'bottom' ? 1920 : 56, height: edge === 'bottom' ? 56 : 1048,
+        _alwaysShow: true, _centered: edge !== 'bottom', _showTitles: edge === 'bottom',
         menuManager: {addMenu: m => managed.push(m), removeMenu: m => managed.splice(managed.indexOf(m), 1)},
         feature: {interactive: true, hideTooltip() {}, closeMenus() {}, turnOffPhoneLink() { turnedOff++; },
             menuOpenChanged, syncVisibility() { syncs++; },
@@ -1392,20 +1397,27 @@ for (const edge of ['left', 'bottom', 'right']) {
     `${edge}: physical menu anchor is unchanged`);
     assert(m.actor.styles.has('andromeda-desktop-menu') && m.actor.styles.has('andromeda-taskbar-menu') &&
         m.actor.styles.has('andromeda-taskbar-bar-menu'), 'bar opts into shared menu styling and its own content width');
+    const switches = [[bar._alwaysShowItem, 'visibility', 'taskbar-always-show', true]];
+    if (edge === 'bottom')
+        switches.push([bar._windowTitlesItem, 'window-titles', 'taskbar-window-titles', true]);
+    switches.push([bar._centeredItem, 'center-items', 'taskbar-centered', bar._centered]);
     assert(surface._groupRows.map(group => group.map(row => row.label.text).join('|')).join(';') ===
-        'Always show Taskbar;Left|Bottom|Right', 'bar groups switch separately from the three positions');
-    assert(bar._alwaysShowItem._andromedaIcon.gicon.get_file().get_basename() === 'andromeda-visibility-symbolic.svg' &&
-        bar._alwaysShowItem._switch.styles.has('andromeda-app-menu-switch'), 'visibility glyph and Material switch class');
-    const toggle = bar._alwaysShowItem._switch, constraints = toggle._handle.get_constraints();
-    assert(!constraints.some(c => c instanceof menuClutter.BindConstraint) &&
-        constraints[0].name === 'align' && constraints[0].source === toggle &&
-        constraints[0].align_axis === menuClutter.AlignAxis.X_AXIS && constraints[0].factor === 1,
-    'switch releases the thumb height constraint, keeping stock horizontal alignment');
-    assert(constraints.length === 2 && constraints[1] instanceof menuClutter.AlignConstraint && constraints[1].name !== 'align' &&
-        constraints[1].source === toggle && constraints[1].align_axis === menuClutter.AlignAxis.Y_AXIS &&
-        constraints[1].factor === 0.5, 'switch thumb has a separately named vertical centering constraint');
-    bar._alwaysShowItem.toggle();
-    assert(JSON.stringify(writes.at(-1)) === '["taskbar-always-show",false]', 'switch still writes the existing setting');
+        `Always show Taskbar|${edge === 'bottom' ? 'Show window titles|' : ''}Center taskbar items;Left|Bottom|Right`,
+    'bar groups switches before the three positions');
+    for (const [item, glyph, key, initial] of switches) {
+        assert(item.state === initial && item._andromedaIcon.gicon.get_file().get_basename() === `andromeda-${glyph}-symbolic.svg` &&
+            item._switch.styles.has('andromeda-app-menu-switch'), 'initial setting, glyph and Material switch class');
+        const toggle = item._switch, constraints = toggle._handle.get_constraints();
+        assert(!constraints.some(c => c instanceof menuClutter.BindConstraint) &&
+            constraints[0].name === 'align' && constraints[0].source === toggle &&
+            constraints[0].align_axis === menuClutter.AlignAxis.X_AXIS && constraints[0].factor === Number(initial),
+        'switch releases the thumb height constraint, keeping stock horizontal alignment');
+        assert(constraints.length === 2 && constraints[1] instanceof menuClutter.AlignConstraint && constraints[1].name !== 'align' &&
+            constraints[1].source === toggle && constraints[1].align_axis === menuClutter.AlignAxis.Y_AXIS &&
+            constraints[1].factor === 0.5, 'switch thumb has a separately named vertical centering constraint');
+        item.toggle();
+        assert(JSON.stringify(writes.at(-1)) === JSON.stringify([key, !initial]), 'switch writes its setting');
+    }
     for (const [i, position] of ['left', 'bottom', 'right'].entries()) {
         const item = surface._groupRows[1][i], check = item.children.at(-1);
         assert(item._andromedaIcon.gicon.get_file().get_basename() === `andromeda-${position}-panel-open-symbolic.svg` &&
@@ -1420,7 +1432,9 @@ for (const edge of ['left', 'bottom', 'right']) {
     }
     assert(grouping._motion instanceof menuMotion.MenuMotion, 'bar menus install shared motion');
     allocateMenu({_groups: grouping, box: m.box}, null, 264);
-    assert(bounds(surface._backings[0]) === '0,0,264,52' && bounds(surface._backings[1]) === '0,60,264,216',
+    const switchHeight = switches.length * 52;
+    assert(bounds(surface._backings[0]) === `0,0,264,${switchHeight}` &&
+        bounds(surface._backings[1]) === `0,${switchHeight + 8},264,${switchHeight + 164}`,
         'bar backings exclude the 8px gap');
     assert(surface._shadows.actors.every((shadow, i) => !shadow.clip && !surface._backings[i].clip &&
         shadow.shadow.layers === popupShadow && surface.children.indexOf(shadow) < surface.children.indexOf(surface._backings[0])),
@@ -1434,9 +1448,12 @@ for (const edge of ['left', 'bottom', 'right']) {
     bar.popupMenu(edge === 'bottom' ? 2000 : 300);
     assert(bar._menu === m && managed.length === 1, 'bar reuses its menu and manager registration');
 
+    bar.phone.add_style_class_name('andromeda-taskbar-phone-alert');
     bar._phonePopupMenu();
     const pm = bar._phoneMenu, pg = plainGroups.get(pm);
     assert(!bar._phoneGlow.visible && bar._phoneGlow.opacity === 0, 'opening the phone menu clears its glow');
+    assert(!bar._phoneAlertFill.visible && bar._phoneAlertFill.opacity === 0 &&
+        !bar.phone.styles.has('andromeda-taskbar-phone-alert'), 'opening the phone menu clears its fill and glyph color');
     assert(pg._motion instanceof menuMotion.MenuMotion, 'phone menus install shared motion');
     barFixtures.push({name: `phone-${edge}`, classes: [...pm.actor.styles]});
     assert(!pm.actor.styles.has('andromeda-taskbar-bar-menu'), 'phone menu keeps the shared content width');
@@ -1952,7 +1969,9 @@ const key = (p, symbol, state = 0) => p._keyPress({get_key_symbol: () => symbol,
     feature.closeMenus = closeMenus;
     const bar = b._bar;
     bar.buttons = new Map();
+    bar._windowButtons = new Map();
     bar._overflowButtons = new Map([['test', b]]);
+    bar._allButtons = new Function(`return {${taskbarSource.match(/^    \*_allButtons\([\s\S]*?^    }/m)[0]}};`)()._allButtons;
     bar._overflowMenu = {isOpen: true, close() { this.isOpen = false; b.mapped = false; }};
     const otherMenu = {isOpen: true, close() { this.isOpen = false; }};
     b._menu = otherMenu;

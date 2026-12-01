@@ -28,18 +28,28 @@ import {SYSTEM_TOGGLES} from '../lib/systemSettings.js';
 import {activateTile, watchTiles} from '../lib/qsTileWatch.js';
 import {isLightShell, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
 import {cubicBezier, setTimelineBezier} from '../lib/easing.js';
-import {IconPlate} from '../lib/iconPlate.js';
+import {IconPlate, IconPlateBackground} from '../lib/iconPlate.js';
+import {FOLDER_DISSOLVE_DURATION, FOLDER_ICON_SIZE, FOLDER_ICON_STYLE, folderPreview} from '../lib/folderPreview.js';
+import {addSoftShadow} from '../lib/softShadow.js';
 import {DrawerSurface} from '../lib/drawerSurface.js';
 import {DrawerMotionTrace} from '../lib/drawerMotionTrace.js';
 import {guardAppDrag} from '../lib/appDrag.js';
-import {addGroupedMenuShadow} from '../lib/groupedMenu.js';
+import {addGroupedMenuShadow, setMenuItemIcon} from '../lib/groupedMenu.js';
+import {MAX_FOLDER_APPS, MAX_FOLDER_NAME, UNNAMED_FOLDER, addToFolder, canPersistReconciledLayout, compareNames, createFolder,
+    entryId, isSorted, knownRecent, move, moveFolderApp, parseLayout, pushRecent, reconcile, removeFromFolder,
+    renameFolder, serializeLayout, sortByName} from '../lib/drawerLayout.js';
+import {cascadeDuration, edgeScrollDirection, iconCenterAtPoint, slotAtPoint} from '../lib/drawerReorder.js';
+import {ItemSwitch} from '../lib/itemSwitch.js';
 import {RevealBounds, RoundedClip} from '../lib/roundedClip.js';
 import {SEARCH_ENGINES, WebSuggestions} from '../lib/webSuggestions.js';
 import {smoothWheelScroll} from '../lib/smoothScroll.js';
 import {TouchSwipe} from '../lib/touchSwipe.js';
+import {DrawerDictionary, DrawerDictionaryCard} from './drawerDictionary.js';
+import {parseDictionaryQuery} from '../lib/dictionary.js';
 import {TaskbarAppMenu, destroyMenuAfterPaint, flushPendingMenus} from './taskbar.js';
+import {DesktopSnackbar} from './desktopSnackbar.js';
 import {confirmEmptyTrash} from '../lib/trash.js';
-import {taskbarEdge, sideDrawerGeometry} from '../lib/taskbarGeometry.js';
+import {taskbarEdge, bottomDrawerX, sideDrawerGeometry} from '../lib/taskbarGeometry.js';
 import {topBarActor} from '../lib/topBars.js';
 import {largeTextEnabled, wholeLineHeight} from '../lib/textLayout.js';
 import {motionTime, easeActor, STANDARD, EMPHASIZED_DECELERATE, EMPHASIZED_ACCELERATE,
@@ -49,6 +59,18 @@ const CELL_SIZE = 96;
 const GUTTER = 12;
 const SIDE_PADDING = 24 - GUTTER / 2;
 const ROW_HEIGHT = CELL_SIZE + GUTTER;
+const MIN_RECENT_APPS = 4;
+const MAX_RECENT_APPS = 12;
+const REORDER_DELAY = 120;
+const REORDER_CURVE = [0.4, 0, 0, 1];
+const REORDER_SCROLL_SPEED = 400;
+const APP_ICON_SIZE = 44;
+const FOLDER_TARGET_RADIUS = 38;
+const FOLDER_ACCEPT_SCALE = 1.27;
+const FOLDER_ACCEPT_DURATION = 125;
+const FOLDER_PANEL_DURATION = 250;
+const FOLDER_COLUMNS = 4;
+const FOLDER_ROWS = 4;
 const SEARCH_TOP = 42;
 const SEARCH_HEIGHT = 52;
 const CONTENT_TOP = SEARCH_TOP + SEARCH_HEIGHT + 16;
@@ -105,11 +127,6 @@ export function compareApps(a, b) {
     return compareNames(a.get_name(), b.get_name(), a.get_id(), b.get_id());
 }
 
-function compareNames(a, b, aId, bId) {
-    return a.localeCompare(b, undefined, {sensitivity: 'base', numeric: true}) ||
-        aId.localeCompare(bId);
-}
-
 export function matchItems(items, query, limit, getName, getKeywords, compare = (a, b) =>
     compareNames(getName(a), getName(b), a.id, b.id)) {
     return matchIndex(items.map(item => indexItem(item, getName(item), getKeywords(item))),
@@ -160,7 +177,7 @@ function label(text, styleClass = '') {
 
 const DrawerRoot = GObject.registerClass(
 class DrawerRoot extends St.Widget {
-    // Bars and previews stacked under the scrim that keep their input, in stacking order.
+    // Bars and previews that keep their input, in stacking order.
     // They share the root's parent, so their pick boxes use the same coordinates.
     setPassThrough(actors) {
         const current = this._passThrough ?? [];
@@ -197,15 +214,23 @@ class DrawerRoot extends St.Widget {
 const DrawerAppCaption = GObject.registerClass(
 class DrawerAppCaption extends St.Label {
     vfunc_get_preferred_height(width) {
-        if (!largeTextEnabled())
-            return super.vfunc_get_preferred_height(width);
-        const content = this.get_parent();
-        const iconHeight = content.get_first_child().get_preferred_height(-1)[1];
-        const spacing = content.get_theme_node().get_length('spacing');
-        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-        // Reserve the same caption area for each cell so the icons stay aligned.
-        const budget = Math.max(0, ROW_HEIGHT * scale - iconHeight - spacing);
-        return [budget, budget];
+        // Reserve two lines from the theme font so the icons stay aligned.
+        const node = this.get_theme_node();
+        const context = this.clutter_text.get_pango_context();
+        const metrics = context.get_metrics(node.get_font(), null);
+        let height = 2 * Math.ceil((metrics.get_ascent() + metrics.get_descent()) / Pango.SCALE);
+        if (largeTextEnabled()) {
+            // The grid can request an unconstrained height. Each button still has a fixed width.
+            const content = this.get_parent();
+            const button = content?.get_parent();
+            if (width < 0 && button) {
+                width = content.get_theme_node().adjust_for_width(
+                    button.get_theme_node().adjust_for_width(button.natural_width));
+            }
+            height = Math.max(height, wholeLineHeight(this, node.adjust_for_width(width), Infinity, 2,
+                Pango.WrapMode.WORD_CHAR));
+        }
+        return node.adjust_preferred_height(height, height);
     }
 
     vfunc_allocate(box) {
@@ -215,7 +240,7 @@ class DrawerAppCaption extends St.Label {
         }
         this.set_allocation(box);
         const content = this.get_theme_node().get_content_box(box);
-        const height = wholeLineHeight(this, content.get_width(), content.get_height(), Infinity,
+        const height = wholeLineHeight(this, content.get_width(), content.get_height(), 2,
             Pango.WrapMode.WORD_CHAR);
         content.y2 = content.y1 + height;
         this.clutter_text.allocate(content);
@@ -296,21 +321,21 @@ class DrawerFastScroller extends St.Widget {
 
     _event(event) {
         const type = event.type();
+        const sections = this._drawer._scrollSections;
+        const adjustment = this._drawer._scroll.vadjustment;
         if (type === Clutter.EventType.TOUCH_BEGIN ||
             type === Clutter.EventType.BUTTON_PRESS && event.get_button() === 1) {
             const [, y] = event.get_coords();
             const [, top] = this.get_transformed_position();
-            if (this._grab || y < top + this._thumb.y ||
-                y > top + this._thumb.y + this._thumb.height)
+            const thumbY = this._thumb.translation_y;
+            if (this._grab || y < top + thumbY || y > top + thumbY + this._thumb.height)
                 return Clutter.EVENT_PROPAGATE;
             this._drawer._wheelScroll.stop();
-            this._offset = y - top - this._thumb.y;
+            this._offset = y - top - thumbY;
             this._grab = global.stage.grab(this);
-            const value = this._drawer._scroll.vadjustment.value;
-            const section = this._drawer._scrollSections.findLast(item =>
-                item.row * ROW_HEIGHT * this._scale <= value);
+            const section = sections.findLast(item => this._sectionOffset(item) <= adjustment.value);
             this._popup.text = section?.name ?? '';
-            this._popup.y = Math.clamp(this._thumb.y - 24 * this._scale,
+            this._popup.y = Math.clamp(thumbY - 24 * this._scale,
                 0, Math.max(0, this.height - this._popup.height));
             this._setActive(true);
             this._selectSection(section);
@@ -321,17 +346,19 @@ class DrawerFastScroller extends St.Widget {
                 return Clutter.EVENT_PROPAGATE;
             const [, y] = event.get_coords();
             const [, top] = this.get_transformed_position();
-            const fraction = Math.clamp((y - top - this._offset) /
-                Math.max(1, this.height - this._thumb.height), 0, 1);
-            const sections = this._drawer._scrollSections;
-            const section = sections[Math.min(sections.length - 1, Math.floor(fraction * sections.length))];
-            if (section) {
-                this._selectSection(section);
-                this._thumb.y = fraction * (this.height - this._thumb.height);
-                this._popup.text = section.name;
-                this._popup.y = Math.clamp(this._thumb.y - 24 * this._scale,
-                    0, Math.max(0, this.height - this._popup.height));
+            const travel = this.height - this._thumb.height;
+            const fraction = Math.clamp((y - top - this._offset) / Math.max(1, travel), 0, 1);
+            this._thumb.translation_y = Math.round(fraction * travel);
+            if (!sections.length) {
+                const {lower, upper, page_size: pageSize} = adjustment;
+                adjustment.value = lower + fraction * Math.max(0, upper - pageSize - lower);
+                return Clutter.EVENT_STOP;
             }
+            const section = sections[Math.min(sections.length - 1, Math.floor(fraction * sections.length))];
+            this._selectSection(section);
+            this._popup.text = section.name;
+            this._popup.y = Math.clamp(this._thumb.translation_y - 24 * this._scale,
+                0, Math.max(0, this.height - this._popup.height));
             return Clutter.EVENT_STOP;
         }
         if ([Clutter.EventType.BUTTON_RELEASE, Clutter.EventType.TOUCH_END,
@@ -352,13 +379,13 @@ class DrawerFastScroller extends St.Widget {
         const adjustment = this._drawer._scroll.vadjustment;
         const max = Math.max(0, adjustment.upper - adjustment.page_size);
         this._drawer._wheelScroll.stop();
-        adjustment.value = Math.min(max, section.row * ROW_HEIGHT * this._scale);
+        adjustment.value = Math.min(max, this._sectionOffset(section));
         // Section scrolling is immediate. Let its adjustment notifications settle
         // before activating, and discard letters passed over in the same frame.
         this._highlightId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             this._highlightId = 0;
             if (this._grab && this._targetSection === section) {
-                const button = this._drawer._appButtons.get(section.id);
+                const button = this._drawer._appButtons.get(section.id) ?? this._drawer._folderButtons.get(section.id);
                 if (button) {
                     this._highlightedButton = button;
                     this._scaleButton(button, true);
@@ -366,6 +393,15 @@ class DrawerFastScroller extends St.Widget {
             }
             return GLib.SOURCE_REMOVE;
         });
+    }
+
+    _sectionOffset(section) {
+        // The first section also takes the thumb back to the top of the recent row.
+        if (section.row === 0)
+            return this._drawer._scroll.vadjustment.lower;
+        const button = this._drawer._appButtons.get(section.id) ?? this._drawer._folderButtons.get(section.id);
+        const top = button ? this._drawer._buttonScrollBounds(button).top : NaN;
+        return Number.isFinite(top) ? top : section.row * ROW_HEIGHT * this._scale;
     }
 
     _scaleButton(button, active, animate = true) {
@@ -406,44 +442,49 @@ class DrawerFastScroller extends St.Widget {
         this._syncId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             this._syncId = 0;
             const adjustment = this._drawer._scroll.vadjustment;
-            const max = adjustment.upper - adjustment.page_size;
+            const max = adjustment.upper - adjustment.page_size - adjustment.lower;
             this.visible = this._drawer._grid.visible && max > 0 && this.height > 0;
-            this.opacity = this._drawer._grid.opacity;
+            this.opacity = this._drawer._folderView ? this._drawer._browse.opacity : this._drawer._grid.opacity;
             this.reactive = this.visible && this.opacity === 255 &&
                 !this._drawer._terms.length && !this._drawer._searchTimeline;
             if (!this.reactive)
                 this.stop();
+            // The adjustment advances on every frame during drag auto-scroll.
             if (!this._grab)
-                this._thumb.y = Math.max(0, this.height - this._thumb.height) *
-                    (max > 0 ? adjustment.value / max : 0);
+                this._thumb.translation_y = Math.round(Math.max(0, this.height - this._thumb.height) *
+                    (max > 0 ? (adjustment.value - adjustment.lower) / max : 0));
             return GLib.SOURCE_REMOVE;
         });
     }
 
-    _setActive(active) {
-        const duration = St.Settings.get().enable_animations &&
+    _setActive(active, animate = true) {
+        const duration = animate && St.Settings.get().enable_animations &&
             St.Settings.get().reduced_motion !== St.ReducedMotion.REDUCE ? 150 : 0;
         easeActor(this._track, {x: (active ? 26 : 27) * this._scale,
             width: (active ? 8 : 6) * this._scale, duration});
         easeActor(this._thumb, {x: (active ? 25 : 26) * this._scale,
             width: (active ? 10 : 8) * this._scale, duration});
         this._popup.remove_all_transitions();
-        if (active)
+        const showLetter = active && this._drawer._scrollSections.length > 0;
+        if (showLetter)
             this._popup.show();
-        easeActor(this._popup, {opacity: active ? 255 : 0, duration: duration ? (active ? 200 : 150) : 0,
+        easeActor(this._popup, {opacity: showLetter ? 255 : 0, duration: duration ? (showLetter ? 200 : 150) : 0,
             onComplete: () => {
-                if (!active)
+                if (!showLetter)
                     this._popup.hide();
-            }}, active ? STANDARD_DECELERATE : STANDARD_ACCELERATE);
+            }}, showLetter ? STANDARD_DECELERATE : STANDARD_ACCELERATE);
     }
 
     stop(animate = true) {
         this._clearHighlight(animate);
-        if (!this._grab)
+        if (!this._grab) {
+            if (!animate && this._popup.visible)
+                this._setActive(false, false);
             return;
+        }
         this._grab.dismiss();
         this._grab = null;
-        this._setActive(false);
+        this._setActive(false, animate);
         this.queueSync();
     }
 });
@@ -467,15 +508,30 @@ class DrawerAppButton extends St.Button {
         longPress.connect('recognize', () => this.popupMenu());
         this.add_action(longPress);
         this._draggable = DND.makeDraggable(this, {timeoutThreshold: 200});
-        guardAppDrag(this._draggable);
+        guardAppDrag(this._draggable, event => {
+            // Release can arrive before Shell dispatches its queued drag motion.
+            if (drawer._gridDrag?.source === this) {
+                const [x, y] = event.get_coords();
+                drawer._leaveDragBounds(x, y);
+                if (drawer._gridDrag)
+                    drawer._updateGridDrag(x, y);
+            }
+        });
         this._draggable.connectObject('drag-begin', () => {
             this._setDragging(true);
-            drawer.close();
+            if (!drawer._beginGridDrag(this))
+                drawer.close();
             Main.overview.beginItemDrag(this);
         }, 'drag-cancelled', () => {
             // Cancellation starts snap-back; the source is still owned by DND.
+            this._draggable._dragActor?.remove_transition('scale-x');
+            this._draggable._dragActor?.remove_transition('scale-y');
+            this._draggable._grab?.disconnectObject(this);
+            drawer._endGridDrag();
             Main.overview.cancelledItemDrag(this);
         }, 'drag-end', () => {
+            this._draggable._grab?.disconnectObject(this);
+            drawer._endGridDrag();
             this._setDragging(false);
             Main.overview.endItemDrag(this);
             if (drawer._enabled)
@@ -521,13 +577,17 @@ class DrawerAppButton extends St.Button {
         // Disabling the recognizer also cancels a press waiting to become a drag.
         this._draggable._dndGesture.enabled = false;
         if (!this._menu) {
-            this._menu = new TaskbarAppMenu(this._iconPlate, St.Side.TOP,
+            this._menu = this.folderId ? new PopupMenu.PopupMenu(this._iconPlate, 0.5, St.Side.TOP) :
+                new TaskbarAppMenu(this._iconPlate, St.Side.TOP,
                 {context: 'drawer', onEmptyTrash: () => drawer.confirmEmptyTrash(),
                     getAppUninstall: () => drawer._extension._features.get('app-uninstall'), settings: drawer._settings,
                     isEnabled: () => drawer._enabled,
                     favoritesSection: true, showSingleWindows: true});
             const menu = this._menu;
-            menu.setApp(this.app);
+            if (this.folderId)
+                menu.addAction('Rename', () => drawer._queueFolderRename(this.folderId));
+            else
+                menu.setApp(this.app);
             menu.actor.add_style_class_name('andromeda-desktop-menu');
             menu.actor.add_style_class_name('andromeda-taskbar-menu');
             menu.actor.add_style_class_name('andromeda-drawer-menu');
@@ -551,11 +611,13 @@ class DrawerAppButton extends St.Button {
             }, this);
             // Sections emit their own activation signal. Stock callbacks have
             // already run by this point; pinning and closing keep the sheet up.
-            menu.connectObject('activate', (_menu, item) => {
-                if (![menu._toggleFavoriteItem, menu._quitItem].includes(item))
-                    drawer.close();
-            }, this);
-            menu._actionSection.connectObject('activate', () => drawer.close(), this);
+            if (this.app) {
+                menu.connectObject('activate', (_menu, item) => {
+                    if (![menu._toggleFavoriteItem, menu._quitItem].includes(item))
+                        drawer.close();
+                }, this);
+                menu._actionSection.connectObject('activate', () => drawer.close(), this);
+            }
         }
         const menu = this._menu;
         menu.actor[isLightShell()
@@ -574,7 +636,7 @@ class DrawerAppButton extends St.Button {
         const menu = this._menu;
         this._menu = null;
         menu.disconnectObject(this);
-        menu._actionSection.disconnectObject(this);
+        menu._actionSection?.disconnectObject(this);
         menu.close({animate: false});
         this._drawer._menuManager.removeMenu(menu);
         if (this._drawer._menuButton === this)
@@ -583,7 +645,24 @@ class DrawerAppButton extends St.Button {
     }
 
     getDragActor() {
-        return new IconPlate(this.app, 44);
+        const sprite = this.folderId ? this._drawer._createFolderIcon(this._folderEntry) :
+            new IconPlate(this.app, APP_ICON_SIZE);
+        if (this.folderId && isLightShell())
+            sprite.add_style_class_name('andromeda-drawer-light');
+        if (this._drawer._gridDrag?.source === this) {
+            sprite.set_pivot_point(0.5, 0.5);
+            const mappedId = sprite.connect('notify::mapped', () => {
+                if (!sprite.mapped)
+                    return;
+                sprite.disconnect(mappedId);
+                // Only the drawer owns this sprite's growth. Stock DND takes
+                // over its scale for snap-back after drag-cancelled.
+                easeActor(sprite, {scale_x: 1.2, scale_y: 1.2, duration: 200}, REORDER_CURVE);
+            });
+            // Stock DND normally waits for a second motion after recognition.
+            this._draggable._queueUpdateDragHover();
+        }
+        return sprite;
     }
 
     getDragActorSource() {
@@ -659,9 +738,28 @@ export class AppDrawerFeature {
         this._searchDataCancellable = new Gio.Cancellable();
         this._browser = null;
         this._gridButtons = [];
+        this._gridEntries = [];
+        this._folderButtons = new Map();
+        this._folderView = null;
+        this._closingFolder = null;
+        this._folderRenameId = 0;
+        this._pendingFolderDissolve = null;
+        this._gridDrag = null;
+        this._retiredGridDragSource = null;
+        this._moveFocusButton = null;
+        this._moveFocusId = 0;
+        this._pickThroughDragClose = false;
+        this._recentButtons = [];
+        this._activeRecentApps = null;
+        this._recentMotionId = 0;
         this._dragSource = null;
         this._appButtons = new Map();
         this._apps = [];
+        this._appsById = new Map();
+        this._layoutSorted = true;
+        this._writingLayout = null;
+        this._sortUndo = null;
+        this._sortSnackbar = null;
         this._columns = 6;
         this._scrollSections = [];
         this._resultButtons = [];
@@ -675,6 +773,8 @@ export class AppDrawerFeature {
         this._webSuggestions = [];
         this._webCancellable = null;
         this._webSuggestionsClient = new WebSuggestions();
+        this._dictionary = new DrawerDictionary(`${this._extension.path}/data/dictionary/oewn-2025.bin`);
+        this._dictionaryQueryEnabled = false;
         this._appSystem = Shell.AppSystem.get_default();
         this._parentalControls = ParentalControlsManager.getDefault();
         this._searchSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.search-providers'});
@@ -686,8 +786,14 @@ export class AppDrawerFeature {
             accessible_name: 'App drawer'});
         this._menuManager = new PopupMenu.PopupMenuManager(this._actor);
         this._menuButton = null;
+        // Keep the menu's source inside the drawer without making the grid a hover target.
+        this._gridMenuAnchor = new St.Widget({width: 0, height: 0, opacity: 0});
+        this._actor.add_child(this._gridMenuAnchor);
         this._scrim = new St.Widget({style_class: 'andromeda-drawer-scrim', reactive: false});
-        this._actor.add_child(this._scrim);
+        this._scrim.hide();
+        Shell.util_set_hidden_from_pick(this._scrim, true);
+        Main.uiGroup.add_child(this._scrim);
+        this._actor.bind_property('visible', this._scrim, 'visible', GObject.BindingFlags.SYNC_CREATE);
         this._sheetClip = new St.Widget();
         this._sheetClip.add_accessible_state(Atk.StateType.HORIZONTAL);
         this._actor.add_child(this._sheetClip);
@@ -746,13 +852,39 @@ export class AppDrawerFeature {
             layout_manager: new Clutter.BinLayout(), x_expand: true});
         this._content.add_accessible_state(Atk.StateType.HORIZONTAL);
         this._grid = new St.Widget({layout_manager: new Clutter.GridLayout({
-            column_homogeneous: true}), x_expand: true, y_expand: true, y_align: Clutter.ActorAlign.START});
+            column_homogeneous: true}), x_expand: true, y_expand: true, y_align: Clutter.ActorAlign.START,
+            can_focus: true, accessible_name: 'App grid'});
         this._grid.add_accessible_state(Atk.StateType.HORIZONTAL);
+        this._grid._delegate = this._gridDropDelegate(this._grid);
+        this._gridDragMonitor = {dragMotion: ({source, x, y}) => {
+            if (this._gridDrag && this._gridDrag.source === source) {
+                if (this._leaveDragBounds(x, y))
+                    source._draggable._queueUpdateDragHover();
+                if (this._gridDrag)
+                    this._updateGridDrag(x, y);
+            }
+            return DND.DragMotionResult.CONTINUE;
+        }};
+        DND.addDragMonitor(this._gridDragMonitor);
+        this._browse = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL,
+            x_expand: true, y_expand: true, y_align: Clutter.ActorAlign.START});
+        this._browse.add_accessible_state(Atk.StateType.HORIZONTAL);
+        this._recentSection = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL});
+        this._recentSection.add_accessible_state(Atk.StateType.HORIZONTAL);
+        this._recentSection.hide();
+        this._recentRow = new St.Widget({layout_manager: new Clutter.GridLayout(),
+            accessible_name: 'Recent apps'});
+        this._recentRow.add_accessible_state(Atk.StateType.HORIZONTAL);
+        this._recentDivider = new St.Widget({style_class: 'andromeda-drawer-recent-divider'});
+        this._recentSection.add_child(this._recentRow);
+        this._recentSection.add_child(this._recentDivider);
+        this._browse.add_child(this._recentSection);
+        this._browse.add_child(this._grid);
         this._results = new St.BoxLayout({style_class: 'andromeda-drawer-results',
             orientation: Clutter.Orientation.VERTICAL, visible: false, x_expand: true,
             y_expand: true, y_align: Clutter.ActorAlign.START});
         this._results.add_accessible_state(Atk.StateType.HORIZONTAL);
-        this._content.add_child(this._grid);
+        this._content.add_child(this._browse);
         this._content.add_child(this._results);
         this._scroll = new St.ScrollView({style_class: 'andromeda-drawer-scroll',
             overlay_scrollbars: true, x_expand: true, child: this._content,
@@ -768,6 +900,19 @@ export class AppDrawerFeature {
         this._fastScroller = new DrawerFastScroller(this);
         this._body.add_child(this._fastScroller);
         this._panelContent.add_child(this._body);
+        this._panel.connectObject('button-press-event', (_panel, event) => {
+            if (event.get_button() === Clutter.BUTTON_SECONDARY && this._isGridMenuSpace(event) &&
+                this._openGridMenu(event.get_coords()))
+                return Clutter.EVENT_STOP;
+            return Clutter.EVENT_PROPAGATE;
+        }, this);
+        const longPress = new Clutter.LongPressGesture({required_button: Clutter.BUTTON_PRIMARY,
+            cancel_threshold: St.Settings.get().drag_threshold});
+        longPress.connectObject('should-handle-sequence', (_gesture, event) =>
+            this._canCloseGesture() && this._isGridMenuSpace(event), 'recognize', () => {
+            this._openGridMenu(longPress.get_point_event(-1).get_coords());
+        }, this._panel);
+        this._panel.add_action(longPress);
         this._entry.clutter_text.connectObject('text-changed', () => this._queryChanged(), this);
         this._settings.connectObject('changed::drawer-web-suggestions', () => {
             this._cancelWebSuggestions();
@@ -782,16 +927,40 @@ export class AppDrawerFeature {
         }, 'changed::drawer-web-suggestions-asked', () => {
             if (this.isOpen)
                 this._queueResultsRender();
+        }, 'changed::drawer-layout', () => {
+            if (this._settings.get_string('drawer-layout') === this._writingLayout)
+                return;
+            this._sortSnackbar?.dismiss();
+            this._queueRefresh();
+        }, 'changed::drawer-show-recent', () => this._syncRecentSetting(true),
+        'changed::drawer-recent-apps', () => {
+            if (this._settings.get_boolean('drawer-show-recent'))
+                this._syncRecentRow();
+        }, 'changed::drawer-dictionary', () => {
+            if (!this._settings.get_boolean('drawer-dictionary')) {
+                this._dictionaryQueryEnabled = false;
+                this._dictionary.trim();
+                this._queueResultsRender();
+            }
         }, this);
         Main.layoutManager.addTopChrome(this._actor);
         this.syncStacking();
-        this._appSystem.connectObject('installed-changed', () => this._queueRefresh(), this);
+        this._appSystem.connectObject('installed-changed', () => {
+            if (this._sortUndo) {
+                const ids = this._appSystem.get_installed().map(info => info.get_id());
+                if (ids.some(id => !this._sortUndo.installedIds.has(id)))
+                    this._sortSnackbar.dismiss();
+                else
+                    this._sortUndo.installedIds = new Set(ids);
+            }
+            this._queueRefresh();
+        }, this);
         this._searchSettings.connectObject('changed', () => this._reloadProviders(), this);
         this._appInfoMonitor = Gio.AppInfoMonitor.get();
         this._appInfoMonitor.connectObject('changed', () => this._refreshBrowser(), this);
         this._parentalControls.connectObject('app-filter-changed', () => this._queueRefresh(), this);
         this._themeContext.connectObject('notify::scale-factor', () => {
-            if (this._gesture || this._handleDrag)
+            if (this._gesture || this._handleDrag || this._gridDrag)
                 this.close(false);
             this._fastScroller.stop();
             this._queueRefresh();
@@ -817,7 +986,15 @@ export class AppDrawerFeature {
             return !this._menuButton && this._scrollSequence ? this.handleScroll(event) : Clutter.EVENT_PROPAGATE;
         }, this);
         Main.layoutManager.connectObject('monitors-changed', () => this.close(false), this);
-        global.display.connectObject('workareas-changed', () => this._queueLayout(), this);
+        global.display.connectObject('workareas-changed', () => this._queueLayout(),
+            'in-fullscreen-changed', () => {
+                const menu = this._grid._menu;
+                if (menu && Main.layoutManager.monitors[menu.anchorMonitorIndex]?.inFullscreen)
+                    menu.close({animate: false});
+                const fullscreen = Main.layoutManager.monitors[this._monitorIndex]?.inFullscreen;
+                if (this._sortSnackbar && (fullscreen || this._sortUndo))
+                    this._sortSnackbar.visible = !fullscreen;
+            }, this);
         Main.overview.connectObject('showing', () => this.close(false),
             'hiding', () => {
                 if (this._overOverview && this.isOpen)
@@ -827,6 +1004,7 @@ export class AppDrawerFeature {
             if (Main.sessionMode.currentMode !== 'user')
                 this.close(false);
         }, this);
+        this._syncRecentSetting();
         this._queueRefresh();
         this._searchPrewarmId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             this._searchPrewarmId = 0;
@@ -841,10 +1019,14 @@ export class AppDrawerFeature {
             prepare: event => {
                 const actor = global.stage.get_event_actor(event);
                 const handle = this._handleBand.contains(actor);
-                if (!this.isOpen || this.isAnimating || this._gesture || this._handleDrag || this._menuButton ||
+                if (!this.isOpen || this.isAnimating || this._gesture || this._handleDrag || this._menuButton || this._folderView ||
                     this._fastScroller.contains(actor) || this._entry.contains(actor) ||
                     !handle && this._scroll.vadjustment.value > this._scroll.vadjustment.lower)
                     return null;
+                for (let parent = actor; parent && parent !== this._panel; parent = parent.get_parent()) {
+                    if (parent instanceof DrawerAppButton)
+                        return null;
+                }
                 return {direction: this._side && this._edge === 'left' ? -1 : 1,
                     axis: this._side ? 'x' : 'y', handle};
             },
@@ -888,6 +1070,8 @@ export class AppDrawerFeature {
             else
                 actor.remove_style_class_name('andromeda-drawer-light');
         }
+        this._folderView?.panel[light
+            ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-desktop-light');
         this._menuButton?._menu?.actor[light
             ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-taskbar-light');
     }
@@ -923,15 +1107,153 @@ export class AppDrawerFeature {
         });
     }
 
+    _readLayout() {
+        return reconcile(parseLayout(this._settings.get_string('drawer-layout')), this._apps);
+    }
+
+    _writeLayout(entries, {automatic = false} = {}) {
+        const serialized = serializeLayout(entries);
+        if (serialized === this._settings.get_string('drawer-layout'))
+            return false;
+        this._writingLayout = serialized;
+        let written;
+        try {
+            written = this._settings.set_string('drawer-layout', serialized);
+        } finally {
+            this._writingLayout = null;
+        }
+        if (written && !automatic)
+            this._sortSnackbar?.dismiss();
+        return written;
+    }
+
+    _syncRecentSetting(animate = false) {
+        const show = this._settings.get_boolean('drawer-show-recent');
+        if (show && !this._activeRecentApps) {
+            const {STOPPED} = Shell.AppState;
+            this._activeRecentApps = new WeakSet(this._appSystem.get_running());
+            // Shell's running list omits apps that are still starting.
+            for (const info of this._appSystem.get_installed()) {
+                const app = this._appSystem.lookup_app(info.get_id());
+                if (app && app.get_state() !== STOPPED)
+                    this._activeRecentApps.add(app);
+            }
+            this._appSystem.connectObject('app-state-changed', (_system, app) => this._trackRecentApp(app),
+                this._recentRow);
+        } else if (!show) {
+            this._appSystem.disconnectObject(this._recentRow);
+            this._activeRecentApps = null;
+            if (this._settings.get_strv('drawer-recent-apps').length)
+                this._settings.set_strv('drawer-recent-apps', []);
+        }
+        this._syncRecentRow(animate);
+    }
+
+    _trackRecentApp(app) {
+        const active = this._activeRecentApps;
+        if (!active)
+            return;
+        const {STOPPED, STARTING, RUNNING} = Shell.AppState;
+        const state = app.get_state();
+        if (state === STOPPED) {
+            active.delete(app);
+            return;
+        }
+        const wasActive = active.has(app);
+        active.add(app);
+        if (wasActive || state !== STARTING && state !== RUNNING || !this._parentalControls.initialized)
+            return;
+        // Installed apps and filters can change before the queued grid rebuild.
+        const known = {has: id => this._shouldShowApp(this._appSystem.lookup_app(id)?.get_app_info())};
+        const current = this._settings.get_strv('drawer-recent-apps');
+        const next = pushRecent(current, app.get_id(), known, MAX_RECENT_APPS);
+        if (next !== current)
+            this._settings.set_strv('drawer-recent-apps', next);
+    }
+
+    _syncRecentRow(animate = false) {
+        if (this._gridDrag)
+            return;
+        const section = this._recentSection;
+        const show = this._settings.get_boolean('drawer-show-recent') && this._parentalControls.initialized;
+        const ids = show
+            ? knownRecent(this._settings.get_strv('drawer-recent-apps'), this._appsById, this._columns) : [];
+        const browsing = this._searchTimeline ? section.visible : !this._queryText;
+        const visible = ids.length >= MIN_RECENT_APPS && browsing;
+        const visibilityChanged = section.visible !== visible;
+        if (visibilityChanged) {
+            const settings = St.Settings.get();
+            animate &&= this.isOpen && this._grid.mapped && !this._searchTimeline &&
+                settings.enable_animations && settings.reduced_motion !== St.ReducedMotion.REDUCE;
+            const gridY = () => this._content.allocation.y1 + this._browse.allocation.y1 +
+                this._grid.allocation.y1 - Math.trunc(this._scroll.vadjustment.value);
+            const fromY = animate ? gridY() + this._browse.translation_y : 0;
+            this._cancelRecentMotion();
+            if (animate) {
+                // The viewport clamps the scroll value during layout. Use the new
+                // allocation and value before the first frame with the row changed.
+                this._recentMotionId = global.stage.connect('prepare-frame', () => {
+                    global.stage.disconnect(this._recentMotionId);
+                    this._recentMotionId = 0;
+                    this._browse.translation_y = Math.round(fromY - gridY());
+                    if (this._browse.translation_y)
+                        easeActor(this._browse, {translation_y: 0, duration: 250}, STANDARD);
+                });
+                global.stage.queue_redraw();
+            } else {
+                this._browse.translation_y = 0;
+            }
+        }
+        const rowIds = ids.length >= MIN_RECENT_APPS ? ids : [];
+        const focus = global.stage.key_focus;
+        if (focus?.recent && this._recentRow.contains(focus) &&
+            (!visible || !rowIds.includes(focus.app.get_id()))) {
+            const gridButton = this._queryText ? null : this._appButtons.get(focus.app.get_id());
+            (gridButton ?? this._entry).grab_key_focus();
+        }
+        // DND owns the source through snap-back. The drag-end refresh updates the row.
+        if (!this._dragSource?.recent) {
+            const layout = this._recentRow.layout_manager;
+            const scale = this._themeContext.scale_factor;
+            const buttons = new Map(this._recentButtons.map(button => [button.app.get_id(), button]));
+            this._recentButtons = rowIds.map((id, index) => {
+                const app = this._appsById.get(id);
+                const button = buttons.get(id);
+                if (!button) {
+                    const created = this._createAppButton(app, scale, true);
+                    layout.attach(created, index, 0, 1, 1);
+                    return created;
+                }
+                buttons.delete(id);
+                this._syncAppButton(button, app);
+                button.width = this._cellWidth(scale);
+                const meta = layout.get_child_meta(this._recentRow, button);
+                if (meta.left_attach !== index)
+                    meta.set_property('left-attach', index);
+                return button;
+            });
+            for (const button of buttons.values())
+                button.destroy();
+        }
+        if (visibilityChanged)
+            section.visible = visible;
+    }
+
+    _cancelRecentMotion() {
+        if (this._recentMotionId)
+            global.stage.disconnect(this._recentMotionId);
+        this._recentMotionId = 0;
+        this._browse.remove_transition('translation-y');
+    }
+
     _buildGrid() {
         // Closing the drawer only hides it. Keep its source and IconPlate intact
         // through snap-back and drag-end; that signal queues a fresh app sync.
         if (this._dragSource)
             return false;
+        this._retiredGridDragSource?.destroy();
+        this._retiredGridDragSource = null;
         this._fastScroller?.stop(false);
-        if (this._gridBuildId)
-            GLib.source_remove(this._gridBuildId);
-        const scale = this._themeContext.scale_factor;
         const layout = this._grid.layout_manager;
         layout.row_spacing = 0;
         layout.column_spacing = 0;
@@ -951,23 +1273,94 @@ export class AppDrawerFeature {
         const settingsResults = this._providerResults.get(SETTINGS_ID);
         if (settingsResults)
             settingsResults.index = this._indexSettingsMetas(settingsResults.metas);
-        this._updateScrollSections();
-        const ids = new Set(this._apps.map(app => app.get_id()));
-        for (const [id, button] of this._appButtons) {
-            if (ids.has(id))
-                continue;
-            if (global.stage.key_focus && button.contains(global.stage.key_focus))
-                this._entry.grab_key_focus();
-            button.cancelDrag();
-            button.destroy();
-            this._appButtons.delete(id);
+        const {entries, changed} = this._readLayout();
+        if (changed && canPersistReconciledLayout(this._parentalControls.initialized, this._apps))
+            this._writeLayout(entries, {automatic: true});
+        this._syncGridButtons(entries);
+        this._syncOpenFolder();
+        if (this._closingFolder?.panel.opacity === 0)
+            this._destroyClosingFolder();
+        this._syncRecentRow();
+        this._queueLayout();
+        return this._appsById.size !== previousIds.size || this._apps.some(app => !previousIds.has(app.get_id()));
+    }
+
+    _syncGridButtons(entries, immediate = false) {
+        if (this._gridBuildId)
+            GLib.source_remove(this._gridBuildId);
+        this._gridBuildId = 0;
+        this._updateGridLayout(entries);
+        const ids = new Set(entries.map(entryId));
+        if (!ids.has(this._pendingFolderDissolve))
+            this._pendingFolderDissolve = null;
+        for (const buttons of [this._appButtons, this._folderButtons]) {
+            for (const [id, button] of buttons) {
+                if (!ids.has(id)) {
+                    if (global.stage.key_focus && button.contains(global.stage.key_focus))
+                        this._entry.grab_key_focus();
+                    if (button === this._dragSource) {
+                        // Keep the source for Shell's drop cleanup, outside the grid layout.
+                        button.hide();
+                        this._retiredGridDragSource = button;
+                    } else {
+                        button.cancelDrag();
+                        button.destroy();
+                    }
+                    buttons.delete(id);
+                }
+            }
         }
-        this._gridButtons = this._apps.map(app => this._appButtons.get(app.get_id())).filter(Boolean);
-        let index = 0;
+        const missing = [];
+        const buttons = [];
+        const scale = this._themeContext.scale_factor;
+        const cellWidth = this._cellWidth(scale);
+        for (const [index, entry] of entries.entries()) {
+            let button = this._gridButton(entry);
+            if (button) {
+                if (entry.app)
+                    this._syncAppButton(button, this._appsById.get(entry.app));
+                else
+                    this._syncFolderButton(button, entry);
+                button.width = cellWidth;
+                this._attachGridButton(button, index);
+            } else if (immediate) {
+                button = this._addGridButton(entry, index, scale);
+            } else {
+                missing.push({index, entry});
+            }
+            if (button)
+                buttons.push(button);
+        }
+        this._gridButtons = buttons;
+        this._grid._menu?.sortItem.setSensitive(!this._layoutSorted);
+        this._fastScroller?.queueSync();
+        if (missing.length)
+            this._buildMissingGridButtons(missing, scale);
+    }
+
+    _gridButton(entry) {
+        return entry.folder ? this._folderButtons.get(entry.folder) : this._appButtons.get(entry.app);
+    }
+
+    _addGridButton(entry, index, scale) {
+        const button = entry.folder ? this._createFolderButton(entry, scale) :
+            this._createAppButton(this._appsById.get(entry.app), scale);
+        (entry.folder ? this._folderButtons : this._appButtons).set(entryId(entry), button);
+        this._grid.layout_manager.attach(button, index % this._columns, Math.floor(index / this._columns), 1, 1);
+        if (entry.app && this._pendingFolderDissolve === entry.app) {
+            this._pendingFolderDissolve = null;
+            if (this.isOpen)
+                this._animateFolderDissolve(button);
+        }
+        return button;
+    }
+
+    _buildMissingGridButtons(missing, scale) {
+        let next = 0;
         // Prewarm after enable, yielding after 4 ms or twelve cells. Opening uses
         // the same ongoing build rather than moving the whole cost into open().
         this._gridBuildId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
-            if (this._dragSource) {
+            if (this._dragSource && !this._gridDrag) {
                 this._gridBuildId = 0;
                 return GLib.SOURCE_REMOVE;
             }
@@ -978,32 +1371,22 @@ export class AppDrawerFeature {
             }
             const deadline = GLib.get_monotonic_time() + 4000;
             let count = 0;
-            while (index < this._apps.length && count++ < 12) {
-                const app = this._apps[index];
-                let button = this._appButtons.get(app.get_id());
-                if (!button) {
-                    button = this._createAppButton(app, scale);
-                    this._appButtons.set(app.get_id(), button);
-                    layout.attach(button, index % this._columns, Math.floor(index / this._columns), 1, 1);
-                    this._gridButtons.splice(index, 0, button);
-                } else {
-                    this._syncAppButton(button, app);
-                    button.set_size(this._cellWidth(scale), ROW_HEIGHT * scale);
-                    const meta = layout.get_child_meta(this._grid, button);
-                    meta.set_property('left-attach', index % this._columns);
-                    meta.set_property('top-attach', Math.floor(index / this._columns));
-                }
-                index++;
+            while (next < missing.length && count++ < 12) {
+                const {entry, index} = missing[next++];
+                const button = this._addGridButton(entry, index, scale);
+                if (this._gridDrag?.grid === this._grid)
+                    button.track_hover = false;
+                this._gridButtons.splice(index, 0, button);
                 if (GLib.get_monotonic_time() >= deadline)
                     break;
             }
-            this._queueLayout();
-            if (index < this._apps.length)
+            if (this._gridDrag?.grid === this._grid)
+                this._queueGridDragGeometry(this._gridDrag);
+            if (next < missing.length)
                 return GLib.SOURCE_CONTINUE;
             this._gridBuildId = 0;
             return GLib.SOURCE_REMOVE;
         });
-        return ids.size !== previousIds.size || this._apps.some(app => !previousIds.has(app.get_id()));
     }
 
     _syncAppButton(button, app) {
@@ -1018,20 +1401,30 @@ export class AppDrawerFeature {
         }
     }
 
-    _createAppButton(app, scale) {
+    _createAppButton(app, scale, recent = false) {
+        const button = this._createCell(app, app.get_name(), new IconPlate(app, APP_ICON_SIZE), scale);
+        button.recent = recent;
+        button._icon = button._iconPlate._icon;
+        this._wireButton(button, () => button.app.activate());
+        return button;
+    }
+
+    _createCell(app, caption, plate, scale) {
         const button = new DrawerAppButton(this, app, {style_class: 'andromeda-drawer-app',
             can_focus: true, reactive: true, track_hover: true,
-            width: this._cellWidth(scale), height: ROW_HEIGHT * scale, accessible_name: app.get_name()});
+            width: this._cellWidth(scale), accessible_name: caption});
         button.set_pivot_point(0.5, 0.5);
         const box = new St.BoxLayout({style_class: 'andromeda-drawer-app-content',
             orientation: Clutter.Orientation.VERTICAL, y_align: Clutter.ActorAlign.CENTER,
             x_expand: true});
-        const icon = new St.Bin({style_class: 'andromeda-drawer-app-icon',
-            x_align: Clutter.ActorAlign.CENTER, child: new IconPlate(app, 44)});
-        button._iconPlate = icon.child;
-        button._icon = icon.child._icon;
+        const icon = new St.Widget({style_class: 'andromeda-drawer-app-icon',
+            layout_manager: new Clutter.BinLayout(), x_align: Clutter.ActorAlign.CENTER});
+        plate.set({x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER});
+        icon.add_child(plate);
+        button._iconWell = icon;
+        button._iconPlate = plate;
         box.add_child(icon);
-        const name = new DrawerAppCaption({text: app.get_name(), style_class: 'andromeda-drawer-app-label',
+        const name = new DrawerAppCaption({text: caption, style_class: 'andromeda-drawer-app-label',
             x_expand: true, y_align: Clutter.ActorAlign.CENTER});
         name.clutter_text.ellipsize = Pango.EllipsizeMode.END;
         name.clutter_text.line_wrap = true;
@@ -1039,22 +1432,722 @@ export class AppDrawerFeature {
         name.clutter_text.line_alignment = Pango.Alignment.CENTER;
         box.add_child(name);
         button.set_child(box);
-        this._wireButton(button, () => button.app.activate());
         return button;
+    }
+
+    _folderBackground(params = {}) {
+        const size = FOLDER_ICON_SIZE * this._themeContext.scale_factor;
+        const background = new IconPlateBackground(FOLDER_ICON_SIZE, {style_class: FOLDER_ICON_STYLE,
+            width: size, height: size, x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER,
+            ...params});
+        background.set_pivot_point(0.5, 0.5);
+        return background;
+    }
+
+    _createFolderIcon(folder) {
+        const plate = this._folderBackground({layout_manager: new Clutter.FixedLayout()});
+        this._updateFolderPreview(plate, folder.apps);
+        return plate;
+    }
+
+    _updateFolderPreview(plate, apps) {
+        const scale = this._themeContext.scale_factor;
+        plate.destroy_all_children();
+        folderPreview(apps.length).forEach(({size, x, y}, i) => {
+            const mini = new IconPlate(this._appsById.get(apps[i]), size, {themable: true});
+            mini.set_position(Math.round(x * scale), Math.round(y * scale));
+            plate.add_child(mini);
+        });
+    }
+
+    _createFolderButton(folder, scale) {
+        const name = folder.name || UNNAMED_FOLDER;
+        const button = this._createCell(null, name, this._createFolderIcon(folder), scale);
+        button.folderId = folder.folder;
+        button._folderEntry = folder;
+        button.accessible_name = `Folder: ${name}`;
+        button.accessible_role = Atk.Role.PUSH_BUTTON;
+        this._wireButton(button, () => this._openFolder(button._folderEntry), false);
+        return button;
+    }
+
+    _syncFolderButton(button, folder) {
+        const old = button._folderEntry;
+        const scale = this._themeContext.scale_factor;
+        const size = FOLDER_ICON_SIZE * scale;
+        const plate = button._iconPlate;
+        if (plate.width !== size || Math.min(old.apps.length, 4) !== Math.min(folder.apps.length, 4) ||
+            folder.apps.slice(0, 4).some((id, i) => id !== old.apps[i])) {
+            plate.set_size(size, size);
+            this._updateFolderPreview(plate, folder.apps);
+        }
+        if (old.name !== folder.name) {
+            const name = folder.name || UNNAMED_FOLDER;
+            button.accessible_name = `Folder: ${name}`;
+            button.child.get_last_child().text = name;
+        }
+        button._folderEntry = folder;
+    }
+
+    _animateFolderDissolve(button) {
+        if (!St.Settings.get().enable_animations)
+            return;
+        const {x, size} = folderPreview(2)[0];
+        const plate = button._iconPlate;
+        const scale = this._themeContext.scale_factor;
+        const background = this._folderBackground();
+        button._iconWell.insert_child_below(background, plate);
+        plate.set_pivot_point(0.5, 0.5);
+        plate.set({scale_x: size / APP_ICON_SIZE, scale_y: size / APP_ICON_SIZE,
+            translation_x: Math.round((x + size / 2 - FOLDER_ICON_SIZE / 2) * scale)});
+        easeActor(background, {scale_x: 0, scale_y: 0, duration: FOLDER_DISSOLVE_DURATION}, STANDARD_ACCELERATE);
+        easeActor(plate, {scale_x: 1, scale_y: 1, translation_x: 0, duration: FOLDER_DISSOLVE_DURATION,
+            onComplete: () => background.destroy()});
+    }
+
+    _changeFolderLayout(transform) {
+        const {entries} = this._readLayout();
+        if (serializeLayout(entries) !== serializeLayout(this._gridEntries))
+            return null;
+        const next = transform(entries);
+        return this._writeLayout(next) ? next : null;
+    }
+
+    _putInFolder(id, target, folderId = null) {
+        if (folderId && target.folder === folderId)
+            return null;
+        const next = this._changeFolderLayout(entries => {
+            const topLevel = folderId ? removeFromFolder(entries, folderId, id, entries.length) : entries;
+            const grouped = target.folder ? addToFolder(topLevel, target.folder, id) : createFolder(topLevel, target.app, id);
+            return grouped.some(entry => entry.app === id) ? entries : grouped;
+        });
+        if (!next)
+            return null;
+        this._syncFolderDrop(next, folderId, id);
+        return next.find(entry => entry.apps?.includes(id));
+    }
+
+    _syncFolderDrop(next, folderId, id) {
+        const folder = folderId && this._gridEntries.find(entry => entry.folder === folderId);
+        if (folder?.apps.length === 2)
+            this._pendingFolderDissolve = folder.apps.find(app => app !== id);
+        if (folder && this._dragSource)
+            this._dragSource.opacity = 0;
+        this._syncGridButtons(next, true);
+    }
+
+    _takeOutOfFolder(folderId, id, index) {
+        const next = this._changeFolderLayout(entries => removeFromFolder(entries, folderId, id, index));
+        if (!next)
+            return false;
+        this._closeFolder(true, false);
+        this._syncFolderDrop(next, folderId, id);
+        if (!this._dragSource) {
+            const button = this._appButtons.get(id);
+            this._queueMoveFocus(button);
+            button.grab_key_focus();
+        }
+        return true;
+    }
+
+    _queueFolderRename(id) {
+        this._cancelFolderRename();
+        // Let the menu finish returning focus before handing it to the entry.
+        this._folderRenameId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._folderRenameId = 0;
+            const folder = this._gridEntries.find(entry => entry.folder === id);
+            if (folder)
+                this._openFolder(folder, true);
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _cancelFolderRename() {
+        if (this._folderRenameId)
+            GLib.source_remove(this._folderRenameId);
+        this._folderRenameId = 0;
+    }
+
+    _openFolder(folder, rename = false) {
+        if (!this.isOpen || this._terms.length || this._dragSource || this._folderView)
+            return;
+        this._destroyClosingFolder();
+        this._closeMenu();
+        this._cancelHandleDrag(false);
+        this._touchClose.cancel();
+        this._wheelScroll.stop();
+        this._fastScroller.stop(false);
+        const panel = new St.BoxLayout({style_class: 'andromeda-desktop-app-folder andromeda-drawer-folder',
+            orientation: Clutter.Orientation.VERTICAL, reactive: true, can_focus: true,
+            opacity: 0, offscreen_redirect: Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY});
+        panel[isLightShell() ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-desktop-light');
+        addSoftShadow(panel, {radius: 28});
+        const entry = new St.Entry({style_class: 'andromeda-desktop-folder-name', hint_text: UNNAMED_FOLDER,
+            x_align: Clutter.ActorAlign.CENTER, can_focus: true, accessible_name: 'Folder name'});
+        entry.clutter_text.max_length = MAX_FOLDER_NAME;
+        entry.clutter_text.editable = false;
+        panel.add_child(entry);
+        const grid = new St.Widget({layout_manager: new Clutter.GridLayout({column_homogeneous: true}),
+            x_expand: true, y_align: Clutter.ActorAlign.START});
+        grid.add_accessible_state(Atk.StateType.HORIZONTAL);
+        grid._delegate = this._gridDropDelegate(grid);
+        const viewport = new St.Viewport({layout_manager: new Clutter.BinLayout(), x_expand: true});
+        viewport.add_accessible_state(Atk.StateType.HORIZONTAL);
+        viewport.add_child(grid);
+        const scroll = new St.ScrollView({style_class: 'andromeda-drawer-folder-scroll',
+            reactive: true, overlay_scrollbars: true, child: viewport, hscrollbar_policy: St.PolicyType.NEVER,
+            vscrollbar_policy: St.PolicyType.AUTOMATIC});
+        panel.add_child(scroll);
+        const view = {id: folder.folder, panel, entry, grid, scroll, viewport, buttons: [], editing: false};
+        this._folderView = view;
+        entry.clutter_text.connectObject('key-focus-in', () => {
+            if (this._folderView !== view)
+                return;
+            view.editing = true;
+            entry.clutter_text.editable = true;
+            entry.clutter_text.set_selection(0, -1);
+        }, 'key-focus-out', () => this._finishFolderRename(view), 'activate', () => {
+            this._finishFolderRename(view);
+            panel.grab_key_focus();
+        }, panel);
+        const focusEntry = () => {
+            entry.clutter_text.grab_key_focus();
+            return Clutter.EVENT_PROPAGATE;
+        };
+        entry.connectObject('button-press-event', (_actor, event) =>
+            event.get_button() === Clutter.BUTTON_PRIMARY ? focusEntry() : Clutter.EVENT_PROPAGATE,
+        'touch-event', (_actor, event) =>
+            event.type() === Clutter.EventType.TOUCH_BEGIN ? focusEntry() : Clutter.EVENT_PROPAGATE, panel);
+        this._body.add_child(panel);
+        global.focus_manager.add_group(panel);
+        this._syncOpenFolder();
+        this._browse.opacity = this._fastScroller.opacity = 102;
+        Shell.util_set_hidden_from_pick(this._scroll, true);
+        Shell.util_set_hidden_from_pick(this._fastScroller, true);
+        this._body.queue_relayout();
+        (rename ? entry.clutter_text : panel).grab_key_focus();
+        easeActor(panel, {opacity: 255, duration: FOLDER_PANEL_DURATION}, STANDARD_DECELERATE);
+    }
+
+    _syncOpenFolder() {
+        const view = this._folderView;
+        if (!view)
+            return;
+        const folder = this._gridEntries.find(entry => entry.folder === view.id);
+        if (!folder) {
+            this._closeFolder();
+            return;
+        }
+        if (!view.editing)
+            view.entry.text = folder.name;
+        view.panel.accessible_name = `Folder: ${folder.name || UNNAMED_FOLDER}`;
+        const scale = this._themeContext.scale_factor;
+        const columns = Math.min(FOLDER_COLUMNS, folder.apps.length);
+        const layout = view.grid.layout_manager;
+        const existing = new Map(view.buttons.map(button => [button.app.get_id(), button]));
+        view.columns = columns;
+        view.buttons = folder.apps.map((id, index) => {
+            const app = this._appsById.get(id);
+            const column = index % columns, row = Math.floor(index / columns);
+            let button = existing.get(id);
+            if (button) {
+                existing.delete(id);
+                this._syncAppButton(button, app);
+                const meta = layout.get_child_meta(view.grid, button);
+                if (meta.left_attach !== column)
+                    meta.set_property('left-attach', column);
+                if (meta.top_attach !== row)
+                    meta.set_property('top-attach', row);
+            } else {
+                button = this._createAppButton(app, scale);
+                button.add_style_class_name('andromeda-desktop-folder-app');
+                layout.attach(button, column, row, 1, 1);
+            }
+            button.width = this._cellWidth(scale);
+            return button;
+        });
+        for (const button of existing.values()) {
+            if (button === global.stage.key_focus)
+                view.panel.grab_key_focus();
+            button.destroy();
+        }
+        this._sizeFolderPanel(view, scale);
+    }
+
+    _sizeFolderPanel(view, scale) {
+        const cellWidth = this._cellWidth(scale);
+        const gridWidth = cellWidth * view.columns;
+        const [, headerHeight] = view.entry.get_preferred_height(gridWidth);
+        let gridHeight = 0;
+        for (let row = 0; row < FOLDER_ROWS; row++) {
+            const buttons = view.buttons.slice(row * view.columns, (row + 1) * view.columns);
+            gridHeight += Math.max(0, ...buttons.map(button => button.get_preferred_height(cellWidth)[1]));
+        }
+        // Account for 16 dp padding on each edge and 8 dp below the name.
+        const chromeHeight = Math.ceil(headerHeight) + 40 * scale;
+        const scrollHeight = Math.min(Math.ceil(gridHeight), Math.max(0, this._body.height - chromeHeight));
+        const width = Math.round(gridWidth + 32 * scale);
+        const height = chromeHeight + scrollHeight;
+        view.scroll.height = scrollHeight;
+        view.panel.set_size(width, height);
+        view.panel.set_position(Math.round((this._body.width - width) / 2),
+            Math.max(0, Math.round((this._body.height - height) / 2)));
+    }
+
+    _finishFolderRename(view, cancel = false) {
+        if (!view.editing)
+            return;
+        view.editing = false;
+        view.entry.clutter_text.editable = false;
+        const next = cancel ? null : this._changeFolderLayout(entries => renameFolder(entries, view.id, view.entry.text));
+        if (next) {
+            this._updateGridLayout(next);
+            this._grid._menu?.sortItem.setSensitive(!this._layoutSorted);
+            this._fastScroller.queueSync();
+        }
+        const folder = this._gridEntries.find(entry => entry.folder === view.id);
+        view.entry.text = folder?.name ?? '';
+        view.panel.accessible_name = `Folder: ${folder?.name || UNNAMED_FOLDER}`;
+        const button = this._folderButtons.get(view.id);
+        if (button && folder)
+            this._syncFolderButton(button, folder);
+    }
+
+    _closeFolder(animate = true, restoreFocus = true) {
+        this._cancelFolderRename();
+        const view = this._folderView;
+        if (!view)
+            return;
+        this._folderView = null;
+        this._finishFolderRename(view, !this._enabled);
+        this._closeMenu();
+        global.focus_manager.remove_group(view.panel);
+        this._browse.opacity = 255;
+        this._fastScroller.opacity = this._grid.opacity;
+        Shell.util_set_hidden_from_pick(this._scroll, false);
+        Shell.util_set_hidden_from_pick(this._fastScroller, false);
+        Shell.util_set_hidden_from_pick(view.panel, true);
+        this._body.queue_relayout();
+        if (restoreFocus)
+            (this._folderButtons.get(view.id) ?? this._entry).grab_key_focus();
+        this._closingFolder = view;
+        easeActor(view.panel, {opacity: 0, duration: animate ? FOLDER_PANEL_DURATION : 0,
+            onComplete: () => {
+                if (this._closingFolder === view && !(this._dragSource && view.panel.contains(this._dragSource)))
+                    this._destroyClosingFolder();
+            }}, STANDARD_ACCELERATE);
+    }
+
+    _destroyClosingFolder() {
+        const view = this._closingFolder;
+        if (!view)
+            return;
+        this._closingFolder = null;
+        const focus = global.stage.key_focus;
+        if (this._enabled && this.isOpen && focus && view.panel.contains(focus))
+            (this._folderButtons.get(view.id) ?? this._grid).grab_key_focus();
+        view.panel.remove_all_transitions();
+        view.panel.destroy();
     }
 
     _cellWidth(scale) {
         return (CELL_SIZE + GUTTER * (this._columns - 1) / this._columns) * scale;
     }
 
+    _updateGridLayout(entries) {
+        this._gridEntries = entries;
+        this._layoutSorted = isSorted(entries, id => this._appsById.get(id).get_name());
+        this._updateScrollSections();
+    }
+
+    _moveGridEntry(from, to) {
+        if (this._gridDrag)
+            return false;
+        const source = this._gridEntries[from];
+        if (!source || !this._gridEntries[to] || from === to)
+            return false;
+        const {entries} = this._readLayout();
+        // An external layout edit can be waiting for the drag to finish.
+        if (serializeLayout(entries) !== serializeLayout(this._gridEntries))
+            return false;
+        const next = move(entries, entryId(source), to);
+        if (!this._writeLayout(next))
+            return false;
+        if (!this._dragSource && this._gridButtons.length !== this._gridEntries.length) {
+            // Resume the idle build at the new indices after a keyboard move.
+            this._syncGridButtons(next);
+            return true;
+        }
+        // The drag-end refresh will resume any missing cells at their new indices.
+        if (this._gridBuildId)
+            GLib.source_remove(this._gridBuildId);
+        this._gridBuildId = 0;
+        this._updateGridLayout(next);
+        this._gridButtons = [];
+        for (const [index, entry] of next.entries()) {
+            const button = this._gridButton(entry);
+            if (button) {
+                this._attachGridButton(button, index);
+                this._gridButtons.push(button);
+            }
+        }
+        this._grid._menu?.sortItem.setSensitive(!this._layoutSorted);
+        this._fastScroller.queueSync();
+        return true;
+    }
+
+    _attachGridButton(button, index) {
+        const meta = this._grid.layout_manager.get_child_meta(this._grid, button);
+        const column = index % this._columns;
+        const row = Math.floor(index / this._columns);
+        if (meta.left_attach !== column)
+            meta.set_property('left-attach', column);
+        if (meta.top_attach !== row)
+            meta.set_property('top-attach', row);
+    }
+
+    _gridDropDelegate(grid) {
+        return {
+            handleDragOver: source => {
+                const drag = this._gridDrag;
+                if (!drag || drag.source !== source || drag.grid !== grid)
+                    return DND.DragMotionResult.CONTINUE;
+                return drag.target ? DND.DragMotionResult.MOVE_DROP : DND.DragMotionResult.NO_DROP;
+            },
+            acceptDrop: source => {
+                const drag = this._gridDrag;
+                if (!drag || drag.source !== source || drag.grid !== grid)
+                    return false;
+                const {target} = drag;
+                if (!target)
+                    return false;
+                // Keep the stock drag source alive until drag-end.
+                this._endGridDrag();
+                if (target.kind === 'item')
+                    return !!this._putInFolder(source.app.get_id(), target.entry, drag.folderId);
+                if (drag.folderId) {
+                    if (grid === this._grid)
+                        return this._takeOutOfFolder(drag.folderId, source.app.get_id(), target.index);
+                    if (target.index === drag.from)
+                        return true;
+                    const next = this._changeFolderLayout(entries =>
+                        moveFolderApp(entries, drag.folderId, source.app.get_id(), target.index));
+                    if (!next)
+                        return false;
+                    this._syncGridButtons(next, true);
+                    this._syncOpenFolder();
+                    return true;
+                }
+                if (target.index !== drag.from && !this._moveGridEntry(drag.from, target.index))
+                    return false;
+                this._queueMoveFocus(source);
+                return true;
+            },
+        };
+    }
+
+    _beginGridDrag(source) {
+        if (!this.isOpen || this._terms.length)
+            return false;
+        const view = this._folderView;
+        const from = view ? view.buttons.indexOf(source) :
+            this._gridEntries.findIndex(entry => this._gridButton(entry) === source);
+        if (from < 0)
+            return false;
+        this._startGridDrag(source, from, view?.id, view);
+        const grab = source._draggable._grab;
+        grab.connectObject('notify::revoked', () => {
+            if (grab.is_revoked())
+                source.cancelDrag();
+        }, source);
+        return true;
+    }
+
+    _startGridDrag(source, from, folderId, view = null) {
+        const drag = this._gridDrag = {source, from, folderId, view, openSlot: from, pendingSlot: from,
+            grid: view?.grid ?? this._grid, scroll: view?.scroll ?? this._scroll,
+            columns: view?.columns ?? this._columns, geometryId: 0, dwellId: 0,
+            x: null, y: null, scrollClock: null, scrollUpdateId: 0, moved: new Map(), folderTarget: null, target: null};
+        if (folderId && !view) {
+            const column = from % drag.columns;
+            const appendSlot = drag.appendSlot = new St.Widget({reactive: true});
+            if (column === 0) {
+                const last = this._gridButtons.at(-1)?.allocation;
+                appendSlot.height = last && last.y2 > last.y1 ? Math.round(last.y2 - last.y1) :
+                    ROW_HEIGHT * this._themeContext.scale_factor;
+            }
+            drag.grid.layout_manager.attach(appendSlot, column, Math.floor(from / drag.columns), 1, 1);
+        }
+        this._readGridDragGeometry(drag);
+        if (drag.boxes.some(box => !box))
+            this._queueGridDragGeometry(drag);
+        this._wheelScroll.stop();
+        const {vadjustment} = drag.scroll;
+        vadjustment.connectObject('notify::value', () => {
+            // St.Viewport can clamp the adjustment during allocation.
+            if (drag.x === null || drag.scrollUpdateId)
+                return;
+            drag.scrollUpdateId = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+                drag.scrollUpdateId = 0;
+                this._updateGridDrag(drag.x, drag.y, true);
+                return GLib.SOURCE_REMOVE;
+            });
+        }, drag);
+        // Translated cells keep picking. Freeze their hover state during the motion.
+        for (const button of view?.buttons ?? [...this._gridButtons, ...this._recentButtons]) {
+            button.track_hover = false;
+            button.hover = false;
+        }
+        source.opacity = 0;
+    }
+
+    _readGridDragGeometry(drag) {
+        // Keep layout indices even while the incremental build leaves holes.
+        drag.buttons = drag.view?.buttons ?? this._gridEntries.map(entry => this._gridButton(entry));
+        const slots = drag.appendSlot ? [...drag.buttons, drag.appendSlot] : drag.buttons;
+        drag.boxes = slots.map(button => {
+            const box = button?.allocation;
+            return box && box.x2 > box.x1 && box.y2 > box.y1 ? box : null;
+        });
+        if (drag.view || !drag.source.app)
+            return;
+        drag.iconCenters = drag.buttons.map((button, i) => {
+            const entry = this._gridEntries[i];
+            if (!drag.boxes[i] || button === drag.source ||
+                (drag.folderId && entry.folder === drag.folderId) || (entry.apps?.length ?? 0) >= MAX_FOLDER_APPS)
+                return null;
+            const box = button._iconWell.allocation;
+            if (!(box.x2 > box.x1 && box.y2 > box.y1))
+                return null;
+            let x = (box.x1 + box.x2) / 2;
+            let y = (box.y1 + box.y2) / 2;
+            for (let parent = button._iconWell.get_parent(); parent !== drag.grid; parent = parent.get_parent()) {
+                x += parent.allocation.x1;
+                y += parent.allocation.y1;
+            }
+            return {x, y};
+        });
+    }
+
+    _queueGridDragGeometry(drag) {
+        if (drag.geometryId)
+            return;
+        drag.geometryId = global.stage.connect('after-update', () => {
+            global.stage.disconnect(drag.geometryId);
+            drag.geometryId = 0;
+            this._readGridDragGeometry(drag);
+            this._setGridDragSlot(drag, drag.openSlot);
+            if (drag.x !== null)
+                this._updateGridDrag(drag.x, drag.y, true);
+            drag.source._draggable._queueUpdateDragHover();
+        });
+        global.stage.queue_redraw();
+    }
+
+    _endGridDrag() {
+        const drag = this._gridDrag;
+        if (!drag)
+            return;
+        this._gridDrag = null;
+        if (drag.dwellId)
+            GLib.source_remove(drag.dwellId);
+        drag.dwellId = 0;
+        if (drag.geometryId)
+            global.stage.disconnect(drag.geometryId);
+        drag.geometryId = 0;
+        drag.scroll.vadjustment.disconnectObject(drag);
+        if (drag.scrollUpdateId)
+            GLib.source_remove(drag.scrollUpdateId);
+        drag.scrollUpdateId = 0;
+        this._stopGridAutoScroll(drag);
+        this._setFolderTarget(drag, null);
+        drag.appendSlot?.destroy();
+        for (const button of drag.moved.keys()) {
+            button.remove_transition('translation-x');
+            button.remove_transition('translation-y');
+            button.set_translation(0, 0, 0);
+        }
+        drag.source.opacity = 255;
+        for (const button of drag.view?.buttons ?? [...this._gridButtons, ...this._recentButtons]) {
+            button.track_hover = true;
+            button.sync_hover();
+        }
+    }
+
+    _leaveDragBounds(x, y) {
+        const {x: left, y: top, width, height} = this._sheetRect;
+        const localX = x - left - this._sheetMotion.translation_x;
+        const localY = y - top - this._sheetMotion.translation_y;
+        if (localX < 0 || localX >= width || localY < 0 || localY >= height) {
+            this.close();
+            return true;
+        }
+        const drag = this._gridDrag;
+        if (drag.view) {
+            const {panel} = drag.view;
+            const [px, py] = this._dragLocalPoint(panel, x, y);
+            const box = panel.allocation;
+            if (px < 0 || py < 0 || px >= box.x2 - box.x1 || py >= box.y2 - box.y1) {
+                this._endGridDrag();
+                this._closeFolder(true, false);
+                this._startGridDrag(drag.source, this._gridEntries.length, drag.folderId);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    _dragLocalPoint(actor, x, y, ancestor = global.stage) {
+        for (; actor !== ancestor; actor = actor.get_parent()) {
+            x -= actor.allocation.x1 + actor.translation_x;
+            y -= actor.allocation.y1 + actor.translation_y;
+        }
+        return [x, y];
+    }
+
+    _gridDropTarget(drag, x, y, scrollX = 0, scrollY = 0) {
+        const index = slotAtPoint(drag.boxes, x, y, scrollX, scrollY);
+        if (index < 0)
+            return null;
+        if (drag.iconCenters) {
+            const centers = drag.moved.size ? drag.iconCenters.map((center, i) => {
+                const button = drag.buttons[i];
+                return center && drag.moved.has(button)
+                    ? {x: center.x + button.translation_x, y: center.y + button.translation_y} : center;
+            }) : drag.iconCenters;
+            const radius = FOLDER_TARGET_RADIUS * this._themeContext.scale_factor;
+            const item = iconCenterAtPoint(centers, x + scrollX, y + scrollY, radius);
+            if (item >= 0)
+                return {kind: 'item', index: item, entry: this._gridEntries[item]};
+        }
+        return {kind: 'slot', index};
+    }
+
+    _setFolderTarget(drag, button) {
+        if ((drag.folderTarget?.button ?? null) === button)
+            return;
+        drag.folderTarget?.background.destroy();
+        drag.folderTarget = null;
+        if (!button)
+            return;
+        const iconScale = button.folderId ? 1 : APP_ICON_SIZE / FOLDER_ICON_SIZE;
+        const background = this._folderBackground({scale_x: iconScale, scale_y: iconScale});
+        button._iconWell.insert_child_below(background, button._iconPlate);
+        drag.folderTarget = {button, background};
+        const acceptScale = iconScale * FOLDER_ACCEPT_SCALE;
+        easeActor(background, {scale_x: acceptScale, scale_y: acceptScale,
+            duration: FOLDER_ACCEPT_DURATION}, STANDARD_ACCELERATE);
+    }
+
+    _updateGridDrag(x, y, geometryChanged = false) {
+        const drag = this._gridDrag;
+        if (drag.scrollUpdateId) {
+            GLib.source_remove(drag.scrollUpdateId);
+            drag.scrollUpdateId = 0;
+        } else if (!geometryChanged && drag.x === x && drag.y === y) {
+            // A translated icon can pass under a stationary pointer after hover arms a slot.
+            return;
+        }
+        drag.x = x;
+        drag.y = y;
+        [x, y] = this._dragLocalPoint(drag.scroll, x, y);
+        const {hadjustment, vadjustment} = drag.scroll;
+        const view = drag.scroll.allocation;
+        const width = view.x2 - view.x1;
+        const height = view.y2 - view.y1;
+        const scale = this._themeContext.scale_factor;
+        this._syncGridAutoScroll(drag, edgeScrollDirection(x, y, width, height, scale), scale);
+
+        let target = null;
+        if (x >= 0 && x < width && y >= 0 && y < height) {
+            [x, y] = this._dragLocalPoint(drag.grid, x, y, drag.scroll);
+            target = this._gridDropTarget(drag, x, y, Math.trunc(hadjustment.value), Math.trunc(vadjustment.value));
+        }
+        drag.target = target;
+        this._setFolderTarget(drag, target?.kind === 'item' ? drag.buttons[target.index] : null);
+        const next = target?.kind === 'slot' ? target.index : -1;
+        if (!target)
+            this._setGridDragSlot(drag, drag.from);
+        if (next === drag.pendingSlot)
+            return;
+        if (drag.dwellId)
+            GLib.source_remove(drag.dwellId);
+        drag.dwellId = 0;
+        drag.pendingSlot = next;
+        if (target?.kind === 'item')
+            return;
+        if (next >= 0 && next !== drag.openSlot) {
+            drag.dwellId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, REORDER_DELAY, () => {
+                drag.dwellId = 0;
+                this._setGridDragSlot(drag, next);
+                return GLib.SOURCE_REMOVE;
+            });
+        }
+    }
+
+    _setGridDragSlot(drag, target) {
+        const {from, openSlot, boxes} = drag;
+        const shift = (index, slot) => index > from && index <= slot ? -1 : index < from && index >= slot ? 1 : 0;
+        for (let i = Math.min(from, openSlot, target); i <= Math.max(from, openSlot, target); i++) {
+            const button = drag.buttons[i];
+            if (!button)
+                continue;
+            const destination = i + shift(i, target);
+            const box = boxes[i];
+            const dest = boxes[destination];
+            const x = box && dest ? Math.round(dest.x1 - box.x1) : 0;
+            const y = box && dest ? Math.round(dest.y1 - box.y1) : 0;
+            const previous = drag.moved.get(button);
+            if (x === (previous?.x ?? 0) && y === (previous?.y ?? 0))
+                continue;
+            drag.moved.set(button, {x, y});
+            easeActor(button, {
+                translation_x: x,
+                translation_y: y,
+                duration: cascadeDuration(from, destination, drag.columns),
+            }, REORDER_CURVE);
+        }
+        drag.openSlot = target;
+    }
+
+    _syncGridAutoScroll(drag, direction, scale) {
+        const adjustment = drag.scroll.vadjustment;
+        const {lower, upper, page_size: pageSize, value} = adjustment;
+        const max = Math.max(lower, upper - pageSize);
+        drag.scrollDirection = direction;
+        if (!direction || (direction < 0 ? value <= lower : value >= max)) {
+            this._stopGridAutoScroll(drag);
+        } else if (!drag.scrollClock) {
+            const clock = drag.scrollClock = new Clutter.Timeline({actor: drag.scroll, duration: 1000, repeat_count: -1});
+            clock.connectObject('new-frame', () => {
+                const delta = drag.scrollDirection * REORDER_SCROLL_SPEED * scale * clock.get_delta() / 1000;
+                adjustment.value = Math.clamp(adjustment.value + delta, adjustment.lower,
+                    Math.max(adjustment.lower, adjustment.upper - adjustment.page_size));
+            }, drag);
+            clock.start();
+        }
+    }
+
+    _stopGridAutoScroll(drag) {
+        if (!drag.scrollClock)
+            return;
+        drag.scrollClock.disconnectObject(drag);
+        drag.scrollClock.stop();
+        drag.scrollClock.set_actor(null);
+        drag.scrollClock = null;
+    }
+
     _updateScrollSections() {
         this._scrollSections = [];
+        if (!this._layoutSorted)
+            return;
         let previous;
-        this._apps.forEach((app, index) => {
-            const first = Array.from(app.get_name())[0] ?? '';
+        this._gridEntries.forEach((entry, index) => {
+            const caption = entry.folder ? entry.name || UNNAMED_FOLDER : this._appsById.get(entry.app).get_name();
+            const first = Array.from(caption)[0] ?? '';
             const name = /\p{L}/u.test(first) ? first.toLocaleUpperCase() : '#';
             if (name !== previous)
-                this._scrollSections.push({name, row: Math.floor(index / this._columns), id: app.get_id()});
+                this._scrollSections.push({name, row: Math.floor(index / this._columns), id: entryId(entry)});
             previous = name;
         });
     }
@@ -1099,10 +2192,15 @@ export class AppDrawerFeature {
     syncStacking() {
         if (!this._enabled)
             return;
-        // Rebuilt taskbars also go just below the shield. Keep their corners
-        // under the scrim and sheet while the root's pick gives the bars input:
+        // Rebuilt taskbars also go just below the shield. Keep the drawer
+        // above them while the root's pick gives the bars input:
         // every monitor's taskbar, and the top bars a side rail lifts the root over.
         Main.uiGroup.set_child_below_sibling(this._actor, Main.layoutManager.screenShieldGroup);
+        if (this._sortSnackbar)
+            Main.uiGroup.set_child_above_sibling(this._sortSnackbar, this._actor);
+        // The taskbar paints its fillets and seam above the dimming.
+        const bar = this._taskbar?.getBarActor(this._monitorIndex);
+        Main.uiGroup.set_child_below_sibling(this._scrim, bar?.get_parent() === Main.uiGroup ? bar : this._actor);
         if (this.isOpen || this._gesture || this._actor.visible) {
             const bars = Main.layoutManager.monitors.flatMap(({index}) =>
                 [topBarActor(index), this._taskbar?.getBarActor(index)]);
@@ -1188,6 +2286,7 @@ export class AppDrawerFeature {
         this.isOpen = true;
         this._position();
         this.syncStacking();
+        this._restorePickAfterDragClose();
         this._actor.show();
         // As in the overview: revealed chrome stays inside the grab and receives real input.
         this._grab = Main.pushModal(global.stage, {
@@ -1214,6 +2313,9 @@ export class AppDrawerFeature {
         this._grabRevokedId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             this._grabRevokedId = 0;
             if (!grab.is_revoked())
+                return GLib.SOURCE_REMOVE;
+            const dragGrab = this._dragSource?._draggable?._grab;
+            if (dragGrab && !dragGrab.is_revoked())
                 return GLib.SOURCE_REMOVE;
             const actor = global.stage.get_grab_actor();
             const source = actor?._delegate?.sourceActor;
@@ -1337,7 +2439,7 @@ export class AppDrawerFeature {
 
     _canCloseGesture() {
         return this._enabled && this.isOpen && !this.isAnimating && !this._gesture &&
-            !this._menuButton && Main.sessionMode.currentMode === 'user';
+            !this._menuButton && !this._dragSource && !this._folderView && Main.sessionMode.currentMode === 'user';
     }
 
     _handlePress(event) {
@@ -1603,6 +2705,17 @@ export class AppDrawerFeature {
     }
 
     close(animate = true) {
+        if (this._gridDrag && animate) {
+            // The sheet closes above the desktop. Let stock DND pick through
+            // the closing actor immediately, including on the release event.
+            this._pickThroughDragClose = true;
+            Shell.util_set_hidden_from_pick(this._actor, true);
+            this._actor._repick();
+        }
+        this._endGridDrag();
+        this._closeFolder(animate, false);
+        this._pendingFolderDissolve = null;
+        this._cancelMoveFocus();
         this._barTouch = null;
         this._cancelHandleDrag(false);
         this._touchClose?.cancel();
@@ -1615,6 +2728,7 @@ export class AppDrawerFeature {
             this._actor.remove_clip();
         }
         this.isOpen = false;
+        this._sortSnackbar?.dismiss();
         this._overOverview = false;
         this._wheelScroll.stop();
         this._fastScroller.stop(animate);
@@ -1625,10 +2739,13 @@ export class AppDrawerFeature {
             Main.overview.disconnect(this._overviewHiddenId);
         this._overviewHiddenId = 0;
         this._cancelSearch();
+        this._dictionary?.trim();
         this._cancelResultsRender();
         this._cancelResultReveal();
         this._skipSearchTransition = false;
         this._stopSearchAnimation();
+        this._cancelRecentMotion();
+        this._browse.translation_y = 0;
         this._previous.clear();
         // Uncheck the pill when closing starts so its icon animates with the sheet.
         this._taskbar?.setLauncherExpanded(false);
@@ -1653,13 +2770,146 @@ export class AppDrawerFeature {
 
     _hide() {
         this._actor.hide();
+        this._restorePickAfterDragClose();
         this._setLauncherMonitor(-1);
         this._taskbar?.syncVisibility();
+    }
+
+    _restorePickAfterDragClose() {
+        if (this._pickThroughDragClose) {
+            this._pickThroughDragClose = false;
+            Shell.util_set_hidden_from_pick(this._actor, false);
+        }
     }
 
     _closeMenu() {
         this._menuButton?._menu?.close({animate: false});
         this._menuButton = null;
+    }
+
+    _isGridMenuSpace(event) {
+        if (this._terms.length || this._folderView)
+            return false;
+        const actor = global.stage.get_event_actor(event);
+        if (!actor || !this._panel.contains(actor) || this._handleBand.contains(actor) ||
+            this._entry.contains(actor) || this._fastScroller.contains(actor))
+            return false;
+        for (let parent = actor; parent !== this._panel; parent = parent.get_parent()) {
+            if (parent instanceof St.Button || parent instanceof St.ScrollBar)
+                return false;
+        }
+        return true;
+    }
+
+    _gridMenuKeyboardAnchor(cell) {
+        const box = cell?.allocation;
+        const hasCell = box && box.x2 > box.x1 && box.y2 > box.y1;
+        let x = hasCell ? (box.x1 + box.x2) / 2 : 0;
+        let y = hasCell ? (box.y1 + box.y2) / 2 : 0;
+        // The viewport offsets its children by the scroll adjustments.
+        for (let actor = cell?.get_parent() ?? this._grid; actor !== this._scroll; actor = actor.get_parent()) {
+            x += actor.allocation.x1 + actor.translation_x;
+            y += actor.allocation.y1 + actor.translation_y;
+        }
+        const view = this._scroll.allocation;
+        x = Math.clamp(x - this._scroll.hadjustment.value, 0, Math.max(0, view.x2 - view.x1 - 1));
+        y = Math.clamp(y - this._scroll.vadjustment.value, 0, Math.max(0, view.y2 - view.y1 - 1));
+        for (let actor = this._scroll; actor !== this._actor; actor = actor.get_parent()) {
+            x += actor.allocation.x1 + actor.translation_x;
+            y += actor.allocation.y1 + actor.translation_y;
+        }
+        return [Math.round(x), Math.round(y)];
+    }
+
+    _openGridMenu([x, y], keyboard = false) {
+        if (this._terms.length || !this._canCloseGesture())
+            return false;
+        x = Math.round(x);
+        y = Math.round(y);
+        if (!Number.isFinite(x) || !Number.isFinite(y))
+            return false;
+        const monitor = Main.layoutManager.findMonitorForPoint(x, y);
+        if (!monitor || monitor.inFullscreen)
+            return false;
+        this._cancelHandleDrag(false);
+        this._touchClose.cancel();
+        if (!this._grid._menu) {
+            const menu = new PopupMenu.PopupMenu(this._gridMenuAnchor, 0, St.Side.TOP);
+            this._grid._menu = menu;
+            for (const name of ['andromeda-desktop-menu', 'andromeda-taskbar-menu', 'andromeda-drawer-menu'])
+                menu.actor.add_style_class_name(name);
+            addGroupedMenuShadow(menu);
+            menu.sortItem = new PopupMenu.PopupMenuItem('Sort by name');
+            menu.sortItem.connectObject('activate', () => this._sortGridByName(), this);
+            menu.addMenuItem(menu.sortItem);
+            const recent = new ItemSwitch('Show recent apps', this._settings.get_boolean('drawer-show-recent'));
+            setMenuItemIcon(recent, new Gio.ThemedIcon({name: 'preferences-system-time-symbolic'}));
+            this._settings.bind('drawer-show-recent', recent, 'state', Gio.SettingsBindFlags.DEFAULT);
+            recent.connect('destroy', () => Gio.Settings.unbind(recent, 'state'));
+            menu.addMenuItem(recent);
+            Main.uiGroup.add_child(menu.actor);
+            menu.actor.hide();
+            this._menuManager.addMenu(menu);
+            menu.connectObject('open-state-changed', (_menu, open) => {
+                if (open)
+                    this._menuButton = this._grid;
+                else if (this._menuButton === this._grid)
+                    this._menuButton = null;
+            }, this);
+        }
+        const menu = this._grid._menu;
+        menu.sortItem.setSensitive(!this._layoutSorted);
+        menu.actor[isLightShell()
+            ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-taskbar-light');
+        this._gridMenuAnchor.set_position(x, y);
+        menu.anchorMonitorIndex = monitor.index;
+        Main.uiGroup.set_child_above_sibling(menu.actor, this._actor);
+        menu.open();
+        if (keyboard)
+            menu.actor.navigate_focus(null, St.DirectionType.TAB_FORWARD, false);
+        return true;
+    }
+
+    _destroyGridMenu() {
+        const menu = this._grid._menu;
+        if (!menu)
+            return;
+        this._grid._menu = null;
+        menu.sortItem.disconnectObject(this);
+        menu.disconnectObject(this);
+        this._menuManager.removeMenu(menu);
+        destroyMenuAfterPaint(menu, this);
+    }
+
+    _sortGridByName() {
+        const {entries} = this._readLayout();
+        const names = new Map(this._apps.map(app => [app.get_id(), app.get_name()]));
+        const nameOf = id => names.get(id);
+        if (isSorted(entries, nameOf) || !this._writeLayout(sortByName(entries, nameOf)))
+            return;
+        this._queueRefresh();
+
+        this._sortSnackbar?.destroy();
+        this._sortUndo = {entries, installedIds: new Set(this._appSystem.get_installed().map(info => info.get_id()))};
+        const snackbar = new DesktopSnackbar('Apps are sorted by name', () => {
+            if (!this._sortUndo)
+                return;
+            const {entries: saved} = this._sortUndo;
+            const apps = this._visibleApps();
+            const restored = canPersistReconciledLayout(this._parentalControls.initialized, apps)
+                ? reconcile(saved, apps).entries : saved;
+            if (this._writeLayout(restored))
+                this._queueRefresh();
+        }, () => {
+            this._sortUndo = null;
+            const focus = global.stage.key_focus;
+            if (this.isOpen && focus && snackbar.contains(focus))
+                (this._terms.length ? this._entry : this._grid).grab_key_focus();
+        }, {persistent: true});
+        this._sortSnackbar = snackbar;
+        snackbar.connect('destroy', () => { this._sortSnackbar = null; });
+        snackbar.open(Main.layoutManager.getWorkAreaForMonitor(this._monitorIndex), this._themeContext.scale_factor);
+        Main.uiGroup.set_child_above_sibling(snackbar, this._actor);
     }
 
     _stopAnimation() {
@@ -1731,12 +2981,18 @@ export class AppDrawerFeature {
     }
 
     _queueLayout() {
-        if (!this.isOpen || this._gesture || this._layoutId)
+        if (!this.isOpen || this._gridDrag || this._layoutId || this._gesture && !this._sortUndo)
             return;
         this._layoutId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             this._layoutId = 0;
-            if (this.isOpen && !this._gesture)
-                this._position();
+            if (this.isOpen && !this._gridDrag) {
+                if (this._sortUndo) {
+                    const area = Main.layoutManager.getWorkAreaForMonitor(this._monitorIndex);
+                    this._sortSnackbar.reposition(area, this._themeContext.scale_factor);
+                }
+                if (!this._gesture)
+                    this._position();
+            }
             return GLib.SOURCE_REMOVE;
         });
     }
@@ -1751,8 +3007,8 @@ export class AppDrawerFeature {
             return;
         const area = Main.layoutManager.getWorkAreaForMonitor(this._monitorIndex);
         this._edge = taskbarEdge(this._settings);
-        this._side = this._edge !== 'bottom';
-        const bar = this._taskbar.getBarRect(this._monitorIndex);
+        const bar = this._taskbar?.getBarRect(this._monitorIndex);
+        this._side = !!bar && this._edge !== 'bottom';
         const bottom = monitor.y + monitor.height - 64 * scale;
         const columns = 6;
         if (this._columns !== columns) {
@@ -1760,20 +3016,16 @@ export class AppDrawerFeature {
             this._updateScrollSections();
         }
         const cellWidth = this._cellWidth(scale);
-        // A build cut short by motion leaves stale attachments; repair only the
-        // cells that are wrong so a plain reposition still touches nothing.
-        for (const [index, app] of this._apps.entries()) {
-            const button = this._appButtons.get(app.get_id());
+        // Update retained cells if the shell scale or column count changed.
+        for (const [index, entry] of this._gridEntries.entries()) {
+            const button = this._gridButton(entry);
             if (!button)
                 continue;
-            if (button.width !== cellWidth || button.height !== ROW_HEIGHT * scale)
-                button.set_size(cellWidth, ROW_HEIGHT * scale);
-            const meta = this._grid.layout_manager.get_child_meta(this._grid, button);
-            if (meta.left_attach !== index % columns)
-                meta.set_property('left-attach', index % columns);
-            if (meta.top_attach !== Math.floor(index / columns))
-                meta.set_property('top-attach', Math.floor(index / columns));
+            if (button.width !== cellWidth)
+                button.width = cellWidth;
+            this._attachGridButton(button, index);
         }
+        this._syncRecentRow();
         const width = Math.round((2 * SIDE_PADDING * scale) + columns * cellWidth);
         this._sideGeometry = this._side ? sideDrawerGeometry(monitor, area, bar, this._edge, width, scale) : null;
         const height = this._side ? this._sideGeometry.height : Math.max(0, Math.floor(Math.min(800 * scale,
@@ -1782,13 +3034,13 @@ export class AppDrawerFeature {
         this._entry.height = SEARCH_HEIGHT * scale;
         this._searchBox.height = SEARCH_HEIGHT * scale;
         this._sizeSearchBody(width, height, scale);
-        // App cell sizes and attachments are updated by _buildGrid, including
-        // scale changes. Positioning a retained sheet must not touch every cell.
         for (const [key, button] of this._resultRows) {
             if (key.startsWith('applications:'))
-                button.set_size(cellWidth, ROW_HEIGHT * scale);
+                button.width = cellWidth;
         }
-        const panelX = this._side ? this._sideGeometry.x : monitor.x + (monitor.width - width) / 2;
+        const panelX = this._side ? this._sideGeometry.x : bottomDrawerX(monitor, width,
+            this._edge !== 'bottom' || this._settings.get_boolean('taskbar-centered'),
+            this._panel.get_text_direction() === Clutter.TextDirection.RTL, scale);
         const panelY = this._side ? this._sideGeometry.y : bottom - height;
         this._sheetRect = {x: panelX, y: panelY, width, height};
         this._panel.set_size(width, height);
@@ -1798,13 +3050,9 @@ export class AppDrawerFeature {
         this._handle.set_position((width - 32 * scale) / 2, 16 * scale);
         this._handle.visible = !this._side;
         const scrimHeight = Math.clamp((bar?.y ?? monitor.y + monitor.height) - monitor.y, 0, monitor.height);
-        this._scrim.set_position(monitor.x, monitor.y);
-        this._scrim.set_size(monitor.width, scrimHeight);
-        if (this._side) {
-            const clip = this._sideGeometry.clip;
-            this._scrim.set_position(clip.x, clip.y);
-            this._scrim.set_size(clip.width, clip.height);
-        }
+        const clip = this._sideGeometry?.clip ?? {x: monitor.x, y: monitor.y, width: monitor.width, height: scrimHeight};
+        this._scrim.set_position(clip.x, clip.y);
+        this._scrim.set_size(clip.width, clip.height);
         this._setOpenProgress(this._openProgress);
         this._actor.set_size(global.stage.width, global.stage.height);
         this._sheetClip.set_size(global.stage.width, global.stage.height);
@@ -1835,6 +3083,8 @@ export class AppDrawerFeature {
         fade.fade_margins = new Clutter.Margin({top: SCROLL_FADE_HEIGHT * scale});
         this._body.set_size(width, bodyHeight);
         this._fastScroller.configure(width, bodyHeight, scale);
+        if (this._folderView)
+            this._sizeFolderPanel(this._folderView, scale);
     }
 
     _cancelSearch() {
@@ -1842,10 +3092,11 @@ export class AppDrawerFeature {
         this._cancellable?.cancel();
         this._cancellable = null;
         this._cancelWebSuggestions();
+        this._dictionary.cancel();
         if (this._searchTimeoutId)
             GLib.source_remove(this._searchTimeoutId);
         this._searchTimeoutId = 0;
-        this._searchPromise = null;
+        this._searchPromise = this._dictionarySearch = null;
     }
 
     _cancelWebSuggestions() {
@@ -1861,9 +3112,14 @@ export class AppDrawerFeature {
     _queryChanged() {
         const query = this._entry.get_text();
         const textChanged = query !== this._queryText;
+        const recentVisibilityChanged = Boolean(query) !== Boolean(this._queryText);
         this._queryText = query;
         this._cancelSearch();
+        if (textChanged)
+            this._dictionaryQueryEnabled = this._settings.get_boolean('drawer-dictionary');
         this._terms = query.trim().split(/\s+/).filter(Boolean);
+        if (recentVisibilityChanged && !this._searching && !this._terms.length)
+            this._syncRecentRow();
         if (Array.from(query.trim()).length < 2 ||
             !this._settings.get_boolean('drawer-web-suggestions'))
             this._webSuggestions = [];
@@ -1891,6 +3147,8 @@ export class AppDrawerFeature {
 
     _syncSearchState() {
         const searching = this._terms.length > 0;
+        if (searching && this._folderView)
+            this._closeFolder(false, false);
         const animate = !this._skipSearchTransition;
         this._skipSearchTransition = false;
         if (this.isOpen && this._searching === searching)
@@ -1991,9 +3249,9 @@ export class AppDrawerFeature {
                 row.actor.translation_y = -row.offset * progress;
             removed += section.height * progress;
         }
-        this._grid.opacity = Math.round(255 * gridAlpha);
-        this._grid.translation_y = this._searchHeight * (1 - progress);
-        this._fastScroller.opacity = this._grid.opacity;
+        this._recentSection.opacity = this._grid.opacity = Math.round(255 * gridAlpha);
+        this._recentSection.translation_y = this._grid.translation_y = this._searchHeight * (1 - progress);
+        this._fastScroller.opacity = this._folderView ? this._browse.opacity : this._grid.opacity;
     }
 
     _animateSearchState(changed) {
@@ -2002,6 +3260,7 @@ export class AppDrawerFeature {
             this._grid.visible = !searching;
             this._results.visible = searching;
             this._results.opacity = 255;
+            this._syncRecentRow();
             if (!searching)
                 this._clearResults();
             this._fastScroller.queueSync();
@@ -2029,6 +3288,8 @@ export class AppDrawerFeature {
         }
         if (!this._results.visible)
             this._results.opacity = 0;
+        if (!searching && !this._queryText)
+            this._syncRecentRow();
         this._grid.show();
         this._results.show();
         const duration = adjustAnimationTime(motionTime(300));
@@ -2086,14 +3347,32 @@ export class AppDrawerFeature {
                     console.warn(`Andromeda app drawer: ${provider.id}: ${error.message}`);
             }
         });
+        if (this._dictionaryQueryEnabled) {
+            const settingsSearch = searches[this._providers.findIndex(provider => provider.id === SETTINGS_ID)];
+            this._dictionarySearch = this._dictionary.search(this._queryText, settingsSearch,
+                () => this._matchApps().length || this._matchSettings().length,
+                () => {
+                    if (generation === this._generation)
+                        this._queueResultsRender();
+                });
+            searches.push(this._dictionarySearch);
+        }
         this._searchPromise = Promise.allSettled(searches);
     }
 
-    _refreshAppData(installed = this._appSystem.get_installed()) {
-        this._apps = installed
-            .filter(info => info.should_show() && this._parentalControls.shouldShowApp(info))
-            .map(info => this._appSystem.lookup_app(info.get_id())).filter(Boolean)
-            .sort(compareApps);
+    _shouldShowApp(info) {
+        return info?.should_show() && this._parentalControls.shouldShowApp(info);
+    }
+
+    _visibleApps(installed = this._appSystem.get_installed()) {
+        return installed
+            .filter(info => this._shouldShowApp(info))
+            .map(info => this._appSystem.lookup_app(info.get_id())).filter(Boolean);
+    }
+
+    _refreshAppData(installed) {
+        this._apps = this._visibleApps(installed).sort(compareApps);
+        this._appsById = new Map(this._apps.map(app => [app.get_id(), app]));
         this._indexApps();
     }
 
@@ -2316,9 +3595,13 @@ export class AppDrawerFeature {
             return row;
         const settings = this._settingsForSchema(entry.schema);
         const shell = entry.id === 'dark-theme-schedule' ? this._settingsForSchema('org.gnome.shell') : null;
-        const requirements = (entry.requires ?? []).map(requirement => requirement.split('='));
-        const sensitive = () => requirements.every(([key, value]) => value === undefined
-            ? this._settings.get_boolean(key) : this._settings.get_string(key) === value) &&
+        const requirements = (entry.requires ?? []).map(requirement => {
+            const negated = requirement.startsWith('!');
+            const [key, value] = (negated ? requirement.slice(1) : requirement).split('=');
+            return [key, value, negated];
+        });
+        const sensitive = () => requirements.every(([key, value, negated]) => value === undefined
+            ? this._settings.get_boolean(key) !== negated : this._settings.get_string(key) === value) &&
             (entry.key !== 'magic-pointer-enabled' || this._extension._compatibility?.magicAvailable !== false) &&
             !shell?.get_strv('enabled-extensions').includes('nightthemeswitcher@romainvigier.fr');
         const state = () => entry.values
@@ -2527,6 +3810,14 @@ export class AppDrawerFeature {
         this._renderedTerms = this._terms;
         const engine = this._searchEngine();
         this._appResults = this._matchApps();
+        const settingsMatches = this._matchSettings();
+        const definition = this._dictionary.resultFor(query, this._appResults.length || settingsMatches.length);
+        const dictionaryCard = definition && reuse('dictionary', query, () =>
+            new DrawerDictionaryCard(definition, (button, copy) => this._wireButton(button, copy, false),
+                () => this._enabled && this.isOpen && this._dictionaryQueryEnabled &&
+                    this._renderedGeneration === this._generation && this._renderedQuery === query));
+        if (dictionaryCard)
+            this._resultButtons.push(...dictionaryCard._drawerButtons);
         const apps = this._appResults.map(app => {
             const row = reuse(`applications:${app.get_id()}`, app.get_id(),
                 () => this._createAppButton(app, this._themeContext.scale_factor));
@@ -2541,7 +3832,7 @@ export class AppDrawerFeature {
         });
         const settingsProvider = providers.find(provider => provider.id === SETTINGS_ID) ?? {id: SETTINGS_ID};
         const renderProvider = provider => {
-            const result = provider.id === SETTINGS_ID ? {metas: this._matchSettings()}
+            const result = provider.id === SETTINGS_ID ? {metas: settingsMatches}
                 : this._providerResults.get(provider.id);
             if (!result?.metas.length)
                 return;
@@ -2668,7 +3959,7 @@ export class AppDrawerFeature {
             if (!used.has(key))
                 removeRow(key, row);
         }
-        this._syncResultSections(sections);
+        this._syncResultSections(sections, dictionaryCard);
         const focusRow = this._resultRows.get(focusKey);
         const focusButton = focusRow?._drawerButtons?.[focusIndex] ?? focusRow;
         if (focusButton?.can_focus && focusButton !== global.stage.key_focus)
@@ -2818,7 +4109,7 @@ export class AppDrawerFeature {
         return section;
     }
 
-    _syncResultSections(sections) {
+    _syncResultSections(sections, leadingRow) {
         const keys = new Set(sections.map(section => section.key));
         for (const [key, {header, group}] of this._resultSections) {
             if (!keys.has(key)) {
@@ -2827,11 +4118,14 @@ export class AppDrawerFeature {
                 this._resultSections.delete(key);
             }
         }
+        const offset = leadingRow ? 1 : 0;
+        if (leadingRow)
+            this._placeResultActor(this._results, leadingRow, 0);
         sections.forEach(({header, group}, index) => {
-            // The first header sits closer: its text is centered 40 below the pill.
-            this._syncResultClass(header, 'andromeda-drawer-section-first', index === 0);
-            this._placeResultActor(this._results, header, index * 2);
-            this._placeResultActor(this._results, group, index * 2 + 1);
+            // A header directly below the pill sits closer.
+            this._syncResultClass(header, 'andromeda-drawer-section-first', !leadingRow && index === 0);
+            this._placeResultActor(this._results, header, index * 2 + offset);
+            this._placeResultActor(this._results, group, index * 2 + offset + 1);
         });
     }
 
@@ -2921,27 +4215,32 @@ export class AppDrawerFeature {
                 }
             },
             'destroy', () => this._pressedResultButtons.delete(button),
-            'key-focus-in', () => this._scrollToButton(button, button === this._resultButtons?.[0]), button);
+            'key-focus-in', () => {
+                if (button !== this._moveFocusButton)
+                    this._scrollToButton(button, button === this._resultButtons?.[0]);
+            }, button);
     }
 
-    _buttonScrollBounds(button) {
+    _buttonScrollBounds(button, content = this._content) {
         // Use the stored allocations, even if relayout is pending.
         const box = button.allocation;
         let top = box.y1;
-        for (let parent = button.get_parent(); parent && parent !== this._content; parent = parent.get_parent())
+        for (let parent = button.get_parent(); parent && parent !== content; parent = parent.get_parent())
             top += parent.allocation.y1;
         return {top, bottom: top + box.y2 - box.y1};
     }
 
     _scrollToButton(button, showTitle = false) {
-        const {top, bottom} = this._buttonScrollBounds(button);
+        const view = this._folderView;
+        const inFolder = view?.grid.contains(button);
+        const {top, bottom} = this._buttonScrollBounds(button, inFolder ? view.viewport : this._content);
         // A button not allocated yet keeps Clutter's +/-Infinity box, so its height is NaN.
         if (!(bottom > top))
             return;
-        const adjustment = this._scroll.vadjustment;
+        const adjustment = (inFolder ? view.scroll : this._scroll).vadjustment;
         const {lower, upper, page_size: pageSize} = adjustment;
         // Keep the whole row in view when the viewport has no room for the fade beside it.
-        const fadeHeight = Math.min(SCROLL_FADE_HEIGHT * this._themeContext.scale_factor,
+        const fadeHeight = inFolder ? 0 : Math.min(SCROLL_FADE_HEIGHT * this._themeContext.scale_factor,
             Math.max(0, pageSize - (bottom - top)));
         const fadeLimit = Math.max(lower, top - fadeHeight);
         // The first row sits under its section title; show that too on focus.
@@ -2949,6 +4248,128 @@ export class AppDrawerFeature {
         this._wheelScroll.stop();
         adjustment.value = Math.clamp(Math.max(value, bottom - pageSize), lower,
             Math.min(fadeLimit, Math.max(lower, upper - pageSize)));
+    }
+
+    _adjacentSlot(from, key, count, columns, grid, wrap = false) {
+        if (key === Clutter.KEY_Up || key === Clutter.KEY_Down) {
+            const row = Math.floor(from / columns) + (key === Clutter.KEY_Up ? -1 : 1);
+            if (row < 0 || row * columns >= count)
+                return -1;
+            return Math.min(row * columns + from % columns, count - 1);
+        }
+        const rtl = grid.get_text_direction() === Clutter.TextDirection.RTL;
+        const to = from + ((key === Clutter.KEY_Right) !== rtl ? 1 : -1);
+        return to >= 0 && to < count && (wrap || Math.floor(to / columns) === Math.floor(from / columns)) ? to : -1;
+    }
+
+    _syncKeyboardLayout() {
+        const displayed = serializeLayout(this._gridEntries);
+        if (this._settings.get_string('drawer-layout') === displayed)
+            return;
+        // A settings edit can land before the refresh idle updates the cells.
+        const {entries} = this._readLayout();
+        if (serializeLayout(entries) !== displayed) {
+            this._syncGridButtons(entries);
+            this._syncOpenFolder();
+        }
+    }
+
+    _moveFocusedGridEntry(button, key, group) {
+        if (this._dragSource)
+            return;
+        this._syncKeyboardLayout();
+        const from = this._gridEntries.findIndex(entry => this._gridButton(entry) === button);
+        if (from < 0)
+            return;
+        const to = this._adjacentSlot(from, key, this._gridEntries.length, this._columns, this._grid, !group);
+        if (to < 0)
+            return;
+        if (group) {
+            if (!button.app)
+                return;
+            const target = this._gridEntries[to];
+            const folder = this._putInFolder(button.app.get_id(), target);
+            if (folder && !target.folder)
+                this._openFolder(folder);
+            else if (folder)
+                this._folderButtons.get(folder.folder).grab_key_focus();
+            return;
+        }
+        if (this._moveGridEntry(from, to))
+            this._queueMoveFocus(button);
+    }
+
+    _folderKeyEvent(view, event) {
+        const key = event.get_key_symbol();
+        const {CONTROL_MASK, SHIFT_MASK, MOD1_MASK, SUPER_MASK} = Clutter.ModifierType;
+        const modifiers = event.get_state() & (CONTROL_MASK | SHIFT_MASK | MOD1_MASK | SUPER_MASK);
+        const focus = global.stage.key_focus;
+        if (key === Clutter.KEY_Escape && !modifiers) {
+            if (view.editing) {
+                this._finishFolderRename(view, true);
+                view.panel.grab_key_focus();
+            } else {
+                this._closeFolder();
+            }
+            return Clutter.EVENT_STOP;
+        }
+        if (key === Clutter.KEY_Tab || key === Clutter.KEY_ISO_Left_Tab) {
+            const controls = [view.entry.clutter_text, ...view.buttons];
+            const backwards = key === Clutter.KEY_ISO_Left_Tab || modifiers & SHIFT_MASK;
+            const index = controls.indexOf(focus);
+            const next = index < 0 ? (backwards ? controls.length - 1 : 0) :
+                (index + (backwards ? -1 : 1) + controls.length) % controls.length;
+            controls[next].grab_key_focus();
+            return Clutter.EVENT_STOP;
+        }
+        if (view.editing)
+            return Clutter.EVENT_PROPAGATE;
+        const index = view.buttons.indexOf(focus);
+        if ([Clutter.KEY_Left, Clutter.KEY_Right, Clutter.KEY_Up, Clutter.KEY_Down].includes(key)) {
+            if (modifiers === (CONTROL_MASK | SHIFT_MASK) && index >= 0) {
+                this._syncKeyboardLayout();
+                if (this._folderView !== view || !view.buttons.includes(focus))
+                    return Clutter.EVENT_STOP;
+                const rtl = this._grid.get_text_direction() === Clutter.TextDirection.RTL;
+                const before = key === Clutter.KEY_Up || key === (rtl ? Clutter.KEY_Right : Clutter.KEY_Left);
+                const slot = this._gridEntries.findIndex(entry => entry.folder === view.id);
+                this._takeOutOfFolder(view.id, focus.app.get_id(), before ? slot : slot + 1);
+            } else if (!modifiers) {
+                const next = index < 0 ? 0 : this._adjacentSlot(index, key, view.buttons.length, view.columns, view.grid);
+                view.buttons[next]?.grab_key_focus();
+            }
+            return Clutter.EVENT_STOP;
+        }
+        if (index >= 0 && (key === Clutter.KEY_Menu || key === Clutter.KEY_F10 && modifiers === SHIFT_MASK)) {
+            focus.popupMenu(true);
+            return Clutter.EVENT_STOP;
+        }
+        if (index >= 0 && [Clutter.KEY_Return, Clutter.KEY_KP_Enter, Clutter.KEY_space].includes(key)) {
+            if (!(event.get_flags() & Clutter.EventFlags.FLAG_REPEATED))
+                focus._drawerActivate();
+            return Clutter.EVENT_STOP;
+        }
+        return Clutter.EVENT_PROPAGATE;
+    }
+
+    _queueMoveFocus(button) {
+        this._cancelMoveFocus();
+        // Shell can restore focus as soon as the drag grab ends. Reveal the
+        // button once the grid has laid out its new attachment.
+        this._moveFocusButton = button;
+        this._moveFocusId = global.stage.connect('after-update', () => {
+            this._cancelMoveFocus();
+            if (global.stage.key_focus === button)
+                this._scrollToButton(button);
+        });
+        global.stage.queue_redraw();
+    }
+
+    _cancelMoveFocus() {
+        if (this._moveFocusId)
+            global.stage.disconnect(this._moveFocusId);
+        this._moveFocusButton = null;
+        this._moveFocusId = 0;
     }
 
     _firstSearchResult() {
@@ -2962,7 +4383,9 @@ export class AppDrawerFeature {
         if (!this._enabled || !this.isOpen || this._terms.length && this._renderedGeneration !== this._generation)
             return;
         const first = this._terms.length ? this._firstSearchResult() : this._gridButtons[0];
-        if (first || !this._terms.length) {
+        const waitForDefinition = this._dictionaryQueryEnabled && parseDictionaryQuery(this._queryText)?.explicit &&
+            (!first || first !== this._resultRows.get('dictionary'));
+        if (first && !waitForDefinition || !this._terms.length) {
             first?._drawerActivate();
             return;
         }
@@ -2972,8 +4395,23 @@ export class AppDrawerFeature {
             this._searchTimeoutId = 0;
             this._startSearch();
         }
+        const current = () => this._enabled && this.isOpen && generation === this._generation;
+        if (waitForDefinition) {
+            await this._dictionarySearch;
+            if (!current())
+                return;
+            if (this._resultsRenderId)
+                this._flushResults();
+            if (this._resultsPending && this._dictionary.resultFor(this._queryText, false))
+                return;
+            const card = this._resultRows.get('dictionary');
+            if (card) {
+                card._drawerActivate();
+                return;
+            }
+        }
         await this._searchPromise;
-        if (this._enabled && this.isOpen && generation === this._generation) {
+        if (current()) {
             if (this._resultsRenderId)
                 this._flushResults();
             if (this._renderedGeneration === generation)
@@ -2983,6 +4421,8 @@ export class AppDrawerFeature {
 
     _capturedEvent(event) {
         // Captured events start at the stage, the modal grab actor.
+        if (this._dragSource)
+            return Clutter.EVENT_PROPAGATE;
         const type = event.type();
         if (this._barTouch && (type === Clutter.EventType.TOUCH_END || type === Clutter.EventType.TOUCH_CANCEL) &&
             this._barTouch.slot === event.get_event_sequence().get_slot() &&
@@ -3000,11 +4440,22 @@ export class AppDrawerFeature {
         }
         if (!this.isOpen || this._menuButton)
             return Clutter.EVENT_PROPAGATE;
-        if (type === Clutter.EventType.SCROLL)
+        const folder = this._folderView;
+        if (type === Clutter.EventType.SCROLL) {
+            if (folder) {
+                const actor = global.stage.get_event_actor(event);
+                return actor && folder.panel.contains(actor) ? Clutter.EVENT_PROPAGATE : Clutter.EVENT_STOP;
+            }
             return this.handleScroll(event);
+        }
         if (type === Clutter.EventType.BUTTON_PRESS || type === Clutter.EventType.TOUCH_BEGIN) {
             const actor = global.stage.get_event_actor(event);
             if (actor) {
+                if (this._sortSnackbar?.contains(actor)) {
+                    if (folder)
+                        this._closeFolder();
+                    return Clutter.EVENT_PROPAGATE;
+                }
                 const inputPanel = global.compositor.get_input_panel_group();
                 if (inputPanel.contains(actor))
                     return Clutter.EVENT_PROPAGATE;
@@ -3016,6 +4467,14 @@ export class AppDrawerFeature {
                     if (source && inputPanel.contains(source))
                         return Clutter.EVENT_PROPAGATE;
                 }
+            }
+            if (folder) {
+                if (actor && folder.panel.contains(actor))
+                    return Clutter.EVENT_PROPAGATE;
+                this._closeFolder();
+                return Clutter.EVENT_STOP;
+            }
+            if (actor) {
                 if (this._taskbar.getPreviewsActor()?.contains(actor)) {
                     this.close();
                     return Clutter.EVENT_PROPAGATE;
@@ -3070,6 +4529,8 @@ export class AppDrawerFeature {
         }
         if (type !== Clutter.EventType.KEY_PRESS)
             return Clutter.EVENT_PROPAGATE;
+        if (folder)
+            return this._folderKeyEvent(folder, event);
         const key = event.get_key_symbol();
         if (key === Clutter.KEY_Escape && !(event.get_state() & (Clutter.ModifierType.SHIFT_MASK |
             Clutter.ModifierType.CONTROL_MASK | Clutter.ModifierType.MOD1_MASK | Clutter.ModifierType.SUPER_MASK))) {
@@ -3087,13 +4548,31 @@ export class AppDrawerFeature {
         const secondary = this._clearIcon.visible ? this._clearIcon : null;
         const inEntry = !inSecondary && (focus === this._entry || focus && this._entry.contains(focus));
         const currentResults = this._renderedGeneration === this._generation;
-        const buttons = this._terms.length ? (currentResults ? this._resultButtons : []) : this._gridButtons;
+        const recent = this._recentSection.visible ? this._recentButtons : [];
+        const buttons = this._terms.length ? (currentResults ? this._resultButtons : []) :
+            [...recent, ...this._gridButtons];
         const index = buttons.indexOf(focus);
-        if (index >= 0 && buttons[index].popupMenu && (key === Clutter.KEY_Menu ||
-            key === Clutter.KEY_F10 && event.get_state() & Clutter.ModifierType.SHIFT_MASK)) {
-            buttons[index].popupMenu(true);
-            return Clutter.EVENT_STOP;
+        if (key === Clutter.KEY_Menu || key === Clutter.KEY_F10 && event.get_state() & Clutter.ModifierType.SHIFT_MASK) {
+            if (focus === this._grid && !this._terms.length) {
+                this._openGridMenu(this._gridMenuKeyboardAnchor(), true);
+                return Clutter.EVENT_STOP;
+            }
+            if (buttons[index]?.popupMenu) {
+                const button = buttons[index];
+                if (!this._terms.length) {
+                    const [x, y] = this._gridMenuKeyboardAnchor(button);
+                    if (!Number.isFinite(x) || !Number.isFinite(y) ||
+                        Main.layoutManager.findMonitorForPoint(x, y)?.inFullscreen)
+                        return Clutter.EVENT_STOP;
+                }
+                button.popupMenu(true);
+                return Clutter.EVENT_STOP;
+            }
         }
+        const snackbar = this._sortUndo && this._sortSnackbar.visible ? this._sortSnackbar : null;
+        const tab = key === Clutter.KEY_Tab || key === Clutter.KEY_ISO_Left_Tab;
+        if (!tab && focus && snackbar?.contains(focus))
+            return Clutter.EVENT_PROPAGATE;
         if ([Clutter.KEY_Return, Clutter.KEY_KP_Enter].includes(key)) {
             if (inClear) {
                 this._entry.grab_key_focus();
@@ -3107,9 +4586,16 @@ export class AppDrawerFeature {
         }
         if (key === Clutter.KEY_space && this._terms.length && !currentResults && focus && this._results.contains(focus))
             return Clutter.EVENT_STOP;
-        if (key === Clutter.KEY_space && index >= 0 && buttons[index] === this._resultRows.get('launch:andromeda-settings')) {
+        if (key === Clutter.KEY_space && buttons[index]?.folderId) {
             if (!(event.get_flags() & Clutter.EventFlags.FLAG_REPEATED))
                 buttons[index]._drawerActivate();
+            return Clutter.EVENT_STOP;
+        }
+        if (key === Clutter.KEY_space && index >= 0 &&
+            (focus === this._resultRows.get('launch:andromeda-settings') ||
+                this._resultRows.get('dictionary')?._drawerButtons.includes(focus))) {
+            if (!(event.get_flags() & Clutter.EventFlags.FLAG_REPEATED))
+                focus._drawerActivate();
             return Clutter.EVENT_STOP;
         }
         if (key === Clutter.KEY_space && (buttons[index]?._drawerToggle || buttons[index]?._drawerChoice)) {
@@ -3121,41 +4607,63 @@ export class AppDrawerFeature {
             }
             return Clutter.EVENT_STOP;
         }
-        if ([Clutter.KEY_Tab, Clutter.KEY_ISO_Left_Tab].includes(key)) {
+        if (tab) {
             const backwards = key === Clutter.KEY_ISO_Left_Tab ||
                 event.get_state() & Clutter.ModifierType.SHIFT_MASK;
-            if (inEntry) {
-                (backwards ? buttons.at(-1) : secondary ?? buttons[0])?.grab_key_focus();
-            } else if (inSecondary) {
-                (backwards ? this._entry : buttons[0])?.grab_key_focus();
+            const grid = !this._terms.length ? this._grid : null;
+            const actions = snackbar?.get_children().filter(actor => actor.can_focus) ?? [];
+            const controls = [this._entry, secondary, ...buttons, grid, ...actions].filter(Boolean);
+            const current = controls.indexOf(inEntry ? this._entry : focus);
+            if (current < 0) {
+                const fallback = backwards ? secondary : buttons[0] ?? grid;
+                (fallback ?? this._entry).grab_key_focus();
             } else {
-                const next = index + (backwards ? -1 : 1);
-                if (next < 0 && secondary)
-                    secondary.grab_key_focus();
-                else if (next < 0 || next >= buttons.length)
-                    this._entry.grab_key_focus();
-                else
-                    buttons[next].grab_key_focus();
+                const next = current + (backwards ? -1 : 1);
+                controls[(next + controls.length) % controls.length].grab_key_focus();
             }
             return Clutter.EVENT_STOP;
         }
         const arrows = [Clutter.KEY_Left, Clutter.KEY_Right, Clutter.KEY_Up, Clutter.KEY_Down];
+        if (arrows.includes(key)) {
+            const {CONTROL_MASK, SHIFT_MASK, MOD1_MASK, SUPER_MASK} = Clutter.ModifierType;
+            const modifiers = event.get_state() & (CONTROL_MASK | SHIFT_MASK | MOD1_MASK | SUPER_MASK);
+            if (modifiers & CONTROL_MASK) {
+                const group = modifiers === (CONTROL_MASK | SHIFT_MASK);
+                if ((modifiers === CONTROL_MASK || group) && !this._terms.length && this._gridButtons.includes(focus)) {
+                    this._moveFocusedGridEntry(focus, key, group);
+                    return Clutter.EVENT_STOP;
+                }
+                return Clutter.EVENT_PROPAGATE;
+            }
+        }
         if (arrows.includes(key) && (!inEntry || key === Clutter.KEY_Up || key === Clutter.KEY_Down)) {
             let next;
-            if (inEntry)
+            if (inEntry || focus === this._grid)
                 next = key === Clutter.KEY_Up ? -1 : 0;
             else {
-                const step = !this._terms.length && [Clutter.KEY_Up, Clutter.KEY_Down].includes(key) ? this._columns : 1;
+                const vertical = !this._terms.length && [Clutter.KEY_Up, Clutter.KEY_Down].includes(key);
+                const step = vertical ? this._columns : 1;
                 const backwards = [Clutter.KEY_Left, Clutter.KEY_Up].includes(key);
                 const rtl = this._grid.get_text_direction() === Clutter.TextDirection.RTL;
                 const direction = rtl && [Clutter.KEY_Left, Clutter.KEY_Right].includes(key) ? -1 : 1;
                 next = index + (backwards ? -step : step) * direction;
-                if (this._terms.length && index < this._appResults.length && key === Clutter.KEY_Down)
-                    next = this._appResults.length < buttons.length ? this._appResults.length : index;
-                else if (this._terms.length && index < this._appResults.length && key === Clutter.KEY_Up)
-                    next = -1;
+                if (vertical && index >= 0 && index < recent.length)
+                    next = key === Clutter.KEY_Up ? -1 : recent.length + index;
+                else if (vertical && recent.length && key === Clutter.KEY_Up &&
+                    index >= recent.length && index < recent.length + this._columns)
+                    next = Math.min(index - recent.length, recent.length - 1);
+                else if (this._terms.length) {
+                    const appStart = buttons.indexOf(this._resultSections.get('applications')?.group.first_child);
+                    const appEnd = appStart + this._appResults.length;
+                    if (appStart >= 0 && index >= appStart && index < appEnd) {
+                        if (key === Clutter.KEY_Down)
+                            next = appEnd < buttons.length ? appEnd : index;
+                        else if (key === Clutter.KEY_Up)
+                            next = appStart - 1;
+                    }
+                }
             }
-            if (next < 0 && (inEntry || key === Clutter.KEY_Up))
+            if (next < 0 && key === Clutter.KEY_Up)
                 this._entry.grab_key_focus();
             else
                 buttons[Math.clamp(next, 0, buttons.length - 1)]?.grab_key_focus();
@@ -3195,6 +4703,9 @@ export class AppDrawerFeature {
 
     disable() {
         this._enabled = false;
+        if (this._gridDragMonitor)
+            DND.removeDragMonitor(this._gridDragMonitor);
+        this._gridDragMonitor = null;
         this._desktopEntryCancellable?.cancel();
         this._desktopEntryCancellable = null;
         this._trashCancellable?.cancel();
@@ -3203,7 +4714,11 @@ export class AppDrawerFeature {
         this._trashRequest = null;
         this._touchClose?.disable();
         this._touchClose = null;
+        this._dragSource?.cancelDrag();
         this.close(false);
+        this._destroyClosingFolder();
+        this._sortSnackbar?.destroy();
+        this._destroyGridMenu();
         if (this._searchPrewarmId)
             GLib.source_remove(this._searchPrewarmId);
         this._searchPrewarmId = 0;
@@ -3220,8 +4735,12 @@ export class AppDrawerFeature {
         this._webSuggestionsClient.destroy();
         this._webSuggestionsClient = null;
         this._webSuggestions = [];
+        this._dictionary.destroy();
+        this._dictionary = null;
         this._settings.disconnectObject(this);
         for (const button of this._appButtons.values())
+            button.cancelDrag();
+        for (const button of this._recentButtons)
             button.cancelDrag();
         for (const row of this._resultButtons)
             row.cancelDrag?.();
@@ -3252,30 +4771,41 @@ export class AppDrawerFeature {
         this._themeContext.disconnectObject(this);
         disconnectShellStyle(this);
         this._appSystem.disconnectObject(this);
+        this._appSystem.disconnectObject(this._recentRow);
+        this._activeRecentApps = null;
         this._searchSettings.disconnectObject(this);
         this._parentalControls.disconnectObject(this);
         this._entry.clutter_text.disconnectObject(this);
         this._clearIcon.disconnectObject(this);
         this._handleBand.disconnectObject(this);
+        this._panel.disconnectObject(this);
         this._actor.disconnectObject(this);
         this._wheelScroll.destroy();
         this._wheelScroll = null;
         this._fastScroller.destroy();
         this._actor.destroy();
+        this._retiredGridDragSource = null;
+        this._scrim.destroy();
+        this._scrim = null;
         this._surface = null;
         flushPendingMenus(this);
         this._menuManager = null;
+        this._gridMenuAnchor = null;
         this._handle = this._handleBand = this._panelContent = null;
         this._sheetClip = this._sheetMotion = this._body = this._searchBox = this._searchGap = null;
         this._clearIcon = this._fastScroller = null;
-        this._actor = this._scrim = this._panel = this._entry = this._grid = this._results = this._scroll = null;
+        this._actor = this._panel = this._entry = this._grid = this._results = this._scroll = null;
         this._gridButtons = this._resultButtons = this._apps = this._appResults = this._providers = null;
+        this._gridEntries = null;
+        this._browse = this._recentSection = this._recentRow = this._recentDivider = this._recentButtons = null;
+        this._appsById.clear();
         this._providerResults.clear();
         this._resultRows.clear();
         this._resultSections.clear();
         this._foreignSettings.clear();
         this._searchLayout = [];
         this._appButtons.clear();
+        this._folderButtons.clear();
         this._content = this._controls = this._source = null;
     }
 }

@@ -108,7 +108,7 @@ class TaskbarPreviews extends St.BoxLayout {
         const side = button._bar._side;
         const flow = side ? 'translation_y' : 'translation_x';
         const wasVisible = this.visible;
-        const previous = wasVisible && this._app !== button.app ? {
+        const previous = wasVisible && this._button !== button ? {
             center: this._geometry.center + this[flow],
             width: this._geometry.width * this.scale_x,
             height: this._geometry.height * this.scale_y,
@@ -402,7 +402,7 @@ class TaskbarPreviews extends St.BoxLayout {
         }
         this.set_size(width, height);
         this.set_position(left, top);
-        this._geometry = {center: bar._side ? top + height / 2 : left + width / 2, width, height};
+        this._geometry = {center: bar._side ? top + height / 2 : left + width / 2, top, width, height};
         if (this._pinned && focusedWindow) {
             const target = this._cards.find(card => card._previewWindow === focusedWindow) ??
                 this._cards[Math.min(focusedIndex, this._cards.length - 1)];
@@ -490,14 +490,16 @@ class TaskbarPreviews extends St.BoxLayout {
             else
                 this.dismiss();
         }, card);
-        window.connectObject('notify::title', () => {
-            title.text = window.title || (this._button.appName ?? this._button.accessible_name);
-            focus.accessible_name = title.text;
-            if (panning) {
-                stopPan();
-                syncPan();
-            }
-        }, card);
+        if (window !== this._button._window) {
+            window.connectObject('notify::title', () => {
+                title.text = window.title || (this._button.appName ?? this._button.accessible_name);
+                focus.accessible_name = title.text;
+                if (panning) {
+                    stopPan();
+                    syncPan();
+                }
+            }, card);
+        }
         card.add_child(focus);
         // Anchor the close overlay to the plate without nesting buttons.
         const overlay = container(new St.Widget({layout_manager: new Clutter.BinLayout(),

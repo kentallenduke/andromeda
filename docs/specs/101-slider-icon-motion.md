@@ -166,3 +166,57 @@ unknown names stay pass-through.
 - Session modes and the sun's settle check were restated above (wording only; behavior unchanged).
 - Known and unchanged: with both Quick Settings and Status Icons off, nothing holds
   `acquireOutputIcons`, so the OSD can't tell headphones from speakers (true before this spec too).
+
+## Rev 3: DDC brightness slider (user report, 2026-11-30)
+
+Bug: on a desktop with an external monitor the brightness icon in Quick Settings didn't move.
+Spec 99's `DdcBrightnessItem` replaces the stock brightness slider there, and Rev 0 installs the
+B2 sun only on `quickSettings._brightness.quickSettingsItems[0]`.
+
+- The DDC brightness slider's icon is the same B2 sun as the stock slider, driven by its main
+  slider (`value / maximum_value`), with the same snap rules. Its per-monitor rows still have no icon.
+- The OSD is unchanged (DDC has no brightness-key OSD).
+- Unit test or probe (`ddcBrightness`): the DDC item gets the glyph and its level follows the slider.
+
+## Rev 4: Headphones H5 "Bass punch" (user pick, 2026-11-30)
+
+User idea: the headphone thump should get more aggressive the louder the volume is, and still thump
+when the volume goes down, more softly as it gets quieter. The user reviewed four clips (H1 as shipped,
+H4 scaled thump, H5 bass punch, H6 punch and rattle) and picked **H5**. The reference is
+`docs/specs/101-headphone-thump-reference.html` (`CONCEPTS` entry `H5`, with `stepped()`,
+`zetaOf`, `W`, `peakGain`, `springKick`, `springStep`, `flexed` and `squared`). It replaces Rev 1's
+thump only; the shapes, the mute slash, the threshold and Rev 2's level stay.
+
+- **Steps go both ways.** Keep `em`. If not muted and the level is at least 0.005: when
+  `level − em ≥ 0.055` **or** `level − em ≤ −0.055` (same rounding allowance as now), fire a thump and
+  set `em = level`. Muted or below 0.005: set `em = level`, no thump. Falls no longer just lower `em`.
+- **Strength follows the level:** `strength(level) = 0.015 + 0.2 · level²` (the fraction the icon
+  widens at the peak; 2% at 10%, 6.5% at 50%, 21.5% at 100%). The level is the one the step fired at.
+- **Spring, not a fixed pulse.** One value `f` (flex) with velocity, rest 0. Per substep (≤ 4 ms,
+  semi-implicit Euler as `SunMotion` does it: `vel += (−ω²·f − 2ζω·vel)·h; f += vel·h`):
+  - `ω = 34 / timeScale` rad/s (about 5.4 Hz), with `timeScale = adjustTime(1000) / 1000` as the sun.
+  - `ζ = lerp(0.8, 0.28, level)` from the current target level: one soft swell when quiet, a hit that
+    rebounds once or twice when loud.
+  - A thump adds `strength · ω / G(ζ)` to the velocity, with
+    `G(ζ) = exp(−ζ/√(1−ζ²) · atan2(√(1−ζ²), ζ))`, so a thump from rest peaks at `strength`.
+    Thumps add to whatever motion is running, so quick key presses stack.
+  - Clamp `f` to −0.15…0.35; at a bound, zero any velocity pushing past it.
+  - Settled when `|f| < 1e-4` and `|vel| < 1e-3`: set both to 0 and stop (no timeline while still).
+- **Draw:** scale the whole headphone or headset about (8, 9) by `x = 1 + f`, `y = 1 − 0.45·f`, then
+  the mute slash exactly as Rev 1. At `f = 0` the frame is the Adwaita rest frame.
+- **Room to flex.** At `f = 0.35` the icon is about 1.5 grid units wider than the 16 box on each side,
+  so the drawing area may not stop at the icon. `SliderGlyph` keeps its preferred size from the icon
+  (layout unchanged), but allocates the drawing area `ceil(icon_size / 4)` logical px larger on every
+  side (× `scale_factor`), centered on the icon box. `_paint` already centers the 16 box in the
+  surface. No negative margins (AGENTS.md); do it in the widget's allocation, and the area stays
+  non-reactive. Check that nothing above the glyph clips it in QS (`_iconButton`) or the OSD.
+- **Animations off / reduced motion:** no thump (snap, as now).
+- **Checks** (`tools/slider-icon-motion-test.js`, replacing Rev 1's thump assertions):
+  - Thump fires at +0.055 **and** −0.055; not while muted; not below the threshold.
+  - From rest, the peak `f` of one thump is within 5% of `strength(level)` at levels 0.1, 0.5 and 1.
+  - At level 0.1 the motion has no undershoot below −0.005; at level 1 it undershoots (rebounds).
+  - Ten thumps 30 ms apart at level 1 never take `f` past 0.35, and the motion settles and
+    `advance` returns false within 1.5 s of the last one.
+  - The rest frame still matches Adwaita; RTL mirrors.
+  - Probe: the existing slider-icon step still passes at scale 1, 1.667 and 2; save a QS and an OSD
+    shot mid-thump at 100% to check nothing clips the icon.

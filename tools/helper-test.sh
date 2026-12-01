@@ -152,6 +152,7 @@ with tempfile.TemporaryDirectory(prefix='andromeda-helper-test-') as temporary:
 
     destination = temporary / 'installed'
     live = temporary / 'installed-greeter-live'
+    users = temporary / 'installed-greeter-users'
     flags = ['--dest', destination, '--no-dconf', '--no-greeter']
     browser_dest = temporary / 'browser-installed'
     browser_flags = ['--dest', browser_dest, '--no-dconf', '--no-greeter']
@@ -259,6 +260,88 @@ with tempfile.TemporaryDirectory(prefix='andromeda-helper-test-') as temporary:
     command(helper, 'configure', 'hide-volume=false', *flags, '--source', source, 'clock-left=false')
     assert live.is_dir() and live.stat().st_uid == os.getuid()
     assert stat.S_IMODE(live.stat().st_mode) == 0o755
+    assert stat.S_IMODE(users.stat().st_mode) == 0o755
+    assert not (live / 'greeter-users').exists()
+    user_fixture = temporary / 'user-storage'
+    login_defs = temporary / 'login.defs'
+    accounts = [SimpleNamespace(pw_uid=uid, pw_gid=gid) for uid, gid in
+                [(1000, 1234), (1500, 2345), (2000, 3456), (999, 4567), (2001, 5678)]]
+    write(login_defs, 'UID_MIN 1000 # ordinary accounts\nUID_MAX 2000\nSYS_UID_MAX 999\n')
+    user_fixture.mkdir()
+    stale = user_fixture / '1999'
+    write(stale / 'cover.jpg', 'stale cover')
+    protected = temporary / 'external-user-storage'
+    write(protected / 'state', 'keep external data')
+    (user_fixture / '1998').symlink_to(protected, target_is_directory=True)
+    unsafe = user_fixture / '1997'
+    unsafe.mkdir()
+    (unsafe / 'state').symlink_to(protected / 'state')
+    os.mkfifo(unsafe / 'fifo')
+    write(unsafe / 'nested/keep', 'remove nested data')
+    (unsafe / 'nested/link').symlink_to(protected, target_is_directory=True)
+    write(user_fixture / '999/state', 'account still exists')
+    nss_only = user_fixture / '1996'
+    write(nss_only / 'state', 'non-enumerable NSS account')
+    denied = user_fixture / '1995'
+    denied.mkdir()
+    os.mkfifo(denied / 'fifo')
+    stale_link = user_fixture / '.stale-1994-0123456789abcdef'
+    stale_link.symlink_to(protected, target_is_directory=True)
+    lookalikes = ['.stale-01995-0123456789abcdef', '.stale-1995-0123456789abcde',
+                  '.stale-1995-0123456789abcdeF', '.stale-1995-0123456789abcdef-extra']
+    for name in lookalikes:
+        write(user_fixture / name / 'state', 'keep unrelated data')
+    ownership = {}
+    rmtree = admin.shutil.rmtree
+    listdir = admin.os.listdir
+    fail_cleanup = True
+
+    def remove_stale(path, **kwargs):
+        if fail_cleanup and re.fullmatch(r'\.stale-1995-[0-9a-f]{16}', str(path)):
+            raise PermissionError('simulated stale cleanup failure')
+        return rmtree(path, **kwargs)
+
+    remove_stale.avoids_symlink_attacks = rmtree.avoids_symlink_attacks
+
+    def record_fchown(fd, uid, gid):
+        ownership[Path(os.readlink(f'/proc/self/fd/{fd}'))] = (uid, gid)
+
+    open_test_path = admin.open_directory_path
+    with patch.object(admin, 'LOGIN_DEFS', login_defs), patch.object(admin.pwd, 'getpwall', return_value=accounts), \
+            patch.object(admin.pwd, 'getpwuid', side_effect={1996: accounts[0]}.__getitem__) as lookup, \
+            patch.object(admin, 'open_directory_path',
+                         side_effect=lambda path, **kw: open_test_path(path, test_mode=True)), \
+            patch.object(admin.os, 'fchown', side_effect=record_fchown), \
+            patch.object(admin.os, 'listdir', side_effect=lambda fd: sorted(listdir(fd))), \
+            patch.object(admin.shutil, 'rmtree', remove_stale), patch('sys.stderr', io.StringIO()) as diagnostic:
+        admin.prepare_user_directories(user_fixture, False)
+        assert ownership == {user_fixture: (0, 0), user_fixture / '1000': (1000, 1234),
+                             user_fixture / '1500': (1500, 2345), user_fixture / '2000': (2000, 3456)}
+        assert all(stat.S_IMODE(path.stat().st_mode) == 0o755 for path in ownership)
+        assert not (user_fixture / '2001').exists() and not stale.exists()
+        assert (user_fixture / '999/state').read_text() == 'account still exists'
+        assert (user_fixture / '1998').is_symlink() and not unsafe.exists()
+        assert not list(user_fixture.glob('.stale-1997-*'))
+        assert not denied.exists() and len(list(user_fixture.glob('.stale-1995-*/fifo'))) == 1
+        assert 'simulated stale cleanup failure' in diagnostic.getvalue()
+        assert nss_only.is_dir() and [call.args[0] for call in lookup.call_args_list] == list(range(1995, 2000))
+        fail_cleanup = False
+        admin.prepare_user_directories(user_fixture, False)
+        assert not list(user_fixture.glob('.stale-1995-*/fifo'))
+        assert stale_link.is_symlink() and all((user_fixture / name / 'state').is_file() for name in lookalikes)
+        assert (protected / 'state').read_text() == 'keep external data'
+        (user_fixture / '1500').rmdir()
+        (user_fixture / '1500').symlink_to(protected, target_is_directory=True)
+        try:
+            admin.prepare_user_directories(user_fixture, False)
+        except OSError:
+            pass
+        else:
+            raise AssertionError('a linked account directory was accepted')
+        assert (user_fixture / '1500').is_symlink() and protected not in ownership
+    with patch.object(admin, 'LOGIN_DEFS', temporary / 'no-login-defs'):
+        assert admin.human_uid_range() == (1000, 60000)
+    print('PASS: per-user greeter directories use the configured UID range, owner and mode, and prune without following links')
     write(live / 'state', 'keep live exports across configure')
     assert not (destination / 'stale.txt').exists()
     info = json.loads(command(helper, 'status', '--json', *flags).stdout)
@@ -1520,6 +1603,7 @@ theme.add_search_path(`${this.path}/missing-icons`);
                       '/org/gnome/shell/disabled-extensions\n')
     packaged_assets = temporary / 'packaged-system/share/andromeda/greeter'
     packaged_live = temporary / 'var-lib-andromeda/greeter'
+    packaged_users = packaged_live.with_name('greeter-users')
     (destination / admin.COPY_MARKER).unlink()  # Model a package-owned tree.
     schema_inode = (destination / 'schemas/gschemas.compiled').stat().st_ino
     packaged_paths = json.dumps({'extension': str(destination)})
@@ -1597,12 +1681,15 @@ theme.add_search_path(`${this.path}/missing-icons`);
         print('PASS: uninstall and purge remove empty checkout assets parents and preserve packaged, nonempty, linked, or skipped parents')
 
     open_directory_path = admin.open_directory_path
+    prepare_user_directories = admin.prepare_user_directories
     staged_browser_paths = admin.browser_paths(temporary / 'packaged-browser', True)
     with patch.multiple(admin, PATHS={'extension': str(destination)}, DEST=destination,
                            WIFI_DIRECT_DROP_IN=temporary / 'NetworkManager/50-andromeda-quickshare.conf',
                            DCONF=packaged_dconf, DCONF_LOCKS=packaged_locks,
                            DCONF_PROFILE_PATH=packaged_profile, DCONF_PROFILE_PATHS=profile_paths,
                            GREETER_ASSETS=packaged_assets, GREETER_LIVE=packaged_live, GDM_STATE=temporary / 'gdm-state',
+                           GREETER_USERS=packaged_users,
+                           prepare_user_directories=lambda path, _: prepare_user_directories(path, True),
                            GREETER_MONITORS=packaged_live.with_name('greeter-monitors'),
                            GREETER_OPERATION_LOCK=temporary / 'packaged-greeter.lock',
                            PLYMOUTH_THEMES=temporary / 'packaged-plymouth-themes',
@@ -1710,9 +1797,12 @@ theme.add_search_path(`${this.path}/missing-icons`);
                 patch.object(admin.os, 'getuid', return_value=0), \
                 patch.object(admin.pwd, 'getpwuid', side_effect={0: root_user}.__getitem__) as caller, \
                 patch.object(admin, 'run_command') as run:
+            expired = packaged_users / '420071'
+            write(expired / 'cover.jpg', 'stale export')
             with patch.object(admin, 'prepare_login_settings') as prepare, patch('sys.stderr', io.StringIO()) as output:
                 assert admin.main(['refresh-login']) == 0
-            caller.assert_called_once_with(live_owner)
+            assert not expired.exists()
+            assert [call.args[0] for call in caller.call_args_list] == [420071, live_owner]
             prepare.assert_not_called()
             run.assert_not_called()
             diagnostic = output.getvalue().splitlines()
@@ -2602,7 +2692,9 @@ print(JSON.stringify([GREETER_ROLES, GREETER_OPTIONAL_ROLES, JSON.parse(ARGV[1])
                 '/usr/libexec/andromeda/andromeda-wifi-direct-access'
             assert access.findtext("./annotate[@key='org.freedesktop.policykit.exec.argv1']") == verb
             assert access.findtext('message').lower().startswith({'grant': 'allow fast quick share', 'revoke': 'revoke permission'}[verb])
+    (users / 'dangling-link').symlink_to(protected, target_is_directory=True)
     command(helper, 'remove', *flags)
+    assert not users.exists() and (protected / 'state').read_text() == 'keep external data'
     assert not destination.exists() and not live.exists()
     clean_staging(temporary)
     print('PASS: saved defaults, enabled-extensions merge, polkit policy and temporary uninstall')

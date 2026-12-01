@@ -1,8 +1,9 @@
 #!/bin/bash
 # Display-free JS suite. Helper modules are invoked by their owning tests.
 # No D-Bus/nested/probe tests. Includes settings-index-test.js, system-settings-test.js and
-# status-icon-gaps-test.js and fullscreen-front-test.js.
-# uninstall-test.sh isolates HOME. The glob includes slider-icon-motion-test.js and other display-free JS tests.
+# status-icon-gaps-test.js, fullscreen-front-test.js, cursor-shake-test.js and wiggle-detector-test.js.
+# uninstall-test.sh isolates HOME. The glob includes rambler-session-test.js, slider-icon-motion-test.js and other
+# display-free JS tests.
 set -euo pipefail
 cd "$(dirname "$(realpath "$0")")/.."
 export GSETTINGS_BACKEND=memory
@@ -31,7 +32,8 @@ for test in tools/*-test.js; do
 done
 for test in tools/check-browser-packages.py tools/fake-android-test.py tools/vision-device-test.py tools/vision-test.py \
     tools/motion/analyze-test.py tools/probe/runner-test.py tools/stash-sandbox-host-test.py \
-    tools/update-worker-test.py tools/admin-install-update-test.py tools/publish-dev-test.py; do
+    tools/update-worker-test.py tools/admin-install-update-test.py tools/publish-dev-test.py \
+    tools/rambler-cleanup-test.py tools/rambler-helper-test.py; do
   case "$test" in
     tools/stash-sandbox-host-test.py) command=(python3 -I -B "$test") ;;
     *) command=(python3 -B "$test") ;;

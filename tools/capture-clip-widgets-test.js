@@ -79,30 +79,40 @@ const captures = loadCard('lib/widgets/screenshots.js', 'ScreenshotsWidget,Scree
 
 {
     const glib = Object.assign(Object.create(GLib), bindings.GLib);
-    const {ClipboardFeature, getClipboardEntries, clipboardItems, clipboardPins,
-        ignoreNextCopy, clipboardHistoryEnabled, activate} = e.load('features/clipboard.js',
-        'ClipboardFeature,getClipboardEntries,clipboardItems,clipboardPins,ignoreNextCopy,clipboardHistoryEnabled,' +
-        'activate: feature => { activeClipboard = feature; }', {Gio, GLib: glib});
-    const history = new ClipboardFeature(null, null);
     const selection = new Signals();
     const reads = [];
     const clipboardType = 1;
     const code = '482913';
     let copiedText;
     let suppressions = 0;
+    selection.set_owner = (type, owner) => {
+        copiedText = owner.text;
+        selection.emit('owner-changed', type, owner);
+    };
     const systemClipboard = {
         get_mimetypes: () => ['text/plain'],
         get_text(_type, callback) { reads.push(callback); },
         set_text(_type, text) {
-            copiedText = text;
-            selection.emit('owner-changed', clipboardType);
+            selection.set_owner(clipboardType, {text});
         },
     };
+    const global = {display: {get_selection: () => selection, get_current_monitor: () => 0}};
+    const St = {...bindings.St, Clipboard: {get_default: () => systemClipboard}};
+    const Meta = {
+        SelectionType: {SELECTION_CLIPBOARD: clipboardType},
+        SelectionSourceMemory: {new(mime, bytes) {
+            assert(mime === 'text/plain;charset=utf-8', 'private text uses the same MIME type as St');
+            return {text: new TextDecoder().decode(bytes.get_data())};
+        }},
+    };
+    const {ClipboardFeature, getClipboardEntries, clipboardItems, clipboardPins,
+        copyPrivateText, ignoreNextCopy, clipboardHistoryEnabled, activate} = e.load('features/clipboard.js',
+        'ClipboardFeature,getClipboardEntries,clipboardItems,clipboardPins,copyPrivateText,ignoreNextCopy,clipboardHistoryEnabled,' +
+        'activate: feature => { activeClipboard = feature; }', {Gio, GLib: glib, St, Meta, global});
+    const history = new ClipboardFeature(null, null);
     const {CopyCodeFeature} = e.load('features/copyCode.js', 'CopyCodeFeature', {
-        GLib: glib, Meta: {SelectionType: {SELECTION_CLIPBOARD: clipboardType}}, Gio,
-        St: {...bindings.St, Clipboard: {get_default: () => systemClipboard}},
+        GLib: glib, Meta, Gio, St, global,
         Main: {layoutManager: {monitors: [{inFullscreen: true}]}},
-        global: {display: {get_selection: () => selection, get_current_monitor: () => 0}},
         clipboardHistoryEnabled,
         ignoreNextCopy(...args) {
             suppressions++;
@@ -115,7 +125,7 @@ const captures = loadCard('lib/widgets/screenshots.js', 'ScreenshotsWidget,Scree
 
     Object.assign(history, {_enabled: true, _readSerial: 0, _clipboard: systemClipboard,
         _items: clipboardItems, _pins: clipboardPins, _chip: {play() {}}, _refresh() {}});
-    const owner = selection.connect('owner-changed', () => history._readClipboard());
+    const owner = selection.connect('owner-changed', (_selection, _type, source) => history._readClipboard(source));
     activate(history);
     copy._copy(code);
     assert(suppressions === 1 && reads.length === 1 && !history._ignoredOwnerCopy,
@@ -141,6 +151,22 @@ const captures = loadCard('lib/widgets/screenshots.js', 'ScreenshotsWidget,Scree
     systemClipboard.set_text(0, expired);
     reads.shift()(systemClipboard, copiedText);
     assert(getClipboardEntries().recent[0].text === expired, 'an expired token leaves later copies in history');
+
+    const transcript = 'Dictation transcript with an em dash — and UTF-8';
+    const recentBefore = JSON.stringify(getClipboardEntries());
+    systemClipboard.set_text(0, 'superseded copy');
+    const superseded = reads.shift();
+    copyPrivateText(transcript);
+    assert(copiedText === transcript, 'private text reaches the clipboard');
+    const privateRead = reads.shift();
+    e.tick(2100);
+    privateRead?.(systemClipboard, transcript);
+    superseded(systemClipboard, 'superseded copy');
+    assert(JSON.stringify(getClipboardEntries()) === recentBefore, 'a delayed read keeps private text out of history');
+    assert(!privateRead, 'the private owner is skipped before history reads it');
+    systemClipboard.set_text(0, transcript);
+    reads.shift()(systemClipboard, copiedText);
+    assert(getClipboardEntries().recent[0].text === transcript, 'an ordinary copy of the same text goes into history');
 
     selection.disconnect(owner);
     copy._cancelClear();

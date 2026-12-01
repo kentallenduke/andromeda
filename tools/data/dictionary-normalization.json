@@ -1,0 +1,11 @@
+[
+  ["  Ad-Hoc  ", "ad hoc"],
+  ["AD_hoc–CASE", "ad hoc case"],
+  ["What’s ‘that’", "what's 'that'"],
+  ["ＡＰＩ ﬁle", "api file"],
+  ["  café\t\u00a0au\u2003lait\n", "café au lait"],
+  ["Cafe\u0301", "café"],
+  ["US", "us"],
+  ["İ", "i\u0307"],
+  ["\t–_ \u0085", ""]
+]

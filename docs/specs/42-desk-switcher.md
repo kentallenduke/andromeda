@@ -98,3 +98,16 @@ two still match. Sheet: `panel` + `ink.text` (static fallback `#30331d` / `#E3E3
 Current name pill: light `tile` with `ink.text`, dark `secondaryContainer` with `onSecondaryContainer`, weight 600
 (static light `#e4e7c9` / `#1F1F1F`, dark unchanged). Rev 2's rule that the switcher outranks every `.chromeos-osd`
 / `.osd-window` rule still holds. Geometry, ring, shadow and motion are unchanged.
+
+## Rev 4 — No seam between the ring and the current card (user, 2026-11-30)
+At fractional scale (1.5 on the desktop's AW2725Q, 1.667 on the laptop) a 1-physical-px line of the sheet showed
+between the ring and the top edge of the current desk's preview, at rest and while switching. The card height
+(77 dp at 136 dp wide) lands on a half physical px. The card paints through its offscreen `RoundedBoxClip`, which
+snaps its texture to whole pixels, while the ring's St border doesn't, so the two edges can round apart.
+- The ring keeps its 3 px outside the card and overlaps the card's edge by 1 px: `border: 4px` with
+  `border-radius: 19px` on the same `-3 / +6` geometry. The inner corner (15 px from an inset of 1 px) stays concentric with
+  the card's 16 px clip, so the overlap is an even 1 px band all around and hides any half-pixel snap.
+- Applies to every ring that uses `.andromeda-desk-switcher-ring`: the switcher sheet, the desk label menu and
+  the editable sheet. No JS geometry changes.
+- Verify: probe at `PROBE_SCALE=1.5` and `1.6666667` (`MONITOR=2560x1600`) and at 1 and 2; no sheet-colored row
+  between ring and card on any edge.

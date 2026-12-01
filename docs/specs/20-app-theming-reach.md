@@ -264,3 +264,197 @@ The shell (panel, Quick Settings, notifications, menus, previews), light mode, `
   checks: onSurface on the dark page, card, popover and sidebar each stay at or above 4.5:1.
 - Manual (manager): nested shell at 1.667, dark: Files (grid, list, Columns), Settings with cards and a subpage
   dialog, a context menu, a GTK 3 app, and Brave in GTK 4 mode (location bar visible against the toolbar). Light: unchanged.
+
+## Rev 6 (2026-11-30): Chromium tab strip shows the selected tab
+User report (Brave in GTK 4 mode, horizontal tabs, light): you can't tell which tab is selected.
+
+**Cause (public sources).** Chromium `ui/gtk/gtk_color_mixers.cc` takes the frame (tab strip) color from
+`GetBgColor("headerbar.header-bar.titlebar")` and the toolbar, which is also the active tab, from the window background
+(`GetBgColor("")`). Its style contexts hang off `window.background.chromium` (`ui/gtk/gtk_util.cc`). Since Rev 3 the
+headerbar and the window both use the page color (light surfaceBright, dark surfaceContainerHigh since Rev 5), so the
+selected tab paints the same color as the strip around it. Stock Adwaita keeps them apart (light headerbar `#ebebed` on a
+`#fafafb` window).
+
+### 6a Frame one step off the toolbar
+- `gtk4Css()` adds one rule next to the Rev 4 location bar rule, in both blocks:
+  ```
+  .background.chromium headerbar { background-color: <light surfaceContainerHigh>; background-image: none; }
+  @media (prefers-color-scheme: dark) {
+    .background.chromium headerbar { background-color: <dark surfaceContainerLow>; background-image: none; }
+  }
+  ```
+  These are the same roles as the location bar. Light: the strip sits about 6 L* below the toolbar and the selected tab,
+  like stock Adwaita and Googlebook Chrome. Dark: the strip is darker than the toolbar, as in Chrome's dark frame. The
+  rule also covers `:backdrop` (its specificity beats libadwaita's `headerbar:backdrop`), so an unfocused window keeps
+  the same contrast.
+- GTK 4's Default theme paints the focused headerbar with an opaque gradient. Chromium samples the painted background,
+  so the rule clears `background-image` to expose the frame color.
+- GTK apps never carry `.chromium`, so their headerbars keep `--headerbar-bg-color`. The `:root` variables don't change.
+- Out of scope: GTK 3 mode (`--gtk-version=3`, `gtk3Css()` unchanged), Chromium's "use system title bar" mode (it reads
+  `menubar`), and `lib/appWindowShape.js` (its `.background.chromium headerbar.titlebar` padding rule stays).
+
+### Tests (Rev 6)
+- Unit (`tools/dynamic-color-test.js`): for seed `0xff233b03`, the GTK 4 CSS has a `.background.chromium headerbar` rule
+  with light `#e7eadb` outside the dark media block and dark `#12140e` inside it. Each differs from that mode's
+  `--window-bg-color`. `:root` `--headerbar-bg-color` stays the page color.
+- Manual (manager): Brave in GTK 4 mode with horizontal tabs, light and dark: the selected tab stands out from the strip,
+  and the inactive tabs' text stays readable.
+
+## Rev 7 (2026-11-30): tinted Chromium frame, lighter in dark
+User report (Chromium in GTK 4 mode, horizontal and vertical tabs): with Rev 6's dark strip (surfaceContainerLow, darker
+than the toolbar) the tab strip and the vertical tab rail are still hard to see. The user compared mockups and picked a
+tinted frame in both modes, like Chromium's Classic theme with a color: light **primary tone 90**, dark **primary tone 30**
+(lighter than the dark toolbar, not darker). With the user's current wallpaper (seed 4283120619) that is light `#e3dfff` on a `#fcf8fe`
+toolbar and dark `#444367` on a `#1f1f26` toolbar.
+
+### 7a Frame colors
+- The `.background.chromium headerbar` rule from Rev 6 keeps its selectors, its place in both blocks and
+  `background-image: none`. Only the color changes:
+  - light: the primary palette's tone 90 (was surfaceContainerHigh),
+  - dark: the primary palette's tone 30 (was surfaceContainerLow).
+- Tones come from the scheme's own `primaryPalette` (the same palette the primary roles use, including the Google Blue
+  fallback for a gray seed), not from a fixed hue and not from a role whose tone moves with the contrast level.
+- The location bar rule (`.background.chromium textview.view`) does not change: light surfaceContainerHigh, dark
+  surfaceContainerLow. `:root` variables and `gtk3Css()` do not change. Rev 6's out-of-scope list still applies.
+- Chromium paints the inactive tab text from the headerbar title color (onSurface): on tone 90 (light) and tone 30
+  (dark) it stays above 4.5:1. The vertical tab rail uses the same frame color in Chromium's GTK mode (user's screenshot).
+
+### Tests (Rev 7)
+- Unit (`tools/dynamic-color-test.js`): for seed `0xff233b03`, the `.background.chromium headerbar` color equals that
+  scheme's `primaryPalette.tone(90)` in light (outside the dark media block) and `primaryPalette.tone(30)` in dark
+  (inside it), pinned as hex literals; each differs from that mode's `--window-bg-color` and from the location bar
+  color; `background-image` stays `none`. onSurface on the frame color is at least 4.5:1 in both modes. The location
+  bar assertions stay as they are.
+- Manual (manager): Chromium and Brave in GTK 4 mode, light and dark, horizontal and vertical tabs (expanded and
+  collapsed): the strip/rail is tinted, the selected tab stands out, inactive tab text is readable.
+
+## Rev 8 (2026-11-30): folder and My Computer icons take the wallpaper colors
+User request: the file-folder icons (Files, file choosers, the desktop's place and file items, the Files widget,
+Andromeda's own settings) and the My Computer icon should follow the dynamic theme instead of Adwaita's fixed blue.
+The user compared mockups (canvas NHZhwHXneZUdEeM6jE9BLR) and asked for all three tints, each tied to the existing
+**Palette style** setting: Standard → A "wallpaper tones", Vivid → B "vivid", Neutral → C "calm".
+
+### 8a Which icons and colors
+- Sources are the installed Adwaita full-color SVGs, read at run time (first `Adwaita/scalable/<dir>/<name>.svg` found in
+  `GLib.get_system_data_dirs()`), never copied into the extension:
+  - `scalable/places`: `folder`, `folder-documents`, `folder-download`, `folder-drag-accept`, `folder-music`,
+    `folder-pictures`, `folder-projects`, `folder-publicshare`, `folder-remote`, `folder-templates`, `folder-videos`,
+    `user-bookmarks`, `user-desktop`, `user-home`.
+  - `scalable/devices`: `computer` (the desktop's My Computer item asks for `computer` first).
+- Only these Adwaita blues are replaced (case-insensitive, whole `#rrggbb` tokens): `#438de6`, `#62a0ea`, `#a4caee`,
+  `#afd4ff`, `#c0d5ea`, `#1c71d8`. Every other color (the grays in `folder-remote` and `computer`, the dark parts of
+  `computer`) stays. A source that holds none of these colors is skipped (Adwaita changed; better stock than wrong).
+- Symbolic icons (`*-symbolic`) are not touched; the shell and GTK already color them from CSS.
+
+### 8b Tints
+Each blue keeps its own HCT tone `T` and chroma `C` (computed from the Adwaita hex). The palettes come from the
+**Standard (Tonal Spot) scheme for the same seed**, built with `buildScheme(seed, false, 'standard', 'standard', ...)`
+(Google Blue fallback for a gray seed included), whatever the shell's own style is, so the three tints match the
+mockups:
+- Standard: `primaryPalette.tone(T)`.
+- Vivid: `Hct.from(primaryPalette.hue, C, T)`: Adwaita's saturation, the wallpaper's hue.
+- Neutral: `secondaryPalette.tone(T)`.
+The style is the **apps** style (`this._style('apps')`, so Custom uses `dynamic-color-apps-style`). Light and dark use
+the same icons (Adwaita's folders don't change with the color scheme). Contrast level does not change them.
+
+### 8c Where they go
+- Write the tinted SVGs to `~/.local/share/icons/Adwaita/scalable/places/` and `.../scalable/devices/` (an overlay with
+  no `index.theme`). GTK 4, GTK 3 and St find the theme's `index.theme` in the system dir but search each listed
+  subdirectory in every base dir, user dir first, so these files win over the system ones for Adwaita and for themes
+  that inherit it (including `andromeda-reload`). Never change `org.gnome.desktop.interface icon-theme` for this.
+- Keep a manifest `~/.local/share/icons/Adwaita/.andromeda-tint` listing the files Andromeda wrote. Never overwrite or
+  delete a file there that is not in the manifest (the user's own override wins). Remove the `Adwaita` overlay dirs
+  only when they are empty afterwards.
+- Writes are atomic (existing `writeText`), skipped when the content is unchanged, and serialized on the same
+  `colorWrites` chain as the GTK app color files. Not on the greeter / lock-only paths (`this._greeter`), and only when
+  apps are themed (same condition that writes `GTK_FILE`).
+- When any tinted file changed, reload running apps and the shell's icons the way a GTK 4 CSS change already does
+  (`_reloadRunningApps()`), once per apply (don't double-flip when the GTK CSS also changed in the same apply).
+- Remove the tinted files (by manifest) wherever `_removeApps()` removes the app color files: dynamic color off, apps
+  theming off, `disable()`. Then reload apps the same way if anything was removed.
+- Uninstall runs the same folder tint removal, including SVGs owned by marker as described in 8d.
+- No new settings key and no prefs row: the Palette style row already chooses the tint.
+
+### 8d Fix round 1 (review of 3fcf8707)
+- **Running GTK apps refresh at once.** GTK's icon cache rescans only when a theme dir's mtime changes and a lookup
+  comes after its 5 s throttle, so the reduced-motion flip alone leaves open Files windows and file choosers on the
+  old folders. When the icons changed in an apply, run the existing icon-theme round trip (`andromeda-reload`, then
+  back) even with no Chromium window open: it is transient, keeps the user's theme, and is the same mechanism
+  `_reloadChromium()` already uses. Still once per apply; Chromium's reload rides on the same flip.
+- `_appReloadPending` keeps `iconsChanged` when requests coalesce (today it keeps only `gtk4Changed`).
+- **Removal** (dynamic color off, apps theming off, `disable()`) adds no timers: removing the overlay files and the
+  then-empty `~/.local/share/icons/Adwaita` changes what GTK's rescan sees, so apps drop the tint on their next lookup.
+- **Ownership survives a crash.** Every generated SVG carries the comment `<!-- andromeda-tint -->` right after the
+  root `<svg ...>` tag. A file counts as ours when it is in the manifest **or** carries that marker; files with neither
+  are the user's and are never overwritten or removed. This covers a Shell exit between publishing an SVG and saving
+  the manifest.
+- Tests: unit — `tintAdwaitaSvg` output contains the marker; a marker-only orphan (not in the manifest) is replaced on
+  apply and removed on teardown; a non-marker, non-manifest file is still untouched. Coalescing keeps `iconsChanged`.
+
+### 8e Fix round 2 (review of the rebased branch)
+- A reload requested outside user mode (lock screen: slideshow or time-of-day wallpaper changes the tint) is
+  recorded, flags included (`gtk4Changed`, `iconsChanged`), and runs once on return to user mode, like the Chromium
+  owed reload. Today `_reloadRunningApps()` returns before recording it.
+- Uninstall reports failure when owned files stay: `syncAdwaitaTint(null, {strict: true})` still tries every removal,
+  then throws one error naming what it couldn't remove; the uninstall step uses strict mode. Apply/teardown keep warning only.
+- Staging files are ours by prefix: every sync deletes leftover `.andromeda-tint-*` staging files (regular files, not
+  the `.andromeda-tint` manifest) in the overlay dirs before deciding whether a dir is empty.
+- Not changed: a reload already queued when Color apps turns off may still run one round trip; it restores the user's
+  theme and an app reload is due then anyway.
+
+### Tests (Rev 8)
+- Unit (`tools/dynamic-color-test.js` or a new `tools/folder-tint-test.js` run by `tools/run-unit-tests.sh`): a pure
+  function (e.g. `tintAdwaitaSvg(text, style, scheme)` in `lib/appColors.js`) on a fixture SVG. For seed `0xff327f0e`:
+  `#438de6` → standard `#739561`, vivid `#5a9b3d`, neutral `#829077`; `#62a0ea` → `#84a771` / `#73ac58` / `#93a288`;
+  `#1c71d8` → `#5b7b4a` / `#3b821b` / `#69775f`. Grays (`#77767b`) are unchanged; a fixture with no Adwaita blue
+  returns `null` (skipped); uppercase hex is matched.
+- Unit: manifest handling: a pre-existing non-manifest `folder.svg` is never overwritten or removed.
+- Manual (manager): Files and a GTK file chooser show tinted folders for Standard, Vivid and Neutral without a
+  logout; the desktop's My Computer screen and folder items follow; turning dynamic color off brings Adwaita blue back.
+
+## Rev 9 (2026-11-30): Chromium settles after a light/dark switch
+User report (Brave Origin 1.100, Chromium 158, GTK 4 mode, vertical tabs; desktop): after Power Saver turned dark mode on
+and off again, or after a manual dark → light switch, Brave's vertical tab rail stayed dark under a light toolbar until
+the next wallpaper change. The same happens to Chromium 158.
+
+**Cause (public sources).** Since Chromium 158 (`ui/gtk/native_theme_gtk.cc`, `CalculatePreferredColorScheme()`,
+main@1719177) the browser UI's color mode comes from the GTK theme, not from the portal: `IsGtkThemeDark()`, whether the GTK
+window background is dark at the moment `GtkUi::OnThemeChanged()` recomputes it. Our Rev 4 icon-theme flip is that moment.
+Brave's rail and frame come from the Material palettes (accent seed + that color mode); the toolbar and location bar read
+GTK colors lazily. When Brave's UI thread is busy during a switch (every tab restyles; slower on Power Saver), it handles
+GTK's color-scheme change and our 300 ms flip in one burst, before GTK has restyled with the new
+`prefers-color-scheme`, so it records the old mode and keeps it. Nothing later notifies it, since Chromium doesn't watch
+`gtk-interface-color-scheme`.
+
+**Nested evidence** (headless 2560x1600 at 1.667, Brave Origin 1.100.58, GTK 4 mode, vertical tabs, current master):
+a plain light ↔ dark switch recolors Brave every time. Pausing Brave (SIGSTOP) for 1, 2 or 3 s across the switch to light
+left it dark for good (rail `#1a281b`, toolbar `#262c23` under a light shell), 4 of 4 times. One more icon-theme round
+trip after Brave resumed restored light (rail `#d3e7cf`, toolbar `#f9faf1`), 2 of 2 times; so did a `gtk-theme` round trip.
+After that flip the window matched a freshly started light Brave apart from the caret.
+
+### 9a A settle flip after the switch
+- `changed::color-scheme` keeps the Rev 4 Chromium-only flip 300 ms after the change and also starts a second timer: a
+  **settle flip** 2000 ms after the change. Several switches restart both timers, so a burst of switches still gives
+  exactly two flips, the last one 2 s after the last switch.
+- The settle flip is the same Chromium-only reload as Rev 4 (icon-theme alias round trip, no reduced-motion flip), with the
+  same gates: app theming on, user session mode (outside it, owed and run on return like Rev 4), and a Chromium-family
+  window present when it runs. A reload that is running when it fires coalesces as Rev 4's does (one more Chromium flip
+  after it finishes).
+- disable() removes the settle timer too and writes nothing for it.
+- Only a color-scheme switch schedules it. Wallpaper and palette reloads (Rev 2) are unchanged: they don't change the
+  color mode, and a slideshow would double their cost.
+- Cost: one more icon-theme flush in Shell and apps per light/dark switch, only while a Chromium-family window exists.
+
+### Out of scope
+GTK 3 mode (`--gtk-version=3`), the Rev 2 reload, the CSS (`gtk4Css()`/`gtk3Css()`), and `features/darkTheme.js` (Power Saver
+and the schedule only write `color-scheme`).
+
+### Tests (Rev 9)
+- Unit (the reload doubles in `tools/performance-test.js`, next to the Rev 4 cases): a color-scheme change with a Chromium
+  window writes the icon-theme alias and back after 300 ms, and once more after 2000 ms; never reduced-motion. Two rapid
+  changes give exactly two flips (both timers restart). Without a Chromium window or with app theming off, nothing is written
+  and no timer is left. A settle timer firing during a running reload adds exactly one Chromium flip after it. A lock before
+  the settle timer fires defers it to unlock. disable() between the two flips writes nothing more and leaves no source.
+- Manual (manager): the nested Brave check above with the 1 s pause: Brave returns to light within ~2.5 s of the switch.
+  Live (after logout): Power Saver on then off, and Dark Style on then off, with Brave in GTK 4 mode and vertical tabs: the
+  rail and toolbar return to light.

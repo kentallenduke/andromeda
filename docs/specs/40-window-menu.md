@@ -206,3 +206,23 @@ above (`_calculateArrowSide`); it never clamps the pointing axis. Our menu is ab
   taller than the work area.
 - Nested check at 2560x1400 and 2560x1600, scale 1.667: clicks across the height, every menu inside the
   work area; open/close motion still starts from the menu's position; no log errors.
+
+## Rev 6 — selected windowing buttons are filled (user report 2026-11-30)
+"It's hard to tell if the pin is enabled or not. Make this more obvious on both dark and light theme"
+(screenshot: light windowing pill, Always on top on: only the pin glyph turned `#6750a4`, which reads as
+just another dark icon next to the black tile glyphs).
+
+- A `.selected` windowing button (Always on top, Maximize/Restore, Tile left/right, the quarter tiles)
+  gets a filled 48 px circle: background `primary`, icon `onPrimary`. Unselected buttons are unchanged
+  (transparent, ink-colored icon). The glyph swap (pin → pin-filled, fullscreen → restore) stays.
+- States on a selected button: hover and keyboard focus `layer(primary, onPrimary, 0.08)`, press
+  `layer(primary, onPrimary, 0.12)`; the keyboard focus ring (3 px inset) stays as on other buttons.
+  A selected button never shows the `surfaceVariant` hover fill.
+- `:insensitive` buttons keep today's look (no fill) even when selected.
+- Static CSS (`stylesheet.css`): dark `#d0bcff` / `#381e72`, light (`.andromeda-menus-light`)
+  `#6750a4` / `#ffffff`; precomputed hex for the 8 % / 12 % layers. Dynamic color
+  (`desktopIconRules` in `features/dynamicColor.js`) emits the same rules from the palette,
+  replacing today's `.selected StIcon { color: primary }`, with selectors that outrank its hover,
+  focus and active rules.
+- Check: light and dark, static and dynamic color, scale 1 and 1.667; pin on/off, maximized, tiled
+  left, a quarter tile; hover/press a selected button; keyboard focus on it.

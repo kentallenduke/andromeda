@@ -552,6 +552,73 @@ Pango wraps them into blank lines. The collapsed card's `\s+` folding doesn't ca
    filler units still shows (budget applied after folding); a body update that adds only filler
    (same folded text) still leaves the label folded.
 
+## O. Notification fill on the pill (Rev 2026-11-30, user: the buzz + glow is "definitely too subtle"; chose B from live variants)
+
+The user watched real phone notifications arrive and found the Phone Link pill's glow (spec 85 Rev 3) plus spec 91's P5 Buzz
+too subtle. They compared variants live in a nested shell and chose **B: the pill fills solid, keeping the glow**.
+Rejected: A (accent mixed 40% into the pill's resting gray, plus glow) read as a muddy, disabled gray-blue on the
+light taskbar; the glow alone barely shows on a light bar.
+
+**Look.** For a short time the pill takes its **checked** look (the look it has while the Phone Link panel is open):
+fill `-st-accent-color` (dynamic color: `primary`) and glyph `-st-accent-fg-color` (`onPrimary`). P5 Buzz plays on
+the glyph over the fill (the motion overlay already draws in the glyph's current foreground color). The spec 85 Rev 3 glow
+still plays below the pill, unchanged. The fill sharing the checked color is intended: it's brief, and the user
+accepted it. While the pill is checked, the layer stays transparent so hover and active tints show, and closing
+the panel during an alert reveals the layer at its current opacity.
+
+Implement it as an **accent layer inside the pill**, not as a theme-node transition on the pill. St cancels a
+running CSS transition on any restyle of the pill (`st_theme_node_transition_update` stops a transition whose new
+node differs once time has elapsed), and the pill restyles mid-fade: the glow hiding gives the pill `:first-child`,
+and hover changes it. The first implementation snapped back ~50 ms into the fade for that reason.
+- A `St.Widget` with style class `andromeda-taskbar-phone-alert-fill` as the **first child of the pill's face**
+  (below the glyph and the motion overlay), expanding to the face, `opacity: 0` and hidden at rest, hidden from pick,
+  `accessible_role` REDUNDANT_OBJECT plus a persistent `add_accessible_state(Atk.StateType.HORIZONTAL)` (AGENTS.md).
+- Its color is the pill's checked fill: `stylesheet.css` `background-color: -st-accent-color` and the pill's
+  `border-radius` (20px, bottom and side); `features/dynamicColor.js` `c.primary`. No hover/active mixes: the layer
+  covers the unchecked pill while it shows.
+- The glyph takes the checked glyph color through a class on the phone button,
+  `andromeda-taskbar-phone-alert` (`-st-accent-fg-color`; dynamic color `c.onPrimary`; light and dark), added when
+  the fill starts and removed when the fade-out is halfway. Icon colors don't transition in St; it switches once.
+- Only the phone pill gets the layer and class; the Apps launcher never does.
+
+**Motion.** Clutter eases on the layer's `opacity` (they're immune to restyles and start from the current value):
+- In: `show()`, ease opacity to 255 over 150 ms (`EASE_OUT_QUAD`).
+- Hold: full until **1200 ms after the arrival** (the out ease's `delay`, or a `GLib.timeout_add` with
+  `adjustAnimationTime(1200)`; eases already follow the animation scale).
+- Out: ease to 0 over 450 ms (`EASE_IN_OUT_QUAD`), then `hide()`. The glyph class comes off when the fade is halfway.
+  The fill is gone ~1650 ms after the arrival.
+- A new buzz while a fill is holding or fading (possible after P5's 1500 ms rate limit) removes all transitions and
+  pending timeouts and starts again from the layer's **current** opacity: it eases back up to 255 (150 ms), so it
+  never snaps. Never more than one pending timeout per bar.
+
+**When.** Exactly when the spec 85 Rev 3 glow plays: same call site in the bar's `buzzPhone()`, same
+`taskbarPhoneGlowAllowed()` gate (High Contrast, animations off, reduced motion, menu open, unmapped or hidden bar
+all skip it; it isn't queued). A skipped buzz never fills. The Phone Link panel being open doesn't stop it (the
+pill is already checked, so nothing visible changes but the buzz).
+
+**Ending at once.** Everywhere the phone glow is stopped at once (`stopNotificationGlow(this._phoneGlow)`: the pill's
+menu opening, Phone Link turning off, the pill hiding, High Contrast turning on, animations off or reduced motion
+turning on, the bar being destroyed, and `disable()`), also stop the fill: remove its transitions and timeout,
+opacity 0, `hide()`, glyph class off. Share one helper (e.g. `_stopPhoneAlert()`) that stops glow and fill together.
+
+**Unchanged.** The pill's size, position, hover/checked behavior, the glow's look and timing, P5's frames, trigger,
+rate limit and skip rules. No new key or prefs row. CSS only for colors, so display scale and Large Text need nothing
+new; check the fill at 1, 1.667 and 2 anyway (it's the pill's own background, so it can't misalign).
+
+**Checks.** Extend the buzz part of `tools/probe/taskbarIconMotion.js` (bottom and side):
+- after a buzz through the notifications path, the fill layer is visible with opacity > 0 within 300 ms and the
+  phone button has `andromeda-taskbar-phone-alert`;
+- at ~600 ms the layer's opacity is 255, its theme-node background color equals the pill's checked fill (read while
+  the panel was open earlier in the probe), and the glyph's foreground color equals the checked glyph color;
+- mid-fade: sample at ~1300 ms and ~1450 ms after the arrival; both opacities are strictly between 0 and 255 and the
+  second is lower (this fails if anything cuts the fade short, e.g. the glow hiding at ~1250 ms);
+- by 2000 ms the layer is hidden at opacity 0 and the glyph class is gone;
+- a second buzz during the fade (after the 1500 ms rate limit, while opacity is between 0 and 255) eases up from
+  that opacity: the next sample is higher than the one before, never a jump straight to 255;
+- High Contrast on: the layer never shows (track `notify::visible`), while the buzz still plays;
+- opening the pill's menu during the hold hides the layer at once.
+Update unit doubles that stub `_phoneGlow` so they also accept the fill layer and the stop helper.
+
 ## Out of scope
 
 - Phase 3 (separate spec if wanted): phone apps in a window (scrcpy `--new-display

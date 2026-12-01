@@ -72,7 +72,7 @@ Object.assign(feature, {
     _extension: {_features: new Map()},
     _bars: [new Taskbar()],
     _drawer() {}, _clearIconGeometry() {}, hideTooltip() {}, _cancelDrags() {}, _restoreBarStacking() {},
-    _syncPanelInset() {}, _syncStyle() {}, queueIconGeometry() {}, syncVisibility() {},
+    _syncPanelInset() {}, _syncStyle() {}, queueIconGeometry() {}, syncVisibility() {}, _stopWindowTitleUpdates() {},
 });
 
 const ids = apps => apps.map(app => app.get_id());
@@ -107,3 +107,46 @@ assert.deepEqual(ids(bar.apps), beforeRetrack.filter(id => id !== retracked.get_
     'a window that stays stopped is removed at the next sync');
 assert(!feature._runningApps.has(retracked.get_id()), 'the stopped ID is removed from launch order');
 console.log('Taskbar order: rebuild, window re-tracking and stopped app removal PASS');
+
+{
+    const dropFavorite = featureSource.match(/^    dropFavorite\([\s\S]*?^    }/m)[0];
+    const appSlots = source.match(/^    _appSlots\([\s\S]*?^    }/m)[0];
+    const allButtons = source.match(/^    \*_allButtons\([\s\S]*?^    }/m)[0];
+    let later;
+    const globals = {settings: {is_writable: () => true}, compositor: {get_laters: () => ({
+        add(_type, callback) { later = callback; return 1; },
+    })}};
+    const {dropFavorite: drop} = new Function('global', 'Meta', 'GLib', `return {${dropFavorite}};`)(
+        globals, {LaterType: {BEFORE_REDRAW: 'before-redraw'}}, GLib);
+    const app = favorites[0];
+    const makeButton = (length, visible = true) => {
+        const button = {app, _restLength: length, set_scale() {}};
+        button._slot = {visible, child: button};
+        return button;
+    };
+    const combined = makeButton(64, false);
+    const firstWindow = makeButton(120);
+    const secondWindow = makeButton(88);
+    const overflow = makeButton(64);
+    const animating = [];
+    const bar = Object.assign(new Function(`return {${appSlots}, ${allButtons}};`)(), {
+        _length: 'width', buttons: new Map([[app.get_id(), combined]]),
+        _windowButtons: new Map([[1, firstWindow], [2, secondWindow]]), _overflowButtons: new Map([['overflow', overflow]]),
+        row: {get_children: () => [combined._slot, firstWindow._slot, secondWindow._slot]},
+        _canAnimateApps: () => true,
+        _animateButton(button, showing, animate) {
+            assert(showing && animate);
+            assert.equal(button._slot.width, button._restLength);
+            animating.push(button);
+        },
+    });
+    const feature = {interactive: true, _favorites: {isFavorite: () => true,
+        moveFavoriteToPos(id, position) { assert.deepEqual([id, position], [app.get_id(), 1]); }},
+    clearDropTargets() {}, _syncApps() {}};
+    assert.deepEqual([...bar._allButtons()], [combined, firstWindow, secondWindow, overflow]);
+    drop.call(feature, app.get_id(), 1, bar);
+    assert.deepEqual(animating, [], 'dropping queues the grow animation');
+    later();
+    assert.deepEqual(animating, [firstWindow, secondWindow]);
+}
+console.log('Taskbar drop order: each visible group member grows to its own rest length PASS');
