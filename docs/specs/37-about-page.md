@@ -261,3 +261,10 @@ a version name, a git tag (Claude adds it after the merge; not part of this comm
   install keeps an existing Firefox policy and ninja uninstall leaves it). The `Beta` pills stay.
 - Git tag `v1.0-beta4.1.4` on the stable commit that carries this change.
 - **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 4.1.4`.
+
+## *Rev 13* 1.0 Beta 4.1.5 (user request 2026-12-01)
+
+- **metadata.json:** `"version": 11`, `"version-name": "1.0 Beta 4.1.5"`: 58 Rev 16 (emptying the Trash from
+  Andromeda's Trash menu plays the trash sound) and 58 Rev 17 (the volume-change tap 17 dB louder). The `Beta` pills stay.
+- Git tag `v1.0-beta4.1.5` on the stable commit that carries this change.
+- **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 4.1.5`.

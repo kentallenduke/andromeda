@@ -51,6 +51,7 @@ class Token extends Signals {
 }
 const sessionMode = new Signals({currentMode: 'user'});
 let file, emptyCalls, emptyOperation;
+const soundCalls = [];
 class TrashFile {
     constructor(count) { this.count = count; this.queryCalls = 0; }
     query_info_async(attributes, flags, priority, cancellable, callback) {
@@ -64,7 +65,7 @@ class TrashFile {
 const fakeGio = {File: {new_for_uri(uri) { assert(uri === 'trash:///', 'only the trash root is queried'); return file; }},
     FileQueryInfoFlags: Gio.FileQueryInfoFlags};
 const {confirmEmptyTrash, queryTrashCount} = new Function('Clutter', 'Gio', 'GLib', 'GObject', 'Pango', 'St', 'Main', 'ModalDialog',
-    'emptyTrash', 'io', 'addSoftShadow',
+    'emptyTrash', 'io', 'addSoftShadow', 'global',
     read('lib/trash.js').replace(/^import[^;]+;\n/gmu, '').replace(/^export /gm, '') +
     '\nreturn {confirmEmptyTrash, queryTrashCount};')(
     {OffscreenRedirect: {AUTOMATIC_FOR_OPACITY: 1}, ActorAlign: {END: 1}, KEY_Escape: 'Escape'}, fakeGio, GLib,
@@ -72,11 +73,13 @@ const {confirmEmptyTrash, queryTrashCount} = new Function('Clutter', 'Gio', 'GLi
     {EllipsizeMode: {NONE: 0}},
     {Label: class extends Actor { constructor(...args) { super(...args); this.clutter_text = {}; } }}, {sessionMode}, {ModalDialog: Modal},
     async (target, token) => { emptyCalls++; return emptyOperation(target, token); }, io,
-    (actor, params) => { actor.shadow = params; });
+    (actor, params) => { actor.shadow = params; },
+    {display: {get_sound_player: () => ({play_from_theme: (...args) => soundCalls.push(args)})}});
 function fixture() {
     file = new TrashFile(2);
     emptyCalls = 0;
     emptyOperation = async () => {};
+    soundCalls.length = 0;
     const token = new Token();
     const request = confirmEmptyTrash({cancellable: token});
     return {request, token, dialog: request.dialog};
@@ -190,10 +193,14 @@ for (const context of ['taskbar', 'drawer']) {
     await submitted;
     assert(dialog.error.visible && dialog.error.text === 'Denied' && !dialog.closed && !dialog._busy,
         'denial leaves the confirmation open with its error and allows retry');
+    assert(!soundCalls.length, 'a rejected EmptyTrash operation plays no sound');
     emptyOperation = async () => {};
     await dialog.submit();
     assert(emptyCalls === 2 && dialog.closed && request._destroyed && !file.queryCalls &&
         !token.signals.length && !sessionMode.signals.length, 'retry closes after acknowledgement and releases the confirmation');
+    assert(soundCalls.length === 1 && soundCalls[0][0] === 'trash-empty' &&
+        soundCalls[0][1] === 'Trash emptied' && soundCalls[0][2] === null,
+    'successful EmptyTrash plays the trash-empty theme sound exactly once');
 }
 for (const action of ['destroy', 'cancel', 'lock']) {
     const {request, token, dialog} = fixture();
@@ -217,6 +224,7 @@ for (const action of ['destroy', 'cancel', 'lock']) {
     await submitted;
     assert(!dialog.closed && emptyCalls === 1 && !file.queryCalls,
         action + ' leaves late acknowledgements without a dialog to update');
+    assert(!soundCalls.length, action + ' suppresses the trash sound after a late acknowledgement');
 }
 
 // Exercise the unchanged Nautilus/fallback implementation on a disposable backend.

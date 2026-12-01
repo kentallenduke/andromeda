@@ -608,3 +608,33 @@ two `screen-capture.oga` calls are screenshots only: `captureScreenshot()` and `
 - `lib/alertSounds.js` drops the `screencast` kind.
 - Rev 4's `camera-shutter` row no longer applies. Screenshots keep their sound (spec 36's `completion-rotation`
   override in `features/screenCapture.js` is untouched); `camera-shutter.oga` stays in the bundled theme for apps.
+
+## *Rev 16* Emptying the Trash plays the trash sound (user, 2026-12-01)
+User: "Can you make the trash sound when emptying the trash can as well?" Rev 13 said "Empty Trash in Files plays
+it", but Nautilus 51.1 plays no `trash-empty` (no binary of the `nautilus` package contains the name), and cleanup 3
+(2026-11-18) removed Andromeda's own Empty Trash sound when the theme still muted it. So since Rev 13 only an app
+uninstall plays `trash-empty`.
+- `lib/trash.js`: `EmptyTrashRequest._empty()` plays `trash-empty` (description `'Trash emptied'`) through
+  `global.display.get_sound_player().play_from_theme(...)`, the same call as `features/appUninstall.js`, once
+  `emptyTrash()` resolves, and only if the request was not destroyed and its cancellable is not cancelled by then, and
+  the session mode is still `user`. It plays once per confirmed Empty, before the dialog closes.
+- Timing: with Nautilus, `EmptyTrash` returns when Nautilus accepts the job (it reports no outcome), so the sound
+  plays when the job starts, not when it ends. The Gio fallback plays after every item is deleted.
+- Silent: Cancel or Escape before Empty, a thrown error (the dialog shows it), disable or a session mode change
+  during the call (the request is destroyed), and a second click while one is busy (`submit()` already ignores it).
+  Cancel or Escape after Empty doesn't stop the job (Nautilus already has it, and the fallback shares the feature's
+  cancellable), so the sound still plays if the call resolves while the dialog fades out: the Trash did empty.
+  The request opens only from a nonempty Trash menu, so there is no extra item count check.
+- No switch, no schema key, no new file: `event-sounds` and the selected sound theme still apply, as for
+  every `play_from_theme` sound.
+- Not covered: Empty Trash inside the Files app stays silent (Nautilus' own action; Andromeda has no hook there).
+- Test: `tools/trash-test.js` checks that a successful empty plays `trash-empty` exactly once, and that a failed,
+  canceled or destroyed-during-the-call request plays nothing.
+
+## *Rev 17* Louder volume-change tap (user, 2026-12-01)
+The user: the volume-change beep is barely audible next to video. Rev 12's "Felt" E5 tap (`audio-volume-change.oga`)
+sat about 17 dB below the rest of the theme (max momentary loudness -34.4 LUFS against about -17 for `bell`; peak
+-20.7 dBFS). The same sound is now +17 dB: max momentary -17.3 LUFS, peak -3.7 dBFS, no clipping, still 0.3 s.
+Bundled file only (md5 4498efc95f7021a283048e7f0a7fbfb8); the old one is the AndromedaOS theme's
+`accepted/history/audio-volume-change.felt-quiet-2026-12-01.oga`. No code change. The system/GDM copy
+(`/usr/share/sounds`) follows with the next packaged install.
