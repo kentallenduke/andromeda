@@ -464,8 +464,8 @@ function trashFeature(context) {
     // Run the actual lifecycle's Trash setup/teardown without building Shell UI.
     const enable = method('enable').split(drawer ? '        this.isOpen' : '        this._panelInsetStyles')[0];
     const disable = method('disable').split(drawer ? '        this._touchClose' : '        this._phoneOffSource')[0];
-    const Feature = new Function('Gio', 'Main', 'confirmEmptyTrash',
-        `return class {${enable}\n    }\n${method('confirmEmptyTrash')}\n${disable}\n    }\n}`)(Gio, menuMain, confirmTrash);
+    const Feature = new Function('Gio', 'Main', 'confirmEmptyTrash', 'cancelQuickSettingsOpen',
+        `return class {${enable}\n    }\n${method('confirmEmptyTrash')}\n${disable}\n    }\n}`)(Gio, menuMain, confirmTrash, () => {});
     const feature = new Feature();
     feature.enable();
     return feature;

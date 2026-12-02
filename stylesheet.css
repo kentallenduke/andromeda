@@ -3608,6 +3608,10 @@
 .andromeda-taskbar-tooltip.andromeda-taskbar-light .andromeda-taskbar-tooltip-body {
     background-color: #f0f0f4; color: #1F1F1F;
 }
+.andromeda-taskbar-tooltip .andromeda-taskbar-tooltip-body.andromeda-taskbar-tooltip-text,
+.andromeda-taskbar-tooltip.andromeda-taskbar-light .andromeda-taskbar-tooltip-body.andromeda-taskbar-tooltip-text {
+    background-color: transparent;
+}
 .andromeda-taskbar-menu {
     min-width: 0; margin: 0; -boxpointer-gap: 8px;
     -arrow-rise: 0; -arrow-base: 0; -arrow-border-width: 0;

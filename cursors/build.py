@@ -45,10 +45,13 @@ ORBIT_MS = 1200
 GRID = 32
 ACCENT = '#3F63C8'
 
-# Shadow, in grid units: a soft drop shadow just under the shape, like the mockups.
-SHADOW_SIGMA = 0.75
-SHADOW_DY = 0.6
-SHADOW_ALPHA = 0.30
+# Shadow, in grid units: a soft drop shadow under the shape that lifts it off light backgrounds.
+SHADOW_SIGMA = 1.5
+SHADOW_DY = 1.75
+SHADOW_ALPHA = 0.55
+# The shadow fades to nothing over this many units at the canvas edge, so shapes that reach the edge
+# (not-allowed's badge, move's arrows) don't show a hard line where the canvas cuts their shadow.
+SHADOW_EDGE_FADE = 1.5
 
 XCURSOR_MAGIC = 0x72756358  # "Xcur"
 XCURSOR_IMAGE = 0xfffd0002
@@ -77,6 +80,9 @@ def add_shadow(px, size):
     shifted = Image.new('L', img.size, 0)
     shifted.paste(img, (0, dy))
     blurred = np.asarray(shifted.filter(ImageFilter.GaussianBlur(SHADOW_SIGMA * unit)), dtype=np.float64) / 255
+    edge = np.minimum(np.arange(size), np.arange(size)[::-1]) + 0.5
+    ramp = np.clip(edge / (SHADOW_EDGE_FADE * unit), 0, 1)
+    blurred *= np.minimum.outer(ramp, ramp)
     a = alpha.astype(np.float64) / 255
     out_a = a + blurred * SHADOW_ALPHA * (1 - a)
     out = (np.clip(np.round(out_a * 255), 0, 255).astype(np.uint32) << 24) | (px & 0x00FFFFFF)

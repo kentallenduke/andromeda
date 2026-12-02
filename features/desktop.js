@@ -1825,6 +1825,10 @@ export class DesktopFeature {
             icon.setPlateDeviceScale(deviceScale);
         else
             icon.setDeviceScale(deviceScale);
+        // An actor that was never allocated (created while the layer is hidden) reports an
+        // infinite box. Its first allocation queues this snap again.
+        if (!Number.isFinite(x) || !Number.isFinite(y))
+            return;
         icon.translation_x = physicalPixelNudge(x, monitor.x, viewScale);
         icon.translation_y = physicalPixelNudge(y, monitor.y, viewScale);
     }
@@ -1995,7 +1999,7 @@ export class DesktopFeature {
     content(item) {
         if (item.type === 'widget') {
             const g = this._geometry();
-            return widgetDefinition(item.kind).create({settings: this._settings,
+            return widgetDefinition(item.kind).create({settings: this._settings, extension: this._extension,
                 scale: unit(), monitor: g?.monitor, config: item.config ?? {},
                 added: this._widgetAdd?.item === item,
                 ballLayer: () => this._ballLayer(),

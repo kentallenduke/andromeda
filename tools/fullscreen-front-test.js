@@ -3,10 +3,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const source = fs.readFileSync(path.join(__dirname, '../features/fullscreenFront.js'), 'utf8')
+const source = ['../features/fullscreenFront.js', '../lib/quickSettingsOpen.js']
+    .map(file => fs.readFileSync(path.join(__dirname, file), 'utf8')).join('\n')
     .replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
 const load = new Function('global', 'Main', 'Meta', 'GLib', 'GObject',
-    `${source}\nreturn {monitorInFullscreen, FullscreenFrontFeature};`);
+    `${source}\nreturn {monitorInFullscreen, FullscreenFrontFeature, openQuickSettings};`);
 const Meta = {
     WindowType: {NORMAL: 0, DIALOG: 1, MODAL_DIALOG: 2, UTILITY: 3, DOCK: 4},
     LaterType: {BEFORE_REDRAW: 1},
@@ -104,7 +105,11 @@ class Display extends Emitter {
 
 const display = new Display();
 const workspaceManager = Object.assign(new Emitter(), {get_active_workspace: () => workspace});
-const layoutManager = new Emitter();
+const layoutManager = Object.assign(new Emitter(), {primaryIndex: 0});
+const sessionMode = Object.assign(new Emitter(), {currentMode: 'user'});
+const menu = Object.assign(new Emitter(), {open: () => assert.fail('released Quick Settings request opened')});
+const indicator = Object.assign(new Emitter(), {menu, mapped: true, reactive: true});
+const panel = Object.assign(new Emitter(), {statusArea: {quickSettings: indicator}, translation_y: 0});
 const pending = new Map();
 let nextId = 0;
 const laters = {
@@ -146,8 +151,13 @@ const compositor = {
     disable_unredirect: () => unredirect.push('hold'),
     enable_unredirect: () => unredirect.push('release'),
 };
-const {FullscreenFrontFeature} = load({display, workspace_manager: workspaceManager, compositor},
-    {layoutManager}, Meta, {SOURCE_REMOVE: false}, GObject);
+const timers = new Map();
+const GLib = {SOURCE_REMOVE: false,
+    timeout_add(_priority, _delay, callback) { timers.set(++nextId, callback); return nextId; },
+    source_remove(id) { assert(timers.delete(id)); },
+};
+const {FullscreenFrontFeature, openQuickSettings} = load({display, workspace_manager: workspaceManager, compositor},
+    {layoutManager, panel, sessionMode}, Meta, GLib, GObject);
 const original = display.get_monitor_in_fullscreen;
 const seen = [];
 const stock = {};
@@ -184,8 +194,10 @@ assert.equal(seen.length, 2, 'an open and close in the same frame do not emit');
 feature.setLauncherMonitor(0);
 redraw();
 assert.deepEqual(seen.at(-1), [false, false]);
+assert.equal(feature.isMutterFullscreen(0), true, 'the original fullscreen state ignores launcher holds');
 feature.setLauncherMonitor(-1);
 feature.disable();
+assert.equal(feature.isMutterFullscreen(0), false);
 assert(!Object.hasOwn(display, 'get_monitor_in_fullscreen'));
 assert.equal(display.get_monitor_in_fullscreen, original);
 assert.deepEqual(seen, [[false, true], [true, false], [false, false], [true, false]]);
@@ -284,5 +296,22 @@ assert.equal(pending.size, 0);
 assert.deepEqual(unredirect, ['hold', 'release', 'hold', 'release', 'hold', 'release']);
 feature.enable();
 assert.equal(display.get_monitor_in_fullscreen(0), true, 'disable clears all reveal owners');
+features.set('fullscreen-front', feature);
+feature.setLauncherMonitor(0);
+redraw();
+panel.translation_y = -16;
+indicator.mapped = false;
+openQuickSettings({}, {_features: features});
+redraw();
+assert.equal(timers.size, 1, 'the unmapped indicator starts a map deadline');
+indicator.mapped = true;
+indicator.emit('notify::mapped');
+assert.equal(timers.size, 0, 'mapping clears the deadline while the slide is in progress');
+assert.equal(panel.handlers.length, 1, 'Quick Settings keeps waiting for the slide');
 feature.disable();
+assert([panel, indicator, menu, layoutManager, sessionMode].every(actor => !actor.handlers.length),
+    'disabling fullscreen-front releases the waiting request even while the indicator stays mapped');
+panel.translation_y = 0;
+panel.emit('notify::translation-y');
+assert.equal(pending.size, 0, 'a later slide completion cannot queue an open');
 console.log('Fullscreen front-window rule, override and reveal holds passed');

@@ -1913,6 +1913,10 @@ function extensionRoleRules(c, scheme, light, dark) {
         '.andromeda-taskbar-tooltip.andromeda-taskbar-light .andromeda-taskbar-tooltip-body', {
         'background-color': hex(c.surfaceContainer), 'color': ink.text,
     });
+    css += rule('.andromeda-taskbar-tooltip .andromeda-taskbar-tooltip-body.andromeda-taskbar-tooltip-text, ' +
+        '.andromeda-taskbar-tooltip.andromeda-taskbar-light .andromeda-taskbar-tooltip-body.andromeda-taskbar-tooltip-text', {
+        'background-color': 'transparent',
+    });
     for (const [state, alpha] of [['hover', 0.08], ['active', 0.12]]) {
         css += rule(taskbar(`.andromeda-taskbar-app:${state}`),
             {'background-color': rgba(c.onSurface, alpha)});

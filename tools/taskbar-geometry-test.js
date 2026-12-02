@@ -6,8 +6,36 @@ const assert = require('assert/strict');
 const {appWindowRadius} = require('../lib/appWindowShape.js');
 const read = name => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
 const geometry = new Function(`${read('lib/taskbarGeometry.js').replace(/^export /gm, '')}
-return {taskbarEdge, barRestingRect, subtractBar, taskbarFilletRects, bottomDrawerX, TASKBAR_START_INSET};`)();
-const {taskbarEdge, barRestingRect, subtractBar, taskbarFilletRects, bottomDrawerX, TASKBAR_START_INSET} = geometry;
+return {taskbarEdge, barRestingRect, edgeHitZones, subtractBar, taskbarFilletRects, bottomDrawerX, TASKBAR_START_INSET};`)();
+const {taskbarEdge, barRestingRect, edgeHitZones, subtractBar, taskbarFilletRects, bottomDrawerX, TASKBAR_START_INSET} = geometry;
+{
+    const first = {start: 0, end: 48, slotStart: -8, slotEnd: 56};
+    const second = {start: 64, end: 112, slotStart: 56, slotEnd: 120};
+    const centered = [{start: -8, end: 56}, {start: 56, end: 120}];
+    assert.deepEqual(edgeHitZones([], 56), []);
+    assert.deepEqual(edgeHitZones([first, second], 56), centered);
+    assert.deepEqual(edgeHitZones([second, first], 56), [centered[1], centered[0]], 'input order');
+    assert.deepEqual(edgeHitZones([first, {start: 80, end: 128, slotStart: 72, slotEnd: 136}], 56),
+        [{start: -8, end: 64}, {start: 64, end: 136}], 'divider gap');
+    assert.deepEqual(edgeHitZones([{...first, end: 50}, {start: 40, end: 90, slotStart: 32, slotEnd: 98}], 56),
+        [{start: -8, end: 50}, {start: 40, end: 98}], 'animated overlap');
+    assert.deepEqual(edgeHitZones([first], 56), [{start: -8, end: 56}], 'single target');
+    assert.deepEqual(edgeHitZones([{start: 8, end: 48, slotStart: 4, slotEnd: 56}, second], 56, 0),
+        [{start: 0, end: 56}, {start: 56, end: 120}], 'start-aligned LTR');
+    assert.deepEqual(edgeHitZones([first, second], 56, 400),
+        [{start: -8, end: 56}, {start: 56, end: 400}], 'start-aligned RTL');
+    assert.deepEqual(edgeHitZones([first, second], 56, null), centered);
+    assert.deepEqual(edgeHitZones([first, second], 56, 55), centered, 'lead edge inside the row');
+    assert.deepEqual(edgeHitZones([{start: 0, end: 48, slotStart: 8, slotEnd: 40}], 56),
+        [{start: 0, end: 48}], 'a narrow slot cannot shrink a zone');
+
+    const scale = 1.6666667;
+    const scaledFirst = {start: 0, end: 48 * scale, slotStart: -8 * scale, slotEnd: 56 * scale};
+    const scaledSecond = {start: 64 * scale, end: 112 * scale, slotStart: 56 * scale, slotEnd: 120 * scale};
+    const [a, b] = edgeHitZones([scaledFirst, scaledSecond], 56 * scale);
+    assert.equal(a.end, (scaledFirst.end + scaledSecond.start) / 2, 'fractional midpoint stays unrounded');
+    assert.equal(a.end, b.start, 'fractional zones share the exact boundary');
+}
 for (const scale of [1, 2]) {
     const monitor = {x: -1920, width: 1920 * scale + 1};
     const width = 672 * scale;

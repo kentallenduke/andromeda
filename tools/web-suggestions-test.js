@@ -329,7 +329,7 @@ const AppDrawerFeature = new Function('Gio', 'GLib', 'St', 'Clutter', 'Atk', 'la
     'loadRemoteSearchProviders', 'watchTiles', 'activateTile', 'SYSTEM_TOGGLES', 'Main',
     'isLightShell', 'addGroupedMenuShadow', 'destroyMenuAfterPaint', 'Pango', 'Meta', 'Shell', 'compareNames',
     'DrawerDictionaryCard', 'parseDictionaryQuery',
-    `${source.match(/^const SCROLL_FADE_HEIGHT = [^;]+;/m)[0]}\n` +
+    `${plain('lib/quickSettingsOpen.js')}\n${source.match(/^const SCROLL_FADE_HEIGHT = [^;]+;/m)[0]}\n` +
     source.slice(source.indexOf('function normalize('), source.indexOf('\nfunction label(')).replace(/^export /gm, '') +
     source.slice(source.indexOf('export class AppDrawerFeature')).replace('export class', 'return class'))(
     {Cancellable: Gio.Cancellable, Settings: ForeignSettings, File: Gio.File, FileIcon: Gio.FileIcon,
@@ -354,7 +354,8 @@ const AppDrawerFeature = new Function('Gio', 'GLib', 'St', 'Clutter', 'Atk', 'la
         return {source: {rows: tileRows}, destroy() {}};
     }, activateTile, SYSTEM_TOGGLES, {uiGroup, overview, sessionMode: {currentMode: 'user'},
         layoutManager: {primaryIndex: 0}, pushModal: (_actor, {actionMode}) => new Actor({actionMode, is_revoked: () => false}),
-        popModal() {}, panel: {statusArea: {quickSettings: {menu: {open: () => quickSettingsOpens++}}}}},
+        popModal() {}, panel: {translation_y: 0,
+            statusArea: {quickSettings: {mapped: true, reactive: true, menu: {open: () => quickSettingsOpens++}}}}},
     () => lightShell, menu => { menu.shadow = true; }, (menu, owner) => pendingMenuDestruction.push({menu, owner}),
     pango, {LaterType: {BEFORE_REDRAW: 0}}, {ActionMode: actionModes, util_set_hidden_from_pick() {}}, compareNames,
     DrawerDictionaryCard, parseDictionaryQuery);

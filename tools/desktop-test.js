@@ -959,6 +959,15 @@ for (const [width, height, scale, columns, rows, paddingX] of [
 }
 themeScale = 1;
 workArea = null;
+{
+    const feature = new Host({_features: new Map()}, new Signals());
+    const layer = {allocation: {x1: 0, y1: 0}, translation_x: 0, translation_y: 0};
+    const icon = {allocation: {x1: Infinity, y1: Infinity}, translation_x: 0.25, translation_y: -0.25,
+        setDeviceScale() {}};
+    feature._snapDesktopIcon(icon, icon, layer, monitor, 2, 2);
+    assert(icon.translation_x === 0.25 && icon.translation_y === -0.25,
+        'snapping a never-allocated desktop icon preserves its translation');
+}
 // Side bars exclude their physical edge even without a Mutter strut.
 {
     monitor = {index: 0, x: -1920, y: 100, width: 1920, height: 1080};

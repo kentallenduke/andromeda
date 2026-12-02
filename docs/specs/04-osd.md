@@ -194,3 +194,49 @@ watcher always agree (no reverse flash either). The OSD kind detection is unchan
 The volume OSD probe step adds a case: with the override held and a stub sink that reports a
 headset, a `showAll()` with `audio-volume-medium-symbolic` shows `audio-headset-symbolic` on
 the glyph at once; with a speaker sink it shows `audio-volume-medium-symbolic`.
+
+## Rev 4 — Sound settings over a fullscreen window opens Quick Settings top right (user, 2026-12-01)
+
+Bug: with a fullscreen window, changing the volume and pressing the volume OSD's Sound settings
+button opened Quick Settings (and its Audio page) at the top-left corner of the screen. Fullscreen
+hides the top bar, so the Quick Settings indicator is unmapped; stock BoxPointer only positions
+itself against a mapped source actor, so the popup stays at (0, 0). Stock `Panel._toggleMenu`
+refuses to open an unmapped indicator; the OSD button called `menu.open()` directly.
+
+Behavior:
+- When the Quick Settings indicator (`Main.panel.statusArea.quickSettings`) is mapped, the button
+  works as before.
+- When it isn't mapped because its monitor (the primary, `Main.layoutManager.primaryIndex`) is in
+  fullscreen, the button reveals the bars on that monitor the way the launcher does over fullscreen:
+  `fullscreen-front`'s `setRevealMonitors('quick-settings', [primaryIndex])`. As soon as the
+  indicator is mapped (`notify::mapped`), Quick Settings opens under it and the Audio page follows
+  exactly as in the mapped case. If it isn't mapped within 1000 ms, or the `fullscreen-front`
+  feature isn't enabled, nothing opens and the hold is dropped (as stock's guard).
+- The `quick-settings` hold lasts while the Quick Settings menu is open and is dropped on close
+  (`open-state-changed` false), on a new click, on `monitors-changed`, on session-mode change and in
+  `disable()`. Once dropped, the bars hide again over the fullscreen window.
+- Every other caller that opens Quick Settings with a bare `menu.open()` (app drawer's
+  `_openQuickSetting`, the quick toggles widget's More circle) goes through the same helper, so none
+  of them can open it at the top left.
+- The helper never leaves a BoxPointer opened against an unmapped indicator: if the indicator is
+  unmapped and can't be revealed, it doesn't call `open()`.
+
+Probe (`fullscreenGuard` step, which already has a fullscreen Wayland window): with the window
+fullscreen and the bars hidden, `showAll` a volume OSD on the primary monitor and click its Sound
+settings button. Check that Quick Settings is open, the indicator is mapped, the BoxPointer's
+transformed right edge is within 48 logical px of the primary monitor's right edge and its top
+edge is at or below the top bar's bottom (never at monitor x/y 0,0), and the unredirect hold pairs.
+Close it: the bars hide again and the `quick-settings` hold is gone. Then leave fullscreen and open
+Quick Settings by clicking the indicator: same right-edge check. No JS ERROR / CRITICAL. Runs at
+scale 1, 1.667 and 2 (the step is `scaled`).
+
+Rev 4 scope notes: the media pill's Audio shortcut, Quick Share's Open settings and the desktop Sound widget
+also open through the shared opener. A superseded open request never opens its follow-up page (request serial).
+The four-finger Quick Settings swipe over a fullscreen window is unchanged in Rev 4 (follow-up). The probe also
+checks that every Quick Settings open over fullscreen happens with the indicator mapped and the bar at rest, that the
+first painted popup frame sits in the right half of the monitor, and that the Audio page opens.
+
+Rev 4 follow-ups (known limits, not regressions): Quick Share's D-Bus `OpenSettings` while Quick Settings is already
+open on a secondary monitor keeps the secondary anchor (as base); a Media chip Audio shortcut still waiting for the
+bar slide isn't cancelled when the chip is destroyed; the probe's first-frame sample uses the next stage paint
+(could be a warm-up frame) and skips the Audio check when no output menu exists.

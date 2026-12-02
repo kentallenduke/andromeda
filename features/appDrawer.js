@@ -26,6 +26,7 @@ import {SETTINGS_INDEX} from '../lib/settingsIndex.js';
 import {hasNautilusPythonAsync} from '../lib/toteScripts.js';
 import {SYSTEM_TOGGLES} from '../lib/systemSettings.js';
 import {activateTile, watchTiles} from '../lib/qsTileWatch.js';
+import {cancelQuickSettingsOpen, openQuickSettings} from '../lib/quickSettingsOpen.js';
 import {isLightShell, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
 import {cubicBezier, setTimelineBezier} from '../lib/easing.js';
 import {IconPlate, IconPlateBackground} from '../lib/iconPlate.js';
@@ -3622,7 +3623,7 @@ export class AppDrawerFeature {
         if (info)
             info.launch([], global.create_app_launch_context(0, -1));
         else
-            Main.panel.statusArea.quickSettings.menu.open();
+            openQuickSettings(this, this._extension);
     }
 
     _quickSettingRow(tile) {
@@ -4776,6 +4777,7 @@ export class AppDrawerFeature {
 
     disable() {
         this._enabled = false;
+        cancelQuickSettingsOpen(this);
         if (this._gridDragMonitor)
             DND.removeDragMonitor(this._gridDragMonitor);
         this._gridDragMonitor = null;

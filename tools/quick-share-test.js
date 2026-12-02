@@ -1120,7 +1120,7 @@ const stockWifiFilter = wifiToggle._shouldShowDevice;
 for (const device of wifiToggle._nmDevices)
     wifiToggle._syncDeviceItem(device);
 const networkIndicator = {_wirelessToggle: wifiToggle};
-const quickSettings = {menu: new Menu(), container: new Actor(), _network: networkIndicator,
+const quickSettings = {menu: new Menu(), mapped: true, reactive: true, container: new Actor(), _network: networkIndicator,
     _indicators: new Actor(), addExternalIndicator() {}};
 rightBox.add_child(quickSettings.container);
 let grabActor = null;
@@ -1563,6 +1563,9 @@ let filesInstalled = false;
 const playQuickShareSound = new Function('Gio', 'Main', 'global', 'notificationSoundsAllowed', 'DISABLED',
     'themeSound', 'themeSoundPath', `${strip(read('lib/quickShareSounds.js'))}\nreturn playQuickShareSound;`)(
     featureGio, main, shellGlobal, notificationSoundsAllowed, DISABLED, resolveSound, soundPath);
+const {openQuickSettings, cancelQuickSettingsOpen} = new Function('Main', 'GLib', 'Meta', 'global',
+    `${strip(read('lib/quickSettingsOpen.js'))}\nreturn {openQuickSettings, cancelQuickSettingsOpen};`)(
+    main, fakeGLib, {LaterType: {BEFORE_REDRAW: 0}}, shellGlobal);
 const Feature = new Function('Atk', 'Clutter', 'Gio', 'GLib', 'GObject', 'St', 'Main', 'MessageTray', 'PopupMenu',
     'QuickMenuToggle', 'SystemIndicator', 'quickShareTile', 'quickSharePage', 'quickShareDeviceIcon', 'quickShareNotification',
     'QuickShareNearbyChip', 'canAnimateChip', 'canOpenQuickShareLink', 'canOpenQuickShareFile', 'QuickShareService', 'global',
@@ -1570,6 +1573,7 @@ const Feature = new Function('Atk', 'Clutter', 'Gio', 'GLib', 'GObject', 'St', '
     'cancelQuickShareRequest', 'setQuickShareEntry', 'QuickSharePage', 'shareQuickShareUris', 'syncQuickShareFiles',
     'PhoneDevices', 'QuickShareReceivePanel', 'finishQuickShareChipLeaves', 'finishQuickSharePanelLeaves',
     'playQuickShareSound', 'publishToteDownloads', 'registerToteDownloadPublisher', 'quickShareReceiveProgress',
+    'openQuickSettings', 'cancelQuickSettingsOpen',
     `${strip(read('features/quickShare.js'))}\nreturn QuickShareFeature;`)(
     {Role: {RADIO_MENU_ITEM: 1}}, clutter,
     featureGio, fakeGLib, {registerClass: klass => klass},
@@ -1583,7 +1587,7 @@ const Feature = new Function('Atk', 'Clutter', 'Gio', 'GLib', 'GObject', 'St', '
     cancelQuickShareRequest, setQuickShareEntry, QuickSharePage, shareQuickShareUris,
     (_path, enabled) => { filesInstalled = enabled; return true; }, FeaturePhones, ReceivePanel,
     finishQuickShareChipLeaves, finishQuickSharePanelLeaves, playQuickShareSound, publishToteDownloads,
-    registerToteDownloadPublisher, quickShareReceiveProgress);
+    registerToteDownloadPublisher, quickShareReceiveProgress, openQuickSettings, cancelQuickSettingsOpen);
 const settings = new Settings();
 let preferences = 0;
 const feature = new Feature({path: root.get_path(), getSettings: () => settings, openPreferences: () => preferences++});
@@ -3004,6 +3008,11 @@ try {
         {paths: [entryLink.get_path()], size: 3}, 'the chooser still accepts directly selected regular file links');
     feature.enable();
     const filesObject = feature._dbus;
+    quickSettings.menu.close();
+    quickSettings.mapped = false;
+    filesObject.methods.OpenSettings();
+    assert(!quickSettings.menu.visible && !feature._tile.menu.visible, 'OpenSettings waits for a usable panel anchor');
+    quickSettings.mapped = true;
     filesObject.methods.OpenSettings();
     assert(quickSettings.menu.visible && feature._tile.menu.visible, 'OpenSettings opens the Shell Quick Share page');
     const callShare = async uris => {

@@ -18,6 +18,7 @@ import {BAR_HEIGHT, taskbarEdge} from '../lib/taskbarGeometry.js';
 import {setTimelineBezier} from '../lib/easing.js';
 import {easeActor, STANDARD_ACCELERATE, STANDARD_DECELERATE, motionTime, STANDARD} from '../lib/motion.js';
 import {topBarRect} from '../lib/topBars.js';
+import {cancelQuickSettingsOpen, openQuickSettings, quickSettingsOpenSerial} from '../lib/quickSettingsOpen.js';
 
 const KeyboardProxy = Gio.DBusProxy.makeProxyWrapper(
     loadInterfaceXML('org.gnome.SettingsDaemon.Power.Keyboard'));
@@ -373,14 +374,7 @@ class Osd {
                     Gio.File.new_for_path(`${this.feature._extension.path}/icons/tune-symbolic.svg`)})})});
             const button = new St.Button({style_class: 'chromeos-osd-sound', child: circle, y_align: Clutter.ActorAlign.CENTER,
                 can_focus: true, accessible_name: 'Sound settings'});
-            button.connectObject('clicked', () => {
-                this.feature.hideAll();
-                qs.menu.open();
-                this.later(() => {
-                    if (qs.menu.isOpen)
-                        item?.menu.open();
-                });
-            }, this);
+            button.connectObject('clicked', () => this.feature._openSoundSettings(), this);
             this.actor.add_child(button);
         } else if (kind === 'volume') {
             // No Sound settings button outside the user session: pad the end like the start.
@@ -468,6 +462,7 @@ export class OsdFeature {
     constructor(extension, settings) {
         this._extension = extension;
         this._settings = settings;
+        this._audioPageLaterId = 0;
     }
 
     enable() {
@@ -483,8 +478,12 @@ export class OsdFeature {
             });
         this._windows = [];
         this._rebuild();
-        Main.layoutManager.connectObject('monitors-changed', () => this._rebuild(), this);
+        Main.layoutManager.connectObject('monitors-changed', () => {
+            this._cancelAudioPage();
+            this._rebuild();
+        }, this);
         Main.sessionMode.connectObject('updated', () => {
+            this._cancelAudioPage();
             for (const osd of this._windows) {
                 osd.hide(true);
                 osd.variant = null;
@@ -493,11 +492,13 @@ export class OsdFeature {
         }, this);
         this._quickSettingsMenu = Main.panel.statusArea.quickSettings?.menu;
         this._quickSettingsMenu?.connectObject('open-state-changed', (_menu, open) => {
-            if (open) {
-                for (const osd of this._windows) {
-                    if (osd.hasLevel)
-                        osd.hide(true);
-                }
+            if (!open) {
+                this._cancelAudioPage();
+                return;
+            }
+            for (const osd of this._windows) {
+                if (osd.hasLevel)
+                    osd.hide(true);
             }
         }, this);
         const suppress = level => level !== undefined && level !== null &&
@@ -534,7 +535,30 @@ export class OsdFeature {
             osd.hide();
     }
 
+    _openSoundSettings() {
+        this.hideAll();
+        this._cancelAudioPage();
+        openQuickSettings(this, this._extension, () => {
+            const serial = quickSettingsOpenSerial();
+            this._audioPageLaterId = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
+                this._audioPageLaterId = 0;
+                const qs = Main.panel.statusArea.quickSettings;
+                if (serial === quickSettingsOpenSerial() && qs?.menu?.isOpen)
+                    qs._volumeOutput?.quickSettingsItems[0]?.menu.open();
+                return GLib.SOURCE_REMOVE;
+            });
+        });
+    }
+
+    _cancelAudioPage() {
+        if (this._audioPageLaterId)
+            global.compositor.get_laters().remove(this._audioPageLaterId);
+        this._audioPageLaterId = 0;
+    }
+
     disable() {
+        cancelQuickSettingsOpen(this);
+        this._cancelAudioPage();
         this._quickSettingsMenu?.disconnectObject(this);
         this._quickSettingsMenu = null;
         Main.layoutManager.disconnectObject(this);

@@ -4,6 +4,8 @@ import Meta from 'gi://Meta';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {cancelQuickSettingsReveal} from '../lib/quickSettingsOpen.js';
+
 const APP_WINDOW_TYPES = [Meta.WindowType.NORMAL, Meta.WindowType.DIALOG,
     Meta.WindowType.MODAL_DIALOG, Meta.WindowType.UTILITY];
 
@@ -88,6 +90,10 @@ export class FullscreenFrontFeature {
         this.setRevealMonitors('launcher', index < 0 ? [] : [index]);
     }
 
+    isMutterFullscreen(index) {
+        return this._original?.(index) ?? false;
+    }
+
     setRevealMonitors(owner, indices) {
         const next = new Set(indices);
         const previous = this._revealHolds.get(owner);
@@ -111,7 +117,7 @@ export class FullscreenFrontFeature {
     }
 
     _mutterFullscreen() {
-        return Array.from({length: global.display.get_n_monitors()}, (_, index) => this._original(index));
+        return Array.from({length: global.display.get_n_monitors()}, (_, index) => this.isMutterFullscreen(index));
     }
 
     _recompute() {
@@ -160,6 +166,7 @@ export class FullscreenFrontFeature {
     }
 
     disable() {
+        cancelQuickSettingsReveal(this);
         this._revealHolds.clear();
         if (!this._original)
             return;

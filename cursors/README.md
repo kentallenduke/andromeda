@@ -29,8 +29,9 @@ LibXcursor picks the closest nominal size.
 
 The wait and progress cursors animate one orbit per 1.2 seconds in 30 frames of
 40 ms. Animated sizes stop at 96 px, and larger requests scale those frames.
-The renderer adds a 30% black shadow, blurred by 0.75 grid units and offset
-down by 0.6 units.
+The renderer adds a 55% black drop shadow, blurred by 1.5 grid units and offset
+down by 1.75 units. It fades out over the last 1.5 units of the canvas, so
+shapes that reach the edge show no hard cut in their shadow.
 
 `magic-pointer.svg` is kept as a master for the extension and has `"ship": false`.
 Names absent from the theme fall back to Adwaita (`Inherits=Adwaita`).

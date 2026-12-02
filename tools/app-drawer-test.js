@@ -406,7 +406,7 @@ const atk = {StateType: {HORIZONTAL: 1}};
 const gobject = {BindingFlags: {SYNC_CREATE: 2}};
 const Drawer = new Function('St', 'Clutter', 'Meta', 'GLib', 'global', 'Main', 'motionTime', 'adjustAnimationTime',
     'cubicBezier', 'STANDARD', 'EMPHASIZED_ACCELERATE', 'setTimelineBezier', 'EMPHASIZED_DECELERATE', 'Shell', 'topBarActor',
-    'disconnectShellStyle', 'flushPendingMenus', 'BoxPointer', 'PanelMenu', 'GObject',
+    'disconnectShellStyle', 'flushPendingMenus', 'BoxPointer', 'PanelMenu', 'GObject', 'cancelQuickSettingsOpen',
     `${curves}\nreturn class {${methods}};`)(st, cl, {LaterType: {BEFORE_REDRAW: 0}}, {
         timeout_add(_priority, delay, callback) {
             assert.equal(delay, 250);
@@ -418,7 +418,7 @@ const Drawer = new Function('St', 'Clutter', 'Meta', 'GLib', 'global', 'Main', '
     shellGlobal, main, Math.round,
     ms => ms * settings.slow_down_factor, cubicBezier, tokens.STANDARD, tokens.EMPHASIZED_ACCELERATE,
     (timeline, ...curve) => { timeline.curve = curve; }, [0.05, 0.7, 0.1, 1], shell, topBarActor, () => {}, () => {},
-    BoxPointer, {Button: PanelMenuButton}, gobject);
+    BoxPointer, {Button: PanelMenuButton}, gobject, () => {});
 const paint = () => { for (const call of [...paints.values()]) call(); };
 const redraw = () => { for (const [id, call] of [...laters]) { laters.delete(id); call(); } };
 function drawer(progress = 1) {

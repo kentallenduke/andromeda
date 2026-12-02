@@ -94,9 +94,9 @@ function featureOwner(context) {
         ? '        this._panelInsetStyles' : '        this.isOpen')[0];
     const disable = method('disable').split(context === 'taskbar'
         ? '        this._phoneOffSource' : '        this._touchClose')[0];
-    const Feature = new Function('Gio', 'Main', 'confirmEmptyTrash',
+    const Feature = new Function('Gio', 'Main', 'confirmEmptyTrash', 'cancelQuickSettingsOpen',
         `return class {${enable}\n    }\n${method('confirmEmptyTrash')}\n${disable}\n    }\n}`)(
-        {Cancellable: Token}, {sessionMode}, confirmEmptyTrash);
+        {Cancellable: Token}, {sessionMode}, confirmEmptyTrash, () => {});
     const feature = new Feature();
     feature.enable();
     return feature;

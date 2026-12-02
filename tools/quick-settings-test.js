@@ -251,7 +251,8 @@ const main = {layoutManager: Object.assign(new Signals(), {
     primaryIndex: 0, workAreaHeight: 868, getWorkAreaForMonitor() { return {height: this.workAreaHeight}; },
     modalEnded() { return this.primaryIndex; },
 }), uiGroup: new PlainActor(),
-    sessionMode: new Signals(), overview: new Signals(), modalCount: 0, panel: {statusArea: {quickSettings: {}}}};
+    sessionMode: new Signals(), overview: new Signals(), modalCount: 0,
+    panel: {translation_y: 0, statusArea: {quickSettings: {}}}};
 const pending = new Map();
 const timeouts = new Map();
 const warmups = new Map();
@@ -310,6 +311,8 @@ const shell = {stage: Object.assign(new Signals(), {get_key_focus() { return thi
     add(_type, callback) { const id = ++nextId; pending.set(id, callback); return id; },
     remove(id) { pending.delete(id); },
 })}};
+const qsOpener = new Function('Main', 'GLib', 'Meta', 'global',
+    `${plainSource('lib/quickSettingsOpen.js')}\nreturn {openQuickSettings, cancelQuickSettingsOpen, quickSettingsOpenSerial};`)(main, glib, meta, shell);
 class Label extends Actor {
     constructor({ellipsize = Pango.EllipsizeMode.NONE, ...props} = {}) {
         super({...props, clutter_text: Object.assign(new Signals(), {ellipsize, line_wrap: true, single_line_mode: false})});
@@ -375,7 +378,7 @@ const shellStyleListeners = new Map();
 let staticColors = false;
 let peripheralBatteryReleases = 0;
 const bindings = {Main: main, QuickToggle, QuickMenuToggle, QuickSlider, trackSliderDrag, activateTile, Pango,
-    Gio, stable: actor => actor, holdStable: () => () => {}, smoothWheelScroll,
+    Gio, stable: actor => actor, holdStable: () => () => {}, smoothWheelScroll, ...qsOpener,
     batteryModel: {ref: () => () => peripheralBatteryReleases++},
     connectShellStyle: (callback, owner) => shellStyleListeners.set(owner, callback),
     disconnectShellStyle: owner => shellStyleListeners.delete(owner),
@@ -1666,8 +1669,8 @@ const NativeVolumeTarget = GObject.registerClass({
     Signals: {'stream-updated': {}},
 }, class NativeVolumeTarget extends NativeSliderTarget {});
 const osdSource = new TextDecoder().decode(root.resolve_relative_path('features/osd.js').load_contents(null)[1]);
-const Osd = new Function('GObject', `return ${osdSource.slice(osdSource.indexOf('class Osd {'),
-    osdSource.indexOf('export class OsdFeature'))}`)(GObject);
+const Osd = new Function('GObject', 'global', `return ${osdSource.slice(osdSource.indexOf('class Osd {'),
+    osdSource.indexOf('export class OsdFeature'))}`)(GObject, shell);
 const osd = Object.create(Osd.prototype);
 osd.stock = new Set();
 let hides = 0, values = 0, streams = 0;
@@ -1718,6 +1721,69 @@ for (let step = 0; step < 3; step++) {
 }
 osd._setLevel(1.2, 1.5);
 assert(glyphLevel === 1, 'the volume glyph level must stop at 100%');
+
+{
+    const OsdFeature = load('features/osd.js', 'OsdFeature', {Main: main, GLib: glib, Meta: meta, global: shell, ...qsOpener});
+    const extension = {};
+    const feature = new OsdFeature(extension, {});
+    feature._windows = [osd];
+    osd.actor = {destroy_all_children() {}};
+    osd.laters = new Set();
+    let openedOutput;
+    const output = name => ({quickSettingsItems: [{menu: {open() { openedOutput = name; }}}]});
+    const menu = {isOpen: false, open() { this.isOpen = true; }};
+    const indicator = main.panel.statusArea.quickSettings = {mapped: true, reactive: true, menu, _volumeOutput: output('old')};
+    feature._openSoundSettings();
+    osd._clearContent();
+    indicator._volumeOutput = output('current');
+    assert(menu.isOpen && !openedOutput, 'the Audio page follows Quick Settings in a later frame');
+    redraw();
+    assert(openedOutput === 'current', 'clearing OSD content leaves the Audio follow-up queued for the current output');
+
+    openedOutput = undefined;
+    feature._openSoundSettings();
+    qsOpener.openQuickSettings({}, extension);
+    assert(menu.isOpen && feature._audioPageLaterId, 'another owner supersedes the queued Audio follow-up while Quick Settings stays open');
+    redraw();
+    assert(!openedOutput && !feature._audioPageLaterId, 'a superseded OSD request does not open the Audio page');
+}
+
+{
+    const {feature, button, menu} = fixture(false, true);
+    const actions = [];
+    feature._edit.leave = save => actions.push(save);
+    feature._details.openPage = title => actions.push(title);
+    menu.open = () => actions.push('Quick Settings');
+    button.reactive = true;
+    button.mapped = false;
+    feature.openSound();
+    assert(actions.length === 1 && actions[0] === false, 'desktop Sound leaves editing and waits for a mapped indicator');
+    button.mapped = true;
+    feature.openSound();
+    assert(actions.join() === 'false,false,Quick Settings,Audio', 'desktop Sound opens Audio after Quick Settings');
+    feature.disable();
+    redraw();
+}
+
+{
+    const {feature, button, menu} = fixture(false, true);
+    const actions = [];
+    feature._edit.leave = save => actions.push(save);
+    feature._details.openPage = (title, {view}) => actions.push(title, view);
+    menu.open = () => { menu.isOpen = true; actions.push('Quick Settings'); };
+    button.reactive = true;
+    button.mapped = false;
+    feature._openMediaAudio();
+    assert(actions.length === 1 && actions[0] === false, 'the media pill leaves editing and requires a mapped indicator');
+    button.mapped = true;
+    feature._openMediaAudio();
+    assert(actions.join() === 'false,false,Quick Settings,Audio,output', 'the media pill opens the Audio output view after Quick Settings');
+    actions.length = 0;
+    feature._openMediaAudio();
+    assert(actions.join() === 'false,Audio,output', 'the media pill switches to Audio output when Quick Settings is already open');
+    feature.disable();
+    redraw();
+}
 
 {
     const {feature, actor, pointer, contents, toolbar, overlay} = fixture();

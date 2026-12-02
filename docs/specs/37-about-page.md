@@ -268,3 +268,12 @@ a version name, a git tag (Claude adds it after the merge; not part of this comm
   Andromeda's Trash menu plays the trash sound) and 58 Rev 17 (the volume-change tap 17 dB louder). The `Beta` pills stay.
 - Git tag `v1.0-beta4.1.5` on the stable commit that carries this change.
 - **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 4.1.5`.
+
+## *Rev 14* 1.0 Beta 4.1.6 (user request 2026-12-01)
+
+- **metadata.json:** `"version": 12`, `"version-name": "1.0 Beta 4.1.6"`: 24 Rev 26 (taskbar edge and gap targets), 24 Rev 27
+  (the taskbar app name label morphs between neighbors), 04 Rev 4 (Sound settings over fullscreen opens Quick Settings top
+  right) with the 102 Rev 4 never-allocated icon follow-up, and the Andromeda cursors' stronger drop shadow
+  (`cursors/build.py`). The `Beta` pills stay.
+- Git tag `v1.0-beta4.1.6` on the stable commit that carries this change; GitHub release "Andromeda 1.0 Beta 4.1.6".
+- **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 4.1.6`.

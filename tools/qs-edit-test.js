@@ -627,6 +627,7 @@ const [, quickBytes] = root.resolve_relative_path('features/quickSettings.js').l
 const quickSource = new TextDecoder().decode(quickBytes);
 const pairingBindings = {...bindings, QSEdit, QuickSlider,
     QSQuickNote: class { enable() {} destroy() {} },
+    cancelQuickSettingsOpen() {},
     resetPopupAnchor() {},
     removeSoftShadow() {},
     GObject: {BindingFlags: {SYNC_CREATE: 1, BIDIRECTIONAL: 2}}};

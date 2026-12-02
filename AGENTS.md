@@ -56,6 +56,8 @@ Specs and the per-spec workflow are in `docs/specs/README.md`.
   a child or is destroyed with one, AT-SPI logs Atk/GObject CRITICALs. Give such containers a
   persistent state (`add_accessible_state(Atk.StateType.HORIZONTAL)`).
 - `actor.x` returns 0 while the actor needs allocation, for example right after a `queue_relayout` from an ease's last tick. Read `actor.allocation.x1`: it gives the stored box and forces nothing.
+- A never-allocated actor's `allocation` is ±Infinity (Clutter's uninitialized box); math on it gives NaN and a
+  `value "-nan"` CRITICAL on `translation-*`. Check `Number.isFinite`.
 - Mutter 51 queues a top-chrome (uiGroup child) relayout with no dedupe but dequeues it only once when the actor
   leaves the stage, so an actor listed twice is allocated after destroy (St-CRITICAL `get_theme_node ... not in the
   stage` + "Spurious clutter_actor_allocate"). Never call `get_preferred_*` on a uiGroup child outside layout (measure

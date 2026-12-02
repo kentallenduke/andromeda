@@ -18,6 +18,7 @@ import {QuickShareService} from '../lib/quickShareService.js';
 import {cancelQuickShareRequest, setQuickShareEntry, shareQuickShareUris} from '../lib/quickShareEntry.js';
 import {quickShareTileIcon} from '../lib/quickShareFileTile.js';
 import {playQuickShareSound} from '../lib/quickShareSounds.js';
+import {cancelQuickSettingsOpen, openQuickSettings} from '../lib/quickSettingsOpen.js';
 import {publishToteDownloads, registerToteDownloadPublisher} from '../lib/toteDownloads.js';
 import {syncQuickShare as syncQuickShareFiles} from '../lib/toteScripts.js';
 import {QuickShareNearbyChip} from './quickShareNearbyChip.js';
@@ -163,10 +164,8 @@ export class QuickShareFeature {
                 invocation.return_value(new GLib.Variant('(b)', [opened]));
             },
             OpenSettings: () => {
-                if (this._enabled && this._inUserSession()) {
-                    menu.open();
-                    tile.menu.open();
-                }
+                if (this._enabled && this._inUserSession())
+                    openQuickSettings(this, this._extension, () => tile.menu.open());
             },
         });
         this._dbus.export(Gio.DBus.session, DBUS_PATH);
@@ -930,6 +929,7 @@ export class QuickShareFeature {
         if (!this._enabled)
             return;
         this._enabled = false;
+        cancelQuickSettingsOpen(this);
         this._unregisterToteDownloadPublisher();
         this._unregisterToteDownloadPublisher = null;
         publishToteDownloads('swoop-share', []);

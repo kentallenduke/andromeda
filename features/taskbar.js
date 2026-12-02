@@ -43,7 +43,7 @@ import {hasOnlyHiddenPlayerWindows, isHiddenPlayerWindow, WindowParentWatch} fro
 import {spring} from '../lib/spring.js';
 import {notificationSourceAppId, rememberTaskbarNotificationRemoval, taskbarDotGeometry, taskbarDotShown, taskbarNotificationArrived,
     taskbarNotificationCounts, taskbarNotificationGlowAllowed, taskbarPhoneGlowAllowed} from '../lib/taskbarDots.js';
-import {BAR_HEIGHT, TASKBAR_START_INSET, barRestingRect, taskbarEdge} from '../lib/taskbarGeometry.js';
+import {BAR_HEIGHT, TASKBAR_START_INSET, barRestingRect, edgeHitZones, taskbarEdge} from '../lib/taskbarGeometry.js';
 import {draw as drawPillIcon, MOTIONS as PILL_ICON_MOTIONS} from '../lib/taskbarIconMotion.js';
 import {OVERFLOW_MINI_SIZE, overflowFrame, overflowPositions, overflowLayout} from '../lib/taskbarOverflow.js';
 import {taskbarDragSqueeze, taskbarWindowLayout} from '../lib/taskbarTitles.js';
@@ -60,6 +60,10 @@ const LABEL_DELAY = 300;
 const LABEL_OPEN_DURATION = 200;
 const LABEL_FADE_DURATION = 120;
 const LABEL_HIDE_DURATION = 120;
+const LABEL_MORPH_DURATION = 200;
+const LABEL_TEXT_OUT_DURATION = 90;
+const LABEL_TEXT_IN_DURATION = 120;
+const LABEL_TEXT_IN_DELAY = 60;
 // Launcher ShadowGenerator at 40 px: blur radius 3.5% of the icon, ambient alpha 25/255, key alpha
 // 7/255 at y +1/48. Its blur radius of 1.4 is a sigma near 0.9, and softShadow's sigma is blur / 2.
 const ICON_SHADOW = [
@@ -117,6 +121,29 @@ class OverflowTint extends Clutter.ShaderEffect {
             `);
         }
         return overflowTintSnippet;
+    }
+});
+
+const TooltipTextLayout = GObject.registerClass(
+class TooltipTextLayout extends Clutter.LayoutManager {
+    vfunc_get_preferred_width() {
+        return [0, 0];
+    }
+
+    vfunc_get_preferred_height() {
+        return [0, 0];
+    }
+
+    vfunc_allocate(container, box) {
+        for (const child of container.get_children()) {
+            if (!child.visible)
+                continue;
+            const width = Math.round(child.get_preferred_width(-1)[1]);
+            const height = Math.round(child.get_preferred_height(width)[1]);
+            const x = Math.round((box.x1 + box.x2 - width) / 2);
+            const y = Math.round((box.y1 + box.y2 - height) / 2);
+            child.allocate(new Clutter.ActorBox({x1: x, y1: y, x2: x + width, y2: y + height}));
+        }
     }
 });
 
@@ -2228,6 +2255,80 @@ class Taskbar extends St.Widget {
         if (this._alignmentFrom)
             this._startAlignmentSlide();
         this._queueOverflow();
+    }
+
+    vfunc_pick(context) {
+        const inset = this._side ? this._contentInset : 0;
+        const allocation = this.allocation;
+        const box = new Clutter.ActorBox({x1: 0, y1: inset,
+            x2: allocation.get_width(), y2: allocation.get_height()});
+        // The side rail sits above the panel, so leave the top corner out of every rail pick.
+        if (this.should_pick(context))
+            this.pick_box(context, box);
+        if (inset > 0)
+            context.push_clip(box);
+        try {
+            // Clutter's default vfunc visits children only when it is not overridden.
+            for (let child = this.get_first_child(); child; child = child.get_next_sibling())
+                child.pick(context);
+            this._pickEdgeTargets(context, inset);
+        } finally {
+            if (inset > 0)
+                context.pop_clip();
+        }
+    }
+
+    _pickEdgeTargets(context, inset) {
+        if (!this.row?.mapped || !this.has_allocation())
+            return;
+
+        // The row is culled outside its paint volume. Log the extra pick boxes
+        // here so they use the bar's transform and can reach both edges.
+        const axis = this._side ? 'y' : 'x';
+        const origin = new Graphene.Point3D();
+        const corner = new Graphene.Point3D();
+        const targets = [];
+        for (let slot = this.row.get_first_child(); slot; slot = slot.get_next_sibling()) {
+            const target = slot === this.launcher ? slot : slot.child;
+            if (slot !== this.launcher && slot !== this.phoneSlot && slot !== this._overflowSlot &&
+                (!(target instanceof TaskbarAppButton) || target._slot !== slot))
+                continue;
+            if (!target.mapped || target._dragging || target._removing || target._titleHiding ||
+                !target.should_pick(context) || !target.has_allocation() || !slot.has_allocation())
+                continue;
+
+            const box = target.allocation;
+            corner.init(box.get_width(), box.get_height(), 0);
+            const start = target.apply_relative_transform_to_point(this, origin)[axis];
+            const end = target.apply_relative_transform_to_point(this, corner)[axis];
+            if (end - start < 1)
+                continue;
+            let slotStart = start, slotEnd = end;
+            if (slot !== target) {
+                const slotBox = slot.allocation;
+                corner.init(slotBox.get_width(), slotBox.get_height(), 0);
+                slotStart = slot.apply_relative_transform_to_point(this, origin)[axis];
+                slotEnd = slot.apply_relative_transform_to_point(this, corner)[axis];
+            }
+            targets.push({target, start, end, slotStart, slotEnd});
+        }
+        if (!targets.length)
+            return;
+
+        let leadEdge = null;
+        if (!this._centered) {
+            const rtl = !this._side && this.row.get_text_direction() === Clutter.TextDirection.RTL;
+            leadEdge = rtl ? this.allocation.get_width() : inset;
+        }
+        const thickness = BAR_HEIGHT * St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const zones = edgeHitZones(targets, thickness, leadEdge);
+        const box = new Clutter.ActorBox({x1: 0, y1: 0, x2: thickness, y2: thickness});
+        const startField = `${axis}1`, endField = `${axis}2`;
+        for (let i = 0; i < zones.length; i++) {
+            box[startField] = zones[i].start;
+            box[endField] = zones[i].end;
+            targets[i].target.pick_box(context, box);
+        }
     }
 
     _rowStart(rtl) {
@@ -4413,8 +4514,23 @@ export class TaskbarFeature {
         this._tooltip.add_accessible_state(Atk.StateType.HORIZONTAL);
         this._tooltipLabel = new St.Label({style_class: 'andromeda-taskbar-tooltip-body'});
         this._tooltipLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        this._tooltipTextBox = new St.Widget({layout_manager: new TooltipTextLayout(),
+            clip_to_allocation: true, visible: false});
+        this._tooltipTextBox.add_accessible_state(Atk.StateType.HORIZONTAL);
+        this._tooltipTextBox.add_constraint(new Clutter.BindConstraint({source: this._tooltipLabel,
+            coordinate: Clutter.BindCoordinate.ALL}));
+        const textLayer = () => new St.Label({style_class: 'andromeda-taskbar-tooltip-body andromeda-taskbar-tooltip-text',
+            opacity: 0});
+        this._tooltipTextA = textLayer();
+        this._tooltipTextB = textLayer();
+        this._tooltipTextBox.add_child(this._tooltipTextA);
+        this._tooltipTextBox.add_child(this._tooltipTextB);
+        this._tooltipMorphIncoming = null;
+        this._tooltipMorphSerial = 0;
+        this._tooltipShownButton = null;
         this._tooltipArrow = new St.DrawingArea();
         this._tooltip.add_child(this._tooltipLabel);
+        this._tooltip.add_child(this._tooltipTextBox);
         this._tooltip.add_child(this._tooltipArrow);
         this._tooltipLabel.connectObject('style-changed', () => this._tooltipArrow.queue_repaint(), this);
         this._tooltipArrow.connectObject('repaint', () => {
@@ -5541,7 +5657,7 @@ export class TaskbarFeature {
             return;
         }
         this._previews.cancelHide();
-        // A label still showing (or fading) for another app slides over instead of blinking.
+        // A label still showing (or fading) skips the first-open delay.
         const sliding = this._tooltip.visible && this._tooltipLeft !== null && this._tooltipLeft !== undefined;
         this._cancelTooltipSource();
         this._tooltipButton = null;
@@ -5583,76 +5699,156 @@ export class TaskbarFeature {
                     return GLib.SOURCE_REMOVE;
                 }
             }
-            this._tooltipLabel.text = button._titleLabel?.text ?? button._tooltipName ??
+            const tooltip = this._tooltip;
+            const label = this._tooltipLabel;
+            const arrow = this._tooltipArrow;
+            const bar = button._bar;
+            const previousLeft = tooltip.visible ? this._tooltipLeft : null;
+            const alreadyShown = previousLeft !== null && previousLeft !== undefined;
+            const settings = St.Settings.get();
+            const animate = settings.enable_animations && settings.reducedMotion !== St.ReducedMotion.REDUCE;
+            const name = button._titleLabel?.text ?? button._tooltipName ??
                 currentApp(button.app, this._appSystem)?.get_name() ?? 'More apps';
-            const text = this._tooltipLabel.clutter_text;
-            text.line_wrap = !!button._window;
-            text.line_wrap_mode = Pango.WrapMode.WORD_CHAR;
-            text.ellipsize = button._window ? Pango.EllipsizeMode.NONE : Pango.EllipsizeMode.END;
-            this._tooltipLabel.set_size(-1, -1);
-            // The label has never been mapped before its first show: without its style,
-            // it measured 5 px taller and the first label sat above the others.
-            this._tooltipLabel.ensure_style();
-            const [, width] = this._tooltipLabel.get_preferred_width(-1);
-            const [, height] = this._tooltipLabel.get_preferred_height(width);
-            const [x, y] = button._bar._restingButtonPosition(button);
-            const monitor = Main.layoutManager.monitors[button._bar.monitorIndex];
+            const previousButton = this._tooltipShownButton;
+            // Back on the morph's own target: only the hide fade is undone, the morph keeps running.
+            if (this._tooltipMorphIncoming && alreadyShown && animate && previousButton === button &&
+                label.text === name) {
+                const running = this._tooltipMorphSerial;
+                this._tooltipHiding = false;
+                this._tooltipLeft = previousLeft;
+                this._tooltipButton = button;
+                this._tooltipShownButton = button;
+                for (const property of ['opacity', 'scale-x', 'scale-y', 'translation-x', 'translation-y'])
+                    tooltip.remove_transition(property);
+                easeActor(tooltip, {opacity: 255, scale_x: 1, scale_y: 1, translation_x: 0, translation_y: 0,
+                    duration: LABEL_MORPH_DURATION, onStopped: finished => {
+                        // The morph ends on a geometry transition; without one it ends here.
+                        if (finished && running === this._tooltipMorphSerial &&
+                            !['x', 'y', 'width', 'height'].some(property => tooltip.get_transition(property)))
+                            this._endTooltipMorph();
+                    }}, EMPHASIZED_DECELERATE);
+                this.syncVisibility();
+                return GLib.SOURCE_REMOVE;
+            }
+            const morph = alreadyShown && previousButton?._bar === bar && animate &&
+                (previousButton !== button || label.text !== name);
+            if (!morph)
+                this._endTooltipMorph();
+            const current = this._tooltipMorphIncoming;
+            const other = current === this._tooltipTextA ? this._tooltipTextB : this._tooltipTextA;
+            const outgoing = current && current.opacity >= other.opacity ? current : other;
+            const incoming = outgoing === this._tooltipTextA ? this._tooltipTextB : this._tooltipTextA;
+            const textStyle = {line_wrap: !!button._window, line_wrap_mode: Pango.WrapMode.WORD_CHAR,
+                ellipsize: button._window ? Pango.EllipsizeMode.NONE : Pango.EllipsizeMode.END};
+            // Measure the incoming layer so the pill keeps its current size during a morph.
+            const measure = morph ? incoming : label;
+            measure.text = name;
+            measure.clutter_text.set(textStyle);
+            measure.set_size(-1, -1);
+            // An unmapped label needs its style before measurement.
+            measure.ensure_style();
+            const [, width] = measure.get_preferred_width(-1);
+            const [, height] = measure.get_preferred_height(width);
+            const [x, y] = bar._restingButtonPosition(button);
+            const monitor = Main.layoutManager.monitors[bar.monitorIndex];
             if (!monitor)
                 return GLib.SOURCE_REMOVE;
             const scale = this._themeContext.scale_factor;
             const center = x + button.width / 2;
-            const left = Math.clamp(center - width / 2, monitor.x, monitor.x + monitor.width - width);
-            this._tooltipEdge = button._bar._edgeName;
-            this._tooltipLabel.set_position(0, 0);
-            this._tooltipLabel.set_size(width, height);
-            this._tooltipArrow.set_size(10 * scale, 10 * scale);
-            this._tooltipArrow.set_position(center - left - 5 * scale, height);
-            const previousLeft = this._tooltip.visible ? this._tooltipLeft : null;
-            this._tooltipHiding = false;
-            this._tooltip.remove_all_transitions();
-            this._tooltip.set_size(width, height + 10 * scale);
+            const clampedLeft = Math.clamp(center - width / 2, monitor.x, monitor.x + monitor.width - width);
+            const left = morph ? Math.round(clampedLeft) : clampedLeft;
+            this._tooltipEdge = bar._edgeName;
             const previewTop = this._previews.button === button ? this._previews._geometry?.top : null;
-            const anchorY = previewTop ?? (button._inOverflow ? y : button._bar.y);
-            this._tooltip.set_position(left, Math.max(monitor.y, anchorY - height - 14 * scale));
-            this._tooltip.set_pivot_point(0.5, 1);
-            if (button._bar._side) {
-                const bar = button._bar;
+            const anchorY = previewTop ?? (button._inOverflow ? y : bar.y);
+            const arrowSize = 10 * scale;
+            let arrowWidth = arrowSize;
+            const tooltipGeometry = {x: left, y: Math.max(monitor.y, anchorY - height - 14 * scale),
+                width, height: height + arrowSize};
+            const labelGeometry = {x: 0, y: 0, width, height};
+            const arrowPosition = {x: center - left - 5 * scale, y: height};
+            let pivot = [0.5, 1];
+            if (bar._side) {
                 const area = Main.layoutManager.getWorkAreaForMonitor(bar.monitorIndex);
                 const top = Math.clamp(y + button.height / 2 - height / 2, area.y, area.y + area.height - height);
-                const arrow = 10 * scale;
                 const overlap = SIDE_ARROW_OVERLAP * scale;
-                this._tooltipLabel.set_position(bar._edgeName === 'left' ? arrow : 0, 0);
-                this._tooltipArrow.set_size(arrow + overlap, arrow);
-                this._tooltipArrow.set_position(bar._edgeName === 'left' ? 0 : width - overlap,
-                    Math.clamp(y + button.height / 2 - top - arrow / 2, 0, height - arrow));
-                this._tooltip.set_size(width + arrow, height);
-                const innerEdge = button._inOverflow ? (bar._edgeName === 'left' ? x + button.width : x)
-                    : (bar._edgeName === 'left' ? bar.x + bar.width : bar.x);
-                this._tooltip.set_position(bar._edgeName === 'left' ? innerEdge + 4 * scale
-                    : innerEdge - 4 * scale - width - arrow, top);
-                this._tooltip.set_pivot_point(bar._edgeName === 'left' ? 0 : 1, 0.5);
+                const onLeft = bar._edgeName === 'left';
+                labelGeometry.x = onLeft ? arrowSize : 0;
+                arrowWidth = arrowSize + overlap;
+                arrowPosition.x = onLeft ? 0 : width - overlap;
+                arrowPosition.y = Math.clamp(y + button.height / 2 - top - arrowSize / 2, 0, height - arrowSize);
+                const innerEdge = button._inOverflow ? (onLeft ? x + button.width : x)
+                    : (onLeft ? bar.x + bar.width : bar.x);
+                tooltipGeometry.x = onLeft ? innerEdge + 4 * scale : innerEdge - 4 * scale - width - arrowSize;
+                tooltipGeometry.y = top;
+                tooltipGeometry.width = width + arrowSize;
+                tooltipGeometry.height = height;
+                pivot = [onLeft ? 0 : 1, 0.5];
             }
-            this._tooltipArrow.queue_repaint();
+            this._tooltipHiding = false;
             this._tooltipLeft = left;
             this._tooltipButton = button;
-            if (previousLeft !== null && previousLeft !== undefined) {
-                // Already up for a neighbor: move straight over. A glide showed the new name
-                // over the old icon first, which read as misplaced.
-                this._tooltip.set({opacity: 255, scale_x: 1, scale_y: 1, translation_x: 0, translation_y: 0});
-            } else if (!St.Settings.get().enable_animations ||
-                St.Settings.get().reducedMotion === St.ReducedMotion.REDUCE) {
-                // ease() only skips for enable-animations; reduced motion is a separate setting.
-                this._tooltip.set({opacity: 255, scale_x: 1, scale_y: 1, translation_x: 0, translation_y: 0});
-                this._tooltip.show();
+            this._tooltipShownButton = button;
+            const serial = ++this._tooltipMorphSerial;
+            tooltip.remove_all_transitions();
+            label.remove_all_transitions();
+            arrow.remove_all_transitions();
+            tooltip.set_pivot_point(...pivot);
+            if (morph) {
+                const text = label.clutter_text;
+                outgoing.remove_all_transitions();
+                incoming.remove_all_transitions();
+                if (!current) {
+                    outgoing.text = label.text;
+                    outgoing.clutter_text.set({line_wrap: text.line_wrap,
+                        line_wrap_mode: text.line_wrap_mode, ellipsize: text.ellipsize});
+                    outgoing.set_size(label.width, label.height);
+                    outgoing.opacity = 255;
+                }
+                incoming.set_size(width, height);
+                incoming.opacity = 0;
+                this._tooltipMorphIncoming = incoming;
+                text.opacity = 0;
+                this._tooltipTextBox.show();
+                label.text = name;
+                text.set(textStyle);
+                easeActor(label, {...labelGeometry, duration: LABEL_MORPH_DURATION}, EMPHASIZED_DECELERATE);
+                easeActor(arrow, {x: Math.round(arrowPosition.x), y: Math.round(arrowPosition.y),
+                    duration: LABEL_MORPH_DURATION}, EMPHASIZED_DECELERATE);
+                // Restarted on every retarget, so it always overlaps the incoming layer's delay.
+                easeActor(outgoing, {opacity: 0, duration: LABEL_TEXT_OUT_DURATION}, STANDARD_ACCELERATE);
+                easeActor(incoming, {opacity: 255, duration: LABEL_TEXT_IN_DURATION,
+                    delay: LABEL_TEXT_IN_DELAY}, STANDARD_DECELERATE);
+                easeActor(tooltip, {...tooltipGeometry, x: Math.round(tooltipGeometry.x), y: Math.round(tooltipGeometry.y),
+                    opacity: 255, scale_x: 1, scale_y: 1, translation_x: 0, translation_y: 0,
+                    duration: LABEL_MORPH_DURATION, onStopped: finished => {
+                        if (finished && serial === this._tooltipMorphSerial)
+                            this._endTooltipMorph();
+                    }}, EMPHASIZED_DECELERATE);
+                arrow.queue_repaint();
             } else {
-                this._tooltip.set({opacity: 0, scale_x: 0.94, scale_y: 0.94, translation_x: 0,
-                    translation_y: 8 * scale});
-                if (button._bar._side)
-                    this._tooltip.set({translation_y: 0, translation_x: (this._tooltipEdge === 'left' ? -8 : 8) * scale});
-                this._tooltip.show();
-                easeActor(this._tooltip, {scale_x: 1, scale_y: 1, translation_x: 0, translation_y: 0,
-                    duration: LABEL_OPEN_DURATION}, EMPHASIZED_DECELERATE);
-                easeActor(this._tooltip, {opacity: 255, duration: LABEL_FADE_DURATION}, STANDARD_DECELERATE);
+                label.set_position(labelGeometry.x, labelGeometry.y);
+                label.set_size(width, height);
+                arrow.set_size(arrowWidth, arrowSize);
+                arrow.set_position(arrowPosition.x, arrowPosition.y);
+                tooltip.set_size(tooltipGeometry.width, tooltipGeometry.height);
+                tooltip.set_position(tooltipGeometry.x, tooltipGeometry.y);
+                arrow.queue_repaint();
+                if (alreadyShown) {
+                    tooltip.set({opacity: 255, scale_x: 1, scale_y: 1, translation_x: 0, translation_y: 0});
+                } else if (!animate) {
+                    // ease() only skips for enable-animations; reduced motion is a separate setting.
+                    tooltip.set({opacity: 255, scale_x: 1, scale_y: 1, translation_x: 0, translation_y: 0});
+                    tooltip.show();
+                } else {
+                    tooltip.set({opacity: 0, scale_x: 0.94, scale_y: 0.94, translation_x: 0,
+                        translation_y: 8 * scale});
+                    if (bar._side)
+                        tooltip.set({translation_y: 0, translation_x: (this._tooltipEdge === 'left' ? -8 : 8) * scale});
+                    tooltip.show();
+                    easeActor(tooltip, {scale_x: 1, scale_y: 1, translation_x: 0, translation_y: 0,
+                        duration: LABEL_OPEN_DURATION}, EMPHASIZED_DECELERATE);
+                    easeActor(tooltip, {opacity: 255, duration: LABEL_FADE_DURATION}, STANDARD_DECELERATE);
+                }
             }
             this.syncVisibility();
             return GLib.SOURCE_REMOVE;
@@ -5684,21 +5880,37 @@ export class TaskbarFeature {
         this._tooltipAfterAlignment = null;
     }
 
+    _endTooltipMorph() {
+        if (!this._tooltipMorphIncoming)
+            return;
+        this._tooltipMorphIncoming = null;
+        this._tooltipMorphSerial++;
+        this._tooltipLabel.clutter_text.opacity = 255;
+        for (const layer of [this._tooltipTextA, this._tooltipTextB]) {
+            layer.remove_all_transitions();
+            layer.opacity = 0;
+        }
+        this._tooltipTextBox.hide();
+    }
+
     // Without `animate`, the label goes at once (clicks, drags, menus, teardown).
     _clearTooltip(animate = false) {
+        const tooltip = this._tooltip;
+        const settings = animate && tooltip?.visible ? St.Settings.get() : null;
+        const fade = settings?.enable_animations && settings.reducedMotion !== St.ReducedMotion.REDUCE;
+        if (tooltip && !fade)
+            this._endTooltipMorph();
         this._cancelTooltipSource();
         this._tooltipButton = null;
-        const tooltip = this._tooltip;
         if (!tooltip)
             return;
-        const settings = St.Settings.get();
-        if (animate && tooltip.visible && settings.enable_animations &&
-            settings.reducedMotion !== St.ReducedMotion.REDUCE) {
+        if (fade) {
             if (this._tooltipHiding)
                 return;
             this._tooltipHiding = true;
             const scale = this._themeContext.scale_factor;
-            tooltip.remove_all_transitions();
+            for (const name of ['opacity', 'scale-x', 'scale-y', 'translation-x', 'translation-y'])
+                tooltip.remove_transition(name);
             const side = this._tooltipEdge === 'left' || this._tooltipEdge === 'right';
             easeActor(tooltip, {opacity: 0, scale_x: 0.97, scale_y: 0.97,
                 translation_x: side ? (this._tooltipEdge === 'left' ? -4 : 4) * scale : 0,
@@ -5709,6 +5921,12 @@ export class TaskbarFeature {
                         return;
                     this._tooltipHiding = false;
                     this._tooltipLeft = null;
+                    this._tooltipShownButton = null;
+                    this._endTooltipMorph();
+                    // A morph's geometry eases outlast this fade; none may run on the hidden label.
+                    tooltip.remove_all_transitions();
+                    this._tooltipLabel.remove_all_transitions();
+                    this._tooltipArrow.remove_all_transitions();
                     tooltip.hide();
                     this.syncVisibility();
                 }}, EMPHASIZED_ACCELERATE);
@@ -5716,7 +5934,10 @@ export class TaskbarFeature {
         }
         this._tooltipHiding = false;
         this._tooltipLeft = null;
+        this._tooltipShownButton = null;
         tooltip.remove_all_transitions();
+        this._tooltipLabel.remove_all_transitions();
+        this._tooltipArrow.remove_all_transitions();
         tooltip.hide();
         tooltip.set({opacity: 255, scale_x: 1, scale_y: 1, translation_x: 0, translation_y: 0});
     }
@@ -5848,6 +6069,7 @@ export class TaskbarFeature {
         this._rebuildLater = 0;
         this._alignmentChangePending = false;
         this._extension._features.get('fullscreen-front')?.setRevealMonitors('taskbar', []);
+        this._endTooltipMorph();
         this.hideTooltip();
         this._cancelDrags();
         const bars = this._bars;
@@ -5865,6 +6087,7 @@ export class TaskbarFeature {
         this._previews = null;
         this._tooltip.destroy();
         this._tooltipLabel = this._tooltipArrow = null;
+        this._tooltipTextBox = this._tooltipTextA = this._tooltipTextB = null;
         this._tooltip = null;
         if (this._dashHeight)
             Object.defineProperty(this._dash, 'get_preferred_height', this._dashHeight);

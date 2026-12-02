@@ -29,6 +29,7 @@ import {MotionTrace} from '../lib/motionTrace.js';
 import {peripheralAlertLevel, peripheralBatteryText} from '../lib/peripheralBattery.js';
 import {resetPopupAnchor} from '../lib/popupAnchor.js';
 import {PullDownMenu} from '../lib/pullDownMenu.js';
+import {cancelQuickSettingsOpen, openQuickSettings} from '../lib/quickSettingsOpen.js';
 import {activateTile} from '../lib/qsTileWatch.js';
 import {configureShadeReveal} from '../lib/shadeReveal.js';
 import {addSoftShadow, removeSoftShadow} from '../lib/softShadow.js';
@@ -636,32 +637,26 @@ export class QuickSettingsFeature {
         }
         // Media plays as a live pill in the top bar; it hides itself while nothing plays.
         this._media = mediaModule.acquireMediaController();
-        this._pill = new mediaModule.MediaPill(this._extension, this._media, () => {
-            this._edit?.leave(false);
-            if (this._menu.isOpen) {
-                this._details.openPage('Audio', {view: 'output'});
-                return;
-            }
-            this._menu.connectObject('open-state-changed', (_menu, open) => {
-                if (!open)
-                    return;
-                this._menu.disconnectObject(this._pill.button);
-                this._details.openPage('Audio', {view: 'output'});
-            }, this._pill.button);
-            this._menu.open();
-        });
+        this._pill = new mediaModule.MediaPill(this._extension, this._media, () => this._openMediaAudio());
+    }
+
+    _openMediaAudio() {
+        this._edit?.leave(false);
+        if (this._menu.isOpen) {
+            this._details.openPage('Audio', {view: 'output'});
+            return;
+        }
+        openQuickSettings(this, this._extension, () => this._details.openPage('Audio', {view: 'output'}));
     }
 
     openSound() {
         if (!this._menu || Main.sessionMode.currentMode !== 'user') return;
         this._edit?.leave(false);
-        this._menu.open();
-        this._details.openPage('Audio');
+        openQuickSettings(this, this._extension, () => this._details.openPage('Audio'));
     }
 
     _destroyMedia() {
         if (this._pill) {
-            this._menu.disconnectObject(this._pill.button);
             this._pill.destroy();
             this._pill = null;
         }
@@ -1902,6 +1897,7 @@ export class QuickSettingsFeature {
     disable() {
         // Closing the editor and restoring stock actors can emit signals during teardown.
         this._enabled = false;
+        cancelQuickSettingsOpen(this);
         resetPopupAnchor(this._menu);
         this._stopStyleWarmup(this._menu.actor);
         if (this._editLater)

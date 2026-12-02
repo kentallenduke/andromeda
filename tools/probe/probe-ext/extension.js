@@ -1233,13 +1233,13 @@ async function fullscreenGuard(ext, check) {
     const motionSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.interface'});
     const trace = traceUnredirect();
     const fixtureSettings = {'fullscreen-front-window-enabled': true, 'fullscreen-bar-slide-enabled': true,
-        'app-drawer-enabled': true, 'taskbar-enabled': true,
+        'app-drawer-enabled': true, 'taskbar-enabled': true, 'osd-enabled': true, 'quick-settings-enabled': true,
         'taskbar-always-show': true, 'taskbar-position': 'bottom', 'status-bar-enabled': true};
     const saved = Object.keys(fixtureSettings).map(key => [key, settings.get_value(key)]);
     const savedAnimations = desktopSettings.get_value('enable-animations');
     const savedSlowdown = animation.slow_down_factor;
     let restoreScale, note, quickNoteId, client, nextClient, fullscreenId, paintId, savedMotion, drawer, statusMenu, appMenu;
-    let restorePointer;
+    let restorePointer, osd, cancelQuickSettingsOpen, stopQsRecording;
     let inhibited = false;
     let restoreBarStyles;
     try {
@@ -1270,6 +1270,8 @@ async function fullscreenGuard(ext, check) {
         }
         await featureReady(ext, 'fullscreen-bar-slide');
         await featureReady(ext, 'status-bar');
+        const quickSettings = await featureReady(ext, 'quick-settings');
+        const fullscreenFront = await featureReady(ext, 'fullscreen-front');
         drawer = await featureReady(ext, 'app-drawer');
         check('fullscreen-guard: animations forced on', await poll(() => animation.enable_animations &&
             animation.reducedMotion !== St.ReducedMotion.REDUCE));
@@ -1481,6 +1483,119 @@ async function fullscreenGuard(ext, check) {
         check('fullscreen-guard: status bar restack sync takes no unredirect hold',
             statusBarSynced && statusBarHolds.length === 0, {statusBarSynced, statusBarHolds}, true);
 
+        const pointer = global.stage.context.get_backend().get_default_seat()
+            .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+        const [pointerX, pointerY] = global.get_pointer();
+        restorePointer = () => pointer.notify_absolute_motion(GLib.get_monotonic_time(), pointerX, pointerY);
+        const moveTo = async actor => {
+            const {x, y, width, height} = allocatedBounds(actor);
+            pointer.notify_absolute_motion(GLib.get_monotonic_time(), Math.round(x + width / 2), Math.round(y + height / 2));
+            await paintFrame();
+        };
+        const pressButton = (button = Clutter.BUTTON_PRIMARY) => {
+            pointer.notify_button(GLib.get_monotonic_time(), button, Clutter.ButtonState.PRESSED);
+            pointer.notify_button(GLib.get_monotonic_time(), button, Clutter.ButtonState.RELEASED);
+        };
+        const click = async (actor, button) => {
+            await moveTo(actor);
+            pressButton(button);
+        };
+        const barsHidden = () => isFullscreen() && !layout.panelBox.visible && !layout.panelBox.mapped &&
+            !bar.visible && !bar.mapped && !clones().length;
+        const qsIndicator = Main.panel.statusArea.quickSettings;
+        statusMenu = qsIndicator.menu;
+        const boxPointer = statusMenu._boxPointer;
+        const audioMenu = () => qsIndicator._volumeOutput?.quickSettingsItems[0]?.menu;
+        const qsOpen = () => statusMenu.isOpen && qsIndicator.mapped && paintsActor(boxPointer);
+        const qsPosition = () => ({popup: allocatedBounds(boxPointer), barBottom: allocatedBounds(layout.panelBox).bottom,
+            monitorRight: monitor.x + monitor.width});
+        const qsAtRight = () => {
+            if (!qsOpen())
+                return false;
+            const {popup, monitorRight} = qsPosition();
+            return Math.abs(popup.right - monitorRight) <= 48;
+        };
+        const qsLogOffset = shellLogOffset();
+        const qsHoldsBefore = trace.holdCount();
+        const hiddenBeforeOsd = barsHidden() && !qsIndicator.mapped;
+        osd = await featureReady(ext, 'osd');
+        ({cancelQuickSettingsOpen} = await import(`file://${ext.path}/lib/quickSettingsOpen.js`));
+        const showVolumeOsd = () => {
+            Main.osdWindowManager.showAll(new Gio.ThemedIcon({name: 'audio-volume-medium-symbolic'}), null, 0.5, 1);
+            return osd._windows[monitor.index].actor.get_children().find(actor =>
+                actor.has_style_class_name?.('chromeos-osd-sound'));
+        };
+        const qsOpens = [], qsFirstFrames = [], qsPaintIds = new Set();
+        const qsOpenId = statusMenu.connect('open-state-changed', (_menu, open) => {
+            if (!open)
+                return;
+            qsOpens.push({mapped: qsIndicator.mapped, panelY: Main.panel.translation_y});
+            const id = global.stage.connect('after-paint', () => {
+                global.stage.disconnect(id);
+                qsPaintIds.delete(id);
+                qsFirstFrames.push(allocatedBounds(boxPointer));
+            });
+            qsPaintIds.add(id);
+        });
+        stopQsRecording = () => {
+            statusMenu.disconnect(qsOpenId);
+            for (const id of qsPaintIds)
+                global.stage.disconnect(id);
+        };
+        const soundButton = showVolumeOsd();
+        if (soundButton && await poll(() => paintsActor(soundButton)))
+            await click(soundButton);
+        check('fullscreen-guard: Sound settings opens Quick Settings under the revealed primary top bar',
+            hiddenBeforeOsd && await poll(() => {
+                if (!qsAtRight())
+                    return false;
+                const {popup, barBottom} = qsPosition();
+                return popup.y >= barBottom && (popup.x !== monitor.x || popup.y !== monitor.y);
+            }, 2000), {hiddenBeforeOsd, soundButton: !!soundButton, open: statusMenu.isOpen,
+                indicatorMapped: qsIndicator.mapped, ...qsPosition()});
+        if (audioMenu())
+            check('fullscreen-guard: Sound settings opens the Audio page over fullscreen',
+                await poll(() => statusMenu.isOpen && audioMenu()?.isOpen));
+        check('fullscreen-guard: Quick Settings holds the reveal and unredirect while open',
+            statusMenu.isOpen && fullscreenFront._revealHolds.get('quick-settings')?.has(monitor.index) &&
+            trace.holdCount() > qsHoldsBefore);
+        await paintFrame();
+        statusMenu.close({animate: false});
+        osd._windows.forEach(window => window.hide(true));
+        check('fullscreen-guard: closing Quick Settings hides the bars and releases both holds',
+            await poll(() => barsHidden() && !statusMenu.actor.mapped && !fullscreenFront._revealHolds.has('quick-settings') &&
+                trace.holdCount() === qsHoldsBefore, 2000), {before: qsHoldsBefore, after: trace.holdCount()});
+
+        fullscreenFront.setRevealMonitors('probe-quick-settings', [monitor.index]);
+        let replacedOsd = false;
+        try {
+            if (await poll(() => qsIndicator.mapped && Main.panel.translation_y === 0)) {
+                const button = showVolumeOsd();
+                button?.emit('clicked', Clutter.BUTTON_PRIMARY);
+                Main.osdWindowManager.showAll(new Gio.ThemedIcon({name: 'airplane-mode-symbolic'}), null);
+                replacedOsd = !!button && osd._windows[monitor.index].kind === 'generic';
+            }
+        } finally {
+            fullscreenFront.setRevealMonitors('probe-quick-settings', []);
+        }
+        check('fullscreen-guard: Quick Settings keeps a pre-revealed top bar up after the other hold drops',
+            replacedOsd && await poll(() => qsAtRight() && fullscreenFront._revealHolds.get('quick-settings')?.has(monitor.index)));
+        if (audioMenu())
+            check('fullscreen-guard: the Audio page opens after an icon-only OSD replaces the volume OSD',
+                replacedOsd && await poll(() => statusMenu.isOpen && audioMenu()?.isOpen));
+        await paintFrame();
+        statusMenu.close({animate: false});
+        osd._windows.forEach(window => window.hide(true));
+        const hiddenBeforeWidget = await poll(() => barsHidden() && !statusMenu.actor.mapped);
+        quickSettings.openSound();
+        check('fullscreen-guard: desktop Sound opens Quick Settings from a hidden top bar',
+            hiddenBeforeWidget && await poll(qsAtRight, 2000), qsPosition());
+        if (audioMenu())
+            check('fullscreen-guard: desktop Sound opens the Audio page', await poll(() => statusMenu.isOpen && audioMenu()?.isOpen));
+        await paintFrame();
+        statusMenu.close({animate: false});
+        await poll(() => barsHidden() && !statusMenu.actor.mapped);
+
         const exitZoom = [];
         const exitPanelDistance = -Main.panel.height;
         paintId = global.stage.connect('after-paint', (_stage, view) => {
@@ -1488,6 +1603,7 @@ async function fullscreenGuard(ext, check) {
             sampleZoom(exitZoom, view, {panel: 1 - panel / exitPanelDistance, taskbar: 1 - taskbar / distances.taskbar});
         });
         fullscreenChanged = false;
+        exitStart = null;
         window.unmake_fullscreen();
         await poll(() => fullscreenChanged && !monitor.inFullscreen);
         const exitDistances = [exitPanelDistance, distances.taskbar, distances.taskbar];
@@ -1503,6 +1619,23 @@ async function fullscreenGuard(ext, check) {
         check('fullscreen-guard: corners and pinned note return after leaving fullscreen', await poll(() =>
             fullscreenChanged && !window.fullscreen && !monitor.inFullscreen &&
             corners.every(paintsActor) && paintsActor(pinnedNote()), 4000));
+
+        if (paintsActor(qsIndicator))
+            await click(qsIndicator);
+        check('fullscreen-guard: the primary indicator opens Quick Settings at the right after fullscreen',
+            !window.fullscreen && await poll(qsAtRight, 2000), qsPosition());
+        await paintFrame();
+        statusMenu.close({animate: false});
+        await paintFrame();
+        const qsErrors = shellErrorsSince(qsLogOffset, /JS ERROR|CRITICAL/);
+        check('fullscreen-guard: Quick Settings opens and closes with a clean Shell log', qsErrors.length === 0, qsErrors);
+        check('fullscreen-guard: at least four Quick Settings opens have a mapped indicator and a top bar at rest',
+            qsOpens.length >= 4 && qsOpens.every(({mapped, panelY}) => mapped && panelY === 0), qsOpens);
+        check('fullscreen-guard: every Quick Settings first frame is in the right half of the primary monitor',
+            qsFirstFrames.length === qsOpens.length && qsFirstFrames.every(({x, width}) =>
+                x + width / 2 > monitor.x + monitor.width / 2), qsFirstFrames);
+        stopQsRecording();
+        stopQsRecording = null;
 
         animation.inhibit_animations();
         inhibited = true;
@@ -1521,8 +1654,6 @@ async function fullscreenGuard(ext, check) {
         animation.uninhibit_animations();
         inhibited = false;
         window.make_fullscreen();
-        const barsHidden = () => isFullscreen() && !layout.panelBox.visible && !layout.panelBox.mapped &&
-            !bar.visible && !bar.mapped && !clones().length;
         const barsShown = () => !monitor.inFullscreen && paintsActor(layout.panelBox) && paintsActor(bar) &&
             realOffsets().every(offset => offset === 0);
         const backInFullscreen = await poll(() => barsHidden() && windowMotionDone(window), 4000);
@@ -1548,23 +1679,6 @@ async function fullscreenGuard(ext, check) {
         check('fullscreen-guard: activating the fullscreen window hides both bars again', await poll(() =>
             global.display.focus_window === window && barsHidden(), 4000));
 
-        const pointer = global.stage.context.get_backend().get_default_seat()
-            .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
-        const [pointerX, pointerY] = global.get_pointer();
-        restorePointer = () => pointer.notify_absolute_motion(GLib.get_monotonic_time(), pointerX, pointerY);
-        const moveTo = async actor => {
-            const {x, y, width, height} = allocatedBounds(actor);
-            pointer.notify_absolute_motion(GLib.get_monotonic_time(), Math.round(x + width / 2), Math.round(y + height / 2));
-            await paintFrame();
-        };
-        const pressButton = (button = Clutter.BUTTON_PRIMARY) => {
-            pointer.notify_button(GLib.get_monotonic_time(), button, Clutter.ButtonState.PRESSED);
-            pointer.notify_button(GLib.get_monotonic_time(), button, Clutter.ButtonState.RELEASED);
-        };
-        const click = async (actor, button) => {
-            await moveTo(actor);
-            pressButton(button);
-        };
         const pickX = monitor.x + Math.round(monitor.width / 2);
         const pickY = monitor.y + Math.round(monitor.height / 2);
         const windowPicked = () => {
@@ -1859,8 +1973,12 @@ async function fullscreenGuard(ext, check) {
             global.stage.disconnect(paintId);
         if (fullscreenId)
             global.display.disconnect(fullscreenId);
+        stopQsRecording?.();
         appMenu?.close({animate: false});
         statusMenu?.close({animate: false});
+        cancelQuickSettingsOpen?.(osd);
+        cancelQuickSettingsOpen?.(features.get('quick-settings'));
+        osd?._windows.forEach(window => window.hide(true));
         drawer?.close(false);
         restorePointer?.();
         restoreBarStyles?.();
@@ -18358,14 +18476,23 @@ async function tooltipProbe(ext, check) {
     if (buttons.length < 2)
         return;
     const tooltip = feature._tooltip;
+    const label = feature._tooltipLabel;
+    const textBox = feature._tooltipTextBox;
+    const layers = [feature._tooltipTextA, feature._tooltipTextB];
+    const transitions = ['x', 'y', 'width', 'height', 'opacity', 'scale-x', 'scale-y', 'translation-x', 'translation-y'];
+    const morphSettled = button => tooltip.visible && tooltip.opacity === 255 && [tooltip, label, ...layers].every(actor =>
+        transitions.every(name => !actor.get_transition(name))) && !textBox.visible &&
+        label.clutter_text.opacity === 255 && label.text === button.appName &&
+        (bar._side || tooltip.x === feature._tooltipLeft);
     const frames = async (name, count = 6) => {
         for (let i = 0; i < count; i++) {
             log(`tooltip: ${name}-${i} visible=${tooltip.visible} opacity=${tooltip.opacity} scale=${tooltip.scale_x.toFixed(3)} ` +
-                `tx=${tooltip.translation_x.toFixed(1)} ty=${tooltip.translation_y.toFixed(1)} x=${tooltip.x}`);
+                `tx=${tooltip.translation_x.toFixed(1)} ty=${tooltip.translation_y.toFixed(1)} x=${tooltip.x} ` +
+                `width=${tooltip.width} pillWidth=${label.width} textOpacity=${layers[0].opacity},${layers[1].opacity}`);
             await shot(`tooltip-${name}-${i}`, bar, 120);
         }
     };
-    const [a, b] = buttons;
+    const [a, b, c] = buttons;
     a.hover = true;
     feature.queueTooltip(a);
     await wait(310);
@@ -18377,13 +18504,66 @@ async function tooltipProbe(ext, check) {
     feature.queueTooltipHide(a);
     b.hover = true;
     feature.queueTooltip(b);
+    await wait(40);
+    check('tooltip: morph running', (tooltip.get_transition('x') || tooltip.get_transition('width')) &&
+        label.clutter_text.opacity === 0 && textBox.visible && layers.some(layer => layer.text === b.appName));
     await frames('slide');
+    await poll(() => morphSettled(b));
     check('tooltip: label slid to the second app', tooltip.visible && tooltip.translation_x === 0 && tooltip.opacity === 255);
+    check('tooltip: morph settled', morphSettled(b));
     b.hover = false;
     feature.queueTooltipHide(b);
     await frames('hide', 4);
     await wait(300);
     check('tooltip: label hidden after leaving', !tooltip.visible);
+    if (c) {
+        a.hover = true;
+        feature.queueTooltip(a);
+        await poll(() => tooltip.visible && tooltip.opacity === 255 && tooltip.scale_x === 1 &&
+            !tooltip.get_transition('scale-x') && !tooltip.get_transition('opacity'));
+        a.hover = false;
+        feature.queueTooltipHide(a);
+        b.hover = true;
+        feature.queueTooltip(b);
+        // The 50 ms count from the second app's morph start, so the third app retargets a running morph.
+        const morphStarted = await poll(() => !!feature._tooltipMorphIncoming &&
+            layers.some(layer => layer.text === b.appName));
+        await wait(50);
+        check('tooltip: retarget starts during a running morph', morphStarted && !!feature._tooltipMorphIncoming,
+            {started: morphStarted, running: !!feature._tooltipMorphIncoming});
+        b.hover = false;
+        feature.queueTooltipHide(b);
+        c.hover = true;
+        feature.queueTooltip(c);
+        // Every painted frame of the retarget shows a name: a text layer, or the settled pill's own text.
+        const blanks = [];
+        let samples = 0;
+        const sampleStart = GLib.get_monotonic_time();
+        const sampleId = global.stage.connect('after-paint', () => {
+            samples++;
+            const settled = !textBox.visible && label.clutter_text.opacity === 255;
+            if (!settled && Math.max(layers[0].opacity, layers[1].opacity) <= 0)
+                blanks.push(Math.round((GLib.get_monotonic_time() - sampleStart) / 1000));
+        });
+        try {
+            const opacityBefore = Math.max(layers[0].opacity, layers[1].opacity);
+            await new Promise(resolve => GLib.idle_add(GLib.PRIORITY_LOW, () => {
+                resolve();
+                return GLib.SOURCE_REMOVE;
+            }));
+            const opacityAfter = Math.max(layers[0].opacity, layers[1].opacity);
+            check('tooltip: retarget keeps the visible name', opacityBefore - opacityAfter <= 40,
+                {before: opacityBefore, after: opacityAfter});
+            await poll(() => GLib.get_monotonic_time() - sampleStart >= 300 * 1000, 1000);
+        } finally {
+            global.stage.disconnect(sampleId);
+        }
+        check('tooltip: retarget never blanks the name', samples > 0 && !blanks.length, {samples, blankAtMs: blanks});
+        await wait(200);
+        check('tooltip: retarget settles on the third app', morphSettled(c));
+        c.hover = false;
+        feature.hideTooltip(c);
+    }
 }
 
 // PROBE_MODE=slowmo: animations at 1/10 speed; films the taskbar label and the desktop menu,
@@ -21680,6 +21860,237 @@ async function taskbarPressSquish(ext, check) {
         await featureReady(ext);
         await restoreScale?.();
     }
+}
+
+async function taskbarEdgeTargets(ext, check) {
+    const name = 'taskbarEdgeTargets';
+    if (GLib.getenv('GSETTINGS_BACKEND') !== 'keyfile')
+        throw new Error(`${name}: requires the isolated settings backend`);
+    const {_settings: settings} = ext.stateObj;
+    const booleanKeys = ['taskbar-enabled', 'taskbar-always-show', 'taskbar-centered',
+        'app-drawer-enabled', 'drawer-web-suggestions-asked', 'phone-enabled'];
+    const saved = [...booleanKeys, 'taskbar-position', 'taskbar-window-titles']
+        .map(key => [settings, key, settings.get_user_value(key)]);
+    saved.push([global.settings, 'favorite-apps', global.settings.get_user_value('favorite-apps')]);
+    const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+    const scale = Number(GLib.getenv('PROBE_SCALE') || 1);
+    const monitorScale = () => global.display.get_monitor_scale(Main.layoutManager.primaryIndex);
+    const uiScale = () => St.ThemeContext.get_for_stage(global.stage).scale_factor;
+    const expectedUiScale = scale === 2 ? 2 : 1;
+    const logOffset = shellLogOffset();
+    const seat = global.stage.context.get_backend().get_default_seat();
+    const pointer = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+    const files = [];
+    let feature, drawer, restoreScale;
+    const allocated = actor => actor?.mapped && actor.has_allocation();
+    const until = async (label, predicate, timeout = 6000) => {
+        const ready = await poll(predicate, timeout, 10);
+        check(label, ready);
+        if (!ready)
+            throw new Error(label);
+    };
+    const expectPick = async (label, point, actor, hover = false) => {
+        const pick = () => global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, ...point);
+        // taskbarMove rounds coordinates. Keep the half pixels inside the bar and monitor.
+        pointer.notify_absolute_motion(GLib.get_monotonic_time(), ...point);
+        const matches = await poll(() => {
+            const [x, y] = global.get_pointer();
+            return Math.abs(x - point[0]) <= 1 && Math.abs(y - point[1]) <= 1 &&
+                pick() === actor && (!hover || actor.hover);
+        }, 1000, 10);
+        check(label, matches, {point, pointer: global.get_pointer().slice(0, 2),
+            picked: String(pick()), expected: String(actor), hover: actor.hover});
+    };
+    const click = async (button = Clutter.BUTTON_PRIMARY) => {
+        pointer.notify_button(GLib.get_monotonic_time(), button, Clutter.ButtonState.PRESSED);
+        await wait(40);
+        pointer.notify_button(GLib.get_monotonic_time(), button, Clutter.ButtonState.RELEASED);
+    };
+    const closeMenus = async (label, bar, menu) => {
+        feature.closeMenus();
+        await until(`${label}: menu closes`, () => !bar.menuOpen && !menu?.actor.visible && Main.modalCount === 0);
+    };
+    const allocation = button => {
+        const {x1, y1, x2, y2} = button.allocation;
+        return {x1, y1, x2, y2};
+    };
+
+    try {
+        if (Math.abs(monitorScale() - scale) >= 0.01 || uiScale() !== expectedUiScale) {
+            restoreScale = await probeScale(check, scale, false, scale === 2 ? 2 : null);
+            await paintFrame();
+        }
+        const themeScale = uiScale();
+        const textScale = desktop.get_double('text-scaling-factor');
+        check(`${name}: requested monitor and text scale applied`, Math.abs(monitorScale() - scale) < 0.01 &&
+            themeScale === expectedUiScale && textScale === Number(GLib.getenv('PROBE_TEXT_SCALE') || 1),
+        {monitor: monitorScale(), ui: themeScale, text: textScale});
+
+        const directory = `${GLib.get_user_data_dir()}/applications`;
+        GLib.mkdir_with_parents(directory, 0o755);
+        const ids = [];
+        for (let i = 1; i <= 3; i++) {
+            const id = `andromeda-taskbar-edge-${GLib.uuid_string_random()}.desktop`;
+            const file = Gio.File.new_for_path(`${directory}/${id}`);
+            files.push(file);
+            ids.push(id);
+            GLib.file_set_contents(file.get_path(), `[Desktop Entry]\nType=Application\nName=Taskbar edge fixture ${i}\n` +
+                'Exec=true\nIcon=utilities-terminal\n');
+        }
+        const system = Shell.AppSystem.get_default();
+        await until(`${name}: pinned fixtures installed`, () => ids.every(id => system.lookup_app(id)));
+        global.settings.set_strv('favorite-apps', ids);
+        for (const key of booleanKeys)
+            settings.set_boolean(key, true);
+        settings.set_boolean('taskbar-window-titles', false);
+        Main.panel.statusArea.quickSettings.menu.close({animate: false});
+        Main.overview.hide();
+        feature = await featureReady(ext, 'taskbar');
+        drawer = await featureReady(ext, 'app-drawer');
+        await featureReady(ext, 'phone');
+        drawer.close(false);
+        feature.closeMenus();
+        const monitor = Main.layoutManager.primaryMonitor;
+        await taskbarMove(pointer, monitor.x + monitor.width / 2, monitor.y + monitor.height / 2);
+        Main.overview.hide();
+        await taskbarInputReady(check, name);
+
+        const barsAt = async (label, edge, centered) => {
+            let bar, apps;
+            await until(`${label}: buttons ready`, () => {
+                bar = feature._bars.find(item => item.monitorIndex === Main.layoutManager.primaryIndex);
+                if (bar?._edgeName !== edge || bar._centered !== centered || !bar._alwaysShow || bar._hidden ||
+                    bar._showTitles || !allocated(bar) || !allocated(bar.row) || !allocated(bar.phoneSlot) ||
+                    bar._alignmentFrom || bar._alignmentTimeline || bar._appsLater || bar._overflowLater ||
+                    [bar._dividerA, bar._dividerB].some(slot => slot.get_transition(bar._length)))
+                    return false;
+                apps = ids.map(id => bar.buttons.get(id));
+                return [bar.launcher, bar.phone, ...apps].every(button =>
+                    allocated(button) && button.reactive && !button._slotAnimating) &&
+                    apps.every(button => allocated(button._slot));
+            });
+            return {bar, apps};
+        };
+        const toggleDrawer = async (label, bar, open) => {
+            await click();
+            await until(`${label}: drawer ${open ? 'opens' : 'closes'}`, () =>
+                bar.launcher.checked === open && drawer.isOpen === open && !drawer.isAnimating);
+        };
+
+        for (const edge of ['bottom', 'left', 'right']) {
+            const label = `${name} ${edge}`;
+            settings.set_string('taskbar-position', edge);
+            let {bar, apps} = await barsAt(label, edge, true);
+            const before = apps.map(allocation);
+            const side = edge !== 'bottom';
+            const along = side ? 'y' : 'x', end = side ? 'bottom' : 'right';
+            const point = (position, across) => side ? [across, position] : [position, across];
+            const barBounds = allocatedBounds(bar);
+            const screenEdge = side ? (edge === 'left' ? monitor.x + 0.5 : monitor.x + monitor.width - 0.5)
+                : monitor.y + monitor.height - 0.5;
+            const innerEdge = side ? (edge === 'left' ? barBounds.right - 0.5 : barBounds.x + 0.5)
+                : barBounds.y + 0.5;
+            const centerLine = side ? barBounds.x + barBounds.width / 2 : barBounds.y + barBounds.height / 2;
+            const atButton = (button, across) => {
+                const bounds = allocatedBounds(button);
+                return point((bounds[along] + bounds[end]) / 2, across);
+            };
+            for (const [description, button] of [['launcher', bar.launcher], ['Phone Link', bar.phone],
+                ...apps.map((app, index) => [`fixture ${index + 1}`, app])]) {
+                await expectPick(`${label}: ${description} hovers at the screen edge`,
+                    atButton(button, screenEdge), button, true);
+                await expectPick(`${label}: ${description} hovers at the inner edge`,
+                    atButton(button, innerEdge), button, true);
+            }
+
+            for (const [description, first, second] of [['app gap', apps[0], apps[1]],
+                ['Phone Link divider gap', bar.phone, apps[0]]]) {
+                const firstBounds = allocatedBounds(first), secondBounds = allocatedBounds(second);
+                const firstBefore = firstBounds[along] < secondBounds[along];
+                const midpoint = firstBefore ? (firstBounds[end] + secondBounds[along]) / 2
+                    : (secondBounds[end] + firstBounds[along]) / 2;
+                await expectPick(`${label}: ${description} before midpoint`, point(midpoint - 2, centerLine),
+                    firstBefore ? first : second);
+                await expectPick(`${label}: ${description} after midpoint`, point(midpoint + 2, centerLine),
+                    firstBefore ? second : first);
+            }
+
+            await expectPick(`${label}: launcher takes edge clicks`, atButton(bar.launcher, screenEdge), bar.launcher, true);
+            await toggleDrawer(`${label}: launcher's screen edge`, bar, true);
+            await toggleDrawer(`${label}: launcher's screen edge`, bar, false);
+
+            const app = apps[0];
+            await expectPick(`${label}: fixture 1 takes edge clicks`, atButton(app, screenEdge), app, true);
+            await click(Clutter.BUTTON_SECONDARY);
+            await until(`${label}: edge right-click opens fixture 1 menu`, () =>
+                bar.menuOpen && !bar._menu?.isOpen && app._menu?.isOpen && app._menu.sourceActor === app);
+            await closeMenus(label, bar, app._menu);
+
+            const lastSlot = Math.max(...bar.row.get_children().filter(allocated).map(slot => allocatedBounds(slot)[end]));
+            const empty = point(lastSlot + 40, centerLine);
+            check(`${label}: the point beyond the row is inside the bar`, lastSlot + 40 < barBounds[end], {empty, barBounds});
+            await expectPick(`${label}: empty area picks the bar`, empty, bar);
+            await click(Clutter.BUTTON_SECONDARY);
+            await until(`${label}: empty area opens the bar menu`, () =>
+                bar.menuOpen && bar._menu?.isOpen && bar.menuManager.activeMenu === bar._menu &&
+                apps.every(button => !button._menu?.isOpen));
+            await closeMenus(label, bar, bar._menu);
+
+            if (edge === 'bottom') {
+                settings.set_boolean('taskbar-centered', false);
+                ({bar, apps} = await barsAt(`${label} start-aligned`, edge, false));
+                const corner = [monitor.x + 0.5, screenEdge];
+                const start = [allocatedBounds(bar).x + 2, centerLine];
+                for (const [description, location] of [['screen corner', corner], ['bar start', start]]) {
+                    await expectPick(`${label}: ${description} picks the start-aligned launcher`, location, bar.launcher, true);
+                    await toggleDrawer(`${label}: start-aligned ${description}`, bar, true);
+                    drawer.close(false);
+                    await until(`${label}: drawer closes after ${description} click`, () =>
+                        !bar.launcher.checked && !drawer.isOpen && !drawer.isAnimating);
+                }
+                settings.set_boolean('taskbar-centered', true);
+                ({bar, apps} = await barsAt(`${label} centered`, edge, true));
+                for (const [description, location] of [['screen corner', corner], ['bar start', start]])
+                    await expectPick(`${label}: centered ${description} picks the bar`, location, bar);
+            } else {
+                settings.set_boolean('taskbar-centered', false);
+                ({bar, apps} = await barsAt(`${label} start-aligned`, edge, false));
+                const panelBottom = Math.round(allocatedBounds(Main.panel).bottom);
+                await expectPick(`${label}: screen edge below the top bar picks the launcher`,
+                    [screenEdge, panelBottom + 1], bar.launcher);
+
+                const corner = [screenEdge, monitor.y + 0.5];
+                const picked = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, ...corner);
+                check(`${label}: top screen corner picks the top bar`, picked && Main.panel.contains(picked),
+                    {point: corner, picked: String(picked)});
+
+                settings.set_boolean('taskbar-centered', true);
+                ({bar, apps} = await barsAt(`${label} centered`, edge, true));
+            }
+
+            const after = apps.map(allocation);
+            const size = 48 * themeScale;
+            check(`${label}: fixture allocations stay ${size}×${size}`, apps.every((button, index) =>
+                allocated(button) && after[index].x2 - after[index].x1 === size &&
+                after[index].y2 - after[index].y1 === size &&
+                Object.keys(before[index]).every(key => before[index][key] === after[index][key])), {before, after});
+        }
+    } finally {
+        drawer?.close(false);
+        feature?.closeMenus();
+        feature?.hideTooltip();
+        pointer.run_dispose();
+        for (const [store, key, value] of saved)
+            value ? store.set_value(key, value) : store.reset(key);
+        for (const file of files) {
+            if (file.query_exists(null))
+                file.delete(null);
+        }
+        await featureReady(ext);
+        await restoreScale?.();
+    }
+    const errors = shellErrorsSince(logOffset, /JS ERROR|CRITICAL/);
+    check(`${name}: no JS ERROR or CRITICAL`, errors.length === 0, errors);
 }
 
 async function taskbarHover(feature, button, move, check, name, previews = false) {
@@ -25042,16 +25453,19 @@ async function taskbar(ext, check) {
         feature.closeMenus();
         await until('menus release modal before launcher focus', () => Main.modalCount === 0 &&
             !menu.actor.visible && !barMenu._menu.actor.visible);
-        const [dividerX, dividerY] = barMenu._dividerB.child.get_transformed_position();
-        await move(dividerX + barMenu._dividerB.child.width / 2,
-            dividerY + barMenu._dividerB.child.height / 2);
+        const divider = allocatedBounds(barMenu._dividerB);
+        const rowSlots = barMenu.row.get_children();
+        const recent = rowSlots.slice(rowSlots.indexOf(barMenu._dividerB) + 1)
+            .find(slot => slot.mapped && slot.child?.app)?.child;
+        await move(divider.right - 2, divider.y + divider.height / 2);
+        await until('divider B near the recent apps hovers the first recent app', () => recent?.hover);
         pointer.notify_button(now(), Clutter.BUTTON_SECONDARY, Clutter.ButtonState.PRESSED);
         pointer.notify_button(now(), Clutter.BUTTON_SECONDARY, Clutter.ButtonState.RELEASED);
-        await until('right-click B opens the same Always show Taskbar menu as A', () =>
-            barMenu._menu.isOpen && barMenu._menu._getMenuItems()[0] === switches[0]);
+        await until('right-click on the recent-app side of divider B opens that app menu', () =>
+            recent?._menu?.isOpen && recent._menu.sourceActor === recent && !barMenu._menu.isOpen);
         feature.closeMenus();
         await until('divider menu releases modal before keyboard menu check', () =>
-            Main.modalCount === 0 && !barMenu._menu.actor.visible);
+            Main.modalCount === 0 && !recent?._menu?.actor.visible);
         barMenu.launcher.grab_key_focus();
         keyboard.notify_keyval(now(), Clutter.KEY_Menu, Clutter.KeyState.PRESSED);
         keyboard.notify_keyval(now(), Clutter.KEY_Menu, Clutter.KeyState.RELEASED);
@@ -46619,7 +47033,9 @@ async function run() {
         return;
     }
     if (mode === 'tooltip') {
-        await tooltipProbe(ext, check);
+        await withTaskbarProbeScale(['taskbarTooltip'], async () => {
+            await step('taskbarTooltip', () => tooltipProbe(ext, check));
+        });
         log('DONE');
         return;
     }
@@ -47051,6 +47467,7 @@ async function run() {
         await step('taskbarDragStill', () => taskbarDrag(ext, check, false));
         await step('taskbarDragSlide', () => taskbarDrag(ext, check, true));
         await step('taskbarPressSquish', () => taskbarPressSquish(ext, check));
+        await step('taskbarEdgeTargets', () => taskbarEdgeTargets(ext, check));
         await step('taskbarDots', () => taskbarDots(ext, check));
         await step('quickSwitch', () => quickSwitch(ext, check));
         log('DONE');
@@ -47365,6 +47782,7 @@ async function run() {
     await step('taskbarDragStill', () => taskbarDrag(ext, check, false));
     await step('taskbarDragSlide', () => taskbarDrag(ext, check, true));
     await step('taskbarPressSquish', () => taskbarPressSquish(ext, check));
+    await step('taskbarEdgeTargets', () => taskbarEdgeTargets(ext, check));
     await withTaskbarProbeScale(['taskbarPosition', 'taskbarAlignment'], async () => {
         await step('taskbarPosition', checkedTaskbarStep('taskbarPosition', taskbarPosition));
         await step('taskbarAlignment', checkedTaskbarStep('taskbarAlignment', taskbarAlignment));

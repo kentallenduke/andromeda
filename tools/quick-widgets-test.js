@@ -10,7 +10,9 @@ function assert(value, message) {
 
 const e = environment();
 let textScale = 1, themeScale = 1;
-e.bindings.Main.layoutManager = {primaryMonitor: {width: 1920, height: 1080}};
+const primaryMonitor = {width: 1920, height: 1080, inFullscreen: false};
+const layoutManager = new Signals({primaryIndex: 1, primaryMonitor});
+e.bindings.Main.layoutManager = layoutManager;
 class Actor extends e.Actor {
     _init(props = {}) {
         if ('vertical' in props || 'spacing' in props) throw new Error('unsupported St 51 property');
@@ -37,11 +39,20 @@ class Check extends Actor {
 }
 const grid = new Actor();
 let opens = 0;
-const menu = {_grid: grid, open: () => opens++};
+const menu = new Signals({_grid: grid, isOpen: false});
+menu.open = () => {
+    assert(indicator.mapped && indicator.reactive, 'Quick Settings opens against a mapped, reactive indicator');
+    opens++;
+    menu.isOpen = true;
+    menu.emit('open-state-changed', true);
+};
+menu.close = () => { menu.isOpen = false; menu.emit('open-state-changed', false); };
+const indicator = new Signals({menu, mapped: true, reactive: true});
+const panel = new Signals({statusArea: {quickSettings: indicator}, translation_y: 0});
 let stockReads = 0;
 Object.defineProperty(e.bindings.Main, 'panel', {get: () => {
     stockReads++;
-    return {statusArea: {quickSettings: {menu}}};
+    return panel;
 }});
 Object.assign(e.bindings.St, {Widget: Actor, Button: Actor, Icon: Actor, Label: Actor, BoxLayout: Actor, ScrollView: Actor,
     PolicyType: {NEVER: 0, AUTOMATIC: 1}});
@@ -62,6 +73,7 @@ const local = {accessible: actor => { actor.add_accessible_state(1); return acto
     }};
 const drawing = e.load('lib/widgets/systemDrawing.js', 'allocateMeter, widgetScale');
 const tileWatch = e.load('lib/qsTileWatch.js', 'activateTile, watchTiles, tileNames, notifyTileVisibility', {TILE_IDS});
+const qsOpener = e.load('lib/quickSettingsOpen.js', 'openQuickSettings, cancelQuickSettingsOpen');
 const nativeRecords = new Map();
 const method = read('features/qsEdit.js').match(/^    isNativelyVisible\([\s\S]*?^    \}/mu)[0];
 const editor = new Function('records', `return {_records: records, ${method}};`)(nativeRecords);
@@ -71,7 +83,7 @@ e.bindings.Main.extensionManager = {lookup: uuid => {
     return {stateObj: {_features: new Map([['quick-settings', feature]])}};
 }};
 const quick = e.load('lib/widgets/quickToggles.js', 'QuickTogglesWidget, DEFAULT_TILES, selectedTiles, chooserRows', {
-    ...local, ...drawing, ...tileWatch, TILE_IDS, Pango: {Alignment: {CENTER: 1}},
+    ...local, ...drawing, ...tileWatch, ...qsOpener, TILE_IDS, Pango: {Alignment: {CENTER: 1}},
     ModalDialog: {ModalDialog: Modal}, CheckBox: {CheckBox: Check}});
 const {QuickTogglesWidget, DEFAULT_TILES, selectedTiles, chooserRows} = quick;
 
@@ -309,4 +321,133 @@ grid.signals = [];
 
 assert(!e.timers.size && !e.fileReads.length && !e.laters.size && !e.idles.size, 'quick toggles have zero idle work');
 assert(read('features/desktop.js').includes("add('Choose toggles…'") && read('features/desktop.js').includes('actor._content.chooseToggles()'), 'desktop item menu exposes chooser');
+
+const {openQuickSettings, cancelQuickSettingsOpen} = qsOpener;
+const owner = {}, nextOwner = {};
+const holds = [];
+let mutterFullscreen = false;
+let launcherHeld = false;
+const isHeld = () => holds.at(-1)?.join() === '1';
+const updateFullscreen = () => {
+    primaryMonitor.inFullscreen = mutterFullscreen && !launcherHeld && !isHeld();
+};
+const front = {
+    isMutterFullscreen: index => index === 1 && mutterFullscreen,
+    setRevealMonitors(name, indices) {
+        assert(name === 'quick-settings', 'Quick Settings uses its own fullscreen reveal owner');
+        holds.push(indices);
+        updateFullscreen();
+    },
+};
+const extension = {_features: new Map([['fullscreen-front', front]])};
+const clean = () => !isHeld() && !e.timers.size && !e.laters.size &&
+    [indicator, panel, menu, layoutManager, e.sessionMode].every(source => !source.signals.length);
+menu.close();
+let followed = 0;
+const follow = () => {
+    assert(menu.isOpen, 'the follow-up runs after Quick Settings opens');
+    followed++;
+};
+openQuickSettings(owner, extension, follow);
+assert(opens === 2 && followed === 1 && clean() && !holds.length, 'mapped Quick Settings opens synchronously');
+menu.close();
+
+mutterFullscreen = true;
+updateFullscreen();
+e.mapped(indicator, false);
+openQuickSettings(owner, extension, follow);
+assert(opens === 2 && isHeld() && !e.laters.size, 'unmapped Quick Settings reveals the primary monitor and waits');
+e.mapped(indicator, true);
+assert(opens === 2 && e.laters.size === 1 && !e.timers.size, 'mapping clears the deadline and schedules a deferred open');
+panel.translation_y = -16;
+e.flush();
+e.tick(1100);
+assert(opens === 2 && isHeld(), 'Quick Settings waits for the top bar slide past the mapping deadline');
+panel.translation_y = 0;
+panel.emit('notify::translation-y');
+e.flush();
+assert(opens === 3 && followed === 2 && isHeld() && !e.timers.size, 'the revealed menu opens once and keeps its hold');
+openQuickSettings(nextOwner, extension, follow);
+assert(opens === 4 && followed === 3 && holds.at(-2).length === 0 && isHeld(), 'a new request replaces even an open reveal');
+cancelQuickSettingsOpen(owner);
+assert(isHeld(), 'disabling the previous owner leaves the replacement hold intact');
+menu.close();
+assert(clean(), 'closing the menu releases the hold and all handlers');
+
+e.mapped(indicator, false);
+openQuickSettings(owner, extension, follow);
+e.tick(999);
+assert(isHeld() && opens === 4, 'the reveal waits up to 1000 ms');
+e.tick(1);
+assert(clean() && opens === 4 && followed === 3, 'timeout releases the hold without opening or following up');
+e.mapped(indicator, true);
+e.flush();
+assert(opens === 4, 'mapping after timeout has no effect');
+
+for (const cancel of [() => menu.close(), () => layoutManager.emit('monitors-changed'), () => e.sessionMode.emit('updated'),
+    () => cancelQuickSettingsOpen(owner), () => menu.emit('destroy')]) {
+    e.mapped(indicator, false);
+    openQuickSettings(owner, extension, follow);
+    e.mapped(indicator, true);
+    cancel();
+    assert(clean() && opens === 4, 'teardown cancels the queued open, timeout, and reveal');
+}
+for (const translation of [0, -16]) {
+    e.mapped(indicator, false);
+    panel.translation_y = translation;
+    openQuickSettings(owner, extension, follow);
+    e.mapped(indicator, true);
+    assert(isHeld() && !e.timers.size, 'mapping clears the timeout while the open is pending');
+    e.mapped(indicator, false);
+    assert(clean(), 'unmapping before open releases the hold and disconnects the wait');
+    e.mapped(indicator, true);
+    panel.translation_y = 0;
+    panel.emit('notify::translation-y');
+    e.flush();
+    assert(opens === 4 && followed === 3, 'a released request never opens after the indicator returns');
+}
+indicator.reactive = false;
+openQuickSettings(owner, extension, follow);
+assert(clean() && opens === 4, 'an insensitive mapped indicator cannot open');
+indicator.reactive = true;
+e.mapped(indicator, false);
+for (const [mode, features, inFullscreen] of [['unlock-dialog', extension._features, true],
+    ['user', new Map(), true], ['user', extension._features, false]]) {
+    e.sessionMode.currentMode = mode;
+    mutterFullscreen = inFullscreen;
+    updateFullscreen();
+    openQuickSettings(owner, {_features: features}, follow);
+    assert(clean() && opens === 4, 'an unrevealable indicator stays closed');
+}
+
+mutterFullscreen = true;
+launcherHeld = true;
+updateFullscreen();
+e.mapped(indicator, true);
+assert(!primaryMonitor.inFullscreen, 'the launcher hold masks Mutter fullscreen');
+panel.translation_y = -16;
+openQuickSettings(owner, extension, follow);
+assert(isHeld() && opens === 4 && followed === 3 && !e.timers.size && !e.laters.size,
+    'the mapped indicator still waits for the launcher’s top bar slide and takes its own hold');
+launcherHeld = false;
+updateFullscreen();
+panel.translation_y = 0;
+panel.emit('notify::translation-y');
+assert(opens === 4 && e.laters.size === 1, 'the slide schedules the open for before redraw');
+e.flush();
+assert(opens === 5 && followed === 4, 'the mapped indicator opens after the slide');
+assert(!primaryMonitor.inFullscreen && menu.isOpen, 'Quick Settings keeps the reveal after the launcher releases');
+menu.close();
+assert(primaryMonitor.inFullscreen && clean(), 'closing Quick Settings releases the last reveal hold');
+
+mutterFullscreen = false;
+updateFullscreen();
+panel.translation_y = -16;
+openQuickSettings(owner, extension, follow);
+assert(opens === 5 && !isHeld(), 'a slide after exiting fullscreen also defers the open');
+panel.translation_y = 0;
+panel.emit('notify::translation-y');
+e.flush();
+assert(opens === 6 && followed === 5 && clean(), 'the hold-free open leaves no handlers');
+menu.close();
 print(`quick-widgets: ${checks} checks passed`);

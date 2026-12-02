@@ -23,7 +23,7 @@
     },
     "bars": {
       "globs": ["features/fullscreenFront.js", "features/fullscreenBars.js", "features/appDrawer.js",
-        "features/taskbar.js", "features/taskbarPreviews.js",
+        "features/taskbar.js", "features/taskbarPreviews.js", "features/osd.js", "features/quickSettings.js", "lib/quickSettingsOpen.js",
         "features/screenCorners.js", "features/workspaceCorners.js", "tools/fullscreen-front-test.js", "tools/app-drawer-test.js",
         "tools/probe/probe-ext/lottiePixels.js"],
       "css": ["andromeda-corner-"],
@@ -122,13 +122,13 @@
       "secs": {"secondaryDesks": 9}
     },
     "taskbar": {
-      "globs": ["features/taskbar.js", "features/taskbarPreviews.js", "lib/taskbarOverflow.js", "tools/probe/taskbar-window.js"],
+      "globs": ["features/taskbar.js", "features/taskbarPreviews.js", "lib/taskbarGeometry.js", "lib/taskbarOverflow.js", "tools/probe/taskbar-window.js"],
       "css": ["andromeda-taskbar", "andromeda-hover-preview", "andromeda-task-preview"],
-      "steps": ["taskbar", "taskbarDragStill", "taskbarDragSlide", "taskbarPressSquish"],
+      "steps": ["taskbar", "taskbarDragStill", "taskbarDragSlide", "taskbarPressSquish", "taskbarEdgeTargets"],
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"taskbar": 74, "taskbarDragStill": 8, "taskbarDragSlide": 7, "taskbarPressSquish": 7}
+      "secs": {"taskbar": 74, "taskbarDragStill": 8, "taskbarDragSlide": 7, "taskbarPressSquish": 7, "taskbarEdgeTargets": 8}
     },
     "taskbar-preview-hover": {
       "globs": ["features/taskbarPreviews.js", "tools/probe/taskbar-window.js", "tools/probe/recentFeatures.js"],
@@ -166,6 +166,15 @@
       "needs": [],
       "scaled": true,
       "secs": {"taskbarWindowTitlesMotion": 12}
+    },
+    "taskbar-tooltip": {
+      "globs": ["features/taskbar.js"],
+      "css": ["andromeda-taskbar-tooltip"],
+      "steps": ["taskbarTooltip"],
+      "modes": ["tooltip"],
+      "needs": [],
+      "scaled": true,
+      "secs": {"taskbarTooltip": 15}
     },
     "taskbar-notification-dots": {
       "globs": ["features/taskbar.js", "features/dynamicColor.js", "lib/taskbarDots.js", "lib/softShadow.js",

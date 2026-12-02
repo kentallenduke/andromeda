@@ -794,3 +794,196 @@ fullscreen app is still in front.
   → the window gets a delete (it closes, or a test-window close handler records it). (3) Alt+Tab case: activate a second
   normal window, right-click the fullscreen app's icon → bars stay while the menu is open. (4) The unredirect hold
   count is balanced at the end. Run at scale 1, 1.6666667 and 2, and with Large Text.
+
+## *Rev 26* Edge and gap targets: the screen edge and the gaps pick the nearest item (user request 2026-12-01, Beta 4.1.6)
+
+User request: pushing the pointer against the screen edge below the app drawer launcher, Phone Link and the app icons
+should hover and click them, as the top bar does (its stock buttons span the full panel height). The gaps between
+items count too (user decision 2026-12-01).
+
+Today the bar is `BAR_HEIGHT` 56 thick, but every item is 48 (launcher 68x48, phone 48x48 in a 64 slot, app and
+overflow 48x48 in 64 slots), centered. So the outer 4 px at the screen edge, the inner 4 px and the 8-16 px between
+items only hit the bar background (whose right-click opens the bar menu).
+
+**Behavior.** Each *target* gets a hit zone. Across the bar it spans the bar's whole thickness (`0` to
+`BAR_HEIGHT * scale_factor` in bar coordinates: the screen-edge strip and the inner strip). Along the bar it runs to the
+midpoint of the gap to the next target on each side. The first and last targets of the row stop at the outer edge of
+their own slot. The exception: with "Center taskbar items" off (spec 38 Rev 4, `bar._centered` false), the target
+nearest the bar's start runs all the way to the bar's start edge. That's the launcher: in LTR it reaches the left end of
+a bottom bar, in RTL the right end. On a side bar it reaches the top bar's bottom edge (`bar._contentInset`, 0 when
+there's no top bar on that monitor), never under the top bar. Swinging the pointer into the corner or along the screen
+edge before the launcher picks the app drawer. User decisions 2026-12-01: the screen corners above a side bar stay
+with the top bar (clock/calendar top-left, Quick Settings top-right), and side bars line up at the top only when
+"Center taskbar items" is off; centered side bars stay vertically centered. With centered items, the screen-edge strip
+and the gaps work for every target the same way. Otherwise, the empty bar beyond the row's ends stays bar background, so the bar menu stays reachable there. Inside its zone a target behaves
+as if the pointer were on it: hover (`hover`, `:hover` paint, hover previews), primary/middle click, secondary click
+(its own menu, not the bar menu), touch, scroll (unchanged: the bar's handler) and stock menu switching. Nothing is
+painted or moved: no CSS, size, position, indicator, menu anchor or preview anchor changes. Applies to the bottom bar
+and to side bars (axes swapped; the edge strip is the left or right screen edge), LTR and RTL, on every monitor's bar,
+centered and left-aligned (spec 38), icon and window-title modes.
+
+**Targets:** the launcher (`bar.launcher`), Phone Link (`bar.phone`, while its slot is shown), every app and window
+button in the row (`TaskbarAppButton`/`TaskbarWindowButton`, not the ones inside the overflow menu), and the overflow
+button (`bar._overflow`, while its slot is in the row). Everything else in the row (divider slots, the launcher margin,
+drop ghost / `_dropSlot`, `_titleFadeAnchor`s, slots of buttons in `_removingButtons`) is gap. Skip a target that is
+not mapped, whose `should_pick(context)` is false, that is being dragged (`_dragging`), that is leaving, or whose
+box along the bar is under 1 px.
+
+**Mechanism (no paint-volume or layout change).** Mutter 51's `clutter_actor_pick` culls an actor and its children
+when the pick point is outside its paint volume, and the row is only 48 thick. So zones can't be picked from the buttons
+or the row. Override `Taskbar.vfunc_pick(context)`. Call `super.vfunc_pick(context)` first. Then, for each target,
+call `target.pick_box(context, zone)` with the zone in bar coordinates. `clutter_actor_pick_box` logs the box for
+*that* actor under the bar's current transform and clip. It does not check `should_pick` itself, hence the explicit
+check above. Zones log after the children, so a zone sits above the dividers and the bar background (both
+modes). Zones never overlap another target's own box (see the clamp below), so no target can steal another's pixels.
+- Map each target's button box and its slot box (the slot is `button._slot`, `phoneSlot`, `_overflowSlot`; the
+  launcher is its own slot) into bar coordinates with
+  `apply_relative_transform_to_point(bar, new Graphene.Point3D({x, y, z: 0}))` on the two corners. That includes the
+  row's stash/alignment translations and slot slides. Never call `get_allocation_box()`, `get_preferred_*` or
+  `get_transformed_*` here (AGENTS.md). Read stored `allocation` only, and skip actors without
+  `has_allocation()`.
+- Pure function in `lib/taskbarGeometry.js`: `edgeHitZones(targets, thickness, leadEdge = null)`. `targets` is
+  `[{start, end, slotStart, slotEnd}]` along the bar axis, in bar coordinates, in any order. It returns
+  `[{start, end}]` in the input order, and the caller builds the box: across the bar `0..thickness`, along it
+  `start..end`. Sort by `start`. Between neighbors `a`, `b` with `a.end <= b.start`, the shared boundary is
+  `(a.end + b.start) / 2` and both zones use that exact value, so there is no hole and no overlap. If
+  `a.end > b.start` (mid-animation overlap), `a`'s zone ends at `a.end` and `b`'s starts at `b.start`. The first zone
+  starts at `min(start, slotStart)` and the last ends at `max(end, slotEnd)`. Never return a zone smaller than the
+  target's own `start..end`. `leadEdge` (bar coordinates along the axis, or `null`) is the bar's start edge when the
+  row is start-aligned: `0` for LTR bottom bars, `bar._contentInset` for side bars, the bar's length for RTL bottom bars, and `null` when
+  centered. If it is `<=` the first sorted start, the first zone starts at `leadEdge`; if it is `>=` the last end,
+  the last zone ends at `leadEdge`. Don't round: zones are pick-only and paint nothing, and a shared unrounded boundary
+  leaves no gap at fractional scales.
+- `vfunc_pick` runs on every pick (pointer motion over the bar). Keep it allocation-free beyond the few Point3D
+  corners and a small array: no signal connections, no restyles, no logging.
+- Pointer sprites re-pick only after a relayout or transform change (AGENTS.md). Zones follow allocations and
+  transforms, so no extra `queue_relayout()` is needed.
+
+**Unchanged:** drag and drop (app buttons have no `handleDragOver`, so stock DND still walks up to the bar's
+`handleDragOver` with bar-local coordinates; the drop position logic is untouched), keyboard focus and navigation,
+accessibility, the fullscreen guard, autohide reveal, the bar menu from the empty bar beyond the row's ends and from the keyboard Menu key
+with no app focused, and long-press on touch (its `_appAt`/`_phoneAt` checks now see the zone's target, which is the
+intent).
+
+**Tests.**
+- Unit (`tools/taskbar-geometry-test.js`): `edgeHitZones`. Two targets `[0,48]`, `[64,112]` with slots `[-8,56]`,
+  `[56,120]` give `[-8,56]` and `[56,120]`. A 32-wide divider gap between `[0,48]` and `[80,128]` splits at 64.
+  Unsorted input comes back in input order. Overlap `[0,50]`, `[40,90]` gives `[.,50]` and `[40,.]`. A single
+  target gets its slot ends. `leadEdge` 0 stretches the first zone to 0. `leadEdge` 400 (RTL) stretches the last zone
+  to 400 and leaves the first at its slot edge. `null` changes nothing. Fractional values (scale 1.6666667 boxes) share the exact boundary. A zone is never
+  smaller than its target.
+- Probe: new step `taskbarEdgeTargets` (add it to the `taskbar` entry in `tools/probe/coverage.json` with `secs` 8,
+  after `taskbarPressSquish` in both step lists of `tools/probe/probe-ext/extension.js`). Model it on
+  `taskbarPressSquish` (keyfile backend, fixture `.desktop` apps, virtual pointer, saved and restored keys). Use
+  three pinned fixtures and the phone enabled. Run it for `taskbar-position` `bottom`, `left` and `right`. For each,
+  using `allocatedBounds` and the monitor rect:
+  1. For the launcher, phone and each fixture button: move to the button's center along the bar and to the last
+     logical px of the screen edge (`monitor.y + monitor.height - 0.5` for bottom; `monitor.x + 0.5` for left;
+     `monitor.x + monitor.width - 0.5` for right). Then `global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y)`
+     is that button and `button.hover` is true (poll ≤1 s).
+  2. The same at the bar's inner edge (0.5 px inside the bar from the window side).
+  3. In the gap between fixtures 1 and 2, at the bar's center line: 2 px before the midpoint picks fixture 1 and
+     2 px after picks fixture 2. In the gap between the phone and the first fixture (across the divider), the side of
+     the midpoint picks the nearer item.
+  4. A primary click at the screen edge under the launcher opens the drawer (`launcher.checked`), and a click again
+     closes it. A secondary press + release at the screen edge under fixture 1 opens its app menu
+     (`bar.menuOpen`, menu source is fixture 1's button). Close it.
+  5. A secondary click on the bar 40 px beyond the row's last slot edge (still inside the bar) opens the bar menu,
+     not an app menu. Close it.
+  6. Bottom bar only: set `taskbar-centered` to false. At the screen's bottom-left corner
+     (`monitor.x + 0.5`, last logical px row), and at the bar's center line 2 px right of the bar's start, the pick is
+     the launcher, and a click there opens the drawer. With the key back on (centered), the same point picks no target
+     (the bar itself). Restore the key. Left bar with `taskbar-centered` false: at the left screen edge 1 px below the
+     top bar's bottom, the pick is the launcher; at the screen's top-left corner (0.5, 0.5) the pick is still in the top
+     bar (`Main.panel.contains(actor)`), not the launcher.
+  7. Every fixture button's `allocation` is unchanged from before the step (48x48 times `scale_factor`), and no
+     `JS ERROR`/`CRITICAL`.
+  Run at `PROBE_SCALE=1`, `1.6666667` and `2` (`MONITOR=2560x1600`), and once with `PROBE_TEXT_SCALE=1.25`.
+
+## *Rev 27* The app name label morphs between neighbors (user request 2026-12-01)
+
+**Problem.** Moving the pointer from one taskbar app to the next makes the name label (`_tooltip`) jump: it snaps to the
+new icon with the new text in the same frame. The user wants it to slide and change shape smoothly. (8aeb9148 dropped an
+earlier glide because the *new* name rode over the *old* icon; the text cross-fade below avoids that.)
+
+**When it morphs.** In `queueTooltip`'s `show()`, when the label is already up for another button, including one that
+is fading out (`previousLeft` set today), the new button is on the **same bar** as the previous one, and animations are
+on and not reduced. Anything else keeps today's behavior: a fresh open, or a straight jump when it moves across bars.
+A title change on the same button (taskbar.js ~956) also morphs, so a new window title cross-fades in place.
+
+**Structure.** In `enable()`, next to the label, add `_tooltipTextBox`, an `St.Widget` with a small registered
+`Clutter.LayoutManager` subclass as `layout_manager` (its preferred sizes are `[0, 0]`; its `allocate` gives each child
+its own preferred size, rounded, centered in the box, never clamped to the box: `BinLayout` clamps, which re-ellipsized or
+re-wrapped the fading name while the pill shrank), `clip_to_allocation: true`, `visible: false`, and `add_accessible_state(Atk.StateType.HORIZONTAL)`.
+It sits above `_tooltipLabel` and below `_tooltipArrow`, and follows the pill through
+`new Clutter.BindConstraint({source: this._tooltipLabel, coordinate: Clutter.BindCoordinate.ALL})`. It holds two
+`St.Label`s, `_tooltipTextA` and `_tooltipTextB`, with style class `andromeda-taskbar-tooltip-body andromeda-taskbar-tooltip-text`
+and `x_align`/`y_align` `CENTER`. They get the body's padding, font, ink and `text-align` but no fill. CSS in
+`stylesheet.css`, after the body rules:
+```
+.andromeda-taskbar-tooltip .andromeda-taskbar-tooltip-body.andromeda-taskbar-tooltip-text,
+.andromeda-taskbar-tooltip.andromeda-taskbar-light .andromeda-taskbar-tooltip-body.andromeda-taskbar-tooltip-text {
+    background-color: transparent;
+}
+```
+Also put the same transparent rule in `features/dynamicColor.js` after its tooltip-body rule (~1912), so the wallpaper
+colors don't give the text layers a fill. `disable()` destroys them with the tooltip and nulls the fields.
+
+**Morph, step by step** (everything in `show()`, after measuring the new width and height as today):
+1. Before anything is moved, note which text layer is showing. Outside a morph that is the pill's own text: copy
+   `_tooltipLabel`'s current text, `line_wrap`, `line_wrap_mode`, `ellipsize` and current size (`width`, `height`) to the
+   *outgoing* layer at opacity 255. During a morph (a retarget), the layer with the **higher current opacity** becomes the
+   outgoing one and keeps its opacity, and its fade to 0 restarts from there over `LABEL_TEXT_OUT_DURATION` (so it always
+   overlaps the incoming layer's 60 ms delay); the other layer becomes the next incoming one. Re-entering the morph's own
+   target during the hide fade keeps the morph running and only eases opacity, scale and translation back (200 ms). A quick A → B → C keeps A's still-visible name fading instead of blanking the pill while B's layer is
+   still in its fade-in delay.
+2. The *incoming* layer gets the new text, the new wrap and ellipsize settings and the new pill size
+   (`set_size(width, height)`), at opacity 0. So at the end it lies exactly over the pill's own text.
+3. `_tooltipLabel.clutter_text.opacity = 0`; show `_tooltipTextBox`. Set the pill's text and wrap settings as today.
+4. Geometry: instead of `set_position`/`set_size`, remove the old transitions on `_tooltip`, `_tooltipLabel` and
+   `_tooltipArrow`. Then ease them from their current values to the values today's code would set: the tooltip's `x`,
+   `y`, `width`, `height`, the pill's `x`, `y`, `width`, `height`, and the arrow's `x`, `y` (the arrow's size is the same on
+   one bar). Use `easeActor(..., {duration: LABEL_MORPH_DURATION}, EMPHASIZED_DECELERATE)` with
+   `LABEL_MORPH_DURATION = 200`. Every position here is a fixed position, so easing from the current property is safe.
+   The tooltip's opacity, scale and translation ease back to 255 / 1 / 0 over the same 200 ms, which recovers a label
+   caught fading out. Set the pivot point as today.
+5. Text: the outgoing layer eases to opacity 0 over `LABEL_TEXT_OUT_DURATION = 90` with `STANDARD_ACCELERATE`. The incoming
+   layer eases to 255 over `LABEL_TEXT_IN_DURATION = 120` with a `delay` of `LABEL_TEXT_IN_DELAY = 60` and
+   `STANDARD_DECELERATE`. So the new name shows only as the pill arrives.
+6. End: the tooltip's `x` ease gets `onStopped: finished => ...`, guarded by a morph serial (`this._tooltipMorphSerial`).
+   Only if it finished and it is still the current morph, call `_endTooltipMorph()`: the pill's
+   `clutter_text.opacity = 255`, both layers lose their transitions and go to opacity 0, and the box hides. A retarget
+   bumps the serial, so the old onStopped does nothing.
+
+`_endTooltipMorph()` also runs, before anything else, in the non-animated `_clearTooltip()` path, on a fresh open (no
+`previousLeft`), on a cross-bar jump and in `disable()`. In the animated `_clearTooltip(true)` path, leave the morph as it
+is: the whole tooltip fades over the moving pill and its layers, and the existing hide `onComplete` calls
+`_endTooltipMorph()` before `tooltip.hide()`. `_clearTooltip(true)` must not stop the morph's geometry eases, so the
+geometry ends at its target while the label fades. Today's `tooltip.remove_all_transitions()` there would stop them:
+remove only `opacity`, `scale-x`, `scale-y`, `translation-x` and `translation-y` (`remove_transition(name)`). A
+`queueTooltip` that arrives during that fade (today's `sliding`) runs step 1 as a retarget.
+
+**Unchanged.** The 300 ms first-open delay, the open and hide animations, the previews popover rules, wrapping and
+`max-width` for window titles, side-bar placement, clamping at the monitor edge, and the arrow drawing. With reduced
+motion or animations off, the label jumps as today.
+
+**Scale and Large Text.** All sizes come from the label's preferred size as today, and JS offsets keep their
+`* scale_factor`. Round the eased end values the same way the current code sets them (it already uses whole numbers).
+
+**Probe** (`PROBE_MODE=tooltip`, `tooltipProbe`). Keep the current checks. Add:
+- Right after `queueTooltip(b)` plus one idle (wait 40 ms): `tooltip: morph running` (a transition named `x` or `width`
+  on `_tooltip`, the pill's `clutter_text.opacity === 0`, the text box visible, and one layer's text equal to b's name).
+- After the existing `slide` frames: `tooltip: morph settled` (no transitions on the tooltip, pill or layers; the text box
+  hidden; `clutter_text.opacity === 255`; `_tooltipLabel.text` is b's name; `tooltip.x` equals `feature._tooltipLeft`
+  for a bottom bar).
+- A retarget run when the bar has ≥ 3 windowless buttons: hover a, wait until it is fully shown, then b, wait 50 ms, then c.
+  After 500 ms: `tooltip: retarget settles on the third app` (same settled conditions, with c's name).
+- In the retarget run, record the higher layer opacity just before c's show runs and check right after it (one idle):
+  `tooltip: retarget keeps the visible name` (the higher layer opacity hasn't dropped by more than 40).
+  The retarget waits until b's morph has started (`tooltip: retarget starts during a running morph`) and samples every
+  painted frame for 300 ms after c: `tooltip: retarget never blanks the name`.
+- The animated hide's end removes the tooltip, pill and arrow transitions too: a running ease keeps unredirect off.
+- Log `tooltip.x`, `width`, the pill width and both layers' opacity in `frames()` so the slowmo log shows the morph.
+- The tooltip mode applies the requested `PROBE_SCALE` first, the same way `taskbarWindowTitlesMotion` does
+  (`withTaskbarProbeScale`), and restores it afterwards; without that, the 1.667 and 2 lanes ran at scale 1.
+Run it at `PROBE_SCALE=1`, `1.6666667` and `2` (`MONITOR=2560x1600`).
