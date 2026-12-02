@@ -3101,7 +3101,8 @@ export class AppDrawerFeature {
         }
         this._syncRecentRow();
         const width = Math.round((2 * SIDE_PADDING * scale) + columns * cellWidth);
-        this._sideGeometry = this._side ? sideDrawerGeometry(monitor, area, bar, this._edge, width, scale) : null;
+        this._sideGeometry = this._side ? sideDrawerGeometry(monitor, area, bar, this._edge, width, scale,
+            this._taskbar?.getSideRowStart(this._monitorIndex) ?? null) : null;
         const height = this._side ? this._sideGeometry.height : Math.max(0, Math.floor(Math.min(800 * scale,
             monitor.height * 3 / 4, bottom - area.y - 8 * scale)));
         this._entry.width = width - 56 * scale;

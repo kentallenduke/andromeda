@@ -586,3 +586,133 @@ Applies to labeled window buttons (`TaskbarWindowButton` in labeled mode) on the
 - Opening an app, window, overflow or phone menu (or a pinned preview) during the slide snaps the row to its
   destination first; hover previews and the bar menu let it finish.
 - A focus change relayouts the row once (label weight change); positions move by at most a sub-pixel residue.
+
+## *Rev 7* Lock screen keeps the top bar with a side taskbar (user, 2026-12-01, Beta 4.1.7)
+
+The user: "the top bar is gone in the lock screen", every time, with the taskbar on the right. Rev 3 raises
+`screenShieldGroup` above the monitor's top bar so a side rail can sit above its panel and below the shield. The
+stock order is shield below `panelBox`, so in `unlock-dialog` the lock screen covered the top bar.
+- The shield is raised above the top bar only in the `user` session. `Taskbar._syncStacking(actor)` takes the side
+  branch only when `Main.sessionMode.currentMode === 'user'`; otherwise it puts the actor just below the shield
+  (the bottom-bar branch).
+- On every session mode change where `interactive` flips (`TaskbarFeature._syncSession`): leaving `user` calls
+  `_restoreBarStacking()` first (shield back to its stock place, below `panelBox`), then each bar re-syncs itself and
+  its `_edge` actor (below the shield). Returning to `user` re-syncs each bar and its `_edge` (side bars raise the
+  shield above the top bar again, as before). Add `Taskbar.syncShieldStacking()` for that.
+- Order on the lock screen: side rail and edge < shield < `panelBox`. The rail never paints over the lock screen,
+  including during the shield's slide.
+- Probe: the new `lockTopBar` step (lock area) runs with the taskbar at the bottom and then at `right` (probe
+  settings only), and checks: locked, top bar painted (mapped, paint opacity > 0, no translation), `panelBox` above
+  the shield, and for the side case the rail below the shield; after unlock, the side rail is above the top bar
+  again (Rev 3 order).
+
+## *Rev 8* Side bar not centered: drawer opens beside the launcher (user, 2026-12-01)
+
+User: "When taskbar is set to left or right and taskbar alignment is not centered, the app drawer should
+be next to the app drawer button, just like if the taskbar was positioned at the bottom with no center
+alignment." Rev 4 A left side bars unchanged (drawer vertically centered); this replaces that line.
+
+- **Placement**: left/right bar with `taskbar-centered` off: the sheet's **top edge** lines up with the
+  launcher slot's top edge, i.e. `y = bar.y + bar._contentInset + 8 dp` (the same start as the column,
+  Rev 4 A), using resting values (not pixel-shift or autohide translation). Clamp so the sheet stays in
+  the work area: `y = min(start, area.y + area.height − 8 dp − height)`, then `max(area.y, y)`; round to
+  a whole px. x, width, height (min(800 dp, ¾ monitor height, work-area height − 16)), clip, scrim,
+  slide along x and gestures are unchanged. Centered, and bottom bars: unchanged.
+- **Code**: `sideDrawerGeometry(monitor, area, bar, edge, width, scale, startY = null)` in
+  `lib/taskbarGeometry.js` takes the launcher start (`null` = centered, today's math). The taskbar feature
+  gets `getSideRowStart(monitorIndex)`: the stage y of the column's leading edge
+  (`_restingRect.y + _contentInset + TASKBAR_START_INSET * scale`) for a side bar that isn't centered,
+  else `null`. `appDrawer.js _position()` passes it through. The drawer already re-runs `_position()` on
+  open and a key change closes it (Rev 4 A), so no new signal is needed.
+- **Checks**: `tools/app-drawer-test.js` side-geometry cases at scale 1 and 2: start-aligned y equals the
+  start; a start too low is clamped to the work area bottom − 8; `null` keeps the centered result. Probe
+  `taskbarAlignment`: for left and right, start-aligned and centered, open the drawer through the launcher
+  and check the sheet's allocated y (start: within 1 px of the launcher's allocated top; centered:
+  `area.y + (area.height − height) / 2`) and its bar-facing x 8 dp from the bar. `PROBE_MODE=shots`
+  saves `taskbar-rev8-<edge>-drawer.png` (start-aligned).
+
+## *Rev 9* Side bar: launcher in the corner (user, 2026-12-02)
+
+A design review (fable-solver, 2026-12-02) found the Rev 3 corner over a side rail dead: `Taskbar.vfunc_pick`
+clips the rail out above `_contentInset`, and the padded `Main.panel` under it has no action, so a click in the
+56 × 36 dp patch does nothing. The patch shows as a lavender notch next to the black (maximized) top bar, and in
+autohide the clock (left bar) or Quick Settings (right bar) waits 56 dp off an empty corner. Mockups:
+https://claude.ai/artifact/TbHfpMmWi1gq8WcDFKwBzX (rows Today, A, B). The user chose **A, launcher in the corner**,
+with the launcher pinned in **both** alignment modes ("Center taskbar items" stays, and on a side bar it moves
+only the apps, as on a ChromeOS side shelf). This overrides, for side bars only, spec 24 Rev 26 "side bars stop at
+the top bar, corners stay clock/QS" on the rail's side; the opposite corner keeps the clock or Quick Settings.
+Bottom bars: nothing changes.
+
+- **Row origin**: a side bar's row ignores the top bar. `_contentInset` is 0 for every bar (side bars included, on
+  every monitor, with or without a spec 84 secondary top bar); remove what that makes dead (the
+  `_panelContentInset()` re-sync, the fullscreen "keep its row in place" guard, the pick clip), but keep
+  `_syncPanelInset()` (Rev 3 panel padding: clock/desk pill start 56 dp in on a left bar, status/QS end 56 dp in on
+  a right bar; unchanged, also in autohide) and the Rev 3 dark-text region trim.
+- **Launcher**: on a side bar the launcher slot's leading edge is **8 dp (`TASKBAR_START_INSET`) below the bar's
+  top edge** in both modes; slot and pill sizes unchanged. On the primary monitor it now sits beside the top bar.
+- **Not centered** (side): the whole row is start-aligned from that 8 dp lead, as Rev 4 A, just 36 dp higher on a
+  monitor with a top bar. Phone slot, divider, apps, overflow button follow the launcher at today's spacing.
+- **Centered** (side): the launcher stays at the 8 dp lead; the **group** (phone slot, divider, apps, overflow
+  button, in today's order and spacing) centers on the bar's full length:
+  `groupStart = max(launcherEnd, round((barLength − groupLength) / 2))`, where `launcherEnd` is the launcher
+  slot's trailing edge (bar coordinates, resting values) and `barLength` the rail's full height. When the group
+  doesn't fit after `launcherEnd`, overflow kicks in as today. `_rowLead` (or one helper beside it) stays the
+  single source for this offset; use it in every place that today assumes one contiguous row (drop index,
+  icon bounds / minimize geometry, `alignmentFrom` seeding, overflow). The space between launcher and group is
+  bar background (no app or launcher hit zone, still a drop target as the bar is today).
+  Implementation is Codex's choice (e.g. a non-reactive, unpickable spacer slot after the launcher, sized in the
+  existing deferred overflow/later pass), with the AGENTS.md rules: never size from allocation or
+  `notify::width/height`, no JS margins on St widgets, whole px, scale by `scale_factor`.
+- **Alignment slide** (Rev 6 A): toggling centering on a side bar slides the group only; the launcher stays.
+  Same duration and curve as today.
+- **Overflow budget** (side): the span is the rail's full height (`this.height`), not capped by the work area:
+  `budget = this.height − (TASKBAR_START_INSET + 73 + (phone ? 64 : 0) + divider) × scale` in both modes.
+  If the `area.height` cap turns out to guard another case, keep it for that case only and say so in the report.
+- **Hit zones** (Rev 26 lazy click, side bars): not centered, one target list with `leadEdge = 0` (the launcher's
+  zone runs from the bar's top edge, i.e. the screen corner, across the full bar thickness). Centered, the
+  launcher alone gets `edgeHitZones([launcher], thickness, 0)` (zone = bar top → launcher slot end), and the group
+  gets its own `edgeHitZones` call with `leadEdge = null` as a centered row does today; the gap between them picks
+  the bar, not a target. `vfunc_pick` picks the bar's whole rect (no inset box, no clip).
+- **Drawer** (Rev 8, side bars): `getSideRowStart()` returns the launcher's top (`_restingRect.y +
+  TASKBAR_START_INSET × scale`) for **every** side bar, centered or not, so the sheet always opens beside the
+  launcher, top-anchored. The clamp's top becomes `area.y + 8 dp` for side bars:
+  `y = max(area.y + 8 dp, min(start, area.y + area.height − 8 dp − height))`, rounded. On the primary monitor
+  that puts the sheet's top 8 dp below the top bar; on a monitor without one, level with the launcher. x, size,
+  clip, scrim, motion and gestures unchanged; bottom bars unchanged. `null` stays supported in
+  `sideDrawerGeometry` (unit tests).
+- **Autohide / fullscreen / lock / overview**: no new behavior. The edge strip already covers the full height, so
+  a flick into the corner reveals the rail with the launcher under the pointer. Rev 7 stacking unchanged.
+
+### Checks
+- Unit (`tools/app-drawer-test.js`): side cases at scale 1 and 2: start above `area.y + 8` clamps to
+  `area.y + 8`; a start too low clamps to the bottom − 8; `null` keeps the centered result. If the group offset
+  math lives in `lib/taskbarGeometry.js`, unit-test it too (fits; doesn't fit → `launcherEnd`).
+- Probe, left and right, centered and not, at `PROBE_SCALE=1`, `1.6666667` and `2` (`MONITOR=2560x1600`):
+  - the launcher's allocated top is the bar's top + 8 dp (±1 px) on the primary monitor;
+  - centered: the group's center is within 1 px of the bar's center (or the group starts at `launcherEnd`);
+  - `get_actor_at_pos(Clutter.PickMode.REACTIVE, x, mon.y + 0.5)` at the rail's screen corner
+    (`mon.x + 0.5` left, `mon.x + mon.width − 0.5` right) returns the launcher or a descendant; a click there
+    opens the drawer. This replaces the Rev 26 step-6 corner assertion for side bars; the bottom-bar part and
+    the opposite-corner assertion stay as they are;
+  - the drawer's allocated y is `area.y + 8 dp` (±1 px) on the primary for both modes (updates the Rev 8 check);
+  - Rev 3 checks still hold (panel padding = bar width, restored after bottom/disable; rail above `panelBox`).
+  - `PROBE_MODE=shots`: `taskbar-rev9-<edge>-corner.png` (top 400 × 200 crop on the rail's side), desktop and
+    maximized window.
+- No `JS ERROR`, `CRITICAL`, `-nan` or "Can't update stage views" in the shell log.
+
+## *Rev 10* Shield restore after a side rail (sweep, 2026-12-02)
+
+The full sweep found `lockTopBar` failing after `fullscreenGuard`: on the lock screen the shield was above the panel
+box, so the top bar was hidden (also on master before Rev 9). Cause (logged uiGroup order on every restack): Rev 3/7
+raised the shield above the top bar for a side rail and remembered the actor just below it, `_shieldSibling`. The app
+drawer then restacks itself just below the raised shield (`AppDrawer.syncStacking`), i.e. above the panel box, so
+`_restoreBarStacking()` put the shield back above that neighbor, still above the panel box, and it stayed there
+through disable/enable.
+- `_restoreBarStacking()` puts the shield directly below `panelBox` (stock order) whenever the actual uiGroup order has it
+  above the panel box, whether or not the taskbar raised it (`_raisedShield` only records ownership); `_shieldSibling`
+  is gone.
+- After a restore the bars re-sync below the shield (existing), and `_syncSession` now also calls the drawer's
+  `syncStacking()`, as the rebuild path already does.
+- Probe `lockTopBar` starts from a bottom bar, switches to a left rail, re-syncs the drawer and checks it now sits
+  between the panel box and the raised shield, switches back to bottom, then checks the shield is below the panel box
+  before the existing lock checks. The unit fixture starts with the drawer just below the shield (fails on the old code).

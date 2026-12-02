@@ -13618,6 +13618,96 @@ async function unlockAnimation(ext, check) {
     check('unlock-animation: no CRITICAL or JS ERROR', errors.length === 0, errors);
 }
 
+// Specs 07 Rev 39 and 38 Rev 7: a real lock keeps the top bar painted above the shield.
+async function lockTopBar(ext, check) {
+    const settings = ext.stateObj._settings;
+    const key = 'taskbar-position';
+    const savedPosition = settings.get_user_value(key);
+    // The probe profile starts with the drawer off; the Rev 10 lead-in needs it.
+    const savedDrawer = settings.get_user_value('app-drawer-enabled');
+    const shield = Main.screenShield;
+    const {panelBox, screenShieldGroup, primaryIndex} = Main.layoutManager;
+    const state = () => {
+        const children = Main.uiGroup.get_children();
+        const box = panelBox.get_transformed_extents();
+        const bar = ext.stateObj._features.get('taskbar')?._bars.find(bar => bar.monitorIndex === primaryIndex);
+        return {mode: Main.sessionMode.currentMode, boxVisible: panelBox.visible, boxMapped: panelBox.mapped,
+            boxOpacity: panelBox.get_paint_opacity(), panelVisible: Main.panel.visible, panelMapped: Main.panel.mapped,
+            panelOpacity: Main.panel.get_paint_opacity(), panelTx: Main.panel.translation_x, panelTy: Main.panel.translation_y,
+            boxTx: panelBox.translation_x, boxTy: panelBox.translation_y,
+            boxIndex: children.indexOf(panelBox), shieldIndex: children.indexOf(screenShieldGroup),
+            barEdge: bar?._edgeName, barIndex: children.indexOf(bar),
+            box: [box.get_x(), box.get_y(), box.get_width(), box.get_height()].map(Math.round),
+            above: children.slice(children.indexOf(screenShieldGroup) + 1).map(a => a.name || a.style_class || a.constructor.name)};
+    };
+    try {
+        // Rev 10 (sweep, 2026-12-02): a side rail raises the shield above the top bar and the drawer then
+        // restacks just below it. Going back to the bottom must still put the shield below the panel box.
+        settings.set_boolean('app-drawer-enabled', true);
+        const drawer = await featureReady(ext, 'app-drawer');
+        check('lock-top-bar: app drawer present for the restack sequence', !!drawer?._actor);
+        settings.set_string(key, 'bottom');
+        await wait(1000);
+        settings.set_string(key, 'left');
+        await poll(() => ext.stateObj._features.get('taskbar')?._bars.some(bar => bar._edgeName === 'left'), 3000);
+        await wait(500);
+        drawer?.syncStacking();
+        const raised = Main.uiGroup.get_children();
+        const drawerIndex = raised.indexOf(drawer?._actor);
+        check('lock-top-bar: left rail raises the shield and the drawer restacks between panel box and shield',
+            drawerIndex > raised.indexOf(panelBox) && drawerIndex < raised.indexOf(screenShieldGroup),
+            {drawerIndex, boxIndex: raised.indexOf(panelBox), shieldIndex: raised.indexOf(screenShieldGroup)});
+        settings.set_string(key, 'bottom');
+        await wait(1000);
+        const restored = state();
+        check('lock-top-bar: side rail then bottom restores the shield below the panel box',
+            restored.shieldIndex >= 0 && restored.boxIndex > restored.shieldIndex, restored);
+        for (const position of ['bottom', 'right']) {
+            if (settings.get_string(key) !== position) {
+                settings.set_string(key, position);
+                await wait(1000);
+            }
+            const side = position === 'right';
+            const prefix = side ? 'lock-top-bar: right' : 'lock-top-bar:';
+            shield.lock(false);
+            await wait(2500);
+            const locked = state();
+            log(`${prefix} state ${JSON.stringify(locked)}`);
+            await shot(side ? 'lock-top-bar-right' : 'lock-top-bar', global.stage, 0).catch(logError);
+            check(`${prefix} locked`, shield.locked);
+            check(`${prefix} panel painted`, locked.boxMapped && locked.panelMapped && locked.boxOpacity > 0 &&
+                locked.panelOpacity > 0 && locked.panelTx === 0 && locked.panelTy === 0 &&
+                locked.boxTx === 0 && locked.boxTy === 0 && locked.box[1] >= 0 && locked.box[3] > 0, locked);
+            check(`${prefix} panel above shield`, locked.shieldIndex >= 0 && locked.boxIndex > locked.shieldIndex, locked);
+            if (side)
+                check(`${prefix} rail below shield`, locked.barEdge === position && locked.barIndex >= 0 &&
+                    locked.barIndex < locked.shieldIndex, locked);
+            shield.deactivate(false);
+            await wait(1500);
+            if (side) {
+                const unlocked = state();
+                check(`${prefix} rail above panel after unlock`, unlocked.mode === 'user' && unlocked.barEdge === position &&
+                    unlocked.boxIndex >= 0 && unlocked.barIndex > unlocked.boxIndex &&
+                    unlocked.barIndex < unlocked.shieldIndex, unlocked);
+            }
+        }
+    } finally {
+        if (shield.locked) {
+            shield.deactivate(false);
+            await wait(1500);
+        }
+        if (savedPosition)
+            settings.set_value(key, savedPosition);
+        else
+            settings.reset(key);
+        if (savedDrawer)
+            settings.set_value('app-drawer-enabled', savedDrawer);
+        else
+            settings.reset('app-drawer-enabled');
+        await wait(1000);
+    }
+}
+
 async function lockTiming(ext) {
     const shield = Main.screenShield;
     // Log-only: what each feature's enable/disable costs on the lock path (lock-screen jank).
@@ -18564,6 +18654,46 @@ async function tooltipProbe(ext, check) {
         c.hover = false;
         feature.hideTooltip(c);
     }
+
+    const settings = ext.stateObj._settings;
+    const key = 'app-drawer-enabled';
+    const savedDrawer = settings.get_user_value(key);
+    const savedPointer = global.get_pointer().slice(0, 2);
+    const pointer = global.stage.context.get_backend().get_default_seat()
+        .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+    let drawer;
+    try {
+        settings.set_boolean(key, true);
+        drawer = await featureReady(ext, 'app-drawer');
+        const launcher = bar.launcher;
+        await paintFrame();
+        const {x, y, width, height} = allocatedBounds(launcher);
+        const launcherCenter = bar._side ? y + height / 2 : x + width / 2;
+        pointer.notify_absolute_motion(GLib.get_monotonic_time(), Math.round(x + width / 2), Math.round(y + height / 2));
+        const shown = await poll(() => launcher.hover && tooltip.visible && tooltip.opacity === 255 &&
+            tooltip.scale_x === 1 && label.text === 'Launcher', 2000);
+        check('tooltip: Launcher label shown on hover', shown);
+        if (!shown)
+            return;
+        const bounds = allocatedBounds(label);
+        const labelCenter = bar._side ? bounds.y + bounds.height / 2 : bounds.x + bounds.width / 2;
+        check('tooltip: Launcher label centered along the bar', Math.abs(labelCenter - launcherCenter) <= 1,
+            {labelCenter, launcherCenter});
+        pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
+        pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+        const hidden = await poll(() => drawer.isOpen && !tooltip.visible, 2000);
+        check('tooltip: launcher click hides the label while the drawer is open', hidden);
+    } finally {
+        drawer?.close(false);
+        pointer.notify_absolute_motion(GLib.get_monotonic_time(), ...savedPointer);
+        pointer.run_dispose();
+        feature.hideTooltip();
+        if (savedDrawer)
+            settings.set_value(key, savedDrawer);
+        else
+            settings.reset(key);
+        await featureReady(ext);
+    }
 }
 
 // PROBE_MODE=slowmo: animations at 1/10 speed; films the taskbar label and the desktop menu,
@@ -21889,14 +22019,15 @@ async function taskbarEdgeTargets(ext, check) {
         if (!ready)
             throw new Error(label);
     };
-    const expectPick = async (label, point, actor, hover = false) => {
+    const expectPick = async (label, point, actor, hover = false, descendant = false) => {
         const pick = () => global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, ...point);
         // taskbarMove rounds coordinates. Keep the half pixels inside the bar and monitor.
         pointer.notify_absolute_motion(GLib.get_monotonic_time(), ...point);
         const matches = await poll(() => {
             const [x, y] = global.get_pointer();
+            const picked = pick();
             return Math.abs(x - point[0]) <= 1 && Math.abs(y - point[1]) <= 1 &&
-                pick() === actor && (!hover || actor.hover);
+                (picked === actor || (descendant && picked && actor.contains(picked))) && (!hover || actor.hover);
         }, 1000, 10);
         check(label, matches, {point, pointer: global.get_pointer().slice(0, 2),
             picked: String(pick()), expected: String(actor), hover: actor.hover});
@@ -21950,15 +22081,25 @@ async function taskbarEdgeTargets(ext, check) {
         await featureReady(ext, 'phone');
         drawer.close(false);
         feature.closeMenus();
-        const monitor = Main.layoutManager.primaryMonitor;
-        await taskbarMove(pointer, monitor.x + monitor.width / 2, monitor.y + monitor.height / 2);
+        const {x, y, width, height} = Main.layoutManager.primaryMonitor;
+        await taskbarMove(pointer, x + width / 2, y + height / 2);
         Main.overview.hide();
         await taskbarInputReady(check, name);
 
+        const primaryBar = () => feature._bars.find(item => item.monitorIndex === Main.layoutManager.primaryIndex);
+        const rebuildPending = () => feature._rebuildLater || feature._rebuilding;
         const barsAt = async (label, edge, centered) => {
+            if (settings.get_string('taskbar-position') !== edge)
+                settings.set_string('taskbar-position', edge);
+            if (settings.get_boolean('taskbar-centered') !== centered)
+                settings.set_boolean('taskbar-centered', centered);
+            // Flush queued setting changes and allocation before keeping actor references.
+            await paintFrame();
             let bar, apps;
             await until(`${label}: buttons ready`, () => {
-                bar = feature._bars.find(item => item.monitorIndex === Main.layoutManager.primaryIndex);
+                if (rebuildPending() || feature._pending || feature._panelInsetId)
+                    return false;
+                bar = primaryBar();
                 if (bar?._edgeName !== edge || bar._centered !== centered || !bar._alwaysShow || bar._hidden ||
                     bar._showTitles || !allocated(bar) || !allocated(bar.row) || !allocated(bar.phoneSlot) ||
                     bar._alignmentFrom || bar._alignmentTimeline || bar._appsLater || bar._overflowLater ||
@@ -21971,16 +22112,17 @@ async function taskbarEdgeTargets(ext, check) {
             });
             return {bar, apps};
         };
-        const toggleDrawer = async (label, bar, open) => {
+        const drawerSettled = open => !rebuildPending() &&
+            primaryBar()?.launcher.checked === open && drawer.isOpen === open && !drawer.isAnimating;
+        const toggleDrawer = async (label, open) => {
             await click();
-            await until(`${label}: drawer ${open ? 'opens' : 'closes'}`, () =>
-                bar.launcher.checked === open && drawer.isOpen === open && !drawer.isAnimating);
+            await until(`${label}: drawer ${open ? 'opens' : 'closes'}`, () => drawerSettled(open));
         };
 
         for (const edge of ['bottom', 'left', 'right']) {
             const label = `${name} ${edge}`;
-            settings.set_string('taskbar-position', edge);
             let {bar, apps} = await barsAt(label, edge, true);
+            const monitor = Main.layoutManager.primaryMonitor;
             const before = apps.map(allocation);
             const side = edge !== 'bottom';
             const along = side ? 'y' : 'x', end = side ? 'bottom' : 'right';
@@ -22016,8 +22158,8 @@ async function taskbarEdgeTargets(ext, check) {
             }
 
             await expectPick(`${label}: launcher takes edge clicks`, atButton(bar.launcher, screenEdge), bar.launcher, true);
-            await toggleDrawer(`${label}: launcher's screen edge`, bar, true);
-            await toggleDrawer(`${label}: launcher's screen edge`, bar, false);
+            await toggleDrawer(`${label}: launcher's screen edge`, true);
+            await toggleDrawer(`${label}: launcher's screen edge`, false);
 
             const app = apps[0];
             await expectPick(`${label}: fixture 1 takes edge clicks`, atButton(app, screenEdge), app, true);
@@ -22037,34 +22179,39 @@ async function taskbarEdgeTargets(ext, check) {
             await closeMenus(label, bar, bar._menu);
 
             if (edge === 'bottom') {
-                settings.set_boolean('taskbar-centered', false);
                 ({bar, apps} = await barsAt(`${label} start-aligned`, edge, false));
                 const corner = [monitor.x + 0.5, screenEdge];
                 const start = [allocatedBounds(bar).x + 2, centerLine];
                 for (const [description, location] of [['screen corner', corner], ['bar start', start]]) {
                     await expectPick(`${label}: ${description} picks the start-aligned launcher`, location, bar.launcher, true);
-                    await toggleDrawer(`${label}: start-aligned ${description}`, bar, true);
+                    await toggleDrawer(`${label}: start-aligned ${description}`, true);
                     drawer.close(false);
-                    await until(`${label}: drawer closes after ${description} click`, () =>
-                        !bar.launcher.checked && !drawer.isOpen && !drawer.isAnimating);
+                    await until(`${label}: drawer closes after ${description} click`, () => drawerSettled(false));
                 }
-                settings.set_boolean('taskbar-centered', true);
                 ({bar, apps} = await barsAt(`${label} centered`, edge, true));
                 for (const [description, location] of [['screen corner', corner], ['bar start', start]])
                     await expectPick(`${label}: centered ${description} picks the bar`, location, bar);
             } else {
-                settings.set_boolean('taskbar-centered', false);
-                ({bar, apps} = await barsAt(`${label} start-aligned`, edge, false));
-                const panelBottom = Math.round(allocatedBounds(Main.panel).bottom);
-                await expectPick(`${label}: screen edge below the top bar picks the launcher`,
-                    [screenEdge, panelBottom + 1], bar.launcher);
-
                 const corner = [screenEdge, monitor.y + 0.5];
-                const picked = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, ...corner);
-                check(`${label}: top screen corner picks the top bar`, picked && Main.panel.contains(picked),
-                    {point: corner, picked: String(picked)});
-
-                settings.set_boolean('taskbar-centered', true);
+                const opposite = [edge === 'left' ? monitor.x + monitor.width - 0.5 : monitor.x + 0.5, corner[1]];
+                for (const centered of [true, false]) {
+                    const alignment = centered ? 'centered' : 'start-aligned';
+                    ({bar, apps} = await barsAt(`${label} ${alignment}`, edge, centered));
+                    const picked = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, ...opposite);
+                    check(`${label}: ${alignment} opposite top corner picks the top bar`,
+                        picked && Main.panel.contains(picked), {point: opposite, picked: String(picked)});
+                    if (centered) {
+                        const launcherEnd = allocatedBounds(bar.launcher).bottom;
+                        const groupStart = allocatedBounds(bar.row).y;
+                        if (groupStart - launcherEnd > 2)
+                            await expectPick(`${label}: centered launcher-to-group gap picks the bar`,
+                                [centerLine, (launcherEnd + groupStart) / 2], bar);
+                    }
+                    await expectPick(`${label}: ${alignment} top rail corner picks the launcher`, corner, bar.launcher, true, true);
+                    await toggleDrawer(`${label}: ${alignment} top rail corner`, true);
+                    drawer.close(false);
+                    await until(`${label}: ${alignment} corner drawer closes`, () => drawerSettled(false));
+                }
                 ({bar, apps} = await barsAt(`${label} centered`, edge, true));
             }
 
@@ -22089,8 +22236,8 @@ async function taskbarEdgeTargets(ext, check) {
         await featureReady(ext);
         await restoreScale?.();
     }
-    const errors = shellErrorsSince(logOffset, /JS ERROR|CRITICAL/);
-    check(`${name}: no JS ERROR or CRITICAL`, errors.length === 0, errors);
+    const errors = shellErrorsSince(logOffset, /JS ERROR|CRITICAL|-nan|Can't update stage views/);
+    check(`${name}: no new runtime errors`, errors.length === 0, errors);
 }
 
 async function taskbarHover(feature, button, move, check, name, previews = false) {
@@ -22492,7 +22639,20 @@ async function pixelShift(ext, check) {
     }
 }
 
-// MONITOR=1920x1080 MONITOR2=1920x1080 PROBE_MODE=shots PROBE_STEPS=taskbarPosition
+function checkSideTaskbarLayout(bar, scale, check, label) {
+    const contentTop = bar._content.allocation.y1;
+    const launcher = bar.launcher.allocation;
+    const group = bar.row.allocation;
+    const launcherTop = contentTop + launcher.y1;
+    const launcherEnd = contentTop + launcher.y2;
+    const groupStart = contentTop + group.y1;
+    const expectedStart = bar._centered
+        ? Math.max(launcherEnd, Math.round((bar.allocation.get_height() - group.get_height()) / 2)) : launcherEnd;
+    check(`${label} launcher top is 8dp from the rail top`, Math.abs(launcherTop - 8 * scale) <= 1, {launcherTop});
+    check(`${label} group start`, Math.abs(groupStart - expectedStart) <= 1, {groupStart, expectedStart, launcherEnd});
+}
+
+// MONITOR=2560x1600 PROBE_SCALE=1|1.6666667|2 PROBE_MODE=shots PROBE_STEPS=taskbarPosition,taskbarAlignment,taskbarEdgeTargets
 async function taskbarPosition(ext, check) {
     check('taskbarPosition: isolated probe backend', GLib.getenv('GSETTINGS_BACKEND') === 'keyfile');
     const extension = ext.stateObj;
@@ -22506,6 +22666,7 @@ async function taskbarPosition(ext, check) {
     settings.set_boolean('taskbar-enabled', true);
     settings.set_boolean('app-drawer-enabled', true);
     settings.set_boolean('taskbar-always-show', true);
+    settings.set_boolean('taskbar-centered', true);
     settings.set_boolean('status-bar-enabled', true);
     settings.set_string('taskbar-position', 'bottom');
     settings.set_boolean('drawer-web-suggestions-asked', true);
@@ -22536,15 +22697,44 @@ async function taskbarPosition(ext, check) {
         const children = Main.uiGroup.get_children();
         return !!actor && children.indexOf(actor) > children.indexOf(sibling);
     };
-    const topbarShot = async (edge, opaque) => {
+    const cornerShot = async (edge, centered, maximized) => {
         const monitor = Main.layoutManager.primaryMonitor;
         const width = Math.min(400, monitor.width), height = Math.min(200, monitor.height);
-        const file = Gio.File.new_for_path(`${out}/taskbar-${edge}-topbar${opaque ? '-opaque' : ''}.png`);
+        const subpath = `${centered ? '' : 'start-aligned/'}${maximized ? 'maximized/' : ''}`;
+        const directory = `${out}/${subpath}`;
+        GLib.mkdir_with_parents(directory, 0o755);
+        const name = `taskbar-rev9-${edge}-corner`;
+        const file = Gio.File.new_for_path(`${directory}${name}.png`);
         const stream = file.replace(null, false, Gio.FileCreateFlags.NONE, null);
-        await new Shell.Screenshot().screenshot_area(edge === 'left' ? monitor.x : monitor.x + monitor.width - width,
-            monitor.y, width, height, stream);
-        stream.close(null);
-        log(`shot: taskbar-${edge}-topbar${opaque ? '-opaque' : ''} ${width}x${height}`);
+        try {
+            await new Shell.Screenshot().screenshot_area(edge === 'left' ? monitor.x : monitor.x + monitor.width - width,
+                monitor.y, width, height, stream);
+        } finally {
+            stream.close(null);
+        }
+        log(`shot: ${subpath}${name} ${width}x${height}`);
+    };
+    const cornerShots = async (edge, centered) => {
+        const label = `${edge} ${centered ? 'centered' : 'start-aligned'}`;
+        const opaque = () => Main.panel.has_style_class_name('chromeos-status-bar-opaque');
+        const fixture = windows.find(window => window.get_monitor() === Main.layoutManager.primaryIndex);
+        await waitFor(`${label} maximized corner screenshot fixture`, () => fixture?.is_maximized() && !fixture.minimized);
+        if (fixture?.is_maximized() && !fixture.minimized) {
+            await waitFor(`${label} opaque top bar`, opaque);
+            await cornerShot(edge, centered, true);
+        }
+        const visibleWindows = windows.filter(window => !window.minimized);
+        for (const window of visibleWindows)
+            window.minimize();
+        try {
+            await waitFor(`${label} transparent top bar`, () => !opaque());
+            await paintFrame();
+            await cornerShot(edge, centered, false);
+        } finally {
+            for (const window of visibleWindows)
+                window.unminimize();
+        }
+        await wait(400);
     };
     let feature, drawer, paintId = 0;
     try {
@@ -22644,9 +22834,7 @@ async function taskbarPosition(ext, check) {
                     check(`taskbarPosition: ${edge} monitor ${monitor.index} top strut unchanged`,
                         near(area.y, monitor.index === Main.layoutManager.primaryIndex && panel.visible
                             ? panel.y + panel.height : monitor.y));
-                    check(`taskbarPosition: ${edge} monitor ${monitor.index} column below primary panel only`,
-                        near(bar._contentInset, monitor.index === Main.layoutManager.primaryIndex && panel.visible
-                            ? panel.y + panel.height - monitor.y : 0));
+                    checkSideTaskbarLayout(bar, scale, check, `taskbarPosition: ${edge} monitor ${monitor.index}`);
                 }
                 const interior = monitors.some(other => other.index !== monitor.index && (edge === 'bottom'
                     ? near(other.y, monitor.y + monitor.height) && other.x < monitor.x + monitor.width && other.x + other.width > monitor.x
@@ -22669,19 +22857,6 @@ async function taskbarPosition(ext, check) {
             if (side) {
                 check(`taskbarPosition: ${edge} launcher slot and pill`, near(bar.launcher.width, 56 * scale) &&
                     near(bar.launcher.height, 68 * scale) && near(pill.width, 36 * scale) && near(pill.height, 62 * scale));
-                const column = rect(bar.row);
-                check(`taskbarPosition: ${edge} centered column`, near(column.y + column.height / 2,
-                    monitor.y + bar._contentInset + (monitor.height - bar._contentInset) / 2),
-                    {scale, column, actualCenter: column.y + column.height / 2,
-                        expectedCenter: monitor.y + bar._contentInset + (monitor.height - bar._contentInset) / 2,
-                        inset: bar._contentInset,
-                        monitor: {x: monitor.x, y: monitor.y, width: monitor.width, height: monitor.height},
-                        bar: rect(bar), translation: bar.row.translation_y,
-                        parent: rect(bar.row.get_parent()),
-                        preferredHeight: bar.row.get_preferred_height(-1),
-                        slots: bar.row.get_children().filter(slot => slot.visible).map(slot =>
-                            ({classes: slot.style_class, height: slot.height,
-                                transition: !!slot.get_transition(bar._length)}))});
                 const paddingSide = edge === 'left' ? St.Side.LEFT : St.Side.RIGHT;
                 check(`taskbarPosition: ${edge} panel padding equals rail width`,
                     near(Main.panel.get_theme_node().get_padding(paddingSide), bar.width));
@@ -22696,21 +22871,6 @@ async function taskbarPosition(ext, check) {
                 check(`taskbarPosition: ${edge} Quick Settings stacked above rail`, above(qs.actor, bar));
                 qs.close();
                 await waitFor(`${edge} Quick Settings finished closing`, () => !qs.actor.visible);
-                if (mode === 'shots') {
-                    if (windows.some(window => window.get_monitor() === Main.layoutManager.primaryIndex)) {
-                        await wait(250);
-                        check(`taskbarPosition: ${edge} opaque top bar`, Main.panel.has_style_class_name('chromeos-status-bar-opaque'));
-                        await topbarShot(edge, true);
-                    }
-                    for (const window of windows)
-                        window.minimize();
-                    await wait(400);
-                    check(`taskbarPosition: ${edge} transparent top bar`, !Main.panel.has_style_class_name('chromeos-status-bar-opaque'));
-                    await topbarShot(edge, false);
-                    for (const window of windows)
-                        window.unminimize();
-                    await wait(400);
-                }
             } else {
                 check('taskbarPosition: bottom restores panel inline styles', paddingRestored());
             }
@@ -22743,8 +22903,9 @@ async function taskbarPosition(ext, check) {
             }
             const divider = bar._dividerWidth(0);
             const area = Main.layoutManager.getWorkAreaForMonitor(bar.monitorIndex);
-            const capacity = Math.max(1, Math.floor(((side ? Math.min(bar.height - bar._contentInset, area.height) : Math.min(monitor.width, area.width)) / scale -
-                (side ? 73 : 76) - (bar.phoneSlot?.visible ? 56 : 0) - divider) / 64));
+            const length = side ? bar.height : Math.min(monitor.width, area.width);
+            const capacity = Math.max(1, Math.floor((length / scale -
+                (side ? 8 + 73 : 76) - (bar.phoneSlot.visible ? 64 : 0) - divider) / 64));
             check(`taskbarPosition: ${edge} overflow capacity`, bar._rowCapacity(divider) === capacity, {capacity});
             const expectedVisible = bar._orderedApps.length > capacity ? Math.max(0, capacity - 1) : bar._orderedApps.length;
             check(`taskbarPosition: ${edge} overflow visibility`, icons.length === expectedVisible &&
@@ -22840,7 +23001,7 @@ async function taskbarPosition(ext, check) {
             const expectedHeight = Math.floor(Math.min(800 * scale, monitor.height * 3 / 4,
                 side ? area.height - 16 * scale : monitor.y + monitor.height - 64 * scale - area.y - 8 * scale));
             check(`taskbarPosition: ${edge} drawer rect`, near(sheet.width, 672 * scale) && near(sheet.height, expectedHeight) &&
-                (side ? near(sheet.y + sheet.height / 2, area.y + area.height / 2) &&
+                (side ? near(sheet.y, area.y + 8 * scale) &&
                     near(edge === 'left' ? sheet.x - bar.x - bar.width : bar.x - sheet.x - sheet.width, 8 * scale)
                     : near(sheet.x + sheet.width / 2, monitor.x + monitor.width / 2) && near(sheet.y + sheet.height, bar.y - 8 * scale)));
             const moving = frames.filter(frame => !frame.warm && frame.progress > 0 && frame.progress < 1);
@@ -22867,6 +23028,14 @@ async function taskbarPosition(ext, check) {
                 check('taskbarPosition: bottom bar baseline restored', feature._bars.every((item, index) => same(rect(item), baseline[index])));
                 check('taskbarPosition: bottom launcher baseline restored', same(rect(feature._bars[0].launcher), baselineLauncher));
             } else {
+                if (mode === 'shots') {
+                    await cornerShots(edge, true);
+                    settings.set_boolean('taskbar-centered', false);
+                    await waitFor(`${edge} start-aligned corner screenshot rail`, () => feature._bars.every(rail =>
+                        !rail._centered && rail.launcher.has_allocation() && !rail._alignmentFrom && !rail._alignmentTimeline));
+                    await cornerShots(edge, false);
+                    settings.set_boolean('taskbar-centered', true);
+                }
                 const oldBars = feature._bars;
                 settings.set_boolean('taskbar-always-show', false);
                 await waitFor(`${edge} autohide rebuild`, () => feature._bars !== oldBars && feature._bars.every(item => item._edge));
@@ -22894,7 +23063,7 @@ async function taskbarPosition(ext, check) {
             }
         }
         check('taskbarPosition: no new runtime errors',
-            shellErrorsMatching(errorOffset, /JS ERROR|CRITICAL|Can't update stage views/).length === 0);
+            shellErrorsMatching(errorOffset, /JS ERROR|CRITICAL|-nan|Can't update stage views/).length === 0);
     } finally {
         if (paintId)
             global.stage.disconnect(paintId);
@@ -22944,9 +23113,9 @@ async function taskbarAlignment(ext, check) {
         throw new Error('taskbarAlignment needs a pinnable app');
     const appId = app.get_id();
     const near = (actual, expected) => Math.abs(actual - expected) <= 1;
-    const waitFor = async (name, predicate, timeout = 6000) => {
+    const waitFor = async (name, predicate, timeout = 6000, describe) => {
         const ready = await poll(predicate, timeout, 20);
-        check(`taskbarAlignment: ${name}`, ready);
+        check(`taskbarAlignment: ${name}`, ready, ready ? undefined : describe?.());
         if (!ready)
             throw new Error(`taskbarAlignment timed out: ${name}`);
     };
@@ -22955,6 +23124,10 @@ async function taskbarAlignment(ext, check) {
         Main.overview.hide();
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         const lead = 8 * scale;
+        const requestedScale = Number(GLib.getenv('PROBE_SCALE') || 1);
+        const monitorScale = global.display.get_monitor_scale(layout.primaryIndex);
+        check('taskbarAlignment: requested monitor and St scales', Math.abs(monitorScale - requestedScale) < 0.01 &&
+            scale === (requestedScale === 2 ? 2 : 1), {monitorScale, scale});
         const errorOffset = shellLogOffset();
         settings.set_boolean('taskbar-always-show', true);
         settings.set_boolean('taskbar-centered', true);
@@ -22975,38 +23148,67 @@ async function taskbarAlignment(ext, check) {
         };
 
         const barsAt = async (edge, centered, previous = []) => {
+            // The alignment timeline starts in allocation. Drive a frame after
+            // the setting change before polling the replacement bars.
+            await paintFrame();
+            const busy = bar => ({
+                apps: !!bar._appsLater || [...bar.buttons.values()].some(item => item._slotAnimating),
+                dividers: [bar._dividerA, bar._dividerB].some(slot => slot.get_transition(bar._length)),
+                overflow: !!bar._overflowLater,
+                alignment: !!(bar._alignmentFrom || bar._alignmentTimeline),
+            });
+            const allocated = actor => !!actor?.mapped && actor.has_allocation();
             await waitFor(`${edge} ${centered ? 'centered' : 'start-aligned'} bars settled`, () =>
-                !feature._rebuildLater && !feature._pending && !feature._panelInsetId &&
-                feature._bars.length === layout.monitors.length && feature._bars.every(bar => {
-                    const button = bar.buttons.get(appId);
-                    return !previous.includes(bar) && bar._edgeName === edge && bar._centered === centered &&
-                        bar.launcher.has_allocation() && bar._menuAnchor.has_allocation() &&
-                        button?.mapped && button.has_allocation() &&
-                        [...bar.buttons.values()].every(item => !item._slotAnimating) &&
-                        [bar._dividerA, bar._dividerB].every(slot => !slot.get_transition(bar._length)) &&
-                        !bar._appsLater && !bar._overflowLater && !bar._alignmentFrom && !bar._alignmentTimeline;
-                }));
+                !feature._rebuilding && !feature._rebuildLater && !feature._pending && !feature._panelInsetId &&
+                feature._bars.length === layout.monitors.length && feature._bars.every(bar =>
+                    !previous.includes(bar) && bar._edgeName === edge && bar._centered === centered &&
+                    [bar, bar.launcher, bar.row, bar._menuAnchor, bar.buttons.get(appId)].every(allocated) &&
+                    !Object.values(busy(bar)).some(Boolean)), 6000, () => ({
+                expectedBars: layout.monitors.length,
+                rebuild: !!(feature._rebuilding || feature._rebuildLater),
+                pendingApps: !!feature._pending,
+                panelInset: !!feature._panelInsetId,
+                bars: feature._bars.map(bar => ({
+                    monitor: bar.monitorIndex, edge: bar._edgeName, centered: bar._centered,
+                    previous: previous.includes(bar), bar: allocated(bar), launcher: allocated(bar.launcher),
+                    row: allocated(bar.row), anchor: allocated(bar._menuAnchor), app: allocated(bar.buttons.get(appId)),
+                    ...busy(bar),
+                })),
+            }));
             return feature._bars;
         };
-        const checkDrawerX = async (bar, centered) => {
+        const checkDrawer = async (bar, centered) => {
+            const edge = bar._edgeName;
+            const alignment = centered ? 'centered' : 'start-aligned';
+            const name = edge === 'bottom' ? alignment : `${edge} ${alignment}`;
             bar.launcher.emit('clicked', Clutter.BUTTON_PRIMARY);
-            await waitFor(`${centered ? 'centered' : 'start-aligned'} drawer open`, () =>
+            await waitFor(`${name} drawer open`, () =>
                 drawer.isOpen && !drawer.isAnimating && drawer._openProgress === 1 &&
                 !drawer._layoutId && drawer._panel.has_allocation(), 10000);
-            const monitor = layout.monitors[bar.monitorIndex];
-            const {x, width} = allocatedBounds(drawer._panel);
-            const expected = centered ? monitor.x + (monitor.width - width) / 2 : monitor.x + lead;
-            check(`taskbarAlignment: ${centered ? 'centered' : 'start-aligned'} drawer x`,
-                near(x, expected), {x, expected});
+            const bounds = allocatedBounds(drawer._panel);
+            if (edge === 'bottom') {
+                const monitor = layout.monitors[bar.monitorIndex];
+                const expected = centered ? monitor.x + (monitor.width - bounds.width) / 2 : monitor.x + lead;
+                check(`taskbarAlignment: ${name} drawer x`, near(bounds.x, expected), {x: bounds.x, expected});
+            } else {
+                const area = layout.getWorkAreaForMonitor(bar.monitorIndex);
+                const expectedY = area.y + lead;
+                check(`taskbarAlignment: ${name} drawer y`, near(bounds.y, expectedY), {y: bounds.y, expected: expectedY});
+                const rect = bar._restingRect;
+                const x = edge === 'left' ? bounds.x : bounds.right;
+                const expectedX = edge === 'left' ? rect.x + rect.width + lead : rect.x - lead;
+                check(`taskbarAlignment: ${name} drawer x`, near(x, expectedX), {x, expected: expectedX});
+            }
             if (!centered && GLib.getenv('PROBE_MODE') === 'shots')
-                await shot('taskbar-rev4-drawer', global.stage, 0);
+                await shot(edge === 'bottom' ? 'taskbar-rev4-drawer' : `taskbar-rev8-${edge}-drawer`, global.stage, 0);
             drawer.close(false);
         };
 
         const startPosition = (bar, axis) => layout.monitors[bar.monitorIndex][axis] + lead +
-            (axis === 'y' ? bar._contentInset : 0) + bar._content[`translation_${axis}`];
+            (bar._side ? bar.launcher.allocation.get_height() : 0) + bar._content[`translation_${axis}`];
+        const motionActor = bar => bar._side ? bar.row : bar.launcher;
         const positions = (bars, axis) =>
-            new Map(bars.map(bar => [bar.monitorIndex, allocatedBounds(bar.launcher)[axis]]));
+            new Map(bars.map(bar => [bar.monitorIndex, allocatedBounds(motionActor(bar))[axis]]));
         const toggle = async (edge, centered, previous, destination, action, animate) => {
             const axis = edge === 'bottom' ? 'x' : 'y';
             const before = positions(previous, axis);
@@ -23016,9 +23218,11 @@ async function taskbarAlignment(ext, check) {
                 for (const bar of feature._bars) {
                     const frames = samples.get(bar.monitorIndex);
                     if (!frames || previous.includes(bar) || bar._centered !== centered ||
-                        !paintsActor(bar.launcher) || !bar.peek_stage_views().includes(view))
+                        !paintsActor(motionActor(bar)) || !bar.peek_stage_views().includes(view))
                         continue;
-                    frames.push({position: allocatedBounds(bar.launcher)[axis],
+                    const launcherLead = bar._side ? allocatedBounds(bar.launcher).y - allocatedBounds(bar).y -
+                        bar._content.translation_y : null;
+                    frames.push({position: allocatedBounds(motionActor(bar))[axis], launcherLead,
                         ms: (GLib.get_monotonic_time() - started) / 1000});
                 }
             });
@@ -23035,7 +23239,11 @@ async function taskbarAlignment(ext, check) {
                 const name = `taskbarAlignment: ${edge} monitor ${bar.monitorIndex} ${centered ? 'to center' : 'to start'}`;
                 const target = destination?.get(bar.monitorIndex) ?? startPosition(bar, axis);
                 const origin = before.get(bar.monitorIndex);
-                if (animate) {
+                if (bar._side) {
+                    check(`${name} launcher stays at 8dp during the slide`, frames.length > 0 &&
+                        frames.every(frame => near(frame.launcherLead, lead)), frames);
+                }
+                if (animate && Math.abs(target - origin) > 2) {
                     const direction = Math.sign(target - origin);
                     // The last few frames can share a coordinate at whole-pixel precision.
                     const moves = frames.filter((frame, i) => i === 0 || frame.position !== frames[i - 1].position);
@@ -23046,7 +23254,7 @@ async function taskbarAlignment(ext, check) {
                         near(last.position, target) && last.ms >= 300 && last.ms <= 700,
                     {origin, target, moves});
                 } else {
-                    check(`${name} changes in one step with animations off`, frames.length > 0 &&
+                    check(`${name} paints at the destination without a slide`, frames.length > 0 &&
                         frames.every(frame => near(frame.position, target)), {origin, target, frames});
                 }
             }
@@ -23065,21 +23273,22 @@ async function taskbarAlignment(ext, check) {
                 () => settings.set_boolean('taskbar-centered', false), true);
             for (const bar of startBars) {
                 const name = `taskbarAlignment: ${edge} monitor ${bar.monitorIndex}`;
-                const actual = allocatedBounds(bar.launcher)[axis];
-                const expected = startPosition(bar, axis);
-                check(`${name} launcher ${axis}`, near(actual, expected), {actual, expected});
-                if (edge === 'bottom') {
-                    const button = bar.row.get_children().find(slot => slot.visible && slot.child?.app)?.child;
-                    const bounds = button && bar.iconGeometry(button);
-                    const geometry = bounds && {x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height};
-                    const rect = button && allocatedBounds(button);
-                    check(`${name} first app icon geometry`, !!geometry &&
-                        ['x', 'y', 'width', 'height'].every(key => near(geometry[key], rect[key])), {geometry, rect});
+                if (bar._side) {
+                    checkSideTaskbarLayout(bar, scale, check, `${name} start-aligned`);
+                } else {
+                    const actual = allocatedBounds(bar.launcher)[axis];
+                    const expected = startPosition(bar, axis);
+                    check(`${name} launcher ${axis}`, near(actual, expected), {actual, expected});
                 }
+                const button = bar.row.get_children().find(slot => slot.visible && slot.child?.app)?.child;
+                const bounds = button && bar.iconGeometry(button);
+                const geometry = bounds && {x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height};
+                const rect = button && allocatedBounds(button);
+                check(`${name} first app icon geometry`, !!geometry &&
+                    ['x', 'y', 'width', 'height'].every(key => near(geometry[key], rect[key])), {geometry, rect});
             }
             const bar = getPrimaryBar(startBars);
-            if (edge === 'bottom')
-                await checkDrawerX(bar, false);
+            await checkDrawer(bar, false);
 
             bar.popupMenu(layout.primaryMonitor[axis] + 24 * scale);
             await waitFor(`${edge} bar menu open`, () => bar._menu?.isOpen &&
@@ -23096,16 +23305,18 @@ async function taskbarAlignment(ext, check) {
             const rebuiltBars = await toggle(edge, true, startBars, baseline, () => bar._centeredItem.toggle(), true);
             check(`taskbarAlignment: ${edge} menu switch writes the key`, settings.get_boolean('taskbar-centered'));
             for (const rebuilt of rebuiltBars) {
-                const actual = allocatedBounds(rebuilt.launcher)[axis];
+                const name = `taskbarAlignment: ${edge} monitor ${rebuilt.monitorIndex}`;
+                if (rebuilt._side)
+                    checkSideTaskbarLayout(rebuilt, scale, check, `${name} centered`);
+                const actual = allocatedBounds(motionActor(rebuilt))[axis];
                 const expected = baseline.get(rebuilt.monitorIndex);
-                check(`taskbarAlignment: ${edge} monitor ${rebuilt.monitorIndex} launcher returns to center`,
+                check(`${name} ${rebuilt._side ? 'group' : 'launcher'} returns to center`,
                     near(actual, expected), {actual, expected});
             }
-            if (edge === 'bottom')
-                await checkDrawerX(getPrimaryBar(rebuiltBars), true);
+            await checkDrawer(getPrimaryBar(rebuiltBars), true);
         }
         await setAnimations(false);
-        for (const edge of ['bottom', 'left']) {
+        for (const edge of ['bottom', 'left', 'right']) {
             const axis = edge === 'bottom' ? 'x' : 'y';
             settings.set_string('taskbar-position', edge);
             const centeredBars = await barsAt(edge, true);
@@ -23114,7 +23325,7 @@ async function taskbarAlignment(ext, check) {
                 () => settings.set_boolean('taskbar-centered', false), false);
             await toggle(edge, true, startBars, baseline, () => settings.set_boolean('taskbar-centered', true), false);
         }
-        const errors = shellErrorsMatching(errorOffset, /JS ERROR|CRITICAL|Can't update stage views/);
+        const errors = shellErrorsMatching(errorOffset, /JS ERROR|CRITICAL|-nan|Can't update stage views/);
         check('taskbarAlignment: no new runtime errors', !errors.length, errors);
     } finally {
         try {
@@ -38629,7 +38840,7 @@ async function settingsIconTint(ext, check) {
         ].map(([label, path, getIcon, point]) => {
             const file = data.resolve_relative_path(path);
             const stock = read(Gio.File.new_for_path(`${ext.path}/icons/${file.get_basename()}`));
-            return {label, getIcon, file, stock, point};
+            return {label, getIcon, file, stock, point, tinted: path === ABOUT_ICON_PATH};
         });
         const hexColors = text => text.match(/(?<![\w-])#[\da-f]{6}(?![\w-])/gi)?.map(color => color.toLowerCase()) ?? [];
         // Each sampled point is a flat stock color, so the file on disk gives the pixel its texture must show.
@@ -38662,37 +38873,22 @@ async function settingsIconTint(ext, check) {
             current._seed = seed;
             current._queueApply();
             await settled();
+            await Promise.all(icons.map(async entry => {
+                const {label, file, stock, stockPixel, tinted, previousSvg = stock, previousPixel = stockPixel} = entry;
+                const svg = read(file);
+                const expectedPixel = tinted ? filePixel(entry) : stockPixel;
+                const pixel = await sampleIcon(entry, value => value === expectedPixel);
+                const expectedChange = tinted ? svg !== previousSvg && pixel !== previousPixel : svg === stock;
+                check(`settings icon tint: ${label} ${tinted ? 'follows' : 'stays stock with'} ${style}`,
+                    expectedChange && pixel !== null && pixel === expectedPixel, {previousPixel, expectedPixel, pixel});
+                entry.previousSvg = svg;
+                entry.previousPixel = pixel;
+            }));
         };
         await apply('standard', 0xff327f0e);
-        await Promise.all(icons.map(async entry => {
-            const {label, file, stock, stockPixel} = entry;
-            entry.standardSvg = read(file);
-            const filed = filePixel(entry);
-            const standardPixel = entry.standardPixel = await sampleIcon(entry, pixel => pixel === filed);
-            check(`settings icon tint: Standard recolors the ${label} texture`,
-                entry.standardSvg !== stock && standardPixel !== stockPixel && standardPixel === filed,
-                {stockPixel, standardPixel, filed});
-        }));
         await apply('vivid', 0xffa54313);
-        await Promise.all(icons.map(async entry => {
-            const {label, file, standardSvg, standardPixel} = entry;
-            entry.vividSvg = read(file);
-            const filed = filePixel(entry);
-            const vividPixel = entry.vividPixel = await sampleIcon(entry, pixel => pixel === filed);
-            check(`settings icon tint: a new seed and Vivid recolor the ${label} texture again`,
-                entry.vividSvg !== standardSvg && vividPixel !== standardPixel && vividPixel === filed,
-                {standardPixel, vividPixel, filed});
-        }));
         // The same seed keeps the Shell's colors, so no restyle reloads the icon here.
         await apply('neutral', 0xffa54313);
-        await Promise.all(icons.map(async entry => {
-            const {label, file, vividSvg, vividPixel} = entry;
-            const filed = filePixel(entry);
-            const neutralPixel = await sampleIcon(entry, pixel => pixel === filed);
-            check(`settings icon tint: Neutral alone recolors the ${label} texture`,
-                read(file) !== vividSvg && neutralPixel !== vividPixel && neutralPixel === filed,
-                {vividPixel, neutralPixel, filed});
-        }));
         await disable();
         await Promise.all(icons.map(async entry => {
             const {label, file, stock, stockPixel} = entry;
@@ -41099,9 +41295,10 @@ async function magicPointerSelection(ext, check) {
             return overlay._hover.opacity === 255;
         }, () => ({opacity: overlay._hover.opacity}));
         const fadeMs = overlay._energyElapsed() - fadeStart;
-        // Polled every 30ms: a 300ms ramp shows intermediate values and can't finish early.
+        // Polled every 30ms: a 300ms ramp shows intermediate values. Allow one frame early: the
+        // energy timeline's first tick can jump (steps [0, 113, 141, ...]), measuring 282-284 ms.
         check('magic-pointer-selection: hover fade is 300ms', !animated ||
-            fadeMs >= 300 && fadeMs < 700 && [...fadeSteps].some(opacity => opacity > 0 && opacity < 255),
+            fadeMs >= 280 && fadeMs < 700 && [...fadeSteps].some(opacity => opacity > 0 && opacity < 255),
         {expected: 300, fadeMs: Math.round(fadeMs), steps: [...fadeSteps]});
         const hintX = Math.max(16 * scale, Math.min(tx + 1 - monitor.x + 10 * scale,
             monitor.width - overlay._hint.width - 16 * scale));
@@ -46752,6 +46949,217 @@ async function phoneLink(ext, check) {
     }
 }
 
+async function hotCorners(ext, check) {
+    if (Main.sessionMode.currentMode !== 'user')
+        return;
+    const feature = await featureReady(ext, 'hot-corners');
+    check('hot corners: user feature enabled', !!feature?._enabled);
+    const settings = ext.stateObj._settings;
+    const layout = Main.layoutManager;
+    const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+    const stock = iface.get_user_value('enable-hot-corners');
+    const names = ['bottom-left', 'bottom-right', 'top-left', 'top-right'];
+    const saved = names.map(name => settings.get_value(`hot-corner-${name}`));
+    const overviewVisible = Main.overview.visible;
+    const menu = Main.panel.statusArea.quickSettings.menu;
+    let enabled = true, restoreScale = null;
+    const setAll = action => names.forEach(name => settings.set_string(`hot-corner-${name}`, action));
+    const owned = (monitor, right, bottom) => {
+        const x = monitor.x + (right ? monitor.width - 1 : 0);
+        const y = monitor.y + (bottom ? monitor.height - 1 : 0);
+        return !layout.monitors.some(other => other !== monitor &&
+            [[x + (right ? 1 : -1), y], [x, y + (bottom ? 1 : -1)]].some(([px, py]) =>
+                px >= other.x && px < other.x + other.width && py >= other.y && py < other.y + other.height));
+    };
+    const expectedCount = () => layout.monitors.reduce((count, monitor) => count + names.filter(name =>
+        settings.get_string(`hot-corner-${name}`) !== 'none' &&
+        owned(monitor, name.endsWith('right'), name.startsWith('bottom'))).length, 0);
+    const watchRipples = corners => {
+        const destroyed = new Set();
+        const actors = corners.flatMap(corner =>
+            [corner.ripples._ripple1, corner.ripples._ripple2, corner.ripples._ripple3]);
+        for (const actor of actors)
+            actor.connect('destroy', () => destroyed.add(actor));
+        return () => destroyed.size === actors.length;
+    };
+    try {
+        Main.panel.menuManager.activeMenu?.close({animate: false});
+        ext.stateObj._features.get('app-drawer')?.close(false);
+        Main.overview.hide();
+        await poll(() => !Main.overview.visible && !Main.overview.animationInProgress);
+        setAll('none');
+        if (Number(GLib.getenv('PROBE_SCALE') || 1) !== 1)
+            restoreScale = await probeScale(check);
+        await paintFrame();
+        check('hot corners: all None has no barriers or stock corners',
+            feature._corners.length === 0 && layout.hotCorners.length === 0);
+        for (const value of [true, false, true]) {
+            iface.set_boolean('enable-hot-corners', value);
+            await paintFrame();
+            check(`hot corners: stock suppressed with enable-hot-corners=${value}`, layout.hotCorners.length === 0);
+        }
+        setAll('overview');
+        settings.set_string('hot-corner-top-right', 'none');
+        await paintFrame();
+        check('hot corners: only configured, corner-owning monitors have barriers',
+            feature._corners.length === expectedCount() && feature._corners.every(corner =>
+                corner.name !== 'top-right' && owned(corner.monitor,
+                    corner.name.endsWith('right'), corner.name.startsWith('bottom'))));
+        for (const corner of feature._corners) {
+            const right = corner.name.endsWith('right'), bottom = corner.name.startsWith('bottom');
+            const x = corner.monitor.x + (right ? corner.monitor.width : 0);
+            const y = corner.monitor.y + (bottom ? corner.monitor.height : 0);
+            const size = Math.round(layout.panelBox.height);
+            const [vertical, horizontal] = corner.barriers;
+            check(`hot corners: ${corner.name} stock pressure and edge geometry`,
+                corner.barriers.length === 2 && corner.pressureBarrier._barriers.length === 2 &&
+                corner.pressureBarrier._threshold === 100 && corner.pressureBarrier._timeout === 1000 &&
+                corner.pressureBarrier._actionMode ===
+                    (Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW | Shell.ActionMode.POPUP) &&
+                vertical.x1 === x && vertical.x2 === x && vertical.y1 === (bottom ? y - size : y) &&
+                vertical.y2 === (bottom ? y : y + size) && vertical.directions ===
+                    (right ? Meta.BarrierDirection.NEGATIVE_X : Meta.BarrierDirection.POSITIVE_X) &&
+                horizontal.y1 === y && horizontal.y2 === y && horizontal.x1 === (right ? x - size : x) &&
+                horizontal.x2 === (right ? x : x + size) && horizontal.directions ===
+                    (bottom ? Meta.BarrierDirection.NEGATIVE_Y : Meta.BarrierDirection.POSITIVE_Y));
+        }
+        const topLeft = feature._corners.find(corner => corner.name === 'top-left');
+        check('hot corners: top-left available for overview trigger', !!topLeft);
+        topLeft.pressureBarrier.emit('trigger');
+        check('hot corners: top-left trigger opens overview', await poll(() => Main.overview.visible));
+        await poll(() => !Main.overview.animationInProgress);
+        await wait(600); // shouldToggleByCornerOrButton's stock transition guard.
+        topLeft.pressureBarrier.emit('trigger');
+        check('hot corners: top-left trigger closes overview', await poll(() => !Main.overview.visible));
+        await poll(() => !Main.overview.animationInProgress);
+        setAll('quick-settings');
+        await paintFrame();
+        const primaryTopRight = () => feature._corners.find(corner =>
+            corner.name === 'top-right' && corner.monitor === layout.primaryMonitor);
+        const topRight = primaryTopRight();
+        if (!owned(layout.primaryMonitor, true, false)) {
+            check('hot corners: primary top-right is absent when its edge touches another monitor', !topRight);
+        } else {
+            check('hot corners: primary top-right exists', !!topRight);
+            const primary = layout.primaryMonitor;
+            const panelEdgeShared = layout.monitors.some(other => other !== primary &&
+                other.x === primary.x + primary.width && other.y < primary.y + layout.panelBox.height &&
+                other.y + other.height > primary.y);
+            if (panelEdgeShared) {
+                check('hot corners: stock right panel barrier stays when a monitor shares the panel edge',
+                    !!layout._rightPanelBarrier && !feature._panelBarrierSuppressed);
+            } else {
+                check('hot corners: stock right panel barrier is off while we own the top-right corner',
+                    layout._rightPanelBarrier === null && feature._panelBarrierSuppressed);
+                // Stock rebuilds it on every panel allocation; the queued sync turns it off again.
+                layout._updatePanelBarrier();
+                layout.panelBox.notify('allocation');
+                await paintFrame();
+                check('hot corners: a stock panel barrier rebuilt by an allocation is turned off again',
+                    layout._rightPanelBarrier === null && primaryTopRight() === topRight);
+                settings.set_string('hot-corner-top-right', 'none');
+                await paintFrame();
+                check('hot corners: top-right None gives the stock panel barrier back',
+                    !!layout._rightPanelBarrier?.is_active() && !feature._panelBarrierSuppressed);
+                settings.set_string('hot-corner-top-right', 'quick-settings');
+                await paintFrame();
+                check('hot corners: top-right set again turns the stock panel barrier off',
+                    layout._rightPanelBarrier === null);
+            }
+        }
+        const quickCorner = feature._corners[0];
+        quickCorner.pressureBarrier.emit('trigger');
+        check('hot corners: first Quick settings trigger opens menu', await poll(() => menu.isOpen &&
+            Main.actionMode === Shell.ActionMode.POPUP && Main.panel.menuManager.activeMenu === menu));
+        quickCorner.pressureBarrier.emit('trigger');
+        check('hot corners: second Quick settings trigger closes its popup', await poll(() => !menu.isOpen));
+        await paintFrame();
+        const before = [...feature._corners];
+        const rebuiltRipplesDestroyed = watchRipples(before);
+        layout.emit('monitors-changed');
+        check('hot corners: rebuild keeps the stock panel barrier off while top-right is owned',
+            !feature._panelBarrierSuppressed || layout._rightPanelBarrier === null);
+        await paintFrame();
+        check('hot corners: monitors-changed rebuilds and destroys old corners',
+            feature._corners.length === expectedCount() && feature._corners.every(corner => !before.includes(corner)) &&
+            before.every(corner => corner.pressureBarrier._barriers.length === 0) && rebuiltRipplesDestroyed() &&
+            layout.hotCorners.length === 0);
+
+        const launcher = new Gio.SubprocessLauncher({flags: Gio.SubprocessFlags.NONE});
+        const display = global.context.get_wayland_compositor()?.get_wayland_display() ?? GLib.getenv('WAYLAND_DISPLAY');
+        if (display)
+            launcher.setenv('WAYLAND_DISPLAY', display, true);
+        launcher.setenv('GDK_BACKEND', 'wayland', true);
+        launcher.unsetenv('DISPLAY');
+        const peekClient = launcher.spawnv(['gjs', '-m', `${ext.path}/tools/probe/taskbar-window.js`,
+            'org.probe.HotCorners', '--windows=2']);
+        const pid = Number(peekClient.get_identifier());
+        const fixtureWindows = () => global.display.list_all_windows().filter(window => window.get_pid() === pid);
+        let peekWindows = [];
+        try {
+            check('hot corners: two peek test windows mapped', await poll(() => {
+                const windows = fixtureWindows();
+                return windows.length === 2 && windows.every(windowMotionDone);
+            }, 5000));
+            settings.set_string('hot-corner-bottom-left', 'peek-desktop');
+            const peekCorner = () => feature._corners.find(corner => corner.name === 'bottom-left');
+            const windows = fixtureWindows();
+            peekWindows = feature._normalWindows();
+            peekCorner()?.pressureBarrier.emit('trigger');
+            check('hot corners: peek trigger minimizes both test windows',
+                windows.length === 2 && windows.every(window => window.minimized));
+            settings.set_string('hot-corner-bottom-right', 'none');
+            peekCorner()?.pressureBarrier.emit('trigger');
+            check('hot corners: peek trigger restores both windows after an unrelated corner changes',
+                windows.length === 2 && windows.every(window => !window.minimized));
+        } finally {
+            for (const window of peekWindows) {
+                if (window.minimized)
+                    window.unminimize();
+            }
+            peekClient.force_exit();
+            await poll(() => fixtureWindows().length === 0);
+        }
+
+        const configured = [...feature._corners];
+        const noneRipplesDestroyed = watchRipples(configured);
+        setAll('none');
+        check('hot corners: all None destroys every barrier and ripple', feature._corners.length === 0 &&
+            configured.every(corner => corner.pressureBarrier._barriers.length === 0) && noneRipplesDestroyed());
+        setAll('overview');
+        const last = [...feature._corners];
+        const lastRipplesDestroyed = watchRipples(last);
+        // Exercise cancellation of the deferred panel-height rebuild too.
+        layout.panelBox.notify('height');
+        check('hot corners: height notification defers rebuilding', !!feature._rebuildLater);
+        enabled = false;
+        feature.disable();
+        check('hot corners: disable removes barriers, ripples and later', feature._corners.length === 0 &&
+            last.every(corner => corner.pressureBarrier._barriers.length === 0) && lastRipplesDestroyed() &&
+            feature._rebuildLater === 0);
+        check('hot corners: disable restores stock corner when enabled', layout.hotCorners.some(Boolean));
+        check('hot corners: disable gives the stock right panel barrier back',
+            !!layout._rightPanelBarrier?.is_active());
+        feature.enable();
+        enabled = true;
+        check('hot corners: re-enable owns the stock corners again', layout.hotCorners.length === 0);
+    } finally {
+        menu.close({animate: false});
+        if (!enabled)
+            feature.enable();
+        names.forEach((name, index) => settings.set_value(`hot-corner-${name}`, saved[index]));
+        if (stock)
+            iface.set_value('enable-hot-corners', stock);
+        else
+            iface.reset('enable-hot-corners');
+        await restoreScale?.();
+        if (overviewVisible)
+            Main.overview.show();
+        else
+            Main.overview.hide();
+    }
+}
+
 // Keep the checks for features added 2026-11-14 out of the main driver, like widgetsMore/Local.
 async function recentFeaturesProbe(name, ext, check) {
     const probes = await import(`file://${ext.path}/tools/probe/recentFeatures.js`);
@@ -47526,6 +47934,7 @@ async function run() {
             {featureReady, paintFrame, poll, probeScale, shellLogOffset, shellErrorsSince}));
     }
     await step('sliderIconMotion', () => sliderIconMotion(ext, check));
+    await step('hotCorners', () => hotCorners(ext, check));
     await step('largeText', () => recentFeaturesProbe('largeText', ext, check));
     await step('previewHoverStable', () => recentFeaturesProbe('previewHoverStable', ext, check));
     await step('qsPowerMenuWidth', () => qsPowerMenuWidth(ext, check));
@@ -47638,6 +48047,7 @@ async function run() {
     await step('wallpaperBlurProbe', () => wallpaperBlurProbe(ext, check));
     await step('notificationPerformance', () => notificationPerformance(ext, check));
     await step('lockNotifications', () => lockNotifications(ext));
+    await step('lockTopBar', () => lockTopBar(ext, check));
     await step('lockBouncerSheet', () => lockBouncerSheet(ext, check));
     await step('lockFingerprint', () => lockFingerprint(ext, check));
     await step('unlockAnimation', () => unlockAnimation(ext, check));
@@ -47785,7 +48195,7 @@ async function run() {
     await step('taskbarEdgeTargets', () => taskbarEdgeTargets(ext, check));
     await withTaskbarProbeScale(['taskbarPosition', 'taskbarAlignment'], async () => {
         await step('taskbarPosition', checkedTaskbarStep('taskbarPosition', taskbarPosition));
-        await step('taskbarAlignment', checkedTaskbarStep('taskbarAlignment', taskbarAlignment));
+        await step('taskbarAlignment', checkedTaskbarStep('taskbarAlignment', (e, c) => taskbarAlignment(e, c)));
     });
     await step('taskbarDots', () => taskbarDots(ext, check));
     await step('taskbarIconMotion', async () => {
@@ -48498,6 +48908,18 @@ export default class Probe extends Extension {
             this._hotCornerSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
             this._savedHotCorners = this._hotCornerSettings.get_user_value('enable-hot-corners');
             this._hotCornerSettings.set_boolean('enable-hot-corners', false);
+            // The probe can enable before Andromeda's JS has loaded.
+            const schemaDir = Main.extensionManager.lookup('andromeda@kent')?.dir.get_child('schemas');
+            if (schemaDir?.get_child('gschemas.compiled').query_exists(null)) {
+                const source = Gio.SettingsSchemaSource.new_from_directory(schemaDir.get_path(),
+                    Gio.SettingsSchemaSource.get_default(), false);
+                const schema = source.lookup('org.gnome.shell.extensions.andromeda', false);
+                if (schema?.has_key('hot-corner-top-left')) {
+                    this._cornerShortcutSettings = new Gio.Settings({settings_schema: schema});
+                    this._savedCornerAction = this._cornerShortcutSettings.get_user_value('hot-corner-top-left');
+                    this._cornerShortcutSettings.set_string('hot-corner-top-left', 'none');
+                }
+            }
         }
         this._proxyCleanup = watchProxyCalls(this);
         // The native warning only says "unnamed [ClutterActor]". Record its live
@@ -48751,6 +49173,14 @@ export default class Probe extends Extension {
                 this._hotCornerSettings.reset('enable-hot-corners');
             this._hotCornerSettings = null;
             this._savedHotCorners = null;
+        }
+        if (this._cornerShortcutSettings) {
+            if (this._savedCornerAction)
+                this._cornerShortcutSettings.set_value('hot-corner-top-left', this._savedCornerAction);
+            else
+                this._cornerShortcutSettings.reset('hot-corner-top-left');
+            this._cornerShortcutSettings = null;
+            this._savedCornerAction = null;
         }
         this._removeLogHandlers();
         delete global.stage.grab;

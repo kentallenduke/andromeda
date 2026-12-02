@@ -11,7 +11,7 @@ const between = (text, start, end) => {
 };
 
 async function main() {
-    const helpers = between(source, 'async function taskbarInputReady(', '// MONITOR=1920x1080 MONITOR2=1920x1080');
+    const helpers = between(source, 'async function taskbarInputReady(', 'function checkSideTaskbarLayout(');
     const Main = {sessionMode: {currentMode: 'user'}, modalCount: 0, overview: {visible: false},
         screenShield: {locked: false, _dialog: null, _longLightbox: {visible: false}, _shortLightbox: {visible: false}},
         layoutManager: {monitors: [{x: 0, y: 0, width: 1366, height: 768}]}};

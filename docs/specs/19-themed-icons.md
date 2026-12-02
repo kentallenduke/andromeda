@@ -699,3 +699,16 @@ the front card (rect 2,5 16×14 rx 3), the back card's edge on the right, and th
 (horizontal 5.5→14.5 at y 10.5, vertical at x 8 from 8.5 to 15.5). The web app named "Sheets"
 resolves to it through Rev 4's slug (`google-sheets-symbolic`), checked in `icons/themed/` first,
 so it no longer depends on MoreWaita. No code change.
+
+## *Rev 16* Settings icon stays stock again (user, 2026-12-01, Beta 4.1.7)
+
+The user: "revert andromeda settings getting the tint". Rev 14 is reverted for the Andromeda Settings icon only;
+About This Computer (Rev 14d) keeps following the wallpaper.
+- `syncAppColorIcons(tint)` writes the bundled stock bytes to `andromeda-app-settings.svg` whatever the tint
+  (the About file still gets `tint(stock)`). Keep the stable per-user file, the desktop entry's `Icon=` and the
+  Uninstall cleanup as they are, so no path changes and an existing tinted file is rewritten to stock on the next
+  apply or restore. Nothing else of Rev 14 changes.
+- A tinted Settings texture already loaded may stay until the next login (Rev 14 known limit); acceptable, since
+  an update needs a logout anyway.
+- Unit tests and the `settingsIconTint` probe step expect the Settings icon at stock bytes with dynamic color on
+  and off, and About tinted with dynamic color on.

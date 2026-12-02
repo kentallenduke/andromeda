@@ -50,8 +50,8 @@
 # NESTED_HOME_BASE=<dir> puts the throwaway home there instead of /tmp (Flatpak apps see your home, never the host /tmp).
 # Probe example: tools/nested.sh --probe overview-perf --probe-out /tmp/nested-probe
 # Probe environment: PROBE_SCALE (default 1), plus runprobe.sh's probe controls.
-# Probe settings: app drawer off, taskbar and desks on as in runprobe.sh. The nested session disables
-# GNOME's stock hot corner because the pointer starts at (0, 0).
+# Probe settings: app drawer and hot corners off, taskbar and desks on as in runprobe.sh.
+# The pointer starts at (0, 0).
 #
 # The window receives the shell's picture over PipeWire, so it uses the session's PipeWire socket; sounds go to
 # the session's Pulse socket (PULSE_SERVER), since the private runtime dir has none.
@@ -315,7 +315,7 @@ if [ -n "${NESTED_WALLPAPER:-}" ]; then
   WALLPAPER_DARK=$WALLPAPER
 fi
 KEYFILE=$H/.config/glib-2.0/settings/keyfile
-# The nested pointer starts at (0, 0), so GNOME's stock hot corner would open the overview at startup.
+# The nested pointer starts at (0, 0), so a hot corner would open the overview at startup.
 # Every window gets minimize, maximize and close.
 cat > "$KEYFILE" <<KF
 [org/gnome/shell]
@@ -345,6 +345,8 @@ if [ -z "$PLAIN" ] && [ -z "${NESTED_SYSTEM_BUS:-}" ]; then
     awk -v out="$SUBGROUPS" '/^\[/ {child = 1; print "[org/gnome/shell/extensions/andromeda/" substr($0, 2, length($0) - 2) "]" > out; next}
       child {print > out; next} {print}' >> "$KEYFILE"
 fi
+sed -i '/^hot-corner-top-left=/d' "$KEYFILE"
+echo "hot-corner-top-left='none'" >> "$KEYFILE"
 if [ -n "$PROBE" ]; then
   sed -i '/^app-drawer-enabled=/d; /^taskbar-enabled=/d; /^desks-enabled=/d' "$KEYFILE"
   echo "app-drawer-enabled=false" >> "$KEYFILE"

@@ -874,10 +874,19 @@ for (const edge of ['left', 'right']) {
     for (const scale of [1, 2]) {
         const monitor = {x: -1920 * scale, y: 100 * scale, width: 1920 * scale, height: 1080 * scale};
         const area = {...monitor, y: 132 * scale, height: 1048 * scale};
-        const bar = barRestingRect(monitor, edge, 56 * scale, 32 * scale);
-        const geometry = sideDrawerGeometry(monitor, area, bar, edge, 672 * scale, scale);
+        const bar = barRestingRect(monitor, edge, 56 * scale);
+        const width = 672 * scale;
+        const geometry = sideDrawerGeometry(monitor, area, bar, edge, width, scale, null);
         assert.equal(geometry.height, 800 * scale);
         assert.equal(geometry.y + geometry.height / 2, area.y + area.height / 2);
+        const startY = area.y + 8 * scale;
+        assert.equal(sideDrawerGeometry(monitor, area, bar, edge, width, scale, startY).y, startY);
+        const launcherY = bar.y + 8 * scale;
+        assert.equal(sideDrawerGeometry(monitor, area, bar, edge, width, scale, launcherY).y, startY);
+        assert.equal(sideDrawerGeometry(monitor, monitor, bar, edge, width, scale, launcherY).y, launcherY);
+        const bottom = area.y + area.height;
+        assert.equal(sideDrawerGeometry(monitor, area, bar, edge, width, scale, bottom - 8 * scale).y,
+            bottom - 8 * scale - geometry.height);
         assert.equal(edge === 'left' ? geometry.x - bar.x - bar.width : bar.x - geometry.x - geometry.width, 8 * scale);
         assert.equal(geometry.shift, (edge === 'left' ? -680 : 680) * scale);
         assert.equal(edge === 'left' ? geometry.clip.x : geometry.clip.x + geometry.clip.width,

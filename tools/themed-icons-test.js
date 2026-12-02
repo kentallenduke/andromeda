@@ -79,7 +79,7 @@ const entryIcon = new FakeIcon(new Gio.FileIcon({file: userAboutFile}), executab
 const otherIcons = [new FakeIcon(new Gio.FileIcon({file: bundledSettingsFile})), new FakeIcon(executable),
     new FakeIcon(null), new FakeIcon(appIcon(settingsApp, {symbolic: true}))];
 assert(reloadAppColorIcons(group([group([sharedIcon, otherIcons[0]]), entryIcon, group([]), ...otherIcons.slice(1)]),
-    FakeIcon) === 2, 'only icons that show a stable tinted file are reloaded');
+    FakeIcon) === 2, 'only icons that show a stable per-user file are reloaded');
 assert(sharedIcon.fallbacks.length === 2 && sharedIcon.fallbacks[0] instanceof Gio.ThemedIcon &&
     sharedIcon.fallbacks[1] === null && sharedIcon.gicon === settingsColor,
 'an icon without a fallback reloads through a temporary fallback and ends without one');

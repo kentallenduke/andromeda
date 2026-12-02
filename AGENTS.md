@@ -90,6 +90,9 @@ Specs and the per-spec workflow are in `docs/specs/README.md`.
   Re-stack it on `global.display` `restacked`.
 - `Clutter.Settings.get_default()` is gone in GNOME 51; use
   `global.stage.get_context().get_settings()` (`double_click_time`, `double_click_distance`).
+- dynamicColor flips the user's reduced-motion key for 150 ms so GTK4 apps reload CSS;
+  lib/reducedMotionHold.js hides the flip from Shell JS (St.Settings getters + notify).
+  Never write that key without holdReducedMotion().
 - St cancels a running CSS `transition-duration` fade on any restyle of that widget once it has started (a pseudo class
   such as `:first-child` moving when a sibling hides, hover, a class change): it snaps to the end. For fades that must
   finish, ease the `opacity` of a CSS-colored layer instead (spec 39 O: the glow hiding cut the pill fill's fade).

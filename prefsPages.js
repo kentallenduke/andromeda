@@ -32,6 +32,11 @@ import {RAMBLER_BUS_NAME, RAMBLER_OBJECT_PATH, RamblerStatusProxy} from './lib/r
 
 const AUTHOR = 'Kent Duke';
 const RELEASE_TAG = 'Beta';
+const CORNER_ACTIONS = [
+    ['none', 'None'], ['home', 'Home'], ['overview', 'Overview'],
+    ['notifications', 'Notifications'], ['quick-settings', 'Quick settings'],
+    ['lock', 'Lockscreen'], ['peek-desktop', 'Peek/unpeek desktop'],
+];
 
 // A small accent pill for release labels. Libadwaita has no tag widget; the class is
 // ours, so one provider per prefs process is harmless to other extensions' windows.
@@ -63,7 +68,8 @@ export class PreferencesPages {
         this._checks = runChecks({shellVersion: Config.PACKAGE_VERSION, checkGdm: () => true,
             pretend: parsePretend(GLib.getenv('ANDROMEDA_PRETEND') ?? '')});
         return [this._createTopBarPage(settings), this._createAppearancePage(settings), this._createHomePage(settings),
-            this._createMagicPointerPage(settings), this._createPhonePage(settings), this._createLockPage(settings)];
+            this._createMagicPointerPage(settings), this._createPhonePage(settings), this._createLockPage(settings),
+            this._createHotCornersPage(settings)];
     }
 
     // A feature's on/off switch; bindings are removed when their target is finalized.
@@ -869,6 +875,54 @@ export class PreferencesPages {
         ]));
         page.add(this._createMagicPointerGroup(settings));
         return page;
+    }
+
+    _createHotCornersPage(settings) {
+        const page = new Adw.PreferencesPage({name: 'hot-corners', title: 'Hot corners',
+            icon_name: 'andromeda-hot-corners-symbolic'});
+        const rows = ['bottom-left', 'bottom-right', 'top-left', 'top-right'].map(corner => {
+            const key = `hot-corner-${corner}`;
+            const title = `${corner[0].toUpperCase()}${corner.slice(1)} corner`;
+            const row = new Adw.ActionRow({title, activatable: true});
+            const sync = () => row.subtitle = CORNER_ACTIONS.find(([value]) => value === settings.get_string(key))[1];
+            sync();
+            const id = settings.connect(`changed::${key}`, sync);
+            row.connect('destroy', () => settings.disconnect(id));
+            row.connect('activated', () => this._chooseCornerShortcut(settings, key, `${corner} corner`, row.get_root()));
+            return row;
+        });
+        page.add(this._group('', rows, 'Choose the following areas to customize corner shortcuts'));
+        return page;
+    }
+
+    _chooseCornerShortcut(settings, key, corner, parent) {
+        const list = new Gtk.ListBox({css_classes: ['boxed-list'], selection_mode: Gtk.SelectionMode.NONE});
+        const dialog = new Adw.AlertDialog({heading: `Choose a shortcut for the ${corner}`, extra_child: list});
+        dialog.add_response('cancel', 'Cancel');
+        dialog.close_response = 'cancel';
+        let group = null, chosen = false;
+        for (const [value, title] of CORNER_ACTIONS) {
+            const radio = new Gtk.CheckButton({valign: Gtk.Align.CENTER, group,
+                active: settings.get_string(key) === value});
+            group ??= radio;
+            const row = new Adw.ActionRow({title, activatable_widget: radio});
+            row.add_prefix(radio);
+            const choose = () => {
+                if (chosen)
+                    return;
+                chosen = true;
+                if (!this._uninstalling)
+                    settings.set_string(key, value);
+                dialog.close();
+            };
+            radio.connect('toggled', () => {
+                if (radio.active)
+                    choose();
+            });
+            row.connect('activated', choose);
+            list.append(row);
+        }
+        dialog.present(parent);
     }
 
     _createMagicPointerGroup(settings) {

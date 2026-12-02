@@ -116,8 +116,8 @@ class Window extends Signals {
         Object.assign(this, {app, title, type: 0, override: false, skip: false, transient: null, sticky: false,
             pid: 999999, frame: {x: 20, y: 80, width: 500, height: 400}, desk: 0, monitor: 0, flags: 0,
             fullscreen: false, minimized: false, moves: 0, activations: 0});
-        this.actor = Object.assign(new Signals(['first-frame', 'parent-set', 'notify::visible', 'destroy']), {mapped: false,
-            get_texture: () => ({get_texture: () => this.actor.mapped ? {} : null})});
+        this.actor = Object.assign(new Signals(['first-frame', 'parent-set', 'notify::visible', 'notify::opacity', 'destroy']),
+            {mapped: false, get_texture: () => ({get_texture: () => this.actor.mapped ? {} : null})});
         windows.push(this);
     }
     get_window_type() { return this.type; }

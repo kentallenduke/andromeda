@@ -10,6 +10,7 @@ import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 import {hardRequirementsMet, parsePretend, runChecks} from './lib/compatibility.js';
 import {AnimationScale} from './lib/animationScale.js';
 import {shouldDisableCursorShake} from './lib/cursorShake.js';
+import {enableReducedMotionHold, disableReducedMotionHold} from './lib/reducedMotionHold.js';
 import {releaseGreeterSoundTheme, soundThemeWrapper} from './lib/soundThemeWrapper.js';
 
 async function loadRuntime() {
@@ -97,6 +98,7 @@ const FEATURES = [
     ['rambler', ['rambler.js', 'RamblerFeature'], ['user']],
     ['magic-pointer', ['magicPointer.js', 'MagicPointerFeature'], ['user']],
     ['cursor-shake', ['cursorShake.js', 'CursorShakeFeature'], ['user', 'unlock-dialog']],
+    ['hot-corners', ['hotCorners.js', 'HotCornersFeature'], ['user']],
     ['tote', ['tote.js', 'ToteFeature'], ['user']],
     ['battery', ['battery.js', 'BatteryFeature'], ['user', 'unlock-dialog', 'gdm']],
     // Shell's fixed-file sounds follow event-sounds, without a switch.
@@ -166,6 +168,7 @@ const featureModules = new Map();
 
 export default class Andromeda extends Extension {
     enable() {
+        enableReducedMotionHold();
         this._settings = this.getSettings();
         this._soundSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.sound'});
         this._features = new Map();
@@ -570,7 +573,7 @@ export default class Andromeda extends Extension {
     _featureKey(name) {
         return ['login-screen', 'desktop', 'window-menu', 'focus', 'alert-sounds', 'sound-theme', 'dark-theme',
             'keep-display-on', 'session-restore', 'eject-help', 'app-uninstall', 'redundant-apps', 'updater',
-            'screen-keyboard'].includes(name) ? null
+            'screen-keyboard', 'hot-corners'].includes(name) ? null
             : name === 'screen-capture' ? 'screen-capture-redesign'
             : name === 'window-tiling' ? 'window-tiling-quarters'
             : name === 'wallpaper-parallax' ? 'wallpaper-parallax'
@@ -762,8 +765,10 @@ export default class Andromeda extends Extension {
         this._greeterCover?.disable();
         this._greeterCover = null;
         this._firstSync = null;
-        if (!this._features)
+        if (!this._features) {
+            disableReducedMotionHold();
             return;
+        }
         // A rebase of another extension leaves Andromeda ACTIVE.
         const extension = Main.extensionManager.lookup(this.uuid);
         this.disablingExtension = extension?.state === ExtensionState.DEACTIVATING;
@@ -789,6 +794,7 @@ export default class Andromeda extends Extension {
         this._settingsSignals = null;
         this._soundSettings = null;
         this._settings = null;
+        disableReducedMotionHold();
     }
 
     _disableRuntime() {

@@ -22,6 +22,7 @@ import {tintAdwaitaSvg, tintAppColorSvg} from '../lib/adwaitaTint.js';
 import {syncAppColorIcons} from '../lib/appColorIcons.js';
 import {rescanAppIconTheme} from '../lib/shellIconTheme.js';
 import {WINDOW_FILE, RESTORE_FILE, gtk4WindowCss, gtk3WindowCss, restoreGlyphSvg} from '../lib/appWindowShape.js';
+import {holdReducedMotion, releaseReducedMotion} from '../lib/reducedMotionHold.js';
 
 import {Contrast} from '../lib/material-color-utilities/contrast/contrast.js';
 import {Hct} from '../lib/material-color-utilities/hct/hct.js';
@@ -56,7 +57,7 @@ const SHELL_SETTINGS = [
 // Kept in sync with the local import graph by tools/performance-test.js.
 const GENERATOR_FILES = [
     'features/dynamicColor.js', 'lib/adwaitaTint.js', 'lib/adwaitaTintMarker.js', 'lib/appColorIcons.js', 'lib/appColors.js',
-    'lib/appWindowShape.js', 'lib/greeterExport.js', 'lib/shellIconTheme.js',
+    'lib/appWindowShape.js', 'lib/greeterExport.js', 'lib/reducedMotionHold.js', 'lib/shellIconTheme.js',
     'lib/desktopActions.js', 'lib/desktopStore.js', 'lib/noteColors.js', 'lib/notesFormatting.js', 'lib/notesModel.js',
     'lib/greeterScheme.js', 'lib/greeterTheme.js', 'lib/shellStyle.js', 'lib/wallpaper.js', 'lib/wallpaperSlides.js',
     'lib/widgets/imageData.js', 'lib/widgets/imageDecode.js', 'lib/widgets/imagePixbuf.js', 'lib/widgets/imageSizing.js',
@@ -3834,7 +3835,9 @@ export class DynamicColorFeature {
         const reducedMotion = this._motionSettings?.get_string('reduced-motion') ?? null;
         const reload = this._appReload = {reducedMotion, schemeOnly: false, iconsChanged};
         const opposite = reducedMotion === 'reduce' ? 'no-preference' : 'reduce';
+        holdReducedMotion();
         if (!this._motionSettings?.set_string('reduced-motion', opposite)) {
+            releaseReducedMotion();
             reload.reducedMotion = null;
             if (iconsChanged)
                 this._reloadIconTheme(reload);
@@ -3848,6 +3851,7 @@ export class DynamicColorFeature {
             this._appReloadId = 0;
             reload.reducedMotion = null;
             this._motionSettings.set_string('reduced-motion', reducedMotion);
+            releaseReducedMotion();
             if (gtk4Changed || iconsChanged)
                 this._reloadIconTheme(reload);
             else
@@ -4019,8 +4023,10 @@ export class DynamicColorFeature {
         if (this._appReloadId)
             GLib.source_remove(this._appReloadId);
         this._appReloadId = 0;
-        if (reload && reload.reducedMotion !== null)
+        if (reload && reload.reducedMotion !== null) {
             this._motionSettings.set_string('reduced-motion', reload.reducedMotion);
+            releaseReducedMotion();
+        }
         reload?.iconTheme?.cancel();
         this._motionSettings = null;
         this._greeterThemePending = false;

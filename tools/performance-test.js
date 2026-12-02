@@ -141,13 +141,13 @@ function loaderFixture(mode, cover = null, IconThemeReload = null) {
         'clearBlurSurfaces', 'clearWallpaperCache', 'PowerSaverWatch', 'PowerSaverAnimations', 'sessionExit', 'DesktopStartup', 'WindowMenuAnchor', 'UnifiedMenus',
         'SessionCleanup', 'loadFeature', 'logError', 'wallpaperBlur', 'batteryModel', 'createGreeterCover', 'restoreDesksSettings', 'AnimationScale',
         'releaseGreeterSoundTheme', 'soundThemeWrapper', 'syncFilesComputer', 'shouldDisableCursorShake',
-        'IconThemeReload', 'removeReloadIconTheme', 'reloadAppColorIcons',
+        'IconThemeReload', 'removeReloadIconTheme', 'reloadAppColorIcons', 'enableReducedMotionHold', 'disableReducedMotionHold',
         loaderSource)(Gio, St, Base, main, {DEACTIVATING: 7},
         () => {}, () => {}, Helper, Apps, sessionExit, Helper, Helper, Helper, Helper, loadFeature, error => errors.push(error),
         {enable() {}, disable() {}}, {disable() { disabled.push('battery-model'); }}, () => cover, () => {},
         class { enable() {} disable() {} }, () => {}, {enable() {}, disable() {}, sync() {}}, syncFilesComputer,
         shouldDisableCursorShake, IconThemeReload, removeReloadIconTheme,
-        (_stage, Icon) => iconReloads.push(Icon === St.Icon));
+        (_stage, Icon) => iconReloads.push(Icon === St.Icon), () => {}, () => {});
     const extension = new ExtensionClass();
     const resolve = request => {
         const entry = registry.find(item => item.path === request.path);
@@ -509,6 +509,7 @@ function colorFixture(holdWrites = false) {
         global: {stage: {}, get_window_actors: () => windows.map(wmClass => ({meta_window: {get_wm_class: () => wmClass}}))},
         deleteFile, identity, io, resolveWallpaper, wallpaperSlideTimeout, cancelImage, colorWrites: {pending: Promise.resolve()},
         watchStockSlideshow, unwatchStockSlideshow,
+        holdReducedMotion() {}, releaseReducedMotion() {},
         RELOAD_ICON_THEME, isChromiumWindowClass, writeReloadIconTheme, restoreReloadIconTheme, removeReloadIconTheme,
         async rescanAppIconTheme(fileIconsChanged, canRescan) {
             if (canRescan())
@@ -1762,6 +1763,7 @@ const guardedGObject = new Proxy(GObject, {get(target, name) {
 const {ReachFeature, ReachIconThemeReload} = new Function('Gio', 'GLib', 'GObject', 'St', 'Main', 'nearestAccent', 'gtk3Css', 'gtk4Css',
     'WINDOW_FILE', 'RESTORE_FILE', 'gtk3WindowCss', 'gtk4WindowCss', 'restoreGlyphSvg', 'global', 'cancelImage',
     'buildScheme', 'tintAdwaitaSvg', 'ADWAITA_TINT_MARKER', 'tintAppColorSvg', 'syncAppColorIcons', 'dynamicColorStats', 'unwatchStockSlideshow',
+    'holdReducedMotion', 'releaseReducedMotion',
     shellStyleBindings + colorHelpers + colorQueues +
     appColorSource.replace(/^import[^;]+;\n/gmu, '').replaceAll('export ', '') + '\n' +
     shellIconThemeSource + '\n' +
@@ -1775,7 +1777,8 @@ const {ReachFeature, ReachIconThemeReload} = new Function('Gio', 'GLib', 'GObjec
     (seed, isDark, style, contrast) => {
         assert(!isDark && style === 'standard' && contrast === 'standard', 'icons use the light Standard palette');
         return {scheme: new SchemeTonalSpot(Hct.fromInt(seed), isDark, 0, '2025', 'phone')};
-    }, tintAdwaitaSvg, ADWAITA_TINT_MARKER, tintAppColorSvg, syncAppColorIcons, {themeSwaps: 0}, unwatchStockSlideshow);
+    }, tintAdwaitaSvg, ADWAITA_TINT_MARKER, tintAppColorSvg, syncAppColorIcons, {themeSwaps: 0}, unwatchStockSlideshow,
+    () => {}, () => {});
 const deferred = () => {
     let resolve;
     const promise = new Promise(done => (resolve = done));
@@ -1852,11 +1855,11 @@ try {
     setAppColorIconSessionCheck(() => true);
     const appIcons = [SETTINGS_ICON_PATH, ABOUT_ICON_PATH].map(path => {
         const file = Gio.File.new_for_path(fixture).resolve_relative_path(path);
-        return {file, stock: read(`icons/${file.get_basename()}`)};
+        return {file, stock: read(`icons/${file.get_basename()}`), tinted: path === ABOUT_ICON_PATH};
     });
     const iconScheme = new SchemeTonalSpot(Hct.fromInt(0xff327f0e), false, 0, '2025', 'phone');
-    const iconsMatch = (style = null) => appIcons.every(({file, stock}) =>
-        reachRead(file) === (style ? tintAppColorSvg(stock, style, iconScheme) : stock));
+    const iconsMatch = (style = null) => appIcons.every(({file, stock, tinted}) =>
+        reachRead(file) === (style && tinted ? tintAppColorSvg(stock, style, iconScheme) : stock));
     const probeSource = read('tools/probe/probe-ext/extension.js').split('async function appThemingReach(')[1];
     const readerFailures = [];
     const readers = new Function('Gio', 'GLib', 'global', 'state', 'check',
@@ -1919,7 +1922,7 @@ try {
         reachRead(tintManifest) === 'scalable/devices/computer.svg\nscalable/places/folder-documents.svg\n',
     'apply retints and adopts the marker-only orphan, uses the first system source and preserves the user override');
     assert(iconsMatch('standard') && JSON.stringify(feature.reloads) === '[[true,true]]',
-        'GTK CSS, folder icons and both Andromeda icons request one shared reload');
+        'GTK CSS, folder icons and the About tint request one shared reload while Settings stays stock');
     assert(shellRestyles === 2 && iconRescans === 0 && iconRefreshes === 0,
         'one user wallpaper apply publishes CSS and accent once each and relies on the queued GTK alias for icons');
 
@@ -1948,13 +1951,13 @@ try {
     await until(() => iconRefreshes > 0);
     assert(iconRescans === 1 && iconRefreshes === 1 && shellRestyles === 3,
         'an icon-only apply with the alias deferred refreshes and restyles the Shell once');
-    assert(iconsMatch('vivid'), 'both Andromeda icons follow the apps palette style');
+    assert(iconsMatch('vivid'), 'About follows the apps palette style and Settings stays stock');
     const searchPathMtime = () => reachDirectory.get_child('icons')
         .query_info('time::modified', Gio.FileQueryInfoFlags.NONE, null).get_attribute_uint64('time::modified');
-    for (const {file, stock} of appIcons) {
+    for (const {file, stock, tinted} of appIcons) {
         const reloads = feature.reloads.length;
         const before = searchPathMtime();
-        readers.write(file, stock);
+        readers.write(file, tinted ? stock : tintAppColorSvg(stock, 'vivid', iconScheme));
         await applyAgain();
         assert(searchPathMtime() > before && iconsMatch('vivid') && JSON.stringify(feature.reloads.at(-1)) === '[false,true]' &&
             feature.reloads.length === reloads + 1 && iconRescans === reloads,

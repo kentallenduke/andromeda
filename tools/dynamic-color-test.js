@@ -94,8 +94,8 @@ assert(tintAdwaitaSvg(svg(['#77767b', '#438de600']), 'standard', folderScheme) =
 }
 
 const appColors = ['#3186FF', '#7473FE', '#9DD2FF', '#2C3796'];
-for (const name of ['settings', 'about']) {
-    const stock = read(`icons/andromeda-app-${name}.svg`);
+{
+    const stock = read('icons/andromeda-app-about.svg');
     const lowerCaseSvg = appColors.reduce((text, color) => text.replaceAll(color, color.toLowerCase()), stock);
     for (const style of ['standard', 'vivid', 'neutral']) {
         let expected = stock;
@@ -106,12 +106,12 @@ for (const name of ['settings', 'about']) {
                 index === 1 ? folderScheme.tertiaryPalette : folderScheme.primaryPalette;
             const argb = style === 'vivid' ? Hct.from(palette.hue, chroma, tone).toInt() : palette.tone(tone);
             const tinted = hexFromArgb(argb);
-            assert(stock.includes(color) && tinted !== color.toLowerCase(), `${style} replaces ${name} color ${color}`);
+            assert(stock.includes(color) && tinted !== color.toLowerCase(), `${style} replaces About color ${color}`);
             expected = expected.replaceAll(color, tinted);
         }
         assert(tintAppColorSvg(stock, style, folderScheme) === expected &&
             tintAppColorSvg(lowerCaseSvg, style, folderScheme) === expected,
-        `${style} ${name} colors preserve geometry and opacity and use the correct palettes in both hex cases`);
+        `${style} About colors preserve geometry and opacity and use the correct palettes in both hex cases`);
     }
 }
 assert(tintAppColorSvg(svg(['#77767b', '#3186ff00', '#7473fe-extra']), 'standard', folderScheme) === null,

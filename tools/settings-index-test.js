@@ -242,8 +242,16 @@ try {
         for (const page of widgets) walk(page, page);
         return rows;
     };
-    assert(widgets.map(page => page.name).join() === 'top-bar,appearance,home-screen,glint,phone,lock-login' &&
-        widgets.at(-1).title === 'Lock & Login', 'Lock & Login is the last of six tabs and About is absent from the switcher');
+    assert(widgets.map(page => page.name).join() === 'top-bar,appearance,home-screen,glint,phone,lock-login,hot-corners' &&
+        widgets.at(-2).title === 'Lock & Login', 'Hot corners follows Lock & Login and About is absent from the switcher');
+    const hotCorners = widgets.at(-1);
+    const [cornerGroup] = hotCorners.children;
+    assert(hotCorners.title === 'Hot corners' && hotCorners.icon_name === 'andromeda-hot-corners-symbolic' &&
+        hotCorners.children.length === 1 && cornerGroup.title === '' &&
+        cornerGroup.description === 'Choose the following areas to customize corner shortcuts' &&
+        cornerGroup.children.map(row => row.title).join() ===
+            'Bottom-left corner,Bottom-right corner,Top-left corner,Top-right corner' &&
+        cornerGroup.children.every(row => row.activatable), 'the four corner shortcuts are directly on the Hot corners tab');
     const about = pages.createAboutSubpage();
     const aboutPage = about.child.content;
     assert(about instanceof NavigationPage && about.title === 'About' && about.child instanceof ToolbarView &&
@@ -260,7 +268,7 @@ try {
     assert(updates.children.map(row => row.title).join('|') ===
         'Andromeda is up to date|Update channel|Check for updates automatically', 'the idle update rows precede Details');
     const rows = collect([...widgets, aboutPage]);
-    assert(rows.find(({row}) => row.title === 'Version').row.subtitle === '1.0 Beta 4.1.6',
+    assert(rows.find(({row}) => row.title === 'Version').row.subtitle === '1.0 Beta 4.2',
         'the About Version row shows the beta version name from metadata');
     nautilusPython = false;
     const withoutPython = build();
@@ -270,6 +278,12 @@ try {
     'Stash integration is absent from preferences without nautilus-python');
     withoutPython.pages.destroy();
     nautilusPython = true;
+    assert(!rows.some(({page, row}) => page.name === 'glint' && row.title === 'Customize corner shortcuts'),
+        'Glint no longer has a corner shortcuts row');
+    const cornerEntry = SETTINGS_INDEX.find(entry => entry.id === 'corner-shortcuts');
+    assert(cornerEntry?.page === hotCorners.name && cornerEntry.pageTitle === hotCorners.title &&
+        cornerEntry.title === hotCorners.title && cornerEntry.subtitle === 'Customize corner shortcuts' &&
+        cornerEntry.kind === 'action' && cornerEntry.key === null, 'drawer search indexes the Hot corners tab itself');
     assert(new Set(SETTINGS_INDEX.map(entry => entry.id)).size === SETTINGS_INDEX.length, 'index IDs are unique');
     const weather = widgets[0].children.find(group => group.title === 'Bar')?.children[0];
     assert(weather instanceof SwitchRow && weather.title === 'Weather in top bar' &&
@@ -316,6 +330,8 @@ try {
         ['gnome-shell-version', '51'], ['extension-id', metadata.uuid],
     ]);
     for (const entry of SETTINGS_INDEX) {
+        if (entry === cornerEntry)
+            continue; // Corner shortcuts opens the whole tab.
         if (['updates', 'publish-update'].includes(entry.id)) {
             assert(aboutPage.children.some(group => group.title === entry.title &&
                 (group.description ?? '') === entry.subtitle), `About section matches the index: ${entry.id}`);
@@ -420,6 +436,8 @@ try {
             `requires matches preferences sensitivity, visibility and parent expanders: ${entry.id}`);
     }
     for (const {page, row} of rows) {
+        if (page === hotCorners)
+            continue;
         assert(SETTINGS_INDEX.filter(entry => entry.page === page.name && entry.title === row.title).length === 1,
             `real row has exactly one index entry: ${page.name}/${row.title}`);
     }
@@ -714,13 +732,17 @@ try {
     lockScreen.map();
     allocate(lockScreen);
     assert(lockScreen.focused, 'the request focuses Android lock screen once it is mapped and allocated');
+    settings.set_string('prefs-initial-page', 'hot-corners/corner-shortcuts');
+    assert(aboutWindow.selectedPage === 'hot-corners' && aboutWindow.search_enabled &&
+        cornerGroup.children.every(row => !row.focused && !row.ticks.size),
+    'the Hot corners search result selects the tab without focusing an individual shortcut');
     aboutAction.activate(null);
     aboutWindow.emit('close-request');
     aboutWindow.pop_subpage();
     aboutAction.activate(null);
     assert(aboutWindow.actionGroup === null && aboutWindow.navigation.signals.size === 0 && aboutWindow.pushes === 3,
         'closing preferences removes the menu action and navigation signal');
-    print('PASS: six tabs and About main menu, fresh subpages, Version and Lock & Login deep links and cleanup');
+    print('PASS: seven tabs and About main menu, fresh subpages, Version, Lock & Login and Hot corners deep links and cleanup');
 
     const searchWindow = createWindow();
     const mapSignals = window => [...window.signals.values()].filter(signal => signal.name === 'map');

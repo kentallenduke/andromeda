@@ -939,6 +939,17 @@ drawer.close = () => {};
 drawer._extension.openPreferences = () => {};
 print('Search on Andromeda Settings: ordering, five-provider cap, app/fallback icons, reuse, query and click/Enter/Space hand-off PASS');
 
+query = 'corners';
+drawer._terms = [query];
+drawer._providers = [];
+drawer._providerResults.clear();
+drawer._renderResults();
+const cornerShortcuts = drawer._resultRows.get('andromeda-settings:corner-shortcuts');
+assert(cornerShortcuts?.accessible_name === 'Hot corners, Andromeda · Hot corners' &&
+    drawer._resultButtons[0] === cornerShortcuts &&
+    [...drawer._resultRows.keys()].filter(key => key.startsWith('andromeda-settings:')).length === 3,
+    'corners ranks Hot corners first among the three Settings results');
+
 // Andromeda and GNOME rows share ranking, row ownership and keyboard navigation.
 query = 'round';
 drawer._terms = [query];

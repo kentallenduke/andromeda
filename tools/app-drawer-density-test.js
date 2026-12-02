@@ -40,7 +40,8 @@ const drawer = {...geometry, _columns: 6, _monitorIndex: 0, _openProgress: 1, _l
     _panel: {...actor(), get_text_direction: () => Number(rtl)},
     _handleBand: actor(), _handle: actor(), _scrim: actor(), _actor: actor(), _sheetClip: actor(), _sheetMotion: actor(),
     _grid: {layout_manager: {get_child_meta: (_grid, button) => button.meta}},
-    _fastScroller: {configure(...args) { this.config = args; }}, _taskbar: {getBarRect: () => bar},
+    _fastScroller: {configure(...args) { this.config = args; }},
+    _taskbar: {getBarRect: () => bar, getSideRowStart: () => null},
     _settings: {get_string: () => edge, get_boolean: () => centered},
     _setOpenProgress() {}, _clipSheet() {}, _syncRecentRow() {}};
 for (const [width, height, physicalScale, expectedHeight] of [
@@ -95,6 +96,7 @@ edge = 'left';
 drawer._position();
 assert.equal(drawer._panel.x, 944, 'a missing side bar keeps the centered fallback');
 console.log('app-drawer: density, centering, grid/search cells, fade margin and scroller sections passed');
+centered = true;
 for (edge of ['left', 'right']) {
     for (const scale of [1, 2]) {
         monitor = {x: -1920 * scale, y: 100 * scale, width: 1920 * scale, height: 1080 * scale};

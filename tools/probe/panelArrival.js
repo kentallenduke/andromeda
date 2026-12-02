@@ -27,6 +27,7 @@ export async function panelArrivalProbe(ext, check, {paintFrame, poll, shot, mod
     const focus = await runtime.featureReady('focus');
     const overflow = await runtime.featureReady('panel-overflow');
     const iconMotion = await runtime.featureReady('qs-icon-motion');
+    const dynamicColor = await runtime.featureReady('dynamic-color');
     const focusIcon = focus._icon;
     const originalIcon = focusIcon.gicon;
     const focusView = () => iconMotion._topBarRecords.get(focusIcon)?.view;
@@ -43,6 +44,11 @@ export async function panelArrivalProbe(ext, check, {paintFrame, poll, shot, mod
     const keys = [[desktop, 'enable-animations'], [motion, 'reduced-motion'], [notifications, 'show-banners'],
         ...['focus-duration', 'focus-dnd', 'focus-pinned', 'focus-used', 'focus-end-time', 'focus-dnd-owned',
             'focus-phase', 'focus-round', 'focus-phase-duration', 'panel-overflow-enabled'].map(key => [settings, key])];
+    const waitForAppReload = async () => {
+        if (!await poll(() => !dynamicColor._appReload && !dynamicColor._appReloadPending, 4000))
+            throw new Error('Timed out waiting to write reduced-motion after the dynamic color app reload');
+    };
+    await waitForAppReload();
     const saved = keys.map(([store, key]) => store.get_value(key));
     const setAnimations = async enabled => {
         desktop.set_boolean('enable-animations', enabled);
@@ -263,6 +269,7 @@ export async function panelArrivalProbe(ext, check, {paintFrame, poll, shot, mod
         check('panel leaving: animations off closes the same gap in one frame',
             !overflow._leaves.has(chip) && JSON.stringify(neighbors()) === JSON.stringify(closed));
 
+        await waitForAppReload();
         motion.set_string('reduced-motion', 'reduce');
         await poll(() => animation.reducedMotion === St.ReducedMotion.REDUCE);
         desktop.set_boolean('enable-animations', true);
@@ -277,8 +284,39 @@ export async function panelArrivalProbe(ext, check, {paintFrame, poll, shot, mod
         await paintFrame();
         check('panel leaving: reduced motion closes the same gap in one frame',
             !overflow._leaves.has(chip) && JSON.stringify(neighbors()) === JSON.stringify(closed));
+        await waitForAppReload();
         motion.set_string('reduced-motion', 'no-preference');
+
+        let motionNotifies = 0;
+        const notifyId = animation.connect('notify::reduced-motion', () => motionNotifies++);
+        try {
+            focus.start();
+            await paintFrame();
+            const arrivalStarted = !!arrivalRunning();
+            dynamicColor._reloadRunningApps({gtk4Changed: true});
+            const flipped = motion.get_string('reduced-motion') === 'reduce';
+            const sampleAt = GLib.get_monotonic_time() + 100 * GLib.TIME_SPAN_MILLISECOND;
+            let masked = true;
+            let runningAfter100ms = null;
+            const reloadFinished = await poll(() => {
+                masked &&= animation.reducedMotion !== St.ReducedMotion.REDUCE && motionNotifies === 0;
+                if (runningAfter100ms === null && GLib.get_monotonic_time() >= sampleAt)
+                    runningAfter100ms = !!arrivalRunning();
+                return !dynamicColor._appReload && runningAfter100ms !== null;
+            }, 4000);
+            const arrivalFinished = await poll(() => !arrivalRunning(), 4000);
+            await paintFrame();
+            const restored = motion.get_string('reduced-motion') === 'no-preference';
+            check('panel arrivals: Focus arrival survives a dynamic color app reload',
+                arrivalStarted && flipped && masked && runningAfter100ms && reloadFinished && arrivalFinished &&
+                restored && motionNotifies === 0 && focus._panel.mapped && chip.translation_y === 0 && !box.has_clip,
+                {arrivalStarted, flipped, masked, runningAfter100ms, reloadFinished, arrivalFinished, restored, motionNotifies});
+        } finally {
+            animation.disconnect(notifyId);
+        }
         await setAnimations(false);
+        focus.finish();
+        await paintFrame();
 
         focus.start();
         await paintFrame();
@@ -369,6 +407,9 @@ export async function panelArrivalProbe(ext, check, {paintFrame, poll, shot, mod
         const translation = overflow._arrivalItems.get(chip)?.arrival?.translation ?? fractionalBase;
         if (fractionalBase !== undefined && chip.translation_y === translation)
             chip.translation_y = originalTranslation;
+        // A stalled reload must not skip the restores below.
+        await waitForAppReload().catch(e =>
+            check('panel arrivals: dynamic color app reload settles before cleanup', false, e.message));
         keys.forEach(([store, key], i) => store.set_value(key, saved[i]));
         focus.model.resume(settings.get_int64('focus-end-time'), settings.get_int('focus-duration'), {
             ...focus._cycleOptions(), phase: settings.get_string('focus-phase'),

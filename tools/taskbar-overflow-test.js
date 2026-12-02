@@ -189,6 +189,7 @@ class AllocatedActor {
 const menuCleanup = plain(source.slice(source.indexOf('const pendingMenus'), source.indexOf('function getAppFromSource')));
 const {ReflowBar, flushPendingMenus} = new Function('Actor', 'Main', 'St', 'global', 'Meta', 'GLib', 'appDragActive', 'TASKBAR_START_INSET', `
     const ROW_START = 76, APP_PITCH = 64, DIVIDER_A_WIDTH = 32, DIVIDER_B_WIDTH = 32;
+    const SIDE_LAUNCHER_MARGIN = 5;
     ${source.match(/^function stopNotificationGlow\([\s\S]*?^}/m)[0]}
     ${menuCleanup}
     return {ReflowBar: class extends Actor {${reflowMethods}${dropReserve}${dropPitch}${allButtons}}, flushPendingMenus};`)(AllocatedActor,
@@ -226,7 +227,8 @@ function makeBar(edge, phoneVisible = true) {
         remove_child(slot) { slot.parent = null; }, set_child_above_sibling() {}};
     const alertActor = {remove_all_transitions() { this.transition = null; }, hide() { this.visible = false; }};
     const bar = Object.assign(new ReflowBar(), {_centered: true, _side: edge !== 'bottom', _edgeName: edge,
-        monitorIndex: 0, _monitor: monitor, _contentInset: edge === 'bottom' ? 0 : 36,
+        monitorIndex: 0, _monitor: monitor,
+        _restingRect: {height: monitor.height}, _launcherSlotLength: 68,
         x: 0, width: edge === 'bottom' ? monitor.width : 56, height: edge === 'bottom' ? 56 : monitor.height,
         _destroying: false, _overflowLater: 0, _orderedApps: shelfApps, _pinnedIds: new Set(['shelf0']),
         _removingButtons: new Map(), _overflowButtons: new Map(), _hiddenApps: [], _closingDropSlots: new Set(),

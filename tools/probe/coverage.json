@@ -11,6 +11,15 @@
       "scaled": false,
       "secs": {"startupModules": 1, "animationScale": 5}
     },
+    "hot-corners": {
+      "globs": ["features/hotCorners.js", "icons/andromeda-hot-corners-symbolic.svg", "docs/specs/26-hot-corners.md"],
+      "css": [],
+      "steps": ["hotCorners"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"hotCorners": 5}
+    },
     "extension-guard": {
       "globs": ["features/extensionGuard.js", "lib/extensionGuard.js", "lib/uninstall.js",
         "tools/extension-guard-test.js", "tools/uninstall-test.js"],
@@ -89,7 +98,8 @@
     "panel-arrival": {
       "globs": ["features/panelOverflow.js", "features/qsIconMotion.js", "features/tote.js", "features/quickSharePanelBase.js",
         "features/quickShareNearbyChip.js", "lib/panelArrival.js", "lib/leaveCopy.js", "lib/motionTimeline.js",
-        "tools/panel-arrival-test.js", "tools/panel-overflow-test.js", "tools/probe/panelArrival.js"],
+        "lib/reducedMotionHold.js", "tools/panel-arrival-test.js", "tools/panel-overflow-test.js",
+        "tools/reduced-motion-hold-test.js", "tools/probe/panelArrival.js"],
       "css": [],
       "steps": ["panelArrival"],
       "modes": [],
@@ -128,7 +138,7 @@
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"taskbar": 74, "taskbarDragStill": 8, "taskbarDragSlide": 7, "taskbarPressSquish": 7, "taskbarEdgeTargets": 8}
+      "secs": {"taskbar": 74, "taskbarDragStill": 8, "taskbarDragSlide": 7, "taskbarPressSquish": 7, "taskbarEdgeTargets": 14}
     },
     "taskbar-preview-hover": {
       "globs": ["features/taskbarPreviews.js", "tools/probe/taskbar-window.js", "tools/probe/recentFeatures.js"],
@@ -140,14 +150,15 @@
       "secs": {"previewHoverStable": 12}
     },
     "taskbar-position": {
-      "globs": ["features/taskbar.js", "lib/taskbarGeometry.js", "lib/taskbarOverflow.js", "lib/taskbarTitles.js",
-        "lib/appMenuActions.js", "tools/taskbar-titles-test.js", "tools/probe/runprobe.sh"],
-      "css": ["andromeda-taskbar-window-slot", "andromeda-taskbar-window-label"],
+      "globs": ["features/taskbar.js", "lib/taskbarGeometry.js", "lib/taskbarOverflow.js",
+        "lib/taskbarTitles.js", "lib/appMenuActions.js", "tools/taskbar-titles-test.js", "tools/taskbar-geometry-test.js",
+        "tools/taskbar-overflow-test.js", "tools/app-drawer-test.js", "tools/probe/runprobe.sh"],
+      "css": ["andromeda-taskbar-side", "andromeda-taskbar-window-slot", "andromeda-taskbar-window-label"],
       "steps": ["taskbarPosition", "taskbarAlignment"],
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"taskbarPosition": 24, "taskbarAlignment": 14}
+      "secs": {"taskbarPosition": 24, "taskbarAlignment": 16}
     },
     "taskbar-titles": {
       "globs": ["features/dynamicColor.js", "tools/dynamic-color-test.js"],
@@ -788,11 +799,11 @@
     "lock": {
       "globs": ["features/lockScreen.js", "lib/bouncer.js", "lib/bouncerFingerprint.js", "lib/lockCurtain.js", "tools/probe/liveLockscreen.js"],
       "css": ["andromeda-lock", "andromeda-unlock", "andromeda-bouncer-sheet-field"],
-      "steps": ["lockNotifications", "lockBouncerSheet", "liveLockscreen"],
+      "steps": ["lockNotifications", "lockTopBar", "lockBouncerSheet", "liveLockscreen"],
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"lockNotifications": 19, "lockBouncerSheet": 6, "liveLockscreen": 4}
+      "secs": {"lockNotifications": 19, "lockTopBar": 5, "lockBouncerSheet": 6, "liveLockscreen": 4}
     },
     "lock-auth": {
       "globs": ["features/lockScreen.js", "features/passwordShapes.js", "lib/bouncerFingerprint.js", "lib/unlockAnimation.js", "tools/probe/unlockAnimation.js", "tools/probe/probe-ext/lottiePixels.js"],

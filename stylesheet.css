@@ -6741,7 +6741,7 @@
 .andromeda-qs-quick-note .quick-toggle-subtitle { border-radius: 6px; }
 
 /* Physical side shelves keep the bottom shelf's rules untouched. */
-.andromeda-taskbar-side .andromeda-taskbar-launcher { width: 56px; height: 68px; }
+.andromeda-taskbar-side .andromeda-taskbar-launcher { width: 56px; }
 .andromeda-taskbar-side .andromeda-taskbar-launcher-pill { width: 36px; height: 62px; border-radius: 18px; }
 .andromeda-taskbar-side .andromeda-taskbar-divider-slot { width: 56px; min-height: 0; height: 0; }
 .andromeda-taskbar-side .andromeda-taskbar-divider { width: 21px; height: 3px; }

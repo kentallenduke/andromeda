@@ -1,6 +1,6 @@
 # 26 Hot corners
 
-**Status: removed again (Rev 3, 2026-11-18).** Rev 1 (2026-11-17) restored it and Rev 2 (same day) moved the settings to their own Hot corners tab. The original design and its removal note are kept for history; the latest Rev at the end is the current spec and wins where they differ.
+**Status: restored (Rev 4, 2026-12-02).** Rev 1 (2026-11-17) restored it, Rev 2 (same day) moved the settings to their own Hot corners tab, Rev 3 (2026-11-18) removed it, Rev 4 brings Rev 1 + Rev 2 back. The original design and its removal note are kept for history; the latest Rev at the end is the current spec and wins where they differ.
 
 Page "Customize corner shortcuts", intro "Choose the following areas to customize corner shortcuts", summary "Use cursors to navigate the system". Rows in order: Bottom-left, Bottom-right, Top-left, Top-right. Choices in order: None (default), Home, Recent apps, Notifications, Quick settings, Lockscreen, Peek/unpeek desktop. Note-taking is left out: it depends on an Android role. Pointer only, 50 ms debounce, fires once until the pointer leaves.
 
@@ -168,3 +168,47 @@ button in andromeda settings." About's move is spec 37 Rev 2.
   starts at (0, 0)) stays; it guards the stock corner, not ours.
 - GNOME's stock hot corner is no longer suppressed: it follows
   `org.gnome.desktop.interface enable-hot-corners` again (never written by Andromeda).
+
+## *Rev 4* Restored (user request 2026-12-02)
+"Let's restore the hot corner efforts."
+
+Rev 3 is undone: the feature, settings and tests come back exactly as Rev 1 + Rev 2 specify, ported
+onto current master. Source: the reverse of commit `b4d4a38d` (`git show b4d4a38d` lists every
+removed line). Where master changed the same code since 2026-11-18, master's code wins and the
+hot-corner lines are re-added into it.
+
+- **Feature:** `features/hotCorners.js` as it was at `b4d4a38d^`; `extension.js` registers
+  `['hot-corners', ['hotCorners.js', 'HotCornersFeature'], ['user']]` after `cursor-shake`, and
+  `'hot-corners'` joins the always-on list in `_featureKey` (returns `null`).
+- **Schema:** the four `hot-corner-*` keys with their `<choices>`, defaults and summaries as before
+  (top-left `'overview'`, the rest `'none'`). Nothing to migrate: dconf has no stale values that matter.
+- **Prefs:** the Hot corners tab (`name: 'hot-corners'`, title **Hot corners**, icon
+  `andromeda-hot-corners-symbolic`) comes back last, after Lock & Login (seven tabs). About stays in
+  the header main menu (spec 37 Rev 2). `icons/andromeda-hot-corners-symbolic.svg` returns unchanged.
+  The choice dialog (`CORNER_ACTIONS`, `Adw.AlertDialog`) as Rev 1/Rev 2.
+- **Drawer search:** the `corner-shortcuts` entry as Rev 2 (`page: 'hot-corners'`).
+- **Probes and tests:** the `hotCorners` probe step and its `coverage.json` entry return; every
+  probe/nested/test place that pins `enable-hot-corners` false also sets `hot-corner-top-left` to
+  `'none'` and restores it (Rev 1 list: `tools/probe/probe-ext/extension.js`,
+  `tools/probe/systemTray.js`, `tools/probe/recentFeatures.js`, `tools/nested.sh`,
+  `tools/desktop-test.js`), plus any probe step added since 2026-11-18 that turns stock hot corners
+  off. `tools/settings-index-test.js` and `tools/web-suggestions-test.js` count the entry again.
+- **Fullscreen guard (spec 24 Rev 15):** barriers paint nothing; the only actors are the overview
+  ripples, which play only when the overview toggles. A corner on a fullscreen monitor stays ignored
+  unless the overview is visible (Rev 1). No `disable_unredirect()`.
+- **Side taskbar (spec 38):** corners stay at the monitor's corners whatever the taskbar position;
+  barrier length stays `panelBox.height`.
+- **Stock right panel barrier (added 2026-12-02 after review):** GNOME's `_rightPanelBarrier` (primary
+  right edge, panel height, `NEGATIVE_X`) lies exactly on our primary top-right vertical barrier and Mutter
+  gives a push to only one of them. While Andromeda owns that corner and no monitor touches the primary's
+  right edge along the panel, the stock barrier blocks nothing, so the feature turns it off
+  (`_destroyPanelBarrier()`, again after each stock rebuild via a later on `panelBox` `notify::allocation`)
+  and gives it back (`_updatePanelBarrier()`) when the corner goes None, stops being owned, or on disable.
+  Each corner keeps one PressureBarrier with its own two barriers; no private PressureBarrier state is
+  touched. (Adopting the stock barrier into our PressureBarrier was tried and dropped: its swaps left stale
+  hits or cleared latches, and a separate accumulator double-fired on diagonal pushes.)
+- **Known limits (accepted 2026-12-02):** (a) staggered monitors where a monitor on the primary's right
+  starts within the panel's height: the corner is owned but the stock barrier stays (it blocks the shared
+  part), so a pure rightward push may land on the stock barrier; upward pressure still fires. (b) After a
+  real panel allocation, stock's new barrier exists until our next `BEFORE_REDRAW` later (about one frame);
+  pressure in that frame may be lost, delaying the trigger slightly. Stock `_updatePanelBarrier` isn't patched.

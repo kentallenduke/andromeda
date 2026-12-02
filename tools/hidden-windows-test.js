@@ -32,6 +32,7 @@ const actor = new Signals();
 actor.meta_window = window;
 actor.parent = windowGroup;
 actor.visible = true;
+actor.opacity = 255;
 actor.get_parent = () => actor.parent;
 const reparent = parent => {
     const old = actor.parent;
@@ -41,6 +42,10 @@ const reparent = parent => {
 const setVisible = visible => {
     actor.visible = visible;
     actor.emit('notify::visible');
+};
+const setOpacity = opacity => {
+    actor.opacity = opacity;
+    actor.emit('notify::opacity');
 };
 window.get_compositor_private = () => null;
 assert.equal(isHiddenPlayerWindow(null), false);
@@ -89,6 +94,7 @@ assert(runningApp(app));
 assert.deepEqual(appWindows(app), [normal]);
 assert.deepEqual(unlockItems.call(bar), [button]);
 windows = [window];
+setOpacity(0);
 setVisible(false);
 reparent(null);
 reparent(windowGroup);
@@ -97,6 +103,10 @@ assert(!runningApp(app), 'the hidden player stays off the shelf after returning 
 assert.deepEqual(appWindows(app), []);
 assert.deepEqual(changes, [true]);
 setVisible(true);
+assert.equal(isHiddenPlayerWindow(window), true, 'reparenting can show the actor while it is still transparent');
+assert(!runningApp(app));
+assert.deepEqual(changes, [true]);
+setOpacity(1);
 assert.equal(isHiddenPlayerWindow(window), false);
 assert(runningApp(app));
 assert.deepEqual(changes, [true, false]);

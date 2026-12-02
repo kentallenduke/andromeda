@@ -987,3 +987,24 @@ motion or animations off, the label jumps as today.
 - The tooltip mode applies the requested `PROBE_SCALE` first, the same way `taskbarWindowTitlesMotion` does
   (`withTaskbarProbeScale`), and restores it afterwards; without that, the 1.667 and 2 lanes ran at scale 1.
 Run it at `PROBE_SCALE=1`, `1.6666667` and `2` (`MONITOR=2560x1600`).
+
+## *Rev 28* Launcher tooltip (user, 2026-12-01, Beta 4.1.7)
+
+The user: "make it so the app drawer has a tooltip that says 'Launcher' when hovering over with a cursor".
+- The taskbar launcher button (`this.launcher`, the app drawer button) shows the shared taskbar tooltip with the
+  text `Launcher` on pointer hover, through the same path as the Phone Link button: `track_hover: true`,
+  `launcher._bar = this`, `launcher._tooltipName = 'Launcher'`, `notify::hover` → `feature.queueTooltip(launcher)`
+  / `feature.queueTooltipHide(launcher)`. Same delay, position, arrow, morph between neighbors (Rev 27) and fades
+  as the app tooltips. `accessible_name` stays `Apps`.
+- No tooltip while the launcher is expanded (drawer open, `feature._launcherExpanded`): `_blocksTooltip()` returns
+  true for the launcher then. A click (or Super opening the drawer) hides a showing launcher tooltip at once.
+- Touch behaves as on the app and Phone Link buttons (same St hover path; a held finger may show it, as there).
+- Works on bottom and side bars (side tooltips sit beside the rail with their arrow, as app tooltips do), at scale
+  1, 1.667 and 2 and with Large Text (the label's own preferred size).
+- Probe: extend the `taskbarTooltip` step: hover the launcher, check the tooltip shows with text `Launcher` centered
+  on the launcher along the bar; then click it and check the tooltip is hidden while the drawer is open.
+
+### Review notes (Rev 7/28/16 review, 2026-12-01)
+- Accepted: `lockTopBar` and the launcher tooltip checks run at the probe's startup scale and on the bottom bar only.
+  The lock fix is stacking only (scale-free) and side tooltips share the app buttons' code. Follow-up: run both at
+  `PROBE_SCALE` and on left/right bars.

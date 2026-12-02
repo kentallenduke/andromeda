@@ -46,6 +46,38 @@
       <default>true</default>
       <summary>Defer GJS garbage collection while the user is active</summary>
     </key>
+    <key name="hot-corner-top-left" type="s">
+      <default>'overview'</default>
+      <choices>
+        <choice value="none"/><choice value="home"/><choice value="overview"/>
+        <choice value="notifications"/><choice value="quick-settings"/><choice value="lock"/><choice value="peek-desktop"/>
+      </choices>
+      <summary>Action for the top-left screen corner</summary>
+    </key>
+    <key name="hot-corner-top-right" type="s">
+      <default>'none'</default>
+      <choices>
+        <choice value="none"/><choice value="home"/><choice value="overview"/>
+        <choice value="notifications"/><choice value="quick-settings"/><choice value="lock"/><choice value="peek-desktop"/>
+      </choices>
+      <summary>Action for the top-right screen corner</summary>
+    </key>
+    <key name="hot-corner-bottom-left" type="s">
+      <default>'none'</default>
+      <choices>
+        <choice value="none"/><choice value="home"/><choice value="overview"/>
+        <choice value="notifications"/><choice value="quick-settings"/><choice value="lock"/><choice value="peek-desktop"/>
+      </choices>
+      <summary>Action for the bottom-left screen corner</summary>
+    </key>
+    <key name="hot-corner-bottom-right" type="s">
+      <default>'none'</default>
+      <choices>
+        <choice value="none"/><choice value="home"/><choice value="overview"/>
+        <choice value="notifications"/><choice value="quick-settings"/><choice value="lock"/><choice value="peek-desktop"/>
+      </choices>
+      <summary>Action for the bottom-right screen corner</summary>
+    </key>
     <key name="dark-theme-schedule" type="s">
       <default>'sunset'</default>
       <choices><choice value="none"/><choice value="sunset"/><choice value="custom"/></choices>

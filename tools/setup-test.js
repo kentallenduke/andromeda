@@ -1864,13 +1864,15 @@ export async function setupTests() {
     const stableImports = ['gi://GLib', 'gi://Gio', 'gi://St',
         'resource:///org/gnome/shell/extensions/extension.js', 'resource:///org/gnome/shell/ui/main.js',
         'resource:///org/gnome/shell/misc/extensionUtils.js', 'resource:///org/gnome/shell/misc/config.js',
-        './lib/compatibility.js', './lib/animationScale.js', './lib/cursorShake.js', './lib/soundThemeWrapper.js'];
+        './lib/compatibility.js', './lib/animationScale.js', './lib/cursorShake.js', './lib/reducedMotionHold.js',
+        './lib/soundThemeWrapper.js'];
     assert(staticImports.length === stableImports.length && staticImports.every(path => stableImports.includes(path)),
         'extension static imports must stay inside the stable gate boundary');
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
     const evaluate = new AsyncFunction('Extension', 'Main', 'Gio', 'GLib', 'St', 'Config', 'ExtensionState',
         'hardRequirementsMet', 'parsePretend', 'runChecks', 'importModule', 'moduleUrl', 'logError', 'AnimationScale',
         'releaseGreeterSoundTheme', 'soundThemeWrapper', 'shouldDisableCursorShake',
+        'enableReducedMotionHold', 'disableReducedMotionHold',
         extensionSource.replace(/^import .*;\n/gm, '').replaceAll('import.meta.url', 'moduleUrl')
             .replaceAll('import(', 'importModule(').replace('export default class Andromeda', 'class Andromeda') +
             '\nreturn Andromeda;');
@@ -1965,7 +1967,7 @@ export async function setupTests() {
                     throw error;
             }, AnimationScale, () => soundCalls.push('releaseGreeterSoundTheme'),
             {enable: () => soundCalls.push('wrapper.enable'), sync: () => soundCalls.push('wrapper.sync'),
-                disable: () => soundCalls.push('wrapper.disable')}, shouldDisableCursorShake);
+                disable: () => soundCalls.push('wrapper.disable')}, shouldDisableCursorShake, () => {}, () => {});
         const extension = new Andromeda();
         if (inPlace)
             extension._syncFeatures = () => {};

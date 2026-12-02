@@ -10,7 +10,7 @@ export GSETTINGS_BACKEND=memory
 # Tests never talk to the user's GVfs daemons (gvfsd-metadata wrote into a test's temp HOME during cleanup).
 export GIO_USE_VFS=local
 export GI_TYPELIB_PATH="/usr/lib64/mutter-51:/usr/lib64/gnome-shell${GI_TYPELIB_PATH:+:$GI_TYPELIB_PATH}"
-export LD_LIBRARY_PATH="/usr/lib64/mutter-51${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LD_LIBRARY_PATH="/usr/lib64/mutter-51:/usr/lib64/gnome-shell${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 passed=0
 failed=0
 echo "Running bash -n tools/publish-stash-crx.sh"

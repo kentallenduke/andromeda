@@ -48,7 +48,7 @@ palette → `yellow` or `green` (whichever is nearer by hue), a low-chroma palet
 disable restores the previous value.
 
 ## Live reload (user report 2026-11-06)
-GTK4 loads `gtk.css` once per process, but `maybe_rerender_style_sheet()` reparses it when a provider's `prefers-*` property changes, and that re-reads `@import`ed files from disk (checked in GTK 4.24.1's source and with an isolated `Gtk.CssProvider`; not yet on a running app). So when the gtk-4.0 colors file changes, `_reloadRunningApps()` flips `org.gnome.desktop.a11y.interface reduced-motion` for 150 ms and restores it. Side effect: shell motion that reads reduced motion may snap during that moment. A shell crash inside the 150 ms would leave the flipped value. GTK3 has no such path and still needs a reopen.
+GTK4 loads `gtk.css` once per process, but `maybe_rerender_style_sheet()` reparses it when a provider's `prefers-*` property changes, and that re-reads `@import`ed files from disk (checked in GTK 4.24.1's source and with an isolated `Gtk.CssProvider`; not yet on a running app). So when the gtk-4.0 colors file changes, `_reloadRunningApps()` flips `org.gnome.desktop.a11y.interface reduced-motion` for 150 ms and restores it. The Shell masks the flip from JS via `lib/reducedMotionHold.js` so running animations can finish. A shell crash inside the 150 ms would leave the flipped value. GTK3 has no such path and still needs a reopen.
 
 ## Rev 2 (2026-11-23): Chromium in GTK mode recolors live
 User report: Brave in GTK mode keeps the old palette after a wallpaper change until it restarts. Chromium

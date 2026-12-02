@@ -9016,9 +9016,9 @@ try {
         open.emit('clicked');
         assert(location.subtitle === expectedPath && open.label === 'Open' && bindings[0].uri === Gio.File.new_for_path(expectedPath).get_uri(),
             'the read-only desktop location uses the XDG path and opens it asynchronously');
-        for (const name of ['TopBar', 'Appearance', 'MagicPointer', 'Phone', 'Lock'])
+        for (const name of ['TopBar', 'Appearance', 'MagicPointer', 'Phone', 'Lock', 'HotCorners'])
             pages[`_create${name}Page`] = () => new PrefNode({title: name});
-        assert(pages.createPreferencesPages(settings).map(value => value.title).join() === 'TopBar,Appearance,Home screen,MagicPointer,Phone,Lock',
+        assert(pages.createPreferencesPages(settings).map(value => value.title).join() === 'TopBar,Appearance,Home screen,MagicPointer,Phone,Lock,HotCorners',
             'the Home screen page is registered in the window');
         assert(iconPaths.join() === `${root.get_path()}/icons`, 'preferences registers its icon search path');
         class PrefSearchNode extends PrefNode {

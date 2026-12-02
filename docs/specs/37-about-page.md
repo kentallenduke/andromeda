@@ -277,3 +277,13 @@ a version name, a git tag (Claude adds it after the merge; not part of this comm
   (`cursors/build.py`). The `Beta` pills stay.
 - Git tag `v1.0-beta4.1.6` on the stable commit that carries this change; GitHub release "Andromeda 1.0 Beta 4.1.6".
 - **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 4.1.6`.
+
+## *Rev 15* 1.0 Beta 4.2 (user request 2026-12-02)
+
+- **metadata.json:** `"version": 13`, `"version-name": "1.0 Beta 4.2"`: the unreleased 4.1.7 work (38 Rev 7 lock screen top bar
+  with a side taskbar, 24 Rev 28 Launcher tooltip, 19 Rev 16 Settings icon colors, 38 Rev 8 side drawer beside the launcher),
+  38 Rev 9 (side taskbar launcher in the screen corner), 26 Rev 4 (hot corners restored), and the fixes from the 4.2 full sweep:
+  38 Rev 10 (lock shield back below the top bar) and spec 20's reduced-motion hold during the GTK 4 CSS reload, plus probe fixes.
+  The `Beta` pills stay.
+- Git tag `v1.0-beta4.2` on the stable commit that carries this change.
+- **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 4.2`.

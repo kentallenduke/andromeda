@@ -161,14 +161,15 @@ const snapIconPlate = source.match(/^function snapIconPlate\([\s\S]*?^}/m)[0];
         previous = actor;
     }
 }
-const methods = ['_rowLead', '_rowBudget', '_rowCapacity', '_rowOffsets', '_iconBounds', '_appSlots', 'syncIconPhase',
+const methods = ['_sideLauncherLead', '_rowLead', '_rowBudget', '_rowCapacity', '_rowOffsets', '_iconBounds', '_appSlots', 'syncIconPhase',
     '_dropPosition', '_syncContentStyle', '_rowStart', '_alignmentOrigin', '_setAlignmentOffset',
     '_startAlignmentSlide', '_finishAlignmentSlide', '_releaseRowFit'].map(name =>
     taskbar.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]).join('\n');
 let area, rowScale = 1;
 const fractionalScale = 1.6666667;
 const Bar = new Function('St', 'global', 'Main', 'getAppFromSource', 'visibleApp', 'TASKBAR_START_INSET', `
-    const ROW_START = 76, APP_PITCH = 64, APP_ICON_SIZE = 40, APP_BUTTON_SIZE = 48;
+    const ROW_START = 76, SIDE_LAUNCHER_MARGIN = 5;
+    const APP_PITCH = 64, APP_ICON_SIZE = 40, APP_BUTTON_SIZE = 48;
     const ALIGNMENT_DURATION = 500, EMPHASIZED_DECELERATE = [0.05, 0.7, 0.1, 1];
     const motionTimeline = (_actor, options) => ({...options, start() {}});
     const stopMotionTimeline = timeline => { timeline.stopped = true; };
@@ -234,7 +235,7 @@ for (const [side, rtl] of [[false, false], [false, true], [true, false]]) {
         _iconPlate: {_diameter: 40, setDeviceScale(scale) { this.deviceScale = scale; }, setPlateAlignmentOffset() {}}});
     const children = [launcher, margin, divider, slotWithTitle];
     Object.assign(bar, {monitorIndex: 1, _side: false, _centered: true, _monitor: {x: 10, y: 0},
-        x: 0, y: 0, _restingRect: {x: 10, y: 100}, width: 1001, height: 56, _length: 'width', _contentInset: 0,
+        x: 0, y: 0, _restingRect: {x: 10, y: 100, width: 1001}, width: 1001, height: 56, _length: 'width',
         _content: {translation_x: 0, translation_y: 0},
         _allButtons: () => [titleButton], row: {translation_x: 0, get_children: () => children,
             get_preferred_width: () => [257, 257], get_text_direction: () => 0}});
@@ -265,21 +266,22 @@ for (const edge of ['bottom', 'left', 'right']) {
     const side = edge !== 'bottom';
     const rect = barRestingRect({x: 1920, y: 100, width: 1920, height: 1080}, edge, 56, 0);
     area = {x: 1920, y: 132, width: 1920, height: 1048};
-    const children = [launcher, margin, divider, icon];
+    const children = side ? [margin, divider, icon] : [launcher, margin, divider, icon];
+    const groupLength = 101;
     Object.assign(bar, rect, {_centered: true, _side: side, _edgeName: edge, _length: side ? 'height' : 'width',
         _rowTranslation: side ? 'translation_y' : 'translation_x', _restingRect: rect,
         _content: {translation_x: 0, translation_y: 0},
-        _contentInset: side ? 32 : 0,
+        _launcherSlotLength: 68,
         _monitor: {width: 1920}, monitorIndex: 1, _dividerA: divider, phoneSlot: {visible: false},
         row: {get_children: () => children, get_text_direction: () => 0, translation_x: 0, translation_y: 0,
-            get_preferred_width: () => [172, 172], get_preferred_height: () => [169, 169]}});
+            get_preferred_width: () => [172, 172], get_preferred_height: () => [groupLength, groupLength]}});
     const offsets = bar._rowOffsets();
-    assert.equal(offsets.get(button), side ? 105 : 108);
-    assert.equal(bar._rowBudget(32), side ? 943 : 1812);
-    assert.equal(bar._rowCapacity(32), side ? 14 : 28);
+    assert.equal(offsets.get(button), side ? 37 : 108);
+    assert.equal(bar._rowBudget(32), side ? 967 : 1812);
+    assert.equal(bar._rowCapacity(32), side ? 15 : 28);
     bar.phoneSlot.visible = true;
-    assert.equal(bar._rowBudget(32), side ? 879 : 1748);
-    assert.equal(bar._rowCapacity(32), side ? 13 : 27, 'phone pill reserves capacity on every edge');
+    assert.equal(bar._rowBudget(32), side ? 903 : 1748);
+    assert.equal(bar._rowCapacity(32), side ? 14 : 27, 'phone pill reserves capacity on every edge');
     bar.phoneSlot.visible = false;
     const bounds = bar._iconBounds(button);
     assert.equal(bounds.width, 48);
@@ -287,7 +289,7 @@ for (const edge of ['bottom', 'left', 'right']) {
     assert.deepEqual(bar._iconBounds(button, true), {x: bounds.x + 4, y: bounds.y + 4, width: 40, height: 40});
     if (side) {
         assert.equal(bounds.x, rect.x + 4);
-        assert.equal(bounds.y, rect.y + 32 + Math.floor((rect.height - 32 - 169) / 2) + 105 + 8);
+        assert.equal(bounds.y, rect.y + 490 + 37 + 8);
     } else {
         assert.equal(bounds.x, rect.x + Math.floor((rect.width - 172) / 2) + 108 + 8);
         assert.equal(bounds.y, rect.y + 4);
@@ -295,7 +297,7 @@ for (const edge of ['bottom', 'left', 'right']) {
     Object.assign(bar, {feature: {interactive: true, _favorites: {getFavorites: () => [app]}},
         _orderedApps: [app], buttons: new Map([['fixture', button]]), get_text_direction: () => 0});
     const incoming = {is_window_backed: () => false, get_id: () => 'incoming'};
-    const center = (side ? 32 : 0) + (bar[bar._length] - (side ? 32 + 169 : 172)) / 2 + (side ? 105 : 108) + 32;
+    const center = side ? 490 + 37 + 32 : 874 + 108 + 32;
     assert.equal(bar._dropPosition(incoming, center - 1), 0);
     assert.equal(bar._dropPosition(incoming, center + 1), 1);
     assert.equal(bar._dropPosition({...app}, center + 1), 0, 'another Shell.App with the same ID uses its original slot');
@@ -305,13 +307,19 @@ for (const edge of ['bottom', 'left', 'right']) {
     assert.equal(bar._dropPosition(incoming, shiftedCenter - 1), 0);
     assert.equal(bar._dropPosition(incoming, shiftedCenter + 1), 1);
 
-    assert.equal(bar._rowLead(side ? 169 : 172), side ? 439.5 : 874);
-    if (!side) {
+    assert.equal(bar._rowLead(side ? groupLength : 172), side ? 490 : 874);
+    if (side) {
+        assert.equal(bar._rowLead(rect.height - 76), 76, 'a full group starts at the launcher end');
+        assert.equal(bar._rowLead(rect.height), 76, 'the group cannot start inside the launcher');
+        assert.equal(bar._dropPosition(incoming, 100), 0, 'the launcher-to-group gap accepts a drop at the start');
+    } else {
         bar.width++;
+        rect.width++;
         bar.row.get_text_direction = () => 1;
         assert.equal(bar._rowLead(172), 874.5);
         assert.equal(bar._iconBounds(button).x, rect.x + 884, 'centered RTL keeps the same rounding on odd widths');
         bar.width--;
+        rect.width--;
     }
     bar._centered = false;
     let style;
@@ -319,12 +327,15 @@ for (const edge of ['bottom', 'left', 'right']) {
     for (const uiScale of [1, 2]) {
         rowScale = uiScale;
         const lead = 8 * uiScale;
-        assert.equal(bar._rowLead(side ? 169 : 172), lead);
+        bar._launcherSlotLength = 68 * uiScale;
+        assert.equal(bar._rowLead(side ? groupLength : 172), side ? 76 * uiScale : lead);
         for (const rtl of [false, true]) {
             bar.get_text_direction = bar.row.get_text_direction = () => Number(rtl);
-            bar._syncContentStyle();
-            assert.equal(style, side ? `margin-top: ${32 / uiScale + 8}px;` : `margin-${rtl ? 'right' : 'left'}: 8px;`);
-            const startCenter = side ? 32 + lead + 105 + 32 - 2 : lead + 108 + 32;
+            if (!side) {
+                bar._syncContentStyle();
+                assert.equal(style, `margin-${rtl ? 'right' : 'left'}: 8px;`);
+            }
+            const startCenter = side ? 76 * uiScale + 37 + 32 - 2 : lead + 108 + 32;
             const physicalCenter = side ? startCenter : rtl ? rect.width - startCenter + 2 : startCenter + 2;
             assert.deepEqual(bar._iconBounds(button), {
                 x: side ? rect.x + 6 : rect.x + physicalCenter - 24,
@@ -336,12 +347,14 @@ for (const edge of ['bottom', 'left', 'right']) {
             assert.equal(bar._dropPosition(incoming, physicalCenter + direction), 1);
         }
         const available = ((side ? 73 : 76) + 32 + 5 * 64) * uiScale;
-        area = {...area, width: available, height: available};
+        area = {...area, width: available, height: available - 36 * uiScale};
+        if (side)
+            rect.height = available;
         assert.equal(bar._rowBudget(32), (5 * 64 - 8) * uiScale);
         assert.equal(bar._rowCapacity(32), 4, 'the 8 dp start inset takes space from overflow capacity');
         bar._centered = true;
-        assert.equal(bar._rowBudget(32), 5 * 64 * uiScale);
-        assert.equal(bar._rowCapacity(32), 5);
+        assert.equal(bar._rowBudget(32), (5 * 64 - (side ? 8 : 0)) * uiScale);
+        assert.equal(bar._rowCapacity(32), side ? 4 : 5);
         bar._centered = false;
     }
     rowScale = 1;
@@ -421,7 +434,7 @@ for (const scale of [1, 2]) {
     const rowWidth = 208 * scale;
     const bar = Object.assign(new Bar(), {x: 20, y: 10, _restingRect: {x: 20, y: 10}, width: 480 * scale, height: 56 * scale,
         _centered: false, _side: false, _length: 'width', _rowTranslation: 'translation_x',
-        _content: {translation_x: 0, translation_y: 0}, _contentInset: 0,
+        _content: {translation_x: 0, translation_y: 0},
         _monitor: {width: 480 * scale}, monitorIndex: 1, phoneSlot: {visible: false},
         row: {get_children: () => [hidden, first, second], translation_x: 0,
             get_preferred_width: () => [rowWidth, rowWidth]},
@@ -666,29 +679,33 @@ for (const edge of ['left', 'right', 'bottom']) {
 }
 console.log('taskbar autohide: stash axis/sign, reveal lifecycle, 300ms timing and resting startup struts PASS');
 
-const pullMethods = ['pullTo', '_stopPull', '_finishPull'].map(name =>
+const pullMethods = ['pullTo', '_setPullTranslation', '_stopPull', '_finishPull'].map(name =>
     taskbar.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]).join(',\n');
 const pulls = new Function('St', 'global', `const BAR_HEIGHT = 56; return {${pullMethods}};`)(
     {Settings: {get: () => ({enable_animations: true})}, ReducedMotion: {REDUCE: 1},
         ThemeContext: {get_for_stage: () => ({scale_factor: 1})}}, {stage: {}});
 for (const edge of ['bottom', 'left', 'right']) {
     const axis = edge === 'bottom' ? 'translation_y' : 'translation_x';
-    const b = {...pulls, _edgeName: edge, _stashTranslation: axis, _pullOffset: 0,
-        _background: {translation_x: 0, translation_y: 0}, row: {translation_x: 0, translation_y: 0}};
+    const b = {...pulls, _edgeName: edge, _side: edge !== 'bottom', _stashTranslation: axis, _pullOffset: 0,
+        _background: {translation_x: 0, translation_y: 0}, row: {translation_x: 0, translation_y: 0},
+        launcher: {translation_x: 0, translation_y: 0}};
     b.pullTo(56);
     assert.equal(b._background[axis], edge === 'left' ? -28 : 28);
     assert.equal(b.row[axis], b._background[axis]);
+    // Rev 9: a side launcher sits outside the row and follows the pull itself.
+    assert.equal(b.launcher[axis], edge === 'bottom' ? 0 : b._background[axis]);
     b._pullTimeline = {disconnectObject() {}, stop() {}, set_actor() {}};
     b.pullTo(0);
     assert.equal(b._background[axis], edge === 'left' ? -28 : 28, 'interrupting the return retains its current displacement');
     b._finishPull();
     assert.equal(b._background[axis], 0);
     assert.equal(b.row[axis], 0);
+    assert.equal(b.launcher[axis], 0);
     if (edge !== 'bottom')
         assert(vertical.call({_context: {axis: 'x', direction: edge === 'left' ? 1 : -1, pullDown: true},
             _x: 100, _y: 200}, edge === 'left' ? 50 : 150, 202), 'outward touch retains the shelf pull feedback');
 }
-console.log('taskbar pull: outward x feedback, resistance, interruption and reset preserve bottom behavior PASS');
+console.log('taskbar pull: outward x feedback, resistance, interruption and reset preserve bottom behavior, side launcher follows PASS');
 
 const menuMethods = ['_addMenuSwitch', 'popupMenu'].map(name =>
     taskbar.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]).join(',\n');
@@ -752,47 +769,50 @@ for (const edge of ['bottom', 'left', 'right']) {
 }
 console.log('taskbar menu: position glyphs, trailing checks, settings writes and physical anchors PASS');
 
-// Run the constructor's geometry on both monitors; Rev 3 changes the rail but
-// retains the old column span, including in autohide where there is no strut.
 let scale = 1;
 const railGlobal = {stage: {}, window_group: {visible: true}};
 const layout = {primaryIndex: 0, monitors: [{}, {}], getWorkAreaForMonitor: () => area,
     panelBox: {x: -1920, y: 120, width: 1920, height: 32, visible: true,
     get_stage: () => railGlobal.stage}};
 const testSt = {ThemeContext: {get_for_stage: () => ({scale_factor: scale})}};
-const topBarActor = index => index === layout.primaryIndex ? layout.panelBox : null;
-const topBarRect = topBarActor;
-const railGeometry = new Function('Main', 'St', 'global', 'topBarActor', 'topBarRect', `const ROW_START = 76, APP_PITCH = 64; return {
-    ${['_panelContentInset', '_syncContentInset', '_syncContentStyle', '_rowBudget', '_rowCapacity'].map(name =>
+const railGeometry = new Function('Main', 'St', 'global', 'TASKBAR_START_INSET', `
+    const ROW_START = 76, APP_PITCH = 64, SIDE_LAUNCHER_MARGIN = 5;
+    return {${['_sideLauncherLead', '_rowBudget', '_rowCapacity'].map(name =>
         taskbar.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]).join(',\n')}
-};`)({layoutManager: layout}, testSt, railGlobal, topBarActor, topBarRect);
+};`)({layoutManager: layout}, testSt, railGlobal, TASKBAR_START_INSET);
 const place = new Function('barRestingRect', 'monitor', 'height',
-    taskbar.slice(taskbar.indexOf('        this._contentInset ='), taskbar.indexOf('        const background =')));
+    taskbar.slice(taskbar.indexOf('        this._restingRect ='), taskbar.indexOf('        const background =')));
+const getSideRowStart = new Function(`return {${source.match(/^    getSideRowStart\([\s\S]*?^    }/m)[0]}};`)().getSideRowStart;
 for (const edge of ['left', 'right']) {
     for (const index of [0, 1]) {
         const monitor = {index, x: -1920 + index * 1920, y: 120, width: 1920, height: 1080};
         const bar = {...railGeometry, _side: true, _edgeName: edge, _monitor: monitor, monitorIndex: index};
         place.call(bar, barRestingRect, monitor, 56);
         assert.deepEqual(bar._restingRect, barRestingRect(monitor, edge, 56, 0));
-        assert.equal(bar._contentInset, index === 0 ? 32 : 0);
         assert.equal(bar._restingRect.height, monitor.height);
-        // A 64px panel makes a capacity boundary: autohide's full work area
-        // must not add an icon in the newly extended top of the rail.
-        Object.assign(bar, {_centered: true, _contentInset: index === 0 ? 64 : 0, height: 1080,
-            _monitor: monitor, monitorIndex: index, phoneSlot: {visible: false}});
-        area = {height: 1080};
-        assert.equal(bar._rowCapacity(32), index === 0 ? 14 : 15);
+        Object.assign(bar, {_launcherSlotLength: 68, phoneSlot: {visible: false}});
+        area = {height: monitor.height - (index === 0 ? 64 : 0)};
+        for (const centered of [true, false]) {
+            bar._centered = centered;
+            assert.equal(bar._rowCapacity(32), 15);
+            assert.equal(getSideRowStart.call({_enabled: true, _bars: [bar]}, index), monitor.y + 8);
+        }
     }
 }
-console.log('taskbar Rev 3: both full-height rails, primary column inset and autohide capacity PASS');
+console.log('taskbar Rev 9: full-height rails, fixed launcher top and full-height overflow capacity PASS');
 
 const featureSource = source.slice(source.indexOf('export class TaskbarFeature'));
 const featureMethods = names => names.map(name =>
     featureSource.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]).join(',\n');
-const stack = new Function('Main', 'topBarActor', `return {${taskbar.match(/^    _syncStacking\([\s\S]*?^    }/m)[0]}};`);
-const restore = new Function('Main', `return {${featureMethods(['_restoreBarStacking'])}};`);
-const actors = ['overview', 'shield', 'panel', 'secondary panel', 'popup', 'drawer'].map(name => ({name}));
-const [overview, shield, panel, secondaryPanel, popupActor, drawer] = actors;
+const stack = new Function('Main', 'topBarActor', `return {
+    ${['syncShieldStacking', '_syncStacking'].map(name =>
+        taskbar.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]).join(',\n')}
+};`);
+const session = new Function('Main', `return {${featureMethods(['_syncSession', '_restoreBarStacking'])}};`);
+// Stock order (logged at enable): overviewGroup | screenShieldGroup | panelBox, other chrome above.
+// The drawer starts just below the shield, where AppDrawer.syncStacking() puts it.
+const actors = ['overview', 'drawer', 'shield', 'panel', 'chrome', 'secondary panel', 'popup'].map(name => ({name}));
+const [_overview, drawer, shield, panel, chrome, secondaryPanel, popupActor] = actors;
 const stackingTopBar = index => [panel, secondaryPanel][index] ?? null;
 const children = [...actors];
 const group = {
@@ -807,19 +827,38 @@ const group = {
     },
 };
 shield.get_previous_sibling = () => children[children.indexOf(shield) - 1] ?? null;
-const stackingMain = {uiGroup: group, layoutManager: {screenShieldGroup: shield, panelBox: panel}};
+for (const actor of actors)
+    actor.get_parent = () => group;
+const stackingMain = {uiGroup: group, layoutManager: {screenShieldGroup: shield, panelBox: panel},
+    sessionMode: {currentMode: 'user'}};
 for (const shieldRaised of [false, true]) {
     if (shieldRaised)
         group.set_child_above_sibling(shield, null);
     const baseline = [...children];
     for (const edge of ['left', 'right']) {
-        const feature = restore(stackingMain);
-        const bar = {...stack(stackingMain, stackingTopBar), feature, _side: true};
-        const rails = [0, 1, 2].flatMap(monitorIndex => ['rail', 'edge'].map(name => ({name, monitorIndex})));
-        for (const actor of rails) {
-            children.push(actor);
-            bar.monitorIndex = actor.monitorIndex;
-            bar._syncStacking(actor);
+        const feature = {...session(stackingMain), interactive: true, _bars: [],
+            _syncStyle() {}, _syncPanelInset() {}, _cancelDrags() {}, hideTooltip() {}, closeMenus() {}, queueApps() {}, _drawer: () => null};
+        feature._bars = [0, 1, 2].map(monitorIndex => {
+            const bar = {...stack(stackingMain, stackingTopBar), feature, _side: true, name: 'rail', monitorIndex,
+                _edge: {name: 'edge', monitorIndex}, setInteractive(value) { this.interactive = value; }};
+            children.push(bar, bar._edge);
+            bar.syncShieldStacking();
+            return bar;
+        });
+        // The rebuild then re-syncs the drawer just below the (possibly raised) shield.
+        const drawerIndex = children.indexOf(drawer);
+        group.set_child_below_sibling(drawer, shield);
+        const rails = feature._bars.flatMap(bar => [bar, bar._edge]);
+        if (!shieldRaised) {
+            for (let cycle = 0; cycle < 2; cycle++) {
+                stackingMain.sessionMode.currentMode = 'unlock-dialog';
+                feature._syncSession();
+                assert(children.indexOf(shield) < children.indexOf(chrome) &&
+                    rails.every(actor => children.indexOf(actor) < children.indexOf(shield)),
+                `${edge} lock restores the shield below stock chrome and keeps the rails and reveal strips below it`);
+                stackingMain.sessionMode.currentMode = 'user';
+                feature._syncSession();
+            }
         }
         for (const actor of rails) {
             const index = children.indexOf(actor);
@@ -831,13 +870,20 @@ for (const shieldRaised of [false, true]) {
         }
         for (const actor of rails)
             children.splice(children.indexOf(actor), 1);
+        // Rev 10: the drawer sits just below the raised shield (above the panel box) at the restore.
         feature._restoreBarStacking();
-        assert.deepEqual(children, baseline, `${edge} restores stock stacking before bottom/disable`);
+        assert.equal(children[children.indexOf(shield) + 1], panel, `${edge} restore puts the shield directly below the panel box`);
+        children.splice(children.indexOf(drawer), 1);
+        children.splice(drawerIndex, 0, drawer);
+        // Rev 10: a shield above the panel box is repaired even when the taskbar didn't raise it.
+        const expected = baseline.filter(actor => actor !== shield);
+        expected.splice(expected.indexOf(panel), 0, shield);
+        assert.deepEqual(children, expected, `${edge} restores stock stacking before bottom/disable`);
         if (!shieldRaised)
-            assert.equal(shield.get_previous_sibling(), overview);
+            assert.equal(shield.get_previous_sibling(), drawer);
     }
 }
-console.log('taskbar Rev 3: rails/reveal strips above their panels, below shield/popups/drawer, stock order restored PASS');
+console.log('taskbar Rev 3/7: rails and reveal strips stack correctly before, during and after lock PASS');
 
 let idleId = 0;
 const idles = new Map();
@@ -866,11 +912,11 @@ for (scale of [1, 2]) {
         const originals = [panelActor, panelActor._leftBox, panelActor._rightBox].map(actor => actor.style);
         insetFeature = {...inset, _enabled: true, _bars: [], _panelInsetStyles: new Map(),
             _extension: {_features: new Map()},
-            _syncStyle() {}, _cancelDrags() {}, hideTooltip() {}, closeMenus() {}, queueApps() {}};
+            _syncStyle() {}, _cancelDrags() {}, hideTooltip() {}, closeMenus() {}, queueApps() {}, _restoreBarStacking() {}, _drawer: () => null};
         for (const edge of ['left', 'right']) {
             const physical = (edge === 'left') !== rtl ? panelActor._leftBox : panelActor._rightBox;
             const bar = {_side: true, _edgeName: edge, monitorIndex: 0, _restingRect: {width: 56 * scale},
-                _syncContentInset() {},
+                syncShieldStacking() {},
                 setInteractive(value) { this.interactive = value; }};
             insetFeature._bars = [bar];
             insetFeature._syncPanelInset();
@@ -914,125 +960,33 @@ for (scale of [1, 2]) {
     }
 }
 {
-    const originalPanel = layout.panelBox;
-    layout.panelBox = {visible: true, get_stage: () => null,
-        get height() { throw new Error('off-stage panelBox must not be measured'); }};
-    layout.primaryMonitor = {index: 0};
-    const feature = {...inset, _enabled: true, _bars: [], _panelInsetStyles: new Map(),
-        _extension: {_features: new Map()}, _panelHeight: 32};
-    feature._syncPanelInset(true);
-    assert.equal(feature._panelHeight, 32, 'an off-stage panel keeps the last valid height');
-    assert.equal(railGeometry._panelContentInset.call({monitorIndex: 0}), 0);
-    feature._enabled = false;
-    feature._syncPanelInset();
-    layout.panelBox = originalPanel;
-}
-{
     scale = 2;
     const monitor = {index: 0, x: -1920, y: 120, width: 1920, height: 1080 * scale, inFullscreen: false};
-    Object.assign(layout, {primaryMonitor: monitor, monitors: [monitor], getWorkAreaForMonitor: () => monitor});
+    Object.assign(layout, {primaryMonitor: monitor, monitors: [monitor]});
     const panel = layout.panelBox;
-    panel.height = 32 * scale;
-    const panelSignals = new Map();
-    panel.connectObject = (heightSignal, onHeight, visibleSignal, onVisible) => {
-        panelSignals.set(heightSignal, onHeight);
-        panelSignals.set(visibleSignal, onVisible);
-    };
-    const emit = name => panelSignals.get(name)(panel);
-    const column = styled(`margin-top: ${panel.height / scale}px;`);
+    Object.defineProperty(panel, 'height', {
+        get() { throw new Error('panel inset sync must not measure the panel height'); },
+    });
     const bar = {...railGeometry, _side: true, _edgeName: 'left', _monitor: monitor, monitorIndex: 0,
-        _centered: true, height: monitor.height, phoneSlot: {visible: false}, _content: column};
-    const capacities = [];
-    let sliding = false;
-    let rebuilds = 0;
-    const slides = {isSliding: index => index === 0 && sliding};
-    const feature = {...inset, _enabled: true, interactive: true, _bars: [bar], _panelInsetStyles: new Map(),
-        _extension: {_features: new Map([['fullscreen-bar-slide', slides]])}, _panelHeight: null,
-        _syncApps() { capacities.push(bar._rowCapacity(32)); },
-        _rebuild() {
-            rebuilds++;
-            place.call(bar, barRestingRect, monitor, 56 * scale);
-            column.set_style(`margin-top: ${bar._contentInset / scale}px;`);
-            this._syncApps();
-        }};
-    bar.feature = feature;
+        _centered: true, _launcherSlotLength: 68 * scale, phoneSlot: {visible: false}};
     place.call(bar, barRestingRect, monitor, 56 * scale);
-    const panelStart = featureSource.indexOf('        Main.layoutManager.panelBox.connectObject(');
-    const panelSetup = featureSource.slice(panelStart, featureSource.indexOf('        this._syncEdgeClass();', panelStart));
-    new Function('Main', panelSetup).call(feature, insetMain);
-
-    feature._syncApps();
-    emit('notify::height');
-    flush();
-    assert.equal(feature._panelHeight, 32 * scale);
-    emit('notify::height');
-    flush();
-    assert.equal(rebuilds, 0, 'repeated visible height notifications preserve the bar');
-    panel.height = 80 * scale;
-    emit('notify::height');
-    assert.deepEqual(capacities, [14], 'height notifications defer the rebuild');
-    assert.equal(idles.size, 1);
-    flush();
-    assert.deepEqual(capacities, [14, 13], 'a taller panel reduces side row capacity');
-    assert.equal(rebuilds, 1);
-
-    monitor.inFullscreen = true;
-    sliding = true;
-    emit('notify::height');
-    panel.visible = false;
-    emit('notify::visible');
-    flush();
-    assert.equal(rebuilds, 1, 'fullscreen hide preserves the clone source');
-    sliding = false;
-    panel.height = 144 * scale;
-    emit('notify::height');
-    flush();
-    assert.equal(rebuilds, 1, 'fullscreen hides defer a height change even after slides finish');
-    assert.equal(feature._panelHeight, 80 * scale);
-    assert.equal(column.style, 'margin-top: 80px;');
-    assert.equal(idles.size, 0, 'the inset sync leaves the fullscreen row alone');
-
-    monitor.inFullscreen = false;
-    panel.visible = true;
-    sliding = true;
-    emit('notify::visible');
-    emit('notify::height');
-    flush();
-    assert.equal(column.style, 'margin-top: 80px;');
-    assert.equal(rebuilds, 1, 'the visible slide-in keeps its source and inset');
-
-    sliding = false;
-    feature.queuePanelInset();
-    flush();
-    assert.equal(column.style, 'margin-top: 144px;');
-    assert.deepEqual(capacities, [14, 13, 12], 'the next inset sync applies the deferred height change');
-    assert.equal(rebuilds, 2);
-
-    monitor.inFullscreen = true;
-    panel.visible = false;
-    emit('notify::visible');
-    panel.height = 0;
-    emit('notify::height');
-    flush();
-    monitor.inFullscreen = false;
-    panel.visible = true;
-    panel.height = 144 * scale;
-    emit('notify::visible');
-    emit('notify::height');
-    flush();
-    assert.equal(rebuilds, 2, 'fullscreen reallocation at the same visible height preserves the bar');
-
-    panel.visible = false;
-    emit('notify::visible');
-    flush();
-    flush();
-    assert.equal(column.style, 'margin-top: 0px;');
-    assert.deepEqual(capacities, [14, 13, 12, 15], 'hiding the panel outside fullscreen frees row space');
-    assert.equal(rebuilds, 2);
+    const feature = {...inset, _enabled: true, _bars: [bar], _panelInsetStyles: new Map(),
+        _extension: {_features: new Map()},
+        _rebuild() { assert.fail('panel inset sync must preserve the current bar'); }};
+    const capacity = bar._rowCapacity(32);
+    for (const visible of [true, false, true]) {
+        panel.visible = visible;
+        monitor.inFullscreen = !visible;
+        feature.queuePanelInset();
+        flush();
+        assert.equal(feature._bars[0], bar);
+        assert.equal(bar._rowCapacity(32), capacity);
+        assert(panelActor.style.endsWith('padding-left: 56px;'));
+    }
     feature._enabled = false;
     feature._syncPanelInset();
 }
-console.log('taskbar panel changes: deferred height rebuild, fullscreen clone source and side row capacity PASS');
+console.log('taskbar panel changes: inset sync preserves the rail and its capacity through fullscreen PASS');
 {
     // An always-show bar reserves its resting rect with a placeholder from construction on, so
     // the strut is already allocated when stock hides the bar for a fullscreen window.

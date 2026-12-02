@@ -429,14 +429,15 @@ const [AppUninstallFeature, realBackend, stopAppUninstall] = new Function('Gio',
     entry => classifyAppUninstall(entry, classificationOptions), flatpakDataState, isProtectedApp,
     packageRemovalText, protectedPackage, uninstallText, removeCustomOverride, webAppText,
     error => { throw error; }, {warn: message => warnings.push(message)}, name => name);
-const disableExtension = new Function('Main', 'ExtensionState', 'featureModules',
+const disableExtension = new Function('Main', 'ExtensionState', 'featureModules', 'disableReducedMotionHold',
     `return {${read('extension.js').match(/^    disable\(\) \{[\s\S]*?^    }/m)[0]}}.disable;`);
 
 const rebasing = {state: 'ACTIVE', enabled: true};
 const turningOff = {state: 'DEACTIVATING', enabled: false};
 function disableAndromeda(extension, feature = null) {
     const main = {layoutManager: new Signals(), sessionMode: new Signals(), extensionManager: {lookup: () => extension}};
-    const disable = disableExtension(main, {DEACTIVATING: 'DEACTIVATING'}, new Map([['appUninstall.js', {stopAppUninstall}]]));
+    const disable = disableExtension(main, {DEACTIVATING: 'DEACTIVATING'},
+        new Map([['appUninstall.js', {stopAppUninstall}]]), () => {});
     disable.call({_features: new Map(), _disableRuntime: () => feature?.disable()});
 }
 

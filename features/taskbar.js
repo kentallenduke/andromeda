@@ -52,7 +52,7 @@ import {TaskbarPreviews} from './taskbarPreviews.js';
 import {easeActor, motionTime, scaleStiffness, STANDARD, STANDARD_DECELERATE, STANDARD_ACCELERATE,
     EMPHASIZED_DECELERATE, EMPHASIZED_ACCELERATE, TASKBAR_STASH_DURATION} from '../lib/motion.js';
 import {motionTimeline, stopMotionTimeline} from '../lib/motionTimeline.js';
-import {topBarActor, topBarRect} from '../lib/topBars.js';
+import {topBarActor} from '../lib/topBars.js';
 
 // Shell 51 dash.js: DASH_ITEM_HOVER_TIMEOUT (not exported).
 const LABEL_DELAY = 300;
@@ -92,6 +92,8 @@ const NOTIFICATION_GLOW = [
 const PHONE_ALERT_OUT = 450;
 const APP_PITCH = 64;
 const ROW_START = 76;
+const SIDE_LAUNCHER_HEIGHT = 68;
+const SIDE_LAUNCHER_MARGIN = 5;
 const DIVIDER_A_WIDTH = 32;
 const DIVIDER_B_WIDTH = 32;
 const HIDE_DELAY = 400;
@@ -1825,6 +1827,27 @@ class PillIconMotion extends St.DrawingArea {
     }
 });
 
+const SideTaskbarLayout = GObject.registerClass(
+class SideTaskbarLayout extends Clutter.BinLayout {
+    constructor(bar) {
+        super();
+        this._bar = bar;
+    }
+
+    vfunc_allocate(_container, box) {
+        const bar = this._bar;
+        const width = box.get_width();
+        const launcherTop = box.y1 + bar._sideLauncherLead();
+        const launcherEnd = launcherTop + bar._launcherSlotLength;
+        bar.launcher.allocate(new Clutter.ActorBox({x1: box.x1, x2: box.x2, y1: launcherTop, y2: launcherEnd}));
+
+        const length = Math.round(bar.row.get_preferred_height(width)[1]);
+        const start = box.y1 + bar._rowLead(length);
+        const end = start + Math.min(length, Math.max(0, box.y2 - start));
+        bar.row.allocate(new Clutter.ActorBox({x1: box.x1, x2: box.x2, y1: start, y2: end}));
+    }
+});
+
 const Taskbar = GObject.registerClass(
 class Taskbar extends St.Widget {
     _init(feature, monitor, alignmentFrom) {
@@ -1884,8 +1907,8 @@ class Taskbar extends St.Widget {
         this._removingButtons = new Map();
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         const height = BAR_HEIGHT * scale;
+        this._launcherSlotLength = SIDE_LAUNCHER_HEIGHT * scale;
         this._stashDistance = this._edgeName === 'left' ? -height : height;
-        this._contentInset = this._side ? this._panelContentInset() : 0;
         this._restingRect = barRestingRect(monitor, this._edgeName, height, 0);
         const background = new Clutter.Actor({x_expand: true, y_expand: true});
         background.add_accessible_state(this._orientation);
@@ -1909,21 +1932,16 @@ class Taskbar extends St.Widget {
             orientation: this._side ? Clutter.Orientation.VERTICAL : Clutter.Orientation.HORIZONTAL,
             x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER});
         // BinLayout only applies START to an expanding child on that axis.
-        if (!this._centered) {
-            if (this._side)
-                this.row.set({y_align: Clutter.ActorAlign.START, y_expand: true});
-            else
-                this.row.set({x_align: Clutter.ActorAlign.START, x_expand: true});
-        }
+        if (!this._side && !this._centered)
+            this.row.set({x_align: Clutter.ActorAlign.START, x_expand: true});
         this.row.add_accessible_state(this._orientation);
         this._delegate = this;
-        // The row owns centering and tuck motion. Pixel shift translates its
-        // wrapper, which also keeps the side column below the panel.
-        this._content = new St.Widget({layout_manager: new Clutter.BinLayout(),
+        // Pixel shift translates the wrapper. On a side rail the launcher is
+        // pinned separately so an alignment slide only translates the group.
+        this._content = new St.Widget({layout_manager: this._side ? new SideTaskbarLayout(this) : new Clutter.BinLayout(),
             x_expand: true, y_expand: true});
-        if (this._side || !this._centered)
-            this._syncContentStyle();
         if (!this._side && !this._centered) {
+            this._syncContentStyle();
             this.connectObject('notify::text-direction', () => {
                 this._syncContentStyle();
                 this.feature.queueIconGeometry();
@@ -1931,7 +1949,6 @@ class Taskbar extends St.Widget {
         }
         this._content.add_accessible_state(this._orientation);
         this.add_child(this._content);
-        this._content.add_child(this.row);
         this._launcherGlyph = new St.Icon({style_class: 'andromeda-taskbar-launcher-glyph',
             gicon: GRID_ICON,
             icon_size: 24,
@@ -1942,7 +1959,7 @@ class Taskbar extends St.Widget {
         this._launcherMotion = new PillIconMotion(this._launcherGlyph, this._orientation);
         launcherFace.add_child(this._launcherMotion);
         this.launcher = new St.Button({style_class: 'andromeda-taskbar-launcher',
-            reactive: true, can_focus: true, accessible_name: 'Apps',
+            reactive: true, can_focus: true, track_hover: true, accessible_name: 'Apps',
             checked: feature._launcherExpanded,
             y_align: Clutter.ActorAlign.CENTER,
             child: new St.Bin({style_class: 'andromeda-taskbar-launcher-pill',
@@ -1951,12 +1968,18 @@ class Taskbar extends St.Widget {
         this.launcher.add_accessible_state(this._orientation);
         this.launcher.child.add_accessible_state(this._orientation);
         addPressSquish(this.launcher, this.launcher.child);
+        this.launcher._bar = this;
+        this.launcher._tooltipName = 'Launcher';
         this._launcherGlyph.add_accessible_state(this._orientation);
         this.launcher.connect('clicked', () => {
-            if (feature.interactive)
+            if (feature.interactive) {
+                feature.hideTooltip();
                 feature._launcherHandler(this.launcher);
+            }
         });
         this.launcher.connect('popup-menu', () => this.popupMenu(global.get_pointer()[this._side ? 1 : 0]));
+        this.launcher.connectObject('notify::hover', launcher => launcher.hover
+            ? feature.queueTooltip(launcher) : feature.queueTooltipHide(launcher), this);
         let launcherChecked = this.launcher.checked;
         this.launcher.connectObject('notify::checked', () => {
             const checked = this.launcher.checked;
@@ -1966,7 +1989,13 @@ class Taskbar extends St.Widget {
             if (this.mapped && !this._destroying && Main.sessionMode.currentMode === 'user')
                 this._launcherMotion.play('L1', checked ? 'open' : 'close');
         }, this);
-        this.row.add_child(this.launcher);
+        if (this._side) {
+            this.launcher.height = this._launcherSlotLength;
+            this._content.add_child(this.launcher);
+        } else {
+            this.row.add_child(this.launcher);
+        }
+        this._content.add_child(this.row);
         // Googlebook draws the app's monochrome icon at the 44 dp icon size, scaled up
         // 4/3, so its glyph reads about 24 dp inside the 48 x 40 pill.
         this._phoneGlyph = new St.Icon({style_class: 'andromeda-taskbar-launcher-glyph', icon_size: 24,
@@ -2035,7 +2064,7 @@ class Taskbar extends St.Widget {
         }, this);
         this.syncPhone();
         // The 62px side pill leaves 3px in its slot: 3 + 5 + 16 = 24 to the divider.
-        const launcherMargin = new St.Widget(this._side ? {height: 5 * scale} : {width: 8 * scale});
+        const launcherMargin = new St.Widget(this._side ? {height: SIDE_LAUNCHER_MARGIN * scale} : {width: 8 * scale});
         launcherMargin.add_accessible_state(this._orientation);
         this.row.add_child(launcherMargin);
         const divider = () => {
@@ -2079,7 +2108,8 @@ class Taskbar extends St.Widget {
                 [Clutter.KEY_Right]: St.DirectionType.RIGHT, [Clutter.KEY_Up]: St.DirectionType.UP,
                 [Clutter.KEY_Down]: St.DirectionType.DOWN};
             if (key in directions && this.contains(global.stage.key_focus)) {
-                this.row.navigate_focus(global.stage.key_focus, directions[key], true);
+                const items = this._side ? this._content : this.row;
+                items.navigate_focus(global.stage.key_focus, directions[key], true);
                 return Clutter.EVENT_STOP;
             }
             if (event.get_key_symbol() !== Clutter.KEY_Menu || this._appAt(global.stage.key_focus))
@@ -2100,7 +2130,7 @@ class Taskbar extends St.Widget {
             // Seed the translation before the row can be allocated or painted.
             const lead = Math.floor(this._rowLead(alignmentFrom.length));
             const {x, y, width} = this._restingRect;
-            const start = this._side ? y + this._contentInset + lead : x + (alignmentFrom.rtl ? width - lead : lead);
+            const start = this._side ? y + lead : x + (alignmentFrom.rtl ? width - lead : lead);
             this._setAlignmentOffset(alignmentFrom.start - start);
         }
         Main.layoutManager.addChrome(this, {affectsStruts: this._alwaysShow,
@@ -2178,17 +2208,6 @@ class Taskbar extends St.Widget {
         });
     }
 
-    _panelContentInset() {
-        const actor = topBarActor(this.monitorIndex);
-        if (!actor?.visible || !actor.get_stage())
-            return 0;
-        const panel = topBarRect(this.monitorIndex);
-        const monitor = this._monitor;
-        return panel.x < monitor.x + monitor.width &&
-            panel.x + panel.width > monitor.x && panel.y >= monitor.y && panel.y < monitor.y + monitor.height
-            ? Math.max(0, panel.y + panel.height - monitor.y) : 0;
-    }
-
     syncTileFillets(rects, radius) {
         const fillets = this._tileFillets ??= new Map();
         for (const [key, actor] of fillets) {
@@ -2226,28 +2245,9 @@ class Taskbar extends St.Widget {
         }
     }
 
-    _syncContentInset() {
-        // A fullscreen clone paints this same rail. Keep its row in place
-        // while stock has temporarily hidden the panel.
-        if (this._monitor.inFullscreen && global.window_group.visible)
-            return;
-        const inset = this._panelContentInset();
-        if (inset === this._contentInset)
-            return;
-        this._contentInset = inset;
-        this._syncContentStyle();
-        this.feature.queueApps();
-    }
-
     _syncContentStyle() {
-        if (this._side) {
-            const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-            const inset = this._contentInset / scale + (this._centered ? 0 : TASKBAR_START_INSET);
-            this._content.set_style(`margin-top: ${inset}px;`);
-        } else {
-            const edge = this.get_text_direction() === Clutter.TextDirection.RTL ? 'right' : 'left';
-            this._content.set_style(`margin-${edge}: ${TASKBAR_START_INSET}px;`);
-        }
+        const edge = this.get_text_direction() === Clutter.TextDirection.RTL ? 'right' : 'left';
+        this._content.set_style(`margin-${edge}: ${TASKBAR_START_INSET}px;`);
     }
 
     vfunc_allocate(box) {
@@ -2258,27 +2258,18 @@ class Taskbar extends St.Widget {
     }
 
     vfunc_pick(context) {
-        const inset = this._side ? this._contentInset : 0;
         const allocation = this.allocation;
-        const box = new Clutter.ActorBox({x1: 0, y1: inset,
+        const box = new Clutter.ActorBox({x1: 0, y1: 0,
             x2: allocation.get_width(), y2: allocation.get_height()});
-        // The side rail sits above the panel, so leave the top corner out of every rail pick.
         if (this.should_pick(context))
             this.pick_box(context, box);
-        if (inset > 0)
-            context.push_clip(box);
-        try {
-            // Clutter's default vfunc visits children only when it is not overridden.
-            for (let child = this.get_first_child(); child; child = child.get_next_sibling())
-                child.pick(context);
-            this._pickEdgeTargets(context, inset);
-        } finally {
-            if (inset > 0)
-                context.pop_clip();
-        }
+        // Clutter's default vfunc visits children only when it is not overridden.
+        for (let child = this.get_first_child(); child; child = child.get_next_sibling())
+            child.pick(context);
+        this._pickEdgeTargets(context);
     }
 
-    _pickEdgeTargets(context, inset) {
+    _pickEdgeTargets(context) {
         if (!this.row?.mapped || !this.has_allocation())
             return;
 
@@ -2288,7 +2279,10 @@ class Taskbar extends St.Widget {
         const origin = new Graphene.Point3D();
         const corner = new Graphene.Point3D();
         const targets = [];
-        for (let slot = this.row.get_first_child(); slot; slot = slot.get_next_sibling()) {
+        const slots = this.row.get_children();
+        if (this._side)
+            slots.unshift(this.launcher);
+        for (const slot of slots) {
             const target = slot === this.launcher ? slot : slot.child;
             if (slot !== this.launcher && slot !== this.phoneSlot && slot !== this._overflowSlot &&
                 (!(target instanceof TaskbarAppButton) || target._slot !== slot))
@@ -2312,15 +2306,18 @@ class Taskbar extends St.Widget {
             }
             targets.push({target, start, end, slotStart, slotEnd});
         }
-        if (!targets.length)
-            return;
-
-        let leadEdge = null;
-        if (!this._centered) {
-            const rtl = !this._side && this.row.get_text_direction() === Clutter.TextDirection.RTL;
-            leadEdge = rtl ? this.allocation.get_width() : inset;
-        }
         const thickness = BAR_HEIGHT * St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        if (this._side && this._centered && targets[0]?.target === this.launcher) {
+            // Leave the empty rail between the launcher and the group pickable as background.
+            this._pickTargetZones(context, [targets.shift()], axis, thickness, 0);
+        }
+        const rtl = !this._side && this.row.get_text_direction() === Clutter.TextDirection.RTL;
+        const leadEdge = this._centered ? null : rtl ? this.allocation.get_width() : 0;
+        if (targets.length)
+            this._pickTargetZones(context, targets, axis, thickness, leadEdge);
+    }
+
+    _pickTargetZones(context, targets, axis, thickness, leadEdge) {
         const zones = edgeHitZones(targets, thickness, leadEdge);
         const box = new Clutter.ActorBox({x1: 0, y1: 0, x2: thickness, y2: thickness});
         const startField = `${axis}1`, endField = `${axis}2`;
@@ -2478,8 +2475,15 @@ class Taskbar extends St.Widget {
         }
         const pull = distance + this._pullOffset;
         const translation = max * pull / (pull + max) * (this._edgeName === 'left' ? -1 : 1);
+        this._setPullTranslation(translation);
+    }
+
+    _setPullTranslation(translation) {
         this._background[this._stashTranslation] = translation;
         this.row[this._stashTranslation] = translation;
+        // A side launcher sits outside the row (Rev 9), so it follows the pull itself.
+        if (this._side)
+            this.launcher[this._stashTranslation] = translation;
     }
 
     releasePull() {
@@ -2497,8 +2501,7 @@ class Taskbar extends St.Widget {
         this._pullTimeline = timeline;
         timeline.connectObject('new-frame', (_timeline, elapsed) => {
             const translation = from * (1 - spring(scaleStiffness(380), 0.9, elapsed / 1000)[0]);
-            this._background[this._stashTranslation] = translation;
-            this.row[this._stashTranslation] = translation;
+            this._setPullTranslation(translation);
         }, 'completed', () => this._finishPull(), this);
         timeline.start();
     }
@@ -2515,8 +2518,7 @@ class Taskbar extends St.Widget {
     _finishPull() {
         this._stopPull();
         this._pullOffset = 0;
-        this._background[this._stashTranslation] = 0;
-        this.row[this._stashTranslation] = 0;
+        this._setPullTranslation(0);
     }
 
     _appAt(actor) {
@@ -2774,10 +2776,21 @@ class Taskbar extends St.Widget {
         stopNotificationGlow(this._phoneGlow);
     }
 
+    _sideLauncherLead() {
+        return TASKBAR_START_INSET * St.ThemeContext.get_for_stage(global.stage).scale_factor;
+    }
+
     _rowLead(rowLength) {
-        // Measure from the content's start in the row's layout direction.
+        // Side rows contain the group after the fixed launcher. Bottom rows
+        // include the launcher and measure from the text direction's start.
+        // A rebuild seeds the slide from this geometry before adding chrome.
+        if (this._side) {
+            const launcherEnd = this._sideLauncherLead() + this._launcherSlotLength;
+            return this._centered
+                ? Math.max(launcherEnd, Math.round((this._restingRect.height - rowLength) / 2)) : launcherEnd;
+        }
         if (this._centered)
-            return (this[this._length] - this._contentInset - rowLength) / 2;
+            return (this._restingRect.width - rowLength) / 2;
         return TASKBAR_START_INSET * St.ThemeContext.get_for_stage(global.stage).scale_factor;
     }
 
@@ -2786,12 +2799,12 @@ class Taskbar extends St.Widget {
             return 0;
         dividerWidth ??= this._dividerWidth(this._dropReserve);
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-        const area = Main.layoutManager.getWorkAreaForMonitor(this.monitorIndex);
-        const lead = this._centered ? 0 : TASKBAR_START_INSET;
-        const length = this._side ? Math.min(this.height - this._contentInset, area.height)
-            : Math.min(this._monitor.width, area.width);
-        const reserved = lead + (this._side ? 73 : ROW_START) + (this.phoneSlot.visible ? 64 : 0) + dividerWidth;
-        return length - reserved * scale;
+        const lead = this._side || !this._centered ? TASKBAR_START_INSET : 0;
+        const length = this._side ? this._restingRect.height
+            : Math.min(this._monitor.width, Main.layoutManager.getWorkAreaForMonitor(this.monitorIndex).width);
+        const fixedSlots = this._side ? this._launcherSlotLength + SIDE_LAUNCHER_MARGIN * scale : ROW_START * scale;
+        const reserved = lead + (this.phoneSlot.visible ? 64 : 0) + dividerWidth;
+        return length - fixedSlots - reserved * scale;
     }
 
     _rowCapacity(dividerWidth) {
@@ -2805,15 +2818,20 @@ class Taskbar extends St.Widget {
         return this._rowBudget(this._dividerWidth(0));
     }
 
+    syncShieldStacking() {
+        this._syncStacking(this);
+        if (this._edge)
+            this._syncStacking(this._edge);
+    }
+
     _syncStacking(actor) {
-        if (this._side) {
+        if (this._side && Main.sessionMode.currentMode === 'user') {
             const {panelBox, screenShieldGroup: shield} = Main.layoutManager;
             const topBar = topBarActor(this.monitorIndex) ?? panelBox;
             // Keep the full-height rail above its panel and below the shield.
             const children = Main.uiGroup.get_children();
-            if (children.indexOf(shield) < children.indexOf(topBar)) {
-                if (!this.feature._raisedShield)
-                    this.feature._shieldSibling = shield.get_previous_sibling();
+            const shieldIndex = children.indexOf(shield);
+            if (shieldIndex < children.indexOf(topBar)) {
                 this.feature._raisedShield = true;
                 Main.uiGroup.set_child_above_sibling(shield, topBar);
             }
@@ -3916,8 +3934,8 @@ class Taskbar extends St.Widget {
                 const [, slotHeight] = slot.get_preferred_height(-1);
                 if (slot === button._slot) {
                     const x = this._restingRect.x + this._content.translation_x + Math.floor((this.width - width) / 2);
-                    const y = this._restingRect.y + this._content.translation_y + this._contentInset +
-                        Math.floor(this._rowLead(rowHeight)) + offset + Math.floor((slotHeight - height) / 2);
+                    const y = this._restingRect.y + this._content.translation_y + this._rowLead(rowHeight) +
+                        offset + Math.floor((slotHeight - height) / 2);
                     return plate ? {x: x + Math.floor((width - size) / 2), y: y + inset, width: size, height: size}
                         : {x, y, width, height};
                 }
@@ -4035,8 +4053,7 @@ class Taskbar extends St.Widget {
         const rtl = !this._side && this.get_text_direction() === Clutter.TextDirection.RTL;
         if (rtl)
             x = this.width - x;
-        const inset = this._side ? this._contentInset : 0;
-        let offset = inset + this._rowLead(rowWidth) +
+        let offset = this._rowLead(rowWidth) +
             (rtl ? -1 : 1) *
             (this.row[this._rowTranslation] - (this._alignmentOffset ?? 0) + this._content[this._rowTranslation]);
         const spans = new Map();
@@ -4438,7 +4455,6 @@ export class TaskbarFeature {
         this._panelInsetStyles = new Map();
         settingsWindowTitle = this._extension.metadata.name;
         this._prefsWindows = new Map();
-        this._panelHeight = null;
         this._panelInsetId = 0;
         this._raisedShield = false;
         for (const actor of [Main.panel, Main.panel._leftBox, Main.panel._rightBox])
@@ -4644,8 +4660,6 @@ export class TaskbarFeature {
             }
         };
         const rebuild = () => queueRebuild(null);
-        Main.layoutManager.panelBox.connectObject('notify::height', () => this.queuePanelInset(),
-            'notify::visible', () => this.queuePanelInset(), this);
         this._syncEdgeClass();
         this._settings.connectObject('changed::taskbar-always-show', rebuild,
             'changed::taskbar-window-titles', () => {
@@ -5074,6 +5088,9 @@ export class TaskbarFeature {
         if (expanded)
             this._extension?._features.get('phone')?.close(false);
         this._launcherExpanded = Boolean(expanded);
+        if (this._launcherExpanded && [this._tooltipButton, this._tooltipShownButton]
+            .some(button => button && button === button._bar.launcher))
+            this.hideTooltip();
         for (const bar of this._bars ?? [])
             bar.launcher.checked = this._launcherExpanded;
         this.syncVisibility();
@@ -5150,6 +5167,11 @@ export class TaskbarFeature {
         return bar ? new Mtk.Rectangle(bar._restingRect) : null;
     }
 
+    getSideRowStart(monitorIndex) {
+        const bar = this._enabled && this._bars.find(candidate => candidate.monitorIndex === monitorIndex);
+        return bar?._side ? bar._restingRect.y + bar._sideLauncherLead() : null;
+    }
+
     // Observe visibility/translation/allocation without affecting autohide. Bars
     // are direct children of uiGroup, so their stored allocations use stage coordinates.
     getBarActor(monitorIndex) {
@@ -5175,14 +5197,18 @@ export class TaskbarFeature {
             return;
         this.interactive = interactive;
         if (!interactive) {
+            this._restoreBarStacking();
             this._cancelDrags();
             this.hideTooltip();
             this.closeMenus();
         }
         // layout.js:869-872 and _updateRegions(): visibility never removes struts.
         // Keep geometry and chrome registration untouched; the shield covers the bars.
-        for (const bar of this._bars)
+        for (const bar of this._bars) {
+            bar.syncShieldStacking();
             bar.setInteractive(interactive);
+        }
+        this._drawer()?.syncStacking();
         if (interactive)
             this.queueApps();
     }
@@ -5287,18 +5313,20 @@ export class TaskbarFeature {
     }
 
     _restoreBarStacking() {
-        if (!this._raisedShield)
-            return;
-        // The remembered neighbor can be destroyed first (session shutdown disposes chrome);
-        // children() never lists a disposed actor, so this test doesn't touch it.
-        const shield = Main.layoutManager.screenShieldGroup;
-        const sibling = this._shieldSibling;
-        if (sibling && Main.uiGroup.get_children().includes(sibling))
-            Main.uiGroup.set_child_above_sibling(shield, sibling);
-        else if (Main.layoutManager.panelBox.get_parent() === Main.uiGroup)
-            Main.uiGroup.set_child_below_sibling(shield, Main.layoutManager.panelBox);
+        // Back to stock's place, directly below the panel box. Don't restore next to a
+        // neighbor remembered at raise time: the drawer and other below-shield actors
+        // restack under the raised shield, above the panel box, so that neighbor moves
+        // with it and the shield would stay above the top bar on the lock screen.
+        // Test the actual order, not only our flag, so a shield left above the panel
+        // (by an older restore or another actor) is repaired too.
+        // Callers re-sync the bars and the drawer below the shield afterwards.
         this._raisedShield = false;
-        this._shieldSibling = null;
+        const {panelBox, screenShieldGroup: shield} = Main.layoutManager;
+        if (panelBox.get_parent() !== Main.uiGroup || shield.get_parent() !== Main.uiGroup)
+            return;
+        const children = Main.uiGroup.get_children();
+        if (children.indexOf(shield) > children.indexOf(panelBox))
+            Main.uiGroup.set_child_below_sibling(shield, panelBox);
     }
 
     queuePanelInset() {
@@ -5308,33 +5336,15 @@ export class TaskbarFeature {
         // that dispatch, and never size actors from allocation notifications.
         this._panelInsetId = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
             this._panelInsetId = 0;
-            this._syncPanelInset(true);
+            this._syncPanelInset();
             return GLib.SOURCE_REMOVE;
         });
     }
 
-    _syncPanelInset(checkHeight = false) {
-        const {panelBox, primaryIndex, primaryMonitor} = Main.layoutManager;
-        const fullscreenBars = this._enabled ? this._extension._features.get('fullscreen-bar-slide') : null;
-        const sliding = fullscreenBars?.isSliding(primaryIndex);
-        // Stock can notify height while hiding or reallocating the panel for fullscreen.
-        // Compare against the last visible height once the slide has finished.
-        if (this._enabled && (checkHeight || this._rebuilding) && primaryMonitor && panelBox.visible &&
-            !sliding && !(primaryMonitor.inFullscreen && global.window_group.visible) && panelBox.get_stage()) {
-            const {height} = panelBox;
-            const changed = this._panelHeight !== null && height !== this._panelHeight;
-            this._panelHeight = height;
-            if (changed && !this._rebuilding) {
-                this._rebuild();
-                return;
-            }
-        }
+    _syncPanelInset() {
+        const {primaryIndex} = Main.layoutManager;
         const sideBars = this._enabled && Main.sessionMode.currentMode === 'user'
             ? this._bars.filter(item => item._side) : [];
-        for (const sideBar of sideBars) {
-            if (!fullscreenBars?.isSliding(sideBar.monitorIndex))
-                sideBar._syncContentInset();
-        }
         this._extension._features.get('secondary-top-bar')?.syncTaskbarInsets(sideBars);
         const bar = sideBars.find(item => item.monitorIndex === primaryIndex);
         const targets = new Map();
@@ -5867,6 +5877,8 @@ export class TaskbarFeature {
     }
 
     _blocksTooltip(button) {
+        if (this._launcherExpanded && button === button._bar.launcher)
+            return true;
         if (this._extension._features.get('phone')?.panelOpen)
             return true;
         return this._bars.some(bar => bar.menuOpen &&
@@ -6047,7 +6059,6 @@ export class TaskbarFeature {
         global.display.disconnectObject(this);
         this._clearIconGeometry();
         Main.layoutManager.disconnectObject(this);
-        Main.layoutManager.panelBox.disconnectObject(this);
         Main.sessionMode.disconnectObject(this);
         Main.overview.disconnectObject(this);
         this._controls._stateAdjustment.disconnectObject(this);
