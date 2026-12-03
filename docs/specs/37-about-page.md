@@ -296,3 +296,10 @@ a version name, a git tag (Claude adds it after the merge; not part of this comm
   No product change. The `Beta` pills stay.
 - Git tag `v1.0-beta4.2.1` on the stable commit that carries this change; GitHub release "Andromeda 1.0 Beta 4.2.1".
 - **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 4.2.1`.
+
+## *Rev 17* 1.0 Beta 4.2.2 (user request 2026-12-03)
+
+- **metadata.json:** `"version": 15`, `"version-name": "1.0 Beta 4.2.2"`: 20 Rev 11 (wallpapers whose color falls in the
+  yellow-green hue range no longer paint light windows, the taskbar and other light surfaces bright yellow). The `Beta` pills stay.
+- Git tag `v1.0-beta4.2.2` on the stable commit that carries this change; GitHub release "Andromeda 1.0 Beta 4.2.2".
+- **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 4.2.2`.

@@ -543,3 +543,24 @@ it again. St queues a stage-wide style invalidation for every `icon-theme-change
   so the GTK icon-theme alias round trip still restyles the Shell twice. A wallpaper apply costs at most 4 full-Shell
   restyles (was ~7): at most 2 for the stylesheet and the icon refresh, plus 2 from the alias round trip. The probe check
   `perf: one wallpaper apply restyles the Shell at most four times` enforces 4 in total and 2 before the alias.
+
+## Rev 11 (2026-12-03): yellow wallpapers no longer paint the light page bright yellow
+
+With the coast wallpaper (seed `#767a30`, HCT hue 114) every light GTK page, the taskbar and other
+surfaceBright fills came out `#ffffd3` (chroma 18.5) instead of a near-white neutral. The 2025 color
+spec puts light `surface`/`surfaceBright` at tone 99 for yellow hues (`Hct.isYellow`: 105 <= hue < 125).
+At tone 99 `Hct.from()` fails to solve for those hues and falls back to the most chromatic in-gamut
+color, whatever chroma was asked for. `TonalPalette.tone()` already special-cases yellow at 99 (average
+of tones 98 and 100), but `ColorCalculationDelegateImpl2025.getHct()` in the vendored
+`lib/material-color-utilities/dynamiccolor/dynamic_color.js` calls `Hct.from()` directly and skips it.
+
+- For tone 99 with `Hct.isYellow(hue)`, `getHct()` builds `TonalPalette.fromHueAndChroma(hue, chroma)` (chroma already multiplied by
+  `chromaMultiplier`) and returns `Hct.fromInt(palette.tone(99))`; every other role keeps `Hct.from()`, so the yellow-99 case applies to
+  every role. Mark the change with a one-line `// Andromeda:` comment (vendored file).
+- Expected for seed `#767a30`, light, standard style + contrast: `surfaceBright` and `surface` are within
+  6 HCT chroma of the multiplied neutral chroma (no longer 18.5); about `#fefcf3`. Non-yellow seeds are
+  unchanged (`#3a6ea5` light `surfaceBright` stays `#f9f9fe`).
+- Unit test in `tools/dynamic-color-test.js`: for seeds `#767a30` and one more yellow-hue seed, light
+  `surfaceBright` and `surface` chroma < 10; `#3a6ea5` light `surfaceBright` equals `#f9f9fe`.
+- The new generator output changes the palette cache id, so the cache regenerates on the next apply.
+  If the cache id does not cover the vendored library, bump whatever generator version input it uses.

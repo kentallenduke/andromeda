@@ -403,6 +403,20 @@ for (const isDark of [false, true]) {
         }
     }
 }
+
+{
+    const {Hct, hexFromArgb} = deps;
+    for (const seed of [0xff767a30, 0xff808530]) {
+        const {roles} = buildScheme(seed, false, 'standard', 'standard');
+        for (const role of ['surfaceBright', 'surface']) {
+            const {chroma} = Hct.fromInt(roles[role]);
+            assert(chroma < 10, `${hexFromArgb(seed)} light ${role} has chroma below 10 (got ${chroma})`);
+        }
+    }
+    const {roles} = buildScheme(0xff3a6ea5, false, 'standard', 'standard');
+    assert(hexFromArgb(roles.surfaceBright) === '#f9f9fe', '#3a6ea5 light surfaceBright stays #f9f9fe');
+}
+
 function assertRemovalPlanFocus(css, color) {
     const sheet = rules(css.replace(/:focus\b/g, '.test-focus'));
     const dialog = actor('modal-dialog andromeda-dialog andromeda-app-uninstall');
