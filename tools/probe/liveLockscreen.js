@@ -150,14 +150,18 @@ export async function liveLockscreenProbe(ext, check, {featureReady, poll, probe
         shield.deactivate(false);
         check('live-lockscreen: only the stage-parented window remains and unlock takes the home path',
             animation._run?.home === true);
-        const shelfHasApp = () => feature('taskbar')._bars.some(bar => bar.buttons.has(app.get_id()));
         check('live-lockscreen: unlock shelf excludes the player',
-            !feature('taskbar').unlockItems().some(button => button.app === app));
+            !feature('taskbar').unlockItems().some(button => button.app?.get_id() === app.get_id()));
         await until('unlock complete', unlocked);
         await featureReady(ext, 'taskbar');
         await until('taskbar app sync', () => feature('taskbar').interactive && !feature('taskbar')._pending);
+        // The tracker can re-track the window into a new window-backed app with the same id, which
+        // leaves the app captured at map stopped; ask for the window's app now.
+        const current = Shell.WindowTracker.get_default().get_window_app(window);
         check('live-lockscreen: taskbar sync excludes the still-running player',
-            app.get_windows().includes(window) && !shelfHasApp());
+            !!window.get_compositor_private() && !!current?.get_windows().includes(window) &&
+            !feature('taskbar')._bars.some(bar => bar.buttons.has(current.get_id())),
+            `app=${current?.get_id()} state=${current?.state}`, true);
         const parent = actor.get_parent();
         check('live-lockscreen: player actor stays hidden after returning to the window group',
             parent === global.window_group && actor.opacity === 0 && !actor.visible,

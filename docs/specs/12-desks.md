@@ -525,7 +525,7 @@ that work, so the first open jumps 0 -> 0.77 and later opens have a 50-80 ms fra
 the motion starts (0.08 -> 0.48). `desks._windows._syncOpacity` runs ~100x per transition
 (~40 ms), `cardGeometry`/`getWorkAreaForMonitor` 200-500x.
 Targets (same probe): every frame of the open motion within 2x the median frame time
-(no jump > 0.15 in progress between consecutive frames), motion starts at its first value
+(no jump > 0.15 in progress between consecutive frames; replaced by Rev 63), motion starts at its first value
 (no skipped head), sync `show()` cost of our code < 15 ms, per-transition calls coalesced to at
 most one per frame. Close stays as is (its 200 ms teardown frame comes after the motion).
 
@@ -2395,3 +2395,17 @@ ring and the cards do), so their clip costs next to nothing there.
   the desks step: settled at the window picker with 2 desks, all clips enabled, switch desks by activating the other desk
   (and back): on every sampled frame of the switch every thumbnail clip is enabled and every window clip is disabled;
   all clips are enabled within 1 s of rest.
+
+## *Rev 63* Overview open smoothness check measures skipped frames (sweep follow-up 2026-12-02)
+The probe check `perf: open N no progress jump > 0.15` failed in every lane (max 0.16-0.17) since
+Rev 46 cut the open from 450 to 380 ms. No frame is skipped: the s1667 warm open samples
+0.02, 0.11, 0.28, 0.44, 0.54, 0.63, 0.70, 0.75, 0.80, which is the STANDARD curve (0.2, 0, 0, 1)
+over 380 ms at exact 16.67 ms steps. One 60 Hz frame of that curve moves up to 0.172 (0.147 at
+450 ms), so the 0.15 bound could no longer pass. Fable agreed to replace it (no product change).
+- New check `perf: open N no skipped timeline frame` (warm opens 1-4; open 0 only logs): the
+  overview state transition's timeline steps (`get_delta()` in each `new-frame` after the first; the
+  elapsed difference would hide a skipped last frame, since Clutter caps it at the duration) are each at most
+  1.5 output periods (25 ms at 60 Hz), and progress never goes backwards. Payload: `maxStep`,
+  `stepLimit`, `maxJump`, frames. A skipped frame is a 2-period step (33 ms); a fixed progress
+  bound would only see one on the curve's steep first ~60 ms and needs retuning on any retime.
+- If a lane shows 20-25 ms steps without a skipped frame, raise the factor to 1.75 (29 ms).

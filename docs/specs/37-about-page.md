@@ -287,3 +287,12 @@ a version name, a git tag (Claude adds it after the merge; not part of this comm
   The `Beta` pills stay.
 - Git tag `v1.0-beta4.2` on the stable commit that carries this change.
 - **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 4.2`.
+
+## *Rev 16* 1.0 Beta 4.2.1 (user request 2026-12-02)
+
+- **metadata.json:** `"version": 14`, `"version-name": "1.0 Beta 4.2.1"`: the 4.2 sweep follow-ups, all in the probe (12 Rev 63
+  overview open checks skipped timeline frames instead of a 0.15 progress bound; drawer menu reveal wait; QS details settle;
+  live lock screen app lookup; two-monitor session-exit and banner checks; themed icon mask timing; wallpaper heartbeat after GC).
+  No product change. The `Beta` pills stay.
+- Git tag `v1.0-beta4.2.1` on the stable commit that carries this change; GitHub release "Andromeda 1.0 Beta 4.2.1".
+- **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 4.2.1`.

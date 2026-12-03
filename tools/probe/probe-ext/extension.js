@@ -10870,7 +10870,8 @@ async function notificationBanners(ext, check) {
         return;
     }
     const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
-    const restoreScale = await probeScale(check, requested);
+    // A lane with secondaryTopBar has a second output; configure both rather than skip.
+    const restoreScale = await probeScale(check, requested, true);
     try {
         // Let the scale change's dynamic color apply and greeter export finish before measuring.
         await ext.stateObj._features.get('dynamic-color')?.whenIdle();
@@ -17510,6 +17511,24 @@ async function sessionExit(ext, check) {
         const reopened = dialog.open();
         check('session-exit: repeated open stays silent',
             reopened && sounds.length === soundCount, {reopened, before: soundCount, sounds});
+        // The feature toggles above restart the status bar: a secondary monitor's scrim joins the
+        // background group one idle after the bar, and wallpaper sampling may fade a scrim later.
+        // Snapshot only once the wallpaper actors are unchanged and still for 500 ms.
+        await featureReady(ext);
+        let signature = null;
+        let since = 0;
+        check('session-exit: wallpaper actors settled before the snapshot', await poll(() => {
+            const actors = backgrounds();
+            const now = actors.map(actor => `${actor}:${actor.opacity}`).join();
+            const time = GLib.get_monotonic_time();
+            if (now !== signature || ext.stateObj._features.get('status-bar')?._wallpaperId ||
+                actors.some(actor => actor.get_transition?.('opacity'))) {
+                signature = now;
+                since = time;
+                return false;
+            }
+            return time - since >= 500000;
+        }, 4000));
         snapshot();
         await prepareTimedWindow();
         signals = [];
@@ -20876,7 +20895,6 @@ async function themedIcons(ext, check) {
         extras.push(drawerDrag);
         await poll(() => false, 500);
         check('themed-icons: drawer drag keeps a normal plate', !drawerDrag._themable && normal(drawerDrag));
-        const mask = barView(webId)._glyphResult.mask;
         settings.set_boolean('dynamic-color-enabled', false);
         await featureReady(ext);
         // 46: with dynamic color off the shell follows Main.getStyleVariant(), which is dark for
@@ -20918,6 +20936,9 @@ async function themedIcons(ext, check) {
         }
         const textures = original.map(view => ({view, glyph: view._glyph, mask: view._glyphResult.mask,
             color: view._glyphColor, content: view._glyph.content}));
+        // Capture the generated mask here: the dynamic color and scheme changes above may legitimately
+        // regenerate the web app glyph (it failed at 1.667 since 11-30); only the palette change must keep it.
+        const mask = generated._glyphResult.mask;
         palette._seed = seed === 0xff0000ff ? 0xffff0000 : 0xff0000ff;
         palette._queueApply();
         await palette.whenIdle();
@@ -27749,7 +27770,8 @@ async function overviewPerf(ext, check) {
                     const disabledAtStart = clips.disabled();
                     transition = controls._stateAdjustment.get_transition('value');
                     if (transition)
-                        tickId = transition.connect('new-frame', (_timeline, elapsed) => ticks.push({elapsed, p: controls._stateAdjustment.value}));
+                        tickId = transition.connect('new-frame', (timeline, elapsed) => ticks.push({elapsed,
+                            delta: timeline.get_delta(), p: controls._stateAdjustment.value}));
                     await waitForCheck(`perf: ${opening ? 'shown' : 'hidden'} ${run}`, () => !Main.overview.animationInProgress &&
                         Main.overview.visible === opening, check, () => ({}), 15000);
                     check(`desks rev10: perf ${opening ? 'open' : 'close'} ${run} disables clips synchronously`, disabledAtStart);
@@ -27801,12 +27823,20 @@ async function overviewPerf(ext, check) {
                             sample.held && sample.p === 0 && sample.thumbnails[0] && sample.thumbnails[1] > 0 && sample.thumbnails[2] === 1));
                         // The session's first open is cold (shaders, JIT, caches) and can miss one early frame;
                         // like the 60 ms gap check, it only reports. Warm opens must stay smooth.
-                        const smooth = jumps.every(jump => jump >= -0.000001 && jump <= 0.15);
+                        // A skipped frame shows as a timeline step of two output periods. A fixed progress
+                        // bound can't see it: one 60 Hz frame of the 380 ms STANDARD curve is already 0.172.
+                        // The delta, not the elapsed difference: Clutter caps the last elapsed at the duration.
+                        const steps = ticks.slice(1).map(tick => tick.delta);
+                        const maxStep = Math.max(0, ...steps);
+                        const stepLimit = 1.5 * outputPeriodMs();
+                        const smooth = jumps.every(jump => jump >= -0.000001) && maxStep <= stepLimit;
+                        const payload = {maxStep, stepLimit, maxJump: Math.max(0, ...jumps), frames: rel,
+                            gcPacing: gcPacingCounters(ext)};
                         if (run > 0)
-                            check(`perf: open ${run} no progress jump > 0.15`, smooth,
-                                {maxJump: Math.max(0, ...jumps), frames: rel, gcPacing: gcPacingCounters(ext)});
+                            check(`perf: open ${run} no skipped timeline frame`, smooth, payload);
                         else
-                            log(`perf: open 0 (cold) progress jump <= 0.15: max=${Math.max(0, ...jumps).toFixed(3)} target=${smooth ? 'met' : 'missed'}`);
+                            log(`perf: open 0 (cold) no skipped timeline frame: maxStep=${maxStep}ms ` +
+                                `limit=${stepLimit.toFixed(1)}ms target=${smooth ? 'met' : 'missed'}`);
                         // Endpoints survive a close. Each open must use the geometry paths, but
                         // a cache hit needs no computation. Every miss still counts by monitor.
                         const missing = [...geometry.keys(), opacitySync].filter(key => !observed.has(key));
@@ -33435,16 +33465,25 @@ async function probeScale(check, requested = Number(GLib.getenv('PROBE_SCALE') |
             const configProperties = properties['layout-mode'] ? {'layout-mode': properties['layout-mode']} : {};
             const apply = (configSerial, rows) => displayConfigCall('ApplyMonitorsConfig',
                 new GLib.Variant('(uua(iiduba(ssa{sv}))a{sv})', [configSerial, 1, rows, configProperties]));
+            const restore = async () => {
+                const [latest] = await displayConfigCall('GetCurrentState');
+                await apply(latest, original);
+            };
             await apply(serial, target);
-            const [, , applied] = await displayConfigCall('GetCurrentState');
+            let applied;
+            try {
+                [, , applied] = await displayConfigCall('GetCurrentState');
+            } catch (error) {
+                // Never leave later steps on the test layout.
+                await restore().catch(restoreError => log(`scale: restoring layout failed: ${restoreError.message}`));
+                throw error;
+            }
             check(`scale: all monitors configured near ${requested}`, applied.length === target.length &&
                 applied.every((row, i) => Math.abs(row[2] - target[i][2]) < 0.001), applied.map(row => row.slice(0, 5)));
             log(`scale: requested=${requested} applied=${JSON.stringify(applied.map(row => row[2]))} ` +
                 `UI=${St.ThemeContext.get_for_stage(global.stage).scale_factor} stage=${global.stage.width}x${global.stage.height}`);
-            return async () => {
-                const [latest] = await displayConfigCall('GetCurrentState');
-                await apply(latest, original);
-            };
+            restore.scale = (applied.find(row => row[4]) ?? applied[0])[2];
+            return restore;
         }
         log('scale: SKIP scale configuration for a custom multi-monitor session');
         return null;
@@ -34976,6 +35015,7 @@ async function appDrawerMenus(ext, feature, check, key, pointer, keyboard) {
     const {compareApps} = await import(`file://${ext.path}/features/appDrawer.js`);
     const {TaskbarAppMenu} = await import(`file://${ext.path}/features/taskbar.js`);
     const {reconcile} = await import(`file://${ext.path}/lib/drawerLayout.js`);
+    const {getShadeReveal} = await import(`file://${ext.path}/lib/shadeReveal.js`);
     const names = ['Files', 'File Shredder', 'File Roller', 'Eyedropper', 'Eye of GNOME', 'toolBLEx', 'mpv'];
     const apps = names.map((name, i) => ({get_name: () => name, get_id: () => `fixture-${i}`,
         get_app_info: () => ({get_keywords: () => [], get_generic_name: () => ''})}));
@@ -35031,6 +35071,11 @@ async function appDrawerMenus(ext, feature, check, key, pointer, keyboard) {
         // would leave every item dead, so it must lift, and clicks wait for it.
         check('drawer rev12: menu accepts clicks once opened', await poll(() =>
             !source._menu._boxPointer._muteInput.enabled, 2000));
+        // The mute lifts before the menu reveal has painted: at 1.667 the items were still at half
+        // scale and opacity 0 for ~100 ms, so a click aimed at an item's rect landed on the row
+        // above it once the menu grew. Aim only at the settled layout.
+        check('drawer rev12: menu reveal settled before clicks', await poll(() =>
+            !getShadeReveal(source._menu)?.running && source._menu._boxPointer.opacity === 255, 2000));
     };
     button.popupMenu(); // A real secondary click lands on the probe's cover pane.
     await opened(button);
@@ -48706,11 +48751,15 @@ async function qsDetailsWalk(ext, qs, find, walk, check, callbackTiming) {
         const toggleLogStart = shellLogOffset();
         let timing;
         await toggle(name, item.menu, async () => {
+            const details = () => ext.stateObj._features.get('quick-settings')._details;
+            // toggle() waits a fixed 800 ms after open; with slow frames at 1.667 the page's
+            // 500 ms open fade can still be running then. Time the close from a settled page.
+            await poll(() => details()?._collapsed && !details().transitioning &&
+                !details()._transitionDoneId, 2000);
             // Collect the walk's garbage and paint once, so an automatic GC from its
             // rebuilds isn't charged to this fade (probe fixes G pattern).
             await prepareTimedWindow();
-            timing = await gridRestoreTiming(item.menu, qs._grid,
-                () => ext.stateObj._features.get('quick-settings')._details, callbackTiming);
+            timing = await gridRestoreTiming(item.menu, qs._grid, details, callbackTiming);
         });
         check(`${name}: no stage-view allocation warnings`,
             stageViewWarningsSince(toggleLogStart).length === 0, stageViewWarningsSince(toggleLogStart));
