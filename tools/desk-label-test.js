@@ -54,6 +54,7 @@ class TestSheet {
     constructor(_feature, _row, menu) { capturedMenu = menu; this.viewport = {}; }
     update() {}
     focusCard() {}
+    editKey() { return Clutter.EVENT_PROPAGATE; }
     destroy() { this.destroyed = true; }
 }
 class Widget {
@@ -95,14 +96,22 @@ class Widget {
     }
     add_style_pseudo_class(name) { (this.pseudos ??= new Set()).add(name); }
     remove_style_pseudo_class(name) { this.pseudos?.delete(name); }
-    hide() {}
+    get_parent() { return this.parent ?? null; }
+    hide() { this.visible = false; }
+    show() { this.visible = true; }
     destroy() { this.destroyed = true; }
 }
 class Settings extends Widget {
     constructor(value = true) { super(); this.value = value; }
-    get_boolean() { return this.value; }
-    setBoolean(key, value) {
-        this.value = value;
+    values = new Map([['desk-switcher-placement', 'top-bar']]);
+    get_boolean(key) { return this.values.get(key) ?? this.value; }
+    get_string(key) { return this.values.get(key) ?? ''; }
+    get_user_value(key) {
+        return this.values.has(key)
+            ? {deep_unpack: () => this.values.get(key), get_boolean: () => this.values.get(key)} : null;
+    }
+    setValue(key, value) {
+        this.values.set(key, value);
         this.emit(`changed::${key}`);
     }
 }
@@ -125,7 +134,7 @@ const GObject = {BindingFlags: {SYNC_CREATE: 1}, registerClass: klass => class e
 }};
 const theme = Object.assign(new Widget(), {scale_factor: 1});
 const St = {
-    Widget, Bin: Widget, Icon: Widget, Side: {TOP: 0},
+    Widget, Bin: Widget, Icon: Widget, Side: {TOP: 0, BOTTOM: 1, LEFT: 2, RIGHT: 3},
     Label: class extends Widget { constructor(props) { super(); Object.assign(this, props, {clutter_text: {}}); } },
     ThemeContext: {get_for_stage: () => theme},
 };
@@ -135,16 +144,20 @@ const PopupAnchor = new Function('Clutter', 'GLib', 'GObject', 'St', 'Main', 'gl
     actor => !actor || actor.destroyed);
 const secondary = {index: 1};
 const secondaryBar = {leftBox: {add_child() {}}};
+const {effectiveDeskSwitcherPlacement} = new Function(`${plain(read('lib/desksSettings.js'))}\nreturn {effectiveDeskSwitcherPlacement};`)();
+const {taskbarEdge} = new Function(`${plain(read('lib/taskbarGeometry.js'))}\nreturn {taskbarEdge};`)();
 const {hitTarget, DeskLabelButton, LabelContent, DeskLabelFeature} = new Function(
     'GObject', 'St', 'Clutter', 'GLib', 'Graphene', 'Main', 'global', 'DeskSheet', 'PanelMenu', 'Pango', 'Atk',
     'Gio', 'PopupMenu', 'addSoftShadow', 'PopupAnchor', 'secondaryMonitors', 'topBarActor',
+    'effectiveDeskSwitcherPlacement', 'taskbarEdge', 'isDisposed',
     `${plain(read('features/deskLabel.js'))}\nreturn {hitTarget, DeskLabelButton, LabelContent, DeskLabelFeature};`)(
     GObject, St,
     Clutter, GLib, {Point3D: class { constructor(coords) { Object.assign(this, coords); } }}, Main,
     shell, TestSheet, {Button: PanelButton}, Pango,
     {StateType: {HORIZONTAL: 1}, Role: {MENU: 1}},
     {Settings: class { constructor({schema_id: schema}) { return schema === 'org.gnome.mutter' ? mutter : new Widget(); } }},
-    {PopupBaseMenuItem: Widget}, () => {}, PopupAnchor, () => [secondary], () => secondaryBar);
+    {PopupBaseMenuItem: Widget}, () => {}, PopupAnchor, () => [secondary], () => secondaryBar,
+    effectiveDeskSwitcherPlacement, taskbarEdge, actor => !actor || actor.destroyed);
 
 const sized = (width, height) => ({child: {}, visible: true, opacity: 255, pseudoClasses: new Set(),
     get_preferred_width: () => [width, width], get_preferred_height: () => [height, height],
@@ -215,7 +228,7 @@ for (const scale of [1, 2]) {
         assert.equal(hitTarget(0, content.bounds), 0);
     }
 }
-const feature = new DeskLabelFeature({}, {disconnectObject() {}});
+const feature = new DeskLabelFeature({}, new Settings());
 assert.equal(sources.size, 0, 'constructor has no effects');
 let switches = [];
 const deskNames = ['A', 'B', 'C'];
@@ -633,12 +646,14 @@ feature._panel.menu.isOpen = false;
 delete feature._place;
 
 // Updates cannot reparent an already placed button: unmapping it would close its menu.
-const activities = {visible: true};
+const activities = Object.assign(new Widget(), {visible: true});
 const container = {get_parent: () => Main.panel._leftBox, disconnectObject() {}};
 let children = [container, activities];
 Main.panel._leftBox = {get_children: () => children,
     remove_child: () => assert.fail('no reparent on a label update')};
 feature._activities = activities;
+Main.panel.statusArea = {activities: {container: activities, menu: {close() {}}}};
+feature._placement = 'top-bar';
 feature._panel.container = container;
 feature._place();
 assert(!activities.visible);
@@ -673,7 +688,6 @@ assert(activities.visible);
 assert.deepEqual(children, [activities], 'stock actor retains its position');
 
 // A removal between scroll events drops only the unplugged device's gesture.
-Main.panel.statusArea = {activities: {container: activities, menu: {close() {}}}};
 activities.get_parent = () => Main.panel._leftBox;
 const scrollFeature = new DeskLabelFeature({_features: new Map([['desks', feature._desks]])}, new Widget());
 scrollFeature._update = () => {};
@@ -694,16 +708,21 @@ assert.equal(deviceRemoved.size, 0, 'disable disconnects the seat listener');
 {
     const settings = new Settings();
     const labels = new DeskLabelFeature({_features: new Map([['desks', feature._desks]])}, settings);
-    labels._update = () => {};
+    const panelBox = Main.panel._leftBox = {
+        get_children: () => children,
+        remove_child(child) { children.splice(children.indexOf(child), 1); child.parent = null; },
+        insert_child_at_index(child, index) { children.splice(index, 0, child); child.parent = this; },
+    };
+    Main.panel.addToStatusArea = (_name, button, index) => panelBox.insert_child_at_index(button.container, index);
     Main.layoutManager.monitors = [{index: 0}, secondary];
     Main.layoutManager.getWorkAreaForMonitor = index => {
         assert.equal(index, secondary.index);
-        return {height: 600};
+        return {x: 320, width: 800, height: 600};
     };
     labels.enable();
     const mirror = () => [...labels._secondaryLabels][0];
     assert(!mirror(), 'primary-only workspaces hide the mirror on enable');
-    mutter.setBoolean('workspaces-only-on-primary', false);
+    mutter.setValue('workspaces-only-on-primary', false);
     const [chip, {content}] = mirror();
     const source = labels._content.label;
     source.text = 'Research';
@@ -717,7 +736,7 @@ assert.equal(deviceRemoved.size, 0, 'disable disconnects the seat listener');
     const menu = primary.menu;
     const boxPointer = Object.assign(new Widget(), {
         _userArrowSide: St.Side.TOP, source: primary, visible: false, mapped: false,
-        updateArrowSide() {}, setPosition(actor) { this.source = actor; },
+        updateArrowSide(side) { this._userArrowSide = side; }, setPosition(actor) { this.source = actor; },
     });
     Object.assign(menu, {
         _boxPointer: boxPointer, sourceActor: primary,
@@ -768,19 +787,62 @@ assert.equal(deviceRemoved.size, 0, 'disable disconnects the seat listener');
     fire(labels._secondaryAnchor._restoreId);
     restored();
     open(chip);
-    settings.setBoolean('desk-label-enabled', false);
+    settings.setValue('desk-switcher-placement', 'gnome');
+    fire(labels._idle);
     restored();
-    assert(!mirror() && chip.destroyed, 'the desk label setting removes the mirror and resets its open menu');
-    settings.setBoolean('desk-label-enabled', true);
+    assert(!mirror() && chip.destroyed && activities.visible && !primary.container.get_parent(),
+        'GNOME placement restores Activities, removes the labels and closes the menu');
+    settings.setValue('desk-switcher-placement', 'taskbar');
+    fire(labels._idle);
+    assert(!activities.visible && !mirror() && !primary.container.get_parent());
+    const anchor = Object.assign(new Widget(), {mapped: true,
+        allocation: {x1: 320, x2: 360, y1: 500, y2: 540},
+        apply_relative_transform_to_point: (_stage, point) => ({x: 320 + point.x, y: 500 + point.y}),
+        grab_key_focus() { stage.focus = this; }, has_key_focus() { return stage.focus === this; }});
+    const states = [];
+    const unsubscribe = labels.onMenuOpenChanged(opened => states.push(opened));
+    for (const [edge, side] of [['bottom', St.Side.BOTTOM], ['left', St.Side.LEFT], ['right', St.Side.RIGHT]]) {
+        settings.setValue('taskbar-position', edge);
+        // Left opens from the keyboard (the pill focused); bottom and right from the pointer.
+        stage.focus = edge === 'left' ? anchor : null;
+        labels.openMenuFrom(anchor, secondary.index);
+        assert(labels.menuOpen && menu.sourceActor === anchor && boxPointer.source === anchor);
+        assert.equal(boxPointer._userArrowSide, side);
+        assert.equal(capturedMenu.monitorIndex, secondary.index);
+        if (edge === 'bottom') {
+            labels.openMenuFrom(anchor, secondary.index);
+        } else {
+            stage.focus = null;
+            assert(labels._menuKey(Clutter.KEY_Escape));
+            if (edge === 'left') {
+                fire(labels._focusIdle);
+                assert.equal(stage.focus, anchor, 'Escape refocuses a keyboard-opened pill');
+            } else {
+                assert(!labels._focusIdle && stage.focus === null, 'Escape leaves a pointer-opened pill unfocused');
+            }
+        }
+        fire(labels._taskbarAnchor._restoreId);
+        assert(!labels.menuOpen && menu.sourceActor === primary && boxPointer._userArrowSide === St.Side.TOP);
+    }
+    unsubscribe();
+    assert.deepEqual(states, [true, false, true, false, true, false]);
+    labels.openMenuFrom(anchor, secondary.index);
+    settings.setValue('taskbar-enabled', false);
+    fire(labels._idle);
+    restored();
+    assert(mirror() && primary.container.get_parent() === panelBox, 'taskbar off falls back live to the top bar');
+    settings.setValue('desk-switcher-placement', 'top-bar');
+    settings.setValue('taskbar-enabled', true);
+    fire(labels._idle);
     assert(mirror(), 'the desk label setting recreates the mirror');
-    mutter.setBoolean('workspaces-only-on-primary', true);
+    mutter.setValue('workspaces-only-on-primary', true);
     assert(!mirror(), 'the Mutter key hides the mirror live');
-    mutter.setBoolean('workspaces-only-on-primary', false);
+    mutter.setValue('workspaces-only-on-primary', false);
     open(mirror()[0]);
     labels.disable();
     assert(!menu.isOpen && menu.sourceActor === primary && boxPointer.source === primary && !mirror(),
         'disable closes the secondary menu and restores its primary anchor before destroying it');
-    mutter.setBoolean('workspaces-only-on-primary', true);
+    mutter.setValue('workspaces-only-on-primary', true);
     assert.equal(sources.size, 0, 'mirror teardown cancels menu and label sources');
 }
 

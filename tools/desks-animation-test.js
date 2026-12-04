@@ -163,6 +163,7 @@ class Group extends Actor {
         assert(index >= 0);
         return index;
     }
+    getSnapPoints() { this.alive(); return this._workspaceGroups.map((_group, index) => index); }
     ease_property(name, target, params) {
         this.alive();
         assert.equal(name, 'progress');
@@ -374,6 +375,32 @@ flushIdles();
 assert.equal(animation._resume, null, 'a lone cancellation must not affect a later switch');
 data = start(0, 1);
 assert(data.monitors.every(group => group.transition.from === 0));
+controller.cancelSwitchAnimation();
+flushIdles();
+
+// Desks were removed between the remembered frame and the replacement (the count dropped under
+// the active desk): the old place is past the last desk now. Continue from inside the strip.
+data = start(0, 3);
+data.monitors.forEach(group => { group.progress = 2.5; });
+controller.cancelSwitchAnimation();
+for (const position of animation._resume.monitors.values()) {
+    assert.equal(position.anchor, 3, 'the remembered place is anchored to the desk it was heading for');
+    position.progress = 14.9;
+}
+data = start(3, 0, Meta.MotionDirection.LEFT);
+assert(data.monitors.every(group => group.transition.from === 3 && group.transition.to === 0),
+    'a place past the last desk is clamped to it');
+controller.cancelSwitchAnimation();
+// A desk removed before the remembered one moves the place with it.
+for (const position of animation._resume.monitors.values())
+    Object.assign(position, {progress: 2.25, anchor: 1});
+data = start(0, 1);
+assert(data.monitors.every(group => group.transition.from === 1.25), 'the place follows its desk');
+controller.cancelSwitchAnimation();
+for (const position of animation._resume.monitors.values())
+    position.anchor = NaN;
+data = start(1, 2);
+assert(data.monitors.every(group => group.transition.from === 1), 'no anchor: start at the desk');
 controller.cancelSwitchAnimation();
 flushIdles();
 

@@ -1298,11 +1298,6 @@ function desksRules(c, scheme) {
     css += rule(`${prefix}-name${prefix}-name:focus, ${prefix}-name-editing${prefix}-name-editing`,
         {'box-shadow': `inset 0 0 0 1.5px ${hex(c.primary)}`});
     css += rule(`${prefix}-add${prefix}-add`, {'background-color': hex(c.surfaceContainerHigh), 'color': hex(c.onSurface)});
-    const clearAll = `${prefix}-clear-all${prefix}-clear-all`;
-    css += rule(clearAll, {'background-color': hex(c.surfaceContainerHigh), 'color': hex(c.onSurface)});
-    css += rule(`${clearAll}:hover`, {'background-color': hex(layer(c.surfaceContainerHigh, c.onSurface, 0.08))});
-    css += rule(`${clearAll}:active`, {'background-color': hex(layer(c.surfaceContainerHigh, c.onSurface, 0.12))});
-    css += rule(`${clearAll}:focus`, {'box-shadow': `0 0 0 2px ${hex(c.outline)}`});
     css += rule(`${prefix}-rename${prefix}-rename`, {'border-color': hex(c.primary)});
     css += rule(`${prefix}-card-close${prefix}-card-close, ${prefix}-thumbnail-close${prefix}-thumbnail-close, ${prefix}-thumbnail-merge${prefix}-thumbnail-merge`,
         {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
@@ -1921,14 +1916,21 @@ function extensionRoleRules(c, scheme, light, dark) {
     for (const [state, alpha] of [['hover', 0.08], ['active', 0.12]]) {
         css += rule(taskbar(`.andromeda-taskbar-app:${state}`),
             {'background-color': rgba(c.onSurface, alpha)});
+        // Spec 108: the desk pill's collapsed layer and its arrows' circles.
+        css += rule(`${taskbar(`.andromeda-taskbar-desk-pill:${state} .andromeda-taskbar-desk-hover`)}, ${
+            taskbar(`.andromeda-taskbar-desk-arrow:${state}`)}`, {'background-color': rgba(c.onSurface, alpha)});
         for (const checked of [false, true]) {
             css += rule(launcher('pill', checked, `:${state}`),
                 {'background-color': hex(layer(checked ? c.primary : launcherPill, c.onSurface, alpha))});
         }
+        // Spec 108: the desk pill's primary segment takes its state layer from its own ink.
+        css += rule(taskbar(`.andromeda-taskbar-launcher.andromeda-taskbar-desk-active:checked:${state} ` +
+            '.andromeda-taskbar-launcher-pill'), {'background-color': hex(layer(c.primary, c.onPrimary, alpha))});
     }
     css += rule(['.andromeda-taskbar-app:focus', '.andromeda-taskbar-app:drop',
         '.andromeda-taskbar-launcher:focus', '.andromeda-taskbar-launcher:drop'].map(selector => taskbar(selector)).join(', '),
     {'box-shadow': `inset 0 0 0 1.5px ${hex(c.primary)}`});
+    css += rule(taskbar('.andromeda-taskbar-desk-focus'), {'border-color': hex(c.primary)});
     css += desksRules(c, scheme);
     css += desktopIconRules(c, scheme);
     css += widgetRules(c, scheme);

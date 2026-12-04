@@ -28,6 +28,17 @@ const {taskbarEdge, barRestingRect, edgeHitZones, subtractBar, taskbarFilletRect
     assert.deepEqual(edgeHitZones([first, second], 56, 55), centered, 'lead edge inside the row');
     assert.deepEqual(edgeHitZones([{start: 0, end: 48, slotStart: 8, slotEnd: 40}], 56),
         [{start: 0, end: 48}], 'a narrow slot cannot shrink a zone');
+    // Spec 108: the desk slot while its pill is not showing. At an end of the row the item
+    // beside it takes the slot; between two items their zones already meet across it.
+    const gap = {start: 56, end: 140};
+    const third = {start: 148, end: 196, slotStart: 140, slotEnd: 204};
+    assert.deepEqual(edgeHitZones([first], 56, null, [gap]), [{start: -8, end: 140}], 'gap after the last target');
+    assert.deepEqual(edgeHitZones([third], 56, null, [gap]), [{start: 56, end: 204}], 'gap before the first target');
+    assert.deepEqual(edgeHitZones([first], 56, 0, [gap]), [{start: 0, end: 140}], 'gap at the end of a start-aligned row');
+    assert.deepEqual(edgeHitZones([first], 56, 400, [gap]), [{start: -8, end: 400}], 'gap inside the RTL lead edge');
+    assert.deepEqual(edgeHitZones([first, third], 56, null, [gap]), [{start: -8, end: 98}, {start: 98, end: 204}],
+        'gap between two targets');
+    assert.deepEqual(edgeHitZones([], 56, null, [gap]), [], 'a gap alone stays background');
 
     const scale = 1.6666667;
     const scaledFirst = {start: 0, end: 48 * scale, slotStart: -8 * scale, slotEnd: 56 * scale};
@@ -125,6 +136,41 @@ const source = read('features/taskbar.js');
 const taskbar = source.slice(source.indexOf('class Taskbar extends'), source.indexOf('export class TaskbarFeature'));
 const snapIconPlate = source.match(/^function snapIconPlate\([\s\S]*?^}/m)[0];
 {
+    class ActorBox {
+        constructor(bounds) { Object.assign(this, bounds); }
+    }
+    class Point3D {
+        y = 0;
+        init(_x, y) { this.y = y; }
+    }
+    const methods = ['_pickEdgeTargets', '_pickTargetZones'].map(name =>
+        taskbar.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]).join(',\n');
+    const bar = new Function('Clutter', 'Graphene', 'St', 'global', 'edgeHitZones', `
+        const BAR_HEIGHT = 56;
+        return {${methods}};`)({ActorBox}, {Point3D}, {ThemeContext: {get_for_stage: () => ({scale_factor: 1})}},
+        {stage: {}}, edgeHitZones);
+    const actor = (name, start, end) => ({mapped: true, should_pick: () => true, has_allocation: () => true,
+        allocation: {get_width: () => 56, get_height: () => end - start},
+        apply_relative_transform_to_point: (_bar, point) => ({y: start + point.y}),
+        pick_box: (boxes, {x1, y1, x2, y2}) => boxes.push([name, x1, y1, x2, y2]),
+    });
+    const deskPill = {...actor('desk', 411, 443), present: false};
+    const deskSlot = {...actor('desk slot', 400, 448), child: deskPill};
+    const phoneSlot = {child: {mapped: false}};
+    Object.assign(bar, {_side: true, _centered: true, has_allocation: () => true,
+        launcher: actor('launcher', 8, 76), deskPill, deskSlot, phoneSlot,
+        row: {mapped: true, get_children: () => [phoneSlot, deskSlot]}});
+    const boxes = [];
+    bar._pickEdgeTargets(boxes);
+    assert.deepEqual(boxes, [['launcher', 0, 0, 56, 76], ['launcher', 0, 400, 56, 448]],
+        'the sole launcher picks the empty desk slot separately from the intervening rail');
+    boxes.length = 0;
+    deskPill.present = true;
+    bar._pickEdgeTargets(boxes);
+    assert.deepEqual(boxes, [['launcher', 0, 0, 56, 76], ['desk', 0, 400, 56, 448]],
+        'the visible pill keeps its own slot');
+}
+{
     class DrawingArea {
         constructor(props) { Object.assign(this, props); }
         connect(_signal, repaint) { this.repaint = repaint; }
@@ -163,7 +209,7 @@ const snapIconPlate = source.match(/^function snapIconPlate\([\s\S]*?^}/m)[0];
 }
 const methods = ['_sideLauncherLead', '_rowLead', '_rowBudget', '_rowCapacity', '_rowOffsets', '_iconBounds', '_appSlots', 'syncIconPhase',
     '_dropPosition', '_syncContentStyle', '_rowStart', '_alignmentOrigin', '_setAlignmentOffset',
-    '_startAlignmentSlide', '_finishAlignmentSlide', '_releaseRowFit'].map(name =>
+    '_startAlignmentSlide', '_slideAlignmentOffset', '_slideOffset', '_finishAlignmentSlide', '_releaseRowFit'].map(name =>
     taskbar.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]).join('\n');
 let area, rowScale = 1;
 const fractionalScale = 1.6666667;
@@ -273,6 +319,7 @@ for (const edge of ['bottom', 'left', 'right']) {
         _content: {translation_x: 0, translation_y: 0},
         _launcherSlotLength: 68,
         _monitor: {width: 1920}, monitorIndex: 1, _dividerA: divider, phoneSlot: {visible: false},
+        deskSlot: {visible: false}, deskPill: {reservedLength: side ? 166 : 180},
         row: {get_children: () => children, get_text_direction: () => 0, translation_x: 0, translation_y: 0,
             get_preferred_width: () => [172, 172], get_preferred_height: () => [groupLength, groupLength]}});
     const offsets = bar._rowOffsets();
@@ -283,6 +330,18 @@ for (const edge of ['bottom', 'left', 'right']) {
     assert.equal(bar._rowBudget(32), side ? 903 : 1748);
     assert.equal(bar._rowCapacity(32), side ? 14 : 27, 'phone pill reserves capacity on every edge');
     bar.phoneSlot.visible = false;
+    // Spec 108: a shown desk pill reserves its expanded slot, so hover never changes overflow.
+    bar.deskSlot.visible = true;
+    assert.equal(bar._rowBudget(32), side ? 967 - 166 : 1812 - 180);
+    assert.equal(bar._rowCapacity(32), side ? 12 : 25, 'desk pill reserves its expanded slot on every edge');
+    bar.deskSlot.visible = false;
+    // A held desk pin is where the row rests; a sliding offset is not.
+    bar._alignmentOffset = 40;
+    assert.equal(bar._slideOffset(), 40);
+    bar._deskPin = 512;
+    assert.equal(bar._slideOffset(), 0);
+    bar._deskPin = null;
+    bar._alignmentOffset = 0;
     const bounds = bar._iconBounds(button);
     assert.equal(bounds.width, 48);
     assert.equal(bounds.height, 48);
@@ -435,7 +494,7 @@ for (const scale of [1, 2]) {
     const bar = Object.assign(new Bar(), {x: 20, y: 10, _restingRect: {x: 20, y: 10}, width: 480 * scale, height: 56 * scale,
         _centered: false, _side: false, _length: 'width', _rowTranslation: 'translation_x',
         _content: {translation_x: 0, translation_y: 0},
-        _monitor: {width: 480 * scale}, monitorIndex: 1, phoneSlot: {visible: false},
+        _monitor: {width: 480 * scale}, monitorIndex: 1, phoneSlot: {visible: false}, deskSlot: {visible: false},
         row: {get_children: () => [hidden, first, second], translation_x: 0,
             get_preferred_width: () => [rowWidth, rowWidth]},
         feature: {interactive: true, _favorites: {getFavorites: () => [app]}},
@@ -790,7 +849,7 @@ for (const edge of ['left', 'right']) {
         place.call(bar, barRestingRect, monitor, 56);
         assert.deepEqual(bar._restingRect, barRestingRect(monitor, edge, 56, 0));
         assert.equal(bar._restingRect.height, monitor.height);
-        Object.assign(bar, {_launcherSlotLength: 68, phoneSlot: {visible: false}});
+        Object.assign(bar, {_launcherSlotLength: 68, phoneSlot: {visible: false}, deskSlot: {visible: false}});
         area = {height: monitor.height - (index === 0 ? 64 : 0)};
         for (const centered of [true, false]) {
             bar._centered = centered;
@@ -920,8 +979,8 @@ for (scale of [1, 2]) {
                 setInteractive(value) { this.interactive = value; }};
             insetFeature._bars = [bar];
             insetFeature._syncPanelInset();
-            assert(panelActor.style.endsWith(`padding-${edge}: 56px;`));
-            assert(physical.style.endsWith(`padding-${edge}: 56px;`));
+            assert(panelActor.style.endsWith(`padding-${edge}: 80px;`));
+            assert(physical.style.endsWith(`padding-${edge}: 80px;`));
             assert(panelActor.style.startsWith(originals[0]));
             assert.equal(idles.size, 0, 'own restyles must not queue more work');
             const saved = panelActor.style;
@@ -951,7 +1010,7 @@ for (scale of [1, 2]) {
         insetFeature.queuePanelInset();
         assert.equal(idles.size, 1, 'external resets coalesce and defer restyling');
         flush();
-        assert.equal(panelActor.style, 'color: blue; padding-right: 56px;');
+        assert.equal(panelActor.style, 'color: blue; padding-right: 80px;');
         insetFeature._enabled = false;
         insetFeature._syncPanelInset();
         assert.equal(panelActor.style, 'color: blue;', 'later external inline styles survive cleanup');
@@ -968,7 +1027,7 @@ for (scale of [1, 2]) {
         get() { throw new Error('panel inset sync must not measure the panel height'); },
     });
     const bar = {...railGeometry, _side: true, _edgeName: 'left', _monitor: monitor, monitorIndex: 0,
-        _centered: true, _launcherSlotLength: 68 * scale, phoneSlot: {visible: false}};
+        _centered: true, _launcherSlotLength: 68 * scale, phoneSlot: {visible: false}, deskSlot: {visible: false}};
     place.call(bar, barRestingRect, monitor, 56 * scale);
     const feature = {...inset, _enabled: true, _bars: [bar], _panelInsetStyles: new Map(),
         _extension: {_features: new Map()},
@@ -981,7 +1040,7 @@ for (scale of [1, 2]) {
         flush();
         assert.equal(feature._bars[0], bar);
         assert.equal(bar._rowCapacity(32), capacity);
-        assert(panelActor.style.endsWith('padding-left: 56px;'));
+        assert(panelActor.style.endsWith('padding-left: 80px;'));
     }
     feature._enabled = false;
     feature._syncPanelInset();

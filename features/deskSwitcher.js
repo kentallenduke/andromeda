@@ -12,7 +12,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as WorkspaceSwitcherPopup from 'resource:///org/gnome/shell/ui/workspaceSwitcherPopup.js';
 import {WindowClone, WorkspaceThumbnail} from 'resource:///org/gnome/shell/ui/workspaceThumbnail.js';
 
-import {deskName} from '../lib/desksSettings.js';
+import {deskName, DESK_NAME_MAX_LENGTH, limitDeskName} from '../lib/desksSettings.js';
 import {easeActor, easeAdjustment, EMPHASIZED_DECELERATE, motionTime} from '../lib/motion.js';
 import {RevealBounds, RoundedBoxClip} from '../lib/roundedClip.js';
 import {addSoftShadow} from '../lib/softShadow.js';
@@ -564,7 +564,7 @@ export class DeskSheet {
         const rowHeight = height + NAME_GAP * scale + nameHeight;
         const inset = (this.editable ? 9 : 3) * scale;
         const rowWidth = this.items.length * (width + SPACING * scale) + 40 * scale;
-        const {width: workAreaWidth} = Main.layoutManager.getWorkAreaForMonitor(index);
+        const workAreaWidth = this.menu.maxWidth ?? Main.layoutManager.getWorkAreaForMonitor(index).width;
         const viewportWidth = Math.min(rowWidth, Math.max(0, workAreaWidth - (32 + 2 * PADDING) * scale - 2 * inset));
         const rtl = this.feature._rtl();
         const position = i => {
@@ -733,7 +733,7 @@ export class DeskSheet {
             item.entry = new St.Entry({style_class: 'andromeda-desk-label-entry', can_focus: true, visible: false});
             const text = item.entry.clutter_text;
             text.single_line_mode = true;
-            text.max_length = 300;
+            text.max_length = DESK_NAME_MAX_LENGTH;
             text.editable = false;
             text.connectObject('key-focus-in', () => {
                 if (this._editing === item) {
@@ -758,7 +758,8 @@ export class DeskSheet {
             item.column.add_child(item.entry);
         }
         this._editing = item;
-        item.entry.text = empty ? '' : this.feature._desks.getName(item.workspace.index());
+        item.entry.text = empty ? '' : limitDeskName(this.feature._desks.getName(item.workspace.index()));
+        item.initialName = item.entry.text;
         item.entry.set_position(0, this.geometry.height + NAME_GAP * unit());
         item.entry.set_size(this.geometry.width, this.geometry.rowHeight - this.geometry.height - NAME_GAP * unit());
         item.nameButton.hide();
@@ -777,7 +778,7 @@ export class DeskSheet {
         this._editing = null;
         item.entry.clutter_text.editable = false;
         const index = this._workspaceIndex(item.workspace);
-        if (commit && !this._destroyed && index >= 0)
+        if (commit && !this._destroyed && index >= 0 && item.entry.text !== item.initialName)
             this.feature._desks.renameDesk(index, item.entry.text);
         item.entry.hide();
         item.nameButton.show();

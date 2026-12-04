@@ -1935,6 +1935,7 @@ export async function setupTests() {
         const runtime = {
             DesktopStartup: RuntimeFeature, SessionCleanup: RuntimeFeature, UnifiedMenus: RuntimeFeature,
             PowerSaverWatch: RuntimeFeature, PowerSaverAnimations: RuntimeFeature, WindowMenuAnchor: RuntimeFeature,
+            PanelEdges: RuntimeFeature,
             wallpaperBlur: feature, sessionExit: feature, batteryModel: feature,
             clearWallpaperCache() {}, syncFilesComputer: () => true,
             trackHiddenPlayerWindows() {}, untrackHiddenPlayerWindows() {}, trackStockSlideshow: () => () => {},
@@ -2190,15 +2191,16 @@ export async function setupTests() {
             if (page === 'applying')
                 gate._operation = {dialog, started: true, dryRun: false, cancellable, waits: new Map()};
             const runtime = extension._desktopStartup;
+            const panelEdges = extension._panelEdges;
             await fixture.setMode('unlock-dialog');
             assert(dialog.popped && dialog.destroyed && !extension._setupGate && !gate._operation && !gate._enabled &&
-                extension._runtimeEnabled && extension._desktopStartup === runtime &&
+                extension._runtimeEnabled && extension._desktopStartup === runtime && panelEdges && extension._panelEdges === panelEdges &&
                 (page !== 'applying' || cancellable.is_cancelled()),
             'locking after turn-on closes the dialog, cancels Applying and keeps the runtime');
             const beforeUnlock = opened;
             await fixture.setMode('user');
             assert(!extension._setupGate && opened === beforeUnlock && !sources.size &&
-                extension._runtimeEnabled && extension._desktopStartup === runtime,
+                extension._runtimeEnabled && extension._desktopStartup === runtime && extension._panelEdges === panelEdges,
             'unlocking after turn-on leaves setup closed and the runtime running');
         }
         extension.disable();

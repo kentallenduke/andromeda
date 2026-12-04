@@ -1834,7 +1834,7 @@ const windows = Array.from({length: 3}, () => new Actor({get_frame_rect: () => (
 const app = new Actor({get_name: () => 'Test app'});
 const {_restingButtonPosition} = new Function(
     `return {${taskbarSource.match(/^    _restingButtonPosition\([\s\S]*?^    }/m)[0]}};`)();
-const previewBar = {monitorIndex: 0, y: 1024, _restingButtonPosition, _finishAlignmentSlide() {}};
+const previewBar = {monitorIndex: 0, y: 1024, _restingButtonPosition, _slideOffset: () => 0, _finishAlignmentSlide() {}};
 const button = new Actor({app, accessible_name: 'Test app', mapped: true, width: 48, _bar: previewBar});
 const key = (p, symbol, state = 0) => p._keyPress({get_key_symbol: () => symbol, get_state: () => state});
 {
@@ -1947,7 +1947,7 @@ const key = (p, symbol, state = 0) => p._keyPress({get_key_symbol: () => symbol,
         {idle_add: schedule, timeout_add: (priority, _delay, callback) => schedule(priority, callback),
             source_remove: id => sources.delete(id), SOURCE_REMOVE: false},
         main, () => windows);
-    const bar = {monitorIndex: 0};
+    const bar = {monitorIndex: 0, deskPill: {sliding: false}};
     const hovered = {app, hover: true, mapped: true, _bar: bar};
     const flush = () => {
         const id = feature._tooltipId;
@@ -1977,6 +1977,35 @@ const key = (p, symbol, state = 0) => p._keyPress({get_key_symbol: () => symbol,
     }
     assert(shown.length === 1 && shown[0] === hovered,
         'the preview opens when alignment settles and the button stays hovered');
+    // Spec 108: the desk pill's slide moves the items, so a label waits for it too.
+    shown.length = 0;
+    bar.deskPill.sliding = true;
+    feature.queueTooltip(hovered);
+    flush();
+    assert(!shown.length && !sources.size, 'a hover delay expiring during the desk pill slide waits');
+    bar.deskPill.sliding = false;
+    feature._tooltip = null;
+    feature._resumeTooltip(bar);
+    flush();
+    assert(shown.length === 1 && shown[0] === hovered, 'the preview opens when the desk pill settles');
+    // The desk pill's segments ask for their own 500 ms delay.
+    const delays = [];
+    const timed = new Function('GLib', 'Main', 'previewWindows', `const LABEL_DELAY = 300; return {${methods}};`)(
+        {idle_add: schedule, timeout_add: (_priority, delay, callback) => { delays.push(delay); return schedule(0, callback); },
+            source_remove: id => sources.delete(id), SOURCE_REMOVE: false}, main, () => windows);
+    Object.assign(timed, {_enabled: true, interactive: true, _bars: [bar], _blocksTooltip: () => false,
+        syncVisibility() {}, _tooltip: {visible: false}, _previews: {cancelHide() {}, queueHide() {}}});
+    timed.queueTooltip(hovered);
+    timed._tooltip = {visible: false};
+    timed.queueTooltip({...hovered, _tooltipDelay: 500});
+    assert(delays.join() === '300,500', 'tooltip delay: 300 ms by default, a segment\'s own value otherwise');
+    // Beside a label that is already up a plain button switches at once; a segment still waits.
+    timed._tooltip = {visible: true};
+    timed._tooltipLeft = 10;
+    timed.queueTooltip(hovered);
+    timed.queueTooltip({...hovered, _tooltipDelay: 500});
+    assert(delays.join() === '300,500,500', 'a desk pill segment keeps its delay while another label shows');
+    sources.clear();
 }
 {
     clutter.get_current_event = () => currentEvent;

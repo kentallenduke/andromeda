@@ -2,6 +2,7 @@
 import Gio from 'gi://Gio';
 import GObject from 'gi://GObject';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
+import {defaultDeskName, deskName, DESK_NAME_MAX_LENGTH, isDefaultDeskName, limitDeskName} from '../lib/desksSettings.js';
 import {halfPackBounds, halfSessionRegion, oppositeSide, snapAssistCandidates, visibleTiles} from '../lib/overviewSnap.js';
 
 const assert = (condition, message = 'assertion failed') => {
@@ -28,7 +29,7 @@ const bindings = {St, Clutter, Main, global, GObject: {registerClass: klass => k
     signal_handler_find: GObject.signal_handler_find,
     signal_handler_block: GObject.signal_handler_block,
     signal_handler_unblock: GObject.signal_handler_unblock},
-    DESK_SCROLL_TIME, motionTime: Math.round,
+    defaultDeskName, DESK_NAME_MAX_LENGTH, isDefaultDeskName, limitDeskName, DESK_SCROLL_TIME, motionTime: Math.round,
     setTimelineBezier: (transition, ...curve) => curves.push(curve)};
 const {DesksOverview, disconnectSkipTaskbar, ...timings} = new Function(...Object.keys(bindings), `${plain(source)}
     return {DesksOverview, disconnectSkipTaskbar, OVERVIEW_OPEN_TIME, OVERVIEW_CLOSE_TIME, OVERVIEW_FLING_TIME, DESK_SCROLL_TIME};`)(...Object.values(bindings));
@@ -218,8 +219,12 @@ feature._instantHalfExit = false;
 
 // Own shortcut eligibility and registration, including the Super-key path.
 const desks = read('features/desks.js');
-const DesksFeature = new Function('Main', 'global', 'isHiddenPlayerWindow', `${plain(desks)}\nreturn DesksFeature;`)(Main, global, isHiddenPlayerWindow);
+const modelBindings = {isHiddenPlayerWindow, deskName, isDefaultDeskName, limitDeskName};
+const loadModel = (main, world) => new Function('Main', 'global', ...Object.keys(modelBindings),
+    `${plain(desks)}\nreturn DesksFeature;`)(main, world, ...Object.values(modelBindings));
+const DesksFeature = loadModel(Main, global);
 const deskFeature = new DesksFeature({}, {});
+assert(!('clearAll' in deskFeature), 'the desks feature has no bulk close action');
 Object.assign(deskFeature, {_enabled: true, _overview: feature});
 Object.defineProperty(deskFeature, 'count', {value: 3});
 global.workspace_manager.get_workspace_by_index = index => ({index});
@@ -647,7 +652,7 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
     }
     const themeContext = {scale_factor: 1};
     let rtl = false;
-    const deps = {Main: {overview, layoutManager, uiGroup}, global: world, DeskIcon: Actor,
+    const deps = {...bindings, Main: {overview, layoutManager, uiGroup}, global: world, DeskIcon: Actor,
         St: {Widget: Actor, Button: Actor, Label: Actor, Icon: Actor, BoxLayout: Actor, Entry: Actor,
             Settings: {get: () => settings},
             Side: {TOP: 1}, ThemeContext: {get_for_stage: () => themeContext}},
@@ -681,7 +686,7 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
         _searchEntry: new Actor(), _searchEntryBin: {}, dash: {}, queue_relayout() {},
         _workspacesDisplay: new Actor({_workspacesViews: [], _swipeTracker: new Signals()}), _updateThumbnailsBox() {}});
     Object.assign(p, {_enabled: true, _controls: controls, _adjustment: {value: 1}, _chrome: {value: 1},
-        _cards: new Map(), _cardViews: new Set(), _pendingCards: new Set(), _hoverCards: new Set(), _deskExits: new Map(),
+        _cards: new Map(), _pendingCards: new Set(), _hoverCards: new Set(), _deskExits: new Map(),
         _deskNames: ['One', 'Two'], _geometry: new Map(), _workAreas: new Map(), _thumbnailHeights: new Map(),
         _thumbnailScales: new Map(), _thumbnailMembership: new Map(), _thumbnailClips: new Set(),
         _closing: false, _later: 0, _workspacesOnlyOnPrimary: false, _windowDrags: new Map(),
@@ -835,39 +840,26 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
     }
     const [one, two] = p._cards.values();
     const {chrome} = one;
-    assert.equal(chrome.get_children()[0], chrome.clearAll, 'Clear all precedes the chip in the focus chain');
-    assert.equal(chrome.clearAll.accessible_name, 'Clear all desks and windows');
-    assert.equal(chrome.clearAll.child.text, 'Clear all');
+    const hasRemovedStyle = actor => actor.style_class?.includes('-clear-all') ||
+        actor.get_children().some(hasRemovedStyle);
+    for (const card of [one, two]) {
+        assert(!('clearAll' in card.chrome), 'card chrome has no bulk close member');
+        assert(!hasRemovedStyle(card.chrome), 'card chrome has no bulk close actor');
+    }
     chrome.chip.get_preferred_width = () => [15, 100];
     for (const monitorScale of [1, 1.667, 2]) {
         const s = themeContext.scale_factor = monitorScale === 2 ? 2 : 1;
         const cardWidth = 600 * s + 0.5, cardHeight = 401 * s + 0.5;
-        for (const labelHeight of [20 * s, 56 * s]) {
-            let measuredWidth;
-            chrome.clearAll.get_preferred_width = () => [50 * s, 120 * s + 0.5];
-            chrome.clearAll.get_preferred_height = width => {
-                measuredWidth = width;
-                return [labelHeight, labelHeight];
-            };
-            chrome.vfunc_allocate(new ActorBox({x1: 0, y1: 0, x2: cardWidth, y2: cardHeight}));
-            const {allocation: clear} = chrome.clearAll;
-            const {allocation: add} = chrome.add;
-            const height = Math.max(48 * s, labelHeight);
-            const right = Math.round(cardWidth + 44 * s);
-            assert.equal(clear.x2, -44 * s, 'in LTR, Clear all ends 44dp to the left of the card');
-            assert.equal(add.x1, right, 'in LTR, New desk starts 44dp to the right of the card');
-            assert.equal(clear.get_width(), Math.ceil(120 * s + 0.5), 'the pill fits its preferred width');
-            assert.equal(measuredWidth, clear.get_width(), 'height uses the allocated width');
-            assert.equal(clear.get_height(), height, 'the pill grows past 48dp with Large Text');
-            assert.equal(clear.y1, Math.round((cardHeight - height) / 2), 'the pill centers on a whole pixel');
-            assert.equal(add.y1, Math.round((cardHeight - 48 * s) / 2), 'New desk centers on a whole pixel');
+        const box = new ActorBox({x1: 0, y1: 0, x2: cardWidth, y2: cardHeight});
+        chrome.vfunc_allocate(box);
+        const {allocation: add} = chrome.add;
+        assert.equal(add.x1, Math.round(cardWidth + 44 * s), 'in LTR, New desk starts 44dp to the right of the card');
+        assert.equal(add.y1, Math.round((cardHeight - 48 * s) / 2), 'New desk centers on a whole pixel');
 
-            rtl = true;
-            chrome.vfunc_allocate(new ActorBox({x1: 0, y1: 0, x2: cardWidth, y2: cardHeight}));
-            assert.equal(chrome.clearAll.allocation.x1, right, 'in RTL, Clear all starts 44dp to the right of the card');
-            assert.equal(chrome.add.allocation.x2, -44 * s, 'in RTL, New desk ends 44dp to the left of the card');
-            rtl = false;
-        }
+        rtl = true;
+        chrome.vfunc_allocate(box);
+        assert.equal(chrome.add.allocation.x2, -44 * s, 'in RTL, New desk ends 44dp to the left of the card');
+        rtl = false;
     }
     themeContext.scale_factor = 1;
     assert.equal(menuCount, 0, 'card attachment creates no menu');
@@ -959,7 +951,16 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
             redirects === before && !commits, `${path}: preview hover cannot steal rename focus or commit`);
         p._finishRename(one, false);
     }
+    const originalGetName = desks.getName;
+    desks.getName = () => '🪐'.repeat(32);
     p._beginRename(one);
+    assert.equal(one.entry.clutter_text.max_length, 28);
+    assert.equal(one.entry.text, '🪐'.repeat(28));
+    stage.set_key_focus(preview);
+    assert.equal(commits, 0, 'unchanged truncated entry does not write on focus loss');
+    desks.getName = originalGetName;
+    p._beginRename(one);
+    one.entry.text = 'Changed';
     stage.set_key_focus(preview); // Tab or an explicit focus change still commits.
     assert(!p._editing && !one.entry.clutter_text.editable && commits === 1 && preview._overlayShown,
         'leaving the entry commits and restores normal preview chrome/focus handling');
@@ -1161,7 +1162,7 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
 }
 print('desks-overview: PASS (lazy controls, rename focus, header fallback wiring, generations, routing, geometry caches, targeted hover, teardown)');
 
-// Workspace objects, windows and shown names travel together, including filled defaults.
+// Workspace objects, windows and raw names travel together. Default labels follow position.
 {
     const fixture = (initialNames, activeIndex = 0) => {
         let names = [...initialNames], writes = 0, switches = 0, captures = 0;
@@ -1182,7 +1183,7 @@ print('desks-overview: PASS (lazy controls, rename focus, header fallback wiring
             change_workspace() { assert.fail('sticky window moved'); }};
         const world = {workspace_manager: manager, get_current_time: () => 1,
             display: {list_all_windows: () => [...windows, sticky], sort_windows_by_stacking: list => list}};
-        const Model = new Function('global', 'isHiddenPlayerWindow', `${plain(desks)}\nreturn DesksFeature;`)(world, isHiddenPlayerWindow);
+        const Model = loadModel(Main, world);
         const model = new Model({}, {});
         Object.assign(model, {_enabled: true, _removals: new Map(), _wmSettings: {
             get_strv: () => [...names], set_strv(_key, value) { names = [...value]; writes++; }},
@@ -1192,11 +1193,13 @@ print('desks-overview: PASS (lazy controls, rename focus, header fallback wiring
             switches: () => switches, captures: () => captures,
             addOverview() { model._overview = {captureReorder() { captures++; return {commit() { captures++; }}; }}; }};
     };
-    const f = fixture(['', 'School', 'Desk 12'], 1);
+    const f = fixture(['Desk 12', 'School'], 1);
     const activeWorkspace = f.manager.get_active_workspace();
     f.addOverview();
     assert(f.model.reorderDesk(0, 2));
-    assert.equal(JSON.stringify(f.names()), JSON.stringify(['School', 'Desk 12', 'Desk 1']));
+    assert.equal(JSON.stringify(f.names()), JSON.stringify(['School', '', 'Desk 12']));
+    assert.equal(f.model.getName(1), 'Desktop 2');
+    assert.equal(f.model.getName(2), 'Desktop 3');
     assert.equal(f.workspaces[2].id, 0);
     assert.equal(f.windows[0].workspace, f.workspaces[2]);
     assert.equal(f.manager.get_active_workspace(), activeWorkspace);
@@ -1207,15 +1210,15 @@ print('desks-overview: PASS (lazy controls, rename focus, header fallback wiring
         assert(!f.model.reorderDesk(from, to), 'invalid reorder is a no-op');
     assert.equal(f.writes(), 1);
     for (const [initial, source, target, expected] of [
-        [['', '', ''], 0, 1, ['Desk 2', 'Desk 3']],
-        [['School', '', ''], 0, 1, ['School', 'Desk 3']],
-        [['School', 'Work', ''], 0, 1, ['Work', 'Desk 3']],
-        [['Desk 9', '', ''], 0, 1, ['Desk 2', 'Desk 3']],
-        [['', '', '  School  '], 2, 0, ['  School  ', 'Desk 2']],
-        [['', 'Work', 'School'], 2, undefined, ['Desk 1', 'Work']],
-        [['', '', 'School'], 2, undefined, ['Desk 1', 'School']],
-        [['School', '', ''], 0, undefined, ['School', 'Desk 3']],
-        [['Desk 8', '', 'Desk 9'], 2, undefined, ['Desk 8', 'Desk 2']],
+        [[], 0, 1, ['', '']],
+        [['School', 'Desktop 9'], 0, 1, ['School', '']],
+        [['School', 'Work'], 0, 1, ['Work', '']],
+        [['Desk 9'], 0, 1, ['', '']],
+        [['', '', '  School  '], 2, 0, ['  School  ', '']],
+        [['', 'Work', 'School'], 2, undefined, ['', 'Work']],
+        [['', '', 'School'], 2, undefined, ['', 'School']],
+        [['School'], 0, undefined, ['School', '']],
+        [['Desk 8', 'Desktop 4', 'Desk 9'], 2, undefined, ['Desk 8', 'Desktop 4']],
     ]) {
         const c = fixture(initial, source);
         const destination = c.workspaces[target ?? (source > 0 ? source - 1 : 1)];
@@ -1234,7 +1237,7 @@ print('desks-overview: PASS (lazy controls, rename focus, header fallback wiring
     assert.equal(c.manager.get_active_workspace(), c.workspaces[1], 'inactive combine preserves active workspace');
     assert.equal(c.switches(), 0);
 }
-print('desks-overview: PASS (reorder identity, validation, filled defaults, custom combine names, targets, one-write splices)');
+print('desks-overview: PASS (reorder identity, validation, positional defaults, custom combine names, targets, one-write splices)');
 
 // Real center crossings, reversal from an unfinished slide, RTL and overflow clamping.
 {
@@ -1630,7 +1633,7 @@ print('desks-overview: PASS (reorder FLIP at scales 1/2, carried preview slots, 
                         easeActor: (actor, params) => actor.ease(params),
                         destroyFromStockParent(actor) { actor.get_parent()?.remove_child(actor); actor.destroy(); }};
                     const UI = new Function(...Object.keys(dependencies), `${plain(source)}\nreturn DesksOverview;`)(...Object.values(dependencies));
-                    const Model = new Function('global', 'isHiddenPlayerWindow', `${plain(desks)}\nreturn DesksFeature;`)(world, isHiddenPlayerWindow);
+                    const Model = loadModel(Main, world);
                     const model = new Model({}, {});
                     ui = new UI(model, {}, {});
                     Object.assign(model, {_enabled: true, _removals: new Map(), _overview: ui, _wmSettings: {
@@ -3299,10 +3302,11 @@ print('desks-overview: PASS (Rev 37 pill reserves, centering and overflow at sca
 }
 print('desks-overview: PASS (Rev 38 uniform scales, primary/secondary state, exit/entry/FLIP ownership, fallback and 44dp gap)');
 
-// Rev 48 amendment drives opacity from the pull and the shared chrome.
+// New desk follows the shared chrome, and outward keys and wheel notches reach the wall.
 {
     const workspaces = [{}, {}, {}, {}];
     const manager = {n_workspaces: workspaces.length, active: 0, get_active_workspace() { return workspaces[this.active]; },
+        get_active_workspace_index() { return this.active; },
         get_workspace_by_index: index => workspaces[index]};
     const stage = {set_key_focus(actor) { this.key_focus = actor; }, get_event_actor: () => child};
     const edges = [];
@@ -3312,31 +3316,27 @@ print('desks-overview: PASS (Rev 38 uniform scales, primary/secondary state, exi
         queue_relayout() { this.relayouts = (this.relayouts ?? 0) + 1; },
         ease() { opacityEases++; }});
     const stripAdd = button();
-    let rtl = false, dismisses = 0;
-    const wall = {clearAllState: null, stepClearAll: step => { steps.push(step); return true; },
-        dismissClearAll() { dismisses++; return this.clearAllState === 'open'; }};
-    const steps = [];
-    const group = {contains: () => true};
+    let rtl = false, bumps = 0;
+    const wall = {bumpOverviewStart() { bumps++; return true; }};
+    const preview = {};
+    const group = {contains: actor => [child, preview].includes(actor)};
     class ThumbnailsBox { get_parent() { return group; } }
     let child = {get_parent: () => group};
     const main = {...Main, modalCount: 1, layoutManager: {primaryIndex: 0, overviewGroup: group}};
     const clutter = {...Clutter, TextDirection: {RTL: 1},
         get_default_text_direction: () => Number(rtl),
         EventType: {KEY_PRESS: 1, SCROLL: 2}, KEY_Left: 10, KEY_Right: 11,
-        ModifierType: {SHIFT_MASK: 1, CONTROL_MASK: 2, MOD1_MASK: 4, SUPER_MASK: 8},
-        ScrollDirection: {LEFT: 1, RIGHT: 2, UP: 3, DOWN: 4, SMOOTH: 5}, ScrollFinishFlags: {NONE: 0}};
-    const theme = {scale_factor: 1};
-    const deps = {...bindings, Main: main, Clutter: clutter, ThumbnailsBox, global: {stage, workspace_manager: manager},
-        St: {...St, ThemeContext: {get_for_stage: () => theme}}};
+        ModifierType: {SHIFT_MASK: 1, CONTROL_MASK: 2, MOD1_MASK: 4, SUPER_MASK: 8, MOD4_MASK: 16},
+        ScrollDirection: {LEFT: 1, RIGHT: 2, UP: 3, DOWN: 4, SMOOTH: 5}};
+    const deps = {...bindings, Main: main, Clutter: clutter, ThumbnailsBox, global: {stage, workspace_manager: manager}};
     const Overview = new Function(...Object.keys(deps), `${plain(source)}
 return DesksOverview;`)(...Object.values(deps));
-    const desks = {canAddDesk: true, clearingAll: false, get count() { return manager.n_workspaces; }};
+    const desks = {canAddDesk: true, get count() { return manager.n_workspaces; }};
     const features = new Map([['workspace-wall', wall]]);
     const ui = new Overview(desks, {_features: features}, {});
     let notify, tooltipsHidden = 0;
     const scroll = {value: 0, _transition: {}, get_transition() { return this._transition; },
         connectObject(name, callback) { assert.equal(name, 'notify::value'); notify = callback; }};
-    const view = {translation_x: 0, _workspaces: [], text_direction: 0};
     const display = {_gestureActive: true, _endTouchGesture() { this._gestureActive = false; }};
     Object.assign(ui, {_enabled: true, _adjustment: {value: 1}, _scroll: scroll, _chrome: {value: 1},
         _fill: {value: 1}, _backgrounds: [], _removalGlides: new Set(),
@@ -3347,10 +3347,9 @@ return DesksOverview;`)(...Object.values(deps));
         _textEntryFocused: () => false, _hideTooltip() { tooltipsHidden++; }});
     install(ui, "display, '_endTouchGesture'", {display});
     for (const metaWorkspace of workspaces) {
-        const workspace = {get_parent: () => view, metaWorkspace, monitorIndex: 0};
-        const chrome = {add: button(), clearAll: button(), chip: button(), close: button(), clearAllDistance: 120};
+        const workspace = {metaWorkspace, monitorIndex: 0};
+        const chrome = {add: button(), chip: button(), close: button()};
         edges.push(chrome);
-        view._workspaces.push(workspace);
         ui._cards.set(workspace, {workspace, chrome, background: {}});
     }
     const start = source.indexOf("        this._scroll.connectObject('notify::value'");
@@ -3360,54 +3359,6 @@ return DesksOverview;`)(...Object.values(deps));
     const originalClamp = Math.clamp;
     Math.clamp = (value, lower, upper) => Math.min(upper, Math.max(lower, value));
     try {
-        assert.equal(ui.clearAllRevealDistance, 120);
-        notify();
-        assert.equal(first.clearAll.opacity, 0, 'Clear all is hidden at desk 1');
-        assert(!first.clearAll.reactive && !first.clearAll.can_focus);
-        const samplePull = (pull, opacity, message) => {
-            view.translation_x = pull;
-            ui.syncClearAll();
-            assert.equal(first.clearAll.opacity, opacity, message);
-            assert(!first.clearAll.reactive && !first.clearAll.can_focus);
-        };
-        for (const [monitorScale, scale] of [[1, 1], [1.667, 1], [2, 2]]) {
-            theme.scale_factor = scale;
-            const distance = first.clearAllDistance = 120 * scale;
-            wall.clearAllState = 'pull';
-            for (const [dp, opacity] of [[0, 0], [40, 0], [55, 0], [56, 0], [72, 64], [88, 128],
-                [104, 191], [120, 255], [140, 255]])
-                samplePull(dp * scale, opacity, `Clear all pull of ${dp}dp at scale ${monitorScale}`);
-            wall.clearAllState = 'opening';
-            samplePull(distance - 32 * scale, 128, 'settling toward the stop uses the pull ramp');
-            wall.clearAllState = 'returning';
-            samplePull(distance - 48 * scale, 64, 'springing back uses the pull ramp');
-        }
-        theme.scale_factor = 1;
-        first.clearAllDistance = 120;
-        view.translation_x = 120;
-        wall.clearAllState = 'open';
-        scroll._transition = null;
-        display._gestureActive = false;
-        stage.key_focus = view._workspaces[0];
-        ui.syncClearAll();
-        assert(first.clearAll.reactive && first.clearAll.can_focus, 'the open stop accepts input');
-        assert.equal(stage.key_focus, first.clearAll, 'keyboard focus follows the stop');
-        ui._chrome.value = 0.5;
-        ui._syncProgress();
-        assert(first.clearAll.opacity === 255 && first.opacity === 128, 'the parent chrome sets the effective opacity');
-        assert(!first.clearAll.reactive, 'the button is inert while its parent chrome fades');
-        ui._chrome.value = 1;
-        ui._syncProgress();
-        first.clearAll.grab_key_focus();
-        wall.clearAllState = 'closing';
-        samplePull(120, 255, 'dismissal starts at full opacity');
-        samplePull(88, 128, 'dismissal follows the same ramp on each frame');
-        samplePull(56, 0, 'dismissal becomes transparent at the ramp boundary');
-        wall.clearAllState = null;
-        samplePull(0, 0, 'Clear all stays hidden after dismissal');
-        assert.equal(stage.key_focus, first.chip, 'Clear all returns focus to the card controls');
-
-        scroll._transition = {};
         const sample = value => { scroll.value = value; notify(); };
         for (const value of [0, 2.5, 2.6, 2.7, 3]) {
             sample(value);
@@ -3428,8 +3379,6 @@ return DesksOverview;`)(...Object.values(deps));
         ui._syncProgress();
         for (const card of [first, second, third])
             assert.equal(card.add.opacity, 0, 'only the last card shows New desk');
-        for (const card of [second, third, last])
-            assert.equal(card.clearAll.opacity, 0, 'only the first card shows Clear all');
 
         stage.key_focus = last.add;
         last.add.hover = true;
@@ -3450,76 +3399,45 @@ return DesksOverview;`)(...Object.values(deps));
         ui._chrome.value = 1;
         ui._syncProgress();
 
-        rtl = true;
-        view.text_direction = 1;
-        sample(2.5);
-        assert.equal(last.add.opacity, 255, 'New desk opacity is unchanged in RTL');
-        wall.clearAllState = 'pull';
-        samplePull(-88, 128, 'RTL mirrors the Clear all pull');
-
-        rtl = false;
-        view.text_direction = 0;
-        view.translation_x = 120;
-        wall.clearAllState = 'open';
-        manager.n_workspaces = 1;
-        sample(0);
-        assert.equal(ui.clearAllRevealDistance, 0, 'one empty desk has no stop');
-        assert.equal(first.clearAll.opacity, 0, 'one empty desk has no Clear all');
-        ui._hasClearableWindows = true;
-        ui._syncAddButtons();
-        assert.equal(ui.clearAllRevealDistance, 120, 'one desk with windows keeps the stop');
-        assert(first.clearAll.opacity === 255 && first.clearAll.reactive && first.clearAll.can_focus);
-        assert(first.add.reactive && stripAdd.reactive, 'both New desk buttons start enabled');
-        desks.clearingAll = true;
+        sample(3);
+        assert(last.add.reactive && stripAdd.reactive, 'both New desk buttons are available');
         desks.canAddDesk = false;
         stage.key_focus = stripAdd;
         ui._syncAddButtons();
-        assert(first.clearAll.opacity === 255 && !first.clearAll.reactive && !first.clearAll.can_focus,
-            'Clear all remains visible and inert while running');
-        for (const add of [first.add, stripAdd])
-            assert(add.opacity === 97 && !add.reactive && !add.can_focus, 'both New desk buttons dim while clearing');
-        assert.equal(opacityEases, 0, 'edge buttons use no opacity ease during pulls, animations or availability changes');
-        assert.equal(stage.key_focus, null, 'the strip New desk button releases focus while clearing');
+        for (const add of [last.add, stripAdd])
+            assert(add.opacity === 97 && !add.reactive && !add.can_focus, 'both New desk buttons dim at the limit');
+        assert.equal(opacityEases, 0, 'New desk uses no separate opacity ease');
+        assert.equal(stage.key_focus, null, 'the strip New desk button releases focus at the limit');
 
-        const key = (keyval, modifiers = 0) => ui._clearAllEvent({type: () => clutter.EventType.KEY_PRESS,
+        const key = (keyval, modifiers = 0) => ui._workspaceEdgeEvent({type: () => clutter.EventType.KEY_PRESS,
             get_key_symbol: () => keyval, get_state: () => modifiers});
-        const wheel = direction => ui._clearAllEvent({type: () => clutter.EventType.SCROLL,
-            is_pointer_emulated: () => false, get_scroll_direction: () => direction});
-        const smooth = (dx, dy, time) => ui._clearAllEvent({type: () => clutter.EventType.SCROLL,
-            is_pointer_emulated: () => false, get_scroll_direction: () => clutter.ScrollDirection.SMOOTH,
-            get_scroll_delta: () => [dx, dy], get_scroll_finish_flags: () => 0,
-            get_source_device: () => stage, get_time: () => time});
-        assert.equal(key(clutter.KEY_Left), Clutter.EVENT_STOP);
-        assert.equal(key(clutter.KEY_Right), Clutter.EVENT_STOP);
-        assert.equal(key(clutter.KEY_Left, clutter.ModifierType.CONTROL_MASK), Clutter.EVENT_PROPAGATE);
-        assert.equal(wheel(clutter.ScrollDirection.DOWN), Clutter.EVENT_STOP);
-        assert.equal(smooth(-1, 0, 20), Clutter.EVENT_STOP);
-        assert.equal(smooth(-1, 0, 30), Clutter.EVENT_STOP);
-        assert.equal(smooth(0, 0, 35), Clutter.EVENT_STOP);
-        rtl = true;
-        assert.equal(key(clutter.KEY_Right), Clutter.EVENT_STOP);
-        assert.equal(smooth(-1, 0, 40), Clutter.EVENT_STOP);
-        child = new ThumbnailsBox();
-        assert.equal(wheel(clutter.ScrollDirection.UP), Clutter.EVENT_PROPAGATE);
-        assert.equal(steps.join(','), '-1,1,1,-1,-1,1', 'inputs mirror horizontally and leave the thumbnail strip alone');
-
-        class Workspace {
-            metaWorkspace = {index: () => 0};
-            _shouldLeaveOverview() { return true; }
-            _onCloneSelected() { return this._shouldLeaveOverview(); }
+        const wheel = (direction, emulated = false) => ui._workspaceEdgeEvent({type: () => clutter.EventType.SCROLL,
+            is_pointer_emulated: () => emulated, get_scroll_direction: () => direction});
+        const {LEFT, RIGHT, UP, DOWN, SMOOTH} = clutter.ScrollDirection;
+        for (const focus of [preview, null]) {
+            stage.set_key_focus(focus);
+            assert.equal(key(clutter.KEY_Left), Clutter.EVENT_PROPAGATE, 'plain Left stays St focus navigation (Rev 64)');
         }
-        install(ui, "Workspace.prototype, '_shouldLeaveOverview'", {Workspace});
-        install(ui, "Workspace.prototype, '_onCloneSelected'", {Workspace});
-        const desk = new Workspace();
-        assert(!desk._shouldLeaveOverview() && dismisses === 1, 'clicking desk 1 dismisses the stop');
-        assert(desk._onCloneSelected() && dismisses === 1, 'window previews keep their activation behavior');
+        assert.equal(key(clutter.KEY_Right), Clutter.EVENT_PROPAGATE);
+        assert.equal(key(clutter.KEY_Left, clutter.ModifierType.CONTROL_MASK), Clutter.EVENT_PROPAGATE);
+        assert.equal(bumps, 0, 'no key bumps from the overview capture');
+        assert.equal(wheel(UP), Clutter.EVENT_STOP);
+        assert.equal(wheel(LEFT), Clutter.EVENT_STOP);
+        assert.equal(wheel(DOWN), Clutter.EVENT_PROPAGATE);
+        assert.equal(wheel(UP, true), Clutter.EVENT_PROPAGATE);
+        assert.equal(wheel(SMOOTH), Clutter.EVENT_PROPAGATE, 'smooth scroll stays with the swipe tracker');
+        rtl = true;
+        assert.equal(key(clutter.KEY_Right), Clutter.EVENT_PROPAGATE, 'RTL: plain Right stays focus navigation');
+        assert.equal(wheel(RIGHT), Clutter.EVENT_STOP);
+        assert.equal(wheel(LEFT), Clutter.EVENT_PROPAGATE);
+        child = new ThumbnailsBox();
+        assert.equal(wheel(UP), Clutter.EVENT_PROPAGATE);
+        assert.equal(bumps, 3, 'outward wheel input mirrors horizontally and leave the thumbnail strip alone');
         features.delete('workspace-wall');
-        ui.syncClearAll();
         assert.equal(key(clutter.KEY_Right), Clutter.EVENT_PROPAGATE, 'stock input resumes with the wall disabled');
-        assert.equal(first.clearAll.opacity, 0);
     } finally {
         if (originalClamp) Math.clamp = originalClamp;
         else delete Math.clamp;
     }
 }
-print('desks-overview: PASS (Rev 48 amended opacity, input, focus and availability)');
+print('desks-overview: PASS (New desk opacity, focus, availability and edge input)');

@@ -236,7 +236,7 @@ function makeBar(edge, phoneVisible = true) {
         launcher: {disconnectObject() {}}, _launcherMotion: {stop() {}}, _phoneMotion: {stop() {}},
         phone: {styles: new Set(), disconnectObject() {}, remove_style_class_name(name) { this.styles.delete(name); }},
         _phoneGlow: {...alertActor}, _phoneAlertFill: {...alertActor},
-        phoneSlot: {visible: phoneVisible}, row, _overflowSlot: {get_parent() { return this.parent; }},
+        phoneSlot: {visible: phoneVisible}, deskSlot: {visible: false}, deskPill: {stop() {}}, row, _overflowSlot: {get_parent() { return this.parent; }},
         _overflow: {_minis: [], setApps(apps) { this.apps = apps; }, setActive() {}},
         buttons: new Map(shelfApps.map(app => [app.get_id(), {app, _slot: {visible: true}}])),
         feature: {geometrySyncs: 0, hideTooltip() {}, queueIconGeometry() {

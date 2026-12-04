@@ -1,4 +1,5 @@
 import Clutter from 'gi://Clutter';
+import GLib from 'gi://GLib';
 import Graphene from 'gi://Graphene';
 import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
@@ -7,8 +8,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {MonitorGroup} from 'resource:///org/gnome/shell/ui/workspaceAnimation.js';
 
-import {RUBBER_BAND_FRICTION, rubberBand, setTimelineBezier} from '../lib/easing.js';
-import {DESK_SCROLL_TIME, STANDARD} from '../lib/motion.js';
+import {rubberBand} from '../lib/easing.js';
 
 let loggedMissingBaseDistance = false;
 
@@ -26,9 +26,6 @@ const CONTINUOUS_ANIMATION_DURATION = 300;
 const FAST_OUT_SLOW_IN = [new Graphene.Point({x: 0.4, y: 0}), new Graphene.Point({x: 0.2, y: 1})];
 // SwipeTracker's State.SCROLLING.
 const SCROLLING = 1;
-// GNOME SwipeTracker's fling thresholds in px/ms.
-const TOUCHPAD_FLING_THRESHOLD = 0.6;
-const TOUCH_FLING_THRESHOLD = 0.3;
 // A workspace shortcut that has nowhere to go bumps the workspace into the black edge and back.
 // The bump goes half the swipe padding out, quickly, then springs back like a swipe.
 const BUMP_RATIO = EDGE_PADDING_RATIO / 2;
@@ -109,14 +106,7 @@ export class WorkspaceWallFeature {
                 this._retimeSwitch(SWITCH_TIME);
         };
         this._committing = false;
-        global.workspace_manager.connectObject('active-workspace-changed', () => {
-            this._redirect();
-            this.dismissClearAll();
-        }, 'notify::n-workspaces', () => this.resetClearAll(),
-        'workspaces-reordered', () => this.resetClearAll(),
-        'notify::layout-rows', () => this.resetClearAll(), this);
-        Main.overview.connectObject('hiding', () => this.resetClearAll(), this);
-        Main.layoutManager.connectObject('monitors-changed', () => this.resetClearAll(), this);
+        global.workspace_manager.connectObject('active-workspace-changed', () => this._redirect(), this);
         // GNOME does nothing visible when a shortcut points past the first or last workspace.
         for (const name of WORKSPACE_BINDINGS) {
             Main.wm.setCustomKeybindingHandler(name, BINDING_MODES,
@@ -137,7 +127,7 @@ export class WorkspaceWallFeature {
             'end', () => this._releaseOverview(), this);
 
         const viewTracker = this._viewTracker = this._workspacesDisplay()._swipeTracker;
-        this._clearAllState = null;
+        this._viewSpringSource = 0;
         this._resetViewGesture();
         const viewUpdate = viewTracker._updateGesture;
         const viewEnd = viewTracker._endGesture;
@@ -150,12 +140,18 @@ export class WorkspaceWallFeature {
                 viewEnd.call(viewTracker, velocity, distance, isTouchpad);
         };
         viewTracker.connectObject(
-            'begin', () => this._beginViewGesture(),
+            'begin', () => this._resetViewGesture(),
             'end', () => {
-                if (this._clearAllState === 'pull')
-                    this.resetClearAll(); // Interrupted via SwipeTracker._interrupt().
-                else if (this._clearAllState === 'open')
-                    this._desksOverview()?.syncClearAll();
+                // Stock can interrupt a held swipe during unmap, without calling _endView().
+                if (this._viewOvershoot && !this._edgeRelease && !this._viewSpringSource) {
+                    this._viewSpringSource = GLib.idle_add_once(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                        this._viewSpringSource = 0;
+                        if (this._viewOvershoot)
+                            return;
+                        for (const view of this._views())
+                            this._springBack(view);
+                    });
+                }
                 this._resetViewGesture();
             }, this);
 
@@ -312,12 +308,6 @@ export class WorkspaceWallFeature {
         const manager = global.workspace_manager;
         const name = binding.get_name();
         const target = name.split('-').at(-1);
-        if (Main.actionMode === Shell.ActionMode.OVERVIEW && name.startsWith('switch-') &&
-            ['left', 'right'].includes(target)) {
-            const rtl = Clutter.get_default_text_direction() === Clutter.TextDirection.RTL;
-            if (this.stepClearAll((target === 'right') !== rtl ? 1 : -1))
-                return;
-        }
         const direction = Meta.MotionDirection[target.toUpperCase()];
         const active = manager.get_active_workspace();
         const atEdge = active.get_neighbor(direction) === active;
@@ -335,21 +325,36 @@ export class WorkspaceWallFeature {
             this._bumpView(['right', 'down'].includes(target));
     }
 
+    // The overview forwards a wheel notch toward the start of the strip.
+    bumpOverviewStart() {
+        if (!this._viewTracker || this._viewTracker._state === SCROLLING || this._vertical())
+            return false;
+        const scroll = this._workspacesDisplay()._scrollAdjustment;
+        if (scroll.value !== 0 || scroll.get_transition('value') ||
+            global.workspace_manager.get_active_workspace_index() !== 0)
+            return false;
+        this._bumpView(Clutter.get_default_text_direction() === Clutter.TextDirection.RTL);
+        return true;
+    }
+
     // The overview's bump: the strips slide toward the missing workspace and spring back.
     // Unlike the desktop's groups they sit in screen space, so forward is right or down.
-    _bumpView(forward, stopDistance = 0) {
+    _bumpView(forward) {
         if (!St.Settings.get().enable_animations)
             return;
+        if (this._viewSpringSource) {
+            GLib.Source.remove(this._viewSpringSource);
+            this._viewSpringSource = 0;
+        }
         const property = this._vertical() ? 'translation_y' : 'translation_x';
         for (const view of this._views()) {
             const length = BUMP_RATIO * this._viewLength(view);
-            const baseline = stopDistance ? this._viewClearAllOffset(view, stopDistance) : 0;
             view.remove_transition(property.replace('_', '-'));
             view.ease({
-                [property]: baseline + (forward ? -length : length),
+                [property]: forward ? -length : length,
                 duration: BUMP_OUT_DURATION,
                 mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
-                onComplete: () => this._springBack(view, baseline),
+                onComplete: () => this._springBack(view),
             });
         }
     }
@@ -589,120 +594,6 @@ export class WorkspaceWallFeature {
     _resetViewGesture() {
         this._viewStretch = 0;
         this._viewOvershoot = 0;
-        this._viewRevealDistance = 0;
-    }
-
-    get clearAllState() {
-        return this._clearAllState;
-    }
-
-    _desksOverview() {
-        return this._extension?._features?.get('desks')?._overview;
-    }
-
-    _clearAllDistance() {
-        return this._vertical() ? 0 : this._desksOverview()?.clearAllRevealDistance ?? 0;
-    }
-
-    _setClearAllState(state) {
-        if (this._clearAllState === state)
-            return;
-        this._clearAllState = state;
-        this._desksOverview()?.syncClearAll();
-    }
-
-    stepClearAll(direction) {
-        const tracker = this._viewTracker;
-        if (!tracker || tracker._state === SCROLLING)
-            return false;
-        const distance = this._clearAllDistance();
-        const scroll = this._workspacesDisplay()._scrollAdjustment;
-        if (!distance || scroll.value !== 0 || scroll.get_transition('value') ||
-            global.workspace_manager.get_active_workspace_index() !== 0)
-            return false;
-        if (direction > 0)
-            return this.dismissClearAll();
-        if (this._clearAllState === 'open') {
-            const rtl = Clutter.get_default_text_direction() === Clutter.TextDirection.RTL;
-            this._bumpView(rtl, distance);
-        } else if (this._clearAllState !== 'opening') {
-            this._easeClearAll(distance, false);
-        }
-        return true;
-    }
-
-    dismissClearAll() {
-        if (!this._clearAllState)
-            return false;
-        if (this._clearAllState !== 'closing')
-            this._easeClearAll(0, false);
-        return true;
-    }
-
-    resetClearAll() {
-        if (!this._clearAllState)
-            return;
-        this._resetViewGesture();
-        this._setClearAllState(null);
-        for (const view of this._views()) {
-            view.remove_transition('translation-x');
-            view.translation_x = 0;
-        }
-    }
-
-    _viewClearAllOffset(view, distance) {
-        return view.get_text_direction() === Clutter.TextDirection.RTL ? -distance : distance;
-    }
-
-    _easeClearAll(distance, spring) {
-        const state = distance ? 'opening' : spring ? 'returning' : 'closing';
-        const primary = this._primaryView();
-        if (!primary) {
-            this.resetClearAll();
-            return;
-        }
-        this._setClearAllState(state);
-        // Drive completion from the primary view, after moving the other views in
-        // case transitions complete inline (disabled animations or a no-op).
-        for (const view of [...this._views().filter(view => view !== primary), primary]) {
-            view.ease({
-                translation_x: this._viewClearAllOffset(view, distance),
-                duration: spring ? CONTINUOUS_ANIMATION_DURATION : DESK_SCROLL_TIME,
-                mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
-                onComplete: view === primary ? () => {
-                    if (this._clearAllState === state)
-                        this._setClearAllState(distance ? 'open' : null);
-                } : undefined,
-            });
-            const transition = view.get_transition('translation-x');
-            if (transition && spring)
-                transition.set_cubic_bezier_progress(...FAST_OUT_SLOW_IN);
-            else if (transition)
-                setTimelineBezier(transition, ...STANDARD);
-        }
-    }
-
-    _beginViewGesture() {
-        this._resetViewGesture();
-        if (this._viewTracker._state !== SCROLLING || !this._clearAllState)
-            return;
-        const primary = this._primaryView();
-        const pitch = primary && this._viewLength(primary);
-        const distance = this._clearAllDistance();
-        if (this._viewTracker._progress !== 0 || !pitch || !distance) {
-            this.resetClearAll();
-            return;
-        }
-        const pull = Math.max(0, this._viewClearAllOffset(primary, primary.translation_x));
-        // Recover the finger position when taking over a running spring or bump.
-        const excess = Math.max(0, (pull - distance) / pitch);
-        this._viewStretch = -(Math.min(pull, distance) / pitch +
-            EDGE_PADDING_RATIO * excess / (RUBBER_BAND_FRICTION * Math.max(Number.EPSILON, EDGE_PADDING_RATIO - excess)));
-        this._viewOvershoot = -pull / pitch;
-        this._viewRevealDistance = distance;
-        for (const view of this._views())
-            view.remove_transition('translation-x');
-        this._setClearAllState('pull');
     }
 
     // The overview's swipe, where a workspace is one unit of progress, so the padding is a
@@ -714,25 +605,16 @@ export class WorkspaceWallFeature {
         if (tracker._state !== SCROLLING)
             return false;
         const stretch = this._viewStretch = this._stepPastEdge(tracker, this._viewStretch, step);
-        if (stretch || this._viewOvershoot || this._clearAllState === 'pull') {
-            const primary = stretch < 0 ? this._primaryView() : null;
-            const pitch = primary && this._viewLength(primary);
-            if (pitch && !this._viewRevealDistance)
-                this._viewRevealDistance = this._clearAllDistance();
-            const distance = pitch ? this._viewRevealDistance : 0;
-            const reveal = distance ? Math.min(-stretch * pitch, distance) : 0;
-            const overshoot = distance
-                ? this._rubberBand(Math.min(0, stretch + distance / pitch), EDGE_PADDING_RATIO)
-                : this._rubberBand(stretch, EDGE_PADDING_RATIO);
-            this._viewOvershoot = distance ? overshoot - reveal / pitch : overshoot;
-            if (distance || this._clearAllState === 'pull')
-                this._setClearAllState(distance ? 'pull' : null);
+        if (stretch || this._viewOvershoot) {
+            const overshoot = this._viewOvershoot = this._rubberBand(stretch, EDGE_PADDING_RATIO);
             const vertical = this._vertical();
             const property = vertical ? 'translation_y' : 'translation_x';
             for (const view of this._views()) {
+                let offset = -overshoot * this._viewLength(view);
+                if (!vertical && view.get_text_direction() === Clutter.TextDirection.RTL)
+                    offset = -offset;
                 view.remove_transition(property.replace('_', '-'));
-                const offset = reveal - overshoot * this._viewLength(view);
-                view[property] = vertical ? offset : this._viewClearAllOffset(view, offset);
+                view[property] = offset;
             }
         }
         tracker.emit('update', tracker._progress);
@@ -772,19 +654,8 @@ export class WorkspaceWallFeature {
     }
 
     _endView(velocity, distance, isTouchpad) {
-        const tracker = this._viewTracker;
-        const fling = velocity <= -(isTouchpad ? TOUCHPAD_FLING_THRESHOLD : TOUCH_FLING_THRESHOLD);
-        const revealDistance = this._viewStretch < 0 || this._clearAllState === 'pull'
-            ? this._viewRevealDistance
-            : fling && tracker._progress === 0 ? this._clearAllDistance() : 0;
-        if (revealDistance && tracker._progress === 0) {
-            const primary = this._primaryView();
-            const pulled = primary && -this._viewStretch * this._viewLength(primary);
-            const reveal = !tracker._cancelled && (pulled >= revealDistance / 2 || fling);
-            return this._releaseEdge(tracker, velocity, distance, isTouchpad, [],
-                () => this._easeClearAll(reveal ? revealDistance : 0, true), tracker._cancelled ? undefined : 0);
-        }
-        return this._viewOvershoot !== 0 && this._releaseEdge(tracker, velocity, distance, isTouchpad, this._views());
+        return this._viewOvershoot !== 0 &&
+            this._releaseEdge(this._viewTracker, velocity, distance, isTouchpad, this._views());
     }
 
     // The overview's workspace strips that scroll between workspaces, one per monitor showing
@@ -795,11 +666,6 @@ export class WorkspaceWallFeature {
             .filter(view => view._workspaces?.length);
     }
 
-    _primaryView() {
-        const display = this._workspacesDisplay()._workspacesViews?.[Main.layoutManager.primaryIndex];
-        return display?._workspacesView ?? display;
-    }
-
     // One workspace's length along the layout in a strip.
     _viewLength(view) {
         const [workspace] = view._workspaces;
@@ -807,9 +673,9 @@ export class WorkspaceWallFeature {
     }
 
     // Eases an actor back from the edge as ChromeOS does once nothing pulls on it.
-    _springBack(actor, translationX = 0) {
+    _springBack(actor) {
         actor.ease({
-            translation_x: translationX,
+            translation_x: 0,
             translation_y: 0,
             duration: CONTINUOUS_ANIMATION_DURATION,
             mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
@@ -821,14 +687,13 @@ export class WorkspaceWallFeature {
     // Ends a swipe held past an edge, which GNOME would end as if from inside it: the pulled
     // actors spring back while GNOME eases back to the edge workspace over the same duration,
     // keeping them on screen meanwhile. Returns false to leave the end to GNOME.
-    _releaseEdge(tracker, velocity, distance, isTouchpad, actors, settle = null, target = undefined) {
+    _releaseEdge(tracker, velocity, distance, isTouchpad, actors) {
         if (tracker._state !== SCROLLING || !tracker.enabled ||
             (tracker._allowedModes & Main.actionMode) === 0)
             return false;
-        const endProgress = target ?? tracker._getEndProgress(velocity, distance, isTouchpad);
+        const endProgress = tracker._getEndProgress(velocity, distance, isTouchpad);
         for (const actor of actors)
             this._springBack(actor);
-        settle?.();
         tracker._reset();
         this._edgeRelease = true;
         tracker.emit('end', CONTINUOUS_ANIMATION_DURATION, endProgress);
@@ -893,9 +758,6 @@ export class WorkspaceWallFeature {
         const tracker = this._tracker;
         tracker.disconnectObject(this);
         global.workspace_manager.disconnectObject(this);
-        Main.overview.disconnectObject(this);
-        Main.layoutManager.disconnectObject(this);
-        this.resetClearAll();
         delete tracker._updateGesture;
         delete tracker._endGesture;
         tracker.allowLongSwipes = this._longSwipes;
@@ -936,6 +798,10 @@ export class WorkspaceWallFeature {
         viewTracker.disconnectObject(this);
         delete viewTracker._updateGesture;
         delete viewTracker._endGesture;
+        if (this._viewSpringSource) {
+            GLib.source_remove(this._viewSpringSource);
+            this._viewSpringSource = 0;
+        }
         for (const view of this._views()) {
             view.remove_transition('translation-x');
             view.remove_transition('translation-y');

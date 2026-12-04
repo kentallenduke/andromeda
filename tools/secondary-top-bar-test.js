@@ -191,6 +191,43 @@ const flush = () => {
         context.iteration(false);
 };
 
+{
+    class ButtonBox extends Widget {
+        get_n_children() { return this.children.length; }
+    }
+    class InjectionManager {
+        overrideMethod() {}
+        clear() {}
+    }
+    const leftBox = new Widget();
+    const rightBox = new Widget();
+    const panel = {_leftBox: leftBox, _rightBox: rightBox, get_text_direction: () => 0, queue_relayout() {}};
+    const PanelEdges = new Function('Clutter', 'GLib', 'St', 'InjectionManager', 'Main', 'PanelMenu', 'holdStable',
+        'stable', `${readModule('panelEdges')}\nreturn PanelEdges;`)(
+        {...Clutter, TextDirection: {RTL: 1}}, GLib, St, InjectionManager, {panel, sessionMode: new Signals()},
+        {ButtonBox}, () => () => {}, stable);
+    const button = new ButtonBox({reactive: true, child: new Label({text: 'Edge'})});
+    const container = new Widget({child: button, opacity: 255, allocation: {x1: 0, x2: 40, get_width: () => 40}});
+    rightBox.add_child(container);
+    const edges = new PanelEdges();
+    edges.enable();
+    try {
+        const rightArea = edges._edges[1].actor;
+        rightBox.remove_child(container);
+        leftBox.add_child(container);
+        flush();
+        const leftArea = edges._edges[0]?.actor;
+        assert(rightArea.destroyed && !edges._edges[1] && edges._edges[0]?.button === button && leftArea?.reactive,
+            'moving the rightmost button to the left replaces its hit area in one sync');
+        button.reactive = false;
+        button.emit('notify::reactive');
+        assert(!leftArea.reactive, 'the replacement hit area still follows reactivity on the moved button');
+    } finally {
+        edges.disable();
+    }
+    print('panel edges: PASS (right-to-left signal handoff)');
+}
+
 const StatusMirror = new Function('St', 'GLib', 'GObject', 'stable',
     `${readModule('statusMirror')}\nreturn StatusMirror;`)(St, GLib, {BindingFlags: {SYNC_CREATE: 1}}, actor => actor);
 const icon = new Icon({icon_name: 'network-offline-symbolic', 'style-class': 'system-status-icon'});

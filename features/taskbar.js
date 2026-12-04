@@ -36,6 +36,13 @@ import {appMenuRunning, appWindows as menuAppWindows, canFavoriteApp, canOpenApp
 import {addGroupedMenuShadow, GroupedMenu, menuItemHasIcon, setMenuItemIcon} from '../lib/groupedMenu.js';
 import {addSoftShadow} from '../lib/softShadow.js';
 import {queueMappedDeferredWork} from '../lib/desktopStartup.js';
+import {deskPillAccessibleName, deskPillArrowOpacity, deskPillCanSwitch, deskPillLayout, deskPillMetrics,
+    deskPillScroll, deskPillSlotLength, deskPillSlotStep, deskPillTarget, deskPinOffset, DESK_PILL_APPEAR_DURATION,
+    DESK_PILL_APPEAR_SCALE, DESK_PILL_CLOSE_DELAY, DESK_PILL_COLLAPSE_DELAY, DESK_PILL_COLLAPSE_DURATION,
+    DESK_PILL_EXPAND_DURATION, DESK_PILL_FADE_IN_DELAY, DESK_PILL_FADE_IN_DURATION, DESK_PILL_FADE_OUT_DURATION,
+    DESK_PILL_HOVER_DWELL, DESK_PILL_INERT_OPACITY, DESK_PILL_SIZING_NUMBERS, DESK_PILL_SLIDE_CURVE,
+    DESK_PILL_TOOLTIP_DELAY, DESK_PILL_TOUCH_HOLD} from '../lib/deskPill.js';
+import {deskName, effectiveDeskSwitcherPlacement} from '../lib/desksSettings.js';
 import {desktopHost, io, watchDesktop} from '../lib/desktopStore.js';
 import {confirmEmptyTrash, queryTrashCount} from '../lib/trash.js';
 import {sessionExit} from '../lib/sessionExit.js';
@@ -1827,6 +1834,913 @@ class PillIconMotion extends St.DrawingArea {
     }
 });
 
+// Spec 108: an arrow's circle keeps its size while its segment opens; the segment clips it.
+const TaskbarDeskArrow = GObject.registerClass(
+class TaskbarDeskArrow extends St.Widget {
+    vfunc_allocate(box) {
+        this.set_allocation(box);
+        const circle = this.get_first_child();
+        const [, width] = circle.get_preferred_width(-1);
+        const [, height] = circle.get_preferred_height(-1);
+        const x = Math.round((box.get_width() - width) / 2);
+        const y = Math.round((box.get_height() - height) / 2);
+        circle.allocate(new Clutter.ActorBox({x1: x, y1: y, x2: x + width, y2: y + height}));
+    }
+});
+
+// Spec 108: the desk switcher pill. It is the one reactive actor: presses, hover circles
+// and tooltips are routed by position from the spans of its own last allocate, so nothing
+// changes pickability while the pill opens. One progress value (0 collapsed, 1 expanded)
+// drives the slot's length and every layer's opacity; `appear` only shows and hides it.
+const TaskbarDeskPill = GObject.registerClass(
+class TaskbarDeskPill extends St.Widget {
+    _init(bar) {
+        const side = bar._side;
+        super._init({style_class: 'andromeda-taskbar-desk-pill', reactive: true, can_focus: true, track_hover: true,
+            accessible_role: Atk.Role.PUSH_BUTTON, pivot_point: new Graphene.Point({x: 0.5, y: 0.5}),
+            // The pill sits at the far end of its slot: END follows RTL, and the slot's
+            // BinLayout only applies it to an expanding child.
+            x_expand: !side, y_expand: side,
+            x_align: side ? Clutter.ActorAlign.CENTER : Clutter.ActorAlign.END,
+            y_align: side ? Clutter.ActorAlign.END : Clutter.ActorAlign.CENTER});
+        this._bar = bar;
+        this._metrics = deskPillMetrics(side);
+        this._progress = 0;
+        this._appear = 0;
+        this._presence = 0;
+        this._interactive = true;
+        this._pickable = false;
+        this._shown = false;
+        this._expanded = false;
+        this._stopped = false;
+        this._layout = null;
+        this._origin = 0;
+        this._slotLength = 0;
+        this._trackSize = 0;
+        this._pointed = null;
+        this._pressed = null;
+        this._pressedActor = null;
+        this._touchPoint = null;
+        this._scrollState = null;
+        this._timeline = null;
+        this._appearTimeline = null;
+        this._presenceTimeline = null;
+        this._dwellId = 0;
+        this._collapseId = 0;
+        this._touchId = 0;
+        this._snapId = 0;
+        this._menuId = 0;
+        this._menuOpen = false;
+        this._menuAsked = false;
+        this._menuPending = false;
+        this._menuWatch = null;
+        const stable = actor => {
+            actor.add_accessible_state(bar._orientation);
+            return actor;
+        };
+        stable(this);
+        // The fills are the launcher pill's own rules: its resting color for the track,
+        // its :checked color (with hover and pressed) for the middle segment.
+        this._track = stable(new St.Widget({style_class: 'andromeda-taskbar-launcher-pill'}));
+        this._hoverLayer = stable(new St.Widget({style_class: 'andromeda-taskbar-desk-hover'}));
+        const glyph = new Gio.FileIcon({file: Gio.File.new_for_path(
+            `${bar.feature._extension.path}/icons/desk-switcher-symbolic.svg`)});
+        this._numbers = [];
+        const face = (styleClass, filled) => {
+            const actor = stable(new St.Widget({style_class: styleClass, layout_manager: new Clutter.BinLayout()}));
+            if (filled) {
+                actor.add_child(stable(new St.Widget({style_class: 'andromeda-taskbar-launcher-pill',
+                    x_expand: true, y_expand: true})));
+            }
+            const content = stable(new St.BoxLayout({style_class: 'andromeda-taskbar-desk-content',
+                orientation: side ? Clutter.Orientation.VERTICAL : Clutter.Orientation.HORIZONTAL,
+                x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER}));
+            content.add_child(stable(new St.Icon({style_class: 'andromeda-taskbar-launcher-glyph', gicon: glyph,
+                icon_size: 20, x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER})));
+            const number = stable(new St.Label({
+                style_class: 'andromeda-taskbar-launcher-glyph andromeda-taskbar-desk-number',
+                x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER}));
+            this._numbers.push(number);
+            content.add_child(number);
+            actor.add_child(content);
+            return actor;
+        };
+        // Never shown: it measures the widest number in the faces' own text style.
+        this._numberSizer = stable(new St.Label({
+            style_class: 'andromeda-taskbar-launcher-glyph andromeda-taskbar-desk-number'}));
+        this._numberSizer.hide();
+        this._restFace = face('andromeda-taskbar-desk-rest', false);
+        this._activeFace = face('andromeda-taskbar-launcher andromeda-taskbar-desk-active', true);
+        this._activeFace.add_style_pseudo_class('checked');
+        // Fade the fill and its glyph as one image.
+        this._activeFace.offscreen_redirect = Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY;
+        const arrow = (name, icon) => {
+            const circle = stable(new St.Bin({style_class: 'andromeda-taskbar-desk-arrow',
+                child: stable(new St.Icon({style_class: 'andromeda-taskbar-launcher-glyph', icon_name: icon, icon_size: 20}))}));
+            const segment = stable(new TaskbarDeskArrow({style_class: `andromeda-taskbar-desk-${name}`,
+                clip_to_allocation: true}));
+            segment.add_child(circle);
+            return segment;
+        };
+        this._previous = arrow('previous', side ? 'pan-up-symbolic' : 'pan-start-symbolic');
+        this._next = arrow('next', side ? 'pan-down-symbolic' : 'pan-end-symbolic');
+        this._focusRing = stable(new St.Widget({style_class: 'andromeda-taskbar-desk-focus'}));
+        this._focusRing.hide();
+        for (const actor of [this._track, this._hoverLayer, this._restFace, this._previous, this._next,
+            this._activeFace, this._focusRing, this._numberSizer])
+            this.add_child(actor);
+        // The taskbar's tooltip anchors to these and reads their hover, which is set here
+        // from the pointer's position (they track nothing themselves).
+        for (const actor of [this._activeFace, this._previous.get_first_child(), this._next.get_first_child()]) {
+            actor._bar = bar;
+            actor._tooltipDelay = DESK_PILL_TOOLTIP_DELAY;
+            actor._tooltipName = null;
+        }
+        this.connectObject('notify::hover', () => this._hoverChanged(),
+            'motion-event', (_actor, event) => {
+                if (!this.sliding)
+                    this._setPointed(this._targetAt(...event.get_coords()));
+                return Clutter.EVENT_PROPAGATE;
+            },
+            'button-press-event', (_actor, event) => this._buttonPress(event),
+            'button-release-event', () => {
+                if (this._pressed === 'pointer')
+                    this._setPressed(null);
+                return Clutter.EVENT_PROPAGATE;
+            },
+            'touch-event', (_actor, event) => this._touch(event),
+            'scroll-event', (_actor, event) => this._scrollEvent(event),
+            'key-press-event', (_actor, event) => this._key(event),
+            'key-focus-in', () => this._focusChanged(true),
+            'key-focus-out', () => this._focusChanged(false),
+            'notify::mapped', () => {
+                if (!this.mapped)
+                    this.queueSnap();
+            },
+            'destroy', () => this.stop(), this);
+    }
+
+    get shown() {
+        return this._shown;
+    }
+
+    get expanded() {
+        return this._expanded;
+    }
+
+    get progress() {
+        return this._progress;
+    }
+
+    get sliding() {
+        return Boolean(this._timeline || this._appearTimeline || this._presenceTimeline);
+    }
+
+    // A desk switch while the pill is in use must not move it under the pointer.
+    get engaged() {
+        return this._shown && (this._expanded || this.hover);
+    }
+
+    // The desk menu this pill opened; it counts as one of the bar's own menus.
+    get menuOpen() {
+        return this._deskMenuOpen();
+    }
+
+    // The row's capacity always reserves the expanded slot, so hover never changes overflow.
+    get reservedLength() {
+        return this._metrics.expandedSlot;
+    }
+
+    _scale() {
+        return St.ThemeContext.get_for_stage(global.stage).scale_factor;
+    }
+
+    _mirrored() {
+        return !this._bar._side && this.get_text_direction() === Clutter.TextDirection.RTL;
+    }
+
+    _trackLength() {
+        const {lead, trail} = this._metrics;
+        const scale = this._scale();
+        return deskPillSlotLength(this._metrics, this._progress, scale) - (lead + trail) * scale;
+    }
+
+    vfunc_get_preferred_width(_forHeight) {
+        const width = this._bar._side ? this._metrics.thickness * this._scale() : this._trackLength();
+        return [width, width];
+    }
+
+    vfunc_get_preferred_height(_forWidth) {
+        const height = this._bar._side ? this._trackLength() : this._metrics.thickness * this._scale();
+        return [height, height];
+    }
+
+    // The gap opens before the pill and closes after it. While nothing of the pill shows, a
+    // press in the empty gap belongs to the nearest item (Taskbar._pickEdgeTargets), not to it.
+    get present() {
+        return this._presence > 0;
+    }
+
+    vfunc_pick(context) {
+        if (!(this._presence > 0))
+            return;
+        super.vfunc_pick(context);
+        // Clutter's default vfunc visits children only when it is not overridden.
+        for (let child = this.get_first_child(); child; child = child.get_next_sibling())
+            child.pick(context);
+    }
+
+    _syncInput() {
+        const present = this._presence > 0;
+        const focusable = this._interactive && present;
+        if (this.can_focus !== focusable)
+            this.can_focus = focusable;
+        if (this._pickable === present)
+            return;
+        this._pickable = present;
+        // Clutter re-picks the sprite under a still pointer only after a relayout.
+        this.queue_relayout();
+        if (!present)
+            this._yieldFocus();
+    }
+
+    // `can_focus` only stops new focus. A pill that is gone hands the key focus it holds to
+    // the item before it, else the one after it, else the bar.
+    _yieldFocus() {
+        const focus = global.stage.key_focus;
+        if (this._stopped || !focus || !this.contains(focus))
+            return;
+        const bar = this._bar;
+        const items = bar._side ? bar._content : bar.row;
+        if (items.navigate_focus(this, St.DirectionType.TAB_BACKWARD, false) ||
+            items.navigate_focus(this, St.DirectionType.TAB_FORWARD, false))
+            return;
+        if (bar.can_focus && bar.mapped)
+            bar.grab_key_focus();
+        else
+            global.stage.set_key_focus(null);
+    }
+
+    vfunc_allocate(box) {
+        this.set_allocation(box);
+        const side = this._bar._side;
+        const mirrored = this._mirrored();
+        const layout = this._layout = deskPillLayout(this._metrics, this._progress, this._scale(), mirrored);
+        const length = side ? box.get_height() : box.get_width();
+        const thickness = side ? box.get_width() : box.get_height();
+        // While the slot appears it is shorter than the pill: keep the pill's far end.
+        const origin = this._origin = mirrored ? 0 : length - layout.length;
+        const place = (actor, {start, end}) => actor.allocate(side
+            ? new Clutter.ActorBox({x1: 0, x2: thickness, y1: origin + start, y2: origin + end})
+            : new Clutter.ActorBox({x1: origin + start, x2: origin + end, y1: 0, y2: thickness}));
+        const whole = {start: 0, end: layout.length};
+        for (const actor of [this._track, this._hoverLayer, this._focusRing])
+            place(actor, whole);
+        place(this._restFace, layout.center);
+        place(this._activeFace, layout.center);
+        place(this._previous, layout.previous);
+        place(this._next, layout.next);
+    }
+
+    // Everything that follows progress and appear. The slot's length only changes in
+    // steps of two logical px, and the pill relayouts only on those steps.
+    _apply() {
+        const bar = this._bar;
+        const slot = bar.deskSlot;
+        const scale = this._scale();
+        let length = deskPillSlotLength(this._metrics, this._progress, scale, this._appear);
+        // In motion the slot never steps away from where it will rest (deskPillSlotStep).
+        if (this.sliding) {
+            length = deskPillSlotStep(length, this._slotLength,
+                deskPillSlotLength(this._metrics, this._expanded ? 1 : 0, scale, this._shown ? 1 : 0));
+        }
+        if (length !== this._slotLength) {
+            this._slotLength = length;
+            slot[bar._length] = length;
+        }
+        const track = this._trackLength();
+        if (track !== this._trackSize) {
+            this._trackSize = track;
+            this.queue_relayout();
+        }
+        const active = Math.round(255 * this._progress);
+        this._activeFace.opacity = active;
+        this._hoverLayer.opacity = 255 - active;
+        this._previous.opacity = this._next.opacity = Math.round(255 * deskPillArrowOpacity(this._progress));
+        // A translucent slot is one offscreen image: none for an empty one (Cogl asserts on a 0 px viewport).
+        slot.opacity = length > 0 ? Math.round(255 * this._presence) : 0;
+        const size = DESK_PILL_APPEAR_SCALE + (1 - DESK_PILL_APPEAR_SCALE) * this._presence;
+        this.set_scale(size, size);
+        this._syncInput();
+    }
+
+    sync({shown, index, count, name, previous, next}, {measure = false, animate = false} = {}) {
+        if (this._stopped)
+            return;
+        const text = `${index + 1}`;
+        for (const number of this._numbers) {
+            if (number.text !== text)
+                number.text = text;
+        }
+        this.accessible_name = deskPillAccessibleName(name, index, count);
+        this._activeFace._tooltipName = name;
+        for (const [segment, other] of [[this._previous, previous], [this._next, next]]) {
+            const circle = segment.get_first_child();
+            // No name: there is no desk that way, and the arrow is inert (38 %, no circle).
+            circle._tooltipName = other === null ? null : `Switch to ${other}`;
+            circle.child.opacity = other === null ? Math.round(255 * DESK_PILL_INERT_OPACITY) : 255;
+        }
+        if (measure)
+            this._measure();
+        this._setShown(shown, animate);
+        this._syncPointer(true);
+    }
+
+    // Large Text: the number's natural size, read in the sync idle and never from allocation.
+    _measure() {
+        if (!this.get_stage())
+            return;
+        const side = this._bar._side;
+        const sizer = this._numberSizer;
+        // An unmapped label needs its style before measurement.
+        sizer.ensure_style();
+        let natural = 0;
+        for (const text of DESK_PILL_SIZING_NUMBERS) {
+            sizer.text = text;
+            natural = Math.max(natural, (side ? sizer.get_preferred_height(-1) : sizer.get_preferred_width(-1))[1]);
+        }
+        const metrics = deskPillMetrics(side, natural / this._scale());
+        if (metrics.pill === this._metrics.pill)
+            return;
+        this._metrics = metrics;
+        this._apply();
+        this._bar._queueOverflow();
+    }
+
+    _animates() {
+        const bar = this._bar;
+        const settings = St.Settings.get();
+        return bar.mapped && bar.visible && !bar._hidden && settings.enable_animations &&
+            settings.reducedMotion !== St.ReducedMotion.REDUCE;
+    }
+
+    // Labels and previews are anchored to items that are about to move.
+    _beginSlide() {
+        const bar = this._bar;
+        const feature = bar.feature;
+        if ([feature._tooltipButton, feature._tooltipShownButton, feature._previews?.button]
+            .some(button => button?._bar === bar))
+            feature.hideTooltip();
+    }
+
+    _settle() {
+        if (this.sliding || this._stopped)
+            return;
+        const bar = this._bar;
+        bar.feature.queueIconGeometry();
+        bar.feature._resumeTooltip(bar);
+        this._syncPointer(true);
+        // A pin taken on hover is only released by a collapse or by the pointer leaving.
+        if (!this._expanded && !this.hover)
+            bar._releaseDeskPin(true);
+        if (this._menuPending) {
+            this._menuPending = false;
+            // After this frame's layout, so the menu anchors to the pill at rest.
+            this._menuId ||= GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+                this._menuId = 0;
+                if (this._usable() && !this.sliding)
+                    this._openMenu();
+                return GLib.SOURCE_REMOVE;
+            });
+        }
+        this.syncHold();
+    }
+
+    _setShown(shown, animate) {
+        if (this._shown === shown)
+            return;
+        this._shown = shown;
+        const bar = this._bar;
+        this._stopAppear();
+        if (shown) {
+            bar.deskSlot.show();
+            bar._deskPillChanged();
+            // Shown again while it was leaving expanded: it comes back collapsed.
+            if (this._progress > 0)
+                this._setExpanded(false, animate);
+        } else {
+            // From whatever state it is in: an open track closes on its own while the pill fades,
+            // and the gap closes behind it (the slot's length is the sum of the two).
+            for (const name of ['_dwellId', '_collapseId', '_touchId', '_menuId'])
+                this._cancel(name);
+            this._setExpanded(false, animate);
+            this._menuPending = false;
+            this._releasePress();
+            this._setPointed(null);
+            bar._releaseDeskPin(animate);
+        }
+        const to = shown ? 1 : 0;
+        if (!animate || !this._animates() || (this._appear === to && this._presence === to)) {
+            this._appear = this._presence = to;
+            this._apply();
+            this._appearDone();
+            return;
+        }
+        this._beginSlide();
+        // Two motions, as measured: the gap opens and the pill grows into it; leaving, the
+        // pill goes first and the gap closes behind it.
+        const run = (name, value, params) => {
+            this[name] = motionTimeline(bar, {
+                ...params, from: this[value], to,
+                update: now => {
+                    this[value] = now;
+                    this._apply();
+                },
+                complete: () => {
+                    this[name] = null;
+                    if (!this._appearTimeline && !this._presenceTimeline)
+                        this._appearDone();
+                },
+            }, this);
+        };
+        run('_appearTimeline', '_appear', {duration: DESK_PILL_APPEAR_DURATION, delay: shown ? 0 : DESK_PILL_CLOSE_DELAY,
+            curve: STANDARD});
+        run('_presenceTimeline', '_presence', shown
+            ? {duration: DESK_PILL_FADE_IN_DURATION, delay: DESK_PILL_FADE_IN_DELAY, curve: DESK_PILL_SLIDE_CURVE}
+            : {duration: DESK_PILL_FADE_OUT_DURATION, curve: STANDARD_ACCELERATE});
+        this._appearTimeline.start();
+        this._presenceTimeline.start();
+    }
+
+    _stopAppear() {
+        for (const name of ['_appearTimeline', '_presenceTimeline']) {
+            stopMotionTimeline(this[name], this);
+            this[name] = null;
+        }
+    }
+
+    _appearDone() {
+        if (!this._shown) {
+            const bar = this._bar;
+            bar.deskSlot.hide();
+            stopMotionTimeline(this._timeline, this);
+            this._timeline = null;
+            this._progress = 0;
+            this._apply();
+            bar._deskPillChanged();
+        }
+        this._settle();
+    }
+
+    _setExpanded(expanded, animate = true) {
+        this._cancel('_dwellId');
+        this._cancel('_collapseId');
+        if (!expanded) {
+            this._cancel('_touchId');
+            this._menuPending = false;
+            this._bar._releaseDeskPin(animate);
+        }
+        const to = expanded ? 1 : 0;
+        if (this._expanded === expanded && (this._progress === to || (animate && this._timeline)))
+            return;
+        this._expanded = expanded;
+        stopMotionTimeline(this._timeline, this);
+        this._timeline = null;
+        if (!animate || !this._animates()) {
+            this._progress = to;
+            this._apply();
+            this._settle();
+            return;
+        }
+        this._beginSlide();
+        this._timeline = motionTimeline(this._bar, {
+            duration: expanded ? DESK_PILL_EXPAND_DURATION : DESK_PILL_COLLAPSE_DURATION,
+            curve: DESK_PILL_SLIDE_CURVE, from: this._progress, to,
+            update: progress => {
+                this._progress = progress;
+                this._apply();
+            },
+            complete: () => {
+                this._timeline = null;
+                this._settle();
+            },
+        }, this);
+        this._timeline.start();
+    }
+
+    // Jump to the end of any motion; `collapse` also closes the pill.
+    finishMotion(collapse = false) {
+        if (this._stopped)
+            return;
+        if (this._appearTimeline || this._presenceTimeline) {
+            this._stopAppear();
+            this._appear = this._presence = this._shown ? 1 : 0;
+            this._apply();
+            this._appearDone();
+        }
+        if (collapse) {
+            this._releasePress();
+            this._setPointed(null);
+            this._setExpanded(false, false);
+        } else if (this._timeline) {
+            this._setExpanded(this._expanded, false);
+        }
+    }
+
+    queueSnap() {
+        if (this._snapId || this._stopped)
+            return;
+        // Leave map/unmap and drag-begin dispatch before changing the row's layout.
+        this._snapId = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+            this._snapId = 0;
+            if (this._blocked())
+                this.finishMotion(true);
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    setInteractive(interactive) {
+        this._interactive = interactive;
+        this.reactive = interactive;
+        this._syncInput();
+        if (!interactive)
+            this.queueSnap();
+    }
+
+    // The pill stays collapsed outside user mode, during app drags and while the bar is away.
+    _blocked() {
+        const bar = this._bar;
+        const feature = bar.feature;
+        return !feature.interactive || feature._dragging || feature._overviewDragging || Boolean(bar._dropSource) ||
+            !this.mapped || bar._hidden;
+    }
+
+    _usable() {
+        return this._shown && this._presence > 0 && !this._stopped && !this._blocked();
+    }
+
+    _deskMenuOpen() {
+        return this._menuOpen && this._bar.feature._extension._features.get('desk-label')?.menuOpen === true;
+    }
+
+    // Collapsing moves the items after the pill (and, in a centered row, the ones before
+    // it), so it waits for anything the user is pointing at or that is anchored to them.
+    _held() {
+        const bar = this._bar;
+        const feature = bar.feature;
+        const phone = feature._extension._features.get('phone');
+        return this.hover || this._pressDown() || this._touchId !== 0 || this.has_key_focus() || this._deskMenuOpen() ||
+            bar._itemHovered() || Boolean(bar.menuOpen) ||
+            Boolean(phone?.panelOpen && phone._panel?.button === bar.phone) ||
+            (feature._tooltip.visible && feature._tooltipButton?._bar === bar) ||
+            (feature._previews.visible && feature._previews.button?._bar === bar);
+    }
+
+    // A press lasts until its release. The implicit grab brings that to the pill even from
+    // outside it; a button that is up without one (a grab took it) ends the press as well.
+    _pressDown() {
+        return this._pressed === 'touch' ||
+            (this._pressed === 'pointer' && Boolean(global.get_pointer()[2] & Clutter.ModifierType.BUTTON1_MASK));
+    }
+
+    _releasePress() {
+        this._touchPoint = null;
+        this._setPressed(null);
+    }
+
+    // The taskbar calls this whenever one of those holds may have ended.
+    syncHold() {
+        if (this._stopped || !this._shown || !(this._expanded || this._progress > 0 || this._dwellId))
+            return;
+        if (this._pressed === 'pointer' && !this._pressDown()) {
+            // Ends in another syncHold.
+            this._setPressed(null);
+            return;
+        }
+        if (this._blocked())
+            this.queueSnap();
+        else if (this._expanded && !this._held())
+            this._queueCollapse();
+    }
+
+    _cancel(name) {
+        if (this[name])
+            GLib.source_remove(this[name]);
+        this[name] = 0;
+    }
+
+    _queueCollapse() {
+        if (!this._expanded || this._collapseId)
+            return;
+        this._collapseId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, DESK_PILL_COLLAPSE_DELAY, () => {
+            this._collapseId = 0;
+            if (!this._held())
+                this._setExpanded(false);
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _hoverChanged() {
+        if (this.hover) {
+            this._cancel('_collapseId');
+            if (!this._expanded && !this._dwellId && this._usable() && !this._deskMenuOpen()) {
+                this._dwellId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, DESK_PILL_HOVER_DWELL, () => {
+                    this._dwellId = 0;
+                    if (this.hover && this._usable() && !this._deskMenuOpen())
+                        this._setExpanded(true);
+                    return GLib.SOURCE_REMOVE;
+                });
+            }
+            this._syncPointer();
+            return;
+        }
+        this._cancel('_dwellId');
+        this._scrollState = null;
+        // A held button keeps its press (and the pill) until the release, wherever that is.
+        if (this._pressed === 'pointer' && !this._pressDown())
+            this._setPressed(null);
+        this._setPointed(null);
+        if (this._expanded)
+            this._queueCollapse();
+        else
+            this._bar._releaseDeskPin(true);
+    }
+
+    _focusChanged(focused) {
+        this._focusRing.visible = focused;
+        if (!focused)
+            this.syncHold();
+        else if (this._usable() && !this._deskMenuOpen())
+            this._setExpanded(true);
+    }
+
+    // Stage coordinates to a position along the pill. A lazy click in the screen-edge
+    // strip or in the gap beside the pill counts for the nearest end.
+    _targetAt(x, y) {
+        if (!this._layout)
+            return null;
+        const [ok, localX, localY] = this.transform_stage_point(x, y);
+        if (!ok)
+            return null;
+        const position = Math.clamp((this._bar._side ? localY : localX) - this._origin, 0, this._layout.length - 1);
+        return deskPillTarget(this._layout, position, this._timeline ? 0 : this._progress);
+    }
+
+    // -1 / 0 / 1 to the actor that shows that segment's hover; null for an inert arrow.
+    _segmentActor(target) {
+        if (target === null)
+            return null;
+        if (target === 0)
+            return this._activeFace;
+        const circle = (target < 0 ? this._previous : this._next).get_first_child();
+        return circle._tooltipName === null ? null : circle;
+    }
+
+    _syncPointer(refresh = false) {
+        if (this.sliding)
+            return;
+        this._setPointed(this.hover ? this._targetAt(...global.get_pointer()) : null, refresh);
+    }
+
+    // The hover circle and tooltip follow the pointer; styles change only with the segment.
+    _setPointed(target, refresh = false) {
+        const actor = this._segmentActor(target);
+        if (!actor)
+            target = null;
+        if (target === this._pointed && !refresh)
+            return;
+        const feature = this._bar.feature;
+        const previous = this._segmentActor(this._pointed);
+        this._pointed = target;
+        for (const other of [this._activeFace, this._previous.get_first_child(), this._next.get_first_child()]) {
+            if (other !== actor && other.hover) {
+                other.hover = false;
+                if (other === previous || feature._tooltipButton === other)
+                    feature.queueTooltipHide(other);
+            }
+        }
+        if (!actor)
+            return;
+        actor.hover = true;
+        if (!this._stopped && !this._deskMenuOpen())
+            feature.queueTooltip(actor);
+    }
+
+    // `pressed` is 'pointer', 'touch' or null.
+    _setPressed(pressed, target = null) {
+        if (this._pressed === pressed)
+            return;
+        this._pressed = pressed;
+        if (pressed) {
+            this._pressedActor = this._segmentActor(target);
+            this.add_style_pseudo_class('active');
+            this._pressedActor?.add_style_pseudo_class('active');
+            return;
+        }
+        this.remove_style_pseudo_class('active');
+        this._pressedActor?.remove_style_pseudo_class('active');
+        this._pressedActor = null;
+        this.syncHold();
+    }
+
+    _buttonPress(event) {
+        if (event.get_button() !== Clutter.BUTTON_PRIMARY || !this._usable())
+            return Clutter.EVENT_PROPAGATE;
+        const target = this._targetAt(...event.get_coords());
+        this._setPressed('pointer', target);
+        this._activate(target);
+        return Clutter.EVENT_STOP;
+    }
+
+    // Touch: a tap opens the pill, or presses a segment of an open one. It acts on the
+    // release, so a swipe that starts here (the drawer's, a scroll) never switches desks,
+    // and the pill closes 3 s after the last touch on it has ended.
+    _touch(event) {
+        const {TOUCH_BEGIN, TOUCH_UPDATE, TOUCH_END, TOUCH_CANCEL} = Clutter.EventType;
+        const type = event.type();
+        const slot = event.get_event_sequence()?.get_slot();
+        const [x, y] = event.get_coords();
+        if (type === TOUCH_BEGIN) {
+            if (!this._usable() || this._pressed)
+                return Clutter.EVENT_PROPAGATE;
+            this._cancel('_touchId');
+            const open = this._expanded && this._progress === 1 && !this._timeline;
+            const target = open ? this._targetAt(x, y) : 0;
+            this._touchPoint = {slot, x, y, open, target};
+            this._setPressed('touch', target);
+            return Clutter.EVENT_STOP;
+        }
+        const point = this._touchPoint;
+        if (!point || point.slot !== slot)
+            return Clutter.EVENT_PROPAGATE;
+        if (type === TOUCH_UPDATE) {
+            if (Math.hypot(x - point.x, y - point.y) > St.Settings.get().drag_threshold)
+                this._endTouch(null);
+            return Clutter.EVENT_PROPAGATE;
+        }
+        if (type === TOUCH_END) {
+            this._endTouch(point, x, y);
+            return Clutter.EVENT_STOP;
+        }
+        if (type === TOUCH_CANCEL)
+            this._endTouch(null);
+        return Clutter.EVENT_PROPAGATE;
+    }
+
+    // `tap` is the touch point of a confirmed tap, or null for a touch that moved away or was cancelled.
+    _endTouch(tap, x, y) {
+        this._touchPoint = null;
+        if (this._usable() && (tap || this._expanded)) {
+            this._cancel('_touchId');
+            this._touchId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, DESK_PILL_TOUCH_HOLD, () => {
+                this._touchId = 0;
+                if (this._expanded && !this._held())
+                    this._setExpanded(false);
+                return GLib.SOURCE_REMOVE;
+            });
+            if (tap && !tap.open)
+                this._setExpanded(true);
+            else if (tap && this._targetAt(x, y) === tap.target)
+                this._activate(tap.target);
+        }
+        this._setPressed(null);
+    }
+
+    _activate(target) {
+        if (target === null)
+            return;
+        this._bar.feature.hideTooltip();
+        if (target === 0)
+            this._openMenu();
+        else
+            this._switch(target);
+    }
+
+    _switch(delta) {
+        const manager = global.workspace_manager;
+        if (deskPillCanSwitch(delta, manager.get_active_workspace_index(), manager.n_workspaces))
+            this._bar.feature._extension._features.get('desks')?.switchDesk(delta);
+    }
+
+    _scrollEvent(event) {
+        if (!this._usable())
+            return Clutter.EVENT_PROPAGATE;
+        // Mutter can deliver smooth and discrete versions of the same motion.
+        if (event.get_flags() & Clutter.EventFlags.FLAG_POINTER_EMULATED)
+            return Clutter.EVENT_STOP;
+        const mirrored = this._mirrored();
+        const direction = event.get_scroll_direction();
+        let steps;
+        if (direction === Clutter.ScrollDirection.SMOOTH) {
+            const [dx, dy] = event.get_scroll_delta();
+            const finish = event.get_scroll_finish_flags();
+            ({state: this._scrollState, steps} = deskPillScroll(this._scrollState, mirrored ? -dx : dx, dy, {
+                horizontal: Boolean(finish & Clutter.ScrollFinishFlags.HORIZONTAL),
+                vertical: Boolean(finish & Clutter.ScrollFinishFlags.VERTICAL),
+            }));
+        } else {
+            const {UP, LEFT, RIGHT} = Clutter.ScrollDirection;
+            const horizontal = direction === LEFT || direction === RIGHT;
+            steps = (direction === UP || direction === LEFT ? -1 : 1) * (horizontal && mirrored ? -1 : 1);
+        }
+        for (let i = Math.abs(steps); i > 0; i--)
+            this._switch(Math.sign(steps));
+        return Clutter.EVENT_STOP;
+    }
+
+    _key(event) {
+        if (!this._usable())
+            return Clutter.EVENT_PROPAGATE;
+        const key = event.get_key_symbol();
+        if (key === Clutter.KEY_Left || key === Clutter.KEY_Right) {
+            const rtl = this.get_text_direction() === Clutter.TextDirection.RTL;
+            const delta = (key === Clutter.KEY_Left ? -1 : 1) * (rtl ? -1 : 1);
+            const manager = global.workspace_manager;
+            // With no desk that way the key moves on to the taskbar's next item.
+            if (!deskPillCanSwitch(delta, manager.get_active_workspace_index(), manager.n_workspaces))
+                return Clutter.EVENT_PROPAGATE;
+            this._switch(delta);
+            return Clutter.EVENT_STOP;
+        }
+        if ([Clutter.KEY_Return, Clutter.KEY_KP_Enter, Clutter.KEY_space].includes(key)) {
+            this._openMenu();
+            return Clutter.EVENT_STOP;
+        }
+        return Clutter.EVENT_PROPAGATE;
+    }
+
+    _openMenu() {
+        const label = this._bar.feature._extension._features.get('desk-label');
+        if (!label?.openMenuFrom)
+            return;
+        // The menu reads the pill's place once, at open: let a slide finish first.
+        if (this.sliding) {
+            this._menuPending = true;
+            return;
+        }
+        this._cancel('_dwellId');
+        // Every bar's pill opens the same menu; only the one that asked holds itself open.
+        this._menuWatch?.();
+        this._menuWatch = label.onMenuOpenChanged?.(open => this._menuChanged(open)) ?? null;
+        this._menuAsked = true;
+        try {
+            label.openMenuFrom(this, this._bar.monitorIndex);
+        } finally {
+            this._menuAsked = false;
+        }
+    }
+
+    _menuChanged(open) {
+        if (open) {
+            if (!this._menuAsked || this._stopped)
+                return;
+            this._menuOpen = true;
+            // The menu's grab takes the release.
+            this._releasePress();
+            this._cancel('_dwellId');
+            this._bar.feature.hideTooltip();
+            // An auto-hiding bar stays up under its menu.
+            this._bar.feature.menuOpenChanged(true);
+            return;
+        }
+        this._menuWatch?.();
+        this._menuWatch = null;
+        if (!this._menuOpen)
+            return;
+        this._menuOpen = false;
+        if (this._stopped)
+            return;
+        this._bar.feature.menuOpenChanged(false);
+        if (this.hover)
+            this._hoverChanged();
+        else
+            this.syncHold();
+    }
+
+    closeMenu() {
+        if (this._menuOpen)
+            this._bar.feature._extension._features.get('desk-label')?.closeMenuFrom?.(this);
+    }
+
+    stop() {
+        if (this._stopped)
+            return;
+        this._stopped = true;
+        this._touchPoint = null;
+        for (const name of ['_dwellId', '_collapseId', '_touchId', '_snapId', '_menuId'])
+            this._cancel(name);
+        stopMotionTimeline(this._timeline, this);
+        this._stopAppear();
+        this._timeline = null;
+        this._menuWatch?.();
+        this._menuWatch = null;
+        this._menuOpen = false;
+        // A menu anchored to this pill (open or still fading out): close it while the pill is still there.
+        this._bar.feature._extension._features.get('desk-label')?.closeMenuFrom?.(this);
+        this.disconnectObject(this);
+    }
+});
+
 const SideTaskbarLayout = GObject.registerClass(
 class SideTaskbarLayout extends Clutter.BinLayout {
     constructor(bar) {
@@ -1880,6 +2794,7 @@ class Taskbar extends St.Widget {
         this._destroying = false;
         this._pullTimeline = null;
         this._pullOffset = 0;
+        this._deskPin = null;
         this._appsBuilt = false;
         this._appsLater = 0;
         this._overflowLater = 0;
@@ -2063,6 +2978,16 @@ class Taskbar extends St.Widget {
                 this._stopPhoneAlert();
         }, this);
         this.syncPhone();
+        // Spec 108: the desk switcher pill, at the far end of a slot whose length follows
+        // the pill's progress. Hidden (and 0 long) until the session has two desks.
+        this.deskPill = new TaskbarDeskPill(this);
+        this.deskSlot = new St.Bin({style_class: 'andromeda-taskbar-desk-slot', [this._length]: 0, opacity: 0,
+            min_width: 0, min_height: 0, x_expand: false, y_expand: false, clip_to_allocation: true,
+            // The pill's layers overlap: fade them in and out as one image.
+            offscreen_redirect: Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY, child: this.deskPill});
+        this.deskSlot.add_accessible_state(this._orientation);
+        this.deskSlot.hide();
+        this.row.add_child(this.deskSlot);
         // The 62px side pill leaves 3px in its slot: 3 + 5 + 16 = 24 to the divider.
         const launcherMargin = new St.Widget(this._side ? {height: SIDE_LAUNCHER_MARGIN * scale} : {width: 8 * scale});
         launcherMargin.add_accessible_state(this._orientation);
@@ -2161,6 +3086,7 @@ class Taskbar extends St.Widget {
                 this._finishAlignmentSlide();
                 this._finishPull();
                 this._finishAppAnimations();
+                this.deskPill.finishMotion();
                 this._launcherMotion.stop();
                 this._phoneMotion.stop();
                 this._stopPhoneAlert();
@@ -2206,6 +3132,10 @@ class Taskbar extends St.Widget {
             this._restingStrut?.destroy();
             this._restingStrut = null;
         });
+        this.connectObject('notify::hover', () => this.deskPill.syncHold(), this);
+        this.syncDeskPill();
+        // The number is measured (Large Text) in the feature's idle, once this bar has its style.
+        feature._queueDeskPills();
     }
 
     syncTileFillets(rects, radius) {
@@ -2254,6 +3184,8 @@ class Taskbar extends St.Widget {
         super.vfunc_allocate(box);
         if (this._alignmentFrom)
             this._startAlignmentSlide();
+        else if (Number.isFinite(this._deskPin))
+            this._holdDeskPin();
         this._queueOverflow();
     }
 
@@ -2279,46 +3211,58 @@ class Taskbar extends St.Widget {
         const origin = new Graphene.Point3D();
         const corner = new Graphene.Point3D();
         const targets = [];
+        // The desk slot while its pill is not showing: open, with nothing to press in it.
+        const gaps = [];
+        const span = actor => {
+            const box = actor.allocation;
+            corner.init(box.get_width(), box.get_height(), 0);
+            return [actor.apply_relative_transform_to_point(this, origin)[axis],
+                actor.apply_relative_transform_to_point(this, corner)[axis]];
+        };
         const slots = this.row.get_children();
         if (this._side)
             slots.unshift(this.launcher);
         for (const slot of slots) {
             const target = slot === this.launcher ? slot : slot.child;
-            if (slot !== this.launcher && slot !== this.phoneSlot && slot !== this._overflowSlot &&
+            if (slot !== this.launcher && slot !== this.phoneSlot && slot !== this.deskSlot &&
+                slot !== this._overflowSlot &&
                 (!(target instanceof TaskbarAppButton) || target._slot !== slot))
                 continue;
+            if (target === this.deskPill && !target.present) {
+                if (slot.mapped && slot.has_allocation()) {
+                    const [start, end] = span(slot);
+                    if (end - start >= 1)
+                        gaps.push({start, end});
+                }
+                continue;
+            }
             if (!target.mapped || target._dragging || target._removing || target._titleHiding ||
                 !target.should_pick(context) || !target.has_allocation() || !slot.has_allocation())
                 continue;
 
-            const box = target.allocation;
-            corner.init(box.get_width(), box.get_height(), 0);
-            const start = target.apply_relative_transform_to_point(this, origin)[axis];
-            const end = target.apply_relative_transform_to_point(this, corner)[axis];
+            const [start, end] = span(target);
             if (end - start < 1)
                 continue;
-            let slotStart = start, slotEnd = end;
-            if (slot !== target) {
-                const slotBox = slot.allocation;
-                corner.init(slotBox.get_width(), slotBox.get_height(), 0);
-                slotStart = slot.apply_relative_transform_to_point(this, origin)[axis];
-                slotEnd = slot.apply_relative_transform_to_point(this, corner)[axis];
-            }
+            const [slotStart, slotEnd] = slot !== target ? span(slot) : [start, end];
             targets.push({target, start, end, slotStart, slotEnd});
         }
         const thickness = BAR_HEIGHT * St.ThemeContext.get_for_stage(global.stage).scale_factor;
         if (this._side && this._centered && targets[0]?.target === this.launcher) {
             // Leave the empty rail between the launcher and the group pickable as background.
             this._pickTargetZones(context, [targets.shift()], axis, thickness, 0);
+            if (!targets.length) {
+                for (const {start, end} of gaps)
+                    this.launcher.pick_box(context, new Clutter.ActorBox({x1: 0, y1: start, x2: thickness, y2: end}));
+            }
         }
         const rtl = !this._side && this.row.get_text_direction() === Clutter.TextDirection.RTL;
         const leadEdge = this._centered ? null : rtl ? this.allocation.get_width() : 0;
         if (targets.length)
-            this._pickTargetZones(context, targets, axis, thickness, leadEdge);
+            this._pickTargetZones(context, targets, axis, thickness, leadEdge, gaps);
     }
 
-    _pickTargetZones(context, targets, axis, thickness, leadEdge) {
-        const zones = edgeHitZones(targets, thickness, leadEdge);
+    _pickTargetZones(context, targets, axis, thickness, leadEdge, gaps = []) {
+        const zones = edgeHitZones(targets, thickness, leadEdge, gaps);
         const box = new Clutter.ActorBox({x1: 0, y1: 0, x2: thickness, y2: thickness});
         const startField = `${axis}1`, endField = `${axis}2`;
         for (let i = 0; i < zones.length; i++) {
@@ -2353,9 +3297,63 @@ class Taskbar extends St.Widget {
 
     _restingButtonPosition(button) {
         const position = button.get_transformed_position();
-        if (this._alignmentOffset && this.row.contains(button))
-            position[this._side ? 1 : 0] -= this._alignmentOffset;
+        const offset = this._slideOffset();
+        if (offset && this.row.contains(button))
+            position[this._side ? 1 : 0] -= offset;
         return position;
+    }
+
+    // The part of the row's offset that is still sliding away. A held desk pin is
+    // where the row rests for now, so labels and icon geometry follow it.
+    _slideOffset() {
+        return Number.isFinite(this._deskPin) ? 0 : this._alignmentOffset ?? 0;
+    }
+
+    // Spec 108 "pin on switch": with window titles a centered row's width changes with the
+    // desk, which would move the pill under a still pointer. Hold the slot's center (the
+    // one point the slide itself never moves) from the switch until the pill collapses.
+    _deskPinCoordinate() {
+        const slot = this.deskSlot.allocation;
+        return this.row.allocation.x1 + (slot.x1 + slot.x2) / 2;
+    }
+
+    pinDeskPill() {
+        if (this._side || !this._centered || this._destroying || this._alignmentFrom ||
+            this._deskPin !== null || !this.deskPill.engaged)
+            return;
+        // A release that is still sliding back stops where it is.
+        stopMotionTimeline(this._alignmentTimeline, this);
+        this._alignmentTimeline = null;
+        const coordinate = this._deskPinCoordinate();
+        if (Number.isFinite(coordinate))
+            this._deskPin = coordinate + (this._alignmentOffset ?? 0);
+    }
+
+    // The pin gives way where it would push the row's ends out of the work area.
+    _holdDeskPin() {
+        const coordinate = this._deskPinCoordinate();
+        if (!Number.isFinite(coordinate) || !Main.layoutManager.monitors[this.monitorIndex])
+            return;
+        const area = Main.layoutManager.getWorkAreaForMonitor(this.monitorIndex);
+        const start = this._rowStart(false) - (this._alignmentOffset ?? 0);
+        this._setAlignmentOffset(deskPinOffset(this._deskPin - coordinate, start, this.row.allocation.get_width(),
+            area.x, area.width));
+    }
+
+    _releaseDeskPin(animate) {
+        if (this._deskPin === null)
+            return;
+        this._deskPin = null;
+        if (!this._alignmentOffset || this._alignmentTimeline || this._destroying)
+            return;
+        const settings = St.Settings.get();
+        if (animate && this.mapped && !this._hidden && settings.enable_animations &&
+            settings.reducedMotion !== St.ReducedMotion.REDUCE) {
+            this._slideAlignmentOffset();
+        } else {
+            this._setAlignmentOffset(0);
+            this.feature.queueIconGeometry();
+        }
     }
 
     _startAlignmentSlide() {
@@ -2370,6 +3368,10 @@ class Taskbar extends St.Widget {
             this._finishAlignmentSlide();
             return;
         }
+        this._slideAlignmentOffset();
+    }
+
+    _slideAlignmentOffset() {
         let from;
         this._alignmentTimeline = motionTimeline(this, {
             duration: ALIGNMENT_DURATION, curve: EMPHASIZED_DECELERATE,
@@ -2632,7 +3634,7 @@ class Taskbar extends St.Widget {
     }
 
     get menuOpen() {
-        return this._menu?.isOpen || this._phoneMenu?.isOpen || this._overflowMenu?.isOpen ||
+        return this._menu?.isOpen || this._phoneMenu?.isOpen || this._overflowMenu?.isOpen || this.deskPill?.menuOpen ||
             [...this._allButtons()].some(button => button._menu?.isOpen);
     }
 
@@ -2692,6 +3694,27 @@ class Taskbar extends St.Widget {
         this.phoneSlot.visible = visible;
         if (changed && this._overflow)
             this._syncOverflow();
+    }
+
+    syncDeskPill(measure = false) {
+        if (this._destroying || !Main.layoutManager.monitors[this.monitorIndex])
+            return;
+        this.deskPill.sync(this.feature.deskPillState(this.monitorIndex),
+            {measure, animate: this._canAnimateDeskPill()});
+    }
+
+    // The slot reserves its expanded length whenever it is visible.
+    _deskPillChanged() {
+        if (this._destroying)
+            return;
+        if (this._appsBuilt)
+            this._syncOverflow();
+        this.feature.queueIconGeometry();
+    }
+
+    _itemHovered() {
+        return this.launcher.hover || this.phone.hover || this._overflow.hover ||
+            [...this._allButtons()].some(button => button.hover);
     }
 
     _setPhoneGlyph(glyph) {
@@ -2803,7 +3826,8 @@ class Taskbar extends St.Widget {
         const length = this._side ? this._restingRect.height
             : Math.min(this._monitor.width, Main.layoutManager.getWorkAreaForMonitor(this.monitorIndex).width);
         const fixedSlots = this._side ? this._launcherSlotLength + SIDE_LAUNCHER_MARGIN * scale : ROW_START * scale;
-        const reserved = lead + (this.phoneSlot.visible ? 64 : 0) + dividerWidth;
+        const reserved = lead + (this.phoneSlot.visible ? 64 : 0) +
+            (this.deskSlot.visible ? this.deskPill.reservedLength : 0) + dividerWidth;
         return length - fixedSlots - reserved * scale;
     }
 
@@ -3385,6 +4409,8 @@ class Taskbar extends St.Widget {
         if (this._destroying || this.feature._rebuilding ||
             !Main.layoutManager.monitors[this.monitorIndex])
             return;
+        // Every hold on the desk pill (menus, previews, labels, drags) reports here.
+        this.deskPill.syncHold();
         if (this.feature._startupPending || this.feature.held || this.feature._endingSession) {
             this._cancelHide();
             this._setShown(false, !this.feature._startupPending && !this.feature.held);
@@ -3507,7 +4533,13 @@ class Taskbar extends St.Widget {
     }
 
     _canAnimateApps() {
-        return this._appsBuilt && !this.feature._rebuilding && !this._alignmentFrom && !this._alignmentTimeline &&
+        return !this._alignmentFrom && !this._alignmentTimeline && this._canAnimateDeskPill();
+    }
+
+    // The desk pill's gap may open or close while the row slides to a new alignment (a pin
+    // being released): the slide eases an offset to 0 and does not depend on the row's length.
+    _canAnimateDeskPill() {
+        return this._appsBuilt && !this.feature._rebuilding &&
             !this.feature._startupPending && !this.feature.held && !this.feature._endingSession &&
             !this._hidden && this.visible && this.mapped && St.Settings.get().enable_animations &&
             St.Settings.get().reducedMotion !== St.ReducedMotion.REDUCE;
@@ -3849,6 +4881,7 @@ class Taskbar extends St.Widget {
         this._launcherMotion.stop();
         this._phoneMotion.stop();
         this._stopPhoneAlert();
+        this.deskPill.stop();
         this._destroyPopupMenus();
         this.clearDrop(true);
         this.remove_all_transitions();
@@ -3913,7 +4946,7 @@ class Taskbar extends St.Widget {
             if (actor.mapped) {
                 const rect = actor.get_transformed_extents();
                 const width = rect.get_width(), height = rect.get_height();
-                const x = rect.get_x() - (this._alignmentOffset ?? 0), y = rect.get_y();
+                const x = rect.get_x() - this._slideOffset(), y = rect.get_y();
                 if (width > 0 && height > 0 && [x, y, width, height].every(Number.isFinite))
                     return {x, y, width, height};
             }
@@ -3958,7 +4991,7 @@ class Taskbar extends St.Widget {
                 const left = rtl ? rowWidth - offset - slotWidth : offset;
                 // Clutter floors CENTER alignment offsets at each parent, not
                 // the final stage coordinate, including the divider slots.
-                const rowTranslation = this.row.translation_x - (this._alignmentOffset ?? 0);
+                const rowTranslation = this.row.translation_x - this._slideOffset();
                 const x = this._restingRect.x + this._content.translation_x + rowTranslation + rowLeft + left +
                     Math.floor((slotWidth - width) / 2);
                 const y = this._restingRect.y + this._content.translation_y + Math.floor((this.height - height) / 2);
@@ -4021,6 +5054,7 @@ class Taskbar extends St.Widget {
         this.phone.reactive = interactive;
         this.phone.can_focus = interactive;
         this.syncPhone();
+        this.deskPill.setInteractive(interactive);
         this._overflow.reactive = interactive;
         this._overflow.can_focus = interactive;
         for (const button of this._allButtons()) {
@@ -4055,7 +5089,7 @@ class Taskbar extends St.Widget {
             x = this.width - x;
         let offset = this._rowLead(rowWidth) +
             (rtl ? -1 : 1) *
-            (this.row[this._rowTranslation] - (this._alignmentOffset ?? 0) + this._content[this._rowTranslation]);
+            (this.row[this._rowTranslation] - this._slideOffset() + this._content[this._rowTranslation]);
         const spans = new Map();
         for (const slot of this.row.get_children()) {
             if (!slot.visible)
@@ -4476,6 +5510,20 @@ export class TaskbarFeature {
                 Main.overview.hide();
         }
         this._bars = [];
+        this._deskPillIdle = 0;
+        this._deskNames = new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'});
+        this._deskNames.connectObject('changed::workspace-names', () => this._queueDeskPills(), this);
+        this._mutterSettings = new Gio.Settings({schema_id: 'org.gnome.mutter'});
+        this._mutterSettings.connectObject('changed::workspaces-only-on-primary', () => this._queueDeskPills(), this);
+        global.workspace_manager.connectObject('active-workspace-changed', () => {
+            // Before the row follows the new desk's windows.
+            for (const bar of this._bars)
+                bar.pinDeskPill();
+            this._queueDeskPills();
+        }, 'workspace-added', () => this._queueDeskPills(),
+        'workspace-removed', () => this._queueDeskPills(),
+        'workspaces-reordered', () => this._queueDeskPills(),
+        'notify::n-workspaces', () => this._queueDeskPills(), this);
         this._syncIconCircles();
         this._pending = 0;
         this._dropLater = 0;
@@ -4643,7 +5691,9 @@ export class TaskbarFeature {
             }
             this.syncVisibility();
         }, this);
-        this._themeContext.connectObject('notify::scale-factor', () => this._rebuild(), this);
+        this._themeContext.connectObject('notify::scale-factor', () => this._rebuild(),
+            // Large Text changes the desk pill's number.
+            'changed', () => this._queueDeskPills(), this);
         let alignmentOrigins = null;
         const queueRebuild = origins => {
             // A switch can change this inside menu dispatch; rebuild afterwards.
@@ -4686,7 +5736,11 @@ export class TaskbarFeature {
             },
             'changed::app-icon-circles', () => this._syncIconCircles(),
             'changed::app-icon-shape', () => this._syncIconCircles(),
-            'changed::themed-icons', () => this._syncIconCircles(), this);
+            'changed::themed-icons', () => this._syncIconCircles(),
+            'changed::desk-switcher-placement', () => this._queueDeskPills(),
+            'changed::desk-label-enabled', () => this._queueDeskPills(),
+            'changed::taskbar-enabled', () => this._queueDeskPills(),
+            'changed::desks-enabled', () => this._queueDeskPills(), this);
         connectShellStyle(() => this._syncStyle(), this);
         Main.sessionMode.connectObject('updated', () => {
             this._syncSession();
@@ -5353,7 +6407,7 @@ export class TaskbarFeature {
             const rtl = Main.panel.get_text_direction() === Clutter.TextDirection.RTL;
             const box = (side === 'left') !== rtl ? Main.panel._leftBox : Main.panel._rightBox;
             const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-            const padding = `padding-${side}: ${bar._restingRect.width / scale}px;`;
+            const padding = `padding-${side}: ${bar._restingRect.width / scale + 24}px;`;
             targets.set(Main.panel, padding);
             // Panel.vfunc_allocate in Shell 51 ignores its theme's content box.
             // The physical edge BoxLayout honors padding for its own children.
@@ -5397,6 +6451,31 @@ export class TaskbarFeature {
             else
                 actor.remove_style_class_name('andromeda-taskbar-light');
         }
+    }
+
+    // Spec 108: what each bar's desk pill shows. Every pill shows and switches the one
+    // global desk; secondary monitors have one only when desks span all displays.
+    deskPillState(monitorIndex) {
+        const manager = global.workspace_manager;
+        const count = manager.n_workspaces;
+        const index = manager.get_active_workspace_index();
+        const shown = count >= 2 && this._settings.get_boolean('desks-enabled') &&
+            effectiveDeskSwitcherPlacement(this._settings) === 'taskbar' &&
+            (monitorIndex === Main.layoutManager.primaryIndex ||
+                !this._mutterSettings.get_boolean('workspaces-only-on-primary'));
+        const name = desk => desk >= 0 && desk < count ? deskName(this._deskNames, desk) : null;
+        return {shown, index, count, name: name(index), previous: name(index - 1), next: name(index + 1)};
+    }
+
+    _queueDeskPills() {
+        if (!this._enabled || this._deskPillIdle)
+            return;
+        this._deskPillIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._deskPillIdle = 0;
+            for (const bar of this._bars)
+                bar.syncDeskPill(true);
+            return GLib.SOURCE_REMOVE;
+        });
     }
 
     _appStateChanged(app) {
@@ -5654,6 +6733,7 @@ export class TaskbarFeature {
                 bar._overflowMenu?.close({animate: false});
             for (const button of bar._allButtons())
                 button._menu?.close({animate: false});
+            bar.deskPill?.closeMenu();
         }
     }
 
@@ -5675,7 +6755,8 @@ export class TaskbarFeature {
             this._clearTooltip();
             return;
         }
-        const switching = this._previews.visible || sliding;
+        // A desk pill segment always waits its own delay, even beside a label that is up.
+        const switching = (this._previews.visible || sliding) && button._tooltipDelay === undefined;
         this._tooltipButton = button;
         const show = () => {
             this._tooltipId = 0;
@@ -5683,6 +6764,11 @@ export class TaskbarFeature {
                 this._dragging || !this._bars.includes(button._bar) ||
                 !Main.layoutManager.monitors[button._bar.monitorIndex] || this._blocksTooltip(button)) {
                 this.hideTooltip(button);
+                return GLib.SOURCE_REMOVE;
+            }
+            // The desk pill's slide moves the items: place the label once it has ended.
+            if (button._bar.deskPill.sliding) {
+                this._tooltipAfterAlignment = show;
                 return GLib.SOURCE_REMOVE;
             }
             const getWindows = button._window ? () => {
@@ -5866,7 +6952,7 @@ export class TaskbarFeature {
         // Switching still measures in an idle, outside hover/map dispatch.
         this._tooltipId = switching
             ? GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, show)
-            : GLib.timeout_add(GLib.PRIORITY_DEFAULT, LABEL_DELAY, show);
+            : GLib.timeout_add(GLib.PRIORITY_DEFAULT, button._tooltipDelay ?? LABEL_DELAY, show);
     }
 
     _resumeTooltip(bar) {
@@ -6069,6 +7155,14 @@ export class TaskbarFeature {
         this._tracker.disconnectObject(this);
         this._disableNotificationDots();
         this._settings.disconnectObject(this);
+        global.workspace_manager.disconnectObject(this);
+        this._deskNames?.disconnectObject(this);
+        this._deskNames = null;
+        this._mutterSettings?.disconnectObject(this);
+        this._mutterSettings = null;
+        if (this._deskPillIdle)
+            GLib.source_remove(this._deskPillIdle);
+        this._deskPillIdle = 0;
         if (this._pending)
             GLib.source_remove(this._pending);
         this._pending = 0;

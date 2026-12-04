@@ -6,7 +6,7 @@ import Shell from 'gi://Shell';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-import {deskName, restoreDesksSettings} from '../lib/desksSettings.js';
+import {deskName, isDefaultDeskName, limitDeskName, restoreDesksSettings} from '../lib/desksSettings.js';
 
 import {DesksAnimation} from './desksAnimation.js';
 import {DesksOverview} from './desksOverview.js';
@@ -52,7 +52,6 @@ export class DesksFeature {
     enable() {
         this._enabled = true;
         this._removals = new Map();
-        this._clearAll = null;
         this._countCallbacks = new Set();
         this._mutterSettings = new Gio.Settings({schema_id: 'org.gnome.mutter'});
         this._wmSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'});
@@ -104,7 +103,7 @@ export class DesksFeature {
     }
 
     get canAddDesk() {
-        return this._enabled && !this._clearAll && this.count < MAX_DESKS;
+        return this._enabled && this.count < MAX_DESKS;
     }
 
     // Part 2 subscribes while enabled; the returned function unsubscribes. disable()
@@ -123,10 +122,11 @@ export class DesksFeature {
         // A rename can finish as its popup closes, after the feature was disabled.
         if (!this._wmSettings)
             return;
-        const names = this._wmSettings.get_strv('workspace-names');
-        while (names.length < this.count)
-            names.push('');
-        names[index] = [...name.trim()].slice(0, 300).join('');
+        const names = this._rawNames();
+        const limited = limitDeskName(name.trim());
+        if (name === names[index] || limited === names[index])
+            return;
+        names[index] = limited;
         this._wmSettings.set_strv('workspace-names', names);
     }
 
@@ -153,22 +153,22 @@ export class DesksFeature {
             this._wmSettings.set_int('num-workspaces', this.count);
     }
 
-    _shownNames() {
+    _rawNames() {
         const names = this._wmSettings.get_strv('workspace-names');
-        for (let index = 0; index < this.count; index++)
-            names[index] ||= `Desk ${index + 1}`;
+        while (names.length < this.count)
+            names.push('');
         return names;
     }
 
     reorderDesk(fromIndex, toIndex, flip = null) {
         if (!this._enabled || ![fromIndex, toIndex].every(index =>
             Number.isInteger(index) && index >= 0 && index < this.count) || fromIndex === toIndex ||
-            this._removals.size || this._clearAll)
+            this._removals.size)
             return false;
         const manager = global.workspace_manager;
         const workspace = manager.get_workspace_by_index(fromIndex);
         flip ??= this._overview?.captureReorder();
-        const names = this._shownNames();
+        const names = this._rawNames();
         names.splice(toIndex, 0, names.splice(fromIndex, 1)[0]);
         this._wmSettings.set_strv('workspace-names', names);
         manager.reorder_workspace(workspace, toIndex);
@@ -183,7 +183,7 @@ export class DesksFeature {
         const manager = global.workspace_manager;
         const workspace = manager.get_workspace_by_index(index);
         const target = manager.get_workspace_by_index(targetIndex);
-        if (workspace === this._clearAll?.firstDesk || this._removals.has(workspace) || this._removals.has(target))
+        if (this._removals.has(workspace) || this._removals.has(target))
             return false;
         for (const window of global.display.sort_windows_by_stacking(global.display.list_all_windows())) {
             if (!isHiddenPlayerWindow(window) && !window.is_on_all_workspaces() && window.get_workspace() === workspace)
@@ -232,8 +232,6 @@ export class DesksFeature {
         if (!this._enabled || this.count <= 1 || !Number.isInteger(index) || index < 0 || index >= this.count)
             return Promise.resolve(false);
         const workspace = global.workspace_manager.get_workspace_by_index(index);
-        if (workspace === this._clearAll?.firstDesk)
-            return Promise.resolve(false);
         if (this._removals.has(workspace))
             return this._removals.get(workspace).promise;
         const pending = {windows: new Map(), source: 0};
@@ -242,59 +240,6 @@ export class DesksFeature {
         this._closeWindows(this._deskWindows(workspace), pending,
             closed => this._finishRemoval(workspace, pending, closed));
         return pending.promise;
-    }
-
-    get clearingAll() {
-        return Boolean(this._clearAll);
-    }
-
-    async clearAll() {
-        if (!this._enabled || this._clearAll)
-            return false;
-        const manager = global.workspace_manager;
-        const desks = Array.from({length: this.count}, (_, index) => manager.get_workspace_by_index(index));
-        const [firstDesk] = desks;
-        const windows = this._closableWindows();
-        if (!firstDesk || this._removals.has(firstDesk) || (desks.length === 1 && windows.length === 0))
-            return false;
-
-        // removeDesk handles the other desks' own windows. Sticky windows must
-        // be closed only once, along with the windows on the surviving desk.
-        const onFirstDesk = window => window.is_on_all_workspaces() || window.get_workspace() === firstDesk;
-        const firstWindows = windows.filter(onFirstDesk);
-        const pending = {firstDesk, windows: new Map(), source: 0};
-        const closed = new Promise(resolve => { pending.resolve = resolve; });
-        this._clearAll = pending;
-        try {
-            this._overview?._syncAddButtons();
-            const removals = desks.slice(1).reverse().map(workspace => this.removeDesk(this._workspaceIndex(workspace)));
-            if (this._clearAll !== pending)
-                return false;
-            // Closing a window on another desk may also close one of its dialogs.
-            const stillOpen = new Set(this._closableWindows());
-            this._closeWindows(firstWindows.filter(window => stillOpen.has(window)), pending, pending.resolve);
-            await Promise.all([...removals, closed]);
-            if (this._clearAll !== pending)
-                return false;
-            const firstIndex = this._workspaceIndex(firstDesk);
-            if (firstIndex < 0)
-                return false;
-
-            const remaining = this._closableWindows();
-            if (!remaining.some(onFirstDesk))
-                this.renameDesk(firstIndex, '');
-            firstDesk.activate(global.get_current_time());
-            if (this.count !== 1 || remaining.length > 0)
-                return false;
-            Main.overview.hide();
-            return true;
-        } finally {
-            if (this._clearAll === pending) {
-                this._stopClosingWindows(pending);
-                this._clearAll = null;
-                this._overview?._queueRefresh();
-            }
-        }
     }
 
     _closeWindows(windows, pending, onClosed) {
@@ -378,11 +323,10 @@ export class DesksFeature {
             // remove_workspace also updates the static preference itself in Mutter.
             // Every combine (strip button or chip menu) passes its target here.
             // Choose the surviving name at removal, alongside the one-write splice.
-            const names = target ? this._shownNames() : this._wmSettings.get_strv('workspace-names');
+            const names = target ? this._rawNames() : this._wmSettings.get_strv('workspace-names');
             if (target) {
                 const targetIndex = this._workspaceIndex(target);
-                const custom = name => Boolean(name) && !/^Desk [0-9]+$/.test(name);
-                if (!custom(names[targetIndex]) && custom(names[index]))
+                if (isDefaultDeskName(names[targetIndex]) && !isDefaultDeskName(names[index]))
                     names[targetIndex] = names[index];
             }
             names.splice(index, 1);
@@ -483,11 +427,6 @@ export class DesksFeature {
 
     disable() {
         this._enabled = false;
-        if (this._clearAll) {
-            this._stopClosingWindows(this._clearAll);
-            this._clearAll.resolve(false);
-            this._clearAll = null;
-        }
         this._animation.disable();
         this._animation = null;
         this._windows.disable();

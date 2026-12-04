@@ -1,5 +1,8 @@
 // Run without a display or session bus: gjs -m tools/quick-insert-test.js
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+
+import {fold} from '../lib/quickInsertSources.js';
 
 let checks = 0;
 function assert(condition, message) {
@@ -37,6 +40,9 @@ class Actor extends Signals {
     }
     add_child(actor) { assert(!this.disposed && !actor.disposed, 'add live actors only'); actor.parent = this; this.children.push(actor); }
     insert_child_below(actor) { this.add_child(actor); }
+    insert_child_at_index(actor, index) { this.add_child(actor); this.set_child_at_index(actor, index); }
+    set_child_at_index(actor, index) { this.children.splice(this.children.indexOf(actor), 1); this.children.splice(index, 0, actor); }
+    get_child_at_index(index) { return this.children[index]; }
     add_constraint() {}
     add_accessible_state(state) { assert(!this.disposed, 'accessible state on live actor'); this.accessibleStates.add(state); }
     remove_accessible_state() { assert(!this.disposed, 'remove accessible state on live actor'); }
@@ -71,7 +77,13 @@ class Actor extends Signals {
     remove_all_transitions() {}
     set_offscreen_redirect(redirect) { this.redirect = redirect; }
 }
-class Label extends Actor { constructor(params) { super(params); this.clutter_text = new Signals(); } }
+class Label extends Actor {
+    constructor(params) {
+        super(params);
+        this.clutter_text = new Signals();
+        this.clutter_text.set_markup = () => {};
+    }
+}
 class Entry extends Label { get_text() { return this.text ?? ''; } }
 class Scroll extends Actor { constructor(params) { super(params); this.vadjustment = new Signals(); Object.assign(this.vadjustment, {value: 0, page_size: 420, upper: 5000}); } }
 const stage = new Signals();
@@ -157,11 +169,26 @@ assert(handle.signals.length === 1 && handle.signals[0].owner === scrollbarView,
 scrollbarView.destroy();
 const [, bytes] = directory.resolve_relative_path('features/quickInsert.js').load_contents(null);
 const source = new TextDecoder().decode(bytes).replace(/^import[\s\S]*?;\n/gm, '').replace('export class QuickInsertFeature', 'return class QuickInsertFeature');
-const dependencies = {Atk, Clutter, St, Main, bindCardScrollbar, global: {stage, display: {focus_window: null}},
-    Gio: {Cancellable: class {cancel() {} is_cancelled() {return false;}}},
+const display = {focus_window: null};
+let dictationEnabled = false, dictationShortcut = 'Super+D', beforeCaret = '';
+const captured = [], started = [];
+const dependencies = {Atk, Clutter, St, Main, GLib, Gio, bindCardScrollbar, fold, global: {stage, display},
     PopupMenu: {PopupMenu: Menu, PopupMenuManager: Manager, PopupImageMenuItem: Signals},
     Shell: {ActionMode: {POPUP: 1}}, INSERT_PROVIDERS: providers, Pango: {EllipsizeMode: {END: 1}},
-    warmSearchProviders() {}, addSoftShadow(actor, params) { actor.shadow = params; }, addDeviceHairline() {}};
+    warmSearchProviders() {}, addSoftShadow(actor, params) { actor.shadow = params; }, addDeviceHairline() {},
+    getClipboardEntries: () => ({pinned: [], recent: []}), calculate: () => null, dates: () => [],
+    dictationAvailable: () => dictationEnabled,
+    dictationContext(window) {
+        assert(Main.modalCount === 0, 'capture before Drop-in takes the modal or key focus');
+        const context = {window, beforeCaret, hadImFocus: true, terminal: false};
+        captured.push(context);
+        return context;
+    },
+    dictationShortcutLabel: () => dictationShortcut,
+    startDictation(context) {
+        assert(Main.modalCount === 0, 'start after Drop-in releases the modal');
+        started.push(context);
+    }};
 const Feature = new Function(...Object.keys(dependencies), source)(...Object.values(dependencies));
 const feature = new Feature({}, {});
 Object.assign(feature, {_enabled: true, _sourceCache: {providers: new Map(providers), recents: [], checkRecents() {}},
@@ -211,6 +238,70 @@ feature.close(false);
 assert(!feature._root && !feature._moreMenu && !feature._grab && Main.modalCount === 0 && menu.disposed && button.disposed,
     'closing sheet with More open releases both modals before disposing actors');
 feature._toggleMore();
+
+delete feature._updateResults;
+Object.assign(feature, {
+    _extension: {path: directory.get_path()},
+    _sourceCache: {providers: new Map(), recents: [], checkRecents() {}},
+    _seat: {get_keymap: () => ({get_caps_lock_state: () => false})},
+    _interface: {get_string: () => '24h'},
+    _layoutResults() {},
+});
+const dictateRow = () => feature._navigation?.flat().find(row => row.accessible_name.startsWith('Dictate'));
+feature.open();
+assert(!dictateRow() && !captured.length, 'disabled Dictation adds no row and captures no context');
+feature.close(false);
+
+dictationEnabled = true;
+const originalWindow = {};
+display.focus_window = originalWindow;
+beforeCaret = 'Before Drop-in';
+feature.open();
+const dictate = dictateRow();
+const caps = feature._list.get_children().find(row => row.accessible_name?.startsWith('Turn on Caps Lock'));
+const rows = feature._list.get_children();
+assert(dictate.accessible_name === 'Dictate, Hold Super+D' &&
+    dictate.child.get_children()[0].icon_name === 'audio-input-microphone-symbolic',
+'Dictate has the microphone icon and hold shortcut badge');
+assert(rows.indexOf(dictate) + 1 === rows.indexOf(caps) && dictate.has_style_class_name('first') &&
+    caps.has_style_class_name('last'), 'Dictate and Caps Lock are one group in that order');
+
+feature._query = 'find';
+feature._updateResults();
+assert(!dictateRow(), 'search results omit Dictate');
+feature._query = '';
+feature._setCategory('clipboard');
+assert(!dictateRow(), 'category results omit Dictate with an empty query');
+feature._setCategory('all');
+assert(dictateRow() && captured.length === 1, 'returning to the zero state uses the original capture');
+display.focus_window = {};
+beforeCaret = 'Drop-in entry';
+assert(feature._selected === dictateRow(), 'Dictate is selectable with the normal row navigation');
+const enter = {get_key_symbol: () => Clutter.KEY_Return, get_state: () => 0};
+feature._entry.text = 'find';
+feature._entry.clutter_text.emit('text-changed');
+assert(feature._debounce && !feature._query && feature._selected === dictateRow(),
+    'Dictate remains selected while search is debouncing');
+assert(feature._keyPress(enter) === Clutter.EVENT_STOP && feature.isOpen && !started.length,
+    'Enter on stale Dictate keeps the sheet open when the live entry contains text');
+feature._entry.text = '';
+feature._category = 'clipboard';
+assert(feature._keyPress(enter) === Clutter.EVENT_STOP && feature.isOpen && !started.length,
+    'Enter on stale Dictate keeps the sheet open in another category');
+feature._category = 'all';
+assert(feature._keyPress(enter) === Clutter.EVENT_STOP, 'Enter activates Dictate in the zero state');
+await Promise.resolve();
+assert(!feature._root && feature._dictation === null && started[0] === captured[0] &&
+    started[0].window === originalWindow && started[0].beforeCaret === 'Before Drop-in',
+'Enter closes Drop-in and forwards the open-time context');
+
+dictationShortcut = '';
+feature.open();
+assert(dictateRow().accessible_name === 'Dictate', 'Dictate has no badge when the shortcut is empty');
+dictateRow().emit('clicked');
+await Promise.resolve();
+assert(!feature._root && feature._dictation === null && started.length === 2 && started[1] === captured[1],
+    'click closes Drop-in and forwards its own open-time context');
 
 const grid = new Feature({}, {});
 const emojiGroups = Array.from({length: 9}, (_, group) => Array.from({length: 200 + group}, (_, index) =>

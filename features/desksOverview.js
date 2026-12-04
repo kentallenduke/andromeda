@@ -25,6 +25,7 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {subtractBar, taskbarEdge} from '../lib/taskbarGeometry.js';
 import {destroyFromStockParent} from '../lib/a11y.js';
 import {DeskIcon} from '../lib/deskIcon.js';
+import {defaultDeskName, DESK_NAME_MAX_LENGTH, isDefaultDeskName, limitDeskName} from '../lib/desksSettings.js';
 import {RoundedBoxClip} from '../lib/roundedClip.js';
 import {setTimelineBezier} from '../lib/easing.js';
 import {addWallpaperBlur, DESKS_SIGMA} from '../lib/wallpaperBlur.js';
@@ -51,9 +52,8 @@ const THUMBNAIL_CLOSE = 20;
 const THUMBNAIL_ADD_RATIO = 0.47;
 // Material's disabled content opacity (38%), for New desk at the desk limit.
 const DISABLED_OPACITY = 97;
-const CLEAR_ALL_FADE_DISTANCE = 64;
 // Below this width the strip stops shrinking thumbnails and scrolls instead, so a name
-// like "Desk 16" still fits under each one.
+// like "Desktop 16" still fits under each one.
 const THUMBNAIL_MIN_WIDTH = 72;
 const SCROLL_STEP = 48;
 // Scroll buttons: one in the strip's start padding, one at the end of its content box,
@@ -126,7 +126,7 @@ class CardControls extends St.Widget {
 });
 
 // Follow the stock background without contributing a preferred size to
-// Workspace's BinLayout. Parent opacity multiplies the edge buttons' opacity.
+// Workspace's BinLayout. Parent opacity multiplies the New desk button's opacity.
 const CardChrome = GObject.registerClass(
 class CardChrome extends St.Widget {
     _init() {
@@ -143,10 +143,6 @@ class CardChrome extends St.Widget {
         const rtl = Clutter.get_default_text_direction() === Clutter.TextDirection.RTL;
         const gap = 44 * s, size = 48 * s;
         const right = Math.round(w + gap);
-        const width = Math.ceil(this.clearAll.get_preferred_width(-1)[1]);
-        const height = Math.max(size, Math.ceil(this.clearAll.get_preferred_height(width)[1]));
-        this.clearAllDistance = gap + width;
-        this.clearAll.allocate(boxAt(rtl ? right : -gap - width, Math.round((h - height) / 2), width, height));
         this.controls.allocate(boxAt(0, 0, w, h));
         this.add.allocate(boxAt(rtl ? -gap - size : right, Math.round((h - size) / 2), size, size));
     }
@@ -175,13 +171,10 @@ export class DesksOverview {
         this._cacheSearchSettings();
         this._inputTarget = undefined;
         this._cards = new Map();
-        this._cardViews = new Set();
-        this._clearAllScroll = null;
         this._hoverCards = new Set();
         this._hoveredCard = this._focusedCard = null;
         this._dragPeek = this._releasedPeek = null;
         this._refreshPending = false;
-        this._hasClearableWindows = false;
         this._deskNames = this._feature._wmSettings.get_strv('workspace-names');
         this._workspacesOnlyOnPrimary = this._feature._mutterSettings.get_boolean('workspaces-only-on-primary');
         this._pendingCards = new Set();
@@ -602,20 +595,12 @@ export class DesksOverview {
         this._patch(Workspace.prototype, '_shouldLeaveOverview', original => function () {
             if (feature._isHalfWorkspace(this))
                 return true;
-            if (!feature._selectingWindow && this.metaWorkspace?.index() === 0 &&
-                feature._workspaceWall()?.dismissClearAll())
-                return false;
             return feature._adjustment.value === 1 || original.call(this);
         });
         this._patch(Workspace.prototype, '_onCloneSelected', original => function (preview, time) {
             if (feature._pickHalfWindow(this, preview, time))
                 return;
-            feature._selectingWindow = true;
-            try {
-                return original.call(this, preview, time);
-            } finally {
-                feature._selectingWindow = false;
-            }
+            return original.call(this, preview, time);
         });
         // Keep stock key navigation; route typing to the drawer when enabled.
         // _syncSearch keeps stock's interceptor when the drawer isn't in use.
@@ -1059,13 +1044,11 @@ export class DesksOverview {
                 this._focusedCard = focused;
             }
         }, 'captured-event', (_stage, event) =>
-            this._halfSetupKey(event) || this._overviewSnapKey(event) || this._clearAllEvent(event), this);
+            this._halfSetupKey(event) || this._overviewSnapKey(event) || this._workspaceEdgeEvent(event), this);
         this._controls._searchController.connectObject('notify::search-active', () => this._syncSearch(true), this);
         this._adjustment.connectObject('notify::value', () => {
-            if (this._adjustment.value !== 1) {
-                this._workspaceWall()?.resetClearAll();
+            if (this._adjustment.value !== 1)
                 this._cancelDeskDrag(true);
-            }
             this._syncClips();
             this._syncSearch();
             this._syncProgress();
@@ -1099,7 +1082,6 @@ export class DesksOverview {
                     this._stopSnapTrace();
             }
         }, 'hiding', () => {
-            this._clearAllScroll = null;
             this._clearSnapFeedback(true);
             this._releasedPeek = null;
             this._snapAction?.outline?.destroy();
@@ -1250,7 +1232,6 @@ export class DesksOverview {
             this._clearSnapFeedback(true);
             this._cancelPendingSnap();
             this._clearHalfSession();
-            this._disconnectCardViews();
             this.stopRemovalAnimations();
             this._stopClips();
             display._swipeTracker.disconnectObject(this);
@@ -1530,7 +1511,7 @@ export class DesksOverview {
             if (data) {
                 this._finishRename(data);
                 data.exiting = true;
-                for (const button of [data.chrome.close, data.chrome.chip, data.chrome.add, data.chrome.clearAll]) {
+                for (const button of [data.chrome.close, data.chrome.chip, data.chrome.add]) {
                     button.reactive = button.can_focus = false;
                 }
             }
@@ -1916,93 +1897,29 @@ export class DesksOverview {
             !this._appGridActive() && !this._gnomeSearchActive();
     }
 
-    _workspaceWall() {
-        return this._extension?._features?.get('workspace-wall');
-    }
-
-    get clearAllRevealDistance() {
-        if (!this.canSwitchDesk || this._adjustment.value !== 1 || this._deskDrag?.started ||
-            !(this._feature.count > 1 || this._hasClearableWindows))
-            return 0;
-        const first = global.workspace_manager.get_workspace_by_index(0);
-        for (const data of this._cards.values()) {
-            if (data.workspace.metaWorkspace === first && data.workspace.monitorIndex === Main.layoutManager.primaryIndex &&
-                !data.exiting)
-                return data.chrome.clearAllDistance ?? 0;
-        }
-        return 0;
-    }
-
-    syncClearAll() {
-        this._syncCardButtons();
-    }
-
-    _clearAllEvent(event) {
-        const wall = this._workspaceWall();
-        const type = event.type();
-        if (!wall || (type !== Clutter.EventType.KEY_PRESS && type !== Clutter.EventType.SCROLL) ||
+    // Wheel toward the start on desk 1 bumps the strip; plain arrows stay St focus navigation.
+    _workspaceEdgeEvent(event) {
+        const wall = this._extension._features?.get('workspace-wall');
+        if (!wall || event.type() !== Clutter.EventType.SCROLL ||
             !this.canSwitchDesk || this._adjustment.value !== 1 || this._deskDrag?.started || Main.modalCount > 1)
             return Clutter.EVENT_PROPAGATE;
         const rtl = Clutter.get_default_text_direction() === Clutter.TextDirection.RTL;
-        let step;
-        switch (type) {
-        case Clutter.EventType.KEY_PRESS: {
-            // Super arrives as MOD4_MASK from real and virtual keyboards, not SUPER_MASK.
-            const {SHIFT_MASK, CONTROL_MASK, MOD1_MASK, SUPER_MASK, MOD4_MASK} = Clutter.ModifierType;
-            const key = event.get_key_symbol();
-            if (![Clutter.KEY_Left, Clutter.KEY_Right].includes(key) ||
-                event.get_state() & (SHIFT_MASK | CONTROL_MASK | MOD1_MASK | SUPER_MASK | MOD4_MASK) ||
-                this._editing || this._textEntryFocused())
-                return Clutter.EVENT_PROPAGATE;
-            step = key === Clutter.KEY_Right ? 1 : -1;
-            if (rtl)
-                step = -step;
-            break;
-        }
-        case Clutter.EventType.SCROLL: {
-            const display = this._controls._workspacesDisplay;
-            if (this._workspacesOnlyOnPrimary && display._getMonitorIndexForEvent(event) !== Main.layoutManager.primaryIndex)
-                return Clutter.EVENT_PROPAGATE;
-            const target = global.stage.get_event_actor(event);
-            const group = Main.layoutManager.overviewGroup;
-            if (!target || !group.contains(target))
-                return Clutter.EVENT_PROPAGATE;
-            for (let actor = target; actor !== group; actor = actor.get_parent()) {
-                if (actor instanceof ThumbnailsBox)
-                    return Clutter.EVENT_PROPAGATE;
-            }
-            if (event.is_pointer_emulated())
-                return Clutter.EVENT_PROPAGATE;
-            const direction = event.get_scroll_direction();
-            const {SMOOTH, LEFT, RIGHT, UP, DOWN} = Clutter.ScrollDirection;
-            if (direction === SMOOTH) {
-                const [dx, dy] = event.get_scroll_delta();
-                const finished = event.get_scroll_finish_flags() !== Clutter.ScrollFinishFlags.NONE || !dx && !dy;
-                const device = event.get_source_device();
-                const time = event.get_time();
-                const owned = this._clearAllScroll?.device === device && time - this._clearAllScroll.time < 150;
-                if (finished || owned) {
-                    this._clearAllScroll = finished ? null : {device, time};
-                    return owned ? Clutter.EVENT_STOP : Clutter.EVENT_PROPAGATE;
-                }
-                step = Math.sign(Math.abs(dx) > Math.abs(dy) ? (rtl ? -dx : dx) : dy);
-                if (!wall.stepClearAll(step))
-                    return Clutter.EVENT_PROPAGATE;
-                this._clearAllScroll = {device, time};
-                return Clutter.EVENT_STOP;
-            }
-            if (direction === UP || direction === DOWN)
-                step = direction === DOWN ? 1 : -1;
-            else if (direction === LEFT || direction === RIGHT)
-                step = (direction === RIGHT) !== rtl ? 1 : -1;
-            else
-                return Clutter.EVENT_PROPAGATE;
-            break;
-        }
-        default:
+        const direction = event.get_scroll_direction();
+        const {LEFT, RIGHT, UP} = Clutter.ScrollDirection;
+        if ((direction !== UP && direction !== (rtl ? RIGHT : LEFT)) || event.is_pointer_emulated())
             return Clutter.EVENT_PROPAGATE;
+        const display = this._controls._workspacesDisplay;
+        if (this._workspacesOnlyOnPrimary && display._getMonitorIndexForEvent(event) !== Main.layoutManager.primaryIndex)
+            return Clutter.EVENT_PROPAGATE;
+        const target = global.stage.get_event_actor(event);
+        const group = Main.layoutManager.overviewGroup;
+        if (!target || !group.contains(target))
+            return Clutter.EVENT_PROPAGATE;
+        for (let actor = target; actor !== group; actor = actor.get_parent()) {
+            if (actor instanceof ThumbnailsBox)
+                return Clutter.EVENT_PROPAGATE;
         }
-        return wall.stepClearAll(step) ? Clutter.EVENT_STOP : Clutter.EVENT_PROPAGATE;
+        return wall.bumpOverviewStart() ? Clutter.EVENT_STOP : Clutter.EVENT_PROPAGATE;
     }
 
     _appGridActive() {
@@ -2942,7 +2859,6 @@ export class DesksOverview {
         this._snapTrace?.trace.mark('half.set');
         this._pauseHalfClips(true);
         this._watchHalfWindow(half);
-        this._workspaceWall()?.resetClearAll();
         this._hideTooltip();
         this._halfOpacity.value = Main.overview.visibleTarget ? 1 : 0;
         this._syncSearch(true);
@@ -4585,30 +4501,17 @@ export class DesksOverview {
             accessible_name: 'Close desk and windows', child: new DeskIcon({icon_name: 'window-close-symbolic', icon_size: 12})});
         chrome.add = new St.Button({style_class: `${PREFIX}-add`, can_focus: false, reactive: false, opacity: 0, track_hover: true,
             accessible_name: 'New desk', child: new DeskIcon({gicon: Gio.icon_new_for_string(`${this._extension.path}/icons/desk-add-symbolic.svg`), icon_size: 20})});
-        chrome.clearAll = new St.Button({style_class: `${PREFIX}-clear-all`, can_focus: false, reactive: false, opacity: 0,
-            track_hover: true, accessible_name: 'Clear all desks and windows', child: new St.Label({text: 'Clear all'})});
         chrome.controls = new CardControls();
         for (const child of [chrome.ring, chrome.chip, chrome.close])
             chrome.controls.add_child(child);
-        for (const child of [chrome.clearAll, chrome.controls, chrome.add])
-            chrome.add_child(child);
+        chrome.add_child(chrome.controls);
+        chrome.add_child(chrome.add);
         chrome.add_constraint(new Clutter.BindConstraint({source: background, coordinate: Clutter.BindCoordinate.ALL}));
         // A hidden, unfocusable stock Workspace has an empty accessible state set, so
         // AT-SPI logs Atk CRITICALs when it gains or loses a child. Keep it focusable
         // for as long as the chrome is its child.
         workspace.can_focus = true;
         workspace.add_child(chrome);
-        const view = workspace.get_parent();
-        if (view && !this._cardViews.has(view)) {
-            this._cardViews.add(view);
-            // Clear all follows each frame of the wall's horizontal translation.
-            view.connectObject('notify::translation-x', () => this._syncCardButtons(),
-                'destroy', () => this._cardViews.delete(view), this);
-        }
-        workspace.metaWorkspace?.connectObject('window-removed', () => {
-            if (this._feature.count === 1)
-                this._queueRefresh();
-        }, chrome);
         chrome.close.connect('clicked', () => {
             const index = this._workspaceIndex(workspace);
             if (index !== null)
@@ -4619,10 +4522,6 @@ export class DesksOverview {
                 return;
             const desk = this._feature.addDesk();
             desk?.activate(global.get_current_time());
-        });
-        chrome.clearAll.connect('clicked', () => {
-            if (chrome.clearAll.reactive)
-                this._feature.clearAll().catch(logError);
         });
         chrome.chip.connect('clicked', () => {
             if (!this._editing && this._workspaceIndex(workspace) !== null) {
@@ -4717,7 +4616,7 @@ export class DesksOverview {
         data.entry = new St.Entry({style_class: styleClass, can_focus: true, visible: false});
         const text = data.entry.clutter_text;
         text.single_line_mode = true;
-        text.max_length = 300;
+        text.max_length = DESK_NAME_MAX_LENGTH;
         text.editable = false;
         text.connect('key-focus-in', () => {
             if (this._workspaceIndex(data.workspace) === null)
@@ -4768,7 +4667,8 @@ export class DesksOverview {
         }
         this._editing = data;
         this._queueRefresh();
-        data.entry.text = this._feature.getName(index);
+        data.entry.text = limitDeskName(this._feature.getName(index));
+        data.initialName = data.entry.text;
         data.label.hide();
         data.entry.show();
         data.button?.add_style_class_name(`${PREFIX}-name-editing`);
@@ -4782,7 +4682,7 @@ export class DesksOverview {
         this._editing = null;
         this._queueRefresh();
         const index = this._workspaceIndex(data.workspace);
-        if (commit && this._enabled && index !== null)
+        if (commit && this._enabled && index !== null && data.entry.text !== data.initialName)
             this._feature.renameDesk(index, data.entry.text);
         data.entry.hide();
         data.label.show();
@@ -4807,7 +4707,8 @@ export class DesksOverview {
     }
 
     _deskName(index) {
-        return this._deskNames[index] || `Desk ${index + 1}`;
+        const name = this._deskNames[index] ?? '';
+        return isDefaultDeskName(name) ? defaultDeskName(index) : name;
     }
 
     _refreshCard(data) {
@@ -4974,56 +4875,34 @@ export class DesksOverview {
         this._syncAddButtons();
     }
 
-    _setEdgeInput(data, button, reactive) {
-        if (button.reactive !== reactive) {
-            if (button === data.chrome.add && !reactive && button.hover)
-                this._hideTooltip();
-            button.reactive = button.can_focus = reactive;
-            button.queue_relayout(); // Repick under a still pointer.
-        }
-        if (!reactive && global.stage.key_focus === button)
-            global.stage.set_key_focus(data.chrome.chip.can_focus ? data.chrome.chip : null);
-    }
-
     _syncCardButtons() {
         if (!this._enabled)
             return;
         const manager = global.workspace_manager;
         const active = manager.get_active_workspace();
-        const first = manager.get_workspace_by_index(0);
         const lastIndex = manager.n_workspaces - 1;
         const last = manager.get_workspace_by_index(lastIndex);
         const value = this._scroll.value;
         const canAdd = this._feature.canAddDesk;
-        const showClear = lastIndex > 0 || this._hasClearableWindows;
         const picker = this.canSwitchDesk && this._adjustment.value === 1;
-        const clearState = picker && this._workspaceWall()?.clearAllState;
-        const fadeDistance = clearState ? CLEAR_ALL_FADE_DISTANCE * unit() : 0;
         const settled = picker && this._chrome.value === 1 &&
             !this._scroll.get_transition('value') && !this._controls._workspacesDisplay._gestureActive;
         for (const data of this._cards.values()) {
-            const {add, clearAll, clearAllDistance} = data.chrome;
+            const {add, chip} = data.chrome;
             const workspace = data.workspace.metaWorkspace ?? active;
             const addHere = workspace === last && !data.exiting;
             const addOpacity = addHere ? (canAdd ? 255 : DISABLED_OPACITY) : 0;
             if (add.opacity !== addOpacity)
                 add.opacity = addOpacity;
-            this._setEdgeInput(data, add, settled && value === lastIndex && addHere && canAdd);
-
-            const view = data.workspace.get_parent();
-            const clearHere = clearState && workspace === first && showClear && !data.exiting &&
-                clearAllDistance && view?._workspaces;
-            const rtl = clearHere && view.text_direction === Clutter.TextDirection.RTL;
-            const pull = clearHere ? (rtl ? -view.translation_x : view.translation_x) : 0;
-            // The same ramp follows the strip on drag, settle and dismissal.
-            const opacity = clearHere ? Math.round(255 * Math.clamp(1 - (clearAllDistance - pull) / fadeDistance, 0, 1)) : 0;
-            if (clearAll.opacity !== opacity)
-                clearAll.opacity = opacity;
-            const clearReady = Boolean(clearHere && clearState === 'open' && settled && value === 0 &&
-                clearAll.opacity === 255 && !this._feature.clearingAll);
-            this._setEdgeInput(data, clearAll, clearReady);
-            if (clearReady && global.stage.key_focus === data.workspace)
-                clearAll.grab_key_focus();
+            const reactive = settled && value === lastIndex && addHere && canAdd;
+            if (add.reactive !== reactive) {
+                if (!reactive && add.hover)
+                    this._hideTooltip();
+                add.reactive = add.can_focus = reactive;
+                add.queue_relayout(); // Repick under a still pointer.
+            }
+            if (!reactive && global.stage.key_focus === add)
+                global.stage.set_key_focus(chip.can_focus ? chip : null);
         }
     }
 
@@ -5081,9 +4960,6 @@ export class DesksOverview {
         if (!this._enabled)
             return;
         this._syncWindowParents();
-        this._hasClearableWindows = this._feature.count === 1 && this._feature._closableWindows().length > 0;
-        if (this._feature.count === 1 && !this._hasClearableWindows)
-            this._workspaceWall()?.resetClearAll();
         if (Main.overview.visibleTarget || this._gesture)
             this._ensureThumbnails();
         for (const workspace of this._pendingCards)
@@ -5130,7 +5006,6 @@ export class DesksOverview {
         this._cancelDeskDrag(true);
         if (!this._enabled)
             return;
-        this._workspaceWall()?.resetClearAll();
         this._geometry.clear();
         this._workAreas.clear();
         this._thumbnailHeights.clear();
@@ -5251,12 +5126,6 @@ export class DesksOverview {
         data.workspace.can_focus = data.canFocus;
     }
 
-    _disconnectCardViews() {
-        for (const view of this._cardViews)
-            view.disconnectObject(this);
-        this._cardViews.clear();
-    }
-
     disable() {
         this._cancelDeskDrag(true);
         this._removeDeskDragFilter();
@@ -5269,8 +5138,6 @@ export class DesksOverview {
         this._adoptedWorkspaceSignals.clear();
         this._windowParents.destroy();
         this._changedParents.clear();
-        this._workspaceWall()?.resetClearAll();
-        this._disconnectCardViews();
         this._restoreWindowDrags();
         this._clearSnapFeedback();
         this._cancelPendingSnap();

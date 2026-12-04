@@ -168,8 +168,8 @@ export async function sessionRestore(ext, check, {featureReady, wait, paintFrame
         const overflow = await launch.done;
         check('session-restore: desk 20 overflows onto desk 16', overflow.overflow === 1 &&
             global.workspace_manager.n_workspaces === 16 && ownWindows().some(window => window.get_workspace().index() === 15), overflow);
-        check('session-restore: overflow notification names Desk 16', feature._notification?.body.includes('Desk 16') &&
-            feature._notification.actions.some(action => action.label === 'Show Desk 16'));
+        check('session-restore: overflow notification names Desktop 16', feature._notification?.body.includes('on Desktop 16.') &&
+            feature._notification.actions.some(action => action.label === 'Show Desktop 16'));
         await closeWindows();
         // A monitor that isn't connected any more: the window lands on the primary, inside its work area.
         const unplugged = records.find(record => record.title === 'Restore normal');

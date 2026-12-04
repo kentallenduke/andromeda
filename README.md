@@ -150,6 +150,7 @@ You can also install widgets from a file or folder, or make your own from JSON, 
 | Glint | `Super` + `G` |
 | Drop-in | `Super` + `Q` |
 | Clipboard history | `Super` + `C` |
+| Dictation (Experimental, off by default) | Hold `Super` + `D`, or Dictate in Drop-in |
 | Switch to the previous or next desk | `Super` + `Ctrl` + `[` or `]` |
 | Move the focused window to the previous or next desk | `Super` + `Shift` + `[` or `]` |
 

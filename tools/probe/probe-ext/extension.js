@@ -686,6 +686,8 @@ async function secondaryTopBar(ext, check) {
     const settings = ext.stateObj._settings;
     const key = 'secondary-top-bar-enabled';
     const wasEnabled = settings.get_boolean(key);
+    const taskbarKeys = ['taskbar-position', 'taskbar-enabled', 'taskbar-always-show'];
+    const savedTaskbar = taskbarKeys.map(name => [name, settings.get_user_value(name)]);
     const {menu} = Main.panel.statusArea.dateMenu;
     const primaryQS = Main.panel.statusArea.quickSettings;
     const qsMenu = primaryQS.menu;
@@ -696,15 +698,18 @@ async function secondaryTopBar(ext, check) {
         pointer.notify_absolute_motion(GLib.get_monotonic_time(), Math.round(x), Math.round(y));
         await paintFrame();
     };
+    const clickAt = async (x, y) => {
+        await move(x, y);
+        pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
+        pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+    };
     const click = async (actor, via = null) => {
         // In the headless shell a jump across outputs along the top edge is clamped at the
         // shared edge; start from the target output's center.
         if (via)
             await move(via.x + via.width / 2, via.y + via.height / 2);
         const {x, y, width, height} = allocatedBounds(actor);
-        await move(x + width / 2, y + height / 2);
-        pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
-        pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+        await clickAt(x + width / 2, y + height / 2);
     };
     const until = (name, predicate, detail) =>
         waitForCheck(`secondary-top-bar: ${name}`, predicate, check, detail);
@@ -749,6 +754,10 @@ async function secondaryTopBar(ext, check) {
             restoreScale = await probeScale(check, scale, true);
         await until('requested scale active on both monitors', () =>
             layout.monitors.every(monitor => Math.abs(global.display.get_monitor_scale(monitor.index) - scale) < 0.01));
+        const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+        const textScale = desktop.get_double('text-scaling-factor');
+        check('secondary-top-bar: requested text scale is active', textScale === Number(GLib.getenv('PROBE_TEXT_SCALE') || 1));
+        settings.set_string('taskbar-position', 'bottom');
         settings.set_boolean(key, true);
         const feature = await featureReady(ext, 'secondary-top-bar');
         const primary = layout.primaryMonitor;
@@ -765,29 +774,33 @@ async function secondaryTopBar(ext, check) {
         if (!bar)
             return;
         await until('the secondary work area begins below the bar', () => workArea(secondary).y === secondary.y + bar.height);
-        await until('the clock sits at the left end of the secondary bar', () => {
-            const clock = allocatedBounds(bar.clockButton);
-            return clock.width > 0 && clock.x >= secondary.x && clock.x - secondary.x <= 48 *
-                St.ThemeContext.get_for_stage(global.stage).scale_factor;
-        }, () => ({clock: allocatedBounds(bar.clockButton), monitorX: secondary.x}));
         const pill = bar.statusPill;
-        await until('the status pill sits near the right edge, clear of the clock', () => {
-            const clock = allocatedBounds(bar.clockButton);
+        const scaleFactor = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const insets = () => {
+            const clock = allocatedBounds(bar.clockButton.child);
             const status = allocatedBounds(pill);
-            const gap = secondary.x + secondary.width - status.right;
-            const scaleFactor = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-            return pill.mapped && status.width > 0 && gap >= 0 && gap <= 48 * scaleFactor &&
-                clock.right <= status.x;
-        }, () => ({clock: allocatedBounds(bar.clockButton), pill: allocatedBounds(pill),
-            monitorRight: secondary.x + secondary.width}));
+            return {left: clock.x - secondary.x, right: secondary.x + secondary.width - status.right,
+                clear: clock.width > 0 && status.width > 0 && clock.right <= status.x};
+        };
+        const checkInsets = (label, leftWidth = 0, rightWidth = 0) => until(
+            `the clock and status pill keep 24px insets ${label}`, () => {
+                const {left, right, clear} = insets();
+                return clear && Math.abs(left - leftWidth - 24 * scaleFactor) <= 1 &&
+                    Math.abs(right - rightWidth - 24 * scaleFactor) <= 1;
+            }, () => ({...insets(), leftWidth, rightWidth, scaleFactor, textScale}));
+        await checkInsets('with no side rail');
 
         const clickSecondary = actor => click(actor, secondary);
+        const clickGap = async (right, inset = 0, row = 0) => {
+            await move(secondary.x + secondary.width / 2, secondary.y + secondary.height / 2);
+            await clickAt(secondary.x + (right ? secondary.width - 1 - inset : inset), secondary.y + row);
+        };
         const primaryClock = Main.panel.statusArea.dateMenu;
         menu.close({animate: false});
         // Warm the virtual pointer away from the hot corner before its first click.
         await move(primary.x + primary.width / 2, primary.y + primary.height / 2);
-        await clickSecondary(bar.clockButton);
-        await until('clicking the clock opens the stock calendar inside its monitor', () =>
+        await clickGap(false);
+        await until('clicking the top-left corner opens the calendar inside its monitor', () =>
             menu.isOpen && menu.sourceActor === bar.clockButton &&
             menu._boxPointer._sourceActor === bar.clockButton && inside(menu.actor, secondary));
         check('secondary-top-bar: calendar max-height uses the secondary work area',
@@ -838,8 +851,8 @@ async function secondaryTopBar(ext, check) {
         const qsOn = (button, monitor) => qsMenu.isOpen && qsMenu.sourceActor === button &&
             qsPointer._sourceActor === button && !qsFeature?._shadeReveal?.running &&
             inside(qsPointer, monitor) && global.stage.get_grab_actor() === qsMenu.actor;
-        await clickSecondary(pill);
-        await until('clicking the status pill keeps QS above the secondary work area bottom', () => {
+        await clickGap(true);
+        await until('clicking the top-right corner opens QS above the secondary work area bottom', () => {
             const area = workArea(secondary);
             return qsOn(pill, secondary) && allocatedBounds(qsPointer).bottom <= area.y + area.height + 1;
         }, () => ({pointer: allocatedBounds(qsPointer), workArea: workArea(secondary)}));
@@ -934,6 +947,32 @@ async function secondaryTopBar(ext, check) {
             await until('QS closes after the secondary edit check', () =>
                 !qsMenu.actor.visible && qsMenu.sourceActor === primaryQS);
         }
+
+        settings.set_boolean('taskbar-enabled', true);
+        settings.set_boolean('taskbar-always-show', true);
+        const taskbar = await featureReady(ext, 'taskbar');
+        for (const edge of ['left', 'right']) {
+            settings.set_string('taskbar-position', edge);
+            let rail;
+            await until(`the ${edge} side rail is mapped`, () => {
+                rail = taskbar?._bars.find(item => item.monitorIndex === secondary.index &&
+                    item._edgeName === edge && item.mapped);
+                return !!rail;
+            });
+            if (!rail)
+                continue;
+            const {width} = rail._restingRect;
+            const right = edge === 'right';
+            await checkInsets(`with a ${edge} side rail`, right ? 0 : width, right ? width : 0);
+            await clickGap(right, width + 12 * scaleFactor, Math.round(bar.height) - 1);
+            await until(`the ${edge} gap beside the side rail opens its menu`, () => right ? qsOn(pill, secondary) :
+                menu.isOpen && menu.sourceActor === bar.clockButton && inside(menu.actor, secondary));
+            menu.close({animate: false});
+            qsMenu.close({animate: false});
+            await paintFrame();
+        }
+        settings.set_string('taskbar-position', 'bottom');
+        await checkInsets('after returning the rail to the bottom');
 
         const launcher = new Gio.SubprocessLauncher({flags: Gio.SubprocessFlags.NONE});
         const display = global.context.get_wayland_compositor()?.get_wayland_display() ?? GLib.getenv('WAYLAND_DISPLAY');
@@ -1033,8 +1072,15 @@ async function secondaryTopBar(ext, check) {
                 await restoreScale?.();
             } finally {
                 settings.set_boolean(key, wasEnabled);
+                for (const [name, value] of savedTaskbar) {
+                    if (value)
+                        settings.set_value(name, value);
+                    else
+                        settings.reset(name);
+                }
             }
         }
+        pointer.run_dispose();
         const errors = readShellLogSince(offset).split('\n')
             .filter(line => /JS ERROR|CRITICAL|Spurious clutter_actor_allocate.*SecondaryBar/.test(line));
         check('secondary-top-bar: lifecycle has no Shell errors', !errors.length, errors);
@@ -1061,7 +1107,8 @@ async function secondaryDesks(ext, check) {
     const active = manager.get_active_workspace_index();
     const barKey = 'secondary-top-bar-enabled';
     const workspacesKey = 'workspaces-only-on-primary';
-    const keys = [barKey, 'desks-enabled', 'desk-label-enabled', 'desk-switcher-enabled'];
+    const keys = [barKey, 'desks-enabled', 'desk-switcher-enabled'];
+    const placement = settings.get_user_value('desk-switcher-placement');
     const saved = [
         ...keys.map(key => [settings, key]), [mutter, workspacesKey], [mutter, 'dynamic-workspaces'],
         [wm, 'num-workspaces'], [bindings, 'switch-to-workspace-1'], [bindings, 'switch-to-workspace-2'],
@@ -1120,6 +1167,7 @@ async function secondaryDesks(ext, check) {
             return;
         for (const key of keys)
             settings.set_boolean(key, true);
+        settings.set_string('desk-switcher-placement', 'top-bar');
         await featureReady(ext);
         mutter.set_boolean('dynamic-workspaces', false);
         if (manager.n_workspaces < 2)
@@ -1213,6 +1261,10 @@ async function secondaryDesks(ext, check) {
         await poll(() => !Main.wm._switchInProgress && !Main.wm._workspaceAnimation._switchData, 4000, 10);
         for (const [owner, key, value] of saved.slice().reverse())
             owner.set_value(key, value);
+        if (placement)
+            settings.set_value('desk-switcher-placement', placement);
+        else
+            settings.reset('desk-switcher-placement');
         await poll(() => Boolean(manager.get_workspace_by_index(active)), 4000, 10);
         manager.get_workspace_by_index(active)?.activate(global.get_current_time());
         await restoreScale?.();
@@ -22301,6 +22353,8 @@ async function pixelShift(ext, check) {
     const {_settings: settings, _features: features} = ext.stateObj;
     const key = 'burn-in-shift-enabled';
     const saved = settings.get_user_value(key);
+    const deskKey = 'desk-switcher-placement';
+    const savedDesk = settings.get_user_value(deskKey);
     const requestedScale = Number(GLib.getenv('PROBE_SCALE') || 1);
     const layoutMode = Number.isInteger(requestedScale) && requestedScale > 1 ? 2 : null;
     const restoreScale = await probeScale(check, requestedScale, false, layoutMode);
@@ -22320,6 +22374,8 @@ async function pixelShift(ext, check) {
         if (!scaleMatches)
             return;
 
+        settings.set_string(deskKey, 'top-bar');
+        await paintFrame();
         // First opens log allocation diagnostics on master too: Quick Settings' QuickNoteToggle
         // at fractional scale (spec 76 Rev 1), and the Focus menu's switches with Large Text.
         // Rev 3 opens every panel menu, so warm them all before counting Shell errors.
@@ -22543,10 +22599,8 @@ async function pixelShift(ext, check) {
 
         // The desk chip normally takes Activities' place in the panel.
         if (activities && !paintsActor(activities)) {
-            const deskKey = 'desk-label-enabled';
-            const savedDesk = settings.get_user_value(deskKey);
             try {
-                settings.set_boolean(deskKey, false);
+                settings.set_string(deskKey, 'gnome');
                 await featureReady(ext);
                 const visible = await poll(() => paintsActor(activities));
                 check('pixel shift: Activities is visible with the desk chip disabled', visible);
@@ -22555,10 +22609,7 @@ async function pixelShift(ext, check) {
                     await checkItem('activities', activities);
                 }
             } finally {
-                if (savedDesk)
-                    settings.set_value(deskKey, savedDesk);
-                else
-                    settings.reset(deskKey);
+                settings.set_string(deskKey, 'top-bar');
                 await featureReady(ext);
                 await paintFrame();
             }
@@ -22656,6 +22707,10 @@ async function pixelShift(ext, check) {
             settings.set_value(key, saved);
         else
             settings.reset(key);
+        if (savedDesk)
+            settings.set_value(deskKey, savedDesk);
+        else
+            settings.reset(deskKey);
         await restoreScale?.();
     }
 }
@@ -22874,15 +22929,16 @@ async function taskbarPosition(ext, check) {
             const bar = feature._bars.find(item => item.monitorIndex === Main.layoutManager.primaryIndex);
             const monitor = monitors[bar.monitorIndex];
             const side = edge !== 'bottom';
+            const paddingSide = edge === 'left' ? St.Side.LEFT : St.Side.RIGHT;
+            const panelRtl = Main.panel.get_text_direction() === Clutter.TextDirection.RTL;
+            const box = (edge === 'left') !== panelRtl ? Main.panel._leftBox : Main.panel._rightBox;
             const pill = rect(bar.launcher.child);
             if (side) {
                 check(`taskbarPosition: ${edge} launcher slot and pill`, near(bar.launcher.width, 56 * scale) &&
                     near(bar.launcher.height, 68 * scale) && near(pill.width, 36 * scale) && near(pill.height, 62 * scale));
-                const paddingSide = edge === 'left' ? St.Side.LEFT : St.Side.RIGHT;
-                check(`taskbarPosition: ${edge} panel padding equals rail width`,
-                    near(Main.panel.get_theme_node().get_padding(paddingSide), bar.width));
-                const rtl = Main.panel.get_text_direction() === Clutter.TextDirection.RTL;
-                const box = (edge === 'left') !== rtl ? Main.panel._leftBox : Main.panel._rightBox;
+                const expectedPadding = bar._restingRect.width + 24 * scale;
+                check(`taskbarPosition: ${edge} panel and edge box padding equal rail width plus 24px`,
+                    [Main.panel, box].every(actor => near(actor.get_theme_node().get_padding(paddingSide), expectedPadding)));
                 const content = rect(edge === 'left' ? box.get_first_child() : box.get_last_child());
                 check(`taskbarPosition: ${edge} panel content clears rail`, edge === 'left'
                     ? content.x >= bar.x + bar.width - 1 : content.x + content.width <= bar.x + 1, content);
@@ -23069,8 +23125,10 @@ async function taskbarPosition(ext, check) {
                         above(strip, Main.layoutManager.panelBox) && above(Main.layoutManager.screenShieldGroup, strip));
                     rail._setShown(false, false);
                 }
-                check(`taskbarPosition: ${edge} autohide retains panel padding`,
-                    near(Main.panel.get_theme_node().get_padding(edge === 'left' ? St.Side.LEFT : St.Side.RIGHT), 56 * scale));
+                const primaryRail = feature._bars.find(item => item.monitorIndex === bar.monitorIndex);
+                check(`taskbarPosition: ${edge} autohide retains panel and edge box padding`,
+                    [Main.panel, box].every(actor => near(actor.get_theme_node().get_padding(paddingSide),
+                        primaryRail._restingRect.width + 24 * scale)));
                 settings.set_boolean('taskbar-enabled', false);
                 await waitFor(`${edge} taskbar disabled`, () => !extension._features.has('taskbar'));
                 check(`taskbarPosition: ${edge} disable restores panel inline styles`, paddingRestored());
@@ -24083,12 +24141,370 @@ async function taskbarDots(ext, check) {
     }
 }
 
+// Spec 05 Rev 6 compares the padding-only layout with the live edge targets at
+// the requested DisplayConfig and text scales, with pressure corners enabled.
+async function topbarEdges(ext, check) {
+    const requestedScale = Number(GLib.getenv('PROBE_SCALE') || 1);
+    const restoreScale = await probeScale(check, requestedScale, true);
+    const greeter = Main.sessionMode.isGreeter;
+    const edges = ext.stateObj._panelEdges;
+    const settings = ext.stateObj._settings;
+    const pointer = global.stage.context.get_backend().get_default_seat()
+        .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+    const touch = global.stage.context.get_backend().get_default_seat()
+        .create_virtual_device(Clutter.InputDeviceType.TOUCHSCREEN_DEVICE);
+    const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+    const saved = greeter ? [[desktop, 'enable-hot-corners']] :
+        ['hot-corner-top-left', 'taskbar-position', 'taskbar-enabled', 'taskbar-always-show'].map(key => [settings, key]);
+    const original = saved.map(([object, key]) => [object, key, object.get_user_value(key)]);
+    const move = async (x, y) => {
+        pointer.notify_absolute_motion(GLib.get_monotonic_time(), Math.round(x), Math.round(y));
+        await wait(120);
+        await paintFrame();
+    };
+    const activate = async (x, y, tap = false) => {
+        if (tap)
+            touch.notify_touch_down(GLib.get_monotonic_time(), 0, x, y);
+        else
+            pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
+        await wait(50);
+        if (tap)
+            touch.notify_touch_up(GLib.get_monotonic_time(), 0);
+        else
+            pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+    };
+    const settle = async () => {
+        await wait(400);
+        await paintFrame();
+    };
+    const rect = actor => {
+        const [x, y] = actor.get_transformed_position();
+        const [width, height] = actor.get_transformed_size();
+        const node = actor.get_theme_node();
+        const paintBox = node.get_background_paint_box(new Clutter.ActorBox({x1: x, y1: y,
+            x2: x + width, y2: y + height}));
+        // Transparent borders inset the painted pill, despite not contributing
+        // to ButtonBox's preferred width. Include them in the regression check.
+        return [x, y, width, height, paintBox.x1, paintBox.y1, paintBox.x2, paintBox.y2,
+            ...[St.Side.LEFT, St.Side.RIGHT, St.Side.TOP, St.Side.BOTTOM].map(side => node.get_border_width(side)),
+            ...[St.Corner.TOPLEFT, St.Corner.TOPRIGHT, St.Corner.BOTTOMLEFT, St.Corner.BOTTOMRIGHT]
+                .map(corner => node.get_border_radius(corner))];
+    };
+    const same = (a, b) => a.length === b.length && a.every((value, i) => Math.abs(value - b[i]) <= 1);
+    const measure = async suffix => {
+        await featureReady(ext);
+        await wait(350);
+        await paintFrame();
+        const monitor = Main.layoutManager.primaryMonitor;
+        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const clock = ext.stateObj._features.get('clock-left')?._clockBox;
+        const rightButton = edges._edges[1]?.button;
+        const last = rightButton?.container;
+        const leftButton = Main.panel.statusArea.dateMenu;
+        check(`topbar-edges ${suffix}: clock and last right item are mapped`, clock?.mapped && last?.mapped);
+        if (!clock?.mapped || !last?.mapped)
+            return;
+        const [clockX] = clock.get_transformed_position();
+        const [rightX] = last.get_transformed_position();
+        const [rightWidth] = last.get_transformed_size();
+        const left = clockX - monitor.x;
+        const right = monitor.x + monitor.width - rightX - rightWidth;
+        const details = {left, right, expected: 24 * scale, uiScale: scale, textScale: desktop.get_double('text-scaling-factor'),
+            monitorScale: global.display.get_monitor_scale(monitor.index), mode: Main.sessionMode.currentMode};
+        log(`topbar-edges ${suffix}: ${JSON.stringify(details)}`);
+        const name = suffix === 'user' || greeter ? 'topbar-edges' : `topbar-edges-${suffix}`;
+        await move(monitor.x + monitor.width / 2, monitor.y + monitor.height / 2);
+        await shot(name, Main.panel, 0);
+        check(`topbar-edges ${suffix}: clock starts at 24px`, Math.abs(left - 24 * scale) <= 1, details);
+        check(`topbar-edges ${suffix}: last right item ends at 24px`, Math.abs(right - 24 * scale) <= 1, details);
+        const node = clock.get_theme_node();
+        check(`topbar-edges ${suffix}: clock pill keeps symmetric inner padding`,
+            node.get_padding(St.Side.LEFT) === node.get_padding(St.Side.RIGHT));
+        check(`topbar-edges ${suffix}: last right button is Quick Settings`,
+            rightButton === Main.panel.statusArea.quickSettings);
+
+        // Disable just the hit areas: this is exactly the previous 24dp version,
+        // with the same clock, icons, group padding and button theme nodes.
+        const baselines = [];
+        edges.disable();
+        try {
+            await settle();
+            for (const [side, button, pill] of [['left', leftButton, clock], ['right', rightButton, rightButton]]) {
+                const [x, y] = button.get_transformed_position();
+                await move(x + button.width / 2, y + button.height / 2);
+                baselines.push(rect(pill));
+                await shot(`${name}-${side}-hover-before`, Main.panel, 0);
+            }
+        } finally {
+            edges.enable();
+            await settle();
+        }
+        const click = async (side, button, pill, x, y, label, tap = false) => {
+            button.menu.close();
+            await settle();
+            await move(monitor.x + monitor.width / 2, monitor.y + monitor.height / 2);
+            await move(x, y);
+            // Corner arrival may open the overview. Wait for that animation,
+            // but keep it open: the following click must still reach the button.
+            await settle();
+            const picked = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
+            check(`topbar-edges ${suffix}: ${label} picks ${side} button`,
+                picked === button || button.contains(picked), {x, y, picked: picked?.name});
+            check(`topbar-edges ${suffix}: ${label} hovers the original pill`, button.hover);
+            check(`topbar-edges ${suffix}: ${label} hover pill unchanged within 1px`,
+                same(baselines[side === 'left' ? 0 : 1], rect(pill)));
+            if (label === 'gap midpoint')
+                await shot(`${name}-${side}-hover`, Main.panel, 0);
+            await activate(x, y, tap);
+            const opened = await poll(() => button.menu.isOpen, 1500);
+            check(`topbar-edges ${suffix}: ${label} opens ${side} menu`, opened, {x, y});
+            await settle();
+            check(`topbar-edges ${suffix}: ${label} active pill unchanged within 1px`,
+                same(baselines[side === 'left' ? 0 : 1], rect(pill)));
+            if (label === 'exact corner')
+                await shot(`${name}-${side}-open`, global.stage, 0);
+            button.menu.close();
+            await settle();
+            if (Main.overview.visibleTarget) {
+                Main.overview.hide();
+                await settle();
+            }
+        };
+        if (leftButton.reactive) {
+            for (const [x, y, label] of [[monitor.x, monitor.y + 5, 'edge at y=5'],
+                [monitor.x + 12 * scale, monitor.y + 5, 'gap midpoint'],
+                [monitor.x, monitor.y, 'exact corner'],
+                [monitor.x, monitor.y + Main.panel.height - 1, 'bottom of bar']])
+                await click('left', leftButton, clock, x, y, label);
+            await click('left', leftButton, clock, monitor.x + 12 * scale, monitor.y + 5, 'tap gap midpoint', true);
+        } else {
+            // ClockPosition intentionally keeps private calendar data unavailable.
+            check(`topbar-edges ${suffix}: lock/login clock and its extension stay non-reactive`,
+                !leftButton.reactive && !edges._edges[0]?.actor.reactive);
+        }
+        for (const [x, y, label] of [[monitor.x + monitor.width - 1, monitor.y + 5, 'edge at y=5'],
+            [monitor.x + monitor.width - 12 * scale, monitor.y + 5, 'gap midpoint'],
+            [monitor.x + monitor.width - 1, monitor.y, 'exact corner'],
+            [monitor.x + monitor.width - 1, monitor.y + Main.panel.height - 1, 'bottom of bar']])
+            await click('right', rightButton, rightButton, x, y, label);
+        await click('right', rightButton, rightButton, monitor.x + monitor.width - 12 * scale,
+            monitor.y + 5, 'tap gap midpoint', true);
+        await move(monitor.x + monitor.width / 2, monitor.y + monitor.height / 2);
+    };
+    try {
+        // Let QS text settle at the new resource scale before counting warnings.
+        const warmQs = Main.panel.statusArea.quickSettings.menu;
+        warmQs.open({animate: false});
+        try {
+            await paintFrame();
+            await paintFrame();
+        } finally {
+            warmQs.close({animate: false});
+        }
+        await wait(80);
+        const errorOffset = shellLogOffset();
+        check('topbar-edges: isolated settings backend', GLib.getenv('GSETTINGS_BACKEND') === 'keyfile');
+        if (greeter) {
+            desktop.set_boolean('enable-hot-corners', true);
+        } else {
+            settings.set_string('taskbar-position', 'bottom');
+            settings.set_string('hot-corner-top-left', 'overview');
+            await featureReady(ext, 'hot-corners');
+        }
+        await settle();
+        if (greeter) {
+            check('topbar-edges: stock pressure hot corner enabled on the greeter',
+                Main.layoutManager.hotCorners.some(corner => !!corner?._pressureBarrier));
+        } else {
+            const hotCorners = ext.stateObj._features.get('hot-corners');
+            check('topbar-edges: Andromeda owns the user pressure corners',
+                Main.layoutManager.hotCorners.length === 0 && hotCorners?._corners.some(corner =>
+                    corner.name === 'top-left' && corner.action === 'overview' && corner.barriers.length === 2));
+        }
+        check('topbar-edges: requested real monitor scale applied',
+            Math.abs(global.display.get_monitor_scale(Main.layoutManager.primaryIndex) - requestedScale) < 0.01,
+            {requestedScale, applied: restoreScale?.scale});
+        check('topbar-edges: requested text scale is active',
+            desktop.get_double('text-scaling-factor') === Number(GLib.getenv('PROBE_TEXT_SCALE') || 1));
+        await measure(greeter ? 'gdm' : 'user');
+        if (!greeter) {
+            Main.sessionMode.pushMode('unlock-dialog');
+            try {
+                await measure('unlock-dialog');
+            } finally {
+                Main.sessionMode.popMode('unlock-dialog');
+                await featureReady(ext);
+            }
+            // Reparenting and restyling the stock panel must preserve both insets.
+            await measure('restored');
+
+            const monitor = Main.layoutManager.primaryMonitor;
+            const deskSettings = ['clock-left-enabled', 'desks-enabled', 'desk-label-enabled', 'desk-switcher-placement',
+                'taskbar-enabled']
+                .map(key => [key, settings.get_user_value(key)]);
+            try {
+                settings.set_boolean('clock-left-enabled', false);
+                settings.set_boolean('desks-enabled', true);
+                settings.set_boolean('desk-label-enabled', true);
+                // Spec 108 default: the desk switcher sits in the taskbar, so the left box is empty
+                // and the left gap has no edge item (spec 05 Rev 7). Without a taskbar it falls back to the top bar.
+                settings.set_boolean('taskbar-enabled', true);
+                settings.reset('desk-switcher-placement');
+                const desk = await featureReady(ext, 'desk-label');
+                await settle();
+                const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+                const x = monitor.x + 12 * scale, y = monitor.y + 5;
+                const leftEdgeOwner = () => {
+                    const picked = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
+                    return picked?.name === 'andromeda-panel-edge-hit-area' ? picked.get_parent() : null;
+                };
+                await move(x, y);
+                check('topbar-edges: with the desk switcher in the taskbar the empty left box has no edge item',
+                    settings.get_string('desk-switcher-placement') === 'taskbar' && !leftEdgeOwner() &&
+                    !desk._panel.container.get_parent(), {owner: leftEdgeOwner()?.toString()});
+                await activate(x, y);
+                await settle();
+                check('topbar-edges: clicking the empty left gap opens no top bar menu',
+                    !Main.panel.menuManager.activeMenu);
+                Main.panel.menuManager.activeMenu?.close({animate: false});
+
+                settings.set_string('desk-switcher-placement', 'top-bar');
+                check('topbar-edges: placing the desk switcher in the top bar gives the left strip to the Desk label',
+                    await poll(() => leftEdgeOwner() === desk._panel, 2000), {owner: leftEdgeOwner()?.toString()});
+                const {menu} = desk._panel;
+                for (const tap of [false, true]) {
+                    await activate(x, y, tap);
+                    check(`topbar-edges: ${tap ? 'tapping' : 'clicking'} the left gap opens the Desk menu`,
+                        await poll(() => menu.isOpen, 1500));
+                    menu.close({animate: false});
+                    await settle();
+                }
+                settings.set_string('desk-switcher-placement', 'taskbar');
+                check('topbar-edges: moving the desk switcher back to the taskbar releases the left strip',
+                    await poll(() => !leftEdgeOwner(), 2000), {owner: leftEdgeOwner()?.toString()});
+            } finally {
+                for (const [key, value] of deskSettings) {
+                    if (value)
+                        settings.set_value(key, value);
+                    else
+                        settings.reset(key);
+                }
+                await featureReady(ext);
+                await settle();
+            }
+
+            const PanelMenu = await import('resource:///org/gnome/shell/ui/panelMenu.js');
+            const added = new PanelMenu.Button(0, 'Probe edge button');
+            added.add_child(new St.Label({text: 'Edge'}));
+            added.menu.addMenuItem(new PopupMenu.PopupMenuItem('Probe edge menu'));
+            try {
+                Main.panel.addToStatusArea('andromeda-probe-edge', added, -1, 'right');
+                Main.panel._rightBox.set_child_above_sibling(added.container, null);
+                await settle();
+                const x = monitor.x + monitor.width - 1, y = monitor.y + 5;
+                await move(x, y);
+                const picked = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
+                check('topbar-edges: late-added last right button owns the right strip',
+                    picked === added || added.contains(picked));
+                await activate(x, y);
+                check('topbar-edges: late-added right button opens its own menu', await poll(() => added.menu.isOpen));
+                added.menu.close();
+                await settle();
+                const qs = Main.panel.statusArea.quickSettings;
+                Main.panel._rightBox.set_child_below_sibling(added.container, qs.container);
+                await settle();
+                const afterReorder = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
+                check('topbar-edges: reordering without reparenting returns the right strip to QS',
+                    afterReorder === qs || qs.contains(afterReorder));
+                Main.panel._rightBox.set_child_above_sibling(added.container, null);
+                await settle();
+                const reorderedBack = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
+                check('topbar-edges: reordering back restores the temporary button hit area',
+                    reorderedBack === added || added.contains(reorderedBack));
+                added.container.hide();
+                await settle();
+                const afterHide = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
+                check('topbar-edges: hiding the last button returns the right strip to QS',
+                    afterHide === qs || qs.contains(afterHide));
+                added.container.show();
+                await settle();
+            } finally {
+                added.destroy();
+                await settle();
+            }
+            const afterDestroy = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE,
+                monitor.x + monitor.width - 1, monitor.y + 5);
+            const qs = Main.panel.statusArea.quickSettings;
+            check('topbar-edges: destroying the last button returns the right strip to QS',
+                afterDestroy === qs || qs.contains(afterDestroy));
+
+            settings.set_boolean('taskbar-enabled', true);
+            settings.set_boolean('taskbar-always-show', true);
+            settings.set_string('taskbar-position', 'left');
+            const taskbar = await featureReady(ext, 'taskbar');
+            const leftRail = () => taskbar?._bars.find(bar => bar.monitorIndex === monitor.index &&
+                bar._edgeName === 'left' && bar.mapped);
+            check('topbar-edges: primary left rail is mapped', await poll(leftRail, 4000));
+            const rail = leftRail();
+            if (rail) {
+                await settle();
+                const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+                const railWidth = rail._restingRect.width;
+                const clock = ext.stateObj._features.get('clock-left')._clockBox;
+                const actual = allocatedBounds(clock).x - monitor.x;
+                const expected = railWidth + 24 * scale;
+                check('topbar-edges: clock inset equals rail width plus 24px',
+                    Math.abs(actual - expected) <= 1, {actual, expected, railWidth});
+                const area = edges._edges[0]?.actor;
+                check('topbar-edges: left hit area spans the full inset and bar height', area &&
+                    Math.abs(allocatedBounds(area).x - monitor.x) <= 1 &&
+                    Math.abs(allocatedBounds(area).width - expected) <= 1 &&
+                    Math.abs(allocatedBounds(area).height - Main.panel.height) <= 1);
+                const {menu} = Main.panel.statusArea.dateMenu;
+                // The launcher owns the rail's column. Click the visible gap and its boundary with the rail.
+                for (const [offset, label] of [[railWidth + 12 * scale, 'gap midpoint'], [railWidth, 'rail inner edge']]) {
+                    await move(monitor.x + offset, monitor.y + 5);
+                    await activate();
+                    check(`topbar-edges: side rail ${label} opens the calendar`, await poll(() => menu.isOpen));
+                    menu.close({animate: false});
+                    await settle();
+                }
+            }
+        }
+        for (const monitor of Main.layoutManager.monitors.filter(item => item.index !== Main.layoutManager.primaryIndex)) {
+            for (const x of [monitor.x, monitor.x + monitor.width - 1]) {
+                const picked = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, monitor.y);
+                check(`topbar-edges: secondary ${monitor.index} corner ${x} stays outside the panel`,
+                    picked !== Main.panel && !Main.panel.contains(picked));
+            }
+        }
+        check('topbar-edges: no JS errors, criticals or allocation warnings',
+            shellErrorsMatching(errorOffset, /JS ERROR|CRITICAL|Can't update stage views/).length === 0);
+    } finally {
+        pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+        // Mutter's input thread handles the release in an idle; disposing the device first
+        // makes notify_button_in_impl read freed memory (SIGSEGV).
+        await paintFrame();
+        await paintFrame();
+        pointer.run_dispose();
+        touch.run_dispose();
+        for (const [object, key, value] of original) {
+            if (value)
+                object.set_value(key, value);
+            else
+                object.reset(key);
+        }
+        await restoreScale?.();
+    }
+}
+
 async function taskbar(ext, check) {
     const settings = ext.stateObj._settings;
     if (!settings.get_boolean('taskbar-enabled')) {
         log('taskbar: SKIP disabled in probe settings');
         return;
     }
+    const savedDeskPlacement = settings.get_user_value('desk-switcher-placement');
     // Favorite changes and fixture desktop files belong only to the throwaway probe home.
     check('taskbar: isolated settings backend', GLib.getenv('GSETTINGS_BACKEND') === 'keyfile');
     // The restored GNOME dash has its own constraint-bound background sizer.
@@ -24129,27 +24545,8 @@ async function taskbar(ext, check) {
     const feature = ext.stateObj._features.get('taskbar');
     check('taskbar: enabled', !!feature);
     const savedAlwaysShow = settings.get_user_value('taskbar-always-show');
-    const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-    // Spec 39 C: the Phone Link pill sits between the launcher and divider A, which keeps
-    // the launcher's 24 dp spacing from the pill's 56 dp slot. Check that once, then turn
-    // Phone Link off so the launcher-relative geometry below stays as specified.
     const savedPhone = settings.get_user_value('phone-enabled');
-    const phoneBar = feature?._bars.find(bar => bar.phoneSlot?.visible && bar._dividerA.width);
-    if (phoneBar) {
-        const slot = phoneBar.phoneSlot;
-        const line = phoneBar._dividerA.child;
-        const [slotX] = slot.get_transformed_position();
-        const [lineX] = line.get_transformed_position();
-        const [pillX] = phoneBar.launcher.child.get_transformed_position();
-        check('taskbar: Phone Link pill follows the launcher, divider A 24 dp after its slot',
-            phoneBar.phone.width === 48 * scale && phoneBar.phone.child.height === 40 * scale &&
-            Math.abs(slotX - pillX - phoneBar.launcher.child.width) <= 1 &&
-            Math.abs(lineX + line.width / 2 - slotX - slot.width - 24 * scale) <= 1,
-            {slot: [slotX, slot.width], line: lineX + line.width / 2, pill: [pillX, phoneBar.launcher.child.width]});
-    }
-    settings.set_boolean('phone-enabled', false);
-    check('taskbar: Phone Link pill hidden for the launcher geometry checks',
-        await poll(() => feature._bars.every(bar => !bar.phoneSlot?.visible), 3000, 20));
+    const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
     const monitors = Main.layoutManager.monitors;
     const area = i => Main.layoutManager.getWorkAreaForMonitor(i);
     const areas = () => monitors.map((_, i) => {
@@ -24509,6 +24906,51 @@ async function taskbar(ext, check) {
         // Share one device between the bar-edge click and all later click/drag helpers.
         pointer = global.stage.context.get_backend().get_default_seat()
             .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+
+        // Specs 39 C and 108: Phone Link follows the launcher, then the desk slot
+        // when visible. Divider A sits 24 dp after the last slot.
+        settings.set_string('desk-switcher-placement', 'taskbar');
+        const findPhoneBar = () => feature._bars.find(bar => bar.phoneSlot?.visible && bar._dividerA.width);
+        let phoneBar = findPhoneBar();
+        let settled = false;
+        // A rebuild during the settle wait replaces the bar: settle the new one, at most twice.
+        for (let attempt = 0; phoneBar && attempt < 2; attempt++) {
+            settled = await poll(() => !feature._bars.includes(phoneBar) ||
+                (!feature._deskPillIdle && !phoneBar.deskPill.sliding), 3000, 20);
+            await paintFrame();
+            const currentBar = findPhoneBar();
+            if (currentBar === phoneBar)
+                break;
+            phoneBar = currentBar;
+            settled = false;
+        }
+        if (phoneBar) {
+            check('taskbar: desk pill settled for the Phone Link geometry check', settled);
+            const slot = phoneBar.phoneSlot;
+            const deskSlot = phoneBar.deskSlot;
+            const line = phoneBar._dividerA.child;
+            const [slotX] = slot.get_transformed_position();
+            const [lineX] = line.get_transformed_position();
+            const [pillX] = phoneBar.launcher.child.get_transformed_position();
+            const phoneEnd = slotX + slot.width;
+            const deskX = deskSlot?.visible ? deskSlot.get_transformed_position()[0] : null;
+            const lastSlotEnd = deskX === null ? phoneEnd : deskX + deskSlot.width;
+            check('taskbar: Phone Link pill follows the launcher, divider A 24 dp after the last slot',
+                phoneBar.phone.width === 48 * scale && phoneBar.phone.child.height === 40 * scale &&
+                Math.abs(slotX - pillX - phoneBar.launcher.child.width) <= 1 &&
+                (deskX === null || Math.abs(deskX - phoneEnd) <= 1) &&
+                Math.abs(lineX + line.width / 2 - lastSlotEnd - 24 * scale) <= 1,
+                {slot: [slotX, slot.width], deskSlot: deskX === null ? null : [deskX, deskSlot.width],
+                    line: lineX + line.width / 2, pill: [pillX, phoneBar.launcher.child.width]});
+        }
+        settings.set_boolean('phone-enabled', false);
+        settings.set_string('desk-switcher-placement', 'top-bar');
+        check('taskbar: Phone Link pill hidden for the launcher geometry checks',
+            await poll(() => feature._bars.every(bar => !bar.phoneSlot?.visible), 3000, 20));
+        check('taskbar: desk slots cleared for the launcher geometry checks',
+            await poll(() => !feature._deskPillIdle &&
+                feature._bars.every(bar => !bar.deskSlot?.visible || bar.deskSlot.width === 0), 3000, 20));
+
         global.window_manager.completed_minimize = function (actor) {
             minimizeCompletions.set(actor, (minimizeCompletions.get(actor) ?? 0) + 1);
             return completedMinimize.call(this, actor);
@@ -26160,8 +26602,15 @@ async function taskbar(ext, check) {
             global.settings.set_value('favorite-apps', savedFavorites);
         else
             global.settings.reset('favorite-apps');
-        for (const file of files)
-            file.delete(null);
+        const deleteErrors = [];
+        for (const file of files) {
+            try {
+                file.delete(null);
+            } catch (error) {
+                if (!error.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
+                    deleteErrors.push(`${file.get_path()}: ${error.message}`);
+            }
+        }
         settings.set_boolean('taskbar-enabled', true);
         await featureReady(ext, 'taskbar');
         if (savedAlwaysShow)
@@ -26172,6 +26621,10 @@ async function taskbar(ext, check) {
             settings.set_value('phone-enabled', savedPhone);
         else
             settings.reset('phone-enabled');
+        if (savedDeskPlacement)
+            settings.set_value('desk-switcher-placement', savedDeskPlacement);
+        else
+            settings.reset('desk-switcher-placement');
         await until('fixtures and overview cleared after taskbar checks', () =>
             children.every(child => !windowFor(child)) && !Main.overview.visible &&
             global.window_group.visible && Main.modalCount === 0);
@@ -26183,6 +26636,7 @@ async function taskbar(ext, check) {
             stageWarnings.taskbar === 0,
             {total: stageWarnings.total, scale: requestedScale});
         await restoreScale?.();
+        check('taskbar: fixture files removed', deleteErrors.length === 0, deleteErrors);
     }
     const newErrors = errors(errorOffset);
     check('taskbar: no new Shell errors, allocation or shader cache warnings', newErrors.length === 0, newErrors);
@@ -26201,8 +26655,9 @@ async function deskLabel(ext, check) {
     const manager = global.workspace_manager;
     const lightBarClass = 'chromeos-status-bar-light';
     const setLightBar = light => Main.panel[light ? 'add_style_class_name' : 'remove_style_class_name'](lightBarClass);
-    const keys = ['desk-label-enabled', 'desks-enabled', 'clock-left-enabled', 'dynamic-color-enabled'];
+    const keys = ['desks-enabled', 'clock-left-enabled', 'dynamic-color-enabled'];
     const saved = {keys: keys.map(key => [key, settings.get_value(key)]),
+        placement: settings.get_user_value('desk-switcher-placement'),
         count: manager.n_workspaces, active: manager.get_active_workspace_index(),
         names: wm.get_value('workspace-names'), dynamic: mutter.get_value('dynamic-workspaces'),
         scheme: iface.get_value('color-scheme'),
@@ -26371,6 +26826,7 @@ async function deskLabel(ext, check) {
             throw new Error(`deskLabel: display scale mismatch (${scaleDetail})`);
         for (const key of keys)
             settings.set_boolean(key, true);
+        settings.set_string('desk-switcher-placement', 'top-bar');
         await featureReady(ext);
         mutter.set_boolean('dynamic-workspaces', false);
         wm.set_int('num-workspaces', 3);
@@ -26712,7 +27168,7 @@ async function deskLabel(ext, check) {
         const [start, end] = rtl ? [right, left] : [left, right];
         const max = () => adjustment.upper - adjustment.page_size;
         if (max() > 1) {
-            await until('Desk 1 shows only the end scroll arrow', () =>
+            await until('Desktop 1 shows only the end scroll arrow', () =>
                 adjustment.value <= adjustment.lower + 1 && !start.visible && end.visible);
             const initial = adjustment.value;
             const firstPageClamps = initial + adjustment.page_size >= max();
@@ -26743,7 +27199,7 @@ async function deskLabel(ext, check) {
             const [viewWidth] = view.get_transformed_size();
             const [newX] = overflow.newDesk.column.get_transformed_position();
             const [newWidth] = overflow.newDesk.column.get_transformed_size();
-            check('deskLabel: New desk is fully visible at the end and Desk 1 stays active',
+            check('deskLabel: New desk is fully visible at the end and Desktop 1 stays active',
                 newX >= viewX - 1 && newX + newWidth <= viewX + viewWidth + 1 &&
                 manager.get_active_workspace_index() === 0);
             await shot('desk-label-scroll-end', button.menu.actor);
@@ -26762,17 +27218,16 @@ async function deskLabel(ext, check) {
         const retiredSheet = retired._sheet;
         await beginDrag(retiredSheet.items[0], retiredSheet.items[1]);
         const activityIndex = Main.panel._leftBox.get_children().filter(actor => actor !== button.container).indexOf(activities);
-        settings.set_boolean('desk-label-enabled', false);
-        await featureReady(ext);
-        check('deskLabel: key off restores stock actor at its index and releases sources', !feature() && activities.visible &&
+        settings.set_string('desk-switcher-placement', 'gnome');
+        await until('GNOME placement restores stock actor at its index and releases menu sources', () =>
+            feature() === retired && activities.visible &&
             Main.panel._leftBox.get_children().indexOf(activities) === activityIndex && !actorExists(Main.uiGroup) &&
             retired._idle === 0 && retired._pointerIdle === 0 && retired._tooltipId === 0 && !retired._sheet &&
-            retired._eventFilter === undefined &&
+            !retired.menuOpen && retired._eventFilter === undefined &&
             retiredSheet._filter === undefined && !retiredSheet._drag && retiredSheet._idle === 0);
         sendButton(Clutter.ButtonState.RELEASED);
-        settings.set_boolean('desk-label-enabled', true);
-        await featureReady(ext);
-        check('deskLabel: key on restores label', !!feature() && !activities.visible);
+        settings.set_string('desk-switcher-placement', 'top-bar');
+        await until('Top bar placement restores label', () => button.mapped && !activities.visible);
         await open();
         retired = feature();
         const editingSheet = retired._sheet;
@@ -26799,6 +27254,10 @@ async function deskLabel(ext, check) {
         mutter.set_value('dynamic-workspaces', saved.dynamic);
         for (const [key, value] of saved.keys)
             settings.set_value(key, value);
+        if (saved.placement)
+            settings.set_value('desk-switcher-placement', saved.placement);
+        else
+            settings.reset('desk-switcher-placement');
         iface.set_value('color-scheme', saved.scheme);
         setLightBar(saved.lightBar);
         await restoreScale?.();
@@ -26817,6 +27276,7 @@ async function deskSwitcher(ext, check) {
     const mutter = new Gio.Settings({schema_id: 'org.gnome.mutter'});
     const manager = global.workspace_manager;
     const saved = {enabled: settings.get_value('desk-switcher-enabled'),
+        placement: settings.get_user_value('desk-switcher-placement'),
         taskbar: settings.get_value('taskbar-enabled'), position: settings.get_value('taskbar-position'),
         count: manager.n_workspaces, active: manager.get_active_workspace_index(),
         names: wm.get_value('workspace-names'), dynamic: mutter.get_value('dynamic-workspaces')};
@@ -26847,6 +27307,7 @@ async function deskSwitcher(ext, check) {
         mutter.set_boolean('dynamic-workspaces', false);
         wm.set_int('num-workspaces', 3);
         wm.set_strv('workspace-names', ['Work', '', 'Play']);
+        settings.set_string('desk-switcher-placement', 'top-bar');
         await until('three desks ready', () => manager.n_workspaces === 3);
         manager.get_workspace_by_index(0).activate(global.get_current_time());
         await until('initial switch settled', () => !Main.wm._switchInProgress &&
@@ -26882,7 +27343,7 @@ async function deskSwitcher(ext, check) {
             check('desk-switcher: display-only sheet has no editor, drag filter or hover controls',
                 !sheet.editable && sheet._filter === undefined && sheet.items.every(item => !item.close && !item.merge && !item.entry));
             check('desk-switcher: names share desk fallback',
-                sheet.items.map(item => item.label.text).join('|') === 'Work|Desk 2|Play');
+                sheet.items.map(item => item.label.text).join('|') === 'Work|Desktop 2|Play');
             check('desk-switcher: ring and pill on active desk', sheet.active === 1 &&
                 sheet.items[1].label.has_style_pseudo_class('active') &&
                 Math.abs(sheet.ring.translation_x - (sheet.geometry.width + 12 * scale)) < 1 &&
@@ -26936,6 +27397,10 @@ async function deskSwitcher(ext, check) {
         wm.set_value('workspace-names', saved.names);
         mutter.set_value('dynamic-workspaces', saved.dynamic);
         settings.set_value('desk-switcher-enabled', saved.enabled);
+        if (saved.placement)
+            settings.set_value('desk-switcher-placement', saved.placement);
+        else
+            settings.reset('desk-switcher-placement');
         settings.set_value('taskbar-position', saved.position);
         settings.set_value('taskbar-enabled', saved.taskbar);
         await featureReady(ext);
@@ -28884,6 +29349,7 @@ async function desksRev3(ext, check, film = false) {
     const animation = St.Settings.get();
     const saved = {enabled: settings.get_boolean('desks-enabled'), count: manager.n_workspaces,
         active: manager.get_active_workspace_index(), names: wm.get_strv('workspace-names'),
+        placement: settings.get_user_value('desk-switcher-placement'),
         dynamic: mutter.get_boolean('dynamic-workspaces'), originalDynamic: settings.get_string('desks-saved-dynamic'),
         originalCount: settings.get_int('desks-saved-count'), scheme: interfaceSettings.get_value('color-scheme'),
         slowdown: animation.slow_down_factor, drawer: settings.get_boolean('app-drawer-enabled'),
@@ -28891,6 +29357,7 @@ async function desksRev3(ext, check, film = false) {
     // Spec 10 rev 20: with the drawer in use, typing in the overview opens the drawer.
     // Off, the drawer picker swallows typing (rev 12/rev 4); the rev 20 check after the stock dock turns it on.
     settings.set_boolean('overview-type-to-search', false);
+    settings.set_string('desk-switcher-placement', 'top-bar');
     const pointer = global.stage.context.get_backend().get_default_seat()
         .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
     const keyboard = global.stage.context.get_backend().get_default_seat()
@@ -30074,7 +30541,7 @@ async function desksRev3(ext, check, film = false) {
             data.workspace.monitorIndex === Main.layoutManager.primaryIndex && data.workspace.visible).length >= 2);
         ui._ensureCardMenu(card);
         ui._refreshCardMenu(card);
-        check('desks rev3: chip default name and menu rules', card.label.text === 'Desk 1' && card.combine.visible && card.closeItem.visible);
+        check('desks rev3: chip default name and menu rules', card.label.text === 'Desktop 1' && card.combine.visible && card.closeItem.visible);
         global.stage.set_key_focus(null);
         await noTyping('overview');
         for (const [label, symbol] of [['Tab', Clutter.KEY_Tab], ['Right', Clutter.KEY_Right]]) {
@@ -30116,7 +30583,7 @@ async function desksRev3(ext, check, film = false) {
         ui._beginRename(card);
         card.entry.text = ' ';
         card.chrome.chip.grab_key_focus();
-        await until('focus loss commits empty default', () => wm.get_strv('workspace-names')[0] === '' && card.label.text === 'Desk 1');
+        await until('focus loss commits empty default', () => wm.get_strv('workspace-names')[0] === '' && card.label.text === 'Desktop 1');
         await noTyping('after rename focus loss');
         for (const input of ['mouse', 'keyboard']) {
             if (input === 'mouse') {
@@ -30589,6 +31056,10 @@ async function desksRev3(ext, check, film = false) {
         settings.set_string('desks-saved-dynamic', saved.originalDynamic);
         settings.set_int('desks-saved-count', saved.originalCount);
         wm.set_strv('workspace-names', saved.names);
+        if (saved.placement)
+            settings.set_value('desk-switcher-placement', saved.placement);
+        else
+            settings.reset('desk-switcher-placement');
         interfaceSettings.set_value('color-scheme', saved.scheme);
         animation.slow_down_factor = saved.slowdown;
         settings.set_boolean('desks-enabled', saved.enabled);
@@ -30620,6 +31091,7 @@ async function desksDrag(ext, check) {
     const mutter = new Gio.Settings({schema_id: 'org.gnome.mutter'});
     const manager = global.workspace_manager;
     const saved = {enabled: settings.get_boolean('desks-enabled'), names: wm.get_strv('workspace-names'),
+        placement: settings.get_user_value('desk-switcher-placement'),
         count: manager.n_workspaces, active: manager.get_active_workspace_index(),
         dynamic: mutter.get_boolean('dynamic-workspaces'), originalDynamic: settings.get_string('desks-saved-dynamic'),
         originalCount: settings.get_int('desks-saved-count')};
@@ -30701,6 +31173,8 @@ async function desksDrag(ext, check) {
         await until('cancel settles', settled);
     };
     const names = () => strip()._thumbnails.map(actor => ui._names.get(actor).label.text);
+    // Spec 108 Part 1.2: reorder and combine splice the stored names; a stored default shows by position.
+    const storedNames = () => wm.get_strv('workspace-names').slice(0, feature.count);
     // PROBE_STEPS=desksDrag,desksDragShots saves the strip at each stage for a visual check.
     const shots = (GLib.getenv('PROBE_STEPS') ?? '').split(',').includes('desksDragShots');
     const stripShot = async name => {
@@ -30714,6 +31188,7 @@ async function desksDrag(ext, check) {
     try {
         Main.overview.hide();
         await until('desktop ready', () => !Main.overview.visible && !Main.overview.animationInProgress);
+        settings.set_string('desk-switcher-placement', 'top-bar');
         settings.set_boolean('desks-enabled', true);
         await featureReady(ext, 'desks');
         feature = ext.stateObj._features.get('desks');
@@ -30742,7 +31217,7 @@ async function desksDrag(ext, check) {
         while (feature.count < 3)
             feature.addDesk();
         const desks = Array.from({length: 3}, (_, index) => manager.get_workspace_by_index(index));
-        wm.set_strv('workspace-names', ['A', 'B', 'C']);
+        wm.set_strv('workspace-names', ['Desk 9', 'B', 'C']);
         const windows = [];
         for (let index = 0; index < 3; index++) {
             const launcher = new Gio.SubprocessLauncher({flags: Gio.SubprocessFlags.NONE});
@@ -30809,15 +31284,17 @@ async function desksDrag(ext, check) {
         await stripShot('1-center-dodge');
         await release();
         await stripShot('1-after-reorder');
-        check('desksDrag 1: B, A, C; names and windows follow; no switch',
-            JSON.stringify(names()) === JSON.stringify(['B', 'A', 'C']) &&
+        check('desksDrag 1: custom names and windows follow; the default renumbers; no switch',
+            JSON.stringify(storedNames()) === JSON.stringify(['B', 'Desk 9', 'C']) &&
+            deskState().names.join('|') === 'B|Desktop 2|C' &&
             [desks[1], desks[0], desks[2]].every((desk, i) => manager.get_workspace_by_index(i) === desk) &&
             windows.every((window, index) => window.get_workspace() === desks[index]) &&
             manager.get_active_workspace() === desks[0] && switches === 0, deskState());
 
-        // Restore A, B, C so C's visible left neighbor is B.
+        // Restore the original order so C's visible left neighbor is B.
         feature.reorderDesk(desks[0].index(), 0);
-        if (!await until('A, B, C restored', () => settled() && stripSettled() &&
+        if (!await until('Desktop 1, B, C restored', () => settled() && stripSettled() &&
+            deskState().names.join('|') === 'Desktop 1|B|C' &&
             desks.every((desk, i) => manager.get_workspace_by_index(i) === desk), deskState))
             return;
         const cData = ui._names.get(thumbnail(desks[2]));
@@ -30846,7 +31323,8 @@ async function desksDrag(ext, check) {
         await until('merge exit settles', () => feature.count === 2 && settled() && stripSettled());
         await stripShot('2-after-merge');
         check('desksDrag 2: C merges into B without switching or closing windows',
-            windows[2].get_workspace() === desks[1] && JSON.stringify(names()) === JSON.stringify(['A', 'B']) &&
+            windows[2].get_workspace() === desks[1] && JSON.stringify(storedNames()) === JSON.stringify(['Desk 9', 'B']) &&
+            names().join('|') === 'Desktop 1|B' &&
             windows.every(window => global.display.list_all_windows().includes(window)) &&
             manager.get_active_workspace() === desks[0] && switches === switchesBeforeMerge && Main.overview.visibleTarget,
             {...deskState(), switchesBeforeMerge});
@@ -30866,12 +31344,13 @@ async function desksDrag(ext, check) {
         // 4. Escape retires the grab and restores transforms and names.
         await begin(center(thumbnail(desks[0])), center(thumbnail(desks[1])));
         await escape();
-        check('desksDrag 4: Escape restores the strip', JSON.stringify(names()) === JSON.stringify(['A', 'B']) &&
+        check('desksDrag 4: Escape restores the strip', JSON.stringify(storedNames()) === JSON.stringify(['Desk 9', 'B']) &&
+            names().join('|') === 'Desktop 1|B' &&
             strip()._thumbnails.every(actor => actor.translation_x === 0 && actor.scale_x === 1 && actor.scale_y === 1 && actor.opacity === 255));
 
         // 5. Clicks switch; thumbnail window clones drag desks; card DND still moves windows.
         // Stock hides the overview when the clicked thumbnail is already active.
-        if (!await until('thumbnail click starts on A with B visible', () =>
+        if (!await until('thumbnail click starts on Desktop 1 with B visible', () =>
             manager.get_active_workspace() === desks[0] && Main.overview.visibleTarget && thumbnail(desks[1])?.mapped,
             deskState))
             return;
@@ -30915,7 +31394,8 @@ async function desksDrag(ext, check) {
         key(Clutter.KEY_Control_L, Clutter.KeyState.RELEASED);
         await until('keyboard reorder settles', () => manager.get_workspace_by_index(1) === desks[0] && settled());
         check('desksDrag 6: Ctrl+Right moves the focused name', data.button.has_key_focus() &&
-            JSON.stringify(names()) === JSON.stringify(['B', 'A']) && manager.get_active_workspace() === active);
+            JSON.stringify(storedNames()) === JSON.stringify(['B', 'Desk 9']) && names().join('|') === 'B|Desktop 2' &&
+            data.label.text === 'Desktop 2' && manager.get_active_workspace() === active);
 
         // Active first desk merges into its right neighbor; a source custom name wins.
         feature.renameDesk(desks[1].index(), 'School');
@@ -30986,6 +31466,10 @@ async function desksDrag(ext, check) {
         await until('count restored', () => manager.n_workspaces === saved.count);
         manager.get_workspace_by_index(saved.active)?.activate(global.get_current_time());
         wm.set_strv('workspace-names', saved.names);
+        if (saved.placement)
+            settings.set_value('desk-switcher-placement', saved.placement);
+        else
+            settings.reset('desk-switcher-placement');
         mutter.set_boolean('dynamic-workspaces', saved.dynamic);
         settings.set_string('desks-saved-dynamic', saved.originalDynamic);
         settings.set_int('desks-saved-count', saved.originalCount);
@@ -32949,6 +33433,13 @@ function desksRevisionPaint(predicate = () => true) {
     });
 }
 
+// A desk switch left running from earlier cleanup must not overlap a scale change or the log window.
+async function desksSwitchSettled() {
+    const settled = await poll(() => !Main.wm._workspaceAnimation._switchData, 3000, 20);
+    await paintFrame();
+    return settled && !Main.wm._workspaceAnimation._switchData;
+}
+
 function desksRevisionSettled(ui) {
     return !Main.overview.animationInProgress && ui._adjustment.value === 1 &&
         !ui._adjustment.get_transition('value') && !ui._scroll.get_transition('value') &&
@@ -33023,6 +33514,7 @@ function desksRevisionErrors(contents) {
 async function withDesksRevision(ext, check, name, run) {
     if (GLib.getenv('GSETTINGS_BACKEND') !== 'keyfile')
         throw new Error(`${name} requires the isolated keyfile backend`);
+    check(`${name}: no desk switch still running before the scale change`, await desksSwitchSettled());
     const requestedScale = Number(GLib.getenv('PROBE_SCALE') || 1);
     const restoreScale = requestedScale !== 1 ? await probeScale(check, requestedScale, true) : null;
     const settings = ext.stateObj._settings;
@@ -33078,6 +33570,7 @@ async function withDesksRevision(ext, check, name, run) {
             wm.set_int('num-workspaces', saved.count);
             await desksRevisionPaint(() => manager.n_workspaces === saved.count);
             manager.get_workspace_by_index(saved.active)?.activate(global.get_current_time());
+            await desksSwitchSettled();
             wm.set_value('workspace-names', saved.names);
             mutter.set_value('workspaces-only-on-primary', saved.primary);
             mutter.set_value('dynamic-workspaces', saved.dynamic);
@@ -33309,109 +33802,103 @@ async function desksCardScale(ext, check) {
     });
 }
 
-async function desksClearAll(ext, check) {
-    await withDesksRevision(ext, check, 'desksClearAll', async ({feature, ui, count, show, pointer}) => {
+async function desksLeftWall(ext, check) {
+    await withDesksRevision(ext, check, 'desksLeftWall', async ({ui, count, show}) => {
         await count(3);
         const manager = global.workspace_manager;
         const first = manager.get_workspace_by_index(0);
         const settings = ext.stateObj._settings;
         const wallWasEnabled = settings.get_boolean('workspace-wall-enabled');
-        const children = [];
-        const windowFor = process => global.display.list_all_windows().find(window =>
-            window.get_pid() === Number(process.get_identifier()));
-        const until = (label, predicate, detail) => desksWaitFor(check, `desksClearAll: ${label}`, predicate, detail);
+        const seat = global.stage.context.get_backend().get_default_seat();
+        const keyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+        const until = (label, predicate, detail) => desksWaitFor(check, `desksLeftWall: ${label}`, predicate, detail);
+        const windowForPid = pid => global.display.list_all_windows().find(window => window.get_pid() === pid);
+        let process, fixturePid;
         try {
             settings.set_boolean('workspace-wall-enabled', true);
             await featureReady(ext, 'workspace-wall');
             const wall = ext.stateObj._features.get('workspace-wall');
-            check('desksClearAll: empty desktop before starting fixtures', feature._closableWindows().length === 0);
             const launcher = new Gio.SubprocessLauncher({flags: Gio.SubprocessFlags.NONE});
             launcher.setenv('GDK_BACKEND', 'wayland', true);
             launcher.unsetenv('DISPLAY');
-            const display = global.context.get_wayland_compositor()?.get_wayland_display() ?? GLib.getenv('WAYLAND_DISPLAY');
-            if (display)
-                launcher.setenv('WAYLAND_DISPLAY', display, true);
-            for (let index = 0; index < 3; index++) {
-                const process = launcher.spawnv(['gjs', '-m', `${ext.path}/tools/probe/taskbar-window.js`,
-                    `org.gnome.AndromedaDesksClear${index}`]);
-                children.push(process);
-                await until(`window on desk ${index + 1} mapped`, () => {
-                    const window = windowFor(process);
-                    return window && windowMotionDone(window);
-                });
-                windowFor(process).change_workspace(manager.get_workspace_by_index(index));
-            }
-            feature.renameDesk(0, 'Clear all fixture');
-            const activate = index => manager.get_workspace_by_index(index).activate(global.get_current_time());
+            const waylandDisplay = global.context.get_wayland_compositor()?.get_wayland_display() ?? GLib.getenv('WAYLAND_DISPLAY');
+            if (waylandDisplay)
+                launcher.setenv('WAYLAND_DISPLAY', waylandDisplay, true);
+            process = launcher.spawnv(['gjs', '-m', `${ext.path}/tools/probe/taskbar-window.js`, 'org.gnome.AndromedaDesksLeftWall']);
+            fixturePid = Number(process.get_identifier());
+            if (!await until('fixture window mapped', () => {
+                const window = windowForPid(fixturePid);
+                return window && windowMotionDone(window);
+            }))
+                return;
+            const fixture = windowForPid(fixturePid);
+            fixture.change_workspace(first);
+            first.activate(global.get_current_time());
             await show();
-            const cardAt = index => [...ui._cards.values()].find(data =>
-                data.workspace.monitorIndex === Main.layoutManager.primaryIndex &&
-                data.workspace.metaWorkspace === manager.get_workspace_by_index(index));
-            const atFirst = () => desksRevisionSettled(ui) && ui._chrome.value === 1 && ui._scroll.value === 0;
-            await until('chrome settled on desk 1', () => atFirst() && ui.clearAllRevealDistance > 0);
-            const {workspace, chrome: {clearAll: clear}} = cardAt(0);
-            const view = workspace.get_parent();
-            const tracker = ui._controls._workspacesDisplay._swipeTracker;
-            const pitch = wall._viewLength(view);
-            const distance = ui.clearAllRevealDistance;
-            const fadeDistance = 64 * St.ThemeContext.get_for_stage(global.stage).scale_factor;
-            const fadeStart = distance - fadeDistance;
-            const pull = amount => {
-                tracker.emit('begin', Main.layoutManager.primaryIndex);
-                tracker._updateGesture(-amount, pitch);
-            };
-            const release = () => tracker._endGesture(0, pitch, true);
-            const hidden = () => clear.opacity === 0 && !clear.reactive && !clear.can_focus;
-            check('desksClearAll: hidden and inert at rest', hidden() && view.translation_x === 0);
-            const shortPull = Math.min(distance / 4, fadeStart / 2);
-            pull(shortPull);
-            check('desksClearAll: short pull follows the fingers and keeps Clear all hidden',
-                ui._scroll.value === 0 && Math.abs(Math.abs(view.translation_x) - shortPull) < 1 && hidden());
-            release();
-            await until('short pull springs back and hides Clear all', () =>
-                atFirst() && wall.clearAllState === null && view.translation_x === 0 && hidden());
 
-            const add = cardAt(2).chrome.add;
-            check('desksClearAll: New desk is already opaque on the last card from desk 1',
-                add.opacity === 255 && !add.get_transition('opacity') && !add.reactive && !add.can_focus);
-            activate(2);
-            await until('New desk rides the card fully opaque and inert during the scroll', () =>
-                ui._scroll.get_transition('value') && ui._scroll.value > 0 && ui._scroll.value < 2 &&
-                add.opacity === 255 && !add.get_transition('opacity') && !add.reactive && !add.can_focus,
-            () => ({value: ui._scroll.value, opacity: add.opacity}));
-            await until('New desk is fully shown and clickable on the last desk', () =>
-                desksRevisionSettled(ui) && ui._scroll.value === 2 && add.opacity === 255 && add.reactive && add.can_focus);
-            activate(0);
-            await until('Clear all stays hidden on return to desk 1', () => atFirst() && hidden());
+            const display = ui._controls._workspacesDisplay;
+            const tracker = display._swipeTracker;
+            const firstCard = () => [...ui._cards.values()].find(data =>
+                data.workspace.monitorIndex === Main.layoutManager.primaryIndex && data.workspace.metaWorkspace === first);
+            const atFirst = () => Main.overview.visibleTarget && desksRevisionSettled(ui) && ui._chrome.value === 1 &&
+                ui._scroll.value === 0 && manager.get_active_workspace_index() === 0 && !display._gestureActive;
+            if (!await until('chrome settled on desk 1', () => atFirst() && firstCard()))
+                return;
+
+            const {workspace} = firstCard();
+            const view = workspace.get_parent();
+            const pitch = wall._viewLength(view);
+            const direction = view.get_text_direction() === Clutter.TextDirection.RTL ? -1 : 1;
+            const atRest = () => atFirst() && view.translation_x === 0 && !view.get_transition('translation-x');
+            const details = () => ({translation: view.translation_x, progress: ui._scroll.value,
+                active: manager.get_active_workspace_index(), desks: manager.n_workspaces});
+            const windows = global.display.list_all_windows();
+            const hasRemovedActor = actor => actor.get_style_class_name?.()?.includes('-clear-all') ||
+                actor.get_children().some(hasRemovedActor);
+            const unchanged = label => {
+                const current = new Set(global.display.list_all_windows());
+                check(`desksLeftWall: the same windows and three desks remain ${label}`,
+                    manager.n_workspaces === 3 && current.size === windows.length && windows.every(window => current.has(window)),
+                    {...details(), windowsBefore: windows.length, windowsAfter: current.size});
+                check(`desksLeftWall: overview chrome has no bulk close actor ${label}`,
+                    !hasRemovedActor(Main.layoutManager.overviewGroup));
+            };
+            check('desksLeftWall: fixture on desk 1 with the strip at rest',
+                pitch > 0 && atRest() && fixture.get_workspace() === first && windows.includes(fixture), details());
+
+            tracker.emit('begin', Main.layoutManager.primaryIndex);
+            tracker._updateGesture(-pitch / 2, pitch);
+            const pull = view.translation_x * direction;
+            check('desksLeftWall: swipe rubber-bands within the wall padding', pull > 0 && pull < 0.1 * pitch &&
+                ui._scroll.value === 0, {...details(), pitch});
+            tracker._endGesture(0, pitch, true);
+            if (!await until('strip springs back to desk 1 after the swipe', atRest, details))
+                return;
+            unchanged('after swipe');
 
             workspace.grab_key_focus();
-            pull(fadeStart);
-            check('desksClearAll: Clear all is hidden at the start of the 64dp ramp', hidden());
-            tracker._updateGesture(-fadeDistance / 2, pitch);
-            check('desksClearAll: Clear all is half opaque and inert halfway through the ramp',
-                Math.abs(clear.opacity - 128) <= 1 && !clear.get_transition('opacity') && !clear.reactive && !clear.can_focus);
-            release();
-            await until('long pull settles at the Clear all stop', () =>
-                atFirst() && wall.clearAllState === 'open' && Math.abs(Math.abs(view.translation_x) - distance) < 1 &&
-                clear.opacity === 255 && clear.reactive && clear.can_focus && global.stage.key_focus === clear);
-            if (mode === 'shots')
-                await shot('desks-clear-all', global.stage);
-            const {x, y, width, height} = allocatedBounds(clear);
-            pointer.notify_absolute_motion(GLib.get_monotonic_time(), Math.round(x + width / 2), Math.round(y + height / 2));
-            await paintFrame();
-            await until('pointer picks Clear all', () => clear.hover);
-            pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
-            await wait(60);
-            pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
-            await until('one unnamed desk survives with no windows and the overview closes', () =>
-                !feature.clearingAll && feature.count === 1 && manager.get_active_workspace() === first &&
-                feature._wmSettings.get_strv('workspace-names')[0] === '' && feature._closableWindows().length === 0 &&
-                !Main.overview.visible && !Main.overview.animationInProgress);
+            const focus = global.stage.key_focus;
+            const key = Clutter.get_default_text_direction() === Clutter.TextDirection.RTL ? Clutter.KEY_Right : Clutter.KEY_Left;
+            // Plain arrows are St focus navigation (Rev 64); Ctrl+Alt+arrow is the desk switch that bumps.
+            const press = (keyval, state) => keyboard.notify_keyval(GLib.get_monotonic_time(), keyval, state);
+            press(Clutter.KEY_Control_L, Clutter.KeyState.PRESSED);
+            press(Clutter.KEY_Alt_L, Clutter.KeyState.PRESSED);
+            press(key, Clutter.KeyState.PRESSED);
+            press(key, Clutter.KeyState.RELEASED);
+            press(Clutter.KEY_Alt_L, Clutter.KeyState.RELEASED);
+            press(Clutter.KEY_Control_L, Clutter.KeyState.RELEASED);
+            await until('Ctrl+Alt+outward arrow bumps the strip on desk 1', () =>
+                view.translation_x * direction > 0 && manager.get_active_workspace_index() === 0, details, 500);
+            await until('Ctrl+Alt+outward arrow springs back with focus on desk 1', () =>
+                atRest() && global.stage.key_focus === focus, details);
+            unchanged('after Ctrl+Alt+outward arrow');
         } finally {
-            for (const process of children)
-                process.force_exit();
+            keyboard.run_dispose();
+            process?.force_exit();
             settings.set_boolean('workspace-wall-enabled', wallWasEnabled);
             await featureReady(ext);
+            if (fixturePid)
+                await until('fixture window removed', () => !windowForPid(fixturePid));
         }
     });
 }
@@ -42655,7 +43142,7 @@ async function qsContrast(ext, check) {
 
 async function panelMenuClicks(ext, check) {
     const settings = ext.stateObj._settings;
-    const deskLabelEnabled = settings.get_boolean('desk-label-enabled');
+    const placement = settings.get_user_value('desk-switcher-placement');
     const savedPointer = global.get_pointer().slice(0, 2);
     const qs = Main.panel.statusArea.quickSettings.menu;
     const manager = Main.panel.menuManager;
@@ -42700,7 +43187,7 @@ async function panelMenuClicks(ext, check) {
         await wait(650);
     };
     try {
-        settings.set_boolean('desk-label-enabled', false);
+        settings.set_string('desk-switcher-placement', 'gnome');
         await featureReady(ext);
         qs.open({animate: false});
         await wait(250);
@@ -42772,7 +43259,10 @@ async function panelMenuClicks(ext, check) {
         if (dummySignal)
             activities.menu.disconnect(dummySignal);
         fixture.destroy();
-        settings.set_boolean('desk-label-enabled', deskLabelEnabled);
+        if (placement)
+            settings.set_value('desk-switcher-placement', placement);
+        else
+            settings.reset('desk-switcher-placement');
         await featureReady(ext);
         check('panel menus: grabs released', Main.modalCount === baseline && !manager.activeMenu, finalDetail);
     }
@@ -47549,6 +48039,7 @@ async function run() {
         await step('greeterUserScenes', () => greeterUserScenes(ext, check,
             {User: GreeterProbeUser, poll, paintFrame, probeScale, contrastRatio, sampleGreeterBackdrop, log}));
         await step('greeterQueuedDestroy', () => greeterQueuedDestroy(ext, check, {poll, paintFrame}));
+        await step('topbarEdgesGdm', () => topbarEdges(ext, check));
         await step('osds', () => osds(ext));
         await step('animationScale', () => animationScale(ext, check));
         log('DONE');
@@ -47588,6 +48079,9 @@ async function run() {
         await step('dictationEscape', () => dictation('escape'));
         await step('dictationTap', () => dictation('tap'));
         await step('dictationNoIm', () => dictation('no-im'));
+        await step('dictationDropIn', () => dictation('drop-in'));
+        await step('dictationDropInClick', () => dictation('drop-in-click'));
+        await step('dictationDropInOutside', () => dictation('drop-in-outside'));
     }
     if (!mode || only.includes('axb35PowerLook'))
         await step('axb35PowerLook', () => axb35PowerLook(ext, check,
@@ -47641,7 +48135,7 @@ async function run() {
     }
     await step('liveGreeterProbe', () => liveGreeterProbe(ext, check));
     const overviewSteps = {overviewStateRace, desksRev3, desksDrag, desksWindowDrag, desksPreviewHover, overviewSnap, desksNewDeskPill,
-        desksCardScale, desksClearAll, overviewExitShift, deskLabel, snapAssist};
+        desksCardScale, desksLeftWall, overviewExitShift, deskLabel, snapAssist};
     // desksDragShots is an option of desksDrag (screenshots), not a step of its own.
     const options = new Set(['desksDragShots']);
     if (only.length && only.every(name => Object.hasOwn(overviewSteps, name) || options.has(name))) {
@@ -47833,6 +48327,8 @@ async function run() {
     };
     if (['', 'motion', 'shots'].includes(mode))
         await step('shadeReveals', () => shadeReveals(ext, check));
+    if (['', 'shots', 'taskbar'].includes(mode))
+        await step('topbarEdges', () => topbarEdges(ext, check));
     if (mode === 'motion') {
         await step('drawerOpenTrace', () => drawerOpenTrace(ext, check));
         await step('taskbar', () => taskbar(ext, check));
@@ -47958,7 +48454,7 @@ async function run() {
         await step('desksPreviewHover', () => desksPreviewHover(ext, check));
         await step('desksNewDeskPill', () => desksNewDeskPill(ext, check));
         await step('desksCardScale', () => desksCardScale(ext, check));
-        await step('desksClearAll', () => desksClearAll(ext, check));
+        await step('desksLeftWall', () => desksLeftWall(ext, check));
         log('DONE');
         return;
     }
@@ -48248,6 +48744,16 @@ async function run() {
         await taskbarIconMotionProbe(ext, check, {featureReady, taskbarInputReady, paintFrame,
             poll, probeScale, motionPreferenceSettled, shellLogOffset, shellErrorsSince});
     });
+    // Apply and settle the lane's scale before the warning window: after a step that restored scale 1, the
+    // switch relayouts desktop labels (ClutterText resource scale) and would count against the desk pill.
+    await withTaskbarProbeScale(['taskbarDeskPill'], async () => {
+        await step('taskbarDeskPill', checkedTaskbarStep('taskbarDeskPill', async (extension, verify) => {
+            const {taskbarDeskPillProbe} = await import(`file://${ext.path}/tools/probe/taskbarDeskPill.js`);
+            await taskbarDeskPillProbe(extension, verify, {featureReady, taskbarInputReady, paintFrame, poll, wait,
+                probeScale, motionPreferenceSettled, shellLogOffset, shellErrorsMatching, allocatedBounds, shot, pixelAt,
+                tapKey: tapBouncerKey, shots: mode === 'shots'});
+        }));
+    });
     if (only.includes('pixelShift'))
         await step('pixelShift', () => pixelShift(ext, check));
     await step('phoneLink', () => phoneLink(ext, check));
@@ -48278,7 +48784,7 @@ async function run() {
     await step('desksNewDeskPill', () => desksNewDeskPill(ext, check));
     await step('desksCardScale', () => desksCardScale(ext, check));
     if (mode === 'shots')
-        await step('desksClearAll', () => desksClearAll(ext, check));
+        await step('desksLeftWall', () => desksLeftWall(ext, check));
     await step('desk-switcher', () => deskSwitcher(ext, check));
     await step('deskLabel', () => deskLabel(ext, check));
     if (mode !== 'shots')

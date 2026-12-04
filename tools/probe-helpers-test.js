@@ -870,7 +870,7 @@ async function main() {
         ['        const emptyCard = activeCard();', "        const closing = await spawn(", 2, 0],
     ]) {
         for (const warm of [false, true]) {
-            const card = {label: {text: 'Desk 1'}, chrome: {close: {opacity: 0}}}, menuEvents = [];
+            const card = {label: {text: 'Desktop 1'}, chrome: {close: {opacity: 0}}}, menuEvents = [];
             const ui = {
                 _refreshCard() { menuEvents.push('card'); },
                 _ensureCardMenu(data) {

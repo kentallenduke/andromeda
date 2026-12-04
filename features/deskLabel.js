@@ -12,8 +12,11 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {DeskSheet} from './deskSwitcher.js';
+import {isDisposed} from '../lib/a11y.js';
+import {effectiveDeskSwitcherPlacement} from '../lib/desksSettings.js';
 import {PopupAnchor} from '../lib/popupAnchor.js';
 import {addSoftShadow} from '../lib/softShadow.js';
+import {taskbarEdge} from '../lib/taskbarGeometry.js';
 import {secondaryMonitors, topBarActor} from '../lib/topBars.js';
 
 const unit = () => St.ThemeContext.get_for_stage(global.stage).scale_factor;
@@ -129,6 +132,7 @@ export class DeskLabelFeature {
     constructor(extension, settings) {
         this._extension = extension;
         this._settings = settings;
+        this._menuOpenCallbacks = new Set();
     }
 
     enable() {
@@ -139,12 +143,12 @@ export class DeskLabelFeature {
         this._pointed = null;
         this._desks = this._extension._features.get('desks');
         this._secondaryLabels = new Map();
+        this._taskbarAnchor = new PopupAnchor();
         this._mutterSettings = new Gio.Settings({schema_id: 'org.gnome.mutter'});
         this._mutterSettings.connectObject('changed::workspaces-only-on-primary', () => this.syncSecondaryLabels(), this);
         this._activities = Main.panel.statusArea.activities.container;
         this._activitiesVisible = this._activities.visible;
-        this._parent = this._activities.get_parent();
-        this._index = this._parent.get_children().indexOf(this._activities);
+        this._index = this._activities.get_parent().get_children().indexOf(this._activities);
         this._panel = new DeskLabelButton(0.0, 'Desk');
         this._panel.container.add_accessible_state(Atk.StateType.HORIZONTAL);
         this._panel.name = 'andromeda-desk-label';
@@ -161,7 +165,6 @@ export class DeskLabelFeature {
             'notify::hover', () => this._syncPointer(), this);
         for (const actor of [this._panel.container, this._content, this._content.label])
             actor.connectObject('notify::allocation', () => this._queuePointerUpdate(), this);
-        this._eventFilter = Clutter.Event.add_filter(null, event => this._onGrabEvent(event));
         const menu = this._panel.menu;
         menu.setSourceAlignment(this._rtl() ? 1 : 0);
         menu.actor.add_style_class_name('andromeda-desk-label-popup');
@@ -181,7 +184,16 @@ export class DeskLabelFeature {
             return this._menuKey(controller.get_key()[1], pressed | latched);
         }, this);
         menu.actor.add_action_full('andromeda-desk-label-keys', Clutter.EventPhase.CAPTURE, this._menuKeys);
-        menu.connectObject('open-state-changed', (_menu, open) => this._menuChanged(open), this);
+        menu.connectObject('open-state-changed', (_menu, open) => {
+            this._menuChanged(open);
+            for (const callback of this._menuOpenCallbacks) {
+                try {
+                    callback(open);
+                } catch (error) {
+                    logError(error);
+                }
+            }
+        }, this);
         this._tooltip = new St.Label({style_class: 'andromeda-tray-tooltip', visible: false});
         this._tooltip.add_accessible_state(Atk.StateType.HORIZONTAL);
         Main.layoutManager.addTopChrome(this._tooltip);
@@ -197,20 +209,53 @@ export class DeskLabelFeature {
         // stock actor is moved inside map/unmap or a popup's close stack.
         Main.sessionMode.connectObject('updated', () => this._queueUpdate(), this);
         this._settings.connectObject('changed::clock-left-enabled', () => this._queueUpdate(),
-            'changed::desk-label-enabled', () => this.syncSecondaryLabels(), this);
+            'changed::desk-switcher-placement', () => this._queueUpdate(),
+            'changed::desk-label-enabled', () => this._queueUpdate(),
+            'changed::taskbar-enabled', () => this._queueUpdate(), this);
         Main.layoutManager.connectObject('monitors-changed', () => this._queueUpdate(), this);
         this._themeContext = St.ThemeContext.get_for_stage(global.stage);
         this._themeContext.connectObject('changed', () => this._queueUpdate(),
             'notify::scale-factor', () => this._queueUpdate(), this);
         Main.panel.addToStatusArea('andromeda-desk-label', this._panel, this._index, 'left');
-        Main.panel.statusArea.activities.menu.close({animate: false});
         this._update();
-        this.syncSecondaryLabels();
+    }
+
+    get menuOpen() {
+        return this._panel?.menu.isOpen === true;
+    }
+
+    onMenuOpenChanged(callback) {
+        this._menuOpenCallbacks.add(callback);
+        return () => this._menuOpenCallbacks.delete(callback);
+    }
+
+    openMenuFrom(anchorActor, monitorIndex) {
+        if (!this._enabled || this._placement !== 'taskbar')
+            return;
+        if (this.menuOpen) {
+            this._panel.menu.close();
+            return;
+        }
+        const monitor = Main.layoutManager.monitors[monitorIndex];
+        if (!monitor || !anchorActor.mapped)
+            return;
+        this._taskbarMonitor = monitor;
+        // Escape gives focus back to the pill only when the menu was opened from the keyboard.
+        this._taskbarKeyOpened = anchorActor.has_key_focus?.() ?? false;
+        // The menu opens away from the screen edge the taskbar sits on.
+        const arrowSide = {bottom: St.Side.BOTTOM, left: St.Side.LEFT, right: St.Side.RIGHT}[taskbarEdge(this._settings)];
+        this._taskbarAnchor.openOn(this._panel, anchorActor, monitorIndex, {arrowSide});
+    }
+
+    // Close the menu if `anchorActor` (a taskbar pill that is about to go) holds it.
+    closeMenuFrom(anchorActor) {
+        if (this._taskbarAnchor?.anchor === anchorActor)
+            this._taskbarAnchor.reset();
     }
 
     syncSecondaryLabels() {
         if (!this._enabled || this._mutterSettings.get_boolean('workspaces-only-on-primary') ||
-            !this._settings.get_boolean('desk-label-enabled')) {
+            this._placement !== 'top-bar') {
             this.clearSecondaryLabels();
             return;
         }
@@ -275,9 +320,38 @@ export class DeskLabelFeature {
     }
 
     _place() {
-        this._activities.visible = false;
-        const box = Main.panel._leftBox;
+        const placement = effectiveDeskSwitcherPlacement(this._settings);
+        if (this._placement !== placement) {
+            this._taskbarAnchor.reset();
+            this._secondaryAnchor?.reset();
+            this._panel.menu.close({animate: false});
+            this._setPointed(null);
+            this._hideTooltip();
+            this._scrollGestures.clear();
+            if (placement === 'top-bar') {
+                this._eventFilter = Clutter.Event.add_filter(null, event => this._onGrabEvent(event));
+            } else if (this._eventFilter !== undefined) {
+                Clutter.Event.remove_filter(this._eventFilter);
+                this._eventFilter = undefined;
+            }
+            if (placement === 'gnome' && this._placement)
+                this._restoreActivities();
+            this._placement = placement;
+            this.syncSecondaryLabels();
+        }
+
+        if (placement !== 'gnome' && this._activities.visible) {
+            Main.panel.statusArea.activities.menu.close({animate: false});
+            this._activities.hide();
+        }
         const container = this._panel.container;
+        if (placement !== 'top-bar') {
+            container.get_parent()?.remove_child(container);
+            container.hide();
+            return;
+        }
+
+        const box = Main.panel._leftBox;
         // Activities stays in stock's ownership and position, hidden. Inserting
         // immediately before it also follows a live clock-left toggle.
         const siblings = box.get_children().filter(actor => actor !== container);
@@ -286,7 +360,13 @@ export class DeskLabelFeature {
         if (container.get_parent() === box && box.get_children().indexOf(container) === target)
             return;
         container.get_parent()?.remove_child(container);
+        container.show();
         box.insert_child_at_index(container, target);
+    }
+
+    _restoreActivities() {
+        // Stock retains ownership and the original sibling position throughout.
+        this._activities.visible = this._activitiesVisible && Main.sessionMode.panel.left.includes('activities');
     }
 
     _queueUpdate() {
@@ -304,6 +384,10 @@ export class DeskLabelFeature {
         const anchor = this._secondaryAnchor?.anchor;
         if (anchor && !anchor.mapped)
             this._secondaryAnchor.reset();
+        const taskbarAnchor = this._taskbarAnchor?.anchor;
+        if (taskbarAnchor && (isDisposed(taskbarAnchor) || !taskbarAnchor.mapped ||
+            Main.layoutManager.monitors[this._taskbarMonitor.index] !== this._taskbarMonitor))
+            this._taskbarAnchor.reset();
         const active = global.workspace_manager.get_active_workspace_index();
         const {count} = this._desks;
         const {label, previousArrow, nextArrow} = this._content;
@@ -528,7 +612,9 @@ export class DeskLabelFeature {
         case Clutter.EventType.TOUCH_BEGIN: {
             if (event.type() === Clutter.EventType.BUTTON_PRESS && event.get_button() !== Clutter.BUTTON_PRIMARY)
                 return Clutter.EVENT_PROPAGATE;
-            const target = this._target(...(coords ?? event.get_coords()), panel);
+            const actor = global.stage.get_event_actor(event);
+            const edgeHit = actor?.name === 'andromeda-panel-edge-hit-area' && actor.get_parent() === panel;
+            const target = edgeHit ? 0 : this._target(...(coords ?? event.get_coords()), panel);
             if (target === null)
                 return Clutter.EVENT_PROPAGATE;
             this._hideTooltip();
@@ -562,9 +648,15 @@ export class DeskLabelFeature {
     _menuChanged(open) {
         const panel = (open ? this._panel.menu.sourceActor : this._menuPanel) ?? this._panel;
         this._menuPanel = open ? panel : null;
-        this._contentFor(panel).label[open ? 'add_style_pseudo_class' : 'remove_style_pseudo_class']('checked');
+        // Recorded at open: by the close, _place() or disable() may have reset the anchor.
+        const taskbar = open ? panel === this._taskbarAnchor?.anchor : this._menuFromTaskbar === true;
+        this._menuFromTaskbar = open && taskbar;
+        if (!taskbar)
+            this._contentFor(panel).label[open ? 'add_style_pseudo_class' : 'remove_style_pseudo_class']('checked');
         this._hideTooltip();
         if (!open) {
+            if (taskbar && !isDisposed(panel))
+                panel.disconnectObject(this);
             // Closing by a click outside or the chip is focus loss: keep the typed
             // name. Escape has already cancelled it; disable() cancels (not enabled).
             if (this._enabled && this._sheet?._editing)
@@ -575,7 +667,7 @@ export class DeskLabelFeature {
             if (this._focusChipOnClose && !this._focusIdle) {
                 this._focusIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
                     this._focusIdle = 0;
-                    if (this._enabled && (panel === this._panel || this._secondaryLabels?.has(panel)) && panel.mapped)
+                    if (this._enabled && !isDisposed(panel) && panel.mapped)
                         panel.grab_key_focus();
                     return GLib.SOURCE_REMOVE;
                 });
@@ -583,9 +675,23 @@ export class DeskLabelFeature {
             this._focusChipOnClose = false;
             return;
         }
+        let monitorIndex = this._secondaryLabels?.get(panel)?.monitor.index;
+        let maxWidth;
+        if (taskbar) {
+            monitorIndex = this._taskbarMonitor.index;
+            const edge = taskbarEdge(this._settings);
+            if (edge !== 'bottom') {
+                const {x, width} = Main.layoutManager.getWorkAreaForMonitor(monitorIndex);
+                const {left, right} = stageBounds(panel);
+                maxWidth = Math.max(0, Math.floor(Math.min(width, edge === 'left' ? x + width - right : left - x)));
+            }
+            panel.connectObject('notify::mapped', () => this._queueUpdate(),
+                'destroy', () => this._queueUpdate(), this);
+        }
         this._sheet = new DeskSheet(this, this._row, {
             editable: true,
-            monitorIndex: this._secondaryLabels?.get(panel)?.monitor.index,
+            monitorIndex,
+            maxWidth,
             activate: workspace => {
                 workspace.activate(global.get_current_time());
                 this._panel.menu.close();
@@ -608,7 +714,7 @@ export class DeskLabelFeature {
         if (key === Clutter.KEY_Escape) {
             // PopupMenuManager's grab release restores the focus saved at open,
             // after open-state-changed; focus the chip once that has happened.
-            this._focusChipOnClose = true;
+            this._focusChipOnClose = !this._menuFromTaskbar || this._taskbarKeyOpened;
             this._panel.menu.close();
             return Clutter.EVENT_STOP;
         }
@@ -662,6 +768,9 @@ export class DeskLabelFeature {
 
     disable() {
         this._enabled = false;
+        this._taskbarAnchor?.reset();
+        this._taskbarAnchor = null;
+        this._taskbarMonitor = null;
         this._mutterSettings?.disconnectObject(this);
         this._mutterSettings = null;
         this.clearSecondaryLabels();
@@ -702,11 +811,11 @@ export class DeskLabelFeature {
         this._content?.label.disconnectObject(this);
         this._panel?.disconnectObject(this);
         this._panel?.menu.disconnectObject(this);
+        this._menuOpenCallbacks.clear();
         this._panel?.destroy();
         this._panel = null;
-        // We never reparent Activities: stock retains its signals, dummy menu,
-        // keyboard order and original sibling position throughout.
-        if (this._activities)
-            this._activities.visible = this._activitiesVisible && Main.sessionMode.panel.left.includes('activities');
+        if (this._activities && this._placement && this._placement !== 'gnome')
+            this._restoreActivities();
+        this._placement = null;
     }
 }

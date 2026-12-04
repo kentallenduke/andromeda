@@ -63,16 +63,16 @@ for (const [monitorScale, uiScale] of [[1, 1], [5 / 3, 1], [2, 2]]) {
 }
 const {windowMenuDeskLayout, windowMenuDesks, windowMenuFitY, windowMenuItems,
     windowMenuShortcut, windowMenuTileSide} = new Function(
-    read('lib/windowMenu.js').replace(/^export /gm, '') +
+    [read('lib/desksSettings.js'), read('lib/windowMenu.js')].join('\n').replace(/^import .*;\n/gm, '').replace(/^export /gm, '') +
     '\nreturn {windowMenuDeskLayout, windowMenuDesks, windowMenuFitY, windowMenuItems, windowMenuShortcut, windowMenuTileSide};')();
 
 assert.deepEqual(windowMenuDesks([], 0), []);
 assert.deepEqual(windowMenuDesks(['Only'], 0), []);
 assert.deepEqual(windowMenuDesks(['Work', '', 'Play', undefined], 1), [
-    {index: 0, name: 'Work'}, {index: 2, name: 'Play'}, {index: 3, name: 'Desk 4'},
+    {index: 0, name: 'Work'}, {index: 2, name: 'Play'}, {index: 3, name: 'Desktop 4'},
 ]);
-assert.deepEqual(windowMenuDesks(['', 'Named', ''], 0), [
-    {index: 1, name: 'Named'}, {index: 2, name: 'Desk 3'},
+assert.deepEqual(windowMenuDesks(['', 'Named', 'Desk 9', 'Desktop 9'], 0), [
+    {index: 1, name: 'Named'}, {index: 2, name: 'Desktop 3'}, {index: 3, name: 'Desktop 4'},
 ]);
 assert.deepEqual(windowMenuDesks(['Work', 'Play'], 0, true), []);
 const names = ['Work', 'Play'];
@@ -89,7 +89,7 @@ for (const count of [2, 6, 16]) {
     const rows = windowMenuDesks(allNames, 1);
     assert.equal(rows.length, count - 1);
     assert.deepEqual(rows.map(row => row.index), Array.from({length: count}, (_unused, i) => i).filter(i => i !== 1));
-    assert(rows.every(row => row.name === (allNames[row.index] || `Desk ${row.index + 1}`)));
+    assert(rows.every(row => row.name === (allNames[row.index] || `Desktop ${row.index + 1}`)));
     const layout = windowMenuDeskLayout(rows.length, {menuY: 60, baseHeight: 400, workArea});
     assert.equal(layout.visibleRows, Math.min(count - 1, 5));
     assert.equal(layout.height, layout.visibleRows * 52);

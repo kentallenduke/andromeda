@@ -105,6 +105,8 @@ Section **Suggested**, in order (skip a row whose source is empty):
    "Super+Alt".
 Section **Browse**: the chips Emoji, Symbols, Clipboard, Files, Date & time, Math & units.
 
+- With Dictation on, **Dictate** sits above Caps Lock and starts tap-to-talk dictation. [Spec 103 Rev 2](103-dictation.md#d-drop-in-dictate-row-featuresquickinsertjs)
+
 ## Search
 Debounce 80 ms. Case- and accent-insensitive (`GLib.utf8_casefold` of
 `GLib.utf8_normalize(..., GLib.NormalizeMode.ALL)`). With "Search all", show sections in

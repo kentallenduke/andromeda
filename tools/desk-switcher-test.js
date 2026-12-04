@@ -368,7 +368,8 @@ class Popup extends Actor {
     _onTimeout() { this.stockTimeout = true; }
 }
 const WorkspaceSwitcherPopup = {MonitorWorkspaceSwitcherPopup: MonitorPopup, WorkspaceSwitcherPopup: Popup};
-const {deskName} = new Function('Gio', `${plain(read('lib/desksSettings.js'))}\nreturn {deskName};`)(Gio);
+const {deskName, DESK_NAME_MAX_LENGTH, limitDeskName} = new Function('Gio',
+    `${plain(read('lib/desksSettings.js'))}\nreturn {deskName, DESK_NAME_MAX_LENGTH, limitDeskName};`)(Gio);
 const {easeActor, easeAdjustment, EMPHASIZED_DECELERATE, motionTime} = new Function('Clutter', 'St', 'setTimelineBezier',
     `${plain(read('lib/motion.js'))}\nreturn {easeActor, easeAdjustment, EMPHASIZED_DECELERATE, motionTime};`)(Clutter, St,
     (transition, ...curve) => { transition.curve = curve; });
@@ -376,12 +377,12 @@ const geometryHelpers = new Function(`${plain(read('lib/taskbarGeometry.js'))}\n
 const {DeskSwitcherFeature, DeskSheet, sheetGeometry, deskScrollArrows, deskPageTarget} = new Function('Atk', 'Clutter', 'Gio', 'GLib', 'GObject', 'Pango', 'St',
     'InjectionManager', 'Background', 'Main', 'WorkspaceSwitcherPopup', 'WindowClone', 'WorkspaceThumbnail', 'deskName',
     'easeActor', 'easeAdjustment', 'EMPHASIZED_DECELERATE', 'motionTime', 'RevealBounds', 'RoundedBoxClip', 'addSoftShadow',
-    'BAR_HEIGHT', 'subtractBar', 'taskbarEdge', 'global',
+    'BAR_HEIGHT', 'subtractBar', 'taskbarEdge', 'global', 'DESK_NAME_MAX_LENGTH', 'limitDeskName',
     `${plain(read('lib/hiddenWindows.js'))}\n${plain(read('features/deskSwitcher.js'))}\nreturn {DeskSwitcherFeature, DeskSheet, sheetGeometry, deskScrollArrows, deskPageTarget};`)(
     Atk, Clutter, Gio, GLib, GObject, Pango, St, InjectionManager, Background, Main, WorkspaceSwitcherPopup, WindowClone,
     WorkspaceThumbnail, deskName, easeActor, easeAdjustment, EMPHASIZED_DECELERATE, motionTime, class {}, class {},
     (actor, params) => { actor.shadow = params; }, geometryHelpers.BAR_HEIGHT, geometryHelpers.subtractBar,
-    geometryHelpers.taskbarEdge, global);
+    geometryHelpers.taskbarEdge, global, DESK_NAME_MAX_LENGTH, limitDeskName);
 
 const pageGeometry = {width: 136, spacing: 12, inset: 9, count: 12};
 const pageAdjustment = {lower: 0, upper: 1834, page_size: 700};
@@ -455,7 +456,7 @@ popup.display(0);
 let sheet = popup.children[0]._andromedaDeskSwitcher;
 const otherSheet = popup.children[1]._andromedaDeskSwitcher;
 assert.deepEqual(sheet.items.map(item => item.workspace), workspaces, 'count and order match overview, including trailing empty');
-assert.deepEqual(sheet.items.map(item => item.label.text), ['Work', 'Desk 2', 'Research', 'Desk 4']);
+assert.deepEqual(sheet.items.map(item => item.label.text), ['Work', 'Desktop 2', 'Research', 'Desktop 4']);
 assert.equal(sheet.active, 0);
 assert.equal(sheet.items[0].card.width, 136);
 assert.equal(sheet.items[0].card.height, 85);
@@ -853,6 +854,24 @@ for (const commit of [true, false]) {
     assert(activeItem.pill.visible, 'finishing rename restores the active desk pill');
 }
 
+const activeIndex = activeItem.workspace.index();
+const previousName = deskNames[activeIndex];
+const longName = '🪐'.repeat(32);
+deskNames[activeIndex] = longName;
+for (const finish of [() => editor.editKey(Clutter.KEY_Return), () => {
+    editor.newDesk.column.grab_key_focus();
+    flushIdles();
+}]) {
+    editor._startRename(activeItem);
+    assert.equal(activeItem.entry.clutter_text.max_length, 28);
+    assert.equal(activeItem.entry.text, '🪐'.repeat(28));
+    const writes = renames.length;
+    finish();
+    assert.equal(renames.length, writes);
+    assert.equal(deskNames[activeIndex], longName);
+}
+deskNames[activeIndex] = previousName;
+
 // Name/button presses aren't preview presses, and editing is enabled only by
 // input-method focus. Enter and the first Escape never reach the menu manager.
 assert.equal(send({...event('BUTTON_PRESS', A), actor: A.nameButton}), false);
@@ -1145,9 +1164,9 @@ for (const action of ['rename', 'drag', 'scroll']) {
     manager.active = 1;
     activeWorkspace = manager.get_active_workspace();
     deskNames = ['A', 'B', 'C'];
-    const {DeskLabelFeature} = new Function('GObject', 'St', 'Clutter', 'GLib', 'Main', 'global', 'DeskSheet', 'PanelMenu',
+    const {DeskLabelFeature} = new Function('GObject', 'St', 'Clutter', 'GLib', 'Main', 'global', 'DeskSheet', 'PanelMenu', 'isDisposed',
         `${plain(read('features/deskLabel.js'))}\nreturn {DeskLabelFeature};`)(
-        GObject, St, Clutter, GLib, Main, global, DeskSheet, {Button: Actor});
+        GObject, St, Clutter, GLib, Main, global, DeskSheet, {Button: Actor}, actor => !actor || actor.destroyed);
     const label = new DeskLabelFeature({}, {});
     label._enabled = true;
     label._desks = editedFeature._desks;

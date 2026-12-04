@@ -193,9 +193,9 @@ While restoring, replace the notification's body with `Restoring apps…` and it
 (`cancel()`); destroy it when the handle resolves. When the handle reports `overflow > 0` or
 `missing > 0`, show one more notification (board `SavedDesksAtLimit`, right column):
 
-- Title **Apps restored**; body `N windows from desks past 16 are on Desk 16.` and/or
+- Title **Apps restored**; body `N windows from desks past 16 are on Desktop 16.` and/or
   `N apps couldn't be opened.` (uninstalled or never showed a window); overflow adds an action
-  **Show Desk 16** that activates that desk. A normal restore ends silently.
+  **Show Desktop 16** that activates that desk. A normal restore ends silently.
 
 ### Preferences (board `RestoreSettings`)
 

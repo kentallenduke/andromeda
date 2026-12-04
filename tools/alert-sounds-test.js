@@ -1358,23 +1358,39 @@ try {
         const key = keyFor(name);
         assert(key === null || schema.has_key(key), `${name}: registered feature key exists in the schema`);
     }
-    const Row = GObject.registerClass({Properties: {
+    const Row = GObject.registerClass({Signals: {destroy: {}}, Properties: {
         active: GObject.ParamSpec.boolean('active', null, null, GObject.ParamFlags.READWRITE, false),
         sensitive: GObject.ParamSpec.boolean('sensitive', null, null, GObject.ParamFlags.READWRITE, true),
+        selected: GObject.ParamSpec.uint('selected', null, null, GObject.ParamFlags.READWRITE, 0, 2, 0),
     }}, class SoundTestRow extends GObject.Object {
-        _init({title, subtitle}) { super._init(); this.title = title; this.subtitle = subtitle; }
+        _init({title, subtitle, model}) { super._init(); this.title = title; this.subtitle = subtitle; this.model = model; }
     });
     class Group {
         constructor(props) { Object.assign(this, props); this.rows = []; }
         add(row) { this.rows.push(row); }
         connect() {}
     }
-    const Pages = new Function('Adw', 'Gio', `${plain(read('prefsPages.js'))}; return PreferencesPages;`)(
-        {SwitchRow: Row, PreferencesGroup: Group, PreferencesPage: Group, Banner: Group}, Gio);
+    const Pages = new Function('Adw', 'Gio', 'Gtk', `${plain(read('lib/desksSettings.js'))}
+        ${plain(read('prefsPages.js'))}; return PreferencesPages;`)(
+        {SwitchRow: Row, ComboRow: Row, PreferencesGroup: Group, PreferencesPage: Group, Banner: Group}, Gio,
+        {StringList: {new: choices => choices}});
     const pages = new Pages({});
     pages._createMenuGroup = () => new Group({}); pages._expander = () => new Group({});
     pages._createDictationGroup = () => new Group({});
-    const group = pages._createTopBarPage(settings).rows.find(item => item.title === 'Sounds');
+    const rows = pages._createTopBarPage(settings).rows;
+    const switcher = rows.find(item => item.title === 'Bar').rows.find(row => row.title === 'Desk switcher');
+    assert(switcher.model.join('|') === 'Taskbar|Top bar|GNOME desk dots' && switcher.selected === 0);
+    assert(settings.get_user_value('desk-switcher-placement') === null, 'initial selection leaves the key unset');
+    settings.set_boolean('taskbar-enabled', false);
+    assert(switcher.selected === 0, 'preferences show the raw taskbar selection');
+    settings.set_boolean('desk-label-enabled', false);
+    assert(switcher.selected === 2, 'the legacy false user value chooses GNOME desk dots');
+    switcher.selected = 1;
+    assert(settings.get_string('desk-switcher-placement') === 'top-bar', 'the row writes the explicit placement');
+    settings.set_boolean('desks-enabled', false);
+    assert(!switcher.sensitive, 'the row is disabled with desks off');
+    switcher.emit('destroy');
+    const group = rows.find(item => item.title === 'Sounds');
     const expected = [
         ['notification-sounds-enabled', 'Notification sounds', 'Including sounds apps choose'],
         ['dialog-sounds-enabled', 'Alert sounds', 'Prompts, permission requests and apps not responding'],

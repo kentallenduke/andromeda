@@ -59,7 +59,10 @@ function fixture(Session = RamblerSession) {
             kill: () => commands.push('kill'),
         },
         pill: {
-            listening: () => show('Listening'),
+            listening: toggle => {
+                state.toggleSubtitle = toggle;
+                show('Listening');
+            },
             grab: () => {
                 check(commands.at(-1) === 'start' && state.visible, 'send start and show before taking modal');
                 state.grabbed = !state.rejectGrab;
@@ -112,6 +115,7 @@ function fixture(Session = RamblerSession) {
         },
     });
     const press = message => session.press(context, message);
+    const toggle = () => session.press({...context, toggle: true, mask: 0, keycode: null});
     const keyUp = () => session.keyReleased(context.keycode);
     const superUp = () => {
         state.mods = 0;
@@ -123,7 +127,7 @@ function fixture(Session = RamblerSession) {
         await clock.advance(0);
         await clock.advance(0);
     };
-    return {clock, context, state, session, commands, requests, delivered, press, keyUp, superUp, result};
+    return {clock, context, state, session, commands, requests, delivered, press, toggle, keyUp, superUp, result};
 }
 
 {
@@ -158,6 +162,58 @@ for (const first of ['D', 'Super']) {
     check(f.commands.join() === 'start,stop' && f.delivered.length === 1 &&
         f.delivered[0][0] === 'commit' && f.state.fade === 150 && !f.state.visible,
     `${first} first inserts exactly once and fades`);
+}
+
+{
+    const f = fixture();
+    f.toggle();
+    check(f.state.toggleSubtitle === true && f.state.grabbed, 'toggle starts listening with the toggle subtitle flag');
+    await f.clock.advance(299);
+    f.session.finish();
+    check(f.commands.join() === 'start' && f.state.title === 'Listening' && f.state.grabbed,
+        'a short toggle finish keeps listening and shows no tap hint');
+    await f.clock.advance(1);
+    f.keyUp();
+    f.superUp();
+    check(f.commands.join() === 'start' && f.state.grabbed, 'key release and modifier change leave the toggle listening');
+    f.session.finish();
+    check(f.commands.join() === 'start,stop' && f.state.title === 'Writing…' && !f.state.grabbed,
+        'finish at 300 ms stops listening and pops the modal');
+    await f.result();
+    check(f.delivered[0]?.join() === 'commit,Meet tomorrow.' && !f.state.visible, 'finished toggle writes and fades');
+}
+
+{
+    const f = fixture();
+    f.press();
+    await f.clock.advance(300);
+    f.session.finish();
+    check(f.state.toggleSubtitle === false && f.commands.join() === 'start' && f.state.grabbed,
+        'finish has no effect on a hold');
+    f.keyUp();
+}
+
+{
+    const f = fixture();
+    f.toggle();
+    await f.clock.advance(29999);
+    check(f.state.grabbed, 'toggle is active before 30 seconds');
+    await f.clock.advance(1);
+    check(f.commands.join() === 'start,stop' && f.state.title === 'Writing…' && !f.state.grabbed,
+        '30-second cap finishes a toggle');
+    await f.result();
+    check(f.delivered[0]?.[0] === 'commit', 'toggle finished by the cap writes');
+}
+
+for (const method of ['cancel', 'disable']) {
+    const f = fixture();
+    f.toggle();
+    f.session[method]();
+    await f.result();
+    const commands = method === 'disable' ? 'start,cancel,kill' : 'start,cancel';
+    check(f.commands.join() === commands && !f.state.grabbed && !f.state.visible &&
+        !f.state.unredirect && !f.delivered.length && !f.clock.timers.size,
+    `${method === 'cancel' ? 'Escape' : 'disable'} cancels the toggle and pops the modal`);
 }
 
 {
@@ -564,15 +620,15 @@ const regressions = {
         const Prefs = buildPrefs({ActionRow: Widget}, {Button: Widget, Align: {}},
             {Cancellable: Gio.Cancellable, DBus: {}}, Proxy);
         const prefs = new Prefs({});
-        const buildFeature = new Function('St', 'GObject', 'GLib', 'modelStatus', 'console',
+        const buildFeature = new Function('St', 'GObject', 'Clutter', 'GLib', 'modelStatus', 'console',
             `${plain('features/rambler.js')}\nreturn RamblerFeature;`);
-        const Feature = buildFeature({Widget: class {}}, {registerClass: actor => actor}, GLib, modelStatus, {warn() {}});
-        const feature = Object.create(Feature.prototype);
+        const Feature = buildFeature({Widget: class {}}, {registerClass: actor => actor}, {}, GLib, modelStatus, {warn() {}});
+        const settings = {get_boolean: () => true, connect: () => 1};
+        const feature = new Feature({}, settings);
         feature._session = {event() {}};
         feature._helper = {send(command) { sent.push(command); return true; }};
         prefs._switch = prefs._shortcut = () => ({});
         prefs._group = (title, rows, description) => ({title, description, row: rows.at(-1)});
-        const settings = {get_boolean: () => true, connect: () => 1};
         for (const [event, title] of [
             [{event: 'progress', stage: 'engine', value: 0.25}, 'Installing speech engine…'],
             [{event: 'progress', stage: 'model', value: 0.43}, 'Downloading speech model 43%'],
@@ -603,6 +659,89 @@ const regressions = {
         }
         check(retryCalls.join() === 'engine-install-failed,download-failed,no-network' &&
             sent.join() === 'prepare,prepare,prepare', 'Retry sends prepare for every setup error');
+    },
+    shortcutLabelAndReadyNotice() {
+        const sources = [];
+        let notified = false, shortcuts = [];
+        const settings = {
+            get_strv(key) {
+                check(key === 'rambler-shortcut', 'read the dictation shortcut');
+                return shortcuts;
+            },
+            get_boolean(key) {
+                check(key === 'rambler-ready-notified', 'read the notice state');
+                return notified;
+            },
+            set_boolean(key, value) {
+                check(key === 'rambler-ready-notified' && value && !notified, 'persist the first ready notice');
+                notified = value;
+            },
+            disconnectObject() {},
+        };
+        const main = {messageTray: {add: source => sources.push(source)}, layoutManager: {disconnectObject() {}}};
+        class Source {
+            constructor(properties) {
+                check(notified, 'persist the notice state before showing it');
+                Object.assign(this, properties);
+            }
+            connectObject(_signal, callback) { this.onDestroy = callback; }
+            disconnectObject() { this.onDestroy = null; }
+            addNotification(notification) {
+                check(notification._andromedaSilent === true, 'suppress the default sound before adding the notice');
+                this.notification = notification;
+            }
+            destroy() { this.destroyed = true; this.onDestroy?.(); }
+        }
+        const tray = {Source, Notification: class { constructor(properties) { Object.assign(this, properties); } },
+            Urgency: {NORMAL: 1}};
+        const build = new Function('St', 'GObject', 'Clutter', 'Main', 'MessageTray',
+            `${plain('features/rambler.js')}\nreturn {dictationShortcutLabel, activate(settings) {
+                return activeRambler = new RamblerFeature({}, settings);
+            }};`);
+        const {activate, dictationShortcutLabel} = build({Widget: class {}}, {registerClass: actor => actor},
+            {}, main, tray);
+        const feature = activate(settings);
+        for (const [accelerators, expected] of [
+            [['<Super>d'], 'Super+D'],
+            [['<Control><Shift>space'], 'Ctrl+Shift+Space'],
+            [['<Super><Shift>F23'], 'Super+Shift+F23'],
+            [['<Super>Above_Tab'], 'Super+Above_Tab'],
+            [['<Shift><Alt><Primary><Super>f23'], 'Super+Ctrl+Alt+Shift+F23'],
+            [['<sHfT><MOD1><CtL><mOd4>XF86AudioMute'], 'Super+Ctrl+Alt+Shift+XF86AudioMute'],
+            [['<cTrL>0x1a'], 'Ctrl+0x1a'],
+            [[], ''],
+            [['garbage<', '<Super>d'], ''],
+            [['<Hyper>d'], ''],
+        ]) {
+            shortcuts = accelerators;
+            check(dictationShortcutLabel() === expected, `formats the first shortcut in ${JSON.stringify(accelerators)}`);
+        }
+
+        shortcuts = ['<Super>d'];
+        feature._setStatus(['downloading', 90]);
+        check(!notified && !sources.length, 'no ready notice while downloading');
+        feature._setStatus(['ready', 100]);
+        const source = sources[0], notice = source.notification;
+        check(sources.length === 1 && source.title === 'Dictation' && source.iconName === 'audio-input-microphone-symbolic' &&
+            notice.source === source && notice.title === 'Dictation is ready' && notice.body === 'Hold Super+D and speak.' &&
+            notice.isTransient === false && notice.urgency === tray.Urgency.NORMAL && !Object.hasOwn(notice, 'sound'),
+        'show one normal, persistent ready notice on first ready');
+        feature._setStatus(['ready', 100]);
+        feature.disable();
+        check(sources.length === 1 && source.destroyed, 'repeated ready is silent and disable destroys the source');
+        const reenabled = activate(settings);
+        reenabled._setStatus(['ready', 100]);
+        check(sources.length === 1, 'already true notice state suppresses the notice across enables');
+        reenabled.disable();
+
+        notified = false;
+        shortcuts = [];
+        const withoutShortcut = activate(settings);
+        withoutShortcut._setStatus(['ready', 100]);
+        check(sources[1].notification.body === 'Pick Dictate in Drop-in and speak.', 'ready notice describes Drop-in when the shortcut is empty');
+        sources[1].destroy();
+        check(withoutShortcut._readySource === null, 'a dismissed source clears the feature reference');
+        withoutShortcut.disable();
     },
     accessiblePillContainers() {
         class Widget {

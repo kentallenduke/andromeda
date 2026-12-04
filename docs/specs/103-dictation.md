@@ -229,3 +229,113 @@ real-use gate fails.**
   - **Gate:** over the user's first day of use, p90 release→text ≤ 1.0 s for dictations ≤ 20 s, and the user finds the
     accuracy acceptable. Otherwise Dictation comes out before 1.0.
 - `tools/rambler-bench/` stays for engine comparisons and is no longer required for the merge.
+
+## Rev 2 (2026-12-03): Dictate from Drop-in, tap-to-talk, a one-time ready notice
+User 2026-12-03: "Quick insert doesn't have a way to activate rambler". Design by fable-solver, accepted by the user
+as is. This takes the "Quick Insert row" item from *Not in v1* and goes further: the row really starts dictation, so
+it works with a mouse or a touchscreen, where hold-to-talk never can. ChromeOS Search+D is a toggle and Gboard's mic is
+tap-to-start, so a toggle mode is the faithful primitive.
+
+### A. Shared context capture (`features/rambler.js`)
+- Move the body of `_press` that builds the context into an exported pure-ish function
+  `dictationContext(window)` → `{window, beforeCaret, hadImFocus, terminal}` (same rules as now: `hadImFocus` from
+  `Main.inputMethod.currentFocus`, `beforeCaret` from `getSurroundingText()`, `terminal` from `isTerminal`).
+  `_press` calls it and adds `mask`, `keycode`, `shortcut` as today. No behavior change for Super+D.
+- Module-level `let activeRambler = null;` set in `enable()` after the session exists, cleared first thing in
+  `disable()` (same pattern as `activeClipboard` in `features/clipboard.js`). Exports:
+  - `dictationAvailable()` → `activeRambler !== null`.
+  - `dictationShortcutLabel()` parses the first `rambler-shortcut` accelerator as text. Return `''` if the list is
+    empty, the accelerator fails `/^((?:<[A-Za-z0-9_]+>)*)([A-Za-z0-9_]+)$/`, or a modifier is unknown. Match
+    modifier names case-insensitively. Display Super (`super`, `mod4`) first, followed by Ctrl (`control`,
+    `primary`, `ctrl`, `ctl`), Alt (`alt`, `mod1`), Shift (`shift`, `shft`) and the key. Join the labels and key
+    with `+`, as in `<Super>d` → `Super+D`. Format the key directly from the string by uppercasing its first
+    character and preserving the rest, giving `F23`, `Space`, `Above_Tab` and `XF86AudioMute`. Preserve `0x`
+    keycodes as written.
+  - `startDictation(context)` → returns false and does nothing unless `activeRambler` exists and its session phase is
+    `idle`. Otherwise sets the pill monitor from `context.window?.get_monitor()` (else the current monitor) and calls
+    `session.press({...context, toggle: true, mask: 0, keycode: null, shortcut: dictationShortcutLabel()},
+    this._microphoneMessage())`, then returns true.
+- Never call `Main.inputMethod` from the Drop-in row's action (Drop-in's own entry has IM focus by then).
+
+### B. Tap-to-talk session (`lib/ramblerSession.js`)
+- A context with `toggle: true` listens until finished. `keyReleased` and `modifiersChanged` are already no-ops
+  without a keycode or mask; keep it that way.
+- `_release` skips the tap rule when `this._context.toggle` (a toggle never shows "Hold … and speak").
+- New public `finish()`: when phase is `holding` and the context is a toggle, and at least `TAP_TIME` (300 ms) has
+  passed since `press`, run `_release()`. Earlier calls are ignored (they don't cancel). Not a toggle → no-op.
+- The 30 s `HOLD_LIMIT` finishes a toggle exactly as it finishes a hold. Insertion, copy fallback, messages and
+  timing log are unchanged; the timing log's `release→text` counts from the finish.
+- `pill.listening(toggle)` gets the flag (see C).
+
+### C. Pill and input while a toggle listens (`features/rambler.js`)
+- Subtitle while listening: hold → `Let go to type · Esc cancels` (unchanged); toggle →
+  `Enter to type · Esc cancels`. Title stays `Listening`.
+- Key presses on the pill's `Clutter.KeyController`:
+  - Escape cancels (unchanged, both modes).
+  - Toggle only: `Return`, `KP_Enter`, `ISO_Enter` and `space` call `session.finish()`. Ignore autorepeated presses
+    (`Clutter.EventFlags.FLAG_REPEATED` on the current event); `finish()` already ignores the first 300 ms.
+  - Every other key stays swallowed (`EVENT_STOP`), as now.
+- Pointer press or touch begin while `holding`:
+  - Hold: cancels (unchanged).
+  - Toggle: inside the pill's transformed extents (`get_transformed_extents()`, tested against the event's stage
+    coordinates; never `get_allocation_box()`) → `finish()`; outside → cancel.
+- The grab, its revoke → cancel, privacy → cancel, `disable()` and the unredirect pairing are unchanged: a toggle
+  listens in phase `holding`, so all existing paths cover it.
+
+### D. Drop-in "Dictate" row (`features/quickInsert.js`)
+- In `open()`, right after `this._window = global.display.focus_window;` and before anything takes key focus or
+  pushes modal: `this._dictation = dictationAvailable() ? dictationContext(this._window) : null;`. Clear it in
+  `_destroyPopup()`.
+- Zero state only (category "all", empty query): a row in the same group as the Caps Lock row, **above** it:
+  `this._row('Dictate', '', action, {icon: 'audio-input-microphone-symbolic', end: badge})` where
+  the badge is "Hold " + `dictationShortcutLabel()` (no badge when the label is empty). The group becomes `[dictate, caps]`.
+- Shown only when `this._dictation` is non-null (Dictation enabled and running). When Dictation is off, nothing is
+  shown and Drop-in never offers to turn it on (enabling installs ~320 MB; consent stays in prefs). Not gated on
+  model status: the pill already says "Installing speech engine…" / "still downloading (n%)".
+- Enter and click both go through the row's normal activation. The action leaves Drop-in open unless the live
+  entry is empty and the category is `all`. Then it saves `this._dictation` and passes that context to
+  `startDictation` after closing. The Enter release reaches the pill without a matching keycode and has no effect.
+- Not in search results and not under any category; no new keys or strings beyond the row.
+- Spec 18 gets a one-line pointer to this section under its zero state.
+
+### E. One-time "Dictation is ready" notice (`features/rambler.js`, schema)
+- New key `rambler-ready-notified` (b, default false), summary "Dictation ready notice shown". State only, **no
+  prefs row**.
+- In `_setStatus`, when the status becomes `ready` and the key is false: set it to true, then show one notification.
+  Never again after that (not per login, not per toggle; `_prepare()` reports ready at every enable, so the key is
+  what stops repeats).
+- `MessageTray.Source({title: 'Dictation', iconName: 'audio-input-microphone-symbolic'})`, added with
+  `Main.messageTray.add(source)`; `MessageTray.Notification({source, title: 'Dictation is ready', body,
+  isTransient: false, urgency: MessageTray.Urgency.NORMAL})`. Set `notification._andromedaSilent = true` before
+  adding it to the source to suppress the default sound.
+  Body: "Hold <label> and speak." with the label from `dictationShortcutLabel()`, or "Pick Dictate in Drop-in and
+  speak." when the label is empty.
+- `disable()` destroys the source if it still exists (losing an unread notice on lock is accepted: it's a hint).
+
+### F. Docs
+- README shortcuts table, after Clipboard history: a row "Dictation (Experimental, off by default)" with
+  the shortcut cell: Hold `Super` + `D`, or Dictate in Drop-in.
+
+### G. Out of scope (fable-solver, accepted)
+No top-bar, Quick Settings or app-drawer mic; no caret tip; a tap of Super+D keeps its hint and never starts
+hands-free listening; no setup or What's-new card while Dictation is Experimental; no silence auto-stop, no sounds,
+no repeated tips; Drop-in never enables Dictation.
+
+### Rev 2 checks
+- Unit (`tools/rambler-session-test.js`): toggle press listens with the toggle subtitle flag; `finish()` before
+  300 ms is ignored, after 300 ms stops and writes; key release and modifier change are ignored; no tap hint for a
+  short toggle; Esc (`cancel`) cancels; the 30 s cap finishes; `disable()` while a toggle listens pops the grab and
+  cancels the helper.
+- Unit (`tools/quick-insert-test.js`): the Dictate row appears in the zero state with Dictation available, sits
+  above Caps Lock, and passes the context captured in `open()` to `startDictation`. A stale selection leaves Drop-in
+  open after the live entry changes or the category changes.
+- Unit (`tools/rambler-session-test.js`): format `<Super>d`, `<Control><Shift>space`, `<Super><Shift>F23` and
+  `<Super>Above_Tab`. Return an empty label for `[]`, `garbage<` and `<Hyper>d`. The ready notice is silent before
+  it reaches the tray and fires once on the first `ready` when the key is false.
+- Probe (`tools/probe/dictation.js`, register in `coverage.json` under **both** `dictation` and `quick-insert`):
+  - `dictationDropIn`: with the fake helper, focus the GTK4 entry, open Drop-in, Enter on Dictate, wait 400 ms, Enter;
+    expect the fake text in the entry through the IM path; log `dictation drop-in: finish→text <n> ms`; fail above
+    500 ms (fake helper delay included as in `dictationHold`).
+  - `dictationDropInClick`: same, but finish with a click on the pill.
+  - `dictationDropInOutside`: start the same way, click outside the pill → nothing inserted, pill gone, modal popped.
+  - Run through `tools/probe/select.sh` at s1, s1667, s2 and Large Text.

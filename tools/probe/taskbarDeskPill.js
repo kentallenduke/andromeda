@@ -1,0 +1,860 @@
+// Spec 108: PROBE_STEPS=taskbarDeskPill with PROBE_SCALE=1|1.6666667|2 (MONITOR=2560x1600) and
+// PROBE_TEXT_SCALE=1.25. PROBE_MODE=shots also saves desk-pill-{collapsed,expanded}-{dark,light},
+// desk-pill-menu-dark, desk-pill-{collapsed,expanded}-16-dark and
+// desk-pill-side-{left,right}-{dark,light,expanded-dark,menu-dark,16-dark}.
+import Clutter from 'gi://Clutter';
+import Cogl from 'gi://Cogl';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import Shell from 'gi://Shell';
+import St from 'gi://St';
+
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+
+export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInputReady, paintFrame, poll, wait,
+    probeScale, motionPreferenceSettled, shellLogOffset, shellErrorsMatching, allocatedBounds, shot, pixelAt, tapKey,
+    shots}) {
+    const step = 'taskbarDeskPill';
+    const {isDisposed} = await import(`file://${ext.path}/lib/a11y.js`);
+    const {getShadeReveal} = await import(`file://${ext.path}/lib/shadeReveal.js`);
+    if (GLib.getenv('GSETTINGS_BACKEND') !== 'keyfile')
+        throw new Error(`${step}: requires the isolated settings backend`);
+    const extension = ext.stateObj;
+    const settings = extension._settings;
+    const wm = new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'});
+    const mutter = new Gio.Settings({schema_id: 'org.gnome.mutter'});
+    const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+    const a11y = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.interface'});
+    const manager = global.workspace_manager;
+    const layout = Main.layoutManager;
+    const system = Shell.AppSystem.get_default();
+    const saved = [
+        ...['taskbar-enabled', 'taskbar-always-show', 'taskbar-centered', 'taskbar-position', 'taskbar-window-titles',
+            'app-drawer-enabled', 'desks-enabled', 'desk-switcher-placement'].map(key => [settings, key]),
+        [global.settings, 'favorite-apps'], [mutter, 'dynamic-workspaces'], [mutter, 'workspaces-only-on-primary'],
+        [wm, 'num-workspaces'], [wm, 'workspace-names'], [iface, 'color-scheme'], [iface, 'enable-animations'],
+        [a11y, 'reduced-motion'],
+    ].map(([object, key]) => [object, key, object.get_user_value(key)]);
+    const savedDesk = manager.get_active_workspace_index();
+    const savedPointer = global.get_pointer().slice(0, 2);
+    const seat = global.stage.context.get_backend().get_default_seat();
+    const pointer = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+    const appId = 'org.gnome.AndromedaDeskPill';
+    const desktopId = `${appId}.desktop`;
+    const desktopFile = Gio.File.new_for_path(`${GLib.get_user_data_dir()}/applications/${desktopId}`);
+    const children = [];
+    const logOffset = shellLogOffset();
+    const now = () => GLib.get_monotonic_time();
+    const near = (actual, expected, tolerance = 1) => Math.abs(actual - expected) <= tolerance;
+    const uiScale = () => St.ThemeContext.get_for_stage(global.stage).scale_factor;
+    const label = () => extension._features.get('desk-label');
+    const dynamicColor = () => extension._features.get('dynamic-color');
+    const activities = Main.panel.statusArea.activities.container;
+    let feature = null;
+    let restoreScale = null;
+    let pressed = false;
+
+    const primary = () => feature?._bars.find(bar => bar.monitorIndex === layout.primaryIndex);
+    const settled = bar => !!bar && bar.mapped && bar.has_allocation() && !feature._rebuilding && !feature._rebuildLater &&
+        !feature._pending && !feature._deskPillIdle && !bar._appsLater && !bar._overflowLater &&
+        !bar._alignmentFrom && !bar._alignmentTimeline && !bar.deskPill.sliding;
+    const state = () => {
+        const bar = primary();
+        const pill = bar?.deskPill;
+        return {
+            edge: bar?._edgeName, desk: manager.get_active_workspace_index(), desks: manager.n_workspaces,
+            shown: pill?.shown, expanded: pill?.expanded, progress: pill?.progress, sliding: pill?.sliding,
+            hover: pill?.hover, pointed: pill?._pointed, slotVisible: bar?.deskSlot.visible,
+            slot: bar ? bar.deskSlot.allocation[bar._side ? 'get_height' : 'get_width']() : null,
+            pin: bar?._deskPin, offset: bar?._alignmentOffset, pointer: global.get_pointer().slice(0, 2),
+            modal: Main.modalCount, menu: label()?.menuOpen,
+            busy: bar ? {rebuild: !!(feature._rebuilding || feature._rebuildLater), pending: !!feature._pending,
+                idle: !!feature._deskPillIdle, apps: !!bar._appsLater, overflow: !!bar._overflowLater,
+                alignment: !!(bar._alignmentFrom || bar._alignmentTimeline)} : null,
+        };
+    };
+    // A prerequisite stops the step even with PROBE_CONTINUE.
+    const until = async (name, predicate, timeout = 6000) => {
+        const ready = await poll(predicate, timeout, 10);
+        check(`${step}: ${name}`, ready, ready ? undefined : state());
+        if (!ready)
+            throw new Error(`${step}: ${name}`);
+    };
+    const expect = (name, passed, detail) => check(`${step}: ${name}`, !!passed, passed ? undefined : {...detail, ...state()});
+    const move = async (x, y) => {
+        [x, y] = [Math.round(x), Math.round(y)];
+        pointer.notify_absolute_motion(now(), x, y);
+        await until(`pointer at ${x},${y}`, () => {
+            const [px, py] = global.get_pointer();
+            if (near(px, x) && near(py, y))
+                return true;
+            pointer.notify_absolute_motion(now(), x, y);
+            return false;
+        });
+        await paintFrame();
+    };
+    const click = async () => {
+        pointer.notify_button(now(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
+        pressed = true;
+        await wait(40);
+        pointer.notify_button(now(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+        pressed = false;
+        await paintFrame();
+    };
+    const center = actor => {
+        const {x, y, width, height} = allocatedBounds(actor);
+        return [x + width / 2, y + height / 2];
+    };
+    const away = async () => {
+        const monitor = layout.primaryMonitor;
+        await move(monitor.x + monitor.width / 2, monitor.y + monitor.height / 2);
+    };
+    const desksSettled = () => !Main.wm._switchInProgress && !Main.wm._workspaceAnimation._switchData;
+    const setDesks = async (count, active = 0) => {
+        mutter.set_boolean('dynamic-workspaces', false);
+        wm.set_int('num-workspaces', count);
+        await until(`${count} desk${count === 1 ? '' : 's'}`, () => manager.n_workspaces === count);
+        manager.get_workspace_by_index(active).activate(global.get_current_time());
+        await until(`desk ${active + 1} active`, () => manager.get_active_workspace_index() === active && desksSettled());
+    };
+    const barAt = async edge => {
+        await paintFrame();
+        await until(`${edge} bar settled`, () => primary()?._edgeName === edge && settled(primary()));
+        return primary();
+    };
+    const collapsed = async (bar, name) => {
+        const pill = bar.deskPill;
+        await until(`${name}: pill collapsed`, () => pill.shown && !pill.expanded && pill.progress === 0 &&
+            !pill.hover && settled(bar) && bar._deskPin === null && !bar._alignmentOffset);
+        await paintFrame();
+    };
+    const expand = async (bar, name) => {
+        const pill = bar.deskPill;
+        await move(...center(pill));
+        await until(`${name}: hover expands the pill`, () => pill.hover && pill.expanded && pill.progress === 1 && settled(bar));
+        await paintFrame();
+    };
+    const slotLength = bar => bar.deskSlot.allocation[bar._side ? 'get_height' : 'get_width']();
+    const size = actor => [actor.allocation.get_width(), actor.allocation.get_height()];
+    const arrowName = arrow => arrow.get_first_child()._tooltipName;
+    const arrowInk = arrow => arrow.get_first_child().child.opacity;
+    const inert = Math.round(255 * 0.38);
+    // The number of `face` (the collapsed pill or the middle segment) lies inside it.
+    const numberFits = (pill, face) => {
+        const number = pill._numbers.find(item => face.contains(item));
+        const [outer, inner] = [allocatedBounds(face), allocatedBounds(number)];
+        return inner.width > 0 && inner.height > 0 && inner.x >= outer.x && inner.right <= outer.right &&
+            inner.y >= outer.y && inner.bottom <= outer.bottom;
+    };
+    // [gap, pill, slot length, shown target] of every frame painted while `change` runs.
+    const sampled = async (bar, change) => {
+        const samples = [];
+        const pill = bar.deskPill;
+        const id = global.stage.connect('after-paint', () => samples.push([pill._appear, pill._presence,
+            bar.deskSlot.visible ? slotLength(bar) : 0, pill.shown]));
+        try {
+            await change();
+        } finally {
+            global.stage.disconnect(id);
+        }
+        return samples;
+    };
+    const deskMenu = () => label()._panel.menu;
+    const pointerBox = () => deskMenu()._boxPointer;
+    // Open, with the panel menu reveal over: a menu's first frames paint nothing of it.
+    const menuSettled = () => {
+        const menu = deskMenu();
+        const reveal = getShadeReveal(menu);
+        return label().menuOpen && menu.isOpen && pointerBox().mapped && menu.box.mapped && !reveal?.running &&
+            (reveal?.progress ?? 1) === 1 && pointerBox().opacity === 255 &&
+            ['opacity', 'translation-x', 'translation-y', 'scale-x', 'scale-y'].every(property =>
+                !pointerBox().get_transition(property));
+    };
+    // Sample the same pixel before and after the caller closes the menu.
+    const menuPainted = async (name, checkAndClose) => {
+        const box = deskMenu().box;
+        const content = allocatedBounds(box);
+        const monitor = layout.primaryMonitor;
+        const chain = [box, pointerBox().bin, pointerBox()];
+        expect(`${name}: the open menu is opaque, unclipped, unscaled and on the monitor`,
+            box.get_paint_opacity() === 255 && chain.every(actor => !actor.has_clip && actor.scale_x === 1 &&
+                actor.scale_y === 1) && pointerBox().translation_x === 0 && pointerBox().translation_y === 0 &&
+            !box.get_effect('andromeda-shade-reveal') && !box.get_effect('andromeda-shade-reveal-bounds') &&
+            content.width > 0 && content.height > 0 && content.x >= monitor.x && content.y >= monitor.y &&
+            content.right <= monitor.x + monitor.width && content.bottom <= monitor.y + monitor.height,
+            {content, opacity: box.get_paint_opacity(), clips: chain.map(actor => actor.has_clip),
+                effects: box.get_effects().map(effect => effect.name)});
+        // The menu's top padding (12 px), at its middle: its own background color. A probe backdrop
+        // of a color no surface has lies right behind the menu there (8 x 6 px, all of it under the
+        // padding), so a menu that paints nothing shows the backdrop, and the same pixel must turn
+        // to it once the menu has closed.
+        const point = [Math.round(content.x + content.width / 2), Math.round(content.y + 4 * uiScale())];
+        const backdrop = new Clutter.Actor({x: point[0] - 4 * uiScale(), y: point[1] - 3 * uiScale(),
+            width: 8 * uiScale(), height: 6 * uiScale(), background_color: Cogl.Color.from_string('#ff00ff')[1]});
+        try {
+            pointerBox().get_parent().insert_child_below(backdrop, pointerBox());
+            await paintFrame();
+            await paintFrame();
+            const open = await pixelAt(...point);
+            const background = box.get_theme_node().get_background_color();
+            const surface = [background.red, background.green, background.blue];
+            await checkAndClose();
+            const gone = await poll(() => !pointerBox().mapped, 3000, 10);
+            await paintFrame();
+            await paintFrame();
+            const closed = await pixelAt(...point);
+            const matches = (sample, color, tolerance) => color.every((value, i) => Math.abs(value - sample[i]) <= tolerance);
+            expect(`${name}: the menu was painted (its surface color over the probe backdrop, which shows once it closes)`,
+                gone && background.alpha === 255 && matches(open, surface, 6) && matches(closed, [255, 0, 255], 6) &&
+                open.some((value, i) => Math.abs(value - closed[i]) > 32),
+                {point, open, closed, gone, background: [...surface, background.alpha]});
+        } finally {
+            if (!isDisposed(backdrop))
+                backdrop.destroy();
+        }
+    };
+    // The taskbar label that is up for `segment`, with `text`, inside the monitor.
+    const tooltipFor = async (name, segment, text) => {
+        const texts = () => [feature._tooltipLabel, feature._tooltipTextA, feature._tooltipTextB].map(item => item?.text);
+        const shown = await poll(() => feature._tooltip.visible && feature._tooltipShownButton === segment &&
+            texts().includes(text), 3000, 10);
+        const monitor = layout.primaryMonitor;
+        const box = allocatedBounds(feature._tooltip);
+        expect(name, shown && box.x >= monitor.x && box.right <= monitor.x + monitor.width &&
+            box.y >= monitor.y && box.bottom <= monitor.y + monitor.height, {texts: texts(), tooltip: box});
+    };
+    const scheme = async (bar, value) => {
+        iface.set_string('color-scheme', value);
+        await dynamicColor()?.whenIdle();
+        await until(`${value} taskbar colors`, () =>
+            bar.has_style_class_name('andromeda-taskbar-light') === (value === 'prefer-light'));
+        await motionPreferenceSettled(ext);
+        await paintFrame();
+    };
+    const capture = async (name, bar) => {
+        if (!shots)
+            return;
+        await paintFrame();
+        await shot(name, bar.deskSlot, 96);
+    };
+    const launch = async (count, desk) => {
+        const launcher = new Gio.SubprocessLauncher({flags: Gio.SubprocessFlags.NONE});
+        launcher.setenv('WAYLAND_DISPLAY', global.context.get_wayland_compositor()?.get_wayland_display() ??
+            GLib.getenv('WAYLAND_DISPLAY'), true);
+        launcher.setenv('GDK_BACKEND', 'wayland', true);
+        launcher.unsetenv('DISPLAY');
+        const child = launcher.spawnv(['gjs', '-m', `${ext.path}/tools/probe/taskbar-window.js`, appId,
+            `--windows=${count}`, '--title=Desk pill probe window']);
+        children.push(child);
+        const pid = Number(child.get_identifier());
+        const windows = () => global.display.list_all_windows().filter(window => window.get_pid() === pid);
+        await until(`${count} fixture window${count === 1 ? '' : 's'} open`, () => windows().length === count &&
+            windows().every(window => window.get_compositor_private()?.mapped));
+        for (const window of windows()) {
+            window.move_to_monitor(layout.primaryIndex);
+            if (!window.located_on_workspace(desk))
+                window.change_workspace(desk);
+        }
+    };
+
+    try {
+        await motionPreferenceSettled(ext);
+        const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
+        const expectedUi = Number.isInteger(requested) ? requested : 1;
+        if (!near(global.display.get_monitor_scale(layout.primaryIndex), requested, 0.01) || uiScale() !== expectedUi) {
+            restoreScale = await probeScale(check, requested, false, Number.isInteger(requested) && requested > 1 ? 2 : null);
+            await wait(350);
+            await paintFrame();
+        }
+        const scale = uiScale();
+        const textScale = iface.get_double('text-scaling-factor');
+        expect('requested monitor, UI and text scale applied',
+            near(global.display.get_monitor_scale(layout.primaryIndex), requested, 0.01) && scale === expectedUi &&
+            textScale === Number(GLib.getenv('PROBE_TEXT_SCALE') || 1),
+            {monitor: global.display.get_monitor_scale(layout.primaryIndex), ui: scale, text: textScale});
+
+        GLib.mkdir_with_parents(desktopFile.get_parent().get_path(), 0o755);
+        GLib.file_set_contents(desktopFile.get_path(),
+            '[Desktop Entry]\nType=Application\nName=Desk pill probe\nExec=/usr/bin/true\nIcon=utilities-terminal\n');
+        await until('fixture desktop entry installed', () => !!system.lookup_app(desktopId));
+
+        Main.overview.hide();
+        for (const menu of Main.panel.menuManager._menus)
+            menu.close({animate: false});
+        iface.set_boolean('enable-animations', true);
+        a11y.set_string('reduced-motion', 'no-preference');
+        global.settings.set_strv('favorite-apps', [desktopId]);
+        mutter.set_boolean('workspaces-only-on-primary', true);
+        settings.set_boolean('desks-enabled', true);
+        settings.set_string('desk-switcher-placement', 'taskbar');
+        settings.set_string('taskbar-position', 'bottom');
+        settings.set_boolean('taskbar-centered', true);
+        settings.set_boolean('taskbar-window-titles', false);
+        settings.set_boolean('taskbar-always-show', true);
+        settings.set_boolean('app-drawer-enabled', true);
+        settings.set_boolean('taskbar-enabled', true);
+        await featureReady(ext);
+        feature = await featureReady(ext, 'taskbar');
+        (await featureReady(ext, 'app-drawer')).close(false);
+        feature.closeMenus();
+        await taskbarInputReady(check, step);
+        await until('animations on', () => St.Settings.get().enable_animations &&
+            St.Settings.get().reducedMotion !== St.ReducedMotion.REDUCE);
+        await away();
+
+        // One desk: no slot. Two desks: the collapsed slot.
+        wm.set_strv('workspace-names', []);
+        await setDesks(1);
+        let bar = await barAt('bottom');
+        await scheme(bar, 'prefer-dark');
+        let pill = bar.deskPill;
+        await until('one desk: no slot', () => !pill.shown && !bar.deskSlot.visible && settled(bar));
+        expect('desk-label feature loaded for the menu', !!label()?.openMenuFrom);
+        await until('taskbar placement hides Activities and the top bar label', () =>
+            !activities.visible && !label()?._panel.mapped);
+
+        await setDesks(2);
+        await until('two desks: the pill appears', () => pill.shown && bar.deskSlot.visible && bar.deskSlot.opacity === 255 &&
+            pill.scale_x === 1 && settled(bar));
+        await collapsed(bar, 'bottom');
+        const metrics = pill._metrics;
+        if (textScale === 1) {
+            expect('bottom metrics: slot 84 -> 180, pill 68 x 40', metrics.collapsedSlot === 84 &&
+                metrics.expandedSlot === 180 && metrics.pill === 68 && metrics.thickness === 40, {metrics});
+        }
+        expect('collapsed slot length', slotLength(bar) === metrics.collapsedSlot * scale,
+            {slot: slotLength(bar), expected: metrics.collapsedSlot * scale});
+        expect('collapsed pill size', size(pill).join() === [metrics.pill * scale, metrics.thickness * scale].join(),
+            {size: size(pill)});
+        expect('collapsed pill ends the slot and is centered across the bar', (() => {
+            const slot = allocatedBounds(bar.deskSlot);
+            const box = allocatedBounds(pill);
+            return near(box.right, slot.right) && near(box.y + box.height / 2, slot.y + slot.height / 2);
+        })(), {slot: allocatedBounds(bar.deskSlot), pill: allocatedBounds(pill)});
+        expect('number and accessible name', pill._numbers.every(number => number.text === '1') &&
+            pill.accessible_name === 'Desktop 1, desktop 1 of 2', {name: pill.accessible_name, text: pill._numbers[0].text});
+        expect('number fits the middle segment', (() => {
+            const face = allocatedBounds(pill._restFace);
+            const number = allocatedBounds(pill._numbers[0]);
+            return number.width > 0 && number.x >= face.x && number.right <= face.right &&
+                number.y >= face.y && number.bottom <= face.bottom;
+        })(), {face: allocatedBounds(pill._restFace), number: allocatedBounds(pill._numbers[0])});
+        await capture('desk-pill-collapsed-dark', bar);
+
+        // Hover: slot 180, the middle segment stays put, overflow untouched.
+        const restCenter = center(pill._restFace)[0];
+        const budget = bar._rowBudget();
+        const hidden = bar._hiddenApps.length;
+        await expand(bar, 'bottom');
+        expect('expanded slot length', slotLength(bar) === metrics.expandedSlot * scale,
+            {slot: slotLength(bar), expected: metrics.expandedSlot * scale});
+        expect('expanded pill size', size(pill).join() ===
+            [(metrics.pill + 2 * metrics.arrow) * scale, metrics.thickness * scale].join(), {size: size(pill)});
+        expect('middle segment x unchanged by hover', near(center(pill._activeFace)[0], restCenter),
+            {before: restCenter, after: center(pill._activeFace)[0]});
+        expect('hover leaves the row budget and overflow alone', bar._rowBudget() === budget &&
+            bar._hiddenApps.length === hidden, {budget, after: bar._rowBudget(), hidden, hiddenAfter: bar._hiddenApps.length});
+        expect('arrows shown, the one toward no desk at 38 %', pill._previous.opacity === 255 && pill._next.opacity === 255 &&
+            pill._activeFace.opacity === 255 && pill._previous.get_first_child().child.opacity === Math.round(255 * 0.38) &&
+            pill._next.get_first_child().child.opacity === 255);
+        expect('segments 48 | 68 | 48', [pill._previous, pill._activeFace, pill._next].map(actor => size(actor)[0]).join() ===
+            [metrics.arrow, metrics.pill, metrics.arrow].map(value => value * scale).join(),
+        {segments: [pill._previous, pill._activeFace, pill._next].map(size)});
+        await capture('desk-pill-expanded-dark', bar);
+
+        // Inert "<" on the first desk.
+        await move(...center(pill._previous));
+        await until('pointer on the previous arrow keeps the pill open', () => pill.hover && pill.expanded && !pill.sliding);
+        await click();
+        await wait(300);
+        expect('inert previous arrow does nothing', manager.get_active_workspace_index() === 0 && !label().menuOpen &&
+            !pill._previous.get_first_child().hover);
+
+        // Lazy click: the screen-edge strip under ">".
+        const edgeY = layout.primaryMonitor.y + layout.primaryMonitor.height - 1;
+        await move(center(pill._next)[0], edgeY);
+        await until('edge strip under the next arrow picks the pill', () => pill.hover && pill.expanded && pill._pointed === 1 &&
+            global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, ...global.get_pointer().slice(0, 2)) === pill);
+        await click();
+        await until('edge strip press switches to desk 2', () => manager.get_active_workspace_index() === 1 && desksSettled() &&
+            pill._numbers.every(number => number.text === '2') && pill.accessible_name === 'Desktop 2, desktop 2 of 2');
+        await away();
+        await collapsed(bar, 'after the edge press');
+
+        // Pin on switch: window titles change the centered row's width with the desk.
+        await setDesks(4);
+        const desk = index => manager.get_workspace_by_index(index);
+        settings.set_boolean('taskbar-window-titles', true);
+        await launch(2, desk(1));
+        await launch(1, desk(3));
+        bar = await barAt('bottom');
+        pill = bar.deskPill;
+        await until('window titles ready on desk 1', () => bar._showTitles && settled(bar) && !bar._titleLayoutDirty &&
+            pill.shown && pill._numbers[0].text === '1');
+        await collapsed(bar, 'window titles');
+        await expand(bar, 'window titles');
+        await move(...center(pill._next));
+        await until('pointer on the next arrow', () => pill.hover && pill._pointed === 1 && pill.expanded && !pill.sliding);
+        const fixed = global.get_pointer().slice(0, 2);
+        const rowLengths = new Set([bar.row.allocation.get_width()]);
+        let pinned = false;
+        for (let target = 1; target <= 3; target++) {
+            await click();
+            await until(`fixed pointer: click ${target} switches to desk ${target + 1}`, () =>
+                manager.get_active_workspace_index() === target && desksSettled() && pill._numbers[0].text === `${target + 1}`);
+            await until(`fixed pointer: row settled on desk ${target + 1}`, () => !feature._pending && !bar._appsLater &&
+                !bar._overflowLater && !bar._titleLayoutDirty && !pill.sliding &&
+                [...bar._windowButtons.values()].every(button => !button._titleSlotAnimating));
+            await paintFrame();
+            await paintFrame();
+            rowLengths.add(bar.row.allocation.get_width());
+            pinned ||= Number.isFinite(bar._deskPin);
+            const next = allocatedBounds(pill._next);
+            const [px, py] = global.get_pointer();
+            expect(`fixed pointer: next arrow still under the pointer on desk ${target + 1}`,
+                near(px, fixed[0]) && near(py, fixed[1]) && pill.hover && pill.expanded &&
+                px >= next.x && px < next.right && py >= next.y && py < next.bottom, {next, fixed});
+        }
+        expect('fixed pointer: the fixture changed the row length and the pill was pinned', rowLengths.size > 1 && pinned,
+            {rowLengths: [...rowLengths], pinned});
+        await away();
+        await until('pin released: pill collapsed and the row back at rest', () => !pill.expanded && pill.progress === 0 &&
+            bar._deskPin === null && !bar._alignmentOffset && settled(bar));
+        settings.set_boolean('taskbar-window-titles', false);
+        bar = await barAt('bottom');
+        pill = bar.deskPill;
+        await setDesks(4, 1);
+        await collapsed(bar, 'titles off');
+
+        // The middle segment opens the desk menu above the pill; Escape closes it.
+        await expand(bar, 'menu');
+        await click();
+        await until('center click opens the desk menu and its reveal finishes', menuSettled);
+        await paintFrame();
+        await menuPainted('menu', async () => {
+            expect('menu sits above the pill and over it', (() => {
+                const menu = allocatedBounds(pointerBox());
+                const box = allocatedBounds(pill);
+                const x = box.x + box.width / 2;
+                return menu.bottom <= box.y + 1 && menu.x <= x && x <= menu.right;
+            })(), {menu: allocatedBounds(pointerBox()), pill: allocatedBounds(pill)});
+            expect('the pill stays expanded and checked under its menu', pill.expanded && pill.progress === 1 &&
+                pill.has_style_pseudo_class('checked') && manager.get_active_workspace_index() === 1);
+            if (shots)
+                await shot('desk-pill-menu-dark', pointerBox(), 96);
+            await tapKey(Clutter.KEY_Escape);
+            // A pointer-opened menu leaves no key focus on the pill, so it collapses once the pointer leaves.
+            await until('Escape closes a pointer-opened desk menu without focusing the pill', () => !label().menuOpen &&
+                Main.modalCount === 0 && !pill.has_style_pseudo_class('checked') && !pill.has_key_focus() && !pill._focusRing.visible);
+        });
+        await away();
+        await collapsed(bar, 'after Escape on a pointer-opened menu');
+
+        // Spec 108 Part 2.4 and 3.7: from the keyboard, Escape hands key focus back to the pill, which holds it open.
+        pill.grab_key_focus();
+        await until('key focus expands the pill', () => pill.expanded && pill.progress === 1);
+        await tapKey(Clutter.KEY_Return);
+        await until('Enter opens the desk menu', () => label().menuOpen && pointerBox().mapped);
+        await tapKey(Clutter.KEY_Escape);
+        await until('Escape closes a keyboard-opened desk menu and focuses the pill', () => !label().menuOpen &&
+            Main.modalCount === 0 && pill.has_key_focus() && pill._focusRing.visible && pill.expanded);
+        await wait(500);
+        expect('key focus holds the pill open with the pointer away', pill.expanded && pill.progress === 1 && !pill.hover);
+        global.stage.set_key_focus(null);
+        await collapsed(bar, 'after key focus leaves');
+
+        // A click outside closes the menu and nothing holds the pill.
+        await expand(bar, 'second menu');
+        await click();
+        await until('center click opens the desk menu again', () => label().menuOpen && pointerBox().mapped);
+        await away();
+        await click();
+        const closedOutside = await poll(() => !label().menuOpen && Main.modalCount === 0, 3000, 10);
+        expect('a click outside closes the desk menu', closedOutside);
+        if (!closedOutside)
+            label()._panel.menu.close({animate: false});
+        await collapsed(bar, 'after the outside click');
+
+        // Names: a custom name shows in the tooltips and the accessible name, never in the pill.
+        const desks = extension._features.get('desks');
+        const rest = size(pill).join();
+        const long = 'W'.repeat(28);
+        desks.renameDesk(0, 'Notes');
+        desks.renameDesk(1, 'W'.repeat(40));
+        await until('rename: the pill and its arrows name the desks', () => desks.getName(1) === long &&
+            pill._activeFace._tooltipName === long && pill.accessible_name === `${long}, desktop 2 of 4` &&
+            arrowName(pill._previous) === 'Switch to Notes' && arrowName(pill._next) === 'Switch to Desktop 3' && settled(bar));
+        await paintFrame();
+        expect('rename: a name cut to 28 characters leaves the pill, its slot and its number alone',
+            size(pill).join() === rest && slotLength(bar) === pill._metrics.collapsedSlot * scale &&
+            pill._numbers.every(number => number.text === '2'), {size: size(pill), rest});
+        await expand(bar, 'rename');
+        await until('rename: pointer on the middle segment', () => pill.hover && pill._pointed === 0 && !pill.sliding);
+        expect('rename: the expanded pill keeps its size under a long name', size(pill).join() ===
+            [(pill._metrics.pill + 2 * pill._metrics.arrow) * scale, pill._metrics.thickness * scale].join(), {size: size(pill)});
+        await tooltipFor('rename: the middle segment shows the desk name in a label on screen', pill._activeFace, long);
+        await move(...center(pill._previous));
+        await until('rename: pointer on the previous arrow', () => pill.hover && pill._pointed === -1 && !pill.sliding);
+        await tooltipFor('rename: the previous arrow shows "Switch to Notes"', pill._previous.get_first_child(),
+            'Switch to Notes');
+        await away();
+        await collapsed(bar, 'rename');
+        desks.renameDesk(1, '');
+        await until('rename: an empty name is the positional default again', () => desks.getName(1) === 'Desktop 2' &&
+            pill.accessible_name === 'Desktop 2, desktop 2 of 4' && settled(bar));
+
+        // Renumbering: the number and the default names follow position; a custom name stays with its desk.
+        // Desk 3 (empty, default name) moves before the active desk 2.
+        expect('reorder: the empty third desk moves before the active one', desks.reorderDesk(2, 1));
+        await until('reorder: the active desk is now 3 of 4 and its neighbor is Desktop 2', () =>
+            manager.get_active_workspace_index() === 2 && pill._numbers.every(number => number.text === '3') &&
+            pill.accessible_name === 'Desktop 3, desktop 3 of 4' && arrowName(pill._previous) === 'Switch to Desktop 2' &&
+            arrowName(pill._next) === 'Switch to Desktop 4' && desks.getName(0) === 'Notes' && settled(bar));
+        const removal = desks.removeDesk(1);
+        await until('remove: three desks left', () => manager.n_workspaces === 3 && desksSettled());
+        expect('remove: the middle default desk was removed', await removal);
+        await until('remove: the active desk is 2 of 3 after the custom desk', () => manager.get_active_workspace_index() === 1 &&
+            pill._numbers.every(number => number.text === '2') && pill.accessible_name === 'Desktop 2, desktop 2 of 3' &&
+            arrowName(pill._previous) === 'Switch to Notes' && arrowName(pill._next) === 'Switch to Desktop 3' &&
+            desks.getName(0) === 'Notes' && settled(bar));
+        await collapsed(bar, 'renumbering');
+
+        // Sixteen desks: two digits fit, there is no seventeenth, and the arrows end at 1 and 16.
+        wm.set_strv('workspace-names', []);
+        // The pill is sized for two digits from the start: nothing moves from desk 9 to desk 10 (Large Text).
+        await setDesks(9, 8);
+        await until('9 desks: the pill shows 9', () => pill._numbers.every(number => number.text === '9') && settled(bar));
+        await collapsed(bar, '9 desks');
+        const nine = [...size(pill), slotLength(bar)].join();
+        await setDesks(10, 9);
+        await until('10 desks: the pill shows 10', () => pill._numbers.every(number => number.text === '10') && settled(bar));
+        await collapsed(bar, '10 desks');
+        expect('the pill and its slot keep their size from desk 9 to desk 10', [...size(pill), slotLength(bar)].join() === nine &&
+            numberFits(pill, pill._restFace), {nine, ten: [...size(pill), slotLength(bar)].join(), metrics: pill._metrics});
+        await setDesks(16, 15);
+        await until('16 desks: the pill shows 16', () => pill._numbers.every(number => number.text === '16') &&
+            pill.accessible_name === 'Desktop 16, desktop 16 of 16' && settled(bar));
+        await collapsed(bar, '16 desks');
+        expect('16 desks: the same size as with 9', [...size(pill), slotLength(bar)].join() === nine,
+            {nine, sixteen: [...size(pill), slotLength(bar)].join()});
+        expect('16 desks: the number fits the collapsed pill', numberFits(pill, pill._restFace) &&
+            size(pill).join() === [pill._metrics.pill * scale, pill._metrics.thickness * scale].join() &&
+            slotLength(bar) === pill._metrics.collapsedSlot * scale && (textScale !== 1 || pill._metrics.pill === 68),
+        {size: size(pill), metrics: pill._metrics, face: allocatedBounds(pill._restFace),
+            numbers: pill._numbers.map(allocatedBounds)});
+        expect('16 desks: there is no seventeenth', !desks.canAddDesk && desks.addDesk() === null &&
+            manager.n_workspaces === 16, {count: manager.n_workspaces});
+        await capture('desk-pill-collapsed-16-dark', bar);
+        await expand(bar, '16 desks');
+        expect('16 desks: the number fits the middle segment', numberFits(pill, pill._activeFace) &&
+            size(pill._activeFace)[0] === pill._metrics.pill * scale,
+        {face: allocatedBounds(pill._activeFace), numbers: pill._numbers.map(allocatedBounds)});
+        expect('16 desks: the next arrow is inert at 38 %, the previous one is not', arrowName(pill._next) === null &&
+            arrowInk(pill._next) === inert && arrowName(pill._previous) === 'Switch to Desktop 15' &&
+            arrowInk(pill._previous) === 255, {next: arrowName(pill._next), previous: arrowName(pill._previous)});
+        await capture('desk-pill-expanded-16-dark', bar);
+        await move(...center(pill._next));
+        await until('16 desks: pointer on the next arrow keeps the pill open', () => pill.hover && pill.expanded && !pill.sliding);
+        await click();
+        await wait(300);
+        expect('16 desks: the inert next arrow does nothing', manager.get_active_workspace_index() === 15 &&
+            manager.n_workspaces === 16 && !label().menuOpen && !pill._next.get_first_child().hover);
+        await away();
+        await collapsed(bar, '16 desks after the inert arrow');
+        manager.get_workspace_by_index(0).activate(global.get_current_time());
+        await until('16 desks: on desk 1 the previous arrow is the inert one', () =>
+            manager.get_active_workspace_index() === 0 && desksSettled() && pill._numbers.every(number => number.text === '1') &&
+            pill.accessible_name === 'Desktop 1, desktop 1 of 16' && arrowName(pill._previous) === null &&
+            arrowInk(pill._previous) === inert && arrowName(pill._next) === 'Switch to Desktop 2' &&
+            arrowInk(pill._next) === 255 && settled(bar));
+        await setDesks(4, 1);
+        await collapsed(bar, 'back to four desks');
+
+        // Placement, cycled live. The pill fades out before its gap closes; coming back the gap leads.
+        const atRest = () => pill.shown && bar.deskSlot.visible && bar.deskSlot.opacity === 255 && pill.scale_x === 1 &&
+            pill.scale_y === 1 && slotLength(bar) === pill._metrics.collapsedSlot * scale &&
+            pill._numbers.every(number => number.text === '2') && settled(bar) && !activities.visible && !label()?._panel.mapped;
+        for (const round of [1, 2]) {
+            let gone = null;
+            const leaving = await sampled(bar, async () => {
+                settings.set_string('desk-switcher-placement', 'top-bar');
+                await until(`placement ${round}: the pill is gone while its gap is still open`, () => !pill.shown &&
+                    pill._presence === 0 && pill._appear > 0 && bar.deskSlot.visible && slotLength(bar) > 0);
+                const [x, y] = center(bar.deskSlot);
+                gone = {picked: global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y) === pill,
+                    focusable: pill.can_focus, x, y};
+                await until(`placement ${round}: top-bar hides the pill and shows the label`, () => !pill.shown &&
+                    !bar.deskSlot.visible && settled(bar) && label()?._panel.mapped && !activities.visible);
+            });
+            expect(`placement ${round}: an invisible pill takes no press and no key focus`, !gone.picked && !gone.focusable, gone);
+            expect(`placement ${round}: the pill is gone before its gap has half closed`, leaving.length > 2 &&
+                leaving.every(([gap, presence]) => gap > 0.5 || presence === 0) &&
+                leaving.some(([gap, presence]) => gap > 0 && presence === 0), {samples: leaving.slice(0, 40)});
+            settings.set_string('desk-switcher-placement', 'gnome');
+            await until(`placement ${round}: gnome shows Activities, no pill, no label`, () => !pill.shown &&
+                !bar.deskSlot.visible && activities.visible && !label()?._panel.mapped);
+            const arriving = await sampled(bar, async () => {
+                settings.set_string('desk-switcher-placement', 'taskbar');
+                await until(`placement ${round}: taskbar brings the pill back at rest`, atRest);
+            });
+            expect(`placement ${round}: the gap opens before the pill grows into it`, arriving.length > 2 &&
+                arriving.every(([gap, presence]) => presence === 0 || gap > 0.3) &&
+                arriving.some(([gap, presence]) => gap > 0 && gap < 1 && presence < 1), {samples: arriving.slice(0, 40)});
+            await collapsed(bar, `placement ${round}`);
+        }
+        // An invisible pill gives up what it held. Focused (so expanded) when it leaves: once it is gone,
+        // with its gap still open, key focus is on another taskbar item, and a press in the empty slot
+        // goes to an item too (on a centered rail the slot starts the group, so the first app's zone
+        // has to reach through it), never to the pill or to the bar behind it.
+        const leaves = async name => {
+            pill.grab_key_focus();
+            await until(`${name}: key focus expands the pill before it leaves`, () => pill.has_key_focus() && pill.expanded &&
+                pill.progress === 1 && settled(bar));
+            settings.set_string('desk-switcher-placement', 'top-bar');
+            const open = await poll(() => !pill.shown && pill._presence === 0 && pill._appear > 0 && bar.deskSlot.mapped &&
+                slotLength(bar) > 0, 3000, 5);
+            const focus = global.stage.key_focus;
+            const [x, y] = center(bar.deskSlot);
+            const target = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
+            const item = actor => !!actor && bar.contains(actor) && !bar.deskSlot.contains(actor);
+            const detail = {open, x, y, focus: `${focus}`, target: `${target}`, gap: pill._appear, slot: slotLength(bar)};
+            expect(`${name}: a pill that left holds no key focus while its empty slot is still mapped`,
+                open && !pill.has_key_focus() && !(focus && pill.contains(focus)), detail);
+            expect(`${name}: its key focus went to another taskbar item, or the bar`, open && item(focus), detail);
+            expect(`${name}: a press in the empty slot goes to a taskbar item, not the pill or the bar behind it`,
+                open && item(target) && target !== bar, detail);
+            global.stage.set_key_focus(null);
+            await until(`${name}: the gap closes behind the pill`, () => !pill.shown && !bar.deskSlot.visible && settled(bar));
+            settings.set_string('desk-switcher-placement', 'taskbar');
+            await until(`${name}: the pill is back`, () => pill.shown && bar.deskSlot.visible &&
+                bar.deskSlot.opacity === 255 && pill.scale_x === 1 && settled(bar));
+            await collapsed(bar, `${name} after leaving focused`);
+        };
+        await leaves('placement');
+        // Back in the middle of leaving: both motions turn around from where they are. No snap
+        // to the end, no step back, and the slot never dips or overshoots on its way to rest.
+        const reversal = async (name, before = null, leaving = null) => {
+            await before?.();
+            const samples = await sampled(bar, async () => {
+                settings.set_string('desk-switcher-placement', 'top-bar');
+                leaving?.();
+                await until(`${name}: the gap is closing`, () => !pill.shown && !!pill._appearTimeline &&
+                    pill._appear > 0.05 && pill._appear < 0.95);
+                settings.set_string('desk-switcher-placement', 'taskbar');
+                await until(`${name}: back at rest`, atRest);
+                await paintFrame();
+            });
+            // The placement setting is applied in an idle. Start at the last frame painted while closing.
+            const turn = samples.findLastIndex(([, , , shown]) => !shown);
+            const frames = turn >= 0 ? samples.slice(turn) : [];
+            const [baseline, ...after] = frames;
+            expect(`${name}: the gap turns around where it is, without a snap or a step back`,
+                baseline?.[0] > 0 && after.filter(([gap]) => gap > 0 && gap < 1).length >= 2 &&
+                frames.every(([gap], i) => i === 0 || gap >= frames[i - 1][0] - 0.001) &&
+                after.at(-1)[0] === 1 && after.at(-1)[1] === 1, {turn, samples: (turn >= 0 ? frames : samples).slice(0, 40)});
+            const rest = pill._metrics.collapsedSlot * scale;
+            const slots = frames.map(([, , slot]) => slot);
+            const direction = Math.sign(rest - slots[0]);
+            expect(`${name}: from the turn the slot moves one way, toward its resting length, on every frame`,
+                slots.length > 1 && slots.at(-1) === rest && slots.every((slot, i) => i === 0 ||
+                    (direction === 0 ? slot === rest : (slot - slots[i - 1]) * direction >= 0)),
+                {turn, rest, slots: slots.slice(0, 40)});
+            await collapsed(bar, name);
+        };
+        await reversal('placement reversed');
+        // The same from the expanded pill: its track closes while the gap turns around.
+        await reversal('placement reversed from expanded', () => expand(bar, 'placement reversed from expanded'), () => {
+            // Leave at once, so the pill that comes back is not hovered again.
+            pointer.notify_absolute_motion(now(), layout.primaryMonitor.x + layout.primaryMonitor.width / 2,
+                layout.primaryMonitor.y + layout.primaryMonitor.height / 2);
+        });
+        await expand(bar, 'placement');
+        await move(...center(pill._next));
+        await until('placement: pointer on the next arrow', () => pill.hover && pill._pointed === 1 && pill.expanded && !pill.sliding);
+        await click();
+        await until('placement: the returned pill switches desks', () => manager.get_active_workspace_index() === 2 &&
+            desksSettled() && pill._numbers.every(number => number.text === '3'));
+        await away();
+        await collapsed(bar, 'placement after a switch');
+
+        // Side taskbars: the vertical pill on either edge, its menu beside the rail.
+        const sideBar = async edge => {
+            await setDesks(4, 0);
+            settings.set_string('taskbar-position', edge);
+            bar = await barAt(edge);
+            pill = bar.deskPill;
+            await collapsed(bar, edge);
+            const side = pill._metrics;
+            if (textScale === 1) {
+                expect(`${edge}: side metrics, pill 36 x 62 -> 36 x 150`, side.pill === 62 && side.thickness === 36 &&
+                    side.arrow === 44, {metrics: side});
+            }
+            expect(`${edge}: collapsed slot and pill`, slotLength(bar) === side.collapsedSlot * scale &&
+                size(pill).join() === [side.thickness * scale, side.pill * scale].join(), {slot: slotLength(bar), size: size(pill)});
+            expect(`${edge}: the pill is centered on the rail with the number under the glyph`, (() => {
+                const box = allocatedBounds(pill);
+                const rail = allocatedBounds(bar.deskSlot);
+                const [icon, number] = pill._restFace.get_last_child().get_children().map(allocatedBounds);
+                return near(box.x + box.width / 2, rail.x + rail.width / 2) && number.y >= icon.bottom - 1 &&
+                    numberFits(pill, pill._restFace);
+            })(), {pill: allocatedBounds(pill), slot: allocatedBounds(bar.deskSlot)});
+            await capture(`desk-pill-side-${edge}-dark`, bar);
+            if (shots) {
+                await scheme(bar, 'prefer-light');
+                await capture(`desk-pill-side-${edge}-light`, bar);
+                await scheme(bar, 'prefer-dark');
+                await collapsed(bar, `${edge} dark again`);
+            }
+            const railCenter = center(pill._restFace)[0];
+            await expand(bar, edge);
+            expect(`${edge}: expanded slot and pill, arrows above and below the middle segment`,
+                slotLength(bar) === side.expandedSlot * scale &&
+                size(pill).join() === [side.thickness * scale, (side.pill + 2 * side.arrow) * scale].join() &&
+                allocatedBounds(pill._previous).bottom <= allocatedBounds(pill._activeFace).y + 1 &&
+                allocatedBounds(pill._next).y >= allocatedBounds(pill._activeFace).bottom - 1 &&
+                near(center(pill._activeFace)[0], railCenter), {slot: slotLength(bar), size: size(pill)});
+            expect(`${edge}: on desk 1 the up arrow is inert at 38 %`, arrowName(pill._previous) === null &&
+                arrowInk(pill._previous) === inert && arrowName(pill._next) === 'Switch to Desktop 2' &&
+                arrowInk(pill._next) === 255, {previous: arrowName(pill._previous), next: arrowName(pill._next)});
+            await capture(`desk-pill-side-${edge}-expanded-dark`, bar);
+            await move(...center(pill._previous));
+            await until(`${edge}: pointer on the up arrow keeps the pill open`, () => pill.hover && pill.expanded && !pill.sliding);
+            await click();
+            await wait(300);
+            expect(`${edge}: the inert up arrow does nothing`, manager.get_active_workspace_index() === 0 &&
+                !label().menuOpen && !pill._previous.get_first_child().hover);
+
+            // The menu opens beside the rail, toward the screen: its arrow side is the bar's edge.
+            await move(...center(pill._activeFace));
+            await until(`${edge}: pointer on the middle segment`, () => pill.hover && pill._pointed === 0 && pill.expanded &&
+                !pill.sliding);
+            await click();
+            await until(`${edge}: the middle segment opens the desk menu and its reveal finishes`, menuSettled);
+            await paintFrame();
+            await menuPainted(edge, async () => {
+                expect(`${edge}: the menu is beside the pill on the screen side and level with it`, (() => {
+                    const menu = allocatedBounds(pointerBox());
+                    const box = allocatedBounds(pill);
+                    const y = box.y + box.height / 2;
+                    // The stock open slide and the menu's place both follow the arrow side; a flipped one fails here.
+                    return pointerBox()._arrowSide === (edge === 'left' ? St.Side.LEFT : St.Side.RIGHT) &&
+                        (edge === 'left' ? menu.x >= box.right - 1 : menu.right <= box.x + 1) && menu.y <= y && y <= menu.bottom;
+                })(), {arrowSide: pointerBox()._arrowSide, menu: allocatedBounds(pointerBox()), pill: allocatedBounds(pill),
+                    rail: allocatedBounds(bar)});
+                expect(`${edge}: the pill stays expanded and checked under its menu`, pill.expanded && pill.progress === 1 &&
+                    pill.has_style_pseudo_class('checked'));
+                if (shots)
+                    await shot(`desk-pill-side-${edge}-menu-dark`, pointerBox(), 96);
+                await tapKey(Clutter.KEY_Escape);
+                await until(`${edge}: Escape closes the desk menu`, () => !label().menuOpen && Main.modalCount === 0 &&
+                    !pill.has_style_pseudo_class('checked'));
+            });
+            await away();
+            await collapsed(bar, `${edge} after the menu`);
+            await leaves(edge);
+
+            await expand(bar, `${edge} switch`);
+            await move(...center(pill._next));
+            await until(`${edge}: pointer on the down arrow`, () => pill.hover && pill._pointed === 1 && pill.expanded &&
+                !pill.sliding);
+            await click();
+            await until(`${edge}: the down arrow switches to desk 2`, () => manager.get_active_workspace_index() === 1 &&
+                desksSettled() && pill._numbers[0].text === '2');
+            await away();
+            await collapsed(bar, `${edge} after the switch`);
+
+            // Two digits in the 36 px rail pill.
+            await setDesks(16, 15);
+            await until(`${edge}: the pill shows 16`, () => pill._numbers.every(number => number.text === '16') && settled(bar));
+            await collapsed(bar, `${edge} with 16 desks`);
+            expect(`${edge}: 16 fits the collapsed pill and leaves its size alone`, numberFits(pill, pill._restFace) &&
+                size(pill).join() === [pill._metrics.thickness * scale, pill._metrics.pill * scale].join() &&
+                (textScale !== 1 || pill._metrics.pill === 62),
+            {size: size(pill), metrics: pill._metrics, face: allocatedBounds(pill._restFace),
+                numbers: pill._numbers.map(allocatedBounds)});
+            await capture(`desk-pill-side-${edge}-16-dark`, bar);
+            await expand(bar, `${edge} with 16 desks`);
+            expect(`${edge}: 16 fits the middle segment and the down arrow is inert`, numberFits(pill, pill._activeFace) &&
+                arrowName(pill._next) === null && arrowInk(pill._next) === inert &&
+                arrowName(pill._previous) === 'Switch to Desktop 15',
+            {face: allocatedBounds(pill._activeFace), numbers: pill._numbers.map(allocatedBounds)});
+            await away();
+            await collapsed(bar, `${edge} after 16 desks`);
+        };
+        await sideBar('left');
+        await sideBar('right');
+        await setDesks(4, 0);
+        await collapsed(bar, 'four desks on the side');
+
+        if (shots) {
+            settings.set_string('taskbar-position', 'bottom');
+            bar = await barAt('bottom');
+            pill = bar.deskPill;
+            await scheme(bar, 'prefer-light');
+            await collapsed(bar, 'light');
+            await capture('desk-pill-collapsed-light', bar);
+            await expand(bar, 'light');
+            await capture('desk-pill-expanded-light', bar);
+            await away();
+            await collapsed(bar, 'light after hover');
+        }
+
+        // Disable while the pill is leaving its hover (the two-frame delay, then the slide): nothing may be left behind.
+        await expand(bar, 'disable');
+        pointer.notify_absolute_motion(now(), layout.primaryMonitor.x + layout.primaryMonitor.width / 2,
+            layout.primaryMonitor.y + layout.primaryMonitor.height / 2);
+        // Not before the collapse timeline is under way, with most of it still to run.
+        await until('disable: the collapse is running', () => !pill.hover && !pill.expanded && !!pill._timeline &&
+            pill.progress > 0.3 && pill.progress < 1);
+        const retired = feature;
+        const pills = retired._bars.map(item => item.deskPill);
+        expect('the collapse timeline is active at disable', !!pill._timeline && pill.progress > 0 && pill.progress < 1,
+            {timeline: !!pill._timeline, progress: pill.progress});
+        settings.set_boolean('taskbar-enabled', false);
+        await featureReady(ext);
+        await until('taskbar off: feature gone and the desk label falls back to the top bar', () =>
+            !extension._features.get('taskbar') && label()?._panel.mapped);
+        expect('no source left after disable', retired._deskPillIdle === 0 && pills.every(item => item._stopped &&
+            !item._timeline && !item._appearTimeline && !item._presenceTimeline &&
+            ['_dwellId', '_collapseId', '_touchId', '_snapId', '_menuId'].every(name => item[name] === 0) &&
+            item._menuWatch === null), {pills: pills.map(item => ({stopped: item._stopped, timeline: !!item._timeline,
+            appear: !!item._appearTimeline, presence: !!item._presenceTimeline, dwell: item._dwellId, collapse: item._collapseId, touch: item._touchId,
+            snap: item._snapId, menu: item._menuId}))});
+        feature = null;
+    } finally {
+        if (pressed)
+            pointer.notify_button(now(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+        label()?._panel?.menu.close({animate: false});
+        extension._features.get('taskbar')?.closeMenus();
+        for (const child of children)
+            child.force_exit();
+        await poll(() => !global.display.list_all_windows().some(window =>
+            children.some(child => Number(child.get_identifier()) === window.get_pid())), 3000, 20);
+        await motionPreferenceSettled(ext);
+        // Desk count first: restoring dynamic workspaces with the fixture's four would keep them.
+        const count = saved.find(([object, key]) => object === wm && key === 'num-workspaces')[2]?.unpack() ?? null;
+        if (count !== null) {
+            wm.set_int('num-workspaces', count);
+            await poll(() => manager.n_workspaces === count, 3000, 10);
+        }
+        for (const [object, key, value] of saved) {
+            if (value)
+                object.set_value(key, value);
+            else
+                object.reset(key);
+        }
+        manager.get_workspace_by_index(Math.min(savedDesk, manager.n_workspaces - 1))?.activate(global.get_current_time());
+        if (desktopFile.query_exists(null))
+            desktopFile.delete(null);
+        await featureReady(ext);
+        await restoreScale?.();
+        await dynamicColor()?.whenIdle();
+        await motionPreferenceSettled(ext);
+        pointer.notify_absolute_motion(now(), ...savedPointer);
+        await paintFrame();
+        pointer.run_dispose();
+    }
+    // Not St's own one-frame St.Icon texture swap on the monitor scale restore above (see shellErrorsMatching).
+    const errors = shellErrorsMatching(logOffset, /JS ERROR|CRITICAL|-nan|"nan"|Can't update stage views/);
+    check(`${step}: no new runtime errors`, errors.length === 0, errors.join('\n'));
+}

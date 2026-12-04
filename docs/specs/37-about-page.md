@@ -303,3 +303,11 @@ a version name, a git tag (Claude adds it after the merge; not part of this comm
   yellow-green hue range no longer paint light windows, the taskbar and other light surfaces bright yellow). The `Beta` pills stay.
 - Git tag `v1.0-beta4.2.2` on the stable commit that carries this change; GitHub release "Andromeda 1.0 Beta 4.2.2".
 - **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 4.2.2`.
+
+## *Rev 18* 1.0 Beta 5 (user request 2026-12-03)
+
+- **metadata.json:** `"version": 16`, `"version-name": "1.0 Beta 5"`: 05 Rev 6 + 7 (Googlebook 24 dp top bar edge padding
+  restored), 103 Rev 2 (Dictate from Drop-in), 108 (taskbar desk switcher pill, Desktop N names, 28-char cap, placement
+  setting), 12 Rev 64 (Overview Clear all removed), probe follow-ups. The `Beta` pills stay.
+- Git tag `v1.0-beta5` on the stable commit that carries this change; GitHub release "Andromeda 1.0 Beta 5".
+- **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 5`.

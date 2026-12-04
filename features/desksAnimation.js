@@ -12,6 +12,16 @@ import {DECELERATE, SWITCH_TIME} from './workspaceWall.js';
 
 const loggedMissing = new Set();
 
+// Where a replaced switch continues from. Desks added or removed since the remembered frame
+// move that place with its desk, and it stays inside the strip: past the last desk there is no
+// workspace, and stock's progress -> adjustment binding sets NaN on every frame up there.
+function resumedProgress(position, start, points) {
+    if (!position)
+        return start;
+    const progress = position.progress + (start - position.anchor);
+    return Number.isFinite(progress) ? Math.max(Math.min(...points), Math.min(Math.max(...points), progress)) : start;
+}
+
 export class DesksAnimation {
     constructor() {
         this._run = null;
@@ -125,7 +135,7 @@ export class DesksAnimation {
         const run = this._run = {data, onComplete, to: toWorkspace};
         for (const group of groups) {
             const position = resume?.from === fromWorkspace ? resume.monitors.get(group.index) : null;
-            group.progress = position?.progress ?? group.getWorkspaceProgress(fromWorkspace);
+            group.progress = resumedProgress(position, group.getWorkspaceProgress(fromWorkspace), group.getSnapPoints());
             // Keep any unfinished WorkspaceWall carry alongside the desk motion.
             if (position?.offset) {
                 const container = group._container;
@@ -164,8 +174,10 @@ export class DesksAnimation {
         this._resume = {from: run.to,
             movingWindow: this._controller.movingWindow,
             movingWorkspace: this._controller.movingWindow?.get_workspace(),
-            monitors: new Map(run.data.monitors.map(group => [group.index,
-                {progress: group.progress, offset: group._container.translation_x}]))};
+            // The anchor is the place of the desk the next switch starts from.
+            monitors: new Map(run.data.monitors.map(group => [group.index, {progress: group.progress,
+                anchor: group._workspaceGroups?.some(g => g.workspace === run.to) ? group.getWorkspaceProgress(run.to) : NaN,
+                offset: group._container.translation_x}]))};
         this._resumeIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             this._resumeIdle = 0;
             this._resume = null;

@@ -1770,7 +1770,7 @@ straight into the same half state.
    converted to the card's work-area coordinates (`(stageRect - cardOrigin) / scale`); otherwise the
    normal bounds. Slots may land outside the card box. The thumbnail scale cap stays the card scale.
 3. **Hidden for the session** (that monitor only): card chrome and background, neighbor peeks, the
-   thumbnail strip, Clear all / New desk pills, at opacity 0 and hidden from pick (`queue_relayout()`
+   thumbnail strip and New desk pill, at opacity 0 and hidden from pick (`queue_relayout()`
    when pickability changes, AGENTS.md). Taskbar, top bar, blur and scrim are unchanged and stay
    full-monitor.
 4. **The snapped window** is a 1:1 `Clutter.Clone` of its window actor at `get_buffer_rect()`, following
@@ -2409,3 +2409,30 @@ over 380 ms at exact 16.67 ms steps. One 60 Hz frame of that curve moves up to 0
   `stepLimit`, `maxJump`, frames. A skipped frame is a 2-period step (33 ms); a fixed progress
   bound would only see one on the curve's steep first ~60 ms and needs retuning on any retime.
 - If a lane shows 20-25 ms steps without a skipped frame, raise the factor to 1.75 (29 ms).
+
+## *Rev 64* Clear all removed (user request 2026-12-03)
+
+Googlebook's December 2026 update "Removed the Clear All button and the two-finger vertical trackpad
+swipe-to-dismiss desk gesture in Overview" to prevent accidentally closing workspaces
+(support.google.com/googlebook?p=release_notes). User: "Yes lets remove the clear all button."
+Andromeda has no swipe-to-dismiss desk gesture, so only Clear all goes.
+
+- **Removed:** Rev 47 §2–§3 (`chrome.clearAll`, `DesksFeature.clearAll()` and its pending state,
+  the "Clear all" pill and its CSS, its accessible name, its Tab stop) and every Clear all part of
+  Rev 48 (the hidden button behind desk 1, the reveal distance `R`, the 1:1 pull before the rubber
+  band, the Clear all stop and its release/leave rules, the pull opacity, mouse/keyboard reach to the
+  stop, `workspaceWall.js`'s Clear all state). Any later rev text that only exists for Clear all goes with it.
+- **The left end is the plain wall again:** swiping past desk 1 rubber-bands straight away, as before
+  Rev 48, with the same `_rubberBand(stretch, EDGE_PADDING_RATIO)`, friction, padding and the 300 ms
+  spring back. A scroll wheel notch toward the start and `Ctrl+Alt+Left` on desk 1 do what they do at the
+  right end without a New desk: the edge bump, nothing more. RTL mirrored. A plain `Left` is no longer
+  caught by the overview (that capture was Rev 48's keyboard reach to the Clear all stop): it is stock St
+  focus navigation again and never bumps. A bump cancels any pending deferred spring-back from an
+  interrupted swipe.
+- **Kept:** each card's × close exactly as today (removes that one desk via `removeDesk()`), New desk
+  and its Rev 47 §1 / Rev 48 fade-in, desk creation, the edge bump and the wallpaper parallax.
+- **Checks:** remove `tools/desks-clear-all-test.js`; replace the `desksClearAll` probe step with `desksLeftWall` (same
+  coverage.json area `desks-clear` and probe_plan.py OVERVIEW_ONLY slot); unit tests assert no `clearAll` member on the feature, no
+  `-clear-all` actor in the overview chrome and that plain arrows propagate; the probe swipes past desk 1 on a 3-desk overview and checks
+  the strip springs back to desk 1, no window closed, desk count unchanged.
+- Rev 51 item 3 (the half-screen split overview hides "Clear all / New desk pills") now hides only the New desk pill.

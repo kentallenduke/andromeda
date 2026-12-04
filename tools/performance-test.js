@@ -92,6 +92,7 @@ const loaderSource = extensionSource.replace(/^import[\s\S]*?;\n/gmu, '')
         'let runtimeError = null;\nlet greeterCoverModule = {createGreeterCover};\n' +
         'let runtime = {DesktopStartup, wallpaperBlur, SessionCleanup, sessionExit, ' +
         'PowerSaverWatch, PowerSaverAnimations, WindowMenuAnchor, UnifiedMenus, batteryModel, clearBlurSurfaces, clearWallpaperCache, ' +
+        'PanelEdges: DesktopStartup, ' +
         'createGreeterCover, restoreDesksSettings, syncFilesComputer, trackHiddenPlayerWindows() {}, untrackHiddenPlayerWindows() {}, ' +
         'setAppColorIconSessionCheck() {}, trackStockSlideshow: () => () => {}, ' +
         'queueStockAppColorIcons: async () => {}, reloadAppColorIcons, IconThemeReload, removeReloadIconTheme};\n')
@@ -181,6 +182,7 @@ const quickSettingsReadyPromise = gdm.extension.featureReady('quick-settings').t
 const allReady = gdm.extension.featureReady();
 await wait(0);
 assert(!gdm.errors.length, `GDM runtime initialization failed: ${gdm.errors.map(error => error.message).join(', ')}`);
+assert(gdm.extension._panelEdges, 'GDM enables the shared panel edges');
 assert(!gdm.appLifecycle.length, 'GDM must never manage the app animation preference');
 assert(!quickSettingsReady, 'readiness must wait for cold imports');
 assert(gdm.requests.length === gdmModuleCount && gdm.requests.every(request =>
@@ -203,6 +205,7 @@ assert(gdm.themeHandlers.size === 1 && gdm.iconReloads.length === 1 && gdm.iconR
     'an icon theme change reloads the St.Icons that show the tinted app icons');
 gdm.main.extensionManager.lookup = () => ({state: 7, enabled: false});
 gdm.extension.disable();
+assert(!gdm.extension._panelEdges, 'GDM disables the shared panel edges');
 assert(!gdm.themeHandlers.size, 'disable stops following icon theme changes');
 assert(gdm.enabled.length + 1 === gdm.disabled.length && gdm.disabled.at(-1) === 'battery-model',
     'every loaded GDM feature and the shared battery model must disable');

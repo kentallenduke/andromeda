@@ -34,6 +34,7 @@ async function loadRuntime() {
         import('./lib/appColorIcons.js'),
         import('./lib/appColors.js'),
         import('./lib/shellIconTheme.js'),
+        import('./lib/panelEdges.js'),
     ]);
     return Object.assign({}, ...modules);
 }
@@ -490,6 +491,8 @@ export default class Andromeda extends Extension {
         runtime.trackHiddenPlayerWindows(this);
         soundThemeWrapper.enable(this._settings, this._soundSettings,
             {followDefault: Main.sessionMode.currentMode === 'gdm'});
+        this._panelEdges = new runtime.PanelEdges();
+        this._panelEdges.enable();
         this._desktopStartup = new DesktopStartup();
         this._desktopStartup.enable();
         this._unifiedMenus = new runtime.UnifiedMenus(this);
@@ -573,7 +576,7 @@ export default class Andromeda extends Extension {
     _featureKey(name) {
         return ['login-screen', 'desktop', 'window-menu', 'focus', 'alert-sounds', 'sound-theme', 'dark-theme',
             'keep-display-on', 'session-restore', 'eject-help', 'app-uninstall', 'redundant-apps', 'updater',
-            'screen-keyboard', 'hot-corners'].includes(name) ? null
+            'screen-keyboard', 'hot-corners', 'desk-label'].includes(name) ? null
             : name === 'screen-capture' ? 'screen-capture-redesign'
             : name === 'window-tiling' ? 'window-tiling-quarters'
             : name === 'wallpaper-parallax' ? 'wallpaper-parallax'
@@ -835,6 +838,8 @@ export default class Andromeda extends Extension {
         soundThemeWrapper.disable();
         this._unifiedMenus?.disable();
         this._unifiedMenus = null;
+        this._panelEdges?.disable();
+        this._panelEdges = null;
         if (this._runtimeEnabled) {
             runtime.batteryModel.disable();
             runtime.sessionExit.disable(this.disablingExtension);

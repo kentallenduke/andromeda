@@ -15,6 +15,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {getClipboardEntries} from './clipboard.js';
+import {dictationAvailable, dictationContext, dictationShortcutLabel, startDictation} from './rambler.js';
 import {bindCardScrollbar} from '../lib/cardScrollbar.js';
 import {addDeviceHairline} from '../lib/hairline.js';
 import {insertText, pressKey} from '../lib/insertText.js';
@@ -228,6 +229,7 @@ export class QuickInsertFeature {
             return;
         this._destroyPopup();
         this._window = global.display.focus_window;
+        this._dictation = dictationAvailable() ? dictationContext(this._window) : null;
         this._providers = this._sourceCache.providers;
         this._providerResults = new Map();
         this._pendingProviders = new Set();
@@ -1209,12 +1211,22 @@ export class QuickInsertFeature {
                 const items = [...new Map(matches.map(item => [item.e, item])).values()].slice(0, 7);
                 this._characterRows(items, 'emoji');
             }
+            const actions = [];
+            if (this._dictation) {
+                const shortcut = dictationShortcutLabel();
+                actions.push(this._row('Dictate', '', () => {
+                    if (this._entry.get_text() || this._category !== 'all')
+                        return;
+                    const context = this._dictation;
+                    this.close(true, () => startDictation(context));
+                }, {icon: 'audio-input-microphone-symbolic', end: shortcut ? `Hold ${shortcut}` : ''}));
+            }
             const caps = this._seat.get_keymap().get_caps_lock_state();
-            const button = this._row(`Turn ${caps ? 'off' : 'on'} Caps Lock`, '',
+            actions.push(this._row(`Turn ${caps ? 'off' : 'on'} Caps Lock`, '',
                 () => this.close(true, () => pressKey(this._keyboard, Clutter.KEY_Caps_Lock)),
                 {gicon: new Gio.FileIcon({file: Gio.File.new_for_path(`${this._extension.path}/icons/caps-lock-symbolic.svg`)}),
-                    end: 'Super+Alt'});
-            this._groupRows([button]);
+                    end: 'Super+Alt'}));
+            this._groupRows(actions);
         } else {
             if ((all || this._category === 'math') && query) {
                 const result = calculate(this._entry.get_text().trim());
@@ -1462,6 +1474,7 @@ export class QuickInsertFeature {
     }
 
     _destroyPopup() {
+        this._dictation = null;
         this._root?.disconnectObject(this);
         this._hideTabTooltip();
         if (this._moreMenu) {

@@ -235,3 +235,60 @@ top-bar and secondary-bar `.clock` uses `border-top-width: 0 !important; border-
 sets only colors (`color`, `background-color`, `box-shadow: none`), with no border or margin
 declarations. The closed, hover and focus looks are unchanged: their inset box-shadows already
 painted inside the 24 dp border box, which is now the whole allocation.
+
+## Rev 6: Googlebook top bar side padding restored (user request 2026-12-03)
+
+"Restore the googlebook padding for the top bar on the left and right side." Rev 3 comes back as
+written above (commit 40543380, reverted by c0491b54): `git revert c0491b54`, then the changes below
+for code that landed after 11-12. The desktop reference uses **24 dp** at each outer edge and
+6 dp of leading spacing for the system icons.
+
+- **Main bar, every mode:** scope the 24 px outer padding of `#panelLeft` and `#panelRight` to
+  `.andromeda-runtime #panel`. `lib/panelEdges.js` makes each gap open the edge button's menu over
+  the full bar height, including the corners. The pills keep their padding-only position and size.
+  In RTL, the groups and their outer padding swap physical sides.
+- **Side taskbar (spec 38 Rev 3) on the primary:** `Taskbar._syncPanelInset()` sets an inline
+  `padding-<side>` on `Main.panel` and the edge box, which beats the CSS 24 px. The inline value
+  becomes `bar._restingRect.width / scale + 24` px, so the clock (or status area) sits 24 dp from the
+  bar's inner edge as it does from the screen edge without a side bar. The PanelEdges strip still
+  runs from the monitor edge to the edge button. Spec 38 Rev 9 places the rail above the top bar,
+  so its launcher owns the corner over the rail. The exposed 24 px gap opens the adjacent menu
+  up to the inner edge of the rail. Check bar width plus 24 px in the spec 38 probe.
+- **Secondary top bar (spec 84):** same look on every monitor. The bar's left and right content get
+  a 24 px outer inset in CSS (`.andromeda-secondary-bar`), and `syncTaskbarInsets()` uses the same
+  `width / scale + 24` rule on a side-bar side. The gaps there open the clock / status pill's action
+  like the main bar's (the bar is ours: extend the edge buttons' reactive area through the gap with
+  an unpainted child or the bar's own allocation; their hover pills don't grow).
+- **Hot corners (spec 26 Rev 4, restored 12-02):** `features/hotCorners.js` is pressure barriers
+  only, no reactive actor, so the strip at (0,0) still gets the click. Corner ripple and overview
+  toggle on pressure stay as they are; a click after arrival must still open the calendar / QS.
+- **Unchanged:** clock pill padding 10 px, right buttons' 12 px hpadding, spec 96's 6 px icon
+  gaps, panel height, lock/login bar content.
+
+**QS status icon spacing check (same request):** Googlebook's QS chip spaces its icons
+`status_bar_composable_icon_spacing` = **6sp** box to box; the desktop icons are tight-cropped
+(`status_bar_composable_icon_height` 14sp, Wi-Fi 13sp, VPN 9sp; only hotspot, work profile and
+Do Not Disturb use the 16sp box with embedded padding), so the visible gap is ~6 sp. Spec 96's
+6 px ink-to-ink gap matches: no change. Chip content padding is 6 dp horizontal, chip internal
+spacing 6 dp. Only difference: sp grows with font scale and the 6 px gap doesn't with Large Text.
+
+**Probe:** the restored `topbarEdges` step goes into `tools/probe/coverage.json` (feature files
+`lib/panelEdges.js`, `features/clockPosition.js`, plus a secondary-bar lane with MONITOR2) and runs
+through `select.sh`. Asserts as in Rev 3, plus: with a left side bar, the clock pill's outer left
+edge = bar width + 24 dp (±1 stage px), and the gap's click opens the calendar; secondary bar outer
+edges 24 dp in; scales 1, 1.667, 2, and Large Text 1.25 (the inset stays 24, not text-scaled).
+
+## Rev 7: an empty left box has no edge item (spec 108 follow-up 2026-12-04)
+
+Since spec 108 the desk switcher defaults to the taskbar (`desk-switcher-placement` = `taskbar`; with the
+taskbar disabled it resolves to `top-bar`, `lib/desksSettings.js`), so with the taskbar on and clock-left off
+nothing is visible in the top bar's left box (Activities stays hidden). The left 24 dp gap
+then has no edge item: a click or tap there opens nothing, like any empty top bar area. `lib/panelEdges.js`
+already follows the Desk label as it leaves (`container` removed and hidden: `child-removed` +
+`notify::visible`) and returns (`child-added`), so no product change. With the effective placement
+`top-bar` the Rev 6 rule holds: the Desk label owns the left strip and the gap opens its menu.
+
+- **Probe (`topbarEdges`):** the Desk label checks set the placement and `taskbar-enabled` explicitly and
+  restore them: taskbar on + default placement + clock-left off → no `andromeda-panel-edge-hit-area` under the left gap and a click opens no
+  top bar menu; `top-bar` → the Desk label owns the strip, click and tap open its menu; back to `taskbar` →
+  the strip is released.

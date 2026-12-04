@@ -712,7 +712,7 @@ settings.slow_down_factor = 1;
     for (const [event, description] of closeEvents) {
         const d = drawer();
         const launcher = {checked: false};
-        const bar = {launcher, monitorIndex: 0, _monitor: {inFullscreen: false}, _hideAfter: 0,
+        const bar = {launcher, monitorIndex: 0, _monitor: {inFullscreen: false}, _hideAfter: 0, deskPill: {syncHold() {}},
             get_transformed_position: () => [0, 0], _overlapsWindow: () => true, _cancelHide() {},
             _setShown(shown) { this.visible = shown; }, syncVisibility};
         d._taskbar = bar.feature = {_bars: [bar], _extension: {_features: new Map()}, _tooltip: {}, _previews: {},

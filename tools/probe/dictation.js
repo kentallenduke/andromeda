@@ -13,18 +13,23 @@ export async function dictationProbe(ext, check, kind, {featureReady, log, motio
     const settings = ext.stateObj._settings;
     const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     const saved = {enabled: settings.get_value('rambler-enabled'), shortcut: settings.get_value('rambler-shortcut'),
+        readyNotified: settings.get_value('rambler-ready-notified'),
+        dropInEnabled: settings.get_value('quick-insert-enabled'),
         scheme: iface.get_value('color-scheme'), window: global.display.focus_window};
     const scale = Number(GLib.getenv('PROBE_SCALE') || 1);
     const textScale = Number(GLib.getenv('PROBE_TEXT_SCALE') || 1);
     const mode = GLib.getenv('PROBE_MODE');
     const noIm = kind === 'no-im';
+    const fromDropIn = kind.startsWith('drop-in');
     const transcript = GLib.getenv('ANDROMEDA_RAMBLER_FAKE');
     const keyboard = global.stage.context.get_backend().get_default_seat()
         .create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
     const pressed = new Set();
     const press = key => {
-        keyboard.notify_keyval(GLib.get_monotonic_time(), key, Clutter.KeyState.PRESSED);
+        const time = GLib.get_monotonic_time();
+        keyboard.notify_keyval(time, key, Clutter.KeyState.PRESSED);
         pressed.add(key);
+        return time;
     };
     const release = key => {
         if (!pressed.delete(key))
@@ -48,7 +53,7 @@ export async function dictationProbe(ext, check, kind, {featureReady, log, motio
             return {};
         }
     };
-    let feature, mixer, process, restoreScale, restoreClipboard, commits = 0;
+    let feature, dropIn, mixer, process, restoreScale, restoreClipboard, restorePointer, commits = 0;
     const input = Main.inputMethod;
     const ownCommit = Object.getOwnPropertyDescriptor(input, 'commit');
     const commit = input.commit;
@@ -61,6 +66,7 @@ export async function dictationProbe(ext, check, kind, {featureReady, log, motio
             (scale === 1 || Math.abs(restoreScale?.scale - scale) < 0.01) &&
             Math.abs(iface.get_double('text-scaling-factor') - textScale) < 0.01);
 
+        settings.set_boolean('rambler-ready-notified', true);
         settings.set_strv('rambler-shortcut', ['<Super>d']);
         settings.set_boolean('rambler-enabled', true);
         feature = await featureReady(ext, 'rambler');
@@ -98,13 +104,14 @@ export async function dictationProbe(ext, check, kind, {featureReady, log, motio
         };
 
         const pill = feature._pill;
+        const listening = () => pill.visible && pill.mapped && pill.has_style_pseudo_class('live') &&
+            feature._unredirect && global.stage.get_grab_actor() === pill && Main.actionMode === Shell.ActionMode.NONE;
+        const modalPopped = () => !feature._grab && Main.modalCount === 0 && Main.actionMode === Shell.ActionMode.NORMAL;
         const start = async () => {
             const started = GLib.get_monotonic_time();
             press(Clutter.KEY_Super_L);
             press(Clutter.KEY_d);
-            await until('listening owns the modal and is live', () => pill.visible && pill.mapped &&
-                pill.has_style_pseudo_class('live') && feature._unredirect &&
-                global.stage.get_grab_actor() === pill && Main.actionMode === Shell.ActionMode.NONE);
+            await until('listening owns the modal and is live', listening);
             return started;
         };
         const finishChord = () => {
@@ -166,6 +173,68 @@ export async function dictationProbe(ext, check, kind, {featureReady, log, motio
                     await until('GTK4 entry cleared before second hold', () => entry().empty);
                 }
             }
+        } else if (fromDropIn) {
+            settings.set_boolean('quick-insert-enabled', true);
+            dropIn = await featureReady(ext, 'quick-insert');
+            await until('GTK4 entry has IM focus before opening Drop-in', focused);
+            dropIn.open();
+            const dictateRow = () => dropIn._navigation?.flat().find(row => row.accessible_name === 'Dictate, Hold Super+D');
+            await until('Drop-in has the Dictate row', () => dictateRow()?.mapped && Main.modalCount === 1);
+            dictateRow().grab_key_focus();
+            await until('Dictate is selected', () => dropIn._selected === dictateRow());
+            press(Clutter.KEY_Return);
+            release(Clutter.KEY_Return);
+            await until('Drop-in closed and listening owns the modal', () =>
+                !dropIn._root && !dropIn._grab && Main.modalCount === 1 && listening());
+            check(`dictation ${kind}: saved the GTK4 IM context and shows the toggle subtitle`,
+                feature._session._context?.window === window && feature._session._context?.hadImFocus &&
+                pill.accessible_name === 'Listening. Enter to type · Esc cancels');
+            await wait(400);
+
+            let finishedAt;
+            if (kind === 'drop-in') {
+                finishedAt = press(Clutter.KEY_Return);
+                release(Clutter.KEY_Return);
+            } else {
+                const pointer = global.stage.context.get_backend().get_default_seat()
+                    .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+                const savedPointer = global.get_pointer().slice(0, 2);
+                const move = (x, y) => pointer.notify_absolute_motion(GLib.get_monotonic_time(), Math.round(x), Math.round(y));
+                restorePointer = () => move(...savedPointer);
+                await until('listening pill finished its entrance', () => pill.opacity === 255 &&
+                    pill.scale_x === 1 && pill.has_allocation());
+                const {origin, size} = pill.get_transformed_extents();
+                const monitor = Main.layoutManager.monitors[window.get_monitor()];
+                const [x, y] = kind === 'drop-in-click'
+                    ? [origin.x + size.width / 2, origin.y + size.height / 2]
+                    : [monitor.x + monitor.width / 2, monitor.y + monitor.height / 2];
+                move(x, y);
+                await paintFrame();
+                move(x, y);
+                await paintFrame();
+                finishedAt = GLib.get_monotonic_time();
+                pointer.notify_button(finishedAt, Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
+                pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+            }
+
+            if (kind === 'drop-in-outside') {
+                await until('outside click hides the pill and pops the modal', () =>
+                    !pill.visible && !feature._unredirect && modalPopped());
+                await wait(400);
+                check('dictation drop-in-outside: no text change', entry().empty && entry().changes === 0 && commits === 0);
+            } else {
+                let matchedAt;
+                await until('the entry receives the expected text with the modal popped', () => {
+                    const report = entry();
+                    matchedAt = report.matchedAt;
+                    return report.matches && matchedAt >= finishedAt && modalPopped();
+                });
+                const elapsed = (matchedAt - finishedAt) / 1000;
+                log(`dictation ${kind}: finish→text ${Math.round(elapsed)} ms`);
+                check(`dictation ${kind}: finish→text ≤ 500 ms`, elapsed <= 500);
+                await until('one IM commit and the pill fades', () =>
+                    commits === 1 && !pill.visible && !feature._unredirect);
+            }
         } else if (noIm) {
             const history = await featureReady(ext, 'clipboard');
             await history._pinsLoaded;
@@ -221,6 +290,7 @@ export async function dictationProbe(ext, check, kind, {featureReady, log, motio
         for (const key of pressed)
             release(key);
         feature?._session?.cancel();
+        dropIn?.close(false);
         if (feature)
             feature._mixer = mixer;
         if (ownCommit)
@@ -228,9 +298,12 @@ export async function dictationProbe(ext, check, kind, {featureReady, log, motio
         else
             delete input.commit;
         restoreClipboard?.();
+        restorePointer?.();
         process?.force_exit();
         settings.set_value('rambler-enabled', saved.enabled);
         settings.set_value('rambler-shortcut', saved.shortcut);
+        settings.set_value('rambler-ready-notified', saved.readyNotified);
+        settings.set_value('quick-insert-enabled', saved.dropInEnabled);
         iface.set_value('color-scheme', saved.scheme);
         saved.window?.activate(global.get_current_time());
         await restoreScale?.();

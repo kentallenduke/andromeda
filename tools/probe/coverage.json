@@ -107,6 +107,15 @@
       "scaled": true,
       "secs": {"panelArrival": 10}
     },
+    "topbar-edges": {
+      "globs": ["lib/panelEdges.js", "features/clockPosition.js", "features/deskLabel.js"],
+      "css": [],
+      "steps": ["topbarEdges", "topbarEdgesGdm"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"topbarEdges": 55, "topbarEdgesGdm": 40}
+    },
     "secondary-top-bar": {
       "globs": ["features/secondaryTopBar.js", "lib/topBars.js", "lib/popupAnchor.js", "lib/clockFormat.js",
         "lib/statusMirror.js", "features/clockPosition.js", "features/statusBarFeature.js",
@@ -119,7 +128,7 @@
       "modes": ["secondary-top-bar"],
       "needs": [],
       "scaled": true,
-      "secs": {"secondaryTopBar": 22}
+      "secs": {"secondaryTopBar": 28}
     },
     "secondary-desks": {
       "globs": ["features/secondaryTopBar.js", "features/deskLabel.js", "features/deskSwitcher.js",
@@ -196,6 +205,17 @@
       "needs": [],
       "scaled": true,
       "secs": {"taskbarDots": 7}
+    },
+    "taskbar-desk-pill": {
+      "globs": ["features/taskbar.js", "features/deskLabel.js", "features/desks.js", "features/dynamicColor.js",
+        "lib/deskPill.js", "lib/desksSettings.js", "lib/popupAnchor.js", "icons/desk-switcher-symbolic.svg",
+        "tools/desk-pill-test.js", "tools/probe/taskbarDeskPill.js", "docs/specs/108-taskbar-desk-pill.md"],
+      "css": ["andromeda-taskbar-desk-"],
+      "steps": ["taskbarDeskPill"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"taskbarDeskPill": 110}
     },
     "taskbar-icon-motion": {
       "globs": ["features/taskbar.js", "features/appDrawer.js", "features/phone.js", "features/phone/notifications.js",
@@ -679,7 +699,7 @@
       "css": ["andromeda-qi", "andromeda-quick-insert"],
       "steps": ["quickInsert"],
       "modes": [],
-      "needs": [],
+      "needs": ["dictationDropIn", "dictationDropInClick", "dictationDropInOutside"],
       "scaled": true,
       "secs": {"quickInsert": 25}
     },
@@ -688,11 +708,13 @@
         "andromeda-rambler.py", "rambler_cleanup.py", "tools/rambler-session-test.js", "tools/rambler-helper-test.py",
         "tools/probe/dictation*.js", "data/rambler-requirements.txt"],
       "css": ["andromeda-dictation"],
-      "steps": ["dictationHold", "dictationEscape", "dictationTap", "dictationNoIm"],
+      "steps": ["dictationHold", "dictationEscape", "dictationTap", "dictationNoIm",
+        "dictationDropIn", "dictationDropInClick", "dictationDropInOutside"],
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"dictationHold": 7, "dictationEscape": 3, "dictationTap": 5, "dictationNoIm": 5}
+      "secs": {"dictationHold": 7, "dictationEscape": 3, "dictationTap": 5, "dictationNoIm": 5,
+        "dictationDropIn": 7, "dictationDropInClick": 7, "dictationDropInOutside": 4}
     },
     "focus": {
       "globs": ["features/focus.js", "features/focus/panel.js", "tools/probe/focus.js"],
@@ -946,13 +968,13 @@
       "secs": {"overviewExitShift": 788}
     },
     "desks-clear": {
-      "globs": ["features/desksWindows.js"],
-      "css": ["andromeda-desks-clear"],
-      "steps": ["desksClearAll"],
+      "globs": ["features/desksWindows.js", "features/desks.js", "features/desksOverview.js", "features/workspaceWall.js"],
+      "css": [],
+      "steps": ["desksLeftWall"],
       "modes": ["desks"],
       "needs": [],
       "scaled": true,
-      "secs": {"desksClearAll": 25}
+      "secs": {"desksLeftWall": 25}
     },
     "desk-thumb": {
       "globs": [],

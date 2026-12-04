@@ -361,6 +361,15 @@
       <default>true</default>
       <summary>Show the current desk's name instead of GNOME's desk dots</summary>
     </key>
+    <key name="desk-switcher-placement" type="s">
+      <choices>
+        <choice value="taskbar"/>
+        <choice value="top-bar"/>
+        <choice value="gnome"/>
+      </choices>
+      <default>'taskbar'</default>
+      <summary>Where the desk switcher shows</summary>
+    </key>
     <key name="desk-switcher-enabled" type="b">
       <default>true</default>
       <summary>Show desk cards and names when switching workspaces</summary>
@@ -563,6 +572,10 @@
     <key name="rambler-shortcut" type="as">
       <default>['&lt;Super&gt;d']</default>
       <summary>Hold to dictate into the focused field</summary>
+    </key>
+    <key name="rambler-ready-notified" type="b">
+      <default>false</default>
+      <summary>Dictation ready notice shown</summary>
     </key>
     <key name="clipboard-show-icon" type="b">
       <default>true</default>

@@ -7,6 +7,7 @@ import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 
 import {io} from '../lib/appColors.js';
 import {captureRecords, launchRecords, validRecord} from '../lib/deskLauncher.js';
+import {defaultDeskName} from '../lib/desksSettings.js';
 import {sessionExit} from '../lib/sessionExit.js';
 import {isHiddenPlayerWindow, WindowParentWatch} from '../lib/hiddenWindows.js';
 import {wrapNotificationAddAction} from '../lib/notificationOverflow.js';
@@ -334,12 +335,12 @@ export class SessionRestoreFeature {
         const messages = [];
         if (overflow)
             messages.push(`${overflow} ${overflow === 1 ? 'window' : 'windows'} from desks past ${number} ` +
-                `${overflow === 1 ? 'is' : 'are'} on Desk ${number}.`);
+                `${overflow === 1 ? 'is' : 'are'} on Desktop ${number}.`);
         if (missing)
             messages.push(`${missing} ${missing === 1 ? 'app' : 'apps'} couldn't be opened.`);
         const notification = this._notify('Apps restored', messages.join('\n'));
         if (overflow) {
-            notification.addAction(`Show Desk ${number}`, () => {
+            notification.addAction(`Show ${defaultDeskName(number - 1)}`, () => {
                 global.workspace_manager.get_workspace_by_index(Math.min(number - 1,
                     global.workspace_manager.n_workspaces - 1))?.activate(global.get_current_time());
             });

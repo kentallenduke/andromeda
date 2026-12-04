@@ -214,3 +214,8 @@ cancel, names travel, the keyboard path and the overflow scroll stay.
 3b. Drag A slowly right: B slides into the gap as soon as A's center passes B's center, and back
    again when it returns. Holding still over B for 1 s does nothing (no ring, no Combine
    pill, no timer: count GLib sources). Dropping over B's center is a move.
+
+## Rev 2 (2026-12-03)
+
+Default names are positional again. Unnamed desks renumber as `Desktop N` after reorder or combine.
+Custom names still travel with their desks and take precedence when combined. See [spec 108](108-taskbar-desk-pill.md#part-1-names-codex).

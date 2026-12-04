@@ -557,6 +557,7 @@ for (scale of [1, 2]) {
         const phone = {_enabled: false, view: {name: 'Phone Link', glyph: 'phone'}};
         bar.feature._extension = {_features: new Map([['phone', phone]])};
         bar.phoneSlot = new Actor({visible: false});
+        bar.deskSlot = new Actor({visible: false});
         bar.phone = new Actor();
         bar._setPhoneGlyph = () => {};
         const rest = layout().length;

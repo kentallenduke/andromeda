@@ -9,6 +9,7 @@ import St from 'gi://St';
 
 import {Spinner} from 'resource:///org/gnome/shell/ui/animation.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import {getMixerControl} from 'resource:///org/gnome/shell/ui/status/volume.js';
 
 import {copyPrivateText} from './clipboard.js';
@@ -20,7 +21,10 @@ import {exportRamblerStatus, modelStatus, RamblerHelper} from '../lib/ramblerHel
 import {RamblerSession} from '../lib/ramblerSession.js';
 
 const SHORTCUT = 'rambler-shortcut';
+const READY_NOTIFIED = 'rambler-ready-notified';
 const MIC = 'audio-input-microphone-symbolic';
+const FINISH_KEYS = [Clutter.KEY_Return, Clutter.KEY_KP_Enter, Clutter.KEY_ISO_Enter, Clutter.KEY_space];
+let activeRambler = null;
 const now = () => GLib.get_monotonic_time() / 1000;
 const clock = {
     now,
@@ -44,6 +48,46 @@ function shortcutLabel(binding, event) {
     const key = unicode > 32 && unicode !== 127 ? String.fromCodePoint(unicode).toUpperCase()
         : Clutter.keyval_name(symbol)?.replaceAll('_', ' ');
     return [...names.filter(([mask]) => modifiers & mask).map(([, label]) => label), key].join('+');
+}
+
+export function dictationContext(window) {
+    const hadImFocus = !!Main.inputMethod.currentFocus;
+    const [surrounding, cursor] = hadImFocus ? Main.inputMethod.getSurroundingText() : [null, null];
+    const beforeCaret = typeof surrounding === 'string' && Number.isInteger(cursor)
+        ? Array.from(surrounding).slice(0, cursor).join('') : null;
+    return {window, beforeCaret, hadImFocus, terminal: isTerminal(window)};
+}
+
+export function dictationAvailable() {
+    return activeRambler !== null;
+}
+
+export function dictationShortcutLabel() {
+    const accelerator = activeRambler?._settings.get_strv(SHORTCUT)[0] ?? '';
+    const match = /^((?:<[A-Za-z0-9_]+>)*)([A-Za-z0-9_]+)$/u.exec(accelerator);
+    if (!match)
+        return '';
+    const [, modifiers, key] = match;
+    const order = ['Super', 'Ctrl', 'Alt', 'Shift'];
+    const names = new Map([
+        ['super', 'Super'], ['mod4', 'Super'],
+        ['control', 'Ctrl'], ['primary', 'Ctrl'], ['ctrl', 'Ctrl'], ['ctl', 'Ctrl'],
+        ['alt', 'Alt'], ['mod1', 'Alt'], ['shift', 'Shift'], ['shft', 'Shift'],
+    ]);
+    const parsed = [...modifiers.matchAll(/<([^>]+)>/gu)].map(([, modifier]) => names.get(modifier.toLowerCase()));
+    if (parsed.includes(undefined))
+        return '';
+    return [...order.filter(name => parsed.includes(name)), key[0].toUpperCase() + key.slice(1)].join('+');
+}
+
+export function startDictation(context) {
+    const feature = activeRambler;
+    if (feature?._session.phase !== 'idle')
+        return false;
+    feature._monitor = context.window?.get_monitor() ?? global.display.get_current_monitor();
+    feature._session.press({...context, toggle: true, mask: 0, keycode: null, shortcut: dictationShortcutLabel()},
+        feature._microphoneMessage());
+    return true;
 }
 
 const DictationPill = GObject.registerClass(
@@ -151,15 +195,18 @@ export class RamblerFeature {
         this._pill = new DictationPill();
         Main.uiGroup.add_child(this._pill);
         this._pill.connectObject(
-            'button-press-event', () => this._cancelEvent(),
+            'button-press-event', (_pill, event) => this._pressEvent(event),
             'touch-event', (_pill, event) => event.type() === Clutter.EventType.TOUCH_BEGIN
-                ? this._cancelEvent() : Clutter.EVENT_PROPAGATE,
+                ? this._pressEvent(event) : Clutter.EVENT_PROPAGATE,
             'style-changed', () => this._queuePosition(), this);
         const keys = new Clutter.KeyController();
         keys.connectObject('key-press', controller => {
             const [, symbol] = controller.get_key();
             if (symbol === Clutter.KEY_Escape)
                 this._session.cancel();
+            else if (this._session.isToggle && FINISH_KEYS.includes(symbol) &&
+                !(Clutter.get_current_event()?.get_flags() & Clutter.EventFlags.FLAG_REPEATED))
+                this._session.finish();
             return Clutter.EVENT_STOP;
         }, 'key-release', controller => {
             const [, , keycode] = controller.get_key();
@@ -183,7 +230,8 @@ export class RamblerFeature {
         this._session = new RamblerSession({
             clock, helper: this._helper,
             pill: {
-                listening: () => this._show('Listening', {listening: true, subtitle: 'Let go to type · Esc cancels'}),
+                listening: toggle => this._show('Listening', {listening: true,
+                    subtitle: toggle ? 'Enter to type · Esc cancels' : 'Let go to type · Esc cancels'}),
                 live: () => this._pill.live(),
                 level: value => this._pill.level(value),
                 grab: () => this._grabPill(),
@@ -207,6 +255,7 @@ export class RamblerFeature {
                 copy: copyPrivateText,
             },
         });
+        activeRambler = this;
 
         const feature = this;
         this._modelStatus = ['installing', 0];
@@ -228,12 +277,9 @@ export class RamblerFeature {
         if (this._session.phase !== 'idle')
             return;
         const window = global.display.focus_window;
-        const hadImFocus = !!Main.inputMethod.currentFocus;
-        const [surrounding, cursor] = hadImFocus ? Main.inputMethod.getSurroundingText() : [null, null];
-        const beforeCaret = typeof surrounding === 'string' && Number.isInteger(cursor)
-            ? Array.from(surrounding).slice(0, cursor).join('') : null;
+        const context = dictationContext(window);
         this._monitor = window?.get_monitor() ?? global.display.get_current_monitor();
-        this._session.press({window, beforeCaret, hadImFocus, terminal: isTerminal(window),
+        this._session.press({...context,
             mask: binding.get_mask(), keycode: event.get_key_code(), shortcut: shortcutLabel(binding, event)},
             this._microphoneMessage());
     }
@@ -269,9 +315,18 @@ export class RamblerFeature {
         this._pill.reactive = false;
     }
 
-    _cancelEvent() {
+    _pressEvent(event) {
         if (this._session.phase !== 'holding')
             return Clutter.EVENT_PROPAGATE;
+        if (this._session.isToggle) {
+            // Under the modal grab, presses outside the pill also arrive here.
+            const [x, y] = event.get_coords();
+            const {origin, size} = this._pill.get_transformed_extents();
+            if (x >= origin.x && x < origin.x + size.width && y >= origin.y && y < origin.y + size.height) {
+                this._session.finish();
+                return Clutter.EVENT_STOP;
+            }
+        }
         this._session.cancel();
         return Clutter.EVENT_STOP;
     }
@@ -370,9 +425,26 @@ export class RamblerFeature {
         this._statusObject?.emit_property_changed('ModelStatus', new GLib.Variant('(si)', status));
         if (status[0] !== 'installing' && status[0] !== 'downloading')
             this._preparePending = false;
+        if (status[0] === 'ready' && !this._settings.get_boolean(READY_NOTIFIED)) {
+            this._settings.set_boolean(READY_NOTIFIED, true);
+            const source = this._readySource = new MessageTray.Source({title: 'Dictation', iconName: MIC});
+            source.connectObject('destroy', () => { this._readySource = null; }, this);
+            Main.messageTray.add(source);
+            const label = dictationShortcutLabel();
+            const notification = new MessageTray.Notification({source, title: 'Dictation is ready',
+                body: label ? `Hold ${label} and speak.` : 'Pick Dictate in Drop-in and speak.',
+                isTransient: false, urgency: MessageTray.Urgency.NORMAL});
+            notification._andromedaSilent = true;
+            source.addNotification(notification);
+        }
     }
 
     disable() {
+        activeRambler = null;
+        const source = this._readySource;
+        this._readySource = null;
+        source?.disconnectObject(this);
+        source?.destroy();
         if (this._keybinding)
             Main.wm.removeKeybinding(SHORTCUT);
         this._keybinding = false;

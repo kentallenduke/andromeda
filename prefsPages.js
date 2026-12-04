@@ -29,6 +29,7 @@ import {hasNautilusPython, installStash, stashInstalled, uninstallStash} from '.
 import {DEVELOPER_MODE_KEY, UpdatesPreferences} from './lib/updatePreferences.js';
 import {PublishPreferences} from './lib/publishPreferences.js';
 import {RAMBLER_BUS_NAME, RAMBLER_OBJECT_PATH, RamblerStatusProxy} from './lib/ramblerHelper.js';
+import {deskSwitcherPlacement} from './lib/desksSettings.js';
 
 const AUTHOR = 'Kent Duke';
 const RELEASE_TAG = 'Beta';
@@ -101,7 +102,9 @@ export class PreferencesPages {
         return group;
     }
 
-    _choice(settings, key, title, subtitle, choices) {
+    _choice(settings, key, title, subtitle, choices, {
+        readValue = () => settings.get_string(key), watchKeys = [],
+    } = {}) {
         const row = new Adw.ComboRow({
             title,
             subtitle,
@@ -109,7 +112,8 @@ export class PreferencesPages {
         });
         let syncing = false;
         const sync = () => {
-            const selected = choices.findIndex(([value]) => value === settings.get_string(key));
+            const current = readValue();
+            const selected = choices.findIndex(([value]) => value === current);
             if (selected < 0)
                 return;
             syncing = true;
@@ -117,11 +121,11 @@ export class PreferencesPages {
             syncing = false;
         };
         sync();
-        const id = settings.connect(`changed::${key}`, sync);
-        row.connect('destroy', () => settings.disconnect(id));
+        const ids = [key, ...watchKeys].map(setting => settings.connect(`changed::${setting}`, sync));
+        row.connect('destroy', () => ids.forEach(id => settings.disconnect(id)));
         row.connect('notify::selected', () => {
             const value = choices[row.selected]?.[0];
-            if (!syncing && !this._uninstalling && value && value !== settings.get_string(key))
+            if (!syncing && !this._uninstalling && value && value !== readValue())
                 settings.set_string(key, value);
         });
         return row;
@@ -188,12 +192,14 @@ export class PreferencesPages {
         const setupId = settings.connect('changed::setup-stage', syncSetup);
         notice.connect('destroy', () => settings.disconnect(setupId));
         page.add(notice);
-        const deskLabel = this._switch(settings, 'desk-label-enabled', 'Desk label',
-            "The current desk's name with arrows, instead of GNOME's desk dots");
-        settings.bind('desks-enabled', deskLabel, 'sensitive', Gio.SettingsBindFlags.GET);
+        const deskSwitcher = this._choice(settings, 'desk-switcher-placement', 'Desk switcher',
+            'Where the current desktop and its arrows show',
+            [['taskbar', 'Taskbar'], ['top-bar', 'Top bar'], ['gnome', 'GNOME desk dots']],
+            {readValue: () => deskSwitcherPlacement(settings), watchKeys: ['desk-label-enabled']});
+        settings.bind('desks-enabled', deskSwitcher, 'sensitive', Gio.SettingsBindFlags.GET);
         page.add(this._group('Bar', [
             this._switch(settings, 'clock-left-weather', 'Weather in top bar'),
-            deskLabel,
+            deskSwitcher,
             this._switch(settings, 'status-icons-hide-volume', 'Hide volume icon',
                 'The volume slider stays in Quick Settings. A headset icon shows while headphones are connected'),
             this._switch(settings, 'media-chip-enabled', 'Media chip',

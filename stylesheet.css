@@ -10,6 +10,11 @@
     font-feature-settings: "tnum";
 }
 
+.andromeda-secondary-bar .andromeda-secondary-bar-surface {
+    padding-left: 24px;
+    padding-right: 24px;
+}
+
 /* Override stock recording/sharing and unlock/login border resets vertically only.
    The clock paints on its inner label; stock keeps its wrapper borderless. */
 #panel .panel-button,
@@ -1838,7 +1843,23 @@
     icon-size: 18px;
 }
 
-/* Clock on the left: hug the screen edge, and less padding next to the workspace indicator. */
+/* DesktopStatusBar.Dimensions.PaddingHorizontal = overlay_panel_margin_horizontal
+   (w600dp): 24dp at both edges. The runtime scope also covers lock and login, where
+   the user-only chromeos-status-bar class is absent. Inset the groups so each button
+   keeps its symmetric hover pill and its existing spacing to the next item.
+   lib/panelEdges.js extends picking through the padding with unpainted children,
+   keeping extra borders out of St's pill painting. */
+.andromeda-runtime #panel:ltr #panelLeft,
+.andromeda-runtime #panel:rtl #panelRight {
+    padding-left: 24px;
+}
+
+.andromeda-runtime #panel:ltr #panelRight,
+.andromeda-runtime #panel:rtl #panelLeft {
+    padding-right: 24px;
+}
+
+/* Clock on the left: no extra button padding beside the clock pill. */
 #panel .panel-button.clock-display.chromeos-clock-left {
     -natural-hpadding: 0;
     -minimum-hpadding: 0;
@@ -4832,10 +4853,6 @@
 .andromeda-desks-rename:hover { color: inherit; background-color: transparent; }
 .andromeda-desks-card-close { width: 20px; height: 20px; padding: 0; border: 0; border-radius: 10px; background-color: #596400; color: white; }
 .andromeda-desks-add { width: 48px; height: 48px; padding: 0; border: 0; border-radius: 24px; background-color: #e8e9d6; color: #1b1c15; }
-.andromeda-desks-clear-all { min-height: 48px; padding: 0 20px; border: 0; border-radius: 24px; background-color: #e8e9d6; color: #1b1c15; font-size: 10.5pt; font-weight: 500; }
-.andromeda-desks-clear-all:hover { background-color: #d8d9c7; }
-.andromeda-desks-clear-all:active { background-color: #cfd0bf; }
-.andromeda-desks-clear-all:focus { box-shadow: 0 0 0 2px #77786a; }
 .andromeda-desks-thumbnails.andromeda-desks-thumbnails .workspace-thumbnail {
     border-radius: 8px; background-color: rgba(232, 233, 214, 0.7);
 }
@@ -6905,6 +6922,38 @@
 .andromeda-taskbar-side .andromeda-taskbar-phone-slot { width: 56px; height: 48px; padding: 13px 0 3px 0; }
 .andromeda-taskbar-side .andromeda-taskbar-phone-pill { width: 40px; height: 48px; border-radius: 20px; }
 .andromeda-taskbar-phone-alert-fill { background-color: -st-accent-color; border-radius: 20px; }
+/* Desk switcher pill: spec 108. Its track and middle segment are launcher pills (resting and
+ * :checked), so they take the launcher pill's radius and colors; taskbar.js sets the slot's
+ * length and allocates every layer, so only cross-axis sizes are given here. */
+.andromeda-taskbar-desk-slot { min-width: 0; height: 48px; }
+.andromeda-taskbar-desk-content { spacing: 4px; }
+.andromeda-taskbar-desk-number { font-size: 10.5pt; font-weight: 500; }
+.andromeda-taskbar-desk-hover { border-radius: 20px; }
+.andromeda-taskbar-desk-arrow { width: 32px; height: 32px; border-radius: 16px; }
+/* Fallback onSurface #e5e1e6 (dark) / #222226 (light) at 8% and 12%, as the launcher's layers. */
+.andromeda-taskbar-desk-pill:hover .andromeda-taskbar-desk-hover,
+.andromeda-taskbar-desk-arrow:hover { background-color: rgba(229, 225, 230, 0.08); }
+.andromeda-taskbar-desk-pill:active .andromeda-taskbar-desk-hover,
+.andromeda-taskbar-desk-arrow:active { background-color: rgba(229, 225, 230, 0.12); }
+.andromeda-taskbar-light .andromeda-taskbar-desk-pill:hover .andromeda-taskbar-desk-hover,
+.andromeda-taskbar-light .andromeda-taskbar-desk-arrow:hover { background-color: rgba(34, 34, 38, 0.08); }
+.andromeda-taskbar-light .andromeda-taskbar-desk-pill:active .andromeda-taskbar-desk-hover,
+.andromeda-taskbar-light .andromeda-taskbar-desk-arrow:active { background-color: rgba(34, 34, 38, 0.12); }
+.andromeda-taskbar-launcher.andromeda-taskbar-desk-active:checked:hover .andromeda-taskbar-launcher-pill,
+.andromeda-taskbar-light .andromeda-taskbar-launcher.andromeda-taskbar-desk-active:checked:hover .andromeda-taskbar-launcher-pill {
+    background-color: st-mix(-st-accent-fg-color, -st-accent-color, 8%);
+}
+.andromeda-taskbar-launcher.andromeda-taskbar-desk-active:checked:active .andromeda-taskbar-launcher-pill,
+.andromeda-taskbar-light .andromeda-taskbar-launcher.andromeda-taskbar-desk-active:checked:active .andromeda-taskbar-launcher-pill {
+    background-color: st-mix(-st-accent-fg-color, -st-accent-color, 12%);
+}
+.andromeda-taskbar-desk-focus { border: 2px solid -st-accent-color; border-radius: 20px; }
+/* Side: 13 above keeps 16 between pills (the launcher and phone pills leave 3 below them);
+ * the 3 below this one is the slot's padding. Glyph over number. */
+.andromeda-taskbar-side .andromeda-taskbar-desk-slot { width: 56px; min-height: 0; height: 0; padding-bottom: 3px; }
+.andromeda-taskbar-side .andromeda-taskbar-desk-content { spacing: 2px; }
+.andromeda-taskbar-side .andromeda-taskbar-desk-hover,
+.andromeda-taskbar-side .andromeda-taskbar-desk-focus { border-radius: 18px; }
 .andromeda-taskbar-launcher:checked .andromeda-taskbar-phone-alert-fill { background-color: transparent; }
 .andromeda-phone-panel { width: 344px; }
 .andromeda-phone-panel, .andromeda-quick-share-panel {

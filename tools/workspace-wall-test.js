@@ -1,7 +1,8 @@
 // No display, Shell, D-Bus or settings writes: gjs -m tools/workspace-wall-test.js
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 
-import {RUBBER_BAND_FRICTION, rubberBand} from '../lib/easing.js';
+import {rubberBand} from '../lib/easing.js';
 
 const assert = (condition, message) => {
     if (!condition)
@@ -170,9 +171,8 @@ const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const source = new TextDecoder().decode(root.resolve_relative_path('features/workspaceWall.js').load_contents(null)[1])
     .replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
 const warnings = [];
-const dependencies = {Clutter, Shell, St, Graphene, Main, MonitorGroup: Group, global, RUBBER_BAND_FRICTION, rubberBand,
-    console: {warn: message => warnings.push(message)},
-    DESK_SCROLL_TIME: 470, STANDARD: [0.2, 0, 0, 1], setTimelineBezier: (transition, ...curve) => { transition.curve = curve; }};
+const dependencies = {Clutter, GLib, Shell, St, Graphene, Main, MonitorGroup: Group, global, rubberBand,
+    Meta: {MotionDirection: {LEFT: 'left', RIGHT: 'right'}}, console: {warn: message => warnings.push(message)}};
 const Feature = new Function(...Object.keys(dependencies), `${source}\nreturn WorkspaceWallFeature;`)(
     ...Object.values(dependencies));
 const wall = new Feature();
@@ -333,7 +333,6 @@ print('workspace-wall: PASS (desk spacing, release input, edge settle, regrab, r
                 return;
             }
             this.transition = {target, duration, set_cubic_bezier_progress(...curve) { this.curve = curve; },
-                frame: translation => { this.translation_x = translation; },
                 finish: () => {
                     this.transition = null;
                     this.translation_x = target;
@@ -362,9 +361,10 @@ print('workspace-wall: PASS (desk spacing, release input, edge settle, regrab, r
     display._swipeTracker = viewTracker;
     display._workspacesViews = [views[0], {_workspacesView: views[1]}];
     display._scrollAdjustment = scroll;
-    const overview = {clearAllRevealDistance: 120, syncClearAll() {}};
-    const features = new Map([['desks', {_overview: overview}]]);
-    const edge = new Feature({_features: features});
+    let closeCalls = 0;
+    const close = () => closeCalls++;
+    const desks = {removeDesk: close, _closeWindows: close, clearAll: close};
+    const edge = new Feature({_features: new Map([['desks', desks]])});
     edge._appGrid = () => grid;
     edge._workspacesDisplay = () => display;
     edge.enable();
@@ -382,124 +382,102 @@ print('workspace-wall: PASS (desk spacing, release input, edge settle, regrab, r
         for (const actor of [...views].reverse())
             actor.transition?.finish();
     };
+    const atRest = () => views.every(actor => actor.translation_x === 0 && !actor.transition);
+    const assertSpring = index => {
+        assert(views.every(actor => actor.transition?.duration === 300 && actor.transition.target === 0 &&
+            actor.transition.curve?.length === 2), 'both views spring back to zero in 300 ms');
+        assert(ended.at(-1).progress === index && ended.at(-1).duration === 300,
+            'the stock tracker releases on the edge desk in 300 ms');
+        finish();
+        assert(atRest() && scroll.value === index && manager.active === index, 'the edge desk remains active at rest');
+    };
+    const assertBump = direction => {
+        assert(views[0].transition?.duration === 150 && views[0].transition.target === direction * 40,
+            'outward input bumps toward the edge');
+        finish();
+        assert(views[0].transition?.duration === 300 && views[0].transition.target === 0,
+            'the bump springs back to zero');
+        finish();
+        assert(atRest() && scroll.value === 0 && manager.active === 0, 'the bump leaves desk 1 active');
+    };
+
     for (const mirrored of [false, true]) {
         rtl = mirrored;
         const direction = rtl ? -1 : 1;
         begin();
         drag(-40);
-        near(views[0].translation_x, direction * 40, 'linear primary pull');
-        near(views[1].translation_x, direction * 40, 'linear secondary pull');
-        assert(scroll.value === 0 && edge.clearAllState === 'pull', 'pull leaves the workspace at index zero');
-        release();
-        assert(edge.clearAllState === 'returning' && views[0].transition.duration === 300 &&
-            views[0].transition.target === 0, 'short pull springs home in the returning state');
-        finish();
-        assert(edge.clearAllState === null);
+        const initialPull = -rubberBand(-40 / 800, 0.1);
+        near(views[0].translation_x, direction * initialPull * 800, 'desk 1 immediately rubber-bands');
+        near(views[1].translation_x, direction * initialPull * 640, 'secondary wall uses its own padding');
+        assert(scroll.value === 0 && !edge.bumpOverviewStart(), 'a held pull clamps progress and owns the wall');
+        drag(-1600);
+        assert(Math.abs(views[0].translation_x) < 80 && Math.abs(views[1].translation_x) < 64,
+            'even a long pull stays within the wall padding');
+        release(-1);
+        assertSpring(0);
 
-        begin();
-        drag(-60);
-        release();
-        assert(views[0].transition.target === direction * 120, 'half the reveal distance opens the stop');
-        views[0].transition.frame(direction * 88);
-        assert(edge.clearAllState === 'opening', 'the settle keeps the reveal active through the fade ramp');
-        near(views[0].translation_x, direction * 88, 'the settle exposes its current pull');
-        finish();
-        assert(edge.clearAllState === 'open' && ended.at(-1).progress === 0);
+        assert(edge.bumpOverviewStart(), 'plain outward input bumps at desk 1');
+        assertBump(direction);
+        const active = workspaces[0];
+        const outward = rtl ? 'right' : 'left';
+        active.get_neighbor = target => target === outward ? active : workspaces[1];
+        edge._onWorkspaceBinding(null, null, null, {get_name: () => 'switch-to-workspace-' + outward});
+        assertBump(direction);
 
+        manager.active = scroll.value = 2;
+        assert(!edge.bumpOverviewStart(), 'a start-of-strip bump is only available on desk 1');
         begin();
-        drag(45);
-        near(views[0].translation_x, direction * 75, 'swipe away from the open stop is linear');
-        drag(100);
-        near(views[0].translation_x, 0, 'past desk 1 the reveal is gone');
-        near(scroll.value, 25 / 800, 'remaining motion continues the stock scroll');
-        // Stock handles this release. Finish the sequence before testing another pull.
-        viewTracker.target = 0;
+        drag(40);
+        near(views[0].translation_x, -direction * initialPull * 800, 'the two ends have equal resistance');
         release();
-
-        begin();
-        drag(-200);
-        const excess = -edge._rubberBand(-80 / 800, 0.1);
-        near(views[0].translation_x, direction * (120 + excess * 800), 'rubber band starts beyond the stop');
-        near(views[1].translation_x, direction * (120 + excess * 640), 'secondary wall keeps its own padding');
-        release();
-        finish();
-        near(views[0].translation_x, direction * 120, 'rubber band springs to the stop');
-        const binding = target => ({get_name: () => `switch-to-workspace-${target}`});
-        edge._onWorkspaceBinding(null, null, null, binding(rtl ? 'right' : 'left'));
-        assert(views[0].transition.duration === 150 &&
-            views[0].transition.target === direction * 160, 'outward shortcut at the stop bumps past it');
-        finish();
-        finish();
-        near(views[0].translation_x, direction * 120, 'bump springs to the same stop');
-        edge._onWorkspaceBinding(null, null, null, binding(rtl ? 'left' : 'right'));
-        assert(views[0].transition.duration === 470 && views[0].transition.target === 0 &&
-            views[0].transition.curve[0] === 0.2, 'inward shortcut uses the desk scroll ease');
-        for (const pull of [104, 88, 56]) {
-            views[0].transition.frame(direction * pull);
-            assert(edge.clearAllState === 'closing', 'dismissal keeps the reveal active through the fade ramp');
-            near(views[0].translation_x, direction * pull, 'dismissal exposes its current pull');
-        }
-        finish();
-        assert(edge.clearAllState === null);
+        assertSpring(2);
+        manager.active = scroll.value = 0;
     }
+
     rtl = false;
     begin([0]);
-    drag(-8);
-    release(-0.6);
-    finish();
-    assert(edge.clearAllState === 'open', 'one desk supports an outward fling below the pull threshold');
-    edge.resetClearAll();
-    begin();
-    drag(-8);
-    release(-0.5);
-    finish();
-    assert(edge.clearAllState === null, 'a slow short pull does not fling');
-    begin();
     drag(-80);
-    viewTracker._cancelled = true;
-    viewTracker._cancelProgress = 0;
-    release(-1);
+    viewTracker.emit('end', 0, 0);
+    viewTracker._reset();
+    const context = GLib.MainContext.default();
+    assert(views.every(actor => !actor.transition), 'interruption defers actor changes past unmap');
+    while (edge._viewSpringSource)
+        context.iteration(false);
+    assert(views.every(actor => actor.transition?.target === 0), 'an interrupted swipe releases the pull');
     finish();
-    assert(edge.clearAllState === null, 'a cancelled pull cannot open the stop');
-    for (const [emitter, signal] of [[Main.overview, 'hiding'], [manager, 'notify::n-workspaces'],
-        [manager, 'workspaces-reordered'], [Main.layoutManager, 'monitors-changed']]) {
-        assert(edge.stepClearAll(-1) && views[0].transition.duration === 470, 'outward input opens the stop');
-        finish();
-        emitter.emit(signal);
-        assert(edge.clearAllState === null && views.every(actor => actor.translation_x === 0 && !actor.transition),
-            `${signal} resets the stop and translations`);
-    }
-    edge.stepClearAll(-1);
-    finish();
-    manager.active = 1;
-    manager.emit('active-workspace-changed');
-    assert(views[0].transition.duration === 470 && views[0].transition.target === 0, 'switching desks dismisses the stop');
-    finish();
-    manager.active = 0;
+    assert(atRest(), 'the interrupted swipe returns to zero');
 
-    overview.clearAllRevealDistance = 0;
-    assert(!edge.stepClearAll(-1), 'one empty desk leaves edge input to the ordinary wall');
-    features.delete('desks');
+    begin([0]);
+    drag(-80);
+    viewTracker.emit('end', 0, 0);
+    viewTracker._reset();
+    assert(edge._viewSpringSource > 0, 'interruption queues a spring before the bump');
+    assert(edge.bumpOverviewStart(), 'an interrupted swipe allows a new bump');
+    const bumpTargets = views.map(actor => actor.transition.target);
+    let idleRan = false;
+    GLib.idle_add_once(GLib.PRIORITY_LOW, () => { idleRan = true; });
+    while (!idleRan)
+        context.iteration(false);
+    assert(views.every((actor, index) => actor.transition?.target === bumpTargets[index]),
+        'the deferred spring leaves both outward bump targets intact');
+    assertBump(1);
+
+    settings.enable_animations = false;
     begin([0]);
     drag(-40);
-    near(views[0].translation_x, -800 * edge._rubberBand(-40 / 800, 0.1), 'disabled desks leave ordinary wall geometry');
     release();
-    finish();
-    features.set('desks', {_overview: overview});
-    overview.clearAllRevealDistance = 120;
-    scroll.value = 2;
-    begin();
-    drag(40);
-    near(views[0].translation_x, -800 * edge._rubberBand(40 / 800, 0.1), 'right end keeps the workspace wall');
-    release();
-    finish();
-    scroll.value = 0;
-    settings.enable_animations = false;
-    assert(edge.stepClearAll(-1) && edge.clearAllState === 'open', 'reduced motion reaches the stop inline');
+    assert(atRest() && scroll.value === 0, 'the wall returns to desk 1 inline with animations disabled');
     settings.enable_animations = true;
+
+    begin();
+    drag(-40);
+    viewTracker.emit('end', 0, 0);
+    viewTracker._reset();
+    const springSource = edge._viewSpringSource;
+    assert(springSource > 0, 'interruption queues a spring');
     edge.disable();
-    assert(edge.clearAllState === null && views.every(actor => actor.translation_x === 0 && !actor.transition),
-        'disable resets the open stop');
+    assert(atRest() && !context.find_source_by_id(springSource), 'disable cancels the spring and restores the workspace strip');
+    assert(closeCalls === 0, 'the wall never calls a desk or window close action');
 }
 
-print('workspace-wall: PASS (Rev 48 reveal, settle and dismissal frames, swipe and shortcuts, resets and wall fallback)');
+print('workspace-wall: PASS (bounded overview rubber band, 300 ms spring, mirrored bumps, cancellation and teardown)');

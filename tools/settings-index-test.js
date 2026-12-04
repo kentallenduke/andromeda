@@ -4,6 +4,7 @@ import GLib from 'gi://GLib';
 import Graphene from 'gi://Graphene';
 
 import {SETTINGS_INDEX} from '../lib/settingsIndex.js';
+import {deskSwitcherPlacement} from '../lib/desksSettings.js';
 import {ICON_SHAPES, iconShapeOutline} from '../lib/iconShapeGeometry.js';
 import {compareNames} from '../lib/drawerLayout.js';
 import {ASSISTANTS} from '../lib/assistants.js';
@@ -211,6 +212,7 @@ try {
         'CONNECT_INTERFACE', 'quickShareWifiOnlyNotice', 'WIFI_DIRECT_TITLE', 'watchWifiDirectAccess',
         'wifiDirectAccessAvailable', 'wifiDirectAllowed', 'wifiDirectGrantPresent', 'wifiDirectCleanupPending', 'readDisplayEdids',
         'wifiDirectStatus', 'UpdatesPreferences', 'PublishPreferences', 'DEVELOPER_MODE_KEY', 'ICON_SHAPES', 'iconShapeOutline',
+        'deskSwitcherPlacement',
         stripImports(read('prefsPages.js')).replace('export class ', 'class ') + '\nreturn PreferencesPages;')(
         Adw, {Display: {get_default: () => ({})}}, gio, glib, {BindingFlags: {SYNC_CREATE: 0}}, gtk,
         {PACKAGE_VERSION: '51'}, () => checks, () => ({}), value => value, () => visionFile, () => '', PhoneDevices, Node,
@@ -220,7 +222,7 @@ try {
         'Fast transfers without shared Wi-Fi', () => () => {}, () => true, async () => false,
         () => new Promise(resolve => { finishPermissionCheck = resolve; }), () => false,
         cancellable => new Promise(resolve => { finishEdidRead = {resolve, cancellable}; }), async () => null,
-        UpdatesPreferences, PublishPreferences, 'extension-guard-developer-mode', ICON_SHAPES, iconShapeOutline);
+        UpdatesPreferences, PublishPreferences, 'extension-guard-developer-mode', ICON_SHAPES, iconShapeOutline, deskSwitcherPlacement);
     // Prevent administrator helper/subprocess work, while building the actual static rows.
     // GDM's unconfigured path does no IO; boot's helper fails before spawning anything.
     const build = () => {
@@ -268,7 +270,7 @@ try {
     assert(updates.children.map(row => row.title).join('|') ===
         'Andromeda is up to date|Update channel|Check for updates automatically', 'the idle update rows precede Details');
     const rows = collect([...widgets, aboutPage]);
-    assert(rows.find(({row}) => row.title === 'Version').row.subtitle === '1.0 Beta 4.2.2',
+    assert(rows.find(({row}) => row.title === 'Version').row.subtitle === '1.0 Beta 5',
         'the About Version row shows the beta version name from metadata');
     nautilusPython = false;
     const withoutPython = build();

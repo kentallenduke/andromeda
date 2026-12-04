@@ -38,7 +38,7 @@ TEXT = re.compile(r'\bSt\.Label\b|\b(?:font[\w-]*|text[-_]scal[\w-]*|text-[\w-]+
                   r'|letter-spacing|line-height|bold[\s_-]*text|_saveOriginals)\b', re.I)
 TEXT_CLASS = re.compile(r'(?:^|-)(?:font|label|text|title|subtitle)(?:-|$)')
 OVERVIEW_ONLY = set('overviewStateRace desksRev3 desksDrag desksWindowDrag desksPreviewHover overviewSnap desksNewDeskPill '
-                    'desksCardScale desksClearAll overviewExitShift deskLabel snapAssist'.split())
+                    'desksCardScale desksLeftWall overviewExitShift deskLabel snapAssist'.split())
 GDM_MODES = ('gdm', 'gdm-card')
 GDM_STARTUP = 'startupModules'
 LANES = {
@@ -140,7 +140,7 @@ def mode_guards(source):
         if following and guard['brace'] and following[0].endswith('}'):
             end = following.end()
         start = guard.start()
-        yield start, start + len(source[start:end].rstrip()), modes
+        yield start, start + len(source[start:end].rstrip()), condition, modes
 
 
 def changed_steps(source, ranges):
@@ -169,10 +169,15 @@ def changed_steps(source, ranges):
     changed = {name for name, match in functions.items() if overlaps(*match.span())}
     touched = calling_steps(changed) | {match[2] for match in step_bodies if overlaps(*match.span())}
     guarded, dispatcher, helpers = defaultdict(set), defaultdict(set), defaultdict(set)
-    for start, end, modes in mode_guards(source):
+    for start, end, condition, modes in mode_guards(source):
         if run.start() <= start < run.end():
             steps = {match[2] for match in step_bodies if match.start() < end and start < match.end()}
             changed_guard = overlaps(start, end)
+            # A leading !mode branch already runs these steps in an ordinary lane.
+            if condition.lstrip().startswith('!mode ||'):
+                if changed_guard:
+                    touched.update(steps)
+                continue
             for mode in modes:
                 dispatcher[mode].update(steps)
                 if changed_guard:
@@ -296,9 +301,13 @@ def mapped_areas(changes, areas, classes):
     return names | css, bool(css)
 
 
-def probe_metadata():
-    source = contents(PROBE, None)
-    run = source.split('async function run() {', 1)[1].split('\n}\n', 1)[0]
+def probe_dispatch():
+    return contents(PROBE, None).split('async function run() {', 1)[1].split('\n}\n', 1)[0]
+
+
+def probe_metadata(run=None):
+    if run is None:
+        run = probe_dispatch()
     order = {name: i for i, name in enumerate(CALL.findall(run))}
     mode_only = {}
     normal = run
@@ -347,8 +356,19 @@ def plan(base, override):
     names, css_hit = mapped_areas(changes, areas, classes)
     broad = (len(names) > 4 or ('stylesheet.css' in changes and not css_hit)
              or bool(changes.keys() & {'extension.js', 'metadata.json'}))
-    order, inferred_modes, startup = probe_metadata()
+    run = probe_dispatch()
+    order, inferred_modes, startup = probe_metadata(run)
+    if guarded.get('gdm'):
+        # A renamed GDM call can leave its old name in the diff's guarded routes.
+        live_gdm = {name for match in MODE.finditer(run) if match[1] is None
+                    for name in CALL.findall(match[2] or match[3])}
+        guarded['gdm'].intersection_update(live_gdm)
+        if not guarded['gdm']:
+            del guarded['gdm']
     steps = {name: area for area in areas.values() for name in area['steps'] if name in order}
+    for name, mode in inferred_modes.items():
+        if name in steps and not steps[name]['modes']:
+            steps[name] = steps[name] | {'modes': [mode]}
     new &= order.keys()
     for name in (new | {startup}) - steps.keys() - {None}:
         mode = inferred_modes.get(name)

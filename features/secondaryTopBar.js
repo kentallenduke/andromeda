@@ -30,6 +30,33 @@ class StatusPill extends St.Button {
     }
 });
 
+const SecondaryBarSurface = GObject.registerClass(
+class SecondaryBarSurface extends St.BoxLayout {
+    vfunc_pick(context) {
+        for (const child of this.get_children())
+            child.pick(context);
+
+        // Log the gaps in surface coordinates so they follow the fullscreen
+        // slide and reach outside the buttons' paint volumes.
+        const {clockButton, statusPill, leftBox} = this.get_parent();
+        const rtl = this.get_text_direction() === Clutter.TextDirection.RTL;
+        const width = this.allocation.get_width();
+        const height = this.allocation.get_height();
+        for (const [button, offset, left] of [
+            [clockButton, leftBox.allocation.x1, !rtl], [statusPill, 0, rtl],
+        ]) {
+            if (!button.mapped || !button.has_allocation() || !button.should_pick(context))
+                continue;
+            const edge = Math.round(offset + button.allocation[left ? 'x1' : 'x2']);
+            if (edge <= 0 || edge >= width || !Number.isFinite(edge))
+                continue;
+            button.pick_box(context, new Clutter.ActorBox({
+                x1: left ? 0 : edge, x2: left ? edge : width, y1: 0, y2: height,
+            }));
+        }
+    }
+});
+
 const SecondaryBar = GObject.registerClass(
 class SecondaryBar extends St.Widget {
     _init(monitor, clockView, indicators) {
@@ -46,7 +73,7 @@ class SecondaryBar extends St.Widget {
         });
         stable(this);
         // Move this surface for the fullscreen slide; the strut stays in place.
-        this.surface = stable(new St.BoxLayout({
+        this.surface = stable(new SecondaryBarSurface({
             style_class: 'andromeda-secondary-bar-surface',
             // BinLayout ignores x_align and centers a child at natural size unless it expands.
             x_expand: true,
@@ -169,7 +196,7 @@ export class SecondaryTopBarFeature {
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         for (const [monitor, bar] of this._bars) {
             const sideBar = sideBars.find(item => item.monitorIndex === monitor.index);
-            const style = sideBar ? `padding-${sideBar._edgeName}: ${sideBar._restingRect.width / scale}px;` : null;
+            const style = sideBar ? `padding-${sideBar._edgeName}: ${sideBar._restingRect.width / scale + 24}px;` : null;
             if (bar.surface.get_style() === style)
                 continue;
             bar.surface.set_style(style);

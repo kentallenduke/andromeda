@@ -15,7 +15,7 @@ export class ClockPositionFeature {
         this._container = this._dateMenu.container;
         this._parent = this._container.get_parent();
         this._index = this._parent.get_children().indexOf(this._container);
-        // Pull the clock toward the screen edge and the workspace indicator.
+        // Keep the clock pill close to the adjacent workspace indicator.
         this._dateMenu.add_style_class_name('chromeos-clock-left');
         Main.panel.statusArea.activities?.add_style_class_name('chromeos-clock-left-activities');
         this._buildClock();

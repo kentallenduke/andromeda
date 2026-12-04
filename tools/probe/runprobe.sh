@@ -52,6 +52,7 @@
 # with isolated pinnable apps and saves taskbar-rev4-*.png. Use PROBE_SCALE=1, 1.6666667 or 2.
 # PROBE_MODE=fullscreen-guard checks bar slides, overlays, unredirect balance and corner restoration.
 # Run at PROBE_SCALE=1, 1.6666667 and 2 with MONITOR=2560x1600. Add MONITOR2 to check the other output's corners.
+# PROBE_MODE=taskbar and shots also save topbar-edges*.png for the bar insets and hit areas.
 # PROBE_MODE=magic-pointer-activation checks panel glyph pixels in both bar colors;
 # run at PROBE_SCALE=1 and 1.667 for magic-pointer-panel-idle.png and magic-pointer-panel-active.png.
 # tools/probe/magic-pointer-chromium-shell-test.sh checks real browser hand-offs and Shell teardown.

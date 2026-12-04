@@ -195,6 +195,24 @@ class ProbeRunnerTest(unittest.TestCase):
                         for line in output.splitlines() if 'PROBE_STEPS=' in line]
                 self.assertEqual(runs, expected)
 
+    def test_dictation_dispatch_edits_select_normal_lanes(self):
+        source = (probe_plan.ROOT / probe_plan.PROBE).read_text().splitlines()
+        line = next(i for i, text in enumerate(source, 1) if "name.startsWith('dictation')" in text)
+        self.changed = [probe_plan.PROBE]
+        self.patches[probe_plan.PROBE] = f'@@ -{line} +{line} @@\n-old guard\n+new guard\n'
+
+        status, output = self.cli('select', 'base', '--scales', 's1,s1667,s2,lt')
+        self.assertEqual(status, 0, output)
+        self.assertNotIn('deferred to sweep', output)
+        expected = {'dictationHold', 'dictationEscape', 'dictationTap', 'dictationNoIm',
+                    'dictationDropIn', 'dictationDropInClick', 'dictationDropInOutside'}
+        runs = [text.split() for text in output.splitlines() if 'PROBE_STEPS=' in text]
+        self.assertEqual([run[0] for run in runs], ['s1', 's1667', 's2', 'lt'], output)
+        for run in runs:
+            steps = next(field for field in run if field.startswith('PROBE_STEPS=')).split('=', 1)[1]
+            self.assertEqual(set(steps.split(',')), expected)
+            self.assertIn('PROBE_MODE=', run)
+
     def test_text_only_steps_and_text_edits(self):
         cases = [('tools/probe/largeTextSurfaces.js', 'largeTextSurfaces'),
                  ('tools/probe/widgetsLocal.js', 'widgetLargeText'), ('features/wifiDialog.js', 'largeText')]
@@ -247,6 +265,23 @@ class ProbeRunnerTest(unittest.TestCase):
         self.assertEqual(len(gdm), 1, output)
         self.assertTrue(gdm[0].startswith('s2 '), output)
         self.assertIn('PROBE_STEPS=startupModules ', gdm[0])
+
+    def test_renamed_greeter_step_releases_user_step(self):
+        self.changed = [probe_plan.PROBE]
+        source = (probe_plan.ROOT / probe_plan.PROBE).read_text()
+        call = "await step('topbarEdgesGdm'"
+        before = source.replace(call, "await step('topbarEdges'")
+        line = next(i for i, text in enumerate(source.splitlines(), 1) if call in text)
+        self.patches[probe_plan.PROBE] = f'@@ -{line} +{line} @@\n'
+        contents = probe_plan.contents
+        with patch.object(probe_plan, 'contents', side_effect=lambda path, rev:
+                          before if path == probe_plan.PROBE and rev == 'base' else contents(path, rev)):
+            status, output = self.cli('select', 'base', '--scales', 's2')
+        self.assertEqual(status, 0, output)
+        for name, session in [('topbarEdges', 'user'), ('topbarEdgesGdm', 'gdm')]:
+            sessions = [line.split('SESSION_MODE=')[1] for line in output.splitlines()
+                        if 'PROBE_STEPS=' in line and name in line.split('PROBE_STEPS=')[1].split()[0].split(',')]
+            self.assertEqual(sessions, [session], output)
 
     def test_user_only_changes_need_no_greeter_run(self):
         for path in ('features/clipboard.js', 'features/media.js', 'lib/taskbarTitles.js'):
