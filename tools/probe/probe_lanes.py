@@ -22,6 +22,7 @@ from probe_plan import (COVERAGE, GDM_MODES, GDM_STARTUP, LANES, OVERVIEW_ONLY, 
 HERE = ROOT / 'tools/probe'
 LOCK = '/run/user/1000/andromeda-heavy.lock'
 CACHE = Path.home() / '.cache/andromeda-probe'
+REQUIRED_SWEEP_STEPS = {'overviewDeskExit': {'s1', 's1667', 's2'}}
 
 
 class ProbeInterrupted(Exception):
@@ -61,7 +62,7 @@ def environment(lane, mode, steps):
                SESSION_MODE='gdm' if gdm else 'user')
     if {'secondaryTopBar', 'secondaryDesks'}.intersection(steps) or mode == 'secondary-top-bar':
         env.update(MONITOR=os.getenv('MONITOR') or '2560x1600', MONITOR2='1920x1080')
-    if mode == 'gdm-card':
+    if mode == 'gdm-card' or 'overviewDeskExit' in steps:
         env['MONITOR'] = '2560x1600'
     return env
 
@@ -168,6 +169,8 @@ def run_probe(lane, mode, steps, path, *, sweep=False, skip=(), expected=None):
     requested = set(steps if expected is None else expected)
     required_checks = {name for area in areas.values() if 'text_scale' in area and step_supported(area, lane)
                        for name in area['steps'] if name in requested}
+    if sweep:
+        required_checks.update(name for name in requested if lane in REQUIRED_SWEEP_STEPS.get(name, ()))
     if mode in GDM_MODES:
         required_checks.update({GDM_STARTUP} & requested)
     if lane == 's1' and mode == 'gdm':
@@ -324,7 +327,7 @@ def run_sweep(out, update_times, no_hw):
         by_step = {name: area for area in data['areas'].values() for name in area['steps']}
         flakes = {line.split('#', 1)[0].strip()
                   for line in (HERE / 'known-flakes.txt').read_text().splitlines()} - {''}
-        mode_steps = set().union(*supplements.values())
+        mode_steps = set().union(*supplements.values(), REQUIRED_SWEEP_STEPS)
         logs, all_complete, passed = [], True, True
         for lane in LANES:
             full = root / lane
@@ -336,14 +339,16 @@ def run_sweep(out, update_times, no_hw):
                 logs.append(full / 'shell.log')
             for mode, requested in sorted(supplements.items()):
                 if lane == 's1' and mode not in GDM_MODES:
-                    continue  # Other mode fixtures can require the larger monitor.
+                    requested = set()  # Other mode fixtures can require the larger monitor.
                 if lane in ('s2', 'lt'):
                     requested = {step for step in requested if by_step[step]['scaled']}
                 requested = {step for step in requested if step_closure({step}, by_step) <= supported}
+                if not mode:
+                    requested.update(name for name, lanes in REQUIRED_SWEEP_STEPS.items() if lane in lanes)
                 if not requested:
                     continue
                 path = root / f'{lane}-{mode or "steps"}'
-                steps = sorted(run_steps(mode, requested, by_step), key=order.get)
+                steps = sorted(run_steps(mode, requested, by_step), key=lambda step: order.get(step, len(order)))
                 finished, extra, extra_skipped = run_sweep_probe(lane, mode, steps, path)
                 complete &= finished
                 failed.update(extra)

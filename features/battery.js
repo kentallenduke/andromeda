@@ -6,7 +6,7 @@ import Meta from 'gi://Meta';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import {batteryModel} from '../lib/batteryModel.js';
+import {batteryModel, batteryTooltipLine} from '../lib/batteryModel.js';
 
 // Port of the Android 17 SystemUI unified battery. Frame and glyph paths and sizes
 // come from two AOSP platform/frameworks/base files at android-17.0.0_r1 (Apache-2.0).
@@ -435,6 +435,10 @@ export class BatteryFeature {
             return null;
         return readBatteryState(device, this._profiles, this._upower,
             this._interfaceSettings.get_boolean('show-battery-percentage'));
+    }
+
+    get tooltipText() {
+        return batteryTooltipLine(this._state);
     }
 
     _sync() {

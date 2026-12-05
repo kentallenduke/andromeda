@@ -3735,6 +3735,28 @@ for 10 minutes**. It stays **8 s**.
    press with `reactive = false` confirms; a sighting with a fullscreen secondary monitor shows nothing and doesn't
    consume the window.
 
+### Nearby chip Rev 2 (2026-12-04, user report, 1.0 Beta 5.0.1)
+
+User: clicking the "Device nearby" chip turns sharing on, but then clicking **Visible for 10 min** "does nothing".
+Item 6 made the confirmed chip insensitive and gone after 2000 ms; it should lead to the controls.
+
+1. After a successful `setVisibility('everyone-temporary')` the confirmed chip stays **sensitive** (reactive,
+   focusable, `track_hover`) with label **Visible for 10 min** and accessible name **Swoop Share: visible for 10
+   minutes. Activate to open Swoop Share settings** (`nearbySharingChip().confirmName`).
+2. Its lifetime is **4000 ms** (was 2000), started when the grow motion ends (at once without motion), with the same
+   hover/key-focus hold as item 5: while hovered or focused it waits, and collapses 1500 ms after the pointer leaves
+   and focus moves away.
+3. Primary press / touch begin / Return, KP_Enter, space on the confirmed chip: remove the chip with motion (the
+   normal out motion) and open Quick Settings with the Swoop Share tile's menu (the visibility options) exactly like
+   the D-Bus `OpenSettings` path: `openQuickSettings(feature, extension, () => tile.menu.open())`. The chip gets this as
+   a callback from `QuickShareFeature` (constructor argument `onOpenSettings`); it never imports Quick Settings itself.
+   Once only (a second press during the out motion does nothing).
+4. Everything else in items 1–6 and Rev 1 is unchanged (the first click still only calls `setVisibility` once; the
+   visibility change from that click still doesn't remove the chip).
+5. Probe (existing nearby chip step): after the first click, the chip is sensitive with the new accessible name;
+   hover holds it past 4 s; a click opens Quick Settings with the Swoop Share menu open and the chip gone; keyboard
+   Enter does the same; at s1667 and s2.
+
 ## Security lows (2026-11-23)
 
 N6, N7. Station lock acquisition times out after two seconds. The helper ignores terminal

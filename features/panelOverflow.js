@@ -10,6 +10,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
+import {HoverTooltip} from '../lib/hoverTooltip.js';
 import {PanelLeaveCopy} from '../lib/leaveCopy.js';
 import {STANDARD} from '../lib/motion.js';
 import {motionTimeline, stopMotionTimeline} from '../lib/motionTimeline.js';
@@ -240,10 +241,9 @@ export class PanelOverflowFeature {
         this._row.add_accessible_state(Atk.StateType.HORIZONTAL);
         row.add_child(this._row);
         this._dots.menu.addMenuItem(row);
-        this._dots.menu.connectObject('open-state-changed', () => this._hideTooltip(), this);
-        this._tooltip = new St.Label({style_class: 'andromeda-tray-tooltip', visible: false});
-        this._tooltip.add_accessible_state(Atk.StateType.HORIZONTAL);
-        Main.layoutManager.addTopChrome(this._tooltip);
+        this._tooltip = new HoverTooltip({allow: () => this._dots.menu.isOpen, warm: false});
+        this._tooltip.enable();
+        this._dots.menu.connectObject('open-state-changed', () => this._tooltip.hide(), this);
         Main.panel.addToStatusArea(`${this._extension.uuid}-panel-overflow`, this._dots);
         this._dots.container.hide();
         this._rightBox = Main.panel._rightBox;
@@ -754,7 +754,7 @@ export class PanelOverflowFeature {
     }
 
     _syncTargets() {
-        this._hideTooltip();
+        this._tooltip.hide();
         const focused = this._targets.find(({button}) => button === global.stage.key_focus)?.item;
         for (const {button} of this._targets)
             button.destroy();
@@ -776,14 +776,8 @@ export class PanelOverflowFeature {
             }, 'clicked', () => {
                 this._activate(item, false, pressEvent);
                 pressEvent = null;
-            },
-                'key-press-event', (_button, event) => this._key(item, event),
-                'notify::hover', () => {
-                    if (button.hover)
-                        this._showTooltip(button);
-                    else
-                        this._hideTooltip();
-                }, 'key-focus-in', () => this._hideTooltip(), this);
+            }, 'key-press-event', (_button, event) => this._key(item, event), this);
+            this._tooltip.add(button, () => button.accessible_name);
             this._row.add_child(button);
             return {item, button};
         });
@@ -812,7 +806,7 @@ export class PanelOverflowFeature {
     _activate(item, keyboard, pressEvent = null) {
         const event = (pressEvent ?? Clutter.get_current_event())?.copy?.();
         const release = Clutter.get_current_event()?.copy();
-        this._hideTooltip();
+        this._tooltip.hide();
         this._dots.menu.close({animate: false});
         if (this._activateLater)
             global.compositor.get_laters().remove(this._activateLater);
@@ -869,35 +863,10 @@ export class PanelOverflowFeature {
         });
     }
 
-    _showTooltip(button) {
-        this._hideTooltip();
-        this._tooltipId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 500, () => {
-            this._tooltipId = 0;
-            if (!this._enabled || !this._dots.menu.isOpen || !button.hover)
-                return GLib.SOURCE_REMOVE;
-            this._tooltip.text = button.accessible_name;
-            const [x, y] = button.get_transformed_position();
-            const [w, h] = button.get_transformed_size();
-            const [, width] = this._tooltip.get_preferred_width(-1);
-            const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-            this._tooltip.set_position(Math.max(0, Math.min(global.stage.width - width, x + (w - width) / 2)),
-                y + h + 8 * scale);
-            this._tooltip.show();
-            return GLib.SOURCE_REMOVE;
-        });
-    }
-
-    _hideTooltip() {
-        if (this._tooltipId)
-            GLib.Source.remove(this._tooltipId);
-        this._tooltipId = 0;
-        this._tooltip?.hide();
-    }
-
     disable() {
         this._enabled = false;
         this._disableArrivals();
-        this._hideTooltip();
+        this._tooltip?.disable();
         this._openedMenu?.close({animate: false});
         this._openedMenu = null;
         for (const menu of this._menus)
@@ -919,7 +888,6 @@ export class PanelOverflowFeature {
         removeSoftShadow(this._dots.menu.box);
         this._dots.destroy();
         this._dots = null;
-        this._tooltip.destroy();
         this._tooltip = null;
         this._row = null;
         this._hidden = this._pendingHidden = this._targets = [];

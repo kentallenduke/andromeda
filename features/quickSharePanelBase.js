@@ -196,6 +196,7 @@ export class QuickSharePanelBase {
 
     _addChip(gicon, direction) {
         const chip = this._chip = new QuickShareChip(0, '', true);
+        chip._tooltipName = null;
         chip.container._andromedaOwnArrival = true;
         chip.accessible_role = Atk.Role.PUSH_BUTTON;
         chip.add_style_class_name('andromeda-share-chip');

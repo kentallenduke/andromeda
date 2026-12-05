@@ -122,6 +122,7 @@ class PanelButton extends Widget {
         this.container = new Widget();
         this._clickGesture = this._keyController = {set_enabled() {}};
         this.menu = Object.assign(new Widget(), {_keyController: this._keyController,
+            _boxPointer: {pivot_point: {x: 0, y: 0}},
             actor: new Widget(), box: new Widget(), setSourceAlignment() {}, addMenuItem() {}, close() {}});
     }
     get_text_direction() { return 0; }
@@ -146,10 +147,19 @@ const secondary = {index: 1};
 const secondaryBar = {leftBox: {add_child() {}}};
 const {effectiveDeskSwitcherPlacement} = new Function(`${plain(read('lib/desksSettings.js'))}\nreturn {effectiveDeskSwitcherPlacement};`)();
 const {taskbarEdge} = new Function(`${plain(read('lib/taskbarGeometry.js'))}\nreturn {taskbarEdge};`)();
+class InjectionManager {
+    overrides = [];
+    overrideMethod(object, name, create) {
+        const original = object[name];
+        this.overrides.push(() => { object[name] = original; });
+        object[name] = create(original);
+    }
+    clear() { this.overrides.splice(0).forEach(restore => restore()); }
+}
 const {hitTarget, DeskLabelButton, LabelContent, DeskLabelFeature} = new Function(
     'GObject', 'St', 'Clutter', 'GLib', 'Graphene', 'Main', 'global', 'DeskSheet', 'PanelMenu', 'Pango', 'Atk',
     'Gio', 'PopupMenu', 'addSoftShadow', 'PopupAnchor', 'secondaryMonitors', 'topBarActor',
-    'effectiveDeskSwitcherPlacement', 'taskbarEdge', 'isDisposed',
+    'effectiveDeskSwitcherPlacement', 'taskbarEdge', 'isDisposed', 'InjectionManager', 'getShadeReveal',
     `${plain(read('features/deskLabel.js'))}\nreturn {hitTarget, DeskLabelButton, LabelContent, DeskLabelFeature};`)(
     GObject, St,
     Clutter, GLib, {Point3D: class { constructor(coords) { Object.assign(this, coords); } }}, Main,
@@ -157,7 +167,7 @@ const {hitTarget, DeskLabelButton, LabelContent, DeskLabelFeature} = new Functio
     {StateType: {HORIZONTAL: 1}, Role: {MENU: 1}},
     {Settings: class { constructor({schema_id: schema}) { return schema === 'org.gnome.mutter' ? mutter : new Widget(); } }},
     {PopupBaseMenuItem: Widget}, () => {}, PopupAnchor, () => [secondary], () => secondaryBar,
-    effectiveDeskSwitcherPlacement, taskbarEdge, actor => !actor || actor.destroyed);
+    effectiveDeskSwitcherPlacement, taskbarEdge, actor => !actor || actor.destroyed, InjectionManager, () => null);
 
 const sized = (width, height) => ({child: {}, visible: true, opacity: 255, pseudoClasses: new Set(),
     get_preferred_width: () => [width, width], get_preferred_height: () => [height, height],
@@ -708,6 +718,10 @@ assert.equal(deviceRemoved.size, 0, 'disable disconnects the seat listener');
 {
     const settings = new Settings();
     const labels = new DeskLabelFeature({_features: new Map([['desks', feature._desks]])}, settings);
+    const {barRestingRect} = new Function(`${plain(read('lib/taskbarGeometry.js'))}\nreturn {barRestingRect};`)();
+    const monitorRect = {x: 320, y: 0, width: 800, height: 600};
+    const getBarRect = () => barRestingRect(monitorRect, taskbarEdge(settings), 56 * theme.scale_factor);
+    labels._extension._features.set('taskbar', {getBarRect});
     const panelBox = Main.panel._leftBox = {
         get_children: () => children,
         remove_child(child) { children.splice(children.indexOf(child), 1); child.parent = null; },
@@ -717,7 +731,7 @@ assert.equal(deviceRemoved.size, 0, 'disable disconnects the seat listener');
     Main.layoutManager.monitors = [{index: 0}, secondary];
     Main.layoutManager.getWorkAreaForMonitor = index => {
         assert.equal(index, secondary.index);
-        return {x: 320, width: 800, height: 600};
+        return monitorRect;
     };
     labels.enable();
     const mirror = () => [...labels._secondaryLabels][0];
@@ -734,9 +748,11 @@ assert.equal(deviceRemoved.size, 0, 'disable disconnects the seat listener');
 
     const primary = labels._panel;
     const menu = primary.menu;
+    let popupRelayouts = 0;
     const boxPointer = Object.assign(new Widget(), {
         _userArrowSide: St.Side.TOP, source: primary, visible: false, mapped: false,
         updateArrowSide(side) { this._userArrowSide = side; }, setPosition(actor) { this.source = actor; },
+        queue_relayout() { popupRelayouts++; },
     });
     Object.assign(menu, {
         _boxPointer: boxPointer, sourceActor: primary,
@@ -795,20 +811,51 @@ assert.equal(deviceRemoved.size, 0, 'disable disconnects the seat listener');
     settings.setValue('desk-switcher-placement', 'taskbar');
     fire(labels._idle);
     assert(!activities.visible && !mirror() && !primary.container.get_parent());
-    const anchor = Object.assign(new Widget(), {mapped: true,
-        allocation: {x1: 320, x2: 360, y1: 500, y2: 540},
-        apply_relative_transform_to_point: (_stage, point) => ({x: 320 + point.x, y: 500 + point.y}),
+    const taskbarRow = new Widget();
+    const anchor = Object.assign(new Widget(), {mapped: true, parent: taskbarRow,
+        apply_relative_transform_to_point(_stage, point) {
+            return {x: taskbarRow.allocation.x1 + point.x, y: taskbarRow.allocation.y1 + point.y};
+        },
         grab_key_focus() { stage.focus = this; }, has_key_focus() { return stage.focus === this; }});
     const states = [];
     const unsubscribe = labels.onMenuOpenChanged(opened => states.push(opened));
     for (const [edge, side] of [['bottom', St.Side.BOTTOM], ['left', St.Side.LEFT], ['right', St.Side.RIGHT]]) {
         settings.setValue('taskbar-position', edge);
+        taskbarRow.allocation = {x1: 320, y1: 500};
+        anchor.allocation = {x1: 0, x2: 40, y1: 0, y2: 40};
         // Left opens from the keyboard (the pill focused); bottom and right from the pointer.
         stage.focus = edge === 'left' ? anchor : null;
         labels.openMenuFrom(anchor, secondary.index);
         assert(labels.menuOpen && menu.sourceActor === anchor && boxPointer.source === anchor);
         assert.equal(boxPointer._userArrowSide, side);
         assert.equal(capturedMenu.monitorIndex, secondary.index);
+        const box = {get_size: () => [240, 140], set_origin(x, y) { this.x = x; this.y = y; }};
+        labels._positionTaskbarPopup(box);
+        const bar = getBarRect();
+        const gap = () => edge === 'bottom' ? bar.y - box.y - 140
+            : edge === 'left' ? box.x - bar.x - bar.width : bar.x - box.x - 240;
+        assert.equal(gap(), 8, 'the sheet clears the resting bar');
+        assert.equal(edge === 'bottom' ? box.x : box.y, edge === 'bottom' ? 320 : 450,
+            'the sheet centers on the pill within the work area');
+        const relayoutsAtOpen = popupRelayouts;
+        assert.equal(sources.size, 1, 'opening schedules the label update');
+        if (edge === 'bottom') {
+            anchor.allocation.x2 = 260;
+            anchor.emit('notify::allocation');
+        } else {
+            taskbarRow.allocation.y1 = 300;
+            taskbarRow.emit('notify::allocation');
+        }
+        anchor.emit('notify::allocation');
+        assert.equal(popupRelayouts, relayoutsAtOpen, 'allocation defers the popup relayout');
+        assert.equal(sources.size, 2, 'anchor changes coalesce into one idle');
+        fire(labels._taskbarPositionIdle);
+        assert.equal(popupRelayouts, relayoutsAtOpen + 1);
+        labels._positionTaskbarPopup(box);
+        assert.equal(edge === 'bottom' ? box.x : box.y, edge === 'bottom' ? 330 : 250,
+            'the open sheet follows the resized pill or the moved row');
+        assert.equal(gap(), 8, 'moving the sheet preserves the gap from the resting bar');
+        anchor.emit('notify::allocation');
         if (edge === 'bottom') {
             labels.openMenuFrom(anchor, secondary.index);
         } else {
@@ -823,6 +870,8 @@ assert.equal(deviceRemoved.size, 0, 'disable disconnects the seat listener');
         }
         fire(labels._taskbarAnchor._restoreId);
         assert(!labels.menuOpen && menu.sourceActor === primary && boxPointer._userArrowSide === St.Side.TOP);
+        taskbarRow.emit('notify::allocation');
+        assert.equal(sources.size, 1, 'closing cancels and disconnects the popup position updates');
     }
     unsubscribe();
     assert.deepEqual(states, [true, false, true, false, true, false]);

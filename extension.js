@@ -35,6 +35,7 @@ async function loadRuntime() {
         import('./lib/appColors.js'),
         import('./lib/shellIconTheme.js'),
         import('./lib/panelEdges.js'),
+        import('./lib/topBarTooltips.js'),
     ]);
     return Object.assign({}, ...modules);
 }
@@ -493,6 +494,8 @@ export default class Andromeda extends Extension {
             {followDefault: Main.sessionMode.currentMode === 'gdm'});
         this._panelEdges = new runtime.PanelEdges();
         this._panelEdges.enable();
+        this._topBarTooltips = new runtime.TopBarTooltips(this);
+        this._topBarTooltips.enable();
         this._desktopStartup = new DesktopStartup();
         this._desktopStartup.enable();
         this._unifiedMenus = new runtime.UnifiedMenus(this);
@@ -838,6 +841,8 @@ export default class Andromeda extends Extension {
         soundThemeWrapper.disable();
         this._unifiedMenus?.disable();
         this._unifiedMenus = null;
+        this._topBarTooltips?.disable();
+        this._topBarTooltips = null;
         this._panelEdges?.disable();
         this._panelEdges = null;
         if (this._runtimeEnabled) {

@@ -236,3 +236,121 @@ Files: `features/taskbar.js`, new `lib/deskPill.js` (pure layout + hit math) wit
 - Shots: `desk-pill-collapsed`, `desk-pill-expanded` dark and light; `desk-pill-menu-dark`,
   `desk-pill-{collapsed,expanded}-16-dark`; per side `desk-pill-side-{left,right}-{dark,light,expanded-dark,
   menu-dark,16-dark}`.
+
+## Rev 1 (2026-12-04): taskbar menu toggles, desk name, stock menu motion
+
+User request: "Have a toggle when right-clicking the taskbar that says 'Always show virtual desks' and 'Show virtual
+desk name.' By default, copy the Googlebook behavior. Also, when clicking the virtual desk button, the animation is
+incorrect because it uses the one from the top bar. Use the stock GNOME animation, just like Phone Link."
+
+### A. Settings (schema only, no prefs rows: the taskbar's own toggles live in its right-click menu)
+
+- `taskbar-desk-pill-always-show` (b, default `false`), summary "Always show virtual desks", description "Show the
+  taskbar's desk switcher even when there is only one desk."
+- `taskbar-desk-pill-show-name` (b, default `false`), summary "Show virtual desk name", description "Show the desk's
+  name instead of its number on a bottom taskbar's desk switcher."
+- Both defaults keep today's (Googlebook) behavior. Add both keys to the pill's coalesced update list (Part 3.9).
+
+### B. Taskbar right-click menu (`popupMenu`, taskbar.js ~3589)
+
+- Two switches made with `_addMenuSwitch`, exact labels: **"Always show virtual desks"** (icon `desks`) and
+  **"Show virtual desk name"** (icon `window-titles`).
+- They form their own group between the first group (Always show Taskbar / Show window titles / Center taskbar
+  items) and the positions: `setGroups([[first group], [desk switches], positions])`.
+- "Show virtual desk name" exists only on a bottom bar (side bars: `null`, like "Show window titles").
+- Both items are visible only while the pill can exist on this bar: desks enabled, effective placement `taskbar`,
+  and this bar's monitor qualifies (Part 3.1). Sync `visible` and the switch state each time the menu opens (the
+  menu is built once and cached); if neither item is visible, the group is empty and GroupedMenu must show no
+  stray separator.
+
+### C. Always show
+
+- `deskPillState().shown` becomes `(count >= 2 || always-show) && <the existing conditions>`.
+- At one desk the pill shows the collapsed look with the current number (or name, D). It does **not** expand on hover
+  or focus (both arrows would be inert): no timeline runs, only the 8 % / 12 % hover/pressed layers. Click / Enter /
+  Space open the desk menu (where New desk is); scroll does nothing. Accessible name and tooltip unchanged.
+- When a second desk appears while the pointer is already on the pill, it expands by the normal hover rule (start
+  the 30 ms dwell on the count change if still hovered).
+- With always-show on, 1 ↔ 2 desks is no longer an appear/disappear: the pill just stays. Turning the key on at one
+  desk runs the Appear motion; turning it off at one desk runs Disappear (Part 3.5 timings, unchanged).
+
+### D. Show name (bottom bar only; ignored on side bars)
+
+- The center label shows `deskName(index)` (the custom name, else "Desktop N") instead of the number, in the
+  number's style (14 px, weight 500). The glyph stays. Label ellipsizes at the end.
+- Pill width W = max(68, 12 + 20 + 4 + L + 12), where L = min(widest natural width over ALL current desk names,
+  measured with the hidden sizer exactly like the numbers today, 160 × text-scaling-factor) in logical px, rounded
+  to whole px. Every desk shares one W, so switching desks never changes the pill's width (the "three `>` clicks
+  without a pointer move" rule still holds). Re-measure in the sync idle on rename, add/remove/reorder, the toggle
+  and Large Text; never from allocation. A W change snaps (no animation).
+- Expanded: the center segment is W wide, the track is 48 + W + 48, the slot 16 + W + 96. Generalize the Part 3.5
+  slot formula: `slot.width = 2 * round(((16 + W) * appear + 96 * progress) / 2) * scale`. With the number (toggle
+  off), W stays what it is today (68, or the Large Text width), so nothing changes for existing users.
+- Hit zones (`lib/deskPill.js`) take W from the metrics, not a constant; add unit tests for a wide W.
+- The center tooltip still shows the full name (it may be ellipsized in the pill).
+
+### E. Desk menu motion from the taskbar = stock BoxPointer
+
+- Today `features/panelMenuReveal.js` `_hasPanelSource` (~119) accepts the desk label's menu
+  (`statusArea['andromeda-desk-label'].menu`) always, so a menu opened from the taskbar pill gets the top bar's
+  pull-down reveal.
+- New rule: while that menu is anchored to a taskbar pill (`DeskLabelFeature._taskbarAnchor.anchor` is set; expose
+  it as a getter, e.g. `deskLabel.taskbarAnchored`, reachable from panelMenuReveal), `_hasPanelSource` returns
+  false for it, for open **and** close. The menu then runs stock `PopupMenu.open()` / `close()` with
+  `BoxPointer.PopupAnimation.FULL` (fade + slide from the arrow side), exactly like the taskbar's Phone Link menu
+  (`_phoneMenu.open()`, taskbar.js ~3567): the same duration, curve and direction, nothing of ours on top.
+- The decision is made per open/close call; any reveal state cached for the menu from an earlier top-bar open must
+  not leak into a taskbar open (no leftover clip, opacity override or shadow). Opens from the top bar label and the
+  secondary top-bar labels keep the reveal.
+- PopupAnchor already keeps the taskbar anchor through the close animation, so close sees the same answer as open.
+- `animate: false` closes (placement change, disable) still close at once.
+
+- **Motion = the Phone Link panel's, exactly** (correction after review): the Phone Link panel opens with
+  `lib/popupMotion.js` (`openAnchoredPopup` / `closeAnchoredPopup`): opacity 0 ↔ 255 and scale 0.96 ↔ 1 around the
+  bar-facing edge (pivot bottom-center for a bottom bar, left-center / right-center for side bars), stock
+  `POPUP_ANIMATION_TIME`, `EASE_OUT_QUAD`, no slide; reduced motion → scale stays 1; animations off → instant. The
+  desk menu from the pill must look the same: open the stock menu without its own BoxPointer animation and run
+  the popupMotion ease on the visible BoxPointer (or reuse popupMotion's helpers), and close the same way before
+  the stock close finishes. No `-arrow-rise` slide. The probe asserts an intermediate frame with 0 < opacity < 255
+  and 0.96 ≤ scale < 1, translation 0, then 255 / 1 when settled; and the reverse on close.
+
+### Testing (Rev 1)
+
+- Unit: `lib/deskPill.js` metrics/hit zones with W = 68 and a wide W (e.g. 196), LTR and RTL.
+- `tools/run-unit-tests.sh && tools/lint.sh` + `glib-compile-schemas --strict --dry-run schemas/`.
+- Probe `taskbarDeskPill` (s1, s1.6666667 at 2560x1600, s2, Large Text 1.25), add:
+  - right-click the bar: the two items with the exact labels, in their own group between the first group and the
+    positions; on a side bar only "Always show virtual desks"; with placement `top-bar` neither shows;
+  - always-show on, one desk: slot is (16 + W) × scale, hover for 300 ms does not expand (slot unchanged), center
+    click opens the menu; add a desk from the menu → still shown, no disappear/appear; key off at one desk →
+    Disappear and the slot reaches 0;
+  - show-name on: the label text is "Desktop 1"; with desks named "A" and a 28-char name, W is the same on both
+    desks, the label of the long one is ellipsized and the pill's width ≤ (12 + 20 + 4 + 160 + 12) × scale at
+    text scale 1; expanded slot = 16 + W + 96 (±1 × scale);
+  - menu motion: opened from the pill, the panelMenuReveal controller holds no running reveal for it, the
+    BoxPointer runs the stock open animation (its opacity starts below 255 and reaches 255, translation along the
+    arrow side returns to 0), and the existing "unclipped, opaque, on the monitor and painted" checks wait for
+    `!pointer._boxPointer`-animation instead of the reveal; then switch placement to `top-bar`, open from the
+    label: the reveal runs as before.
+
+### F. One gap above the taskbar (user, 2026-12-04, screenshots)
+
+The desk menu opened from the pill draws over the taskbar. The app drawer, the Phone Link panel and the desk menu
+must all keep the **same 8 dp gap** from the taskbar's resting edge (the drawer's value: `bottom = monitor bottom −
+64 × scale` for the 56 dp bar, `sideDrawerGeometry` `bar.x + bar.width + 8` / `bar.x − 8 − width`).
+
+- **App drawer:** unchanged (8 dp). It is the reference.
+- **Phone Link panel** (`features/phone/panel.js` `_position` ~675): `gap = 12 * scale` → `8 * scale`, for
+  bottom and side bars. `maxHeight` keeps its formula with the new gap.
+- **Desk menu from the pill:** the menu's outer box (the BoxPointer's visible sheet, not the pill) ends 8 dp from
+  the bar's resting edge: bottom bar → menu bottom = bar top − 8 × scale; left bar → menu left = bar right + 8 ×
+  scale; right bar → menu right = bar left − 8 × scale. Centered on the pill along the bar as today and clamped to
+  the work area. Anchor it to the bar edge the way the bar's own right-click menu does (`_menuAnchor` at the bar's
+  edge, moved to the pill's center along the bar, plus the `andromeda-taskbar-menu` 8 px `-boxpointer-gap`), or
+  set the equivalent gap; the result must hold during the stock open/close slide (E) and at s1/s1.667/s2.
+  The bar's own right-click menu and the app/phone right-click menus already sit at 8: leave them.
+- Measure the gap from the bar's resting rect (allocation / `getBarRect`), never from a transformed position mid
+  autohide or mid-reveal.
+- Probe (`taskbarDeskPill` + the phone panel's existing probe step): for a bottom, a left and a right bar, after the
+  open animation settles, |gap − 8 × scale| ≤ 1 for the desk menu and the phone panel, and the drawer's gap is
+  unchanged; at s1, s1.6666667 (2560x1600), s2 and Large Text.

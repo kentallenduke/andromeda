@@ -92,7 +92,7 @@ const loaderSource = extensionSource.replace(/^import[\s\S]*?;\n/gmu, '')
         'let runtimeError = null;\nlet greeterCoverModule = {createGreeterCover};\n' +
         'let runtime = {DesktopStartup, wallpaperBlur, SessionCleanup, sessionExit, ' +
         'PowerSaverWatch, PowerSaverAnimations, WindowMenuAnchor, UnifiedMenus, batteryModel, clearBlurSurfaces, clearWallpaperCache, ' +
-        'PanelEdges: DesktopStartup, ' +
+        'PanelEdges: DesktopStartup, TopBarTooltips: DesktopStartup, ' +
         'createGreeterCover, restoreDesksSettings, syncFilesComputer, trackHiddenPlayerWindows() {}, untrackHiddenPlayerWindows() {}, ' +
         'setAppColorIconSessionCheck() {}, trackStockSlideshow: () => () => {}, ' +
         'queueStockAppColorIcons: async () => {}, reloadAppColorIcons, IconThemeReload, removeReloadIconTheme};\n')

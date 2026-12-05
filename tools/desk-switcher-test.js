@@ -212,7 +212,7 @@ class ScrollView extends Actor {
                     this.emit('notify::value');
                 }
             }
-            remove_transition() {}
+            remove_transition(name) { if (name === 'value') this.transition = undefined; }
             get_transition() { return this.transition; }
             ease(value, params) {
                 this.lastEase = params;
@@ -409,7 +409,7 @@ for (const rtl of [false, true]) {
 for (const count of [2, 4, 9, 20]) {
     for (const active of [0, Math.floor(count / 2), count - 1]) {
         const g = sheetGeometry(count, monitors[0], monitors[0], active, 1);
-        assert(g.viewportWidth + 24 <= 1536 - 48);
+        assert(g.viewportWidth + 2 * 19 <= 1536 - 48);
         assert(g.width >= 72 && g.width <= 136);
         assert.equal(g.height, Math.round(g.width / 1.6));
         if (count < 20) {
@@ -462,7 +462,8 @@ assert.equal(sheet.items[0].card.width, 136);
 assert.equal(sheet.items[0].card.height, 85);
 assert.equal(otherSheet.items[0].card.height, 77, 'each popup rounds its monitor aspect to whole pixels');
 const checkLabels = currentSheet => {
-    assert.equal(currentSheet.pill.y, currentSheet.geometry.height + 6 * scale, 'pill keeps its position');
+    assert.equal(currentSheet.pill.y - (currentSheet.ring.y + currentSheet.ring.height), 8 * scale,
+        'the name row starts 8 dp below the outer ring');
     assert.equal(currentSheet.pill.height, 22 * scale, 'pill keeps its height');
     for (const [i, {label}] of currentSheet.items.entries()) {
         assert.equal(label.height, (i === currentSheet.active ? 16 : 15) * scale, 'measure after applying active style');
@@ -554,7 +555,7 @@ tallLabel.clutter_text.get_preferred_height = () => [0, 30];
 sheet.update(0);
 assert.equal(tallLabel.height, 30, 'tall text keeps its preferred height');
 assert.equal(sheet.pill.height, 30, 'Large Text grows the name pill');
-assert.equal(sheet.geometry.rowHeight, sheet.geometry.height + 6 + 30, 'Large Text grows the viewport too');
+assert.equal(sheet.geometry.rowHeight, sheet.geometry.height + 11 + 30, 'Large Text grows the viewport too');
 assert.equal(tallLabel.y, sheet.pill.y, 'tall text stays inside the enlarged pill slot');
 tallLabel.clutter_text.get_preferred_height = preferredHeight;
 sheet.update(0);
@@ -656,9 +657,11 @@ for (const currentScale of [1, 2]) {
     assert.equal(menuSheet.items.length, 16);
     assert.equal(menuSheet.geometry.width, 136 * scale);
     assert.equal(menuSheet.geometry.height, 85 * scale);
-    assert(menuSheet.geometry.rowHeight >= (85 + 6) * scale + 24 * scale,
+    assert(menuSheet.geometry.rowHeight >= (85 + 11) * scale + 24 * scale,
         'Large Text grows the name slot');
-    assert(menuSheet.geometry.viewportWidth + (24 + 6) * scale <= monitors[0].width - 32 * scale);
+    assert.equal(menuSheet.pill.y - (menuSheet.ring.y + menuSheet.ring.height), 8 * scale);
+    assert.equal(menuSheet.items[15].label.y, menuSheet.pill.y);
+    assert(menuSheet.geometry.viewportWidth + (2 * 16 + 3) * scale <= monitors[0].width - 32 * scale);
     assert(menuSheet.geometry.rowWidth > menuSheet.geometry.viewportWidth, 'overflow scrolls at full card size');
     assert.equal(menuSheet.newDesk.column.opacity, Math.round(255 * 0.38));
     menuSheet.focusCard(15);
@@ -673,7 +676,7 @@ for (const monitorIndex of [undefined, 1]) {
     flushIdles();
     const index = monitorIndex ?? Main.layoutManager.primaryIndex;
     const area = Main.layoutManager.getWorkAreaForMonitor(index);
-    assert.equal(menuSheet.viewport.width + (32 + 2 * 12) * scale, area.width,
+    assert.equal(menuSheet.viewport.width + (32 + 16 + 13) * scale, area.width,
         `the desk drop-down fits the work area with a side taskbar on monitor ${index}`);
 }
 sideTaskbarWidths.fill(0);
@@ -878,6 +881,8 @@ assert.equal(send({...event('BUTTON_PRESS', A), actor: A.nameButton}), false);
 A.nameButton.emit('clicked');
 assert.equal(editor._editing, A);
 assert(A.entry.clutter_text.editable && A.entry.cursorAtEnd);
+assert.equal(A.entry.y, A.pill.y, 'the rename entry starts on the name row');
+assert.equal(A.entry.height, A.pill.height, 'the rename entry fills the name row');
 A.entry.text = 'Bee';
 assert(editor.editKey(Clutter.KEY_Return));
 assert.equal(deskNames[A.workspace.index()], 'Bee');
@@ -949,7 +954,14 @@ for (const [monitorScale, stScale] of [[1, 1], [1.6666667, 1], [2, 2]]) {
     editor.update(manager.active);
     assert.equal(editor.newDesk.column.width, 40 * scale, `${monitorScale}: pill width`);
     assert.equal(editor.newDesk.column.height, 85 * scale);
-    assert(editor.geometry.rowHeight >= (85 + 6 + 24) * scale);
+    assert(editor.geometry.rowHeight >= (85 + 11 + 24) * scale);
+    const current = editor.items[editor.active];
+    assert.equal(current.pill.y - (current.ring.y + current.ring.height), 8 * scale);
+    assert.equal(current.nameButton.y, current.pill.y);
+    if (current.entry) {
+        assert.equal(current.entry.y, current.pill.y);
+        assert.equal(current.entry.height, current.pill.height);
+    }
     assert.equal(editor.actor.width, editor.viewport.width, 'overlay never widens the popup');
     assert.equal(editor.actor.height, editor.viewport.height, 'overlay never raises the popup height');
     for (const {button, circle} of editor._scrollArrows) {
@@ -1117,6 +1129,19 @@ for (const mirrored of [false, true]) {
     assert.equal(scroll.lastEase.duration, 0, 'reduced motion applies to the add scroll');
     assert.equal(scrollSheet._editing, scrollSheet.items.at(-1), 'the new desk still has rename focus');
     animations.reducedMotion = 0;
+    scrollSheet._finishRename(false);
+    scrollSheet.focusCard(0);
+    flushIdles();
+    scrollSheet._editEvent(arrowEvent('BUTTON_PRESS'));
+    const closingRepeat = scrollSheet._scrollPress.repeat;
+    const closingOffset = scroll.value;
+    assert(scroll.get_transition('value'));
+    scrollSheet.stopMenuInput();
+    scrollSheet.actor.emit('scroll-event', {get_flags: () => assert.fail('closing must disconnect wheel input')});
+    assert.equal(scroll.value, closingOffset);
+    assert(!scroll.get_transition('value') && !sources.has(closingRepeat));
+    assert(scrollSheet.actor.visible && scrollSheet.items.every(item => !item.column.destroyed),
+        'stopping input leaves the cards alive for the fade');
     host.destroy();
     assert.equal(sources.size, 0);
     assert.equal(filters.size, 0);

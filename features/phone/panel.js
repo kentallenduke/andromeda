@@ -114,14 +114,12 @@ const PanelAnchor = GObject.registerClass(class PanelAnchor extends Clutter.Cons
         const {edge, x, y, gap, margin, area} = anchor;
         let left, top;
         if (edge === 'bottom') {
-            left = x - width / 2;
+            left = Math.max(area.x + margin, Math.min(x - width / 2, area.x + area.width - width - margin));
             top = y - gap - height;
         } else {
             left = edge === 'left' ? x + gap : x - gap - width;
-            top = y - height / 2;
+            top = Math.max(area.y + margin, Math.min(y - height / 2, area.y + area.height - height - margin));
         }
-        left = Math.max(area.x + margin, Math.min(left, area.x + area.width - width - margin));
-        top = Math.max(area.y + margin, Math.min(top, area.y + area.height - height - margin));
         box.init_rect(Math.round(left), Math.round(top), width, height);
     }
 });
@@ -672,14 +670,17 @@ export class PhonePanel {
         const {x, y, width, height} = Main.layoutManager.getWorkAreaForMonitor(bar.monitorIndex);
         const area = {x, y, width, height};
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-        const gap = 12 * scale;
+        const gap = 8 * scale;
+        const margin = 8 * scale;
         const {x1, y1, x2} = bar.allocation;
-        const maxHeight = Math.max(1, (bar._side ? area.height : y1 - area.y - gap) - 8 * scale);
-        this.actor.width = 376 * scale;
+        const edge = bar._side ? bar._edgeName : 'bottom';
+        const maxWidth = edge === 'bottom' ? width - 2 * margin
+            : Math.min(width, edge === 'left' ? x + width - x2 - gap : x1 - gap - x) - margin;
+        const maxHeight = edge === 'bottom' ? Math.min(height, y1 - gap - y) - margin : height - 2 * margin;
+        this.actor.width = Math.max(1, Math.min(376 * scale, maxWidth));
         this._scroll.set_style(`max-height: ${Math.max(1, Math.floor(maxHeight / scale) - 32)}px;`);
         const [bx, by] = this.button.get_transformed_position();
-        const edge = bar._side ? bar._edgeName : 'bottom';
-        const anchor = {edge, gap, margin: 8 * scale, area,
+        const anchor = {edge, gap, margin, area,
             x: edge === 'bottom' ? bx + this.button.width / 2 : edge === 'left' ? x2 : x1,
             y: edge === 'bottom' ? y1 : by + this.button.height / 2};
         if (JSON.stringify(anchor) !== JSON.stringify(this._anchor.anchor)) {

@@ -38,7 +38,7 @@ TEXT = re.compile(r'\bSt\.Label\b|\b(?:font[\w-]*|text[-_]scal[\w-]*|text-[\w-]+
                   r'|letter-spacing|line-height|bold[\s_-]*text|_saveOriginals)\b', re.I)
 TEXT_CLASS = re.compile(r'(?:^|-)(?:font|label|text|title|subtitle)(?:-|$)')
 OVERVIEW_ONLY = set('overviewStateRace desksRev3 desksDrag desksWindowDrag desksPreviewHover overviewSnap desksNewDeskPill '
-                    'desksCardScale desksLeftWall overviewExitShift deskLabel snapAssist'.split())
+                    'desksCardScale desksLeftWall overviewDeskExit overviewExitShift deskLabel snapAssist'.split())
 GDM_MODES = ('gdm', 'gdm-card')
 GDM_STARTUP = 'startupModules'
 LANES = {
@@ -370,6 +370,9 @@ def plan(base, override):
         if name in steps and not steps[name]['modes']:
             steps[name] = steps[name] | {'modes': [mode]}
     new &= order.keys()
+    # A step whose own module changed checks that change: run it (and budget it like a new
+    # step) even in a broad plan.
+    new |= {name for name in steps if f'tools/probe/{name}.js' in changes}
     for name in (new | {startup}) - steps.keys() - {None}:
         mode = inferred_modes.get(name)
         steps[name] = dict(modes=[mode] if mode else [], scaled=False, needs=[], secs={name: 30})

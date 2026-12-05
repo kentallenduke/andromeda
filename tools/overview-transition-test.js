@@ -35,20 +35,27 @@ class Signals {
 }
 
 function fixture() {
-    const timers = new Map(), laters = new Map();
+    const timers = new Map(), laters = new Map(), idles = new Map();
     let nextId = 1;
     const stage = Object.assign(new Signals(), {queue_redraw: noop});
     const world = {stage, compositor: {get_laters: () => ({
         add(_type, callback) { const id = nextId++; laters.set(id, callback); return id; },
         remove(id) { assert(laters.delete(id), 'remove a live later'); },
     })}, workspace_manager: Object.assign(new Signals(), {get_active_workspace_index: () => 0}), display: new Signals()};
-    const glib = {SOURCE_REMOVE: false, PRIORITY_DEFAULT: 0,
+    const glib = {SOURCE_REMOVE: false, PRIORITY_DEFAULT: 0, PRIORITY_DEFAULT_IDLE: 200,
         timeout_add(_priority, delay, callback) {
             const id = nextId++;
             timers.set(id, {delay, callback});
             return id;
         },
-        source_remove(id) { assert(timers.delete(id), 'remove a live timeout'); }};
+        idle_add(_priority, callback) {
+            const id = nextId++;
+            idles.set(id, callback);
+            return id;
+        },
+        source_remove(id) { assert(timers.delete(id) || idles.delete(id), 'remove a live source'); }};
+    const Clutter = {get_current_event: () => null, EventType: {BUTTON_PRESS: 1, BUTTON_RELEASE: 2},
+        ModifierType: {CONTROL_MASK: 4}};
     const state = Object.assign(new Signals(), {value: 0, gestureInProgress: false, transition: null,
         get_transition: () => state.transition,
         getStateTransitionParams() {
@@ -116,6 +123,11 @@ function fixture() {
             state.ease(1, {onStopped: () => this._showDone()});
         }
         hide() {
+            const event = Clutter.get_current_event();
+            const type = event?.type();
+            if ((type === Clutter.EventType.BUTTON_PRESS || type === Clutter.EventType.BUTTON_RELEASE) &&
+                (event.get_state() & Clutter.ModifierType.CONTROL_MASK))
+                return;
             this._shown = false;
             if (!this.visible || this.animationInProgress)
                 return;
@@ -152,15 +164,20 @@ function fixture() {
             controls._workspacesDisplay.allocate(transitioning ? {state: currentState} : workspaceBoxes.get(currentState));
         },
     })};
-    const dependencies = {Main, global: world, GLib: glib, Meta: {LaterType: {BEFORE_REDRAW: 0}},
+    class Workspace {
+        _shouldLeaveOverview() { return false; }
+    }
+    const fades = [];
+    const dependencies = {Main, Workspace, Clutter, global: world, GLib: glib, Meta: {LaterType: {BEFORE_REDRAW: 0}},
         GObject: {registerClass: klass => klass}, St: {Widget: class {},
             Settings: {get: () => ({enable_animations: true, slow_down_factor: 1})}, ReducedMotion: {REDUCE: 1}},
-        motionTime: ms => ms, setTimelineBezier: noop, easeAdjustment: noop, STANDARD_ACCELERATE: []};
+        motionTime: ms => ms, setTimelineBezier: noop, easeAdjustment: (...args) => fades.push(args), STANDARD_ACCELERATE: []};
     const UI = new Function(...Object.keys(dependencies), `${plain}\nreturn DesksOverview;`)(...Object.values(dependencies));
     const ui = new UI({_windows: {}, _mutterSettings: new Signals(), _wmSettings: new Signals()},
         {_features: new Map()}, new Signals());
     const restores = [];
     Object.assign(ui, {_enabled: true, _windowParents: {destroy() {}}, _adjustment: state, _controls: controls, _patches: [],
+        _exitScroll: false, _exitScrollTarget: null, _exitScrollIdle: 0,
         _injections: {
             overrideMethod(target, name, create) {
                 const descriptor = Object.getOwnPropertyDescriptor(target, name);
@@ -189,6 +206,7 @@ function fixture() {
         new Function(...Object.keys(dependencies), 'feature', 'display', source.slice(a, b))
             .call(ui, ...Object.values(dependencies), ui, controls._workspacesDisplay);
     };
+    wire("        this._patch(Workspace.prototype, '_shouldLeaveOverview'", "        this._patch(Workspace.prototype, '_onCloneSelected'");
     wire("        for (const name of ['show', 'hide'])", '        // ControlsManager.prepareToEnterOverview');
     wire("        this._patch(this._controls, 'gestureBegin'", "        this._patch(this._controls, 'gestureProgress'");
     wire("        Main.overview.connectObject('showing', () => {", "        Main.layoutManager.overviewGroup.connectObject('button-release-event'");
@@ -211,7 +229,7 @@ function fixture() {
         }
     };
     const released = () => {
-        assert.equal(stage.signals.size + laters.size + timers.size, 0, 'all hold resources released');
+        assert.equal(stage.signals.size + laters.size + timers.size + idles.size, 0, 'all hold resources released');
         assert(!ui._heldTransition && !ui._pendingHideDone);
     };
     const finishHide = () => {
@@ -220,7 +238,68 @@ function fixture() {
         assert(!overview.visible && !overview.animationInProgress && overview.modalCount === 0);
         released();
     };
-    return {ui, overview, state, controls, stage, timers, laters, paint, redraw, expire, released, finishHide};
+    return {ui, overview, state, controls, stage, timers, laters, idles, fades, Workspace, Clutter,
+        paint, redraw, expire, released, finishHide};
+}
+
+for (const eventType of ['BUTTON_PRESS', 'BUTTON_RELEASE']) {
+    const f = fixture();
+    f.overview.show();
+    f.expire();
+    f.state.transition.complete();
+    const card = new f.Workspace();
+    card.metaWorkspace = {active: false};
+    f.Clutter.get_current_event = () => ({type: () => f.Clutter.EventType[eventType],
+        get_state: () => f.Clutter.ModifierType.CONTROL_MASK});
+    const leave = card._shouldLeaveOverview();
+    card.metaWorkspace.active = true;
+    if (leave)
+        f.overview.hide();
+    assert(leave && f.overview.visibleTarget && f.overview._shownState === 'SHOWN');
+    assert(!f.ui._exitScroll && !f.ui._exitScrollIdle && f.ui._exitScrollTarget === null,
+        'Ctrl-click switches desks with no pending exit');
+    f.released();
+}
+
+for (const clear of ['idle', 'hidden', 'disable']) {
+    const f = fixture();
+    const card = new f.Workspace();
+    card.metaWorkspace = {active: false};
+    assert(!card._shouldLeaveOverview() && !f.idles.size, 'a click that stays in the overview does not arm an exit');
+    f.state.value = 1;
+    card.metaWorkspace.active = true;
+    assert(card._shouldLeaveOverview() && !f.idles.size, 'the active desk exits without arming a scroll');
+    card.metaWorkspace.active = false;
+    assert(card._shouldLeaveOverview() && f.ui._exitScroll && f.idles.size === 1);
+    if (clear === 'idle') {
+        const [id, callback] = f.idles.entries().next().value;
+        f.idles.delete(id);
+        assert.equal(callback(), false);
+    } else if (clear === 'hidden') {
+        f.overview.emit('hidden');
+    } else {
+        f.ui.disable();
+    }
+    assert.equal(f.ui._exitScroll, false, `${clear} clears the pending exit scroll`);
+    assert.equal(f.ui._exitScrollIdle, 0);
+    f.released();
+}
+
+for (const exit of ['timed', 'gesture', 'split']) {
+    const f = fixture();
+    f.ui._fill.value = 1;
+    f.state.gestureInProgress = exit === 'gesture';
+    f.ui._instantHalfExit = exit === 'split';
+    f.overview.emit('hiding');
+    assert(f.ui._closing);
+    assert.deepEqual(f.fades.map(([adjustment, target, {duration}]) => [adjustment, target, duration]),
+        (exit === 'timed' ? [f.ui._chrome] : [f.ui._chrome, f.ui._fill]).map(adjustment => [adjustment, 0, 100]));
+    if (exit !== 'timed')
+        f.ui._fill.value = 0;
+    else
+        assert.equal(f.ui._fill.value, 1, 'timed hide leaves the fill adjustment alone');
+    f.overview.emit('hidden');
+    assert.equal(f.ui._fill.value, 1);
 }
 
 {

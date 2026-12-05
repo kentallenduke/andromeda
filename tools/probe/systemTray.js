@@ -383,7 +383,7 @@ export async function systemTrayProbe(ext, check, {wait, poll, shot, out, featur
         await wait(100);
         check('system-tray: watcher released on disable', await owner() === null);
         check('system-tray: disable clears watches, sources and actors', feature._watcher === null &&
-            feature._panel === null && feature._items.size === 0 && !feature._tooltipId);
+            feature._panel === null && feature._items.size === 0 && feature._tooltip === null);
         settings.set_boolean('system-tray-enabled', true);
         feature = await featureReady(ext, 'system-tray');
         await until('apps re-register after enable', () => feature._items?.size === 4 && feature._visible?.length === 3);

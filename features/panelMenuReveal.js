@@ -10,6 +10,10 @@ import {retainShadowCache} from '../lib/softShadow.js';
 import {isForeignMenu} from '../lib/menuOwner.js';
 
 export class PanelMenuRevealFeature {
+    constructor(extension) {
+        this._extension = extension;
+    }
+
     enable() {
         this._enabled = true;
         this._releaseShadowCache = retainShadowCache();
@@ -42,7 +46,8 @@ export class PanelMenuRevealFeature {
                     const discovering = opening && !reveal;
                     if (discovering)
                         reveal = feature._prepare(this, true).reveal;
-                    const external = opening && reveal && (discovering || reveal.running || reveal.progress === 0);
+                    const external = opening && reveal && (discovering || reveal.running || reveal.progress === 0) &&
+                        feature._hasPanelSource(this);
                     if (external)
                         reveal.target = 1;
                     const result = original.apply(this, args);
@@ -118,6 +123,8 @@ export class PanelMenuRevealFeature {
 
     _hasPanelSource(menu) {
         const {dateMenu, quickSettings, 'andromeda-desk-label': deskLabel} = Main.panel.statusArea ?? {};
+        if (menu === deskLabel?.menu && this._extension?._features?.get('desk-label')?.taskbarAnchored)
+            return false;
         return menu.sourceActor && !menu._sourceActorDestroyed &&
             (Main.panel.contains(menu.sourceActor) || menu === dateMenu?.menu ||
                 menu === quickSettings?.menu || menu === deskLabel?.menu);

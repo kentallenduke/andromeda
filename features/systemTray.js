@@ -9,6 +9,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
+import {HoverTooltip} from '../lib/hoverTooltip.js';
 import {easeActor, STANDARD} from '../lib/motion.js';
 import {placeInStatusArea} from '../lib/panelOrder.js';
 import {addSoftShadow, removeSoftShadow} from '../lib/softShadow.js';
@@ -79,7 +80,7 @@ export class SystemTrayFeature {
             // still turns over 150 ms both ways.
             this._panel.set_style(open ? 'transition-duration: 0ms;' : null);
             easeActor(this._chevron, {rotation_angle_z: open ? 180 : 0, duration: 150}, STANDARD);
-            this._hideTooltip();
+            this._tooltip.hide();
             if (open && this._resetPending) {
                 this._showGrid(false);
             } else if (!open) {
@@ -98,9 +99,8 @@ export class SystemTrayFeature {
                 });
             }
         }, this);
-        this._tooltip = new St.Label({style_class: 'andromeda-tray-tooltip', visible: false});
-        this._tooltip.add_accessible_state(Atk.StateType.HORIZONTAL);
-        Main.layoutManager.addTopChrome(this._tooltip);
+        this._tooltip = new HoverTooltip({allow: () => this._panel.menu.isOpen, warm: false});
+        this._tooltip.enable();
         Main.panel.addToStatusArea(`${this._extension.uuid}-system-tray`, this._panel);
         placeInStatusArea(this._panel, 'system-tray');
         this._panel.hide();
@@ -128,13 +128,7 @@ export class SystemTrayFeature {
         button.connect('clicked', (_button, mouseButton) => this._activate(item, mouseButton || 1));
         button.connect('scroll-event', (_button, event) => this._scroll(item, event));
         button.connect('key-press-event', (_button, event) => this._key(item, event));
-        button.connect('notify::hover', () => {
-            if (button.hover)
-                this._showTooltip(item, button);
-            else
-                this._hideTooltip();
-        });
-        button.connect('key-focus-in', () => this._hideTooltip());
+        this._tooltip.add(button, () => title(item));
         item.enable();
     }
 
@@ -177,7 +171,7 @@ export class SystemTrayFeature {
         const record = this._items.get(key);
         if (!record)
             return;
-        this._hideTooltip();
+        this._tooltip.hide();
         if (this._menuItem === record.item)
             this._showGrid(false);
         record.item.destroy();
@@ -199,7 +193,7 @@ export class SystemTrayFeature {
     }
 
     async _activate(item, mouseButton = 1) {
-        this._hideTooltip();
+        this._tooltip.hide();
         if (mouseButton === 3 || (mouseButton === 1 && item.properties.ItemIsMenu)) {
             this._showMenu(item);
             return;
@@ -225,7 +219,7 @@ export class SystemTrayFeature {
         // Reopen before changing contents so BoxPointer cancels its closing animation.
         this._panel.menu.open({animate: false});
         this._showGrid(false);
-        this._hideTooltip();
+        this._tooltip.hide();
         const path = item.properties.Menu;
         if (!path || path === '/') {
             item.call('ContextMenu', new GLib.Variant('(ii)', coordinates))
@@ -303,34 +297,9 @@ export class SystemTrayFeature {
         return Clutter.EVENT_STOP;
     }
 
-    _showTooltip(item, button) {
-        this._hideTooltip();
-        this._tooltipId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 500, () => {
-            this._tooltipId = 0;
-            if (!this._enabled || !this._panel.menu.isOpen || !button.hover)
-                return GLib.SOURCE_REMOVE;
-            this._tooltip.text = title(item);
-            const [x, y] = button.get_transformed_position();
-            const [w, h] = button.get_transformed_size();
-            const [, width] = this._tooltip.get_preferred_width(-1);
-            const scale = this._themeContext.scale_factor;
-            this._tooltip.set_position(Math.max(0, Math.min(global.stage.width - width,
-                x + (w - width) / 2)), y + h + 8 * scale);
-            this._tooltip.show();
-            return GLib.SOURCE_REMOVE;
-        });
-    }
-
-    _hideTooltip() {
-        if (this._tooltipId)
-            GLib.Source.remove(this._tooltipId);
-        this._tooltipId = 0;
-        this._tooltip?.hide();
-    }
-
     disable() {
         this._enabled = false;
-        this._hideTooltip();
+        this._tooltip?.disable();
         this._themeContext.disconnectObject(this);
         St.Settings.get().disconnectObject(this);
         this._panel.menu.disconnectObject(this);
@@ -344,7 +313,6 @@ export class SystemTrayFeature {
         for (const key of this._items.keys())
             this._remove(key);
         this._icons.clear();
-        this._tooltip.destroy();
         this._tooltip = null;
         this._chevron.remove_all_transitions();
         removeSoftShadow(this._panel.menu.box);

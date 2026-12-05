@@ -29,6 +29,7 @@ class ProbeRunnerTest(unittest.TestCase):
         self.patches = {}
         self.failure = self.flake = self.incomplete = self.skipped = False
         self.missing_gdm_startup = False
+        self.missing_overview_desk_exit = False
         self.hw_failure = False
         self.launches = []
 
@@ -80,6 +81,8 @@ class ProbeRunnerTest(unittest.TestCase):
         for name in steps:
             if self.missing_gdm_startup and env['SESSION_MODE'] == 'gdm' and name == 'startupModules':
                 log.append(f'{name}: SKIP')
+                continue
+            if self.missing_overview_desk_exit and name == 'overviewDeskExit':
                 continue
             log.append(f'{name}: START')
             if (self.failure and name in {'phoneLink', 'phonePanelMotion'}) or (self.flake and name == 'shadeReveals'):
@@ -435,6 +438,17 @@ class ProbeRunnerTest(unittest.TestCase):
             self.assertEqual(steps[0], 'startupModules', lane)
         for lane in probe_plan.LANES:
             self.assertIn(f'SKIPPED {lane} — startupModules', output)
+
+    def test_sweep_requires_overview_desk_exit_at_all_three_scales(self):
+        self.missing_overview_desk_exit = True
+        status, output = self.cli('sweep', '--no-hw')
+        self.assertEqual(status, 1, output)
+        runs = [(path, env['PROBE_SCALE'], env['MONITOR']) for path, env in self.launches
+                if 'overviewDeskExit' in env.get('PROBE_STEPS', '').split(',')]
+        self.assertEqual(runs, [('s1-steps', '1', '2560x1600'), ('s1667-steps', '1.6666667', '2560x1600'),
+                                ('s2-steps', '2', '2560x1600')])
+        for lane in ('s1', 's1667', 's2'):
+            self.assertIn(f'SKIPPED {lane} — overviewDeskExit', output)
 
     def test_signals_reap_the_lane_before_unlocking(self):
         child = '''

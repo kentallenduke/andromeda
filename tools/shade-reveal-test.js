@@ -235,7 +235,33 @@ function paintOnly(menu, call) {
 }
 const originalOpen = Menu.prototype.open, originalClose = Menu.prototype.close;
 assert.equal(shade.pullReveal(new Menu()), null, 'no provider before feature enable');
-const feature = new PanelFeature({}); feature.enable();
+const deskLabel = {taskbarAnchored: false};
+const feature = new PanelFeature({_features: new Map([['desk-label', deskLabel]])}); feature.enable();
+{
+    const deskMenu = new Menu();
+    Main.panel.statusArea = {'andromeda-desk-label': {menu: deskMenu}};
+    deskMenu.sourceActor.inPanel = false; // A secondary top-bar label also uses this menu.
+    deskMenu.open();
+    assert(shade.getShadeReveal(deskMenu)?.running);
+    paint(); settle(deskMenu);
+    deskMenu.close({animate: false});
+    assert(shade.getShadeReveal(deskMenu), 'closing keeps the cached controller');
+    deskLabel.taskbarAnchored = true;
+    deskMenu.open();
+    assert.equal(deskMenu._boxPointer.lastAnimation, 3, 'the reanchored menu runs the full stock open');
+    assert(!shade.getShadeReveal(deskMenu) && !deskMenu.box.effects.size && !deskMenu.box.constraints.size);
+    deskMenu.close();
+    assert.equal(deskMenu._boxPointer.lastAnimation, 3, 'the taskbar anchor also gets the full stock close');
+    deskMenu.open();
+    deskMenu.close({animate: false});
+    assert.equal(deskMenu._boxPointer.lastAnimation, 0, 'the taskbar menu also closes immediately when requested');
+    deskLabel.taskbarAnchored = false;
+    deskMenu.open();
+    assert(shade.getShadeReveal(deskMenu)?.running, 'the top bar uses the reveal again');
+    deskMenu.close({animate: false});
+    deskMenu.actor.destroy();
+    delete Main.panel.statusArea;
+}
 const menu = new Menu(); const style = menu.box.style;
 assert(menu.open({triggerEvent: 'keyboard'}));
 let reveal = shade.getShadeReveal(menu);

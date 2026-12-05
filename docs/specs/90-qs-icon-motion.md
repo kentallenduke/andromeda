@@ -188,3 +188,65 @@ Arm lengths are measured from the path (64 samples per cubic segment), not typed
 `kf [[0, 0], [160, -18], [420, 0]]`, scale `kf [[0, 1], [160, 0.92], [420, 1]]`.
 
 Nothing may paint outside the 24 x 24 box at any time (the head is hidden while the glyph is rotated).
+
+## Rev 4 — Wired becomes the Material ethernet glyph on the 16 grid (user pick, 2026-12-04)
+The user compared today's Wired icon (Adwaita-style network map) with Material Symbols `settings_ethernet`
+(Android's ethernet icon, AOSP `stat_sys_ethernet`) and `lan`, then picked `settings_ethernet` redrawn with
+the same 2 px round strokes as Wi-Fi and the other top-bar icons (Material's own glyph is ~1 px at 16 px).
+Mockups and the motion prototype: https://claude.ai/artifact/BVeBr6yjTqmQeivfRg7Esh (artboards "Ethernet icon
+options" and "Animated Material ethernet icon", 2 px weight). It replaces C2; the C2 entry in
+`90-qs-icon-motion-reference.html` is superseded. Applies everywhere the `wired` definition draws: the QS
+Wired tile, the Edit-tiles catalogue and the top-bar wired indicator (spec 100). Pass-through names
+(`network-wired-no-route`) and durations (on 560 ms, off 420 ms) are unchanged.
+
+**Geometry** (16 grid, viewBox `0 0 16 16`, no scaling or recentering):
+- Left bracket, 2 px stroke, round caps and joins: `M4.5 3.5L1 8L4.5 12.5`.
+- Right bracket, same stroke: `M11.5 3.5L15 8L11.5 12.5`.
+- Three dots, filled circles r 1 at (5, 8), (8, 8), (11, 8).
+- Off cross, 2 px stroke, round caps: `M6.5 6.5L9.5 9.5M9.5 6.5L6.5 9.5`, pivot (8, 8).
+- Ink spans x 0–16, y 2.5–13.5. Nothing paints outside the 16 x 16 box at any frame.
+
+**Icons** (fills only, strokes outlined; Rev 1's raster-match test applies):
+- `andromeda-wired-on-symbolic.svg`: both brackets + three dots, full opacity.
+- `andromeda-wired-off-symbolic.svg`: both brackets at `fill-opacity="0.35"`, no dots, cross at full opacity.
+
+**Motion** (`wired` definition, times at speed 1, easings as in the file: `prog`/`kf` default standard;
+`x` offsets in 16-grid units; dot `i` = 0 left, 1 middle, 2 right; each dot scales around its own center):
+- **Rest:** on = brackets 1, dots 1, no cross. Off = brackets 0.35, no dots, cross 1.
+- **On, 560 ms:**
+  - Cross: `px = prog(t, 0, 200, E.acc)`; rotation `90·px` degrees, scale `1 − px`, pivot (8, 8).
+  - Left bracket: opacity `lerp(0.35, 1, prog(t, 100, 300))`; x `kf(t, [[0, 0], [100, 0], [260, 0.5, E.dec], [460, 0]])`.
+  - Right bracket: opacity `lerp(0.35, 1, prog(t, 140, 340))`; x `kf(t, [[0, 0], [140, 0], [300, -0.5, E.dec], [500, 0]])`.
+  - Dot i, `a = 240 + 60·i`: scale `kf(t, [[a, 0], [a + 120, 1.2, E.dec], [a + 200, 1]])` (0 before `a`),
+    opacity `prog(t, a, a + 80)`.
+- **Off, 420 ms:**
+  - Dot i, `a = 50·(2 − i)`, `q = prog(t, a, a + 120, E.acc)`: scale `1 − q`, opacity `1 − q`.
+  - Left bracket opacity `lerp(1, 0.35, prog(t, 80, 300))`; right bracket `lerp(1, 0.35, prog(t, 100, 320))`. No x offset.
+  - Cross: scale `kf(t, [[0, 0], [150, 0], [330, 1.15, E.dec], [420, 1]])`, rotation `lerp(-90, 0, prog(t, 150, 380, E.dec))`
+    degrees, pivot (8, 8).
+- The cross's 115 % overshoot stays inside the box (half-diagonal ≈ 2.8 px around (8, 8)).
+
+**Code:** replace `wiredTop/Bar/Left/Stem/Box/Cross` in `lib/qsIconMotion.js` with the parts above (brackets
+and cross through `strokePath(d, 2)`, dots through `circle`). `tools/qs-icon-motion-test.js` keeps its t=0 /
+t=duration rest-frame and raster-match checks for `wired`; update any wired-specific expectations. Nothing else
+(network widgets' `network-wired-symbolic`, QS details pages) changes.
+
+**Top bar (Rev 4 addendum, review finding 2026-12-04).** Spec 100 left Wired out of the top bar, so with Ethernet as
+the primary connection the shared network indicator (`panel._network._primaryIndicator`) still shows the stock
+Adwaita glyph. Rev 4 needs the new glyph there too:
+- **Rest:** while `_primaryIndicatorBinding.source === _wiredToggle` and the stock name's basename is `network-wired`
+  or `network-wired-acquiring`, the indicator shows `andromeda-wired-on-symbolic` (owned `FileIcon`, re-applied when
+  stock code writes its icon). `network-wired-no-route`, `network-wired-disconnected` and every other name stay
+  stock. Wi-Fi ownership (`wifiOwnsPrimary`) and the offline icon in `features/statusIcons.js` are unchanged.
+- **Motion:** the indicator is one icon with one binding: make that binding choose `wifi` or `wired` from the current
+  `_primaryIndicatorBinding.source` (no second record on the same icon). When the source becomes `_wiredToggle` while
+  the tile is checked (plugging in), play the `wired` off→on motion (560 ms) in place, from the off rest frame.
+  A change of source away from `_wiredToggle` (unplugging; GNOME hands the indicator to Wi-Fi or none) is a cut, as
+  today. A Wi-Fi ↔ Wired source change never plays the Wi-Fi motion. Pass-through names never animate.
+- `disable()` restores the stock icon on the indicator; mid-motion source changes stop and resync like Rev 1.
+
+**Rev 4 follow-ups (open, pre-existing on master, from the final review):** (1) on a Wi-Fi-only machine, turning
+Wi-Fi off can snap its 360 ms motion to the last frame when GNOME clears the primary source and briefly hides the
+indicator (the unmap sets `view.interrupted`); coalesce that hide/show at the existing idle. (2) The top-bar glyph
+preload only creates `Gio.FileIcon` descriptors; warming `St.TextureCache` at the indicator's size, scale and colors
+would make a first-time handoff cut in one frame instead of relying on Rev 1's 250 ms hold.

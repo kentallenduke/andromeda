@@ -1344,6 +1344,7 @@ class SwitchItem extends Item {
     }
 
     toggle() { this.state = !this.state; this.emit('toggled', this.state); }
+    setToggleState(state) { this.state = state; }
 }
 const plainPopup = {...popup, PopupMenu: PlainMenu, PopupSwitchMenuItem: SwitchItem, Ornament: {HIDDEN: 'hidden'}};
 const plainGroups = new Map();
@@ -1367,6 +1368,8 @@ const barMethods = new Function('PopupMenu', 'Main', 'GroupedMenu', 'setMenuItem
 const barFixtures = [];
 for (const edge of ['left', 'bottom', 'right']) {
     const writes = [], managed = [];
+    const values = new Map();
+    let desksEligible = true;
     let phoneClosed = 0, preferences = 0, turnedOff = 0, syncs = 0;
     const drawer = {isOpen: true, close() {
         assert(syncs > 0, 'the menu syncs bar visibility before closing the drawer');
@@ -1382,10 +1385,13 @@ for (const edge of ['left', 'bottom', 'right']) {
         width: edge === 'bottom' ? 1920 : 56, height: edge === 'bottom' ? 56 : 1048,
         _alwaysShow: true, _centered: edge !== 'bottom', _showTitles: edge === 'bottom',
         menuManager: {addMenu: m => managed.push(m), removeMenu: m => managed.splice(managed.indexOf(m), 1)},
-        feature: {interactive: true, hideTooltip() {}, closeMenus() {}, turnOffPhoneLink() { turnedOff++; },
+        feature: {interactive: true, hideTooltip() {}, closeMenus() {}, canShowDeskPill: () => desksEligible,
+            turnOffPhoneLink() { turnedOff++; },
             menuOpenChanged, syncVisibility() { syncs++; },
             _extension: {_features: new Map([['phone', phone], ['app-drawer', drawer]])}, _settings: {
-                set_boolean: (key, state) => writes.push([key, state]), set_string: (key, value) => writes.push([key, value]),
+                get_boolean: key => values.get(key) ?? false,
+                set_boolean(key, state) { values.set(key, state); writes.push([key, state]); },
+                set_string: (key, value) => writes.push([key, value]),
             }}};
     bar.popupMenu(edge === 'bottom' ? 2000 : 300);
     assert(!drawer.isOpen, 'opening the bar menu closes the drawer');
@@ -1402,9 +1408,13 @@ for (const edge of ['left', 'bottom', 'right']) {
     if (edge === 'bottom')
         switches.push([bar._windowTitlesItem, 'window-titles', 'taskbar-window-titles', true]);
     switches.push([bar._centeredItem, 'center-items', 'taskbar-centered', bar._centered]);
+    switches.push([bar._deskAlwaysShowItem, 'desks', 'taskbar-desk-pill-always-show', false]);
+    if (edge === 'bottom')
+        switches.push([bar._deskShowNameItem, 'window-titles', 'taskbar-desk-pill-show-name', false]);
     assert(surface._groupRows.map(group => group.map(row => row.label.text).join('|')).join(';') ===
-        `Always show Taskbar|${edge === 'bottom' ? 'Show window titles|' : ''}Center taskbar items;Left|Bottom|Right`,
-    'bar groups switches before the three positions');
+        `Always show Taskbar|${edge === 'bottom' ? 'Show window titles|' : ''}Center taskbar items;` +
+        `Always show virtual desks${edge === 'bottom' ? '|Show virtual desk name' : ''};Left|Bottom|Right`,
+    'bar groups desk switches between the bar switches and the three positions');
     for (const [item, glyph, key, initial] of switches) {
         assert(item.state === initial && item._andromedaIcon.gicon.get_file().get_basename() === `andromeda-${glyph}-symbolic.svg` &&
             item._switch.styles.has('andromeda-app-menu-switch'), 'initial setting, glyph and Material switch class');
@@ -1420,7 +1430,7 @@ for (const edge of ['left', 'bottom', 'right']) {
         assert(JSON.stringify(writes.at(-1)) === JSON.stringify([key, !initial]), 'switch writes its setting');
     }
     for (const [i, position] of ['left', 'bottom', 'right'].entries()) {
-        const item = surface._groupRows[1][i], check = item.children.at(-1);
+        const item = surface._groupRows[2][i], check = item.children.at(-1);
         assert(item._andromedaIcon.gicon.get_file().get_basename() === `andromeda-${position}-panel-open-symbolic.svg` &&
             item.children.indexOf(item._andromedaIcon) < item.children.indexOf(item.label), 'exact panel glyph precedes label');
         assert(!item._ornamentIcon.visible && check.styles.has('andromeda-app-menu-check') && check.icon_size === 20 &&
@@ -1433,10 +1443,12 @@ for (const edge of ['left', 'bottom', 'right']) {
     }
     assert(grouping._motion instanceof menuMotion.MenuMotion, 'bar menus install shared motion');
     allocateMenu({_groups: grouping, box: m.box}, null, 264);
-    const switchHeight = switches.length * 52;
-    assert(bounds(surface._backings[0]) === `0,0,264,${switchHeight}` &&
-        bounds(surface._backings[1]) === `0,${switchHeight + 8},264,${switchHeight + 164}`,
-        'bar backings exclude the 8px gap');
+    let start = 0;
+    for (const [i, rows] of surface._groupRows.entries()) {
+        const end = start + rows.length * 52;
+        assert(bounds(surface._backings[i]) === `0,${start},264,${end}`, 'bar backings exclude the 8px gap');
+        start = end + 8;
+    }
     assert(surface._shadows.actors.every((shadow, i) => !shadow.clip && !surface._backings[i].clip &&
         shadow.shadow.layers === popupShadow && surface.children.indexOf(shadow) < surface.children.indexOf(surface._backings[0])),
     'bar shadows are complete and paint before every fill');
@@ -1446,8 +1458,19 @@ for (const edge of ['left', 'bottom', 'right']) {
     assert(!m.actor.styles.has('andromeda-desktop-keyfocus'), 'pointer motion removes the keyboard ring despite stock focus');
     m.close();
     assert(!grouping._later, 'bar close cancels deferred regrouping');
+    desksEligible = false;
     bar.popupMenu(edge === 'bottom' ? 2000 : 300);
     assert(bar._menu === m && managed.length === 1, 'bar reuses its menu and manager registration');
+    flushGroups();
+    assert(surface._groupRows.length === 2 && grouping._separators.size === 1,
+        'the cached menu omits the ineligible desk group and its separator');
+    m.close();
+    desksEligible = true;
+    values.set('taskbar-desk-pill-always-show', false);
+    bar.popupMenu(edge === 'bottom' ? 2000 : 300);
+    flushGroups();
+    assert(surface._groupRows.length === 3 && !bar._deskAlwaysShowItem.state &&
+        (bar._side || bar._deskShowNameItem.state), 'the cached menu restores the desk group and reads both settings');
 
     bar.phone.add_style_class_name('andromeda-taskbar-phone-alert');
     bar._phonePopupMenu();

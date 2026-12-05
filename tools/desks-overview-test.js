@@ -19,7 +19,9 @@ const DESK_SCROLL_TIME = Number(read('lib/motion.js').match(/export const DESK_S
 const OVERVIEW_SNAP_KEY = 'window-tiling-overview-snap';
 const settings = {enable_animations: true, slow_down_factor: 1};
 const St = {Widget: class {}, Settings: {get: () => settings}, ReducedMotion: {REDUCE: 1}};
-const Clutter = {EVENT_STOP: 1, EVENT_PROPAGATE: 0};
+const Clutter = {EVENT_STOP: 1, EVENT_PROPAGATE: 0,
+    AnimationMode: {EASE_OUT_QUAD: 'ease-out-quad', EASE_OUT_CUBIC: 'ease-out-cubic'}};
+const STOCK_OVERVIEW_ANIMATION_TIME = 250;
 const Main = {overview: {visible: true, visibleTarget: true}, layoutManager: {_startingUp: false}, wm: {}};
 const global = {workspace_manager: {get_active_workspace_index: () => active,
     get_active_workspace: () => ({get_neighbor: () => ({activate: () => { active++; }})})}};
@@ -29,7 +31,8 @@ const bindings = {St, Clutter, Main, global, GObject: {registerClass: klass => k
     signal_handler_find: GObject.signal_handler_find,
     signal_handler_block: GObject.signal_handler_block,
     signal_handler_unblock: GObject.signal_handler_unblock},
-    defaultDeskName, DESK_NAME_MAX_LENGTH, isDefaultDeskName, limitDeskName, DESK_SCROLL_TIME, motionTime: Math.round,
+    defaultDeskName, DESK_NAME_MAX_LENGTH, isDefaultDeskName, limitDeskName, DESK_SCROLL_TIME, STOCK_OVERVIEW_ANIMATION_TIME,
+    motionTime: Math.round,
     setTimelineBezier: (transition, ...curve) => curves.push(curve)};
 const {DesksOverview, disconnectSkipTaskbar, ...timings} = new Function(...Object.keys(bindings), `${plain(source)}
     return {DesksOverview, disconnectSkipTaskbar, OVERVIEW_OPEN_TIME, OVERVIEW_CLOSE_TIME, OVERVIEW_FLING_TIME, DESK_SCROLL_TIME};`)(...Object.values(bindings));
@@ -40,6 +43,11 @@ class Adjustment {
     constructor(value) { this.value = value; }
     get_transition() { return this.transition ?? null; }
     remove_transition() { this.transition = null; }
+    getStateTransitionParams() {
+        const {from, target} = this.transition ?? {from: this.value, target: this.value};
+        return from > target ? {initialState: Math.ceil(from), finalState: Math.floor(target)} :
+            {initialState: Math.floor(from), finalState: Math.ceil(target)};
+    }
     ease(target, params) {
         const from = this.value;
         this.transition = null;
@@ -73,7 +81,7 @@ const feature = new DesksOverview({}, {}, {});
 Object.assign(feature, {_enabled: true, _gestureScrollLocked: false, _gesture: false,
     _cards: new Map(), _thumbnails: new Map(), _backgrounds: [], _closing: false,
     _stopClips() {}, _syncClips() {}, _syncAddButtons() {}, _queueRefresh() {}, _settleChrome() {},
-    _hideChrome() {}, _appGridActive: () => false, _gnomeSearchActive: () => false,
+    _hideChrome() {}, _gnomeSearchActive: () => false,
     _patch(target, name, create) {
         const original = target[name];
         const patched = create(original);
@@ -89,6 +97,9 @@ const display = {_swipeTracker: tracker, _gestureActive: false, reactive: true,
     _endTouchGesture() { this._gestureActive = false; scroll.ease(active, {duration: 250}); },
     _moveToWorkspace() { this.stockCalls = (this.stockCalls ?? 0) + 1; return 0; }};
 const controls = feature._controls = {_workspacesDisplay: display, _updateThumbnailsBox() {},
+    animateFromOverview() {
+        state.ease(0, {duration: STOCK_OVERVIEW_ANIMATION_TIME, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
+    },
     gestureEnd(target, duration, onComplete) {
         state.ease(target, {duration, onComplete});
         state.gestureInProgress = false;
@@ -210,6 +221,58 @@ state.value = 1;
 state.ease(0, {duration: 250});
 assert.equal(state.transition.params.duration, expectedCloseTime);
 state.transition.complete();
+
+const expectScroll = duration => {
+    scroll.value = 0;
+    const count = curves.length;
+    scroll.ease(1, {duration: 250});
+    assert.equal(scroll.transition.params.duration, duration);
+    assert.equal(curves.length, count + 1);
+    assert.equal(curves.at(-1).join(','), '0.2,0,0,1');
+    assert.equal(feature._exitScroll, false);
+};
+feature._exitScroll = true;
+expectScroll(expectedCloseTime);
+expectScroll(expectedScrollTime);
+Main.overview._shownState = 'HIDING';
+expectScroll(expectedCloseTime);
+delete Main.overview._shownState;
+expectScroll(expectedScrollTime);
+
+// The same switch-workspace emission lets the stock view replace the display's ease.
+feature._exitScroll = true;
+feature._exitScrollIdle = 1;
+expectScroll(expectedCloseTime);
+scroll.remove_transition();
+expectScroll(expectedCloseTime);
+scroll.value = 1;
+scroll.ease(2, {duration: 250});
+assert.equal(scroll.transition.params.duration, expectedScrollTime, 'a different target keeps the desk duration');
+feature._exitScrollIdle = 0;
+feature._clearExitScroll();
+expectScroll(expectedScrollTime);
+
+// The App Grid activates the desk before stock starts the overview close.
+state.value = 2;
+scroll.value = 0;
+feature._exitScroll = true;
+const appGridScrollParams = {duration: 250, mode: Clutter.AnimationMode.EASE_OUT_CUBIC};
+const appGridCurveCount = curves.length;
+scroll.ease(1, appGridScrollParams);
+Main.overview._shownState = 'HIDING';
+controls.animateFromOverview();
+assert.equal(scroll.transition.params.duration, state.transition.params.duration);
+assert.equal(state.transition.params.duration, 250);
+assert.equal(scroll.transition.params.mode, state.transition.params.mode);
+assert.equal(state.transition.params.mode, Clutter.AnimationMode.EASE_OUT_QUAD);
+state.value = 0.8;
+scroll.ease(1, appGridScrollParams);
+assert.equal(scroll.transition.params.duration, state.transition.params.duration);
+assert.equal(scroll.transition.params.mode, state.transition.params.mode);
+assert.equal(curves.length, appGridCurveCount, 'the App Grid exit keeps the stock curve');
+state.transition.complete();
+delete Main.overview._shownState;
+
 state.value = 1;
 feature._instantHalfExit = true;
 let exits = 0;
@@ -262,6 +325,20 @@ for (const powerSaving of [false, true]) {
         }
     }
 }
+feature._closing = true;
+for (const value of [-0.2, 0, 0.2, 0.4, 0.6, 1, 1.2]) {
+    state.value = value;
+    feature._syncProgress();
+    assert.equal(card.background.opacity, Math.round(255 * Math.clamp(value, 0, 1)), 'timed exit fill follows the zoom');
+    feature._fadeExitFill = true;
+    feature._fill.value = 0.5;
+    feature._syncProgress();
+    assert.equal(card.background.opacity, Math.round(255 * Math.clamp((value - 0.3) / 0.4, 0, 1) * 0.5),
+        'gesture and split exits use the previous fill ramp and fade');
+    feature._fadeExitFill = false;
+    feature._fill.value = 1;
+}
+feature._closing = false;
 settings.enable_animations = false;
 state.value = 0;
 state.ease(1, {duration: 250});

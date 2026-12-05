@@ -11,7 +11,7 @@ let notesKeyboard = null;
 
 // Called only by the widgets step; no user's settings or external services are
 // changed by the deterministic provider fixtures below.
-export async function widgetsMore(ext, check, {wait, paintFrame, poll, shot, probeScale, mode, out, pointer, log}) {
+export async function widgetsMore(ext, check, {wait, paintFrame, poll, shot, probeScale, allocatedBounds, mode, out, pointer, log}) {
     const {widgetDefinition} = await import(`file://${ext.path}/lib/desktopWidgets.js`);
     const {DesktopStore} = await import(`file://${ext.path}/lib/desktopStore.js`);
     const {editNote} = await import(`file://${ext.path}/lib/widgets/noteViews.js`);
@@ -121,11 +121,11 @@ export async function widgetsMore(ext, check, {wait, paintFrame, poll, shot, pro
             check(`widgets: ${name} ${ink}/${fill} contrast >=4.5`, a && b && ratio(foreground, background) >= 4.5,
                 ratio(foreground, background));
         }
-        const [x, y] = actor.get_transformed_position(), [width, height] = actor.get_transformed_size();
+        const {x, y, width, height} = allocatedBounds(actor);
         const walk = (child, clipped = false) => {
             if (!child.visible || !child.mapped)
                 return;
-            const [cx, cy] = child.get_transformed_position(), [cw, ch] = child.get_transformed_size();
+            const {x: cx, y: cy, width: cw, height: ch} = allocatedBounds(child);
             if (!clipped) check(`widgets: ${name} ${child.constructor.name} allocation stays inside card`,
                 cx >= x - 1 && cy >= y - 1 && cx + cw <= x + width + 1 && cy + ch <= y + height + 1,
                 JSON.stringify({cx, cy, cw, ch, x, y, width, height}));
@@ -199,8 +199,16 @@ export async function widgetsMore(ext, check, {wait, paintFrame, poll, shot, pro
             const item = feature._store.items.find(item => item.kind === kind);
             const actor = feature._actors.get(item)?._content;
             check(`widgets: ${kind} maps at its default span`, !!actor?.mapped && item.w === definition.spans[0] && item.h === definition.spans[1]);
-            if (actor)
+            if (actor) {
+                await paintFrame();
+                // The compact note hides its header from an idle after layout.
+                // Wait for that visibility change and the resulting allocation.
+                const allocated = child => !child.mapped || child.has_allocation() &&
+                    (child instanceof St.ScrollView || child.get_children().every(allocated));
+                if (!await poll(() => actor.mapped && !actor._headerIdle && allocated(actor), 3000, 20))
+                    throw new Error(`Desktop ${kind} allocation did not settle`);
                 verify(actor, kind);
+            }
             if (kind === 'note' && actor) {
                 feature._store.updateNote(item.config.noteId, {isChecklist: false, text: '', spans: []});
                 const count = feature._store.items.length;

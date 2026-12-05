@@ -413,10 +413,10 @@ const SecondaryBar = new Function('St', 'Clutter', 'GObject', 'Atk', 'stable', '
     `${featureSource.slice(featureSource.indexOf('const StatusPill'), featureSource.indexOf('export class SecondaryTopBarFeature'))}
     return SecondaryBar;`)(St, Clutter, GObject, {Role: {MENU: 0}}, stable, StatusMirror);
 const SecondaryTopBarFeature = new Function('Main', 'PopupAnchor', 'secondaryMonitors', 'setSecondaryBar',
-    'clearSecondaryBars', 'isDisposed', 'Clutter', 'GLib', 'Meta', 'global',
+    'clearSecondaryBars', 'isDisposed', 'Clutter', 'GLib', 'Meta', 'global', 'removeTopBarTooltip',
     `${featureSource.slice(featureSource.indexOf('export class SecondaryTopBarFeature')).replace('export ', '')}
     return SecondaryTopBarFeature;`)(Main, PopupAnchor, secondaryMonitors, setSecondaryBar, clearSecondaryBars,
-    isDisposed, Clutter, GLib, {LaterType: {BEFORE_REDRAW: 0}}, shell);
+    isDisposed, Clutter, GLib, {LaterType: {BEFORE_REDRAW: 0}}, shell, () => {});
 const settings = {disconnectObject() {}};
 layout.disconnectObject = () => {};
 

@@ -490,7 +490,7 @@ feature._hidden = [activateItem];
 feature._pendingHidden = [activateItem];
 feature._menus = new Set();
 feature._records = new Map();
-feature._hideTooltip = () => {};
+feature._tooltip = {hide: () => {}};
 const actions = [];
 feature._dots = {menu: {close: () => actions.push('close dots')}, grab_key_focus: () => actions.push('focus dots')};
 const menu = {connectObject: () => {}, open: () => actions.push('open item'),
@@ -539,7 +539,7 @@ feature._records = new Map([[survivor, survivorRecord]]);
 feature._rightBox = rightBox;
 feature._originalLayout = originalLayout;
 feature._layout = rightBox.layout_manager;
-feature._tooltip = {destroy: () => actions.push('destroy tooltip')};
+feature._tooltip.disable = () => actions.push('destroy tooltip');
 feature._dots.menu.box = new Actor();
 feature._dots.menu.disconnectObject = () => {};
 feature._dots.destroy = () => actions.push('destroy dots');

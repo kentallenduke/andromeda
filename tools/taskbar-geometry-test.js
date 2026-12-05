@@ -777,6 +777,7 @@ class MenuItem {
     }
     connect(name, callback) { this[name] = callback; }
     connectObject(name, callback) { this.connect(name, callback); }
+    setToggleState(state) { this.state = state; }
     add_style_class_name(name) { this.styles.add(name); }
     setOrnament(value) { this.ornament = value; }
     add_child(child) { this.children.push(child); }
@@ -803,12 +804,14 @@ for (const edge of ['bottom', 'left', 'right']) {
         _background: {get_transformed_position: () => [1920, 132]},
         menuManager: {addMenu() {}}, syncVisibility() {},
         _finishAlignmentSlide() { assert.fail('the stationary bar menu must leave the alignment slide running'); },
-        feature: {interactive: true, hideTooltip() {}, closeMenus() {}, _settings: {set_string(key, value) {
-            assert.equal(key, 'taskbar-position'); selected = value;
-        }}}};
+        feature: {interactive: true, hideTooltip() {}, closeMenus() {}, canShowDeskPill: () => true,
+            _settings: {get_boolean: () => false, set_string(key, value) {
+                assert.equal(key, 'taskbar-position'); selected = value;
+            }}}};
     b.popupMenu(edge === 'bottom' ? 2000 : 300);
     assert(b._menu.isOpen && b._menu.side === edge);
-    const switches = ['Always show Taskbar', ...(b._side ? [] : ['Show window titles']), 'Center taskbar items'];
+    const switches = ['Always show Taskbar', ...(b._side ? [] : ['Show window titles']), 'Center taskbar items',
+        'Always show virtual desks', ...(b._side ? [] : ['Show virtual desk name'])];
     assert.deepEqual(b._menu.items.map(item => item.label), [...switches, 'Left', 'Bottom', 'Right']);
     assert.equal(b._windowTitlesItem?.glyph, b._side ? undefined : 'window-titles');
     for (const [i, value] of ['left', 'bottom', 'right'].entries()) {

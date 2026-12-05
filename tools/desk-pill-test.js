@@ -9,7 +9,8 @@ const names = ['deskPillMetrics', 'deskPillSlotLength', 'deskPillSlotStep', 'des
     'DESK_PILL_EXPAND_DURATION', 'DESK_PILL_COLLAPSE_DURATION', 'DESK_PILL_SLIDE_CURVE', 'DESK_PILL_HOVER_DWELL',
     'DESK_PILL_COLLAPSE_DELAY', 'DESK_PILL_APPEAR_DURATION', 'DESK_PILL_FADE_IN_DELAY', 'DESK_PILL_FADE_IN_DURATION',
     'DESK_PILL_FADE_OUT_DURATION', 'DESK_PILL_CLOSE_DELAY', 'DESK_PILL_TOUCH_HOLD',
-    'DESK_PILL_TOOLTIP_DELAY', 'DESK_PILL_INERT_OPACITY', 'DESK_PILL_APPEAR_SCALE', 'DESK_PILL_SIZING_NUMBERS'];
+    'DESK_PILL_TOOLTIP_DELAY', 'DESK_PILL_INERT_OPACITY', 'DESK_PILL_APPEAR_SCALE', 'DESK_PILL_SIZING_NUMBERS',
+    'DESK_PILL_NAME_MAX_WIDTH'];
 const pill = new Function(`${read('lib/deskPill.js').replace(/^export /gm, '')}
     return {${names.join(', ')}};`)();
 const {deskPillMetrics: metrics, deskPillSlotLength: slotLength, deskPillLayout: layout, deskPillTarget: target,
@@ -117,7 +118,30 @@ assert.equal(metrics(false, 27.5).expandedSlot, 16 + 48 + 76 + 48);
 assert.equal(metrics(true, 19).pill, 62);
 assert.equal(metrics(true, 27).pill, 66);
 
-for (const [name, m] of [['bottom', bottom], ['side', side], ['large text', metrics(false, 27.5)]]) {
+const nameCap = pill.DESK_PILL_NAME_MAX_WIDTH;
+const wide = metrics(false, 148, nameCap);
+const odd = metrics(false, 148.25, nameCap);
+assert.deepEqual([wide.pill, wide.collapsedSlot, wide.expandedSlot], [196, 212, 308]);
+assert.equal(metrics(false, 9, nameCap).pill, 68);
+assert.equal(metrics(false, 63.3, nameCap).pill, 112);
+assert.equal(metrics(false, 250, nameCap).pill, 208);
+assert.equal(metrics(false, 250, 160.5).pill, 208);
+assert.equal(metrics(false, 250, 1.25 * nameCap).pill, 248);
+assert.equal(odd.pill, 197);
+assert.equal(slotLength(odd, 0), 214);
+assert.equal(slotLength(wide, 0.5, 2, 0.5), 308);
+for (const mirrored of [false, true]) {
+    const spans = layout(wide, 1, 1, mirrored);
+    const left = mirrored ? 1 : -1;
+    assert.deepEqual(spans.center, {start: 48, end: 244});
+    for (const [position, expected] of [[0, left], [47, left], [48, 0], [243, 0], [244, -left], [291, -left], [292, null]])
+        assert.equal(target(spans, position, 1), expected);
+    const opening = layout(wide, 0.5, 2, mirrored);
+    for (const [position, expected] of [[47, null], [48, 0], [439, 0], [440, null]])
+        assert.equal(target(opening, position, 0.5), expected);
+}
+
+for (const [name, m] of [['bottom', bottom], ['side', side], ['large text', metrics(false, 27.5)], ['wide name', wide], ['odd name', odd]]) {
     for (const scale of [1, 2]) {
         let previous = 0;
         let center = null;
@@ -131,15 +155,15 @@ for (const [name, m] of [['bottom', bottom], ['side', side], ['large text', metr
             for (const value of [spans.length, spans.center.start, spans.center.end])
                 assert.ok(Number.isInteger(value), `${name}: whole px at ${progress}`);
             assert.equal(spans.center.end - spans.center.start, m.pill * scale, `${name}: the middle keeps its size`);
-            assert.equal(spans.length, length - (m.lead + m.trail) * scale);
+            assert.equal(spans.length, length - (m.lead + m.trail + m.pill % 2) * scale);
             // A centered row grows by half the slot's growth on each side, so the middle
             // segment's center must stay put relative to the slot's own center.
             const middle = m.lead * scale + (spans.center.start + spans.center.end) / 2 - length / 2;
             center ??= middle;
             assert.equal(middle, center, `${name}: the middle stays centered at ${progress}`);
         }
-        assert.equal(slotLength(m, 0, scale), m.collapsedSlot * scale);
-        assert.equal(slotLength(m, 1, scale), m.expandedSlot * scale);
+        assert.equal(slotLength(m, 0, scale), (m.collapsedSlot + m.pill % 2) * scale);
+        assert.equal(slotLength(m, 1, scale), (m.expandedSlot + m.pill % 2) * scale);
     }
 }
 

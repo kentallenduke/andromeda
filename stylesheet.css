@@ -1304,6 +1304,7 @@
     border-radius: 10px;
     font-size: 9pt;
     max-width: 300px;
+    text-align: center;
     background-color: #e6e1e5;
     color: #313033;
 }
@@ -2670,9 +2671,20 @@
     color: #E3E3E3;
     border-radius: 28px;
     border-width: 0;
-    padding: 12px 12px 10px;
+    padding: 16px 13px 13px 16px;
     spacing: 0;
     box-shadow: none;
+}
+.popup-menu-content.andromeda-desk-label-menu.andromeda-desk-label-menu:rtl {
+    padding: 16px 16px 13px 13px;
+}
+/* The holder already insets the row by 3 px, or 9 px when editable.
+ * The lead card's ring extends 3 px; the trailing New desk pill ends at its allocation. */
+.popup-menu-content.andromeda-desk-label-menu.andromeda-desk-label-menu-editable {
+    padding: 10px 7px 7px 10px;
+}
+.popup-menu-content.andromeda-desk-label-menu.andromeda-desk-label-menu-editable:rtl {
+    padding: 10px 10px 7px 7px;
 }
 .andromeda-menus-light .popup-menu-content.andromeda-desk-label-menu.andromeda-desk-label-menu {
     background-color: #c6c6c6;
@@ -4559,7 +4571,7 @@
 .workspace-switcher.andromeda-desk-switcher {
     border: 0;
     border-radius: 28px;
-    padding: 12px 12px 10px;
+    padding: 19px 19px 16px;
     spacing: 12px;
     box-shadow: none;
 }

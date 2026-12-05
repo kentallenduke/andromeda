@@ -7,6 +7,8 @@ import Graphene from 'gi://Graphene';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
 
+import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
+import {PopupAnimation} from 'resource:///org/gnome/shell/ui/boxpointer.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
@@ -15,11 +17,14 @@ import {DeskSheet} from './deskSwitcher.js';
 import {isDisposed} from '../lib/a11y.js';
 import {effectiveDeskSwitcherPlacement} from '../lib/desksSettings.js';
 import {PopupAnchor} from '../lib/popupAnchor.js';
+import {closeAnchoredPopup, openAnchoredPopup} from '../lib/popupMotion.js';
+import {getShadeReveal} from '../lib/shadeReveal.js';
 import {addSoftShadow} from '../lib/softShadow.js';
 import {taskbarEdge} from '../lib/taskbarGeometry.js';
 import {secondaryMonitors, topBarActor} from '../lib/topBars.js';
 
 const unit = () => St.ThemeContext.get_for_stage(global.stage).scale_factor;
+const TASKBAR_MENU_GAP = 8;
 
 // Bounds come from our own allocate, never a synchronous allocation query during input.
 function hitTarget(x, bounds) {
@@ -36,8 +41,23 @@ function stageBounds(actor) {
     return {left, top, right, bottom, width};
 }
 
+function taskbarPillCenter(actor, edge) {
+    const {x1, y1, x2, y2} = actor.allocation;
+    const x = (x2 - x1) / 2;
+    const y = (y2 - y1) / 2;
+    if (!Number.isFinite(x) || !Number.isFinite(y))
+        return NaN;
+    const center = actor.apply_relative_transform_to_point(global.stage, new Graphene.Point3D({x, y, z: 0}));
+    return edge === 'bottom' ? center.x : center.y;
+}
+
 const DeskLabelButton = GObject.registerClass(
 class DeskLabelButton extends PanelMenu.Button {
+    _init(...args) {
+        super._init(...args);
+        this._tooltipName = null;
+    }
+
     vfunc_allocate(box) {
         this.set_allocation(box);
         const child = this.get_first_child();
@@ -166,9 +186,11 @@ export class DeskLabelFeature {
         for (const actor of [this._panel.container, this._content, this._content.label])
             actor.connectObject('notify::allocation', () => this._queuePointerUpdate(), this);
         const menu = this._panel.menu;
+        this._installTaskbarPopup(menu._boxPointer);
         menu.setSourceAlignment(this._rtl() ? 1 : 0);
         menu.actor.add_style_class_name('andromeda-desk-label-popup');
         menu.box.add_style_class_name('andromeda-desk-label-menu');
+        menu.box.add_style_class_name('andromeda-desk-label-menu-editable');
         addSoftShadow(menu.box, {radius: 28});
         // PopupMenu refuses to open an empty menu. Only this empty host survives
         // a close; all cards, clones and sheet subscriptions are made on open.
@@ -193,7 +215,7 @@ export class DeskLabelFeature {
                     logError(error);
                 }
             }
-        }, this);
+        }, 'menu-closed', () => this._destroyClosingSheet(), this);
         this._tooltip = new St.Label({style_class: 'andromeda-tray-tooltip', visible: false});
         this._tooltip.add_accessible_state(Atk.StateType.HORIZONTAL);
         Main.layoutManager.addTopChrome(this._tooltip);
@@ -224,9 +246,99 @@ export class DeskLabelFeature {
         return this._panel?.menu.isOpen === true;
     }
 
+    get taskbarAnchored() {
+        return Boolean(this._taskbarAnchor?.anchor);
+    }
+
     onMenuOpenChanged(callback) {
         this._menuOpenCallbacks.add(callback);
         return () => this._menuOpenCallbacks.delete(callback);
+    }
+
+    _installTaskbarPopup(pointer) {
+        const injections = this._menuInjections = new InjectionManager();
+        const taskbar = () => this._menuInjections === injections && this.taskbarAnchored;
+        const {x, y} = pointer.pivot_point;
+        const reset = () => {
+            pointer.opacity = 255;
+            pointer.set_scale(1, 1);
+            pointer.set_pivot_point(x, y);
+        };
+        const edge = () => this._taskbarPlacement.edge;
+        // Keep PopupMenu's grab, focus and state signals. Only replace the
+        // BoxPointer's placement and motion while the pill owns the menu.
+        injections.overrideMethod(pointer, '_reposition', original => box => {
+            if (taskbar())
+                this._positionTaskbarPopup(box);
+            else
+                original.call(pointer, box);
+        });
+        injections.overrideMethod(pointer, '_updateFlip', original => box => {
+            if (!taskbar())
+                original.call(pointer, box);
+        });
+        injections.overrideMethod(pointer, 'open', original => (animation, onComplete) => {
+            if (!taskbar())
+                return original.call(pointer, animation, onComplete);
+            pointer.remove_all_transitions();
+            reset();
+            original.call(pointer, PopupAnimation.NONE);
+            if (animation === PopupAnimation.NONE) {
+                onComplete?.();
+            } else {
+                openAnchoredPopup(pointer, edge(), () => {
+                    reset();
+                    onComplete?.();
+                });
+            }
+        });
+        injections.overrideMethod(pointer, 'close', original => (animation, onComplete) => {
+            if (!taskbar())
+                return original.call(pointer, animation, onComplete);
+            const finish = () => {
+                reset();
+                onComplete?.();
+            };
+            if (animation === PopupAnimation.NONE)
+                return original.call(pointer, animation, finish);
+            // Match BoxPointer's input gating while PopupMenu releases its grab.
+            pointer._muteInput.enabled = true;
+            pointer._muteKeys.enabled = true;
+            closeAnchoredPopup(pointer, edge(), finish);
+        });
+    }
+
+    _positionTaskbarPopup(box) {
+        const {rect, monitor, edge, center} = this._taskbarPlacement;
+        const area = Main.layoutManager.getWorkAreaForMonitor(monitor.index);
+        const gap = TASKBAR_MENU_GAP * unit();
+        const [width, height] = box.get_size();
+        // The pointer is in uiGroup. Use its actual allocated size to keep the
+        // facing edge fixed as the cards change size, including while it fades.
+        const x = edge === 'bottom'
+            ? Math.max(area.x, Math.min(center - width / 2, area.x + area.width - width))
+            : edge === 'left' ? rect.x + rect.width + gap : rect.x - gap - width;
+        const y = edge === 'bottom' ? rect.y - gap - height
+            : Math.max(area.y, Math.min(center - height / 2, area.y + area.height - height));
+        box.set_origin(Math.round(x), Math.round(y));
+    }
+
+    _queueTaskbarPopupPosition() {
+        if (this._taskbarPositionIdle || !this._enabled)
+            return;
+        this._taskbarPositionIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+            this._taskbarPositionIdle = 0;
+            const anchor = this._taskbarAnchor?.anchor;
+            if (this.menuOpen && !isDisposed(anchor) && anchor.mapped) {
+                const placement = this._taskbarPlacement;
+                const center = taskbarPillCenter(anchor, placement.edge);
+                if (Number.isFinite(center) && center !== placement.center) {
+                    placement.center = center;
+                    this._panel.menu._boxPointer.queue_relayout();
+                }
+            }
+            return GLib.SOURCE_REMOVE;
+        });
     }
 
     openMenuFrom(anchorActor, monitorIndex) {
@@ -237,13 +349,21 @@ export class DeskLabelFeature {
             return;
         }
         const monitor = Main.layoutManager.monitors[monitorIndex];
-        if (!monitor || !anchorActor.mapped)
+        const rect = this._extension._features.get('taskbar')?.getBarRect(monitorIndex);
+        if (!monitor || !rect || !anchorActor.mapped)
             return;
-        this._taskbarMonitor = monitor;
+        const edge = taskbarEdge(this._settings);
+        // Only the along-bar coordinate comes from the pill. Autohide moves
+        // the bar across that axis, away from its resting allocation.
+        const center = taskbarPillCenter(anchorActor, edge);
+        if (!Number.isFinite(center))
+            return;
+        getShadeReveal(this._panel.menu)?.destroy();
+        this._taskbarPlacement = {rect, monitor, edge, center};
         // Escape gives focus back to the pill only when the menu was opened from the keyboard.
         this._taskbarKeyOpened = anchorActor.has_key_focus?.() ?? false;
         // The menu opens away from the screen edge the taskbar sits on.
-        const arrowSide = {bottom: St.Side.BOTTOM, left: St.Side.LEFT, right: St.Side.RIGHT}[taskbarEdge(this._settings)];
+        const arrowSide = {bottom: St.Side.BOTTOM, left: St.Side.LEFT, right: St.Side.RIGHT}[edge];
         this._taskbarAnchor.openOn(this._panel, anchorActor, monitorIndex, {arrowSide});
     }
 
@@ -386,7 +506,7 @@ export class DeskLabelFeature {
             this._secondaryAnchor.reset();
         const taskbarAnchor = this._taskbarAnchor?.anchor;
         if (taskbarAnchor && (isDisposed(taskbarAnchor) || !taskbarAnchor.mapped ||
-            Main.layoutManager.monitors[this._taskbarMonitor.index] !== this._taskbarMonitor))
+            Main.layoutManager.monitors[this._taskbarPlacement.monitor.index] !== this._taskbarPlacement.monitor))
             this._taskbarAnchor.reset();
         const active = global.workspace_manager.get_active_workspace_index();
         const {count} = this._desks;
@@ -655,14 +775,30 @@ export class DeskLabelFeature {
             this._contentFor(panel).label[open ? 'add_style_pseudo_class' : 'remove_style_pseudo_class']('checked');
         this._hideTooltip();
         if (!open) {
-            if (taskbar && !isDisposed(panel))
-                panel.disconnectObject(this);
+            if (taskbar) {
+                if (this._taskbarPositionIdle)
+                    GLib.source_remove(this._taskbarPositionIdle);
+                this._taskbarPositionIdle = 0;
+                for (const actor of this._taskbarPositionActors) {
+                    if (!isDisposed(actor))
+                        actor.disconnectObject(this);
+                }
+                this._taskbarPositionActors = null;
+            }
             // Closing by a click outside or the chip is focus loss: keep the typed
             // name. Escape has already cancelled it; disable() cancels (not enabled).
             if (this._enabled && this._sheet?._editing)
                 this._sheet._finishRename(true);
-            this._sheet?.destroy();
+            const sheet = this._sheet;
             this._sheet = null;
+            if (taskbar && sheet && this._panel.menu._boxPointer.visible) {
+                // Stock releases the grab before the fade finishes. Keep the cards
+                // painted through that fade with their editing input turned off.
+                this._closingSheet = sheet;
+                sheet.stopMenuInput();
+            } else {
+                sheet?.destroy();
+            }
             this._focusOnOpen = false;
             if (this._focusChipOnClose && !this._focusIdle) {
                 this._focusIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
@@ -675,18 +811,27 @@ export class DeskLabelFeature {
             this._focusChipOnClose = false;
             return;
         }
+        this._destroyClosingSheet();
         let monitorIndex = this._secondaryLabels?.get(panel)?.monitor.index;
         let maxWidth;
         if (taskbar) {
-            monitorIndex = this._taskbarMonitor.index;
-            const edge = taskbarEdge(this._settings);
+            const {monitor, edge, rect} = this._taskbarPlacement;
+            monitorIndex = monitor.index;
             if (edge !== 'bottom') {
                 const {x, width} = Main.layoutManager.getWorkAreaForMonitor(monitorIndex);
-                const {left, right} = stageBounds(panel);
-                maxWidth = Math.max(0, Math.floor(Math.min(width, edge === 'left' ? x + width - right : left - x)));
+                const available = edge === 'left' ? x + width - rect.x - rect.width : rect.x - x;
+                maxWidth = Math.max(0, Math.min(width, available - TASKBAR_MENU_GAP * unit()));
             }
             panel.connectObject('notify::mapped', () => this._queueUpdate(),
                 'destroy', () => this._queueUpdate(), this);
+            // The slot and row can move while the pill's own box stays put.
+            this._taskbarPositionActors = [];
+            const translation = edge === 'bottom' ? 'notify::translation-x' : 'notify::translation-y';
+            const queuePosition = () => this._queueTaskbarPopupPosition();
+            for (let actor = panel; actor && actor !== global.stage; actor = actor.get_parent()) {
+                actor.connectObject('notify::allocation', queuePosition, translation, queuePosition, this);
+                this._taskbarPositionActors.push(actor);
+            }
         }
         this._sheet = new DeskSheet(this, this._row, {
             editable: true,
@@ -702,6 +847,11 @@ export class DeskLabelFeature {
         this._sheet.update(global.workspace_manager.get_active_workspace_index());
         this._focusOnOpen = true;
         this._queueUpdate();
+    }
+
+    _destroyClosingSheet() {
+        this._closingSheet?.destroy();
+        this._closingSheet = null;
     }
 
     _menuKey(key, state = 0) {
@@ -770,7 +920,7 @@ export class DeskLabelFeature {
         this._enabled = false;
         this._taskbarAnchor?.reset();
         this._taskbarAnchor = null;
-        this._taskbarMonitor = null;
+        this._taskbarPlacement = null;
         this._mutterSettings?.disconnectObject(this);
         this._mutterSettings = null;
         this.clearSecondaryLabels();
@@ -782,10 +932,14 @@ export class DeskLabelFeature {
         this._seat = null;
         this._scrollGestures = null;
         this._panel?.menu.close({animate: false});
+        getShadeReveal(this._panel?.menu)?.destroy();
+        this._menuInjections?.clear();
+        this._menuInjections = null;
         if (this._panel)
             this._setPointed(null);
         this._sheet?.destroy();
         this._sheet = null;
+        this._destroyClosingSheet();
         if (this._idle)
             GLib.source_remove(this._idle);
         this._idle = 0;
@@ -795,6 +949,14 @@ export class DeskLabelFeature {
         if (this._pointerIdle)
             GLib.source_remove(this._pointerIdle);
         this._pointerIdle = 0;
+        if (this._taskbarPositionIdle)
+            GLib.source_remove(this._taskbarPositionIdle);
+        this._taskbarPositionIdle = 0;
+        for (const actor of this._taskbarPositionActors ?? []) {
+            if (!isDisposed(actor))
+                actor.disconnectObject(this);
+        }
+        this._taskbarPositionActors = null;
         this._hideTooltip();
         this._tooltip?.destroy();
         this._tooltip = null;

@@ -370,6 +370,16 @@
       <default>'taskbar'</default>
       <summary>Where the desk switcher shows</summary>
     </key>
+    <key name="taskbar-desk-pill-always-show" type="b">
+      <default>false</default>
+      <summary>Always show virtual desks</summary>
+      <description>Show the taskbar's desk switcher even when there is only one desk.</description>
+    </key>
+    <key name="taskbar-desk-pill-show-name" type="b">
+      <default>false</default>
+      <summary>Show virtual desk name</summary>
+      <description>Show the desk's name instead of its number on a bottom taskbar's desk switcher.</description>
+    </key>
     <key name="desk-switcher-enabled" type="b">
       <default>true</default>
       <summary>Show desk cards and names when switching workspaces</summary>

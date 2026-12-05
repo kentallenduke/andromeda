@@ -2583,6 +2583,8 @@ export class MediaPill {
         }
         this._clip.text = player.trackTitle;
         this.button.accessible_name = `Media controls: ${player.trackTitle}`;
+        const artists = player.trackArtists.join(', ');
+        this.button._tooltipName = artists ? `${player.trackTitle} · ${artists}` : player.trackTitle;
     }
 
     _syncCards() {

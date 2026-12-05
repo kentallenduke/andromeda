@@ -113,6 +113,7 @@ const bindings = {
         PopupMenuSection: class extends Actor { constructor() { super(); this.actor = this; } }},
     Main: {layoutManager: {addTopChrome() {}}, panel: {addToStatusArea() {}}},
     global: {stage}, GObject: {}, TrayMenu, TrayIcons: class {},
+    HoverTooltip: class { enable() {} hide() {} },
     StatusNotifierWatcher: class { enable() {} },
     easeActor(actor, props) { eases.push({actor, props}); }, STANDARD: {}, addSoftShadow() {}, placeInStatusArea() {},
 };

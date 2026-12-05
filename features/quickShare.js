@@ -163,14 +163,18 @@ export class QuickShareFeature {
                 const opened = this._enabled && await shareQuickShareUris(uris);
                 invocation.return_value(new GLib.Variant('(b)', [opened]));
             },
-            OpenSettings: () => {
-                if (this._enabled && this._inUserSession())
-                    openQuickSettings(this, this._extension, () => tile.menu.open());
-            },
+            OpenSettings: () => this._openSettings(),
         });
         this._dbus.export(Gio.DBus.session, DBUS_PATH);
         this._syncFiles(true);
         this._hideWifiStation(quickSettings);
+    }
+
+    _openSettings() {
+        if (this._enabled && this._inUserSession()) {
+            const tile = this._tile;
+            openQuickSettings(this, this._extension, () => tile.menu.open());
+        }
     }
 
     _hideWifiStation(quickSettings) {
@@ -751,7 +755,7 @@ export class QuickShareFeature {
             return;
         const chip = this._nearbyChip = new QuickShareNearbyChip(this._service, this._gicon, () => {
             this._nearbyChip = null;
-        });
+        }, () => this._openSettings());
         chip.show();
         lastNearby = now;
     }

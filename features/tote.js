@@ -253,6 +253,7 @@ export class ToteFeature {
             }, helper);
         }, this);
         this._panel = new PanelMenu.Button(0.5, 'Stash');
+        this._panel._tooltipName = 'Stash';
         this._panel.menu.box.add_style_class_name('chromeos-popup');
         this._panel.menu.box.add_style_class_name('chromeos-tote-menu');
         addSoftShadow(this._panel.menu.box);

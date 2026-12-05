@@ -1,7 +1,8 @@
 import {ICON_MOTIONS} from '../lib/qsIconMotion.js';
 import {STATUS_ARRIVAL_DURATION, STATUS_LEAVE_FADE_DURATION, STATUS_SLOT_DURATION,
     statusArrivalFrame} from '../lib/statusIconArrival.js';
-import {arrivalIconOpacity, bellIconName, heldIconLeaveFrame, topBarIconBindings} from '../lib/topBarIconMotion.js';
+import {arrivalIconOpacity, bellIconName, heldIconLeaveFrame, primaryNetworkCanContinue,
+    primaryNetworkStart, topBarIconBindings} from '../lib/topBarIconMotion.js';
 
 function assert(condition, message) {
     if (!condition)
@@ -25,7 +26,8 @@ const panel = {
     _camera: indicator(), _volumeInput: indicator(), _location: indicator(),
 };
 const features = new Map([['notifications', notifications], ['focus', focus], ['keep-display-on', keep]]);
-const bindings = new Map(topBarIconBindings(panel, features).map(binding => [binding.id, binding]));
+const actors = topBarIconBindings(panel, features);
+const bindings = new Map(actors.map(binding => [binding.id, binding]));
 const cases = [
     ['dnd', 'stay', notifications._icon, notifications._notificationSettings],
     ['focus', 'chip', focus._icon, focus._tile],
@@ -34,13 +36,14 @@ const cases = [
     ['airplane', 'status', panel._rfkill._indicator, panel._rfkill._rfkillToggle],
     ['vpn', 'status', network._vpnIndicator, network._vpnToggle],
     ['bluetooth', 'status', panel._bluetooth._indicator, clients],
-    ['wifi', 'stay', network._primaryIndicator, network._wirelessToggle],
+    ['network', 'stay', network._primaryIndicator, network._wirelessToggle],
 ];
 assert(bindings.size === cases.length, 'only the supported primary top-bar bindings are installed');
 for (const [id, kind, icon, source] of cases) {
     const binding = bindings.get(id);
-    assert(binding.kind === kind && binding.icon === icon && binding.source === source && ICON_MOTIONS[id],
-        `${id} watches the corresponding top-bar actor and reuses the tile motion`);
+    assert(binding.kind === kind && binding.icon === icon && binding.source === source &&
+        (id === 'network' || ICON_MOTIONS[id]),
+        `${id} watches the corresponding top-bar actor and state source`);
     if (kind === 'status' && id !== 'bluetooth') {
         assert(binding.read(source) === 'off', `${id} reads checked=false`);
         source.checked = true;
@@ -64,21 +67,76 @@ assert(bluetooth.read(clients) === 1, 'powered Bluetooth without a connection ha
 clients.connected = true;
 assert(bluetooth.read(clients) === 2, 'connected Bluetooth has dots');
 
-const wifi = bindings.get('wifi');
-const wifiState = name => wifi.read(wifi.source, name);
-assert(wifiState('network-wireless-disabled-symbolic') === 'off', 'Wi-Fi off uses the offline fallback');
-wifi.source.checked = true;
-assert(wifiState('network-wireless-offline-symbolic') === 'on', 'Wi-Fi enabled uses its unconnected fallback');
-assert(wifiState('network-wired-symbolic') === null, 'a generic connected icon is not attributed to Wi-Fi');
-network._primaryIndicatorBinding.source = wifi.source;
-assert(wifiState('network-wireless-signal-good-symbolic') === 'on' &&
-    wifiState('network-wireless-signal-weak-symbolic') === 'on', 'Wi-Fi strength does not change state');
-assert(ICON_MOTIONS.wifi.variant('on', 'network-wireless-hotspot-symbolic') === null,
-    'hotspot passes through like the tile');
-for (const source of [network._wiredToggle, network._modemToggle]) {
-    network._primaryIndicatorBinding.source = source;
-    assert(wifiState('network-wireless-disabled-symbolic') === null, 'another primary source cuts the Wi-Fi motion');
+const primary = bindings.get('network');
+const {binding, source: wifi} = primary;
+const wired = network._wiredToggle;
+const primaryState = name => primary.read(wifi, name);
+assert(actors.filter(({icon}) => icon === network._primaryIndicator).length === 1 &&
+    binding === network._primaryIndicatorBinding, 'one binding watches the shared indicator and its source');
+const wifiOff = primaryState('network-wireless-disabled-symbolic');
+assert(wifiOff.id === 'wifi' && wifiOff.variant === 'off', 'Wi-Fi off uses the offline fallback');
+wifi.checked = true;
+const wifiOffline = primaryState('network-wireless-offline-symbolic');
+assert(wifiOffline.id === 'wifi' && wifiOffline.variant === 'none' &&
+    primaryNetworkStart(wifiOff, wifiOffline)?.fromVariant === 'off' &&
+    !primaryNetworkCanContinue(wifiOff, wifiOffline), 'Wi-Fi still plays on in the offline fallback');
+const genericWired = primaryState('network-wired-symbolic');
+assert(genericWired.id === null, 'a generic connected icon stays stock without a source');
+const genericOffline = primaryState('network-offline-symbolic');
+assert(genericOffline.id === null && genericOffline.offline && !genericWired.offline,
+    'the generic offline icon is an off state, a generic connected icon is not');
+binding.source = wifi;
+const wifiGood = primaryState('network-wireless-signal-good-symbolic');
+assert(wifiOffline.source === null && wifiGood.source === wifi && wifiOffline.variant !== wifiGood.variant &&
+    primaryNetworkCanContinue(wifiOffline, wifiGood) && !primaryNetworkStart(wifiOffline, wifiGood),
+    'binding the Wi-Fi source mid-play keeps the motion running and changes its target variant');
+const wifiWeak = primaryState('network-wireless-signal-weak-symbolic');
+assert(wifiGood.state === 'on' && wifiGood.variant === 'full' && wifiWeak.state === 'on' &&
+    wifiWeak.variant === 'weak' && !primaryNetworkStart(wifiGood, wifiWeak), 'Wi-Fi strength only changes the variant');
+const hotspot = primaryState('network-wireless-hotspot-symbolic');
+assert(hotspot.variant === null && !primaryNetworkStart(wifiOff, hotspot) &&
+    !primaryNetworkCanContinue(wifiGood, hotspot), 'Wi-Fi hotspot remains stock and stops any motion');
+
+binding.source = wired;
+const wiredUnchecked = primaryState('network-wired-symbolic');
+assert(wiredUnchecked.id === 'wired' && wiredUnchecked.variant === 'on' &&
+    !primaryNetworkStart(wifiGood, wiredUnchecked), 'unchecked Wired takes its on rest icon without motion');
+wired.checked = true;
+const wiredOn = primaryState('network-wired-symbolic');
+for (const name of ['network-wired', 'network-wired-acquiring', 'network-wired-acquiring-symbolic']) {
+    const {id, state, variant} = primaryState(name);
+    assert(id === 'wired' && ICON_MOTIONS[id].icon(state, variant) === 'andromeda-wired-on-symbolic' &&
+        variant === 'on', `${name} uses the wired on rest icon`);
 }
+const start = primaryNetworkStart(wifiGood, wiredOn);
+assert(start?.from === 'off' && start.fromVariant === 'off' && wiredOn.state === 'on' &&
+    ICON_MOTIONS.wired.duration(wiredOn.state, start.from) === 560, 'Wi-Fi to Wired plays 560 ms from the wired off rest');
+assert(!primaryNetworkCanContinue(wifiGood, wiredOn), 'the wired definition stops Wi-Fi motion');
+assert(primaryNetworkStart(wifiOff, wiredOn)?.fromVariant === 'off' &&
+    primaryNetworkStart(wifiOffline, wiredOn)?.fromVariant === 'off', 'Wired plays on from the owned offline fallback');
+assert(!primaryNetworkStart(genericWired, wiredOn), 'Wired cuts from a generic connected icon without a source');
+assert(primaryNetworkStart(genericOffline, wiredOn)?.fromVariant === 'off',
+    'Wired plays on from the generic offline icon of a machine without Wi-Fi');
+assert(!primaryNetworkStart(wiredUnchecked, wiredOn) && !primaryNetworkStart(hotspot, wiredOn),
+    'a checked change on the same source and a handoff from Wi-Fi hotspot both cut');
+for (const name of ['network-wired-no-route-symbolic', 'network-wired-disconnected-symbolic', 'custom-symbolic']) {
+    const stock = primaryState(name);
+    assert(stock.variant === null && !primaryNetworkStart(wifiGood, stock) &&
+        !primaryNetworkStart(stock, wiredOn), `${name} passes through without motion`);
+}
+binding.source = wifi;
+wifi.checked = false;
+const wifiBack = primaryState('network-wireless-disabled-symbolic');
+assert(wifiBack.variant === 'off' && !primaryNetworkStart(wiredOn, wifiBack) &&
+    primaryNetworkStart(wifiGood, wifiBack)?.fromVariant === 'full', 'Wired to Wi-Fi cuts and Wi-Fi still plays off');
+binding.source = null;
+assert(!primaryNetworkStart(wiredOn, primaryState('network-wireless-disabled-symbolic')) &&
+    !primaryNetworkStart(wiredOn, primaryState('network-offline-symbolic')), 'Wired to no source always cuts');
+binding.source = network._modemToggle;
+assert(primaryState('network-wireless-disabled-symbolic').id === null &&
+    primaryState('network-wired-symbolic').id === null, 'another primary source keeps its stock icon');
+const cellular = primaryState('network-cellular-signal-good-symbolic');
+assert(cellular.variant === null && !primaryNetworkStart(cellular, wiredOn), 'cellular to Wired cuts');
 print('PASS: top-bar actors, tile state sources and primary network ownership');
 
 assert(bellIconName(false, false) === 'bell' && bellIconName(false, true) === 'bell-dot' &&

@@ -23,7 +23,7 @@ const json = value => JSON.stringify(value, (_key, item) => item && typeof item 
 const same = (actual, expected, message) => assert(json(actual) === json(expected), message);
 same(nearbySharingChip(), {label: 'Device nearby', confirm: 'Visible for 10 min',
     accessibleName: 'Swoop Share: a nearby device is sharing. Activate to become visible for 10 minutes',
-    confirmName: 'Swoop Share: visible for 10 minutes'}, 'nearby chip copy');
+    confirmName: 'Swoop Share: visible for 10 minutes. Activate to open Swoop Share settings'}, 'nearby chip copy');
 const flush = async () => { for (let i = 0; i < 80; i++) await Promise.resolve(); };
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const read = path => new TextDecoder().decode(root.resolve_relative_path(path).load_contents(null)[1]);
@@ -2112,13 +2112,14 @@ service.emit('changed');
 assert(nearbyActor() === nearby && feature._nearbyChip._label.text === 'Device nearby',
     'the property change can precede the successful visibility reply');
 await flush();
-assert(nearbyActor() === nearby && !nearby.reactive && feature._nearbyChip._label.text === 'Visible for 10 min' &&
-    nearby.accessible_name === nearbySharingChip().confirmName,
-    'the chip stays insensitive and confirms its own visibility change');
-advance(1999);
-assert(nearbyActor() === nearby, 'confirmation stays for two seconds');
+assert(nearbyActor() === nearby && !nearby.reactive && !nearby.can_focus && nearby.track_hover &&
+    feature._nearbyChip._label.text === 'Visible for 10 min' && nearby.accessible_name === nearbySharingChip().confirmName &&
+    !quickSettings.menu.visible && !tile.menu.visible && timers.get(feature._nearbyChip._timeout)?.ms === 4000,
+    'confirmation restores overflow input and starts its four-second lifetime immediately without motion');
+advance(3999);
+assert(nearbyActor() === nearby, 'the unheld confirmation stays for just under four seconds');
 advance(1);
-assert(nearby.dead && !nearbyActor(), 'confirmation expires after two seconds');
+assert(nearby.dead && !nearbyActor(), 'the unheld confirmation expires after four seconds');
 service.state.visibility = 'hidden';
 advance(nearbyShownAt + 599999 - now);
 service.emit('nearby');
@@ -2166,6 +2167,50 @@ finishQuickShareChipLeaves();
 assert(animatedNearby.dead && !nearbyActor() && !leavingChips.size, 'the shared finish destroys a departing nearby chip');
 service.state.visibility = 'hidden';
 service.emit('changed');
+advance(600000);
+service.emit('nearby');
+const actionableNearby = nearbyActor();
+const actionableBin = actionableNearby.container;
+shellGlobal.stage.paint();
+advance(250);
+advance(100);
+// Keep the last allocation while the chip's preferred width changes.
+const initialWidth = actionableBin.allocation.get_width();
+actionableBin.allocation = {get_width: () => initialWidth};
+actionableNearby.naturalWidth = initialWidth + 32;
+const beforeActionable = service.calls.length;
+actionableNearby.emit('key-press-event', key(clutter.KEY_Return));
+await flush();
+assert(actionableNearby.reactive && actionableNearby.can_focus && actionableNearby.track_hover &&
+    actionableBin.get_transition('width')?.target === actionableNearby.naturalWidth && !feature._nearbyChip._timeout,
+    'the confirmation accepts input during its grow and waits to start its lifetime');
+advance(249);
+assert(!feature._nearbyChip._timeout, 'the confirmation has no timeout before its grow finishes');
+advance(1);
+assert(timers.get(feature._nearbyChip._timeout)?.ms === 4000, 'the confirmation starts its four-second lifetime after growing');
+actionableNearby.hover = true;
+advance(4000);
+advance(1500);
+assert(nearbyActor() === actionableNearby, 'hover alone keeps the confirmed chip past four seconds');
+actionableNearby.grab_key_focus();
+actionableNearby.hover = false;
+actionableNearby.emit('notify::hover');
+advance(1500);
+assert(nearbyActor() === actionableNearby, 'the confirmed chip waits for focus to leave after hover ends');
+shellGlobal.stage.set_key_focus(null);
+assert(timers.get(feature._nearbyChip._timeout)?.ms === 1500, 'the confirmation gets the shared grace period');
+advance(1499);
+actionableNearby.emit('button-press-event', {get_button: () => clutter.BUTTON_PRIMARY});
+assert(quickSettings.menu.visible && tile.menu.visible && actionableBin.get_transition('width')?.target === 0 &&
+    !feature._nearbyChip._timeout && !actionableNearby.reactive, 'activation opens the Swoop Share menu and starts the leave');
+quickSettings.menu.close();
+tile.menu.close();
+actionableNearby.emit('key-press-event', key(clutter.KEY_Return));
+assert(!quickSettings.menu.visible && !tile.menu.visible, 'a forwarded Enter during the leave cannot reopen settings');
+same(service.calls.slice(beforeActionable), [['visibility', 'everyone-temporary']], 'only the first activation sets visibility');
+advance(250);
+assert(actionableNearby.dead && !nearbyActor(), 'the confirmed chip clears its role after the leave');
+
 advance(600000);
 service.emit('nearby');
 const fullscreenNearby = nearbyActor();

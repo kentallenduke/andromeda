@@ -111,3 +111,28 @@ snaps its texture to whole pixels, while the ring's St border doesn't, so the tw
   the editable sheet. No JS geometry changes.
 - Verify: probe at `PROBE_SCALE=1.5` and `1.6666667` (`MONITOR=2560x1600`) and at 1 and 2; no sheet-colored row
   between ring and card on any edge.
+
+## Rev 5 — Larger name gap, equal padding, popup and OSD identical (user via 4f, 2026-12-05; ships in 1.0 Beta 5.0.1)
+User screenshots (taskbar desk pill popup, Ctrl+Alt+Arrow OSD at 1.667): the name sits almost on the preview, and the
+sheet's top padding is visibly smaller than its bottom padding. Both sheets must look the same. All values in dp
+(× `scale_factor` in JS, whole px), measured on what is painted:
+- **Name gap:** 8 dp from the outer bottom edge of the current-desk ring (card bottom + 3 dp) to the top of the name
+  row (the 22 dp name pill / label box). So the card-bottom → name-row offset (`NAME_GAP`) becomes 3 + 8 = **11 dp**
+  (was 6, which left ~3 dp visible). Same offset for the label, the current-desk pill, the rename entry and the edit
+  controls that sit on the name row.
+- **Equal padding:** sheet top edge → ring outer top edge = name row bottom edge → sheet bottom edge = **16 dp**. The
+  side padding (sheet edge → ring outer side edge of the first/last card, or the `+` button's outer edge) is also
+  16 dp, so all four sides match.
+- **Applies to every sheet built by `features/deskSwitcher.js`:** the Ctrl+Alt+Arrow switcher OSD (replaces the
+  Design section's padding 12/12/10, which put the ring 9 dp from the top), the desk menu opened from the taskbar desk
+  pill (spec 108) and from the top bar desk label (spec 69), in both the plain and the editable (rename / `+` / scroll
+  arrows) variants. The OSD and the taskbar popup have the same name gap and padding. Card sizing stays per surface as before (the
+  OSD fits the monitor aspect and shrinks for many desks; the menu keeps 136 × 85 and scrolls); at 16:10 with a few
+  desks both show the same cards.
+- **Large Text:** the name row keeps growing with the label's preferred height; the 8 dp gap and 16 dp paddings stay.
+- Ring, card size, spacing between desks (12 dp), colors, shadow, motion and scroll behavior are unchanged. While the
+  editable menu's row is scrolled mid-way, a partly visible preview is clipped at the scroll viewport edge (inside the
+  16 dp gutter, as before); the 16 dp sides apply at rest at either end of the row.
+- **Probe:** a geometry check in the desk switcher OSD step and the taskbar desk pill / desk label menu step measures,
+  from allocations: ring bottom → name row top = 8 dp ±1 px, top padding = bottom padding = side padding = 16 dp ±1 px,
+  at s1, s1667, s2 and Large Text.

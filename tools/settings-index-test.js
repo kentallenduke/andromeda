@@ -270,7 +270,7 @@ try {
     assert(updates.children.map(row => row.title).join('|') ===
         'Andromeda is up to date|Update channel|Check for updates automatically', 'the idle update rows precede Details');
     const rows = collect([...widgets, aboutPage]);
-    assert(rows.find(({row}) => row.title === 'Version').row.subtitle === '1.0 Beta 5',
+    assert(rows.find(({row}) => row.title === 'Version').row.subtitle === '1.0 Beta 5.0.1',
         'the About Version row shows the beta version name from metadata');
     nautilusPython = false;
     const withoutPython = build();

@@ -130,6 +130,28 @@
       "scaled": true,
       "secs": {"secondaryTopBar": 28}
     },
+    "topbar-tooltips": {
+      "globs": ["lib/hoverTooltip.js", "lib/topBarTooltips.js", "lib/clockFormat.js", "lib/batteryModel.js",
+        "features/clockPosition.js", "features/battery.js", "features/systemTray.js", "features/panelOverflow.js",
+        "features/secondaryTopBar.js", "features/tote.js", "features/media.js", "features/deskLabel.js",
+        "features/quickSharePanelBase.js", "features/quickShareNearbyChip.js", "features/updater.js"],
+      "css": ["andromeda-tray-tooltip"],
+      "steps": ["topbarTooltips"],
+      "modes": ["secondary-top-bar"],
+      "needs": [],
+      "scaled": true,
+      "secs": {"topbarTooltips": 16}
+    },
+    "topbar-tooltips-gdm": {
+      "globs": ["lib/hoverTooltip.js", "lib/topBarTooltips.js", "lib/clockFormat.js",
+        "features/clockPosition.js", "features/loginScreen.js"],
+      "css": ["andromeda-tray-tooltip"],
+      "steps": ["topbarTooltipsGdm"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"topbarTooltipsGdm": 3}
+    },
     "secondary-desks": {
       "globs": ["features/secondaryTopBar.js", "features/deskLabel.js", "features/deskSwitcher.js",
         "features/desksOverview.js", "features/panelMenuReveal.js", "features/dynamicColor.js", "lib/popupAnchor.js", "lib/topBars.js"],
@@ -208,14 +230,16 @@
     },
     "taskbar-desk-pill": {
       "globs": ["features/taskbar.js", "features/deskLabel.js", "features/desks.js", "features/dynamicColor.js",
-        "lib/deskPill.js", "lib/desksSettings.js", "lib/popupAnchor.js", "icons/desk-switcher-symbolic.svg",
-        "tools/desk-pill-test.js", "tools/probe/taskbarDeskPill.js", "docs/specs/108-taskbar-desk-pill.md"],
+        "features/deskSwitcher.js", "features/panelMenuReveal.js",
+        "lib/deskPill.js", "lib/desksSettings.js", "lib/popupAnchor.js", "lib/popupMotion.js", "icons/desk-switcher-symbolic.svg",
+        "tools/desk-pill-test.js", "tools/desk-label-test.js", "tools/desk-switcher-test.js", "tools/probe/taskbarDeskPill.js",
+        "docs/specs/108-taskbar-desk-pill.md"],
       "css": ["andromeda-taskbar-desk-"],
       "steps": ["taskbarDeskPill"],
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"taskbarDeskPill": 110}
+      "secs": {"taskbarDeskPill": 125}
     },
     "taskbar-icon-motion": {
       "globs": ["features/taskbar.js", "features/appDrawer.js", "features/phone.js", "features/phone/notifications.js",
@@ -445,7 +469,7 @@
       "modes": [],
       "needs": [],
       "scaled": false,
-      "secs": {"quickSettingsNightLight": 1, "qsDetailsTeardown": 1, "qsNightLightLayout": 3, "wifiDialog": 3, "endSession": 5, "fading": 1}
+      "secs": {"quickSettingsNightLight": 1, "qsDetailsTeardown": 1, "qsNightLightLayout": 3, "wifiDialog": 3, "endSession": 5, "fading": 6}
     },
     "qs-text": {
       "globs": ["features/qsDetails.js", "features/wifiDialog.js", "features/endSessionDialog.js", "tools/probe/recentFeatures.js"],
@@ -456,6 +480,15 @@
       "scaled": true,
       "text_scale": 1.25,
       "secs": {"largeText": 6}
+    },
+    "qs-details-walk": {
+      "globs": ["features/qsDetails.js", "features/quickSettings.js"],
+      "css": ["andromeda-qs-details"],
+      "steps": ["qsDetailsWalk"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"qsDetailsWalk": 20}
     },
     "qs-teardown": {
       "globs": ["features/qsDetails.js"],
@@ -514,14 +547,22 @@
       "secs": {"darkTheme": 6, "powerSaver": 4}
     },
     "color": {
-      "globs": ["features/dynamicColor.js", "lib/appColors.js", "lib/shellIconTheme.js",
-        "lib/appWindowShape.js", "tools/probe/probe-ext/appWindowShape.js"],
+      "globs": ["features/dynamicColor.js", "lib/appColors.js", "lib/shellIconTheme.js"],
       "css": ["andromeda-menus-dark", "andromeda-menus-light"],
-      "steps": ["dynamicColorPerformance", "shadowPerformance", "contrastStyles", "appWindowShape"],
+      "steps": ["dynamicColorPerformance", "shadowPerformance", "contrastStyles"],
       "modes": [],
       "needs": [],
       "scaled": false,
-      "secs": {"dynamicColorPerformance": 4, "shadowPerformance": 9, "contrastStyles": 6, "appWindowShape": 4}
+      "secs": {"dynamicColorPerformance": 4, "shadowPerformance": 9, "contrastStyles": 6}
+    },
+    "app-window-shape": {
+      "globs": ["features/dynamicColor.js", "lib/appColors.js", "lib/appWindowShape.js", "tools/probe/probe-ext/appWindowShape.js"],
+      "css": [],
+      "steps": ["appWindowShape"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"appWindowShape": 5}
     },
     "static-popup-colors": {
       "globs": ["lib/shellStyle.js", "lib/unifiedMenus.js", "features/dynamicColor.js", "features/quickSettings.js",
@@ -617,7 +658,7 @@
       "secs": {"phoneLink": 19}
     },
     "phone-motion": {
-      "globs": ["features/phone/panel.js", "tools/probe/phonePanelMotion.js"],
+      "globs": ["features/phone/panel.js", "lib/popupMotion.js", "tools/probe/phonePanelMotion.js"],
       "css": ["andromeda-phone-panel"],
       "steps": ["phonePanelMotion"],
       "modes": ["phone-panel-motion"],
@@ -731,7 +772,7 @@
       "steps": ["calendarResize"],
       "modes": [],
       "needs": [],
-      "scaled": false,
+      "scaled": true,
       "secs": {"calendarResize": 4}
     },
     "drive-health": {
@@ -943,11 +984,11 @@
     "desks": {
       "globs": ["features/desks.js", "features/desksWindows.js", "features/desksOverview.js", "features/workspaceWall.js"],
       "css": ["andromeda-desk", "andromeda-desks"],
-      "steps": ["desks", "desksWindowDrag", "desksPreviewHover", "desksNewDeskPill", "desksCardScale"],
+      "steps": ["desks", "desksWindowDrag", "desksPreviewHover", "desksNewDeskPill", "desksCardScale", "overviewDeskExit"],
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"desks": 136, "desksWindowDrag": 11, "desksPreviewHover": 5, "desksNewDeskPill": 16, "desksCardScale": 4}
+      "secs": {"desks": 136, "desksWindowDrag": 11, "desksPreviewHover": 5, "desksNewDeskPill": 16, "desksCardScale": 4, "overviewDeskExit": 30}
     },
     "desks-revisions": {
       "globs": ["features/desksAnimation.js", "features/desksWindows.js"],
@@ -1011,11 +1052,11 @@
       "steps": ["desk-switcher"],
       "modes": [],
       "needs": [],
-      "scaled": false,
+      "scaled": true,
       "secs": {"desk-switcher": 4}
     },
     "desk-label": {
-      "globs": ["features/deskLabel.js"],
+      "globs": ["features/deskLabel.js", "features/deskSwitcher.js"],
       "css": ["andromeda-desk-label"],
       "steps": ["deskLabel"],
       "modes": [],

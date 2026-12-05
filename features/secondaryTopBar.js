@@ -10,9 +10,10 @@ import {SortGroup} from 'resource:///org/gnome/shell/ui/ctrlAltTab.js';
 import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 import {isDisposed, stable} from '../lib/a11y.js';
-import {createClockView} from '../lib/clockFormat.js';
+import {createClockView, fullDateText} from '../lib/clockFormat.js';
 import {PopupAnchor, resetPopupAnchor} from '../lib/popupAnchor.js';
 import {StatusMirror} from '../lib/statusMirror.js';
+import {addTopBarTooltip, quickSettingsTooltipText, removeTopBarTooltip} from '../lib/topBarTooltips.js';
 import {clearSecondaryBars, secondaryMonitors, setSecondaryBar} from '../lib/topBars.js';
 
 const StatusPill = GObject.registerClass(
@@ -149,6 +150,8 @@ export class SecondaryTopBarFeature {
             this._bars.set(monitor, bar);
             this._connectButton(bar.clockButton, this._dateMenu, this._calendarAnchor, monitor);
             this._connectButton(bar.statusPill, this._quickSettings, this._quickSettingsAnchor, monitor);
+            addTopBarTooltip(bar.clockButton, fullDateText, {wrap: true});
+            addTopBarTooltip(bar.statusPill, () => quickSettingsTooltipText(this._extension));
             bar.connectObject('notify::height', () => this._geometryChanged(),
                 'notify::visible', () => this._extension._features.get('taskbar')?.queuePanelInset(), this);
             const layout = Main.layoutManager;
@@ -270,6 +273,8 @@ export class SecondaryTopBarFeature {
         for (const bar of bars) {
             if (isDisposed(bar))
                 continue;
+            removeTopBarTooltip(bar.clockButton);
+            removeTopBarTooltip(bar.statusPill);
             bar.clockButton.disconnectObject(this);
             bar.statusPill.disconnectObject(this);
             bar.disconnectObject(this);

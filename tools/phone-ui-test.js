@@ -123,6 +123,33 @@ feature.cancelPair();
 print('Phone pairing: feature-owned request survives close, accepts, rejects, retries, cancels and handles daemon loss PASS');
 
 const panelSource = read('features/phone/panel.js');
+const panelAnchorSource = panelSource.slice(panelSource.indexOf('const PanelAnchor'), panelSource.indexOf('// Ordinary popup:'));
+const positionSource = panelSource.slice(panelSource.indexOf('    _position()'), panelSource.indexOf('    close(animate'));
+const workArea = {x: 80, y: 80, width: 300, height: 320};
+const {PanelAnchor, positionPanel} = new Function('GObject', 'Clutter', 'St', 'global', 'Main',
+    `${panelAnchorSource}\nreturn {PanelAnchor, positionPanel: {${positionSource}}._position};`)(
+    {registerClass: klass => klass}, {Constraint: class {}},
+    {ThemeContext: {get_for_stage: () => ({scale_factor: 1})}}, {stage: {}},
+    {layoutManager: {getWorkAreaForMonitor: () => workArea}});
+for (const [edge, allocation, buttonPosition, expectedPosition, expectedWidth, expectedScrollHeight] of [
+    ['left', {x1: 0, x2: 56, y1: 0}, [0, 90], [64, 88], 292, 272],
+    ['right', {x1: 404, x2: 460, y1: 0}, [404, 380], [104, 192], 292, 272],
+    ['bottom', {x1: 0, x2: 460, y1: 424}, [0, 424], [88, 216], 284, 280],
+]) {
+    const actor = {queue_relayout() {}};
+    const anchor = new PanelAnchor();
+    const scroll = {set_style(style) { this.style = style; }};
+    const button = {mapped: true, width: 40, height: 40, get_transformed_position: () => buttonPosition,
+        _bar: {monitorIndex: 0, _edgeName: edge, _side: edge !== 'bottom', allocation}};
+    positionPanel.call({isOpen: true, button, actor, _anchor: anchor, _scroll: scroll});
+    const box = {get_width: () => actor.width, get_height: () => 200,
+        init_rect(x, y) { this.position = [x, y]; }};
+    anchor.vfunc_update_allocation(actor, box);
+    assert(box.position.join() === expectedPosition.join(), `${edge} panel stays 8 dp from the bar across a work-area inset`);
+    assert(actor.width === expectedWidth && scroll.style === `max-height: ${expectedScrollHeight}px;`,
+        `${edge} panel size fits the inset work area`);
+}
+
 const render = panelSource.slice(panelSource.indexOf('    _render({view'), panelSource.indexOf('    _nearbyPhone('));
 const panelButton = panelSource.slice(panelSource.indexOf('    _button('), panelSource.indexOf('    _iconButton('));
 const systemPlugin = '/usr/share/nautilus-python/extensions/kdeconnect-share.py';

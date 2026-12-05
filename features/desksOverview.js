@@ -15,6 +15,7 @@ import {TransientSignalHolder} from 'resource:///org/gnome/shell/misc/signalTrac
 import * as Background from 'resource:///org/gnome/shell/ui/background.js';
 import * as DND from 'resource:///org/gnome/shell/ui/dnd.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import {ANIMATION_TIME as STOCK_OVERVIEW_ANIMATION_TIME} from 'resource:///org/gnome/shell/ui/overview.js';
 import {ControlsManager} from 'resource:///org/gnome/shell/ui/overviewControls.js';
 import {WindowPreview} from 'resource:///org/gnome/shell/ui/windowPreview.js';
 import {Workspace, WorkspaceLayout} from 'resource:///org/gnome/shell/ui/workspace.js';
@@ -225,6 +226,9 @@ export class DesksOverview {
         this._instantHalfExit = false;
         this._thumbnailLater = 0;
         this._deferSetup = this._gesture = this._closing = false;
+        this._fadeExitFill = this._exitScroll = false;
+        this._exitScrollTarget = null;
+        this._exitScrollIdle = 0;
         this._preparingGesture = this._gestureScrollLocked = false;
         this._workspaceScrollOwner = null;
         this._gesturePickerOnly = this._gestureFling = false;
@@ -595,7 +599,23 @@ export class DesksOverview {
         this._patch(Workspace.prototype, '_shouldLeaveOverview', original => function () {
             if (feature._isHalfWorkspace(this))
                 return true;
-            return feature._adjustment.value === 1 || original.call(this);
+            const leave = feature._adjustment.value === 1 || original.call(this);
+            if (leave && !feature._half && this.metaWorkspace && !this.metaWorkspace.active) {
+                // Overview.hide() declines Ctrl+button events after the desk activates.
+                const event = Clutter.get_current_event();
+                const type = event?.type();
+                if ((type === Clutter.EventType.BUTTON_PRESS || type === Clutter.EventType.BUTTON_RELEASE) &&
+                    (event.get_state() & Clutter.ModifierType.CONTROL_MASK))
+                    return leave;
+                feature._clearExitScroll();
+                feature._exitScroll = true;
+                feature._exitScrollIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                    feature._exitScrollIdle = 0;
+                    feature._clearExitScroll();
+                    return GLib.SOURCE_REMOVE;
+                });
+            }
+            return leave;
         });
         this._patch(Workspace.prototype, '_onCloneSelected', original => function (preview, time) {
             if (feature._pickHalfWindow(this, preview, time))
@@ -926,6 +946,12 @@ export class DesksOverview {
         // share this adjustment. _switchWorkspaceEnd uses it too: preserve its
         // velocity-derived duration while the display is in a touch gesture.
         this._patch(this._scroll, 'ease', original => function (target, params) {
+            const exit = feature._exitScroll || feature._exitScrollTarget === target || Main.overview._shownState === 'HIDING';
+            // Stock's display and views can all ease to the same target in the
+            // activation signal, before hide() runs. Keep them on the same clock.
+            if (feature._exitScroll && feature._exitScrollIdle)
+                feature._exitScrollTarget = target;
+            feature._exitScroll = false;
             // View construction/endTouchGesture can request a no-op scroll ease
             // during vertical motion. Complete its bookkeeping synchronously.
             if (feature._workspaceScrollLocked)
@@ -934,9 +960,18 @@ export class DesksOverview {
                 feature._releaseFirstFrame();
             feature._stopClips(feature._thumbnailClipsAtRest());
             const display = feature._controls._workspacesDisplay;
-            const timed = Main.overview.visible && !feature._appGridActive() && !display._gestureActive;
+            const appGrid = feature._appGridActive();
+            const timed = !appGrid && (exit || Main.overview.visible && !display._gestureActive);
+            const timing = {};
+            if (exit && appGrid) {
+                // Match ControlsManager.animateFromOverview(), which runs after desk activation.
+                timing.duration = STOCK_OVERVIEW_ANIMATION_TIME;
+                timing.mode = Clutter.AnimationMode.EASE_OUT_QUAD;
+            } else if (timed) {
+                timing.duration = exit ? motionTime(OVERVIEW_CLOSE_TIME) : DESK_SCROLL_TIME;
+            }
             const onStopped = params.onStopped;
-            const result = original.call(this, target, {...params, ...(timed ? {duration: DESK_SCROLL_TIME} : {}),
+            const result = original.call(this, target, {...params, ...timing,
                 onStopped: finished => {
                     onStopped?.(finished);
                     if (feature._enabled) {
@@ -1096,12 +1131,15 @@ export class DesksOverview {
             this._cancelDeskDrag(true);
             this._stopClips();
             this._closing = true;
+            this._fadeExitFill = this._gesture || this._adjustment.gestureInProgress || !!this._half || this._instantHalfExit;
             this._stopRemovalGlides();
             this._stopDeskEntries();
             this._hideTooltip();
             easeAdjustment(this._chrome, 0, {duration: 100}, STANDARD_ACCELERATE);
-            easeAdjustment(this._fill, 0, {duration: 100}, STANDARD_ACCELERATE);
+            if (this._fadeExitFill)
+                easeAdjustment(this._fill, 0, {duration: 100}, STANDARD_ACCELERATE);
         }, 'hidden', () => {
+            this._clearExitScroll();
             this._instantHalfExit = false;
             if (this._snapAction?.finishExit) {
                 this._restoreSnapPreview(this._snapAction);
@@ -1859,7 +1897,7 @@ export class DesksOverview {
             feature._stopClips();
             feature._releaseFirstFrame(false);
             const timed = !Main.layoutManager._startingUp && !feature._gesture && !this.gestureInProgress &&
-                ((target === 0 && this.value <= 1) || (this.value === 0 && target === 1));
+                ((target === 0 && this.value <= 1 && !feature._appGridActive()) || (this.value === 0 && target === 1));
             const instant = target === 0 && feature._instantHalfExit;
             const onStopped = params.onStopped;
             const result = original.call(this, target, {...params,
@@ -1885,6 +1923,14 @@ export class DesksOverview {
             feature._syncClips();
             return result;
         });
+    }
+
+    _clearExitScroll() {
+        if (this._exitScrollIdle)
+            GLib.source_remove(this._exitScrollIdle);
+        this._exitScrollIdle = 0;
+        this._exitScroll = false;
+        this._exitScrollTarget = null;
     }
 
     get _workspaceScrollLocked() {
@@ -4842,7 +4888,8 @@ export class DesksOverview {
         if (!this._enabled)
             return;
         const p = Math.clamp(this._adjustment.value, 0, 1);
-        const fill = Math.round(255 * Math.clamp((p - 0.3) / 0.4, 0, 1) * this._fill.value);
+        const fill = Math.round(255 * (this._closing && !this._fadeExitFill ? p :
+            Math.clamp((p - 0.3) / 0.4, 0, 1) * this._fill.value));
         const blur = this._powerSaving || !this._blurEnabled ? 0 : Math.round(255 * p);
         const shade = Math.round(255 * 0.16 * p);
         const chromeValue = this._chrome.value;
@@ -5130,6 +5177,7 @@ export class DesksOverview {
         this._cancelDeskDrag(true);
         this._removeDeskDragFilter();
         this._enabled = false;
+        this._clearExitScroll();
         this._instantHalfExit = false;
         this._syncMotionTrace();
         this._cancelHalfSettling();

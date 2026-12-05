@@ -1,6 +1,7 @@
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-import {createClockView} from '../lib/clockFormat.js';
+import {createClockView, fullDateText} from '../lib/clockFormat.js';
+import {addTopBarTooltip, removeTopBarTooltip} from '../lib/topBarTooltips.js';
 
 // Moves the date and time to the far left of the top bar and gives it the ChromeOS
 // format. Also runs on the lock and login screens, where the panel lays itself out
@@ -15,6 +16,8 @@ export class ClockPositionFeature {
         this._container = this._dateMenu.container;
         this._parent = this._container.get_parent();
         this._index = this._parent.get_children().indexOf(this._container);
+        this._containerInput = {reactive: this._container.reactive, track_hover: this._container.track_hover};
+        addTopBarTooltip(this._container, fullDateText, {wrap: true});
         // Keep the clock pill close to the adjacent workspace indicator.
         this._dateMenu.add_style_class_name('chromeos-clock-left');
         Main.panel.statusArea.activities?.add_style_class_name('chromeos-clock-left-activities');
@@ -30,8 +33,11 @@ export class ClockPositionFeature {
         // The lock screen has no panel clock of its own; show ours there too, like ChromeOS,
         // but without the calendar menu, which would show events and notifications.
         this._container.visible = true;
-        this._dateMenu.reactive = this._dateMenu.can_focus =
-            !Main.sessionMode.isLocked && !Main.sessionMode.isGreeter;
+        const restricted = Main.sessionMode.isLocked || Main.sessionMode.isGreeter;
+        this._dateMenu.reactive = this._dateMenu.can_focus = !restricted;
+        // The bin can hover on the lock and login screens while the calendar
+        // button inside it stays insensitive.
+        this._container.set(restricted ? {reactive: true, track_hover: true} : this._containerInput);
     }
 
     _buildClock() {
@@ -45,6 +51,8 @@ export class ClockPositionFeature {
 
     disable() {
         Main.sessionMode.disconnectObject(this);
+        removeTopBarTooltip(this._container);
+        this._container.set(this._containerInput);
         this._dateMenu.reactive = this._dateMenu.can_focus = true;
         this._dateMenu._clockDisplay.show();
         this._dateMenu.label_actor = this._dateMenu._clockDisplay;

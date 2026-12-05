@@ -14,7 +14,8 @@ import {stopMotionTimeline} from '../lib/motionTimeline.js';
 import {AXB35_POWER_UUID} from '../lib/panelOrder.js';
 import {ICON_MOTIONS, paintIconFrame} from '../lib/qsIconMotion.js';
 import {TILE_IDS} from '../lib/qsTiles.js';
-import {arrivalIconOpacity, bluetoothTileState, topBarIconBindings} from '../lib/topBarIconMotion.js';
+import {WIFI_STOCK_ICONS, arrivalIconOpacity, bluetoothTileState, primaryNetworkCanContinue,
+    primaryNetworkStart, topBarIconBindings} from '../lib/topBarIconMotion.js';
 import {canAnimateChip} from './quickSharePanelBase.js';
 
 const STOCK_INDICATORS = ['_network', '_bluetooth', '_rfkill', '_powerProfiles',
@@ -29,9 +30,6 @@ const TOP_BAR_STOCK_ICONS = {
     airplane: ['airplane-mode-symbolic'],
     vpn: ['network-vpn-symbolic', 'network-vpn-acquiring-symbolic', 'network-vpn-disabled-symbolic'],
     bluetooth: ['bluetooth-active-symbolic'],
-    wifi: ['network-wireless-disabled-symbolic', 'network-wireless-offline-symbolic',
-        'network-wireless-acquiring-symbolic', 'network-wireless-hotspot-symbolic', 'network-wireless-no-route-symbolic',
-        ...['none', 'weak', 'ok', 'good', 'excellent'].map(level => `network-wireless-signal-${level}-symbolic`)],
 };
 const HANDOFF_WAIT = 250;
 
@@ -515,20 +513,23 @@ export class QSIconMotionFeature {
             wrapper._andromedaStatusIcon = icon;
         const view = new IconOverlay(icon, ICON_MOTIONS[id], queue, () => this._deadIcons.add(icon), null, wrapper);
         view.captureFrames = binding.kind === 'status' || binding.kind === 'chip';
-        const {definition} = view;
-        const names = id === 'wifi' ? TOP_BAR_STOCK_ICONS.wifi : [null];
         const glyphs = new Set();
-        for (const state of definition.states) {
-            for (const name of names) {
-                const variant = definition.variant(state, name);
-                if (variant != null)
-                    glyphs.add(definition.icon(state, variant));
+        const motionIds = id === 'network' ? ['wifi', 'wired'] : [id];
+        for (const motionId of motionIds) {
+            const definition = ICON_MOTIONS[motionId];
+            const names = motionId === 'wifi' ? WIFI_STOCK_ICONS : [null];
+            for (const state of definition.states) {
+                for (const name of names) {
+                    const variant = definition.variant(state, name);
+                    if (variant != null)
+                        glyphs.add(definition.icon(state, variant));
+                }
             }
         }
         if (id === 'dnd')
             glyphs.add('bell-dot-symbolic');
         const record = {...binding, container, view, glyphs: [...glyphs].map(name => this._getIcon(name))};
-        record.state = this._readTopBarIcon(record) ? binding.read?.(source, record.stockName) : null;
+        record.state = this._readTopBarIcon(record) && id !== 'network' ? binding.read?.(source, record.stockName) : null;
         record.wasMapped = icon.mapped;
         record.shown = icon.mapped ? record.state : null;
         icon.connectObject('destroy', () => {
@@ -579,7 +580,7 @@ export class QSIconMotionFeature {
             return true;
         record.owned = null;
         const name = gicon instanceof Gio.ThemedIcon ? gicon.get_names()[0] : null;
-        if (TOP_BAR_STOCK_ICONS[id]?.includes(name)) {
+        if (id === 'network' || TOP_BAR_STOCK_ICONS[id]?.includes(name)) {
             record.stock = gicon;
             record.stockName = name;
             return true;
@@ -654,6 +655,10 @@ export class QSIconMotionFeature {
             record.state = record.variant = record.shown = null;
             return;
         }
+        if (id === 'network') {
+            this._syncPrimaryNetworkIcon(record, canPlay);
+            return;
+        }
         const mapped = icon.mapped && !icon.is_in_clone_paint();
         const visible = mapped && icon.get_paint_opacity() > 0;
         const to = record.read(record.source, record.stockName);
@@ -679,8 +684,7 @@ export class QSIconMotionFeature {
                 view.stop();
         } else {
             const targetIcon = this._setTopBarIcon(record, to, variant);
-            const row = this._panel._indicators;
-            const canPlayHere = canPlay && (id !== 'wifi' || row.opacity === 255 && row.translation_x === 0) &&
+            const canPlayHere = canPlay &&
                 (id !== 'focus' && id !== 'dnd' || !Main.layoutManager.primaryMonitor?.inFullscreen);
             // The departure later needs the in-flight drawing if the owner hid the Focus chip.
             const departing = kind === 'chip' && !mapped &&
@@ -703,6 +707,30 @@ export class QSIconMotionFeature {
         record.wasMapped = mapped;
         record.state = to;
         record.variant = variant;
+        view.interrupted = false;
+        if (mapped)
+            view.updateRest();
+    }
+
+    _syncPrimaryNetworkIcon(record, canPlay) {
+        const {icon, view, network: previous} = record;
+        const current = record.read(record.source, record.stockName);
+        const {id, state, variant} = current;
+        const row = this._panel._indicators;
+        const mapped = icon.mapped && !icon.is_in_clone_paint();
+        const canPlayHere = canPlay && row.opacity === 255 && row.translation_x === 0 &&
+            mapped && icon.get_paint_opacity() > 0 && !view.interrupted;
+        if (!canPlayHere || !primaryNetworkCanContinue(previous, current))
+            view.stop();
+        view.definition = ICON_MOTIONS[id] ?? null;
+        const target = this._setTopBarIcon(record, state, variant);
+        const start = primaryNetworkStart(previous, current);
+        if (start && canPlayHere && (id === 'wired' || record.wasMapped))
+            view.play(start.from, state, start.fromVariant, variant, target);
+        else if (previous?.variant !== variant)
+            view.updateTarget(variant, target);
+        record.network = current;
+        record.wasMapped = mapped;
         view.interrupted = false;
         if (mapped)
             view.updateRest();

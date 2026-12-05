@@ -88,6 +88,8 @@ Specs and the per-spec workflow are in `docs/specs/README.md`.
 - Mutter's stack sync lowers every window actor below the non-window children of `global.window_group`
   on any restack, so a plain actor inserted just above `_backgroundGroup` ends up above all windows.
   Re-stack it on `global.display` `restacked`.
+- `Main.layoutManager.addTopChrome()` in GNOME 51 rejects `affectsInputRegion` ("Unrecognized parameter"), and the
+  throw fails the whole extension's enable(); only `addChrome` takes it. This bit twice (spec 08, spec 109).
 - `Clutter.Settings.get_default()` is gone in GNOME 51; use
   `global.stage.get_context().get_settings()` (`double_click_time`, `double_click_distance`).
 - dynamicColor flips the user's reduced-motion key for 150 ms so GTK4 apps reload CSS;
@@ -111,6 +113,10 @@ Specs and the per-spec workflow are in `docs/specs/README.md`.
 - An St restyle that hasn't been cached re-matches every mapped widget in the subtree against all loaded CSS (~1.5 ms per
   widget here); an inline style that changes every frame (e.g. a swipe's border-radius) defeats the cache. Keep hover/class
   changes out of motion windows.
+- A hidden `ClutterText` measures at the resource scale it last painted with, and Adwaita Sans widths are not linear in
+  size: a box sized from a hidden label at show time came out 8 px short at scale 2 after a logical→physical scale
+  switch (spec 109 tooltip date wrapped into a one-line box). Re-measure on the text's `resource-scale-changed`,
+  connected with `GObject.ConnectFlags.AFTER` so its own handler drops the stale layouts first.
 - A preferred width whose natural is below its minimum is a fatal `Clutter-ERROR` in `ClutterBoxLayout` (the
   whole Shell aborts). Setting `natural_width = 0` on an ellipsizing label does exactly that; to keep a label
   from widening its parent, override `vfunc_get_preferred_width` and return `[minimum, minimum]`.

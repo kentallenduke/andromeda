@@ -9,7 +9,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 // PROBE_MODE=shots PROBE_STEPS=dictationHold,dictationEscape,dictationTap,dictationNoIm
 // Repeat with MONITOR=2560x1600 PROBE_SCALE=1|1.6666667|2 and PROBE_TEXT_SCALE=1|1.5.
 export async function dictationProbe(ext, check, kind, {featureReady, log, motionPreferenceSettled, out, paintFrame,
-    poll, probeDesktop, probeScale, shot, wait}) {
+    poll, prepareTimedWindow, probeDesktop, probeScale, shot, wait}) {
     const settings = ext.stateObj._settings;
     const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     const saved = {enabled: settings.get_value('rambler-enabled'), shortcut: settings.get_value('rambler-shortcut'),
@@ -53,7 +53,7 @@ export async function dictationProbe(ext, check, kind, {featureReady, log, motio
             return {};
         }
     };
-    let feature, dropIn, mixer, process, restoreScale, restoreClipboard, restorePointer, commits = 0;
+    let feature, dropIn, mixer, process, restoreScale, restoreClipboard, restorePointer, committedAt, commits = 0;
     const input = Main.inputMethod;
     const ownCommit = Object.getOwnPropertyDescriptor(input, 'commit');
     const commit = input.commit;
@@ -99,6 +99,7 @@ export async function dictationProbe(ext, check, kind, {featureReady, log, motio
         };
         await until(noIm ? 'GTK4 entry is focused without IM focus' : 'GTK4 entry has real IM focus', focused);
         input.commit = function (text) {
+            committedAt = GLib.get_monotonic_time();
             commits++;
             return commit.call(this, text);
         };
@@ -124,34 +125,32 @@ export async function dictationProbe(ext, check, kind, {featureReady, log, motio
                 iface.set_string('color-scheme', `prefer-${scheme}`);
                 await ext.stateObj._features.get('dynamic-color')?.whenIdle();
                 await motionPreferenceSettled(ext);
+                await prepareTimedWindow();
                 await until('GTK4 entry settled before hold', focused);
                 const count = commits;
                 const started = await start();
-                const snapshot = (async () => {
-                    await until('listening pill finished its entrance', () => pill.opacity === 255 &&
-                        pill.scale_x === 1 && pill.has_allocation());
-                    const monitor = Main.layoutManager.monitors[window.get_monitor()];
-                    const {x1, y1, x2, y2} = pill.allocation;
-                    const uiScale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-                    const [, titleHeight] = pill.titleLabel.get_preferred_height(-1);
-                    const [, subtitleHeight] = pill.subtitleLabel.get_preferred_height(-1);
-                    check('dictation hold: centered, unclipped and named',
-                        Math.abs(monitor.x + monitor.width / 2 - (x1 + x2) / 2) <= 1 &&
-                        y2 <= monitor.y + monitor.height - 48 * uiScale + 1 &&
-                        y2 - y1 >= Math.max(48 * uiScale, titleHeight + subtitleHeight) &&
-                        pill.bars.length === 12 && pill.accessible_name === 'Listening. Let go to type · Esc cancels');
-                    if (mode === 'shots')
-                        await shot(`dictation-listening-${scheme}-s${scale}-text${textScale}`, pill, 12 * uiScale);
-                })();
-                const releaseToWrite = async () => {
-                    await wait(Math.max(0, Math.ceil(600 - (GLib.get_monotonic_time() - started) / 1000)));
-                    const releasedAt = finishChord();
-                    await until('Writing returns the modal and pointer to the app', () =>
-                        pill.titleLabel.text === 'Writing…' && !pill.reactive && !feature._grab &&
-                        Main.modalCount === 0 && pill.get_parent() === Main.uiGroup);
-                    return releasedAt;
-                };
-                const [, releasedAt] = await Promise.all([snapshot, releaseToWrite()]);
+                await until('listening pill finished its entrance', () => pill.opacity === 255 &&
+                    pill.scale_x === 1 && pill.has_allocation());
+                const monitor = Main.layoutManager.monitors[window.get_monitor()];
+                const {x1, y1, x2, y2} = pill.allocation;
+                const uiScale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+                const [, titleHeight] = pill.titleLabel.get_preferred_height(-1);
+                const [, subtitleHeight] = pill.subtitleLabel.get_preferred_height(-1);
+                check('dictation hold: centered, unclipped and named',
+                    Math.abs(monitor.x + monitor.width / 2 - (x1 + x2) / 2) <= 1 &&
+                    y2 <= monitor.y + monitor.height - 48 * uiScale + 1 &&
+                    y2 - y1 >= Math.max(48 * uiScale, titleHeight + subtitleHeight) &&
+                    pill.bars.length === 12 && pill.accessible_name === 'Listening. Let go to type · Esc cancels');
+                // Finish screenshot work before the timed release.
+                if (mode === 'shots')
+                    await shot(`dictation-listening-${scheme}-s${scale}-text${textScale}`, pill, 12 * uiScale);
+                const remaining = Math.ceil(600 - (GLib.get_monotonic_time() - started) / 1000);
+                if (remaining > 0)
+                    await wait(remaining);
+                const releasedAt = finishChord();
+                await until('Writing returns the modal and pointer to the app', () =>
+                    pill.titleLabel.text === 'Writing…' && !pill.reactive && !feature._grab &&
+                    Main.modalCount === 0 && pill.get_parent() === Main.uiGroup);
                 let matchedAt;
                 await until('the entry receives the expected text', () => {
                     const report = entry();
@@ -160,7 +159,10 @@ export async function dictationProbe(ext, check, kind, {featureReady, log, motio
                 });
                 const elapsed = (matchedAt - releasedAt) / 1000;
                 log(`dictation hold: release→text ${Math.round(elapsed)} ms`);
-                check('dictation hold: release→text ≤ 500 ms', elapsed <= 500);
+                check('dictation hold: release→text ≤ 500 ms', elapsed <= 500, {
+                    scheme, elapsed, releaseToCommitMs: (committedAt - releasedAt) / 1000,
+                    commitToTextMs: (matchedAt - committedAt) / 1000,
+                });
                 await until('one IM commit and the pill fades', () =>
                     commits === count + 1 && !pill.visible && !feature._unredirect);
                 if (scheme === 'light') {

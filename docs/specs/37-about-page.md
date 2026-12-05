@@ -311,3 +311,14 @@ a version name, a git tag (Claude adds it after the merge; not part of this comm
   setting), 12 Rev 64 (Overview Clear all removed), probe follow-ups. The `Beta` pills stay.
 - Git tag `v1.0-beta5` on the stable commit that carries this change; GitHub release "Andromeda 1.0 Beta 5".
 - **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 5`.
+
+## *Rev 19* 1.0 Beta 5.0.1 (user request 2026-12-04)
+
+- **metadata.json:** `"version": 17`, `"version-name": "1.0 Beta 5.0.1"`: 108 Rev 1 (taskbar menu toggles "Always show
+  virtual desks" and "Show virtual desk name", off by default; desk menu uses the Phone Link popup motion; 8 dp gap from
+  the taskbar for the app drawer, Phone Link panel and desk menu), 109 (top bar tooltips), 90 Rev 4 (Material ethernet
+  icon), 60 Nearby chip Rev 2 ("Visible for 10 min" opens Swoop Share settings), 42 Rev 5 (desk sheets: 8 dp name gap
+  after the ring, 16 dp padding on all sides, OSD and desk menus), 12 Rev 65 (leaving the overview into another desk
+  moves as one piece), probe flake fixes. The `Beta` pills stay.
+- Git tag `v1.0-beta5.0.1` on the stable commit that carries this change; GitHub release "Andromeda 1.0 Beta 5.0.1".
+- **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 5.0.1`.

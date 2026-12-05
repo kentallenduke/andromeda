@@ -155,6 +155,7 @@ export class UpdaterFeature {
 
     _createChip() {
         const chip = this._chip = new QuickShareChip(0, '', true);
+        chip._tooltipName = null;
         chip.container._andromedaOwnArrival = true;
         chip.accessible_role = Atk.Role.PUSH_BUTTON;
         chip.add_accessible_state(Atk.StateType.EXPANDABLE);

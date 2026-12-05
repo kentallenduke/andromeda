@@ -300,12 +300,14 @@ async function checkResultDismiss(ext, check, panel, block, pointAt, capture, {p
 const nearbyRole = 'andromeda-quick-share-nearby';
 
 async function checkNearbyChip(ext, feature, check, {
-    paintFrame, poll, pointer, window, setBanners, shellLogOffset, shellErrorsSince, windowMotionDone,
+    paintFrame, poll, pointer, keyboard, window, setBanners, shellLogOffset, shellErrorsSince, windowMotionDone,
 }) {
     const {QuickShareNearbyChip} = await import(`file://${ext.path}/features/quickShareNearbyChip.js`);
     const {canAnimateChip} = await import(`file://${ext.path}/features/quickSharePanelBase.js`);
     const service = feature._service;
     const {statusArea, _rightBox} = Main.panel;
+    const qs = statusArea.quickSettings.menu;
+    const tileMenu = feature._tile.menu;
     const {state} = service;
     const savedVisibility = state.visibility;
     const savedTimeout = QuickShareNearbyChip.timeout;
@@ -315,6 +317,13 @@ async function checkNearbyChip(ext, feature, check, {
     const notificationCount = () => feature._notificationSource?.notifications.length ?? 0;
     const beforeCount = notificationCount();
     const logStart = shellLogOffset();
+    const confirmationReady = chip => statusArea[nearbyRole] === chip && chip.reactive &&
+        feature._nearbyChip._label.text === 'Visible for 10 min' && !chip.container.get_transition('width');
+    const settingsOpened = () => qs.isOpen && tileMenu.isOpen && !statusArea[nearbyRole];
+    const click = () => {
+        pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
+        pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+    };
     let now = Math.floor(GLib.get_monotonic_time() / 1000000) - 1200;
     // Advance just the nearby cooldown. Clutter and GLib timers still run in real time.
     feature._nearbySharing = () => showNearby.call(feature, now);
@@ -345,20 +354,27 @@ async function checkNearbyChip(ext, feature, check, {
         checkLabelFits(check, 'Quick Share: nearby label fits', label);
         pointAt(pointer, chip);
         await paintFrame();
-        const clicked = GLib.get_monotonic_time();
-        pointer.notify_button(clicked, Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
-        pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
-        const confirmed = await poll(() => statusArea[nearbyRole] === chip && label.text === 'Visible for 10 min' &&
-            !chip.container.get_transition('width'));
-        check('Quick Share: the nearby press sets temporary visibility once and keeps the confirmation visible',
-            confirmed && visibilityCalls.length === 1 && visibilityCalls[0] === 'everyone-temporary' && !chip.reactive);
+        click();
+        const confirmed = await poll(() => confirmationReady(chip), 1500);
+        check('Quick Share: the nearby press sets temporary visibility once and makes the confirmation actionable',
+            confirmed && visibilityCalls.length === 1 && visibilityCalls[0] === 'everyone-temporary' &&
+            chip.can_focus && chip.track_hover && !qs.isOpen &&
+            chip.accessible_name === 'Swoop Share: visible for 10 minutes. Activate to open Swoop Share settings');
         if (confirmed) {
             await paintFrame();
             checkLabelFits(check, 'Quick Share: nearby confirmation label fits', label);
+            pointAt(pointer, chip);
+            const hovered = await poll(() => statusArea[nearbyRole] === chip && chip.hover);
+            const held = hovered && !await poll(() => statusArea[nearbyRole] !== chip, 4200, 25);
+            check('Quick Share: hover holds the nearby confirmation past four seconds', held && chip.hover);
+            if (statusArea[nearbyRole] === chip)
+                click();
         }
-        const gone = await poll(() => !statusArea[nearbyRole], 2900);
-        const elapsed = (GLib.get_monotonic_time() - clicked) / 1000;
-        check('Quick Share: the nearby confirmation collapses after two seconds', gone && elapsed >= 2000, {elapsed});
+        check('Quick Share: clicking the confirmed chip opens the Swoop Share menu and removes the chip',
+            confirmed && await poll(settingsOpened, 1500) && visibilityCalls.length === 1);
+        feature._nearbyChip?.destroy(false);
+        qs.close({animate: false});
+        await paintFrame();
         state.visibility = 'hidden';
         service.emit('changed');
         now += 599;
@@ -369,6 +385,23 @@ async function checkNearbyChip(ext, feature, check, {
         pointer.notify_absolute_motion(GLib.get_monotonic_time(), Math.round(global.stage.width / 2),
             Math.round(global.stage.height / 2));
         now += 1;
+        service.emit('nearby');
+        const keyboardChip = statusArea[nearbyRole];
+        const keyboardReady = await poll(() => keyboardChip?.reactive && keyboardChip.has_allocation(), 1500);
+        if (keyboardReady)
+            openFromKeyboard(keyboardChip, keyboard);
+        const keyboardConfirmed = keyboardReady && await poll(() => confirmationReady(keyboardChip), 1500);
+        if (keyboardConfirmed)
+            openFromKeyboard(keyboardChip, keyboard);
+        check('Quick Share: Enter on the confirmed chip opens the Swoop Share menu and removes the chip',
+            keyboardConfirmed && await poll(settingsOpened, 1500) && visibilityCalls.length === 2);
+        feature._nearbyChip?.destroy(false);
+        qs.close({animate: false});
+        await paintFrame();
+        state.visibility = 'hidden';
+        service.emit('changed');
+
+        now += 600;
         QuickShareNearbyChip.timeout = 400;
         service.emit('nearby');
         const expiring = statusArea[nearbyRole];
@@ -418,6 +451,7 @@ async function checkNearbyChip(ext, feature, check, {
         check('Quick Share: nearby chip lifecycle logs no criticals or JS errors', !errors.length, errors);
     } finally {
         feature._nearbyChip?.destroy(false);
+        qs.close({animate: false});
         QuickShareNearbyChip.timeout = savedTimeout;
         delete feature._nearbySharing;
         delete service.setVisibility;
@@ -744,7 +778,7 @@ async function quickShareReceiveProbe(ext, feature, check, {
         // After the receive motion checks: the nearby checks' fullscreen round trip
         // stalls the next frames, which would skew a following arrival check.
         if (gone && window) {
-            await checkNearbyChip(ext, feature, check, {paintFrame, poll, pointer, window, shellLogOffset,
+            await checkNearbyChip(ext, feature, check, {paintFrame, poll, pointer, keyboard, window, shellLogOffset,
                 shellErrorsSince, windowMotionDone, setBanners: value => { allowBanners = value; }});
         }
         delete settings.get_boolean;

@@ -9,11 +9,13 @@ import GLib from 'gi://GLib';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
 
+import {adjustAnimationTime} from 'resource:///org/gnome/shell/misc/animationUtils.js';
+import {POPUP_ANIMATION_TIME} from 'resource:///org/gnome/shell/ui/boxpointer.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInputReady, paintFrame, poll, wait,
-    probeScale, motionPreferenceSettled, shellLogOffset, shellErrorsMatching, allocatedBounds, shot, pixelAt, tapKey,
-    shots}) {
+    probeScale, motionPreferenceSettled, shellLogOffset, shellErrorsMatching, allocatedBounds, shot, pixelAt,
+    checkDeskSheetSpacing, tapKey, shots}) {
     const step = 'taskbarDeskPill';
     const {isDisposed} = await import(`file://${ext.path}/lib/a11y.js`);
     const {getShadeReveal} = await import(`file://${ext.path}/lib/shadeReveal.js`);
@@ -30,6 +32,7 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
     const system = Shell.AppSystem.get_default();
     const saved = [
         ...['taskbar-enabled', 'taskbar-always-show', 'taskbar-centered', 'taskbar-position', 'taskbar-window-titles',
+            'taskbar-desk-pill-always-show', 'taskbar-desk-pill-show-name', 'panel-menu-reveal-enabled',
             'app-drawer-enabled', 'desks-enabled', 'desk-switcher-placement'].map(key => [settings, key]),
         [global.settings, 'favorite-apps'], [mutter, 'dynamic-workspaces'], [mutter, 'workspaces-only-on-primary'],
         [wm, 'num-workspaces'], [wm, 'workspace-names'], [iface, 'color-scheme'], [iface, 'enable-animations'],
@@ -52,7 +55,7 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
     const activities = Main.panel.statusArea.activities.container;
     let feature = null;
     let restoreScale = null;
-    let pressed = false;
+    let pressed = null;
 
     const primary = () => feature?._bars.find(bar => bar.monitorIndex === layout.primaryIndex);
     const settled = bar => !!bar && bar.mapped && bar.has_allocation() && !feature._rebuilding && !feature._rebuildLater &&
@@ -93,12 +96,12 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
         });
         await paintFrame();
     };
-    const click = async () => {
-        pointer.notify_button(now(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
-        pressed = true;
+    const click = async (button = Clutter.BUTTON_PRIMARY) => {
+        pointer.notify_button(now(), button, Clutter.ButtonState.PRESSED);
+        pressed = button;
         await wait(40);
-        pointer.notify_button(now(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
-        pressed = false;
+        pointer.notify_button(now(), button, Clutter.ButtonState.RELEASED);
+        pressed = null;
         await paintFrame();
     };
     const center = actor => {
@@ -161,14 +164,123 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
     };
     const deskMenu = () => label()._panel.menu;
     const pointerBox = () => deskMenu()._boxPointer;
-    // Open, with the panel menu reveal over: a menu's first frames paint nothing of it.
-    const menuSettled = () => {
-        const menu = deskMenu();
-        const reveal = getShadeReveal(menu);
-        return label().menuOpen && menu.isOpen && pointerBox().mapped && menu.box.mapped && !reveal?.running &&
-            (reveal?.progress ?? 1) === 1 && pointerBox().opacity === 255 &&
-            ['opacity', 'translation-x', 'translation-y', 'scale-x', 'scale-y'].every(property =>
-                !pointerBox().get_transition(property));
+    const pointerAnimating = box => ['opacity', 'translation-x', 'translation-y', 'scale-x', 'scale-y']
+        .some(property => box.get_transition(property));
+    const menuSettled = () => label().menuOpen && pointerBox().mapped && deskMenu().box.mapped &&
+        pointerBox().opacity === 255 && pointerBox().scale_x === 1 && pointerBox().scale_y === 1 &&
+        !pointerAnimating(pointerBox());
+    const hasDeskReveal = () => Boolean(getShadeReveal(deskMenu()) ||
+        extension._features.get('panel-menu-reveal')._reveals.has(deskMenu()));
+    const menuMotion = async (edge, opening, action) => {
+        const box = pointerBox();
+        const restingPivot = box.get_pivot_point();
+        const pivot = {bottom: [0.5, 1], left: [0, 0.5], right: [1, 0.5]}[edge];
+        const frames = [];
+        const id = global.stage.connect('after-paint', () => {
+            if (!box.mapped || deskMenu().isOpen !== opening)
+                return;
+            const fade = box.get_transition('opacity');
+            frames.push({opacity: box.opacity, scaleX: box.scale_x, scaleY: box.scale_y, x: box.translation_x, y: box.translation_y,
+                pivot: box.get_pivot_point(), anchored: label().taskbarAnchored, reveal: hasDeskReveal(),
+                duration: fade?.get_duration(), curve: fade?.get_progress_mode(),
+                cards: (label()._sheet ?? label()._closingSheet)?.actor.mapped});
+        });
+        const phase = opening ? 'open' : 'close';
+        try {
+            await action();
+            await until(`${edge}: desk menu ${phase} finishes`, opening ? menuSettled : () => !box.mapped && !pointerAnimating(box));
+        } finally {
+            global.stage.disconnect(id);
+        }
+        const middle = frames.filter(frame => frame.opacity > 0 && frame.opacity < 255 &&
+            frame.scaleX >= 0.96 && frame.scaleX < 1 && frame.scaleY >= 0.96 && frame.scaleY < 1 &&
+            frame.duration === adjustAnimationTime(POPUP_ANIMATION_TIME) && frame.curve === Clutter.AnimationMode.EASE_OUT_QUAD);
+        const direction = opening ? 1 : -1;
+        const followsMotion = frames.every((frame, i) => i === 0 || ['opacity', 'scaleX', 'scaleY'].every(property =>
+            direction * (frame[property] - frames[i - 1][property]) >= 0));
+        expect(`${edge}: desk menu ${phase} fades and scales from the facing edge with the cards painted`,
+            followsMotion && middle.length > 0 &&
+            middle.every(frame => frame.cards && frame.pivot[0] === pivot[0] && frame.pivot[1] === pivot[1]) &&
+            frames.every(frame => frame.x === 0 && frame.y === 0) && box.translation_y === 0 && box.translation_x === 0 &&
+            box.opacity === 255 && box.scale_x === 1 && box.scale_y === 1 &&
+            box.get_pivot_point().every((value, i) => value === restingPivot[i]), {frames});
+        expect(`${edge}: desk menu ${phase} keeps the taskbar anchor without a panel reveal`,
+            frames.length > 0 && frames.every(frame => frame.anchored && !frame.reveal) && !hasDeskReveal(), {frames});
+    };
+    const barGap = ({_edgeName: edge, monitorIndex}, sheet) => {
+        const rect = feature.getBarRect(monitorIndex);
+        return edge === 'bottom' ? rect.y - sheet.bottom
+            : edge === 'left' ? sheet.x - rect.x - rect.width : rect.x - sheet.right;
+    };
+    const deskMenuGap = bar => {
+        const edge = bar._edgeName;
+        const sheet = allocatedBounds(deskMenu().box);
+        const gap = barGap(bar, sheet);
+        const area = layout.getWorkAreaForMonitor(bar.monitorIndex);
+        const [pillX, pillY] = center(bar.deskPill);
+        const expected = edge === 'bottom'
+            ? Math.max(area.x, Math.min(pillX - sheet.width / 2, area.x + area.width - sheet.width))
+            : Math.max(area.y, Math.min(pillY - sheet.height / 2, area.y + area.height - sheet.height));
+        expect(`${edge}: the desk sheet clears the resting bar by 8 dp and follows the pill within the work area`,
+            near(gap, 8 * uiScale()) && near(edge === 'bottom' ? sheet.x : sheet.y, expected) &&
+            sheet.x >= area.x - 1 && sheet.right <= area.x + area.width + 1 &&
+            sheet.y >= area.y - 1 && sheet.bottom <= area.y + area.height + 1,
+            {gap, sheet, area, expected, pillX, pillY});
+    };
+    const drawerGap = async bar => {
+        const drawer = extension._features.get('app-drawer');
+        try {
+            drawer.open(bar.launcher);
+            await until(`${bar._edgeName}: app drawer settles`, () =>
+                drawer.isOpen && drawer._panel.mapped && !drawer.isAnimating && drawer._openProgress === 1);
+            const sheet = allocatedBounds(drawer._panel);
+            const gap = barGap(bar, sheet);
+            expect(`${bar._edgeName}: the app drawer still clears the resting bar by 8 dp`, near(gap, 8 * uiScale()), {gap, sheet});
+        } finally {
+            drawer.close(false);
+            await paintFrame();
+        }
+    };
+    const topBarReveal = async () => {
+        await move(...center(label()._content.label));
+        await click();
+        await until('top-bar label uses the panel reveal', () => label().menuOpen && getShadeReveal(deskMenu())?.running);
+        await until('top-bar desk reveal settles', () => menuSettled() && getShadeReveal(deskMenu())?.running === false);
+        await tapKey(Clutter.KEY_Escape);
+        await until('top-bar desk menu closes', () => !label().menuOpen && !pointerBox().mapped);
+        await paintFrame();
+        global.stage.set_key_focus(null);
+    };
+    const deskAlwaysShow = 'Always show virtual desks';
+    const deskShowName = 'Show virtual desk name';
+    const alwaysShowKey = 'taskbar-desk-pill-always-show';
+    const showNameKey = 'taskbar-desk-pill-show-name';
+    const barMenu = async (bar, showDeskOptions, action = null) => {
+        const {x, y, right, bottom, width, height} = allocatedBounds(bar._background);
+        await move(bar._side ? x + width / 2 : right - 12 * uiScale(),
+            bar._side ? bottom - 12 * uiScale() : y + height / 2);
+        await click(Clutter.BUTTON_SECONDARY);
+        const menu = bar._menu;
+        await until('taskbar right-click menu opens', () => menu?.isOpen && menu.actor.mapped &&
+            menu.actor.opacity === 255 && !pointerAnimating(menu._boxPointer));
+        const rows = menu.box.get_children().filter(actor => actor.visible);
+        const names = rows.map(actor => actor.label?.text ??
+            (actor.has_style_class_name('andromeda-menu-group-separator') ? '|' : '?'));
+        const deskOptions = showDeskOptions ? [deskAlwaysShow, ...(bar._side ? [] : [deskShowName]), '|'] : [];
+        const expected = ['Always show Taskbar', ...(bar._side ? [] : ['Show window titles']), 'Center taskbar items', '|',
+            ...deskOptions, 'Left', 'Bottom', 'Right'];
+        expect(`${bar._edgeName}: visible taskbar switches and group separators`, names.join() === expected.join(), {names, expected});
+        for (const [name, key] of [[deskAlwaysShow, alwaysShowKey], [deskShowName, showNameKey]]) {
+            const item = rows.find(actor => actor.label?.text === name);
+            if (item)
+                expect(`${name}: the right-click menu reflects the current setting`, item.state === settings.get_boolean(key));
+        }
+        if (action)
+            await action(rows);
+        if (menu.isOpen)
+            await tapKey(Clutter.KEY_Escape);
+        await until('taskbar right-click menu closes', () => !menu.isOpen && !menu.actor.mapped && Main.modalCount === 0);
+        await away();
     };
     // Sample the same pixel before and after the caller closes the menu.
     const menuPainted = async (name, checkAndClose) => {
@@ -184,7 +296,7 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
             content.right <= monitor.x + monitor.width && content.bottom <= monitor.y + monitor.height,
             {content, opacity: box.get_paint_opacity(), clips: chain.map(actor => actor.has_clip),
                 effects: box.get_effects().map(effect => effect.name)});
-        // The menu's top padding (12 px), at its middle: its own background color. A probe backdrop
+        // The menu's top padding, at its middle: its own background color. A probe backdrop
         // of a color no surface has lies right behind the menu there (8 x 6 px, all of it under the
         // padding), so a menu that paints nothing shows the backdrop, and the same pixel must turn
         // to it once the menu has closed.
@@ -286,6 +398,9 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
         global.settings.set_strv('favorite-apps', [desktopId]);
         mutter.set_boolean('workspaces-only-on-primary', true);
         settings.set_boolean('desks-enabled', true);
+        settings.set_boolean(alwaysShowKey, false);
+        settings.set_boolean(showNameKey, false);
+        settings.set_boolean('panel-menu-reveal-enabled', true);
         settings.set_string('desk-switcher-placement', 'taskbar');
         settings.set_string('taskbar-position', 'bottom');
         settings.set_boolean('taskbar-centered', true);
@@ -295,6 +410,7 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
         settings.set_boolean('taskbar-enabled', true);
         await featureReady(ext);
         feature = await featureReady(ext, 'taskbar');
+        await featureReady(ext, 'panel-menu-reveal');
         (await featureReady(ext, 'app-drawer')).close(false);
         feature.closeMenus();
         await taskbarInputReady(check, step);
@@ -312,6 +428,99 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
         expect('desk-label feature loaded for the menu', !!label()?.openMenuFrom);
         await until('taskbar placement hides Activities and the top bar label', () =>
             !activities.visible && !label()?._panel.mapped);
+
+        const arrival = await sampled(bar, async () => {
+            await barMenu(bar, true, async rows => {
+                await move(...center(rows.find(row => row.label?.text === deskAlwaysShow)));
+                await click();
+                await until('the taskbar switch turns on Always show virtual desks', () => settings.get_boolean(alwaysShowKey));
+            });
+            await collapsed(bar, 'always show with one desk');
+        });
+        expect('enabling Always show runs the Appear motion', arrival.some(([gap, presence]) => gap > 0 && presence === 0));
+        const singleSlot = (16 + pill._metrics.pill) * scale;
+        await move(...center(pill));
+        await until('the single-desk pill is hovered', () => pill.hover);
+        await wait(300);
+        expect('the single desk keeps its collapsed slot on hover', slotLength(bar) === singleSlot && !pill._dwellId &&
+            !pill.expanded && pill.progress === 0 && !pill.sliding, {slot: slotLength(bar), singleSlot});
+        pill.grab_key_focus();
+        await wait(300);
+        expect('a focused single-desk pill stays collapsed', pill.has_key_focus() && !pill.expanded && !pill.sliding &&
+            slotLength(bar) === singleSlot);
+        global.stage.set_key_focus(null);
+        await click();
+        await until('the collapsed single-desk pill opens its menu', menuSettled);
+        checkDeskSheetSpacing(`${step}: one desk`, label()._sheet, deskMenu().box, check);
+        const adding = await sampled(bar, async () => {
+            await move(...center(label()._sheet.newDesk.column));
+            await click();
+            await until('New desk in the menu adds a second desk and starts rename', () => manager.n_workspaces === 2 &&
+                !!label()._sheet?._editing && settled(bar));
+        });
+        expect('adding a desk from the menu keeps the pill and its gap visible', adding.length > 1 &&
+            adding.every(([gap, presence, length, shown]) => gap === 1 && presence === 1 && length === singleSlot && shown));
+        await tapKey(Clutter.KEY_Escape);
+        await until('cancel the new desk rename', () => label().menuOpen && !label()._sheet?._editing);
+        await tapKey(Clutter.KEY_Escape);
+        await until('close the single-desk menu after adding a desk', () => !label().menuOpen && !pointerBox().mapped);
+        await away();
+        await setDesks(1);
+        await collapsed(bar, 'always show after removing the second desk');
+        await move(...center(pill));
+        await until('hover the single-desk pill again', () => pill.hover);
+        const hoveredAddition = await sampled(bar, async () => {
+            await setDesks(2);
+            await until('another desk starts hover expansion without moving the pointer', () => pill.hover &&
+                pill.expanded && pill.progress === 1 && settled(bar));
+        });
+        expect('expanding when another desk appears leaves the pill visible', hoveredAddition.length > 1 &&
+            hoveredAddition.every(([gap, presence, , shown]) => gap === 1 && presence === 1 && shown));
+        await away();
+        await setDesks(1);
+        await collapsed(bar, 'one desk before turning always show off');
+        const departure = await sampled(bar, async () => {
+            settings.set_boolean(alwaysShowKey, false);
+            await until('disabling Always show closes the one-desk slot', () => !pill.shown && !bar.deskSlot.visible &&
+                settled(bar) && pill._slotLength === 0);
+        });
+        expect('disabling Always show runs the Disappear motion', departure.some(([gap, presence]) => gap > 0 && presence === 0));
+
+        settings.set_string('desk-switcher-placement', 'top-bar');
+        await until('the top bar label replaces the taskbar pill', () => label()?._panel.mapped && settled(bar));
+        await barMenu(bar, false);
+        settings.set_string('desk-switcher-placement', 'taskbar');
+        await until('taskbar placement returns', () => !label()?._panel.mapped && settled(bar));
+
+        await setDesks(2);
+        await collapsed(bar, 'two desks before turning show name on');
+        await barMenu(bar, true, async rows => {
+            await move(...center(rows.find(row => row.label?.text === deskShowName)));
+            await click();
+            await until('the taskbar switch turns on Show virtual desk name', () => settings.get_boolean(showNameKey));
+        });
+        await until('show name displays Desktop 1 in the middle of the pill', () => settled(bar) &&
+            pill._numbers.every(number => number.text === 'Desktop 1'));
+        const longName = 'W'.repeat(28);
+        wm.set_strv('workspace-names', ['A', longName]);
+        await until('renaming the two desks updates the visible label and width', () => settled(bar) &&
+            pill._numbers.every(number => number.text === 'A'));
+        await collapsed(bar, 'short desk name');
+        const nameWidth = size(pill)[0];
+        await setDesks(2, 1);
+        await collapsed(bar, 'long desk name');
+        const longLabel = pill._numbers[0];
+        expect('different desks use the same capped width and ellipsize the long name', size(pill)[0] === nameWidth &&
+            nameWidth <= Math.round(48 + 160 * textScale) * scale &&
+            longLabel.text === longName && longLabel.clutter_text.get_layout().is_ellipsized(), {nameWidth, size: size(pill)});
+        await expand(bar, 'long desk name');
+        expect('the expanded slot reserves the wider name and two arrow segments',
+            near(slotLength(bar), (16 + 96) * scale + nameWidth, scale) && size(pill._activeFace)[0] === nameWidth &&
+            pill._numbers[1].clutter_text.get_layout().is_ellipsized(), {slot: slotLength(bar), nameWidth});
+        await tooltipFor('the ellipsized desk name still has its full tooltip', pill._activeFace, longName);
+        await away();
+        settings.set_boolean(showNameKey, false);
+        wm.set_strv('workspace-names', []);
 
         await setDesks(2);
         await until('two desks: the pill appears', () => pill.shown && bar.deskSlot.visible && bar.deskSlot.opacity === 255 &&
@@ -425,30 +634,56 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
         pill = bar.deskPill;
         await setDesks(4, 1);
         await collapsed(bar, 'titles off');
+        await drawerGap(bar);
+
+        // Warm the shared menu from the label first, so the taskbar open must retire its cached reveal.
+        settings.set_string('desk-switcher-placement', 'top-bar');
+        await until('top-bar placement before checking taskbar motion', () => label()?._panel.mapped && !bar.deskSlot.visible);
+        await topBarReveal();
+        settings.set_string('desk-switcher-placement', 'taskbar');
+        await collapsed(bar, 'return to the taskbar for the menu motion');
 
         // The middle segment opens the desk menu above the pill; Escape closes it.
         await expand(bar, 'menu');
-        await click();
-        await until('center click opens the desk menu and its reveal finishes', menuSettled);
+        await menuMotion('bottom', true, click);
         await paintFrame();
+        checkDeskSheetSpacing(`${step}: bottom menu`, label()._sheet, deskMenu().box, check);
         await menuPainted('menu', async () => {
-            expect('menu sits above the pill and over it', (() => {
-                const menu = allocatedBounds(pointerBox());
-                const box = allocatedBounds(pill);
-                const x = box.x + box.width / 2;
-                return menu.bottom <= box.y + 1 && menu.x <= x && x <= menu.right;
-            })(), {menu: allocatedBounds(pointerBox()), pill: allocatedBounds(pill)});
+            deskMenuGap(bar);
             expect('the pill stays expanded and checked under its menu', pill.expanded && pill.progress === 1 &&
                 pill.has_style_pseudo_class('checked') && manager.get_active_workspace_index() === 1);
             if (shots)
                 await shot('desk-pill-menu-dark', pointerBox(), 96);
-            await tapKey(Clutter.KEY_Escape);
+            await menuMotion('bottom', false, () => tapKey(Clutter.KEY_Escape));
             // A pointer-opened menu leaves no key focus on the pill, so it collapses once the pointer leaves.
             await until('Escape closes a pointer-opened desk menu without focusing the pill', () => !label().menuOpen &&
                 Main.modalCount === 0 && !pill.has_style_pseudo_class('checked') && !pill.has_key_focus() && !pill._focusRing.visible);
         });
         await away();
         await collapsed(bar, 'after Escape on a pointer-opened menu');
+        settings.set_string('desk-switcher-placement', 'top-bar');
+        await until('top-bar label returns after the taskbar menu closes', () => label()?._panel.mapped && !bar.deskSlot.visible);
+        await topBarReveal();
+        settings.set_string('desk-switcher-placement', 'taskbar');
+        await collapsed(bar, 'return to the taskbar after the top-bar reveal');
+
+        await expand(bar, 'reopen during close');
+        const beforeReopen = pointerBox().get_pivot_point();
+        const neutralPointer = () => pointerBox().opacity === 255 && pointerBox().scale_x === 1 &&
+            pointerBox().scale_y === 1 && pointerBox().get_pivot_point().every((value, i) => value === beforeReopen[i]);
+        pill._openMenu();
+        await until('the menu settles before an interrupted close', menuSettled);
+        deskMenu().close();
+        expect('the close runs with the outgoing sheet still mapped', !!pointerBox().get_transition('opacity') &&
+            label()._closingSheet?.actor.mapped);
+        pill._openMenu();
+        await until('the menu settles after reopening during the fade', menuSettled);
+        expect('reopening restores full opacity, unit scale and the original pivot', neutralPointer() && !label()._closingSheet);
+        deskMenu().close({animate: false});
+        expect('an instant close hides the menu and restores its resting motion state',
+            !pointerBox().mapped && neutralPointer() && !pointerAnimating(pointerBox()) && !label()._closingSheet);
+        await away();
+        await collapsed(bar, 'after testing interrupted and instant close');
 
         // Spec 108 Part 2.4 and 3.7: from the keyboard, Escape hands key focus back to the pill, which holds it open.
         pill.grab_key_focus();
@@ -684,6 +919,10 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
             bar = await barAt(edge);
             pill = bar.deskPill;
             await collapsed(bar, edge);
+            await drawerGap(bar);
+            await barMenu(bar, true);
+            expect(`${edge}: Show virtual desk name leaves the side pill numbered`,
+                pill._numbers.every(number => number.text === '1'));
             const side = pill._metrics;
             if (textScale === 1) {
                 expect(`${edge}: side metrics, pill 36 x 62 -> 36 x 150`, side.pill === 62 && side.thickness === 36 &&
@@ -728,24 +967,15 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
             await move(...center(pill._activeFace));
             await until(`${edge}: pointer on the middle segment`, () => pill.hover && pill._pointed === 0 && pill.expanded &&
                 !pill.sliding);
-            await click();
-            await until(`${edge}: the middle segment opens the desk menu and its reveal finishes`, menuSettled);
+            await menuMotion(edge, true, click);
             await paintFrame();
             await menuPainted(edge, async () => {
-                expect(`${edge}: the menu is beside the pill on the screen side and level with it`, (() => {
-                    const menu = allocatedBounds(pointerBox());
-                    const box = allocatedBounds(pill);
-                    const y = box.y + box.height / 2;
-                    // The stock open slide and the menu's place both follow the arrow side; a flipped one fails here.
-                    return pointerBox()._arrowSide === (edge === 'left' ? St.Side.LEFT : St.Side.RIGHT) &&
-                        (edge === 'left' ? menu.x >= box.right - 1 : menu.right <= box.x + 1) && menu.y <= y && y <= menu.bottom;
-                })(), {arrowSide: pointerBox()._arrowSide, menu: allocatedBounds(pointerBox()), pill: allocatedBounds(pill),
-                    rail: allocatedBounds(bar)});
+                deskMenuGap(bar);
                 expect(`${edge}: the pill stays expanded and checked under its menu`, pill.expanded && pill.progress === 1 &&
                     pill.has_style_pseudo_class('checked'));
                 if (shots)
                     await shot(`desk-pill-side-${edge}-menu-dark`, pointerBox(), 96);
-                await tapKey(Clutter.KEY_Escape);
+                await menuMotion(edge, false, () => tapKey(Clutter.KEY_Escape));
                 await until(`${edge}: Escape closes the desk menu`, () => !label().menuOpen && Main.modalCount === 0 &&
                     !pill.has_style_pseudo_class('checked'));
             });
@@ -781,8 +1011,10 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
             await away();
             await collapsed(bar, `${edge} after 16 desks`);
         };
+        settings.set_boolean(showNameKey, true);
         await sideBar('left');
         await sideBar('right');
+        settings.set_boolean(showNameKey, false);
         await setDesks(4, 0);
         await collapsed(bar, 'four desks on the side');
 
@@ -823,7 +1055,7 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
         feature = null;
     } finally {
         if (pressed)
-            pointer.notify_button(now(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+            pointer.notify_button(now(), pressed, Clutter.ButtonState.RELEASED);
         label()?._panel?.menu.close({animate: false});
         extension._features.get('taskbar')?.closeMenus();
         for (const child of children)

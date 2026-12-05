@@ -2436,3 +2436,65 @@ Andromeda has no swipe-to-dismiss desk gesture, so only Clear all goes.
   `-clear-all` actor in the overview chrome and that plain arrows propagate; the probe swipes past desk 1 on a 3-desk overview and checks
   the strip springs back to desk 1, no window closed, desk count unchanged.
 - Rev 51 item 3 (the half-screen split overview hides "Clear all / New desk pills") now hides only the New desk pill.
+
+## *Rev 65* Leaving the overview into another desk moves as one piece (user screencast 2026-12-05 03:57)
+User: "there is some overview jank when selecting a different workspace. Is there a way for you to clean up the
+animation?" Picked "same motion, no pops" over two-stage exits (slide then zoom / zoom then slide).
+
+What the screencast shows (4K capture at 1.5, clicking the peeking neighbor card; Rev 47 `_shouldLeaveOverview`
+patch makes it `activate()` + `Main.overview.hide()` in one click):
+1. **The dark card fill vanishes in one captured frame (~40 ms)** while the windows have barely started to grow,
+   so the wallpaper and the desktop widgets ("Up next") pop in. Today the fill is
+   `clamp((p - 0.3) / 0.4) * _fill.value` and `hiding` also eases `_fill` to 0 in 100 ms `STANDARD_ACCELERATE`.
+2. **The zoom and the slide end at different times:** the state ease is `OVERVIEW_CLOSE_TIME` 300 ms, the desk scroll
+   `DESK_SCROLL_TIME` 470 ms (same STANDARD curve), so the windows reach full size and keep sliding for ~170 ms.
+3. **One long frame (~71 ms) right after the first exit frame**, then the windows jump most of the way to full size.
+   Its cause is unknown; the probe below must name it before anyone changes code for it.
+
+Changes (timed exits only; gesture-driven exits, the half-screen split exit and the overview open are unchanged):
+- **Scroll rides the exit.** When a click leaves the overview into a desk that isn't active, the desk scroll eases
+  over `motionTime(OVERVIEW_CLOSE_TIME)` (300 ms) with bezier (0.2, 0, 0, 1), the same as the state ease, and starts
+  in the same frame. Stock's click handler calls `_shouldLeaveOverview()`, then `metaWorkspace.activate()` (which
+  eases `_scroll` synchronously from `_activeWorkspaceChanged`), then `Main.overview.hide()`. So: the
+  `_shouldLeaveOverview` patch sets `feature._exitScroll = true` when it returns true for a non-active workspace; the
+  `_scroll.ease` patch takes the 300 ms duration when the flag is set or `Main.overview._shownState === 'HIDING'`,
+  and clears the flag. Also clear it in `hidden`, in `disable()`, and on an idle after the click (so a click that
+  did not hide can't leak it into the next scroll). Any other caller of the scroll (keyboard, New desk, strip
+  thumbnail clicks that stay in the overview) keeps 470 ms. From the App Grid, stock closes the overview through
+  `animateFromOverview()` on `ANIMATION_TIME` (250 ms) ease-out quad, so the scroll takes that duration and curve
+  there instead of 300 ms (one clock either way). A Ctrl+button click, which stock `hide()` declines, arms nothing.
+- **Follow-ups (review 2026-12-05, not blocking 5.0.1):** a Ctrl-click desk switch from the App Grid keeps stock
+  timing as before Rev 65 (spec wants 470 ms for in-overview switches; pre-existing). Probe overviewDeskExit: after
+  its last `paintFrame()` re-check that the overview is open, both fixture actors live and the point picks the card
+  before clicking; emit the frame dump and top-eight timing report in `finally` once sampling has started.
+- **The fill follows the zoom.** On a timed exit, drop the 100 ms `_fill` ease in `hiding` (`_fill` stays 1) and
+  use `fill = round(255 * clamp(p, 0, 1))` while closing, so the card fades exactly as fast as the windows shrink
+  back into place and lands at 0 with them. Opening keeps `clamp((p - 0.3) / 0.4)`. Track "closing" from the existing
+  `this._closing` flag. The card chrome (chip, headers, close button, New desk) keeps its 100 ms fade. `hidden`
+  still resets `_fill.value = 1`.
+- **No skipped frame.** Fix only what the probe names. If the long frame comes from desk-switch handlers that run on
+  `active-workspace-changed`/`workspace-switched` during the exit (taskbar desk pill spec 108, desk label spec 69,
+  desktop widgets/clone, parallax), defer only work that isn't visible during the exit until `hidden` or a
+  `Meta.LaterType.BEFORE_REDRAW` after the first exit frame; never delay the switch itself (Rev 33: the user wants it
+  instant).
+
+Checks:
+- Unit: the `_scroll.ease` patch gets 300 ms + (0.2, 0, 0, 1) when `_exitScroll` is set or the state is HIDING, 470 ms
+  otherwise; the flag is cleared after one use, on `hidden` and on `disable()`; `_syncProgress` fill is `round(255 * p)`
+  while `_closing` and the old ramp otherwise; `hiding` no longer eases `_fill`.
+- Probe step `overviewDeskExit` (new; add to `coverage.json` area `desks` and the overview lane in `probe_plan.py`):
+  3 desks with 2 windows each (`spawnPerfWindows`), desk 1 active, open the overview and wait settled, then click
+  the right neighbor card's empty area with the probe's virtual pointer (the real ClickGesture path, not a direct
+  `activate()`). Three runs (back to desk 1 between runs). Record per painted frame (stage `after-paint`): state
+  `p`, `_scroll.value`, the fill alpha from `_syncProgress`, and the target desk's first window clone's transformed
+  width. Checks:
+  - state and scroll transitions start in the same frame and both stop within one output period of each other;
+  - fill alpha ≥ `255 * p - 3` on every frame (never fades ahead of the zoom) and is 0 at `hidden`;
+  - the clone width never shrinks between frames;
+  - runs 1 and 2: no timeline step over `1.5 * outputPeriodMs()` (as overviewPerf Rev 63); run 0 logs only.
+  For every frame whose gap or work exceeds 25 ms, log the top 8 timings the way overviewPerf's "slow open frame"
+  line does (factor its `wrap`/`frameTimings` helper out rather than copying it), so the cause of finding 3 is named.
+  Run at s1, s1667 and s2 (`PROBE_SCALE`), `MONITOR=2560x1600`.
+- Also re-run `overviewPerf` (close path) and the existing desks overview steps that click cards (`select.sh` picks
+  them from `desksOverview.js`).
+- OWED: user logout check on the AW2725Q desktop at 1.5 with a 4K screencast, same gesture as the report.

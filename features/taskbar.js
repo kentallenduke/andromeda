@@ -37,10 +37,10 @@ import {addGroupedMenuShadow, GroupedMenu, menuItemHasIcon, setMenuItemIcon} fro
 import {addSoftShadow} from '../lib/softShadow.js';
 import {queueMappedDeferredWork} from '../lib/desktopStartup.js';
 import {deskPillAccessibleName, deskPillArrowOpacity, deskPillCanSwitch, deskPillLayout, deskPillMetrics,
-    deskPillScroll, deskPillSlotLength, deskPillSlotStep, deskPillTarget, deskPinOffset, DESK_PILL_APPEAR_DURATION,
+    deskPillScroll, deskPillSlotLength, deskPillSlotStep, deskPillTarget, deskPillTrackLength, deskPinOffset, DESK_PILL_APPEAR_DURATION,
     DESK_PILL_APPEAR_SCALE, DESK_PILL_CLOSE_DELAY, DESK_PILL_COLLAPSE_DELAY, DESK_PILL_COLLAPSE_DURATION,
     DESK_PILL_EXPAND_DURATION, DESK_PILL_FADE_IN_DELAY, DESK_PILL_FADE_IN_DURATION, DESK_PILL_FADE_OUT_DURATION,
-    DESK_PILL_HOVER_DWELL, DESK_PILL_INERT_OPACITY, DESK_PILL_SIZING_NUMBERS, DESK_PILL_SLIDE_CURVE,
+    DESK_PILL_HOVER_DWELL, DESK_PILL_INERT_OPACITY, DESK_PILL_NAME_MAX_WIDTH, DESK_PILL_SIZING_NUMBERS, DESK_PILL_SLIDE_CURVE,
     DESK_PILL_TOOLTIP_DELAY, DESK_PILL_TOUCH_HOLD} from '../lib/deskPill.js';
 import {deskName, effectiveDeskSwitcherPlacement} from '../lib/desksSettings.js';
 import {desktopHost, io, watchDesktop} from '../lib/desktopStore.js';
@@ -1872,6 +1872,8 @@ class TaskbarDeskPill extends St.Widget {
         this._pickable = false;
         this._shown = false;
         this._expanded = false;
+        this._canExpand = false;
+        this._labelWidth = -1;
         this._stopped = false;
         this._layout = null;
         this._origin = 0;
@@ -1925,7 +1927,7 @@ class TaskbarDeskPill extends St.Widget {
             actor.add_child(content);
             return actor;
         };
-        // Never shown: it measures the widest number in the faces' own text style.
+        // Never shown: it measures the widest label in the faces' own text style.
         this._numberSizer = stable(new St.Label({
             style_class: 'andromeda-taskbar-launcher-glyph andromeda-taskbar-desk-number'}));
         this._numberSizer.hide();
@@ -2020,9 +2022,7 @@ class TaskbarDeskPill extends St.Widget {
     }
 
     _trackLength() {
-        const {lead, trail} = this._metrics;
-        const scale = this._scale();
-        return deskPillSlotLength(this._metrics, this._progress, scale) - (lead + trail) * scale;
+        return deskPillTrackLength(this._metrics, this._progress, this._scale());
     }
 
     vfunc_get_preferred_width(_forHeight) {
@@ -2104,13 +2104,13 @@ class TaskbarDeskPill extends St.Widget {
 
     // Everything that follows progress and appear. The slot's length only changes in
     // steps of two logical px, and the pill relayouts only on those steps.
-    _apply() {
+    _apply(snapLength = false) {
         const bar = this._bar;
         const slot = bar.deskSlot;
         const scale = this._scale();
         let length = deskPillSlotLength(this._metrics, this._progress, scale, this._appear);
         // In motion the slot never steps away from where it will rest (deskPillSlotStep).
-        if (this.sliding) {
+        if (this.sliding && !snapLength) {
             length = deskPillSlotStep(length, this._slotLength,
                 deskPillSlotLength(this._metrics, this._expanded ? 1 : 0, scale, this._shown ? 1 : 0));
         }
@@ -2134,10 +2134,13 @@ class TaskbarDeskPill extends St.Widget {
         this._syncInput();
     }
 
-    sync({shown, index, count, name, previous, next}, {measure = false, animate = false} = {}) {
+    sync({shown, index, count, name, previous, next, names}, {measure = false, animate = false} = {}) {
         if (this._stopped)
             return;
-        const text = `${index + 1}`;
+        const canExpand = count >= 2;
+        const expansionChanged = this._canExpand !== canExpand;
+        this._canExpand = canExpand;
+        const text = names ? name : `${index + 1}`;
         for (const number of this._numbers) {
             if (number.text !== text)
                 number.text = text;
@@ -2151,29 +2154,62 @@ class TaskbarDeskPill extends St.Widget {
             circle.child.opacity = other === null ? Math.round(255 * DESK_PILL_INERT_OPACITY) : 255;
         }
         if (measure)
-            this._measure();
+            this._measure(names, name);
         this._setShown(shown, animate);
+        if (expansionChanged) {
+            if (!canExpand) {
+                this._scrollState = null;
+                this._cancel('_dwellId');
+                if (this._expanded)
+                    this._setExpanded(false, animate);
+            } else if (this._usable() && !this._deskMenuOpen()) {
+                if (this.has_key_focus())
+                    this._focusChanged(true);
+                else if (this.hover)
+                    this._hoverChanged();
+            }
+        }
         this._syncPointer(true);
     }
 
-    // Large Text: the number's natural size, read in the sync idle and never from allocation.
-    _measure() {
+    // Size for every desk in the sync idle so a switch keeps the same width.
+    _measure(names, name) {
         if (!this.get_stage())
             return;
         const side = this._bar._side;
         const sizer = this._numberSizer;
         // An unmapped label needs its style before measurement.
         sizer.ensure_style();
+        const scale = this._scale();
         let natural = 0;
-        for (const text of DESK_PILL_SIZING_NUMBERS) {
+        let current = 0;
+        for (const text of names ?? DESK_PILL_SIZING_NUMBERS) {
             sizer.text = text;
-            natural = Math.max(natural, (side ? sizer.get_preferred_height(-1) : sizer.get_preferred_width(-1))[1]);
+            const length = (side ? sizer.get_preferred_height(-1) : sizer.get_preferred_width(-1))[1] / scale;
+            natural = Math.max(natural, length);
+            if (text === name)
+                current = length;
         }
-        const metrics = deskPillMetrics(side, natural / this._scale());
+        const nameMaxWidth = names ? DESK_PILL_NAME_MAX_WIDTH *
+            this._bar.feature._interfaceSettings.get_double('text-scaling-factor') : null;
+        const metrics = deskPillMetrics(side, natural, nameMaxWidth);
+        const width = names ? Math.min(Math.ceil(current),
+            metrics.pill - 2 * metrics.padding - metrics.glyph - metrics.spacing) * scale : -1;
+        const nameModeChanged = (this._labelWidth < 0) !== (width < 0);
+        if (width !== this._labelWidth) {
+            for (const label of this._numbers) {
+                if (nameModeChanged) {
+                    label.clutter_text.ellipsize = names ? Pango.EllipsizeMode.END : sizer.clutter_text.ellipsize;
+                    label.clutter_text.single_line_mode = names ? true : sizer.clutter_text.single_line_mode;
+                }
+                label.width = width;
+            }
+            this._labelWidth = width;
+        }
         if (metrics.pill === this._metrics.pill)
             return;
         this._metrics = metrics;
-        this._apply();
+        this._apply(Boolean(names) || nameModeChanged);
         this._bar._queueOverflow();
     }
 
@@ -2443,10 +2479,10 @@ class TaskbarDeskPill extends St.Widget {
     _hoverChanged() {
         if (this.hover) {
             this._cancel('_collapseId');
-            if (!this._expanded && !this._dwellId && this._usable() && !this._deskMenuOpen()) {
+            if (this._canExpand && !this._expanded && !this._dwellId && this._usable() && !this._deskMenuOpen()) {
                 this._dwellId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, DESK_PILL_HOVER_DWELL, () => {
                     this._dwellId = 0;
-                    if (this.hover && this._usable() && !this._deskMenuOpen())
+                    if (this._canExpand && this.hover && this._usable() && !this._deskMenuOpen())
                         this._setExpanded(true);
                     return GLib.SOURCE_REMOVE;
                 });
@@ -2470,7 +2506,7 @@ class TaskbarDeskPill extends St.Widget {
         this._focusRing.visible = focused;
         if (!focused)
             this.syncHold();
-        else if (this._usable() && !this._deskMenuOpen())
+        else if (this._canExpand && this._usable() && !this._deskMenuOpen())
             this._setExpanded(true);
     }
 
@@ -2590,7 +2626,7 @@ class TaskbarDeskPill extends St.Widget {
     // `tap` is the touch point of a confirmed tap, or null for a touch that moved away or was cancelled.
     _endTouch(tap, x, y) {
         this._touchPoint = null;
-        if (this._usable() && (tap || this._expanded)) {
+        if (this._usable() && this._canExpand && (tap || this._expanded)) {
             this._cancel('_touchId');
             this._touchId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, DESK_PILL_TOUCH_HOLD, () => {
                 this._touchId = 0;
@@ -2602,6 +2638,8 @@ class TaskbarDeskPill extends St.Widget {
                 this._setExpanded(true);
             else if (tap && this._targetAt(x, y) === tap.target)
                 this._activate(tap.target);
+        } else if (this._usable() && tap?.target === 0 && this._targetAt(x, y) === 0) {
+            this._activate(0);
         }
         this._setPressed(null);
     }
@@ -2625,6 +2663,8 @@ class TaskbarDeskPill extends St.Widget {
     _scrollEvent(event) {
         if (!this._usable())
             return Clutter.EVENT_PROPAGATE;
+        if (!this._canExpand)
+            return Clutter.EVENT_STOP;
         // Mutter can deliver smooth and discrete versions of the same motion.
         if (event.get_flags() & Clutter.EventFlags.FLAG_POINTER_EMULATED)
             return Clutter.EVENT_STOP;
@@ -2673,7 +2713,7 @@ class TaskbarDeskPill extends St.Widget {
         const label = this._bar.feature._extension._features.get('desk-label');
         if (!label?.openMenuFrom)
             return;
-        // The menu reads the pill's place once, at open: let a slide finish first.
+        // Let the pill settle before starting the menu animation.
         if (this.sliding) {
             this._menuPending = true;
             return;
@@ -2979,7 +3019,7 @@ class Taskbar extends St.Widget {
         }, this);
         this.syncPhone();
         // Spec 108: the desk switcher pill, at the far end of a slot whose length follows
-        // the pill's progress. Hidden (and 0 long) until the session has two desks.
+        // the pill's progress. Hidden (and 0 long) by default until there are two desks.
         this.deskPill = new TaskbarDeskPill(this);
         this.deskSlot = new St.Bin({style_class: 'andromeda-taskbar-desk-slot', [this._length]: 0, opacity: 0,
             min_width: 0, min_height: 0, x_expand: false, y_expand: false, clip_to_allocation: true,
@@ -3134,7 +3174,7 @@ class Taskbar extends St.Widget {
         });
         this.connectObject('notify::hover', () => this.deskPill.syncHold(), this);
         this.syncDeskPill();
-        // The number is measured (Large Text) in the feature's idle, once this bar has its style.
+        // Labels are measured in the feature's idle, once this bar has its style.
         feature._queueDeskPills();
     }
 
@@ -3604,6 +3644,10 @@ class Taskbar extends St.Widget {
                 'taskbar-window-titles', this._showTitles);
             this._centeredItem = this._addMenuSwitch('Center taskbar items', 'center-items',
                 'taskbar-centered', this._centered);
+            this._deskAlwaysShowItem = this._addMenuSwitch('Always show virtual desks', 'desks',
+                'taskbar-desk-pill-always-show', false);
+            this._deskShowNameItem = this._side ? null : this._addMenuSwitch('Show virtual desk name', 'window-titles',
+                'taskbar-desk-pill-show-name', false);
             const positions = [];
             for (const [edge, label] of [['left', 'Left'], ['bottom', 'Bottom'], ['right', 'Right']]) {
                 const item = new PopupMenu.PopupMenuItem(label);
@@ -3620,8 +3664,17 @@ class Taskbar extends St.Widget {
                 positions.push(item);
             }
             new GroupedMenu(this._menu).setGroups([
-                [this._alwaysShowItem, this._windowTitlesItem, this._centeredItem].filter(Boolean), positions]);
+                [this._alwaysShowItem, this._windowTitlesItem, this._centeredItem].filter(Boolean),
+                [this._deskAlwaysShowItem, this._deskShowNameItem].filter(Boolean), positions]);
             this._menu.connectObject('open-state-changed', (_menu, open) => this.feature.menuOpenChanged(open), this);
+        }
+        const showDeskSwitches = this.feature.canShowDeskPill(this.monitorIndex);
+        for (const [item, key] of [[this._deskAlwaysShowItem, 'taskbar-desk-pill-always-show'],
+            [this._deskShowNameItem, 'taskbar-desk-pill-show-name']]) {
+            if (item) {
+                item.visible = showDeskSwitches;
+                item.setToggleState(this.feature._settings.get_boolean(key));
+            }
         }
         // BoxPointer reads transformed extents before reading the anchor's
         // allocation. Move the allocated anchor without invalidating its box.
@@ -3639,6 +3692,8 @@ class Taskbar extends St.Widget {
     }
 
     _destroyPopupMenus() {
+        this._deskAlwaysShowItem?.disconnectObject(this);
+        this._deskShowNameItem?.disconnectObject(this);
         for (const name of ['_menu', '_phoneMenu']) {
             const menu = this[name];
             this[name] = null;
@@ -3699,7 +3754,7 @@ class Taskbar extends St.Widget {
     syncDeskPill(measure = false) {
         if (this._destroying || !Main.layoutManager.monitors[this.monitorIndex])
             return;
-        this.deskPill.sync(this.feature.deskPillState(this.monitorIndex),
+        this.deskPill.sync(this.feature.deskPillState(this.monitorIndex, this._side),
             {measure, animate: this._canAnimateDeskPill()});
     }
 
@@ -5513,6 +5568,7 @@ export class TaskbarFeature {
         this._deskPillIdle = 0;
         this._deskNames = new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'});
         this._deskNames.connectObject('changed::workspace-names', () => this._queueDeskPills(), this);
+        this._interfaceSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
         this._mutterSettings = new Gio.Settings({schema_id: 'org.gnome.mutter'});
         this._mutterSettings.connectObject('changed::workspaces-only-on-primary', () => this._queueDeskPills(), this);
         global.workspace_manager.connectObject('active-workspace-changed', () => {
@@ -5692,7 +5748,7 @@ export class TaskbarFeature {
             this.syncVisibility();
         }, this);
         this._themeContext.connectObject('notify::scale-factor', () => this._rebuild(),
-            // Large Text changes the desk pill's number.
+            // Large Text changes the desk pill's label width.
             'changed', () => this._queueDeskPills(), this);
         let alignmentOrigins = null;
         const queueRebuild = origins => {
@@ -5739,6 +5795,8 @@ export class TaskbarFeature {
             'changed::themed-icons', () => this._syncIconCircles(),
             'changed::desk-switcher-placement', () => this._queueDeskPills(),
             'changed::desk-label-enabled', () => this._queueDeskPills(),
+            'changed::taskbar-desk-pill-always-show', () => this._queueDeskPills(),
+            'changed::taskbar-desk-pill-show-name', () => this._queueDeskPills(),
             'changed::taskbar-enabled', () => this._queueDeskPills(),
             'changed::desks-enabled', () => this._queueDeskPills(), this);
         connectShellStyle(() => this._syncStyle(), this);
@@ -6453,18 +6511,25 @@ export class TaskbarFeature {
         }
     }
 
-    // Spec 108: what each bar's desk pill shows. Every pill shows and switches the one
-    // global desk; secondary monitors have one only when desks span all displays.
-    deskPillState(monitorIndex) {
-        const manager = global.workspace_manager;
-        const count = manager.n_workspaces;
-        const index = manager.get_active_workspace_index();
-        const shown = count >= 2 && this._settings.get_boolean('desks-enabled') &&
+    // Each pill shows and switches the one global desk. Secondary monitors have one
+    // only when desks span all displays.
+    canShowDeskPill(monitorIndex) {
+        return this._settings.get_boolean('desks-enabled') &&
             effectiveDeskSwitcherPlacement(this._settings) === 'taskbar' &&
             (monitorIndex === Main.layoutManager.primaryIndex ||
                 !this._mutterSettings.get_boolean('workspaces-only-on-primary'));
+    }
+
+    deskPillState(monitorIndex, side) {
+        const manager = global.workspace_manager;
+        const count = manager.n_workspaces;
+        const index = manager.get_active_workspace_index();
+        const eligible = this.canShowDeskPill(monitorIndex);
+        const shown = eligible && (count >= 2 || this._settings.get_boolean('taskbar-desk-pill-always-show'));
         const name = desk => desk >= 0 && desk < count ? deskName(this._deskNames, desk) : null;
-        return {shown, index, count, name: name(index), previous: name(index - 1), next: name(index + 1)};
+        const names = !side && this._settings.get_boolean('taskbar-desk-pill-show-name')
+            ? Array.from({length: count}, (_unused, desk) => name(desk)) : null;
+        return {shown, index, count, name: name(index), previous: name(index - 1), next: name(index + 1), names};
     }
 
     _queueDeskPills() {
@@ -7158,6 +7223,7 @@ export class TaskbarFeature {
         global.workspace_manager.disconnectObject(this);
         this._deskNames?.disconnectObject(this);
         this._deskNames = null;
+        this._interfaceSettings = null;
         this._mutterSettings?.disconnectObject(this);
         this._mutterSettings = null;
         if (this._deskPillIdle)

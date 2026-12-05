@@ -1110,13 +1110,21 @@ for (const style of ['standard', 'vivid', 'neutral']) {
                     assert(style['background-color'] === quickSettings['background-color'] && style.color === ink.text,
                         `${[...surface.classes].join(' ')} uses the Quick Settings fill and neutral ink in either scheme and stylesheet order`);
                 }
-                const popupStates = rules(css.replace(/:(hover|active|focus)\b/g, '.test-$1'));
+                const popupStates = rules(css.replace(/:(hover|active|focus|rtl)\b/g, '.test-$1'));
                 assertWindowPopupParts(previews, quickSwitch, popupStates, {panel, tile, ...ink,
                     error: deps.hexFromArgb(roles.error), onError: deps.hexFromArgb(roles.onError)});
-                const desksStyle = computed(desks, sheet);
-                assert(desksStyle['border-radius'] === '28px' &&
-                    desksStyle.padding === '12px 12px 10px',
-                'desk menu keeps its geometry in either stylesheet order');
+                for (const [classes, padding] of [
+                    [deskMenuClasses, '16px 13px 13px 16px'],
+                    [`${deskMenuClasses} test-rtl`, '16px 16px 13px 13px'],
+                    [`${deskMenuClasses} andromeda-desk-label-menu-editable`, '10px 7px 7px 10px'],
+                    [`${deskMenuClasses} andromeda-desk-label-menu-editable test-rtl`, '10px 10px 7px 7px'],
+                ]) {
+                    const style = computed(actor(classes, ownedMenu), popupStates);
+                    assert(style['border-radius'] === '28px' && style.padding === padding,
+                        `${classes} keeps its geometry in either stylesheet order`);
+                }
+                assert(computed(switcher, sheet).padding === '19px 19px 16px',
+                    'desk switcher keeps its geometry in either stylesheet order');
                 const arrowInk = [1, 3, 5].map(i => parseInt(ink.text.slice(i, i + 2), 16)).join(', ');
                 assert(computed(actor('andromeda-desk-label-scroll-arrow', desks), sheet).color === ink.text,
                     'scroll arrows use the menu text color in both schemes and stylesheet orders');

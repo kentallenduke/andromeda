@@ -1935,7 +1935,7 @@ export async function setupTests() {
         const runtime = {
             DesktopStartup: RuntimeFeature, SessionCleanup: RuntimeFeature, UnifiedMenus: RuntimeFeature,
             PowerSaverWatch: RuntimeFeature, PowerSaverAnimations: RuntimeFeature, WindowMenuAnchor: RuntimeFeature,
-            PanelEdges: RuntimeFeature,
+            PanelEdges: RuntimeFeature, TopBarTooltips: RuntimeFeature,
             wallpaperBlur: feature, sessionExit: feature, batteryModel: feature,
             clearWallpaperCache() {}, syncFilesComputer: () => true,
             trackHiddenPlayerWindows() {}, untrackHiddenPlayerWindows() {}, trackStockSlideshow: () => () => {},

@@ -16,16 +16,18 @@ const center = Clutter.ActorAlign.CENTER;
 export class QuickShareNearbyChip {
     static timeout = 8000;
 
-    constructor(service, gicon, onDestroy) {
+    constructor(service, gicon, onDestroy, onOpenSettings) {
         this._service = service;
         this._gicon = gicon;
         this._onDestroy = onDestroy;
+        this._onOpenSettings = onOpenSettings;
         this._finishLeave = () => this._finish();
     }
 
     show() {
         const {label, accessibleName} = nearbySharingChip();
         const chip = this._chip = new QuickShareChip(0, '', true);
+        chip._tooltipName = null;
         chip.container._andromedaOwnArrival = true;
         chip.accessible_role = Atk.Role.PUSH_BUTTON;
         chip.accessible_name = accessibleName;
@@ -39,12 +41,12 @@ export class QuickShareNearbyChip {
         stableTree(chip.container);
 
         chip.connectObject('button-press-event', (_actor, event) =>
-            event.get_button() === Clutter.BUTTON_PRIMARY ? this._confirm() : Clutter.EVENT_PROPAGATE,
+            event.get_button() === Clutter.BUTTON_PRIMARY ? this._activate() : Clutter.EVENT_PROPAGATE,
         'touch-event', (_actor, event) =>
-            event.type() === Clutter.EventType.TOUCH_BEGIN ? this._confirm() : Clutter.EVENT_PROPAGATE,
+            event.type() === Clutter.EventType.TOUCH_BEGIN ? this._activate() : Clutter.EVENT_PROPAGATE,
         'key-press-event', (_actor, event) =>
             [Clutter.KEY_Return, Clutter.KEY_KP_Enter, Clutter.KEY_space].includes(event.get_key_symbol())
-                ? this._confirm() : Clutter.EVENT_PROPAGATE,
+                ? this._activate() : Clutter.EVENT_PROPAGATE,
         'notify::hover', () => this._updateHold(),
         'destroy', () => this._detach(chip), this);
         global.stage.connectObject('notify::key-focus', () => this._updateHold(), this);
@@ -106,17 +108,24 @@ export class QuickShareNearbyChip {
     _startLifetime(chip, input = null) {
         if (this._chip !== chip || this._leaving)
             return;
+        chip.opacity = 255;
+        this._enableInput(chip, input);
+        this._armLifetime(QuickShareNearbyChip.timeout);
+    }
+
+    _enableInput(chip, input) {
         this._expired = false;
         this._ready = true;
-        chip.opacity = 255;
-        // After a failed click, restore the input state from before it: the top-bar
-        // overflow keeps an overflowed chip unreactive and forwards its presses.
+        // The top-bar overflow keeps an overflowed chip unreactive and forwards its presses.
         if (input)
             Object.assign(chip, input);
         else
             chip.setSensitive(true);
         chip.queue_relayout();
-        this._setTimeout(QuickShareNearbyChip.timeout, () => {
+    }
+
+    _armLifetime(ms) {
+        this._setTimeout(ms, () => {
             if (this._held())
                 this._expired = true;
             else
@@ -156,11 +165,16 @@ export class QuickShareNearbyChip {
         this._timeout = 0;
     }
 
-    _confirm() {
+    _activate() {
         const chip = this._chip;
         if (!chip || !this._ready || this._leaving)
             return Clutter.EVENT_PROPAGATE;
         this._ready = false;
+        if (this._confirmed) {
+            this.destroy();
+            this._onOpenSettings();
+            return Clutter.EVENT_STOP;
+        }
         // The service can emit 'changed' before the request resolves.
         this.requestedTemporaryVisibility = true;
         this._clearTimeout();
@@ -189,9 +203,13 @@ export class QuickShareNearbyChip {
             const {confirm, confirmName} = nearbySharingChip();
             this._label.text = confirm;
             chip.accessible_name = confirmName;
+            this._confirmed = true;
+            this._enableInput(chip, input);
+            const startLifetime = () => this._armLifetime(4000);
             if (animate)
-                this._grow();
-            this._setTimeout(2000, () => this.destroy());
+                this._grow(startLifetime);
+            else
+                startLifetime();
         });
         return Clutter.EVENT_STOP;
     }

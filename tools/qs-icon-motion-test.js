@@ -233,6 +233,33 @@ try {
     if (Rsvg)
         print('PASS: all owned Quick Settings animation rests match their symbolic SVGs');
 
+    const wired = ICON_MOTIONS.wired;
+    const wiredFrame = (to, t) => raster(cr => wired.draw(cr, {to, t}));
+    for (const [from, to] of [['off', 'on'], ['on', 'off']]) {
+        const duration = wired.duration(to);
+        const label = `Wired ${from} → ${to}`;
+        assert(alphaDifference(wiredFrame(to, 0), raster(cr => wired.rest(cr, from))).peak === 0,
+            `${label} motion starts at rest`);
+        assert(alphaDifference(wiredFrame(to, duration), raster(cr => wired.rest(cr, to))).peak === 0,
+            `${label} motion ends at rest`);
+        for (let t = 0; t <= duration; t += 10) {
+            // The raster has a transparent margin around the 16-grid glyph.
+            const frame = wiredFrame(to, t);
+            for (let y = 0; y < size; y++) {
+                for (let x = 0; x < size; x++) {
+                    if (x < inset || x >= inset + glyph || y < inset || y >= inset + glyph)
+                        assert(frame.pixel(x, y)[3] === 0, `${label} at ${t} ms paints outside the glyph box`);
+                }
+            }
+        }
+    }
+    for (const [to, t, visible] of [['on', 300, [true, false, false]], ['off', 120, [true, true, false]]]) {
+        const frame = wiredFrame(to, t);
+        assert([5, 8, 11].every((x, i) => (frame.pixel(inset + x * glyph / 16, size / 2)[3] > 0) === visible[i]),
+            `Wired ${to} at ${t} ms lights the expected dots`);
+    }
+    print('PASS: Wired keyframes match both rests, stagger the dots, and stay inside the glyph box');
+
     const spiralCenterlines = [
         'M10.46 14.94C9.99 15.27 9.51 15.98 8.68 16.16C7.84 16.35 6.78 16.19 5.88 15.55C4.97 14.91 4.23 13.79 4.04 12.42C3.86 11.06 4.24 9.47 5.27 8.17C6.31 6.88 7.99 5.9 9.92 5.71C12.83 5.43 17.93 7.91 20.5 8.31',
         'M7.58 11.51C7.77 10.87 8.33 10.21 9.17 9.89C10.01 9.57 11.12 9.61 12.12 10.15C13.11 10.7 13.98 11.76 14.29 13.1C14.61 14.44 14.37 16.05 13.47 17.4C12.57 18.75 11.01 19.82 9.17 20.14C7.33 20.46 5.22 20.01 3.51 18.76',

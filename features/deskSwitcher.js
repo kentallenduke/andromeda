@@ -21,11 +21,12 @@ import {isHiddenPlayerWindow, WindowParentWatch} from '../lib/hiddenWindows.js';
 
 const PREFIX = 'andromeda-desk-switcher';
 const SPACING = 12;
-const PADDING = 12;
+const PADDING = 16;
+const RING_OUTSET = 3;
 const MIN_WIDTH = 72;
 const CARD_WIDTH = 136;
 const NAME_HEIGHT = 22;
-const NAME_GAP = 6;
+const NAME_GAP = RING_OUTSET + 8;
 const SCROLL_ARROW_WIDTH = 36;
 const SCROLL_REPEAT = 1000;
 const SCROLL_CURVE = [0.2, 0, 0.4, 1];
@@ -39,16 +40,17 @@ const accessible = actor => {
 // workspace, including the trailing dynamic one, so this sheet does too.
 function sheetGeometry(count, monitor, area, active, scale, nameHeight = NAME_HEIGHT * scale) {
     const available = Math.max(0, area.width - 48 * scale);
+    const sidePadding = (PADDING + RING_OUTSET) * scale;
     const width = Math.max(MIN_WIDTH * scale, Math.floor(Math.min(CARD_WIDTH * scale,
-        (available - (2 * PADDING + (count - 1) * SPACING) * scale) / Math.max(1, count))));
+        (available - 2 * sidePadding - (count - 1) * SPACING * scale) / Math.max(1, count))));
     const height = Math.round(width * monitor.height / monitor.width);
     const rowWidth = count * width + Math.max(0, count - 1) * SPACING * scale;
-    const viewportWidth = Math.min(rowWidth, Math.max(0, available - 2 * PADDING * scale));
+    const viewportWidth = Math.min(rowWidth, Math.max(0, available - 2 * sidePadding));
     const current = Math.max(0, Math.min(count - 1, active));
     const offset = Math.round(Math.max(0, Math.min(rowWidth - viewportWidth,
         current * (width + SPACING * scale) + width / 2 - viewportWidth / 2)));
-    return {width, height, rowWidth, viewportWidth, offset,
-        rowHeight: height + NAME_GAP * scale + nameHeight};
+    const nameY = height + NAME_GAP * scale;
+    return {width, height, rowWidth, viewportWidth, offset, nameY, rowHeight: nameY + nameHeight};
 }
 
 function deskScrollArrows({value, lower, upper, page_size}, rtl) {
@@ -413,10 +415,11 @@ export class DeskSheet {
         const geometry = sheetGeometry(workspaces.length, monitor, workArea, active, scale, nameHeight);
         this.geometry = geometry;
         this.monitorIndex = index;
-        const {width, height, rowWidth, viewportWidth, rowHeight, offset} = geometry;
+        const {width, height, rowWidth, viewportWidth, rowHeight, offset, nameY} = geometry;
+        const ringOutset = RING_OUTSET * scale;
         this.viewport.set_size(viewportWidth, rowHeight);
         // Leave room for the outside ring, while clipping overflowing desks.
-        this.viewport.set_clip(-3 * scale, -3 * scale, viewportWidth + 6 * scale, rowHeight + 6 * scale);
+        this.viewport.set_clip(-ringOutset, -ringOutset, viewportWidth + 2 * ringOutset, rowHeight + 2 * ringOutset);
         this.row.set_size(rowWidth, rowHeight);
         const bottomBar = this.feature._settings.get_boolean('taskbar-enabled') && edge === 'bottom';
         const bottom = Math.max(monitor.y + monitor.height - (workArea.y + workArea.height) + 12 * scale,
@@ -429,13 +432,13 @@ export class DeskSheet {
             item.card.set_size(width, height);
             item.thumbnail.set_scale(width / monitor.width, height / monitor.height);
             const labelHeight = labelHeights[i];
-            item.label.set_position(0, height + NAME_GAP * scale + Math.round((nameHeight - labelHeight) / 2));
+            item.label.set_position(0, nameY + Math.round((nameHeight - labelHeight) / 2));
             item.label.set_size(width, labelHeight);
         });
         this._stack();
-        this.ring.set_position(-3 * scale, -3 * scale);
-        this.ring.set_size(width + 6 * scale, height + 6 * scale);
-        this.pill.set_position(0, height + NAME_GAP * scale);
+        this.ring.set_position(-ringOutset, -ringOutset);
+        this.ring.set_size(width + 2 * ringOutset, height + 2 * ringOutset);
+        this.pill.set_position(0, nameY);
         const current = Math.max(0, Math.min(this.items.length - 1, active));
         const label = this.items[current].label;
         label.ensure_style();
@@ -561,11 +564,14 @@ export class DeskSheet {
             nameHeight = Math.max(nameHeight,
                 Math.ceil(item.label.clutter_text.get_preferred_height(-1)[1]) + (this.editable ? 4 * scale : 0));
         });
-        const rowHeight = height + NAME_GAP * scale + nameHeight;
-        const inset = (this.editable ? 9 : 3) * scale;
+        const nameY = height + NAME_GAP * scale;
+        const rowHeight = nameY + nameHeight;
+        const ringOutset = RING_OUTSET * scale;
+        const inset = (this.editable ? 9 : RING_OUTSET) * scale;
         const rowWidth = this.items.length * (width + SPACING * scale) + 40 * scale;
         const workAreaWidth = this.menu.maxWidth ?? Main.layoutManager.getWorkAreaForMonitor(index).width;
-        const viewportWidth = Math.min(rowWidth, Math.max(0, workAreaWidth - (32 + 2 * PADDING) * scale - 2 * inset));
+        // The painted surface adds 16 dp at each end, plus the lead card's ring outset.
+        const viewportWidth = Math.min(rowWidth, Math.max(0, workAreaWidth - (32 + 2 * PADDING) * scale - ringOutset));
         const rtl = this.feature._rtl();
         const position = i => {
             const x = i * (width + SPACING * scale);
@@ -573,7 +579,7 @@ export class DeskSheet {
             return rtl ? rowWidth - x - w : x;
         };
         const previousWidth = this.geometry?.rowWidth ?? rowWidth;
-        this.geometry = {width, height, rowWidth, viewportWidth, rowHeight, inset};
+        this.geometry = {width, height, rowWidth, viewportWidth, rowHeight, inset, nameY};
         this.monitorIndex = index;
         this.row.set_size(rowWidth, rowHeight);
         this.row.set_position(inset, inset);
@@ -611,10 +617,10 @@ export class DeskSheet {
             }
             item.card.set_size(width, height);
             item.thumbnail.set_scale(width / monitor.width, height / monitor.height);
-            (item.nameButton ?? item.label).set_position(0, height + NAME_GAP * scale);
+            (item.nameButton ?? item.label).set_position(0, nameY);
             (item.nameButton ?? item.label).set_size(width, nameHeight);
             if (item.entry) {
-                item.entry.set_position(0, height + NAME_GAP * scale);
+                item.entry.set_position(0, nameY);
                 item.entry.set_size(width, nameHeight);
             }
             item.column.set_pivot_point(0.5, height / (2 * rowHeight));
@@ -633,11 +639,11 @@ export class DeskSheet {
         });
         const current = Math.max(0, Math.min(this.items.length - 1, active));
         const x = position(current);
-        this.ring.set_position(x - 3 * scale, -3 * scale);
-        this.ring.set_size(width + 6 * scale, height + 6 * scale);
+        this.ring.set_position(x - ringOutset, -ringOutset);
+        this.ring.set_size(width + 2 * ringOutset, height + 2 * ringOutset);
         const textWidth = this.items[current].label.clutter_text.get_preferred_width(-1)[1];
         const pillWidth = Math.min(width, Math.ceil(textWidth + 20 * scale));
-        this.pill.set_position(Math.round(x + (width - pillWidth) / 2), height + NAME_GAP * scale);
+        this.pill.set_position(Math.round(x + (width - pillWidth) / 2), nameY);
         this.pill.set_size(pillWidth, nameHeight);
         this.ring.visible = this.pill.visible = !this.editable;
         this.row.set_child_above_sibling(this.ring, null);
@@ -687,13 +693,14 @@ export class DeskSheet {
 
     _layoutControls(item, active, width, height, nameHeight) {
         const scale = unit();
+        const ringOutset = RING_OUTSET * scale;
         item.ring.visible = active;
         item.pill.visible = active && this._editing !== item;
-        item.ring.set_position(-3 * scale, -3 * scale);
-        item.ring.set_size(width + 6 * scale, height + 6 * scale);
+        item.ring.set_position(-ringOutset, -ringOutset);
+        item.ring.set_size(width + 2 * ringOutset, height + 2 * ringOutset);
         const textWidth = item.label.clutter_text.get_preferred_width(-1)[1];
         const pillWidth = Math.min(width, Math.ceil(textWidth + 20 * scale));
-        item.pill.set_position(Math.round((width - pillWidth) / 2), height + NAME_GAP * scale);
+        item.pill.set_position(Math.round((width - pillWidth) / 2), this.geometry.nameY);
         item.pill.set_size(pillWidth, nameHeight);
         for (const [kind, offset] of [['close', 24], ['merge', 48]]) {
             item[kind].set_position(Math.round(this.feature._rtl() ? (offset - 20) * scale : width - offset * scale), 4 * scale);
@@ -760,8 +767,9 @@ export class DeskSheet {
         this._editing = item;
         item.entry.text = empty ? '' : limitDeskName(this.feature._desks.getName(item.workspace.index()));
         item.initialName = item.entry.text;
-        item.entry.set_position(0, this.geometry.height + NAME_GAP * unit());
-        item.entry.set_size(this.geometry.width, this.geometry.rowHeight - this.geometry.height - NAME_GAP * unit());
+        const {width, nameY, rowHeight} = this.geometry;
+        item.entry.set_position(0, nameY);
+        item.entry.set_size(width, rowHeight - nameY);
         item.nameButton.hide();
         item.pill.hide();
         item.entry.show();
@@ -1169,6 +1177,20 @@ export class DeskSheet {
             item.thumbnail.syncStacking(indices);
     }
 
+    stopMenuInput() {
+        this.actor.disconnectObject(this);
+        this._stopScrollPress();
+        this._cancelDeskDrag(true);
+        this.viewport.hadjustment.remove_transition('value');
+        this._removeEditFilter();
+    }
+
+    _removeEditFilter() {
+        if (this._filter !== undefined)
+            Clutter.Event.remove_filter(this._filter);
+        this._filter = undefined;
+    }
+
     destroy(fromPopup = false) {
         if (this._destroyed)
             return;
@@ -1198,9 +1220,7 @@ export class DeskSheet {
             this.actor?.disconnectObject(this);
             this.newDesk?.column.disconnectObject(this);
         }
-        if (this._filter !== undefined)
-            Clutter.Event.remove_filter(this._filter);
-        this._filter = undefined;
+        this._removeEditFilter();
         if (this._idle)
             GLib.source_remove(this._idle);
         this._idle = 0;
