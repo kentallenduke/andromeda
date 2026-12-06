@@ -89,4 +89,8 @@ for (const release of RELEASES) {
     }
 }
 assert(TIPS.every(tip => !tip.newIn || versions.includes(tip.newIn)), 'Each New badge names a known release');
+// Catalog text is plain: "Lock & Login" must not be parsed as Pango markup (the row would show no subtitle).
+const windowSource = new TextDecoder().decode(root.resolve_relative_path('tips/window.js').load_contents(null)[1]);
+assert(!/new Adw\.(?:ActionRow|ExpanderRow)\(/.test(windowSource) && windowSource.split('textRow(Adw.').length > 5,
+    'Every Explore row built from catalog text goes through textRow, which turns markup off first');
 print('PASS: Tips catalog fields, scenes, icons, schema and shortcut keys, action IDs and release links');

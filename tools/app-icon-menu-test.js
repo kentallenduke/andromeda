@@ -576,7 +576,7 @@ function menu(context = 'taskbar', actions = 2, appId = 'test.desktop', onEmptyT
 for (const context of ['taskbar', 'drawer']) {
     const settings = menu(context, 2, 'org.gnome.Andromeda.Settings.desktop');
     assert(settings._actionSection.children.every(item => item._andromedaIcon.gicon.equal(appIcon(settings._app))),
-        `${context}: Andromeda Settings desktop actions use the shared full-color gear`);
+        `${context}: Andromeda Settings desktop actions use the shared full-color Settings icon`);
     settings._app.state = menuShell.AppState.STOPPED;
     const prefsWindows = [];
     const extensions = {get_id: () => 'org.gnome.Shell.Extensions.desktop', get_windows: () => prefsWindows};

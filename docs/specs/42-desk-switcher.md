@@ -136,3 +136,16 @@ sheet's top padding is visibly smaller than its bottom padding. Both sheets must
 - **Probe:** a geometry check in the desk switcher OSD step and the taskbar desk pill / desk label menu step measures,
   from allocations: ring bottom → name row top = 8 dp ±1 px, top padding = bottom padding = side padding = 16 dp ±1 px,
   at s1, s1667, s2 and Large Text.
+
+## Rev 6 — Same outline weight on all three desk previews (user, 2026-12-06)
+User screenshot (Ctrl+Alt+Arrow OSD at 1.5): the current-desk outline looks heavy and not clean next to the overview's.
+The three current-desk outlines (Ctrl+Alt+Arrow OSD, desk menu from the taskbar desk pill / top bar desk label, and the
+overview's desk strip) now share one weight: **3 px**.
+- `.andromeda-desk-switcher-ring`: `border: 3px`, `border-radius: 18px`, extending **2 dp** outside the card
+  (`RING_OUTSET = 2`) so its inner 1 px still overlaps the card's edge (Rev 4); the inner corner (15 px from an inset
+  of 1 px) stays concentric with the card's 16 px clip.
+- Rev 5's spacing is measured from the ring, so it keeps its values: name gap 8 dp from the ring (`NAME_GAP` = 2 + 8 =
+  10 dp), 16 dp sheet padding. CSS: OSD padding `18px 18px 16px`; desk menu `16px 14px 14px 16px` (RTL
+  `16px 16px 14px 14px`), editable `9px 7px 7px 9px` (RTL `9px 9px 7px 7px`).
+- Overview desk strip current-desk indicator: `border: 3px` (was 2), `border-radius: 11px` (thumbnail 8 + 3). The
+  overview card hover/focus ring is already 3 px.

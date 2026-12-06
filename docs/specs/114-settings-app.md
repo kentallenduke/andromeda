@@ -1,7 +1,10 @@
 # 114 Andromeda Settings app
 
 Target: 1.0 Beta 7. User decisions 2026-12-06: build it, mockups approved, icon = the orbit gear with the moon on the
-ring. Mockups: https://claude.ai/artifact/Jwh3GH8WwHn2HMGYbnqNJG (prototype:
+ring. Rev 2 (user 2026-12-06): the orbit gear drew too small on its plate; the icon is now a stack of two
+switches (top on, bottom off), color and symbolic alike; the symbolic also shows in the Home screen context menu
+("Home settings", "More home settings"), screen capture and What's New. Concepts:
+`~/Pictures/andromeda-settings-icon-concepts/` (picked: 6 switch stack). Mockups: https://claude.ai/artifact/Jwh3GH8WwHn2HMGYbnqNJG (prototype:
 `~/Documents/gnome-extension-projects/settings-app-proto/app.js`, flash test: `settings-app-proto/flash-test/`).
 
 Andromeda's preferences move from the stock extension prefs window into their own GTK 4 / libadwaita app,

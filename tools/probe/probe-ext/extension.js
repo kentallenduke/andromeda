@@ -219,8 +219,8 @@ function checkDeskSheetSpacing(name, sheet, surface, check) {
     const nameRow = allocatedBounds(current.pill ?? sheet.pill);
     const [left, right] = [sheet.items[0], sheet.newDesk ?? sheet.items.at(-1)].map(item => ({
         ...allocatedBounds(item === current ? ringActor : item.card),
-        // The sheet reserves the 3 dp ring at an outer card even when it is inactive.
-        padding: (item === current || item === sheet.newDesk ? 16 : 19) * scale,
+        // The sheet reserves the 2 dp ring outset at an outer card even when it is inactive.
+        padding: (item === current || item === sheet.newDesk ? 16 : 18) * scale,
     })).sort((a, b) => a.x - b.x);
     const measured = {top: ring.y - bounds.y, bottom: bounds.bottom - nameRow.bottom,
         left: left.x - bounds.x, right: bounds.right - right.right, nameGap: nameRow.y - ring.bottom};
@@ -27941,8 +27941,8 @@ async function deskLabel(ext, check) {
             const [, contentY] = content.get_transformed_position();
             const top = Math.max(viewport.get_y(), contentY + clip.y1);
             const bottom = Math.min(viewport.get_y() + viewport.get_height(), contentY + clip.y2);
-            check(`deskLabel: ${light ? 'light' : 'dark'} current ring extends 3px above card inside viewport paint`,
-                current.ring.visible && Math.abs(card.get_y() - ring.get_y() - 3 * scale) <= 1 &&
+            check(`deskLabel: ${light ? 'light' : 'dark'} current ring extends 2px above card inside viewport paint`,
+                current.ring.visible && Math.abs(card.get_y() - ring.get_y() - 2 * scale) <= 1 &&
                 ring.get_y() >= top - 1 && ring.get_y() + ring.get_height() <= bottom + 1 &&
                 ring.get_x() >= viewport.get_x() - 1 &&
                 ring.get_x() + ring.get_width() <= viewport.get_x() + viewport.get_width() + 1,
@@ -40920,7 +40920,8 @@ async function settingsIconTint(ext, check) {
         ].map(([label, path, getIcon, point]) => {
             const file = data.resolve_relative_path(path);
             const stock = read(Gio.File.new_for_path(`${ext.path}/icons/${file.get_basename()}`));
-            return {label, getIcon, file, stock, point, tinted: path === ABOUT_ICON_PATH};
+            // Spec 19 Rev 17: both icons stay stock with dynamic color on.
+            return {label, getIcon, file, stock, point, tinted: false};
         });
         const hexColors = text => text.match(/(?<![\w-])#[\da-f]{6}(?![\w-])/gi)?.map(color => color.toLowerCase()) ?? [];
         // Each sampled point is a flat stock color, so the file on disk gives the pixel its texture must show.

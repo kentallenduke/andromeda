@@ -193,7 +193,7 @@ export class NudgesFeature {
                 try {
                     launcher(this._path, '--tip', id);
                 } catch (error) {
-                    logError(error, 'Andromeda Tips could not launch');
+                    logError(error, 'Andromeda Explore could not launch');
                 }
             }
         }});

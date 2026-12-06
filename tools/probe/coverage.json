@@ -388,7 +388,7 @@
       "secs": {"desktopIcons": 11, "desktopLaunchMotion": 8, "untrustedLauncher": 2, "desktopGroupDrag": 20, "desktopAppDrop": 36}
     },
     "desktop-menu": {
-      "globs": ["features/desktopMenu.js", "features/desktopSnackbar.js", "tools/probe/probe-ext/desktopMenuMotion.js"],
+      "globs": ["features/desktopMenu.js", "icons/andromeda-settings-symbolic.svg", "features/desktopSnackbar.js", "tools/probe/probe-ext/desktopMenuMotion.js"],
       "css": ["andromeda-desktop-menu", "andromeda-desktop-snackbar"],
       "steps": ["desktopMenu", "desktopClearFade"],
       "modes": [],

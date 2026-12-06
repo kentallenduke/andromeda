@@ -758,6 +758,50 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
             desks.getName(0) === 'Notes' && settled(bar));
         await collapsed(bar, 'renumbering');
 
+        // Spec 91 Rev 2: desk glyph motions and the number roll (3 desks, the second active).
+        {
+            const played = [];
+            for (const face of pill._faces) {
+                const play = face.motion.play;
+                face.motion.play = function (...args) {
+                    const result = play.apply(this, args);
+                    played.push(`${args.join(' ')}${result ? '' : ' (skipped)'}`);
+                    return result;
+                };
+            }
+            const moving = () => pill._faces.some(face => face.motion.visible);
+            const atRest = () => !moving() && !pill._roll && pill._faces.every(({number, oldNumber}) =>
+                number.translation_y === 0 && number.opacity === 255 && oldNumber.opacity === 0 && oldNumber.text === '');
+            const plays = (name, key, act, done) => until(`motion: ${name}`, () => {
+                if (act) {
+                    act();
+                    act = null;
+                }
+                return played.filter(entry => entry === key).length === 2 && moving();
+            }, 3000).then(() => until(`motion: ${name} ends at rest`, () => atRest() && done(), 3000));
+            await plays('next desk plays S1 next on both faces and rolls the number', 'S1 next',
+                () => manager.get_workspace_by_index(2).activate(global.get_current_time()),
+                () => pill._numbers.every(number => number.text === '3'));
+            played.length = 0;
+            await plays('previous desk plays S1 previous', 'S1 previous',
+                () => manager.get_workspace_by_index(1).activate(global.get_current_time()),
+                () => pill._numbers.every(number => number.text === '2'));
+            played.length = 0;
+            await plays('a new desk plays N1 and keeps the number', 'N1 add', () => desks.addDesk(),
+                () => manager.n_workspaces === 4 && pill._numbers.every(number => number.text === '2'));
+            played.length = 0;
+            await plays('removing a desk plays R1', 'R1 remove', () => desks.removeDesk(3),
+                () => manager.n_workspaces === 3 && desksSettled());
+            played.length = 0;
+            await plays('opening the desk menu plays M1 open', 'M1 open', () => pill._openMenu(), () => label().menuOpen);
+            played.length = 0;
+            await plays('closing the desk menu plays M1 close', 'M1 close', () => pill.closeMenu(), () => !label().menuOpen);
+            for (const face of pill._faces)
+                delete face.motion.play;
+            expect('motion: no skipped plays', !played.some(entry => entry.endsWith('(skipped)')), played);
+            await collapsed(bar, 'glyph motions');
+        }
+
         // Sixteen desks: two digits fit, there is no seventeenth, and the arrows end at 1 and 16.
         wm.set_strv('workspace-names', []);
         // The pill is sized for two digits from the start: nothing moves from desk 9 to desk 10 (Large Text).
@@ -937,7 +981,7 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
             expect(`${edge}: the pill is centered on the rail with the number under the glyph`, (() => {
                 const box = allocatedBounds(pill);
                 const rail = allocatedBounds(bar.deskSlot);
-                const [icon, number] = pill._restFace.get_last_child().get_children().map(allocatedBounds);
+                const [icon, number] = pill._faces[0].content.get_children().map(allocatedBounds);
                 return near(box.x + box.width / 2, rail.x + rail.width / 2) && number.y >= icon.bottom - 1 &&
                     numberFits(pill, pill._restFace);
             })(), {pill: allocatedBounds(pill), slot: allocatedBounds(bar.deskSlot)});

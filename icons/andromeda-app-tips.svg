@@ -1,28 +1,35 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="108" height="108" viewBox="0 0 108 108">
 <defs>
-<!-- Tips (spec 113): family glass and base are tinted like About; the spark and its glow stay warm. -->
-<linearGradient id="shade" x1="28" y1="16" x2="80" y2="74" gradientUnits="userSpaceOnUse">
+<!-- Explore (spec 113 Rev 2): a rocket lifting off. Stock colors like Settings and About (spec 19 Rev 17); the flame is warm. -->
+<linearGradient id="shade" x1="20" y1="10" x2="88" y2="98" gradientUnits="userSpaceOnUse">
 <stop stop-color="#3186FF"/>
 <stop offset="1" stop-color="#7473FE"/>
 </linearGradient>
-<radialGradient id="gloss" cx="44" cy="32" r="24" gradientUnits="userSpaceOnUse">
-<stop stop-color="#ffffff" stop-opacity=".45"/>
+<radialGradient id="gloss" cx="36" cy="28" r="40" gradientUnits="userSpaceOnUse">
+<stop stop-color="#ffffff" stop-opacity=".42"/>
 <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
 </radialGradient>
-<radialGradient id="glow" cx="54" cy="44" r="22" gradientUnits="userSpaceOnUse">
+<linearGradient id="warm" x1="0" y1="0" x2="1" y2="1">
+<stop stop-color="#FFE082"/>
+<stop offset="1" stop-color="#FFB300"/>
+</linearGradient>
+<radialGradient id="glow">
 <stop stop-color="#FFE082" stop-opacity=".95"/>
-<stop offset=".55" stop-color="#FFD54F" stop-opacity=".45"/>
+<stop offset=".55" stop-color="#FFD54F" stop-opacity=".4"/>
 <stop offset="1" stop-color="#FFD54F" stop-opacity="0"/>
 </radialGradient>
 </defs>
-<g transform="translate(54 55) scale(1.13) translate(-54 -55)">
-<path fill="url(#shade)" d="M40 74V68Q40 64 36 61C28 55 24 51 24 44A30 30 0 0 1 84 44C84 51 80 55 72 61Q68 64 68 68V74Z"/>
-<path fill="url(#gloss)" d="M40 74V68Q40 64 36 61C28 55 24 51 24 44A30 30 0 0 1 84 44C84 51 80 55 72 61Q68 64 68 68V74Z"/>
-<circle cx="54" cy="44" r="22" fill="url(#glow)"/>
-<path fill="#FFD54F" d="M54 29Q57 41 69 44Q57 47 54 59Q51 47 39 44Q51 41 54 29Z"/>
-<path fill="#FFF8E1" d="M54 38Q55.2 42.8 60 44Q55.2 45.2 54 50Q52.8 45.2 48 44Q52.8 42.8 54 38Z"/>
-<path d="M36 40A19 19 0 0 1 48 27" stroke="#9DD2FF" stroke-width="6" stroke-linecap="round" fill="none" opacity=".85"/>
-<rect x="38" y="78" width="32" height="8" rx="4" fill="#9DD2FF" opacity=".85"/>
-<rect x="44" y="89" width="20" height="7" rx="3.5" fill="#2C3796"/>
+<g transform="translate(54 54) rotate(40) scale(1.06) translate(-54 -54)">
+<path fill="url(#warm)" d="M44 80Q54 112 64 80Z"/>
+<path fill="#FFF8E1" d="M49 80Q54 98 59 80Z"/>
+<path fill="#9DD2FF" d="M38 58L22 78V90L38 80Z"/>
+<path fill="#9DD2FF" d="M70 58L86 78V90L70 80Z"/>
+<path d="M54 6C69 18 72 38 72 58V78H36V58C36 38 39 18 54 6Z" fill="#2C3796" opacity=".18" transform="translate(3 0)"/>
+<path fill="url(#shade)" d="M54 6C69 18 72 38 72 58V78H36V58C36 38 39 18 54 6Z"/>
+<path fill="url(#gloss)" d="M54 6C69 18 72 38 72 58V78H36V58C36 38 39 18 54 6Z"/>
+<rect x="42" y="76" width="24" height="7" rx="3" fill="#2C3796"/>
+<circle cx="54" cy="42" r="10" fill="#2C3796"/>
+<circle cx="54" cy="42" r="5.5" fill="#9DD2FF"/>
+<path d="M54 54V70" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round" opacity=".35"/>
 </g>
 </svg>

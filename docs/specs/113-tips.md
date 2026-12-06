@@ -151,6 +151,8 @@ Unexported in disable(). Not on the lock or login screen.
   the bulb always looks lit. Add it to `lib/appColorIcons.js`'s tinted
   icons and tint it exactly as the ABOUT icon is (the `tint?.(stock)` branch; Settings stays stock), and give it an `lib/appIconOverrides.js` entry like Andromeda Settings so the
   drawer and taskbar show it the same way.
+  *Spec 19 Rev 17 (user, 2026-12-06): the Tips icon no longer takes the wallpaper tint; it stays stock like Settings
+  and About.*
 - `lib/uninstall.js` removes the desktop entry and the tinted icon (as it does for Settings); `tools/uninstall-test.js`
   covers it.
 - `tips/` is shipped: add it everywhere `setup/` or `prefsGalaxy.js` is listed (lint, packaging, branding and probe file
@@ -314,3 +316,33 @@ Nudge triggers:
   checks the page tags, the hidden-tip rule and search filtering. Screenshots: run it under a private
   `gtk4-broadwayd` with `gtk-enable-animations` off and save snapshots (the prototype's `shoot.sh` method) in light
   and dark, at 860 × 768, for review against the canvas.
+
+## Rev 2 (2026-12-06): Tips is renamed Explore, with a rocket icon
+
+User 2026-12-06: rename the app to **Explore** and give it a new icon; the app's pages, layout and behavior stay
+as they are. Icon picked from 14 concepts on the canvas "Explore: app icon concepts": **7 Rocket**.
+
+- `icons/andromeda-app-tips.svg`: the rocket (lifting off up and to the right, `rotate(40)`), same family as About:
+  diagonal `#3186FF`→`#7473FE` body with gloss and drop shadow, `#9DD2FF` fins, `#2C3796` window ring and nozzle;
+  the flame (`#FFE082`→`#FFB300`, core `#FFF8E1`) is warm. Stock colors, no wallpaper tint (spec 19 Rev 17).
+- `icons/andromeda-tips-symbolic.svg`: a 16 px rocket at the same angle, one `#2e3436` path, no mask.
+- User-visible name: desktop entry `Name=Explore`, window title and home page title "Explore",
+  `GLib.set_application_name('Explore')`. Journal messages say "Andromeda Explore".
+- New desktop entry key `Keywords=tips;help;guide;whats new;shortcuts;` so a search for "tips" still finds it.
+  `Comment` stays "Get to know Andromeda with tips and tricks".
+- Unchanged on purpose, so existing installs keep their taskbar pins, drawer order and state: the app ID and
+  `StartupWMClass` `org.gnome.Andromeda.Tips`, desktop ID `org.gnome.Andromeda.Tips.desktop`, the D-Bus interface
+  `org.gnome.Shell.Extensions.Andromeda.Tips`, the `tips-*` settings keys, file names and the word "tips" for the
+  content ("Show tips while I work", "Previous tip").
+- What's new: the Beta 6 "Tips" item's subtitle becomes "This app, now called Explore, with tips for Andromeda's
+  features". The release that ships this rename adds its own item when its version is bumped (coordinator).
+- Upgrade (review findings): the launcher refresh (`ensureTipsDesktopEntry`) moves from `AppDrawerFeature` to
+  `TipsFeature.enable()` (cancelled in `disable()`), so the name updates with the app drawer off. An A–Z drawer saved
+  while the app was named Tips would read as "Your own order" under "Explore": `AppDrawerFeature._resortRenamedApps`
+  runs once per renamed app (`lib/drawerLayout.js` `RENAMED_APPS`, new key `drawer-renames-applied` `as`, user data
+  kept by Reset), only while the launcher name is exactly "Explore" (the old name or a user's own name waits). The A–Z
+  test reconciles the saved layout as if the app still had its old name (new apps join in order, uninstalled ones
+  drop); if that is A–Z, the layout is saved sorted under the current names. The marker is written only after the
+  layout is saved (or needs no change), so a rejected write retries. Later moves are never re-sorted. A layout equal to the saved custom order
+  (`drawer-layout-custom`, both reconciled) is the user's own and is kept. Accepted risk: a per-key dconf lock on
+  `drawer-renames-applied` alone (admin lockdown) would let the migration run again.

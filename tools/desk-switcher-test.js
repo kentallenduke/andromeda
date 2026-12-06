@@ -409,7 +409,7 @@ for (const rtl of [false, true]) {
 for (const count of [2, 4, 9, 20]) {
     for (const active of [0, Math.floor(count / 2), count - 1]) {
         const g = sheetGeometry(count, monitors[0], monitors[0], active, 1);
-        assert(g.viewportWidth + 2 * 19 <= 1536 - 48);
+        assert(g.viewportWidth + 2 * 18 <= 1536 - 48);
         assert(g.width >= 72 && g.width <= 136);
         assert.equal(g.height, Math.round(g.width / 1.6));
         if (count < 20) {
@@ -555,7 +555,7 @@ tallLabel.clutter_text.get_preferred_height = () => [0, 30];
 sheet.update(0);
 assert.equal(tallLabel.height, 30, 'tall text keeps its preferred height');
 assert.equal(sheet.pill.height, 30, 'Large Text grows the name pill');
-assert.equal(sheet.geometry.rowHeight, sheet.geometry.height + 11 + 30, 'Large Text grows the viewport too');
+assert.equal(sheet.geometry.rowHeight, sheet.geometry.height + 10 + 30, 'Large Text grows the viewport too');
 assert.equal(tallLabel.y, sheet.pill.y, 'tall text stays inside the enlarged pill slot');
 tallLabel.clutter_text.get_preferred_height = preferredHeight;
 sheet.update(0);
@@ -657,11 +657,11 @@ for (const currentScale of [1, 2]) {
     assert.equal(menuSheet.items.length, 16);
     assert.equal(menuSheet.geometry.width, 136 * scale);
     assert.equal(menuSheet.geometry.height, 85 * scale);
-    assert(menuSheet.geometry.rowHeight >= (85 + 11) * scale + 24 * scale,
+    assert(menuSheet.geometry.rowHeight >= (85 + 10) * scale + 24 * scale,
         'Large Text grows the name slot');
     assert.equal(menuSheet.pill.y - (menuSheet.ring.y + menuSheet.ring.height), 8 * scale);
     assert.equal(menuSheet.items[15].label.y, menuSheet.pill.y);
-    assert(menuSheet.geometry.viewportWidth + (2 * 16 + 3) * scale <= monitors[0].width - 32 * scale);
+    assert(menuSheet.geometry.viewportWidth + (2 * 16 + 2) * scale <= monitors[0].width - 32 * scale);
     assert(menuSheet.geometry.rowWidth > menuSheet.geometry.viewportWidth, 'overflow scrolls at full card size');
     assert.equal(menuSheet.newDesk.column.opacity, Math.round(255 * 0.38));
     menuSheet.focusCard(15);
@@ -676,7 +676,7 @@ for (const monitorIndex of [undefined, 1]) {
     flushIdles();
     const index = monitorIndex ?? Main.layoutManager.primaryIndex;
     const area = Main.layoutManager.getWorkAreaForMonitor(index);
-    assert.equal(menuSheet.viewport.width + (32 + 16 + 13) * scale, area.width,
+    assert.equal(menuSheet.viewport.width + (32 + 16 + 14) * scale, area.width,
         `the desk drop-down fits the work area with a side taskbar on monitor ${index}`);
 }
 sideTaskbarWidths.fill(0);
@@ -954,7 +954,7 @@ for (const [monitorScale, stScale] of [[1, 1], [1.6666667, 1], [2, 2]]) {
     editor.update(manager.active);
     assert.equal(editor.newDesk.column.width, 40 * scale, `${monitorScale}: pill width`);
     assert.equal(editor.newDesk.column.height, 85 * scale);
-    assert(editor.geometry.rowHeight >= (85 + 11 + 24) * scale);
+    assert(editor.geometry.rowHeight >= (85 + 10 + 24) * scale);
     const current = editor.items[editor.active];
     assert.equal(current.pill.y - (current.ring.y + current.ring.height), 8 * scale);
     assert.equal(current.nameButton.y, current.pill.y);

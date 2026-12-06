@@ -2,7 +2,7 @@ import Cairo from 'cairo';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
-import {draw, MOTIONS} from '../lib/taskbarIconMotion.js';
+import {deskNumberRoll, DESK_NUMBER_ROLL, draw, MOTIONS} from '../lib/taskbarIconMotion.js';
 import {pngPixels} from './probe/probe-ext/lottiePixels.js';
 
 const color = {red: 190, green: 190, blue: 190, alpha: 255};
@@ -81,7 +81,7 @@ function rasterDifference(a, b) {
     return difference / ink;
 }
 
-const rest = glyph => ({id: glyph === 'apps-grid' ? 'L1' : 'P3', glyph});
+const rest = glyph => ({id: {'apps-grid': 'L1', 'desk-switcher': 'S1'}[glyph] ?? 'P3', glyph});
 const transitions = [
     ['L1', 'open', 520, 'apps-grid', 'apps-grid'],
     ['L1', 'close', 320, 'apps-grid', 'apps-grid'],
@@ -92,6 +92,11 @@ const transitions = [
     ['P6', 'arrive', 520, 'phone', 'add-to-home-screen'],
     ['P6', 'paired', 800, 'add-to-home-screen', 'phone'],
     ['P5', 'note', 750, 'phone', 'phone'],
+];
+// Rev 2: the desk pill, drawn on its 20 px grid.
+const deskTransitions = [
+    ['S1', 'next', 460], ['S1', 'previous', 460], ['M1', 'open', 520], ['M1', 'close', 320],
+    ['N1', 'add', 560], ['R1', 'remove', 600],
 ];
 
 try {
@@ -139,6 +144,33 @@ try {
             const difference = rasterDifference(resting[glyph], expected);
             assert(difference <= 0.005, `${glyph} at ${glyphPx}px differs from its SVG by ${difference}`);
         }
+    }
+    for (const glyphPx of [20, 40, 60]) {
+        const frame = options => rasterize(glyphPx, cr => draw(cr, {...options, color, glyphPx}));
+        const resting = frame(rest('desk-switcher'));
+        for (const [id, key, duration] of deskTransitions) {
+            const label = `${id} ${key} at ${glyphPx}px`;
+            assert(MOTIONS[id][key].duration === duration, `${label}: duration`);
+            const at = t => frame({id, key, t});
+            // The frame math itself lands on rest, not only draw()'s end clamp.
+            assert(rasterDifference(at(0.001), resting) < 0.002, `${label}: starts at rest`);
+            assert(rasterDifference(at(duration - 0.001), resting) < 0.002, `${label}: ends at rest`);
+            const moving = at(duration / 2);
+            assert(moving.count > 0 && rasterDifference(moving, resting) > 0.02, `${label}: middle frame paints motion`);
+        }
+        if (Rsvg) {
+            const handle = Rsvg.Handle.new_from_file(root.resolve_relative_path('icons/desk-switcher-symbolic.svg').get_path());
+            const viewport = new Rsvg.Rectangle({x: 0, y: 0, width: glyphPx, height: glyphPx});
+            const difference = rasterDifference(resting, rasterize(glyphPx, cr => handle.render_document(cr, viewport)));
+            assert(difference <= 0.005, `desk-switcher at ${glyphPx}px differs from its SVG by ${difference}`);
+        }
+    }
+    for (const direction of [1, -1]) {
+        const start = deskNumberRoll(0, direction);
+        const end = deskNumberRoll(DESK_NUMBER_ROLL, direction);
+        assert(start.newY === direction && start.newOpacity === 0 && start.oldY === 0 &&
+            start.oldOpacity === 1, `roll ${direction} starts on the old text`);
+        assert(end.newY === 0 && end.newOpacity === 1 && end.oldOpacity === 0, `roll ${direction} ends on the new text`);
     }
     print('Taskbar icon motion: pairing triggers, transition endpoints and rest glyphs pass');
 } finally {

@@ -18,7 +18,7 @@ import {GTK_FILE, GTK_BLOCK_START, GTK_BLOCK_END, LEGACY_GTK_FILES, RELOAD_ICON_
     io, identity, identitySync, deleteFile, readTextWithEtag, readText, writeText,
     syncAppReach, syncAdwaitaTint, stripAppBlocks, isChromiumWindowClass, readReloadIconTheme,
     writeReloadIconTheme, restoreReloadIconTheme, removeReloadIconTheme} from '../lib/appColors.js';
-import {tintAdwaitaSvg, tintAppColorSvg} from '../lib/adwaitaTint.js';
+import {tintAdwaitaSvg} from '../lib/adwaitaTint.js';
 import {syncAppColorIcons} from '../lib/appColorIcons.js';
 import {rescanAppIconTheme} from '../lib/shellIconTheme.js';
 import {WINDOW_FILE, RESTORE_FILE, gtk4WindowCss, gtk3WindowCss, restoreGlyphSvg} from '../lib/appWindowShape.js';
@@ -3796,7 +3796,7 @@ export class DynamicColorFeature {
         try {
             const {seed, appsStyle, wallpaperKey} = inputs;
             const {scheme} = buildScheme(seed, false, 'standard', 'standard', wallpaperKey);
-            appIconsChanged = await syncAppColorIcons(svg => tintAppColorSvg(svg, appsStyle, scheme));
+            appIconsChanged = await syncAppColorIcons(true);
             if (this._current(inputs))
                 foldersChanged = await syncAdwaitaTint(svg => tintAdwaitaSvg(svg, appsStyle, scheme));
         } catch (e) {

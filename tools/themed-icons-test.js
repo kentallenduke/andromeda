@@ -115,12 +115,12 @@ assert(settingsSvg === new TextDecoder().decode(bundledSettingsFile.load_content
 assert(new TextDecoder().decode(userAboutFile.load_contents(null)[1]) ===
     new TextDecoder().decode(bundledAboutFile.load_contents(null)[1]),
     'first About color lookup initializes the user file with the bundled bytes');
-assert((settingsSvg.match(/<rect\b/gu) ?? []).length === 0 && (settingsSvg.match(/<path\b/gu) ?? []).length === 1 &&
-    (settingsSvg.match(/<linearGradient\b/gu) ?? []).length === 1 && (settingsSvg.match(/<circle\b/gu) ?? []).length === 2 &&
-    (settingsSvg.match(/<ellipse\b/gu) ?? []).length === 1 &&
+assert((settingsSvg.match(/<rect\b/gu) ?? []).length === 4 && (settingsSvg.match(/<path\b/gu) ?? []).length === 0 &&
+    (settingsSvg.match(/<linearGradient\b/gu) ?? []).length === 1 && (settingsSvg.match(/<circle\b/gu) ?? []).length === 5 &&
+    (settingsSvg.match(/<ellipse\b/gu) ?? []).length === 0 &&
     settingsSvg.includes('viewBox="0 0 108 108"') && !settingsSvg.includes('<use') &&
     ['#3A48D6', '#6534C8', '#C9D4FF'].every(color => settingsSvg.includes(color)) && settingsSvg.length < 4000,
-'the Settings SVG is a bare gradient orbit gear and moon, no tile');
+'the Settings SVG is a bare stack of two switches, no tile');
 
 {
     const read = path => new TextDecoder().decode(root.resolve_relative_path(path).load_contents(null)[1]);
@@ -1438,8 +1438,8 @@ await flush();
 assert(lookups > previousLookups && fresh._glyphResult.mask !== finalMask, 'last view frees cached masks and resolutions');
 fresh.destroy();
 await flush();
-// The bare Settings orbit gear is centered and unclipped (librsvg's layer box is loose around the rotated orbit,
-// so measure painted pixels); it leaves the plate's center disc mostly bare, so it stays a plate icon.
+// The bare Settings switch stack is centered and unclipped (measure painted pixels, shadows included); the gap
+// between the switches leaves the plate's center disc partly bare, so it stays a plate icon.
 {
     const pixbuf = Rsvg.Handle.new_from_data(new TextEncoder().encode(settingsSvg)).get_pixbuf();
     const pixels = pixbuf.get_pixels(), stride = pixbuf.get_rowstride();
@@ -1467,13 +1467,13 @@ for (const scheme of ['prefer-light', 'force-dark']) {
     const view = new IconPlate(settingsApp, 48, {themable: true});
     await flush();
     assert(view.kind === 'plate' && view._plate.visible && view._icon.gicon.equal(settingsColor),
-        `${scheme}: Settings uses the color orbit gear and a white plate`);
+        `${scheme}: Settings uses the color switch stack and a white plate`);
     setThemedIcons(true);
     await flush();
     assert(view._glyphResult?.name === 'andromeda-settings-symbolic.svg' &&
-        decodedSources.includes(settingsSymbolic.get_file().get_path()), `${scheme}: theming decodes the symbolic Settings orbit gear`);
+        decodedSources.includes(settingsSymbolic.get_file().get_path()), `${scheme}: theming decodes the symbolic Settings switch stack`);
     setThemedIcons(false);
-    assert(!view._glyph && view._icon.gicon.equal(settingsColor), 'switching theming off restores the color orbit gear');
+    assert(!view._glyph && view._icon.gicon.equal(settingsColor), 'switching theming off restores the color switch stack');
     view.destroy(); await flush();
 }
 

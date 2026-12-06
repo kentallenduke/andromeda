@@ -91,6 +91,9 @@ Specs and the per-spec workflow are in `docs/specs/README.md`.
   watch `notify::mapped`. Unit-test doubles that accept any signal name hide this.
 - The opposite holds in GTK4 (prefs.js): a `Gtk.Widget` has a `map` signal but no `mapped` property, so
   `notify::mapped` never fires there. Use `connect('map', ...)` and `get_mapped()`.
+- GJS does not apply constructor properties in the order written: `new Adw.ActionRow({use_markup: false, subtitle})`
+  still parses the subtitle as markup, so "Lock & Login" logs a Gtk-WARNING and the row shows no subtitle. Set
+  `use_markup` first, then the text (tips/window.js `textRow`).
 - In GTK 4, `css_classes` passed to a constructor replaces every class, including ones that properties like TextView `monospace` add; add classes with `add_css_class()` after construction.
 - Mutter gives Wayland pointer focus (and Clutter delivers presses) to the actor under the pointer
   *sprite*, and Clutter re-picks sprites only after a relayout or transform change. Making an actor

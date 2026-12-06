@@ -21,7 +21,7 @@ import {loadRemoteSearchProviders} from 'resource:///org/gnome/shell/ui/remoteSe
 
 import {appIcon, settingsIcon} from '../lib/appIconOverrides.js';
 import {stableTree} from '../lib/a11y.js';
-import {ensureAboutComputerDesktopEntry, ensureTipsDesktopEntry} from '../lib/settingsDesktopEntry.js';
+import {ensureAboutComputerDesktopEntry} from '../lib/settingsDesktopEntry.js';
 import {markUsed} from '../lib/tipsUsage.js';
 import {parseRequirements, requirementsMet, settingsSearchItems} from '../lib/settingsIndex.js';
 import {indexText, indexItem, matchIndex} from '../lib/textMatch.js';
@@ -40,7 +40,7 @@ import {guardAppDrag} from '../lib/appDrag.js';
 import {appMenuIcon} from '../lib/appIconMenu.js';
 import {addGroupedMenuShadow, setMenuItemIcon} from '../lib/groupedMenu.js';
 import {MAX_FOLDER_APPS, MAX_FOLDER_NAME, UNNAMED_FOLDER, addToFolder, canPersistReconciledLayout, compareNames, createFolder,
-    entryId, isSorted, knownRecent, move, moveFolderApp, parseLayout, pushRecent, reconcile, removeFromFolder,
+    entryId, isSorted, knownRecent, move, moveFolderApp, parseLayout, pushRecent, reconcile, removeFromFolder, renamedApps, resortAfterRename,
     renameFolder, serializeLayout, sortByName} from '../lib/drawerLayout.js';
 import {cascadeDuration, edgeScrollDirection, iconCenterAtPoint, slotAtPoint} from '../lib/drawerReorder.js';
 import {ItemSwitch} from '../lib/itemSwitch.js';
@@ -620,8 +620,7 @@ export class AppDrawerFeature {
         this._grabRevokedId = 0;
         this._windowsHiddenFromPick = false;
         this._desktopEntryCancellable = new Gio.Cancellable();
-        Promise.all([ensureTipsDesktopEntry(this._extension.path, this._desktopEntryCancellable),
-            ensureAboutComputerDesktopEntry(this._extension.path, this._desktopEntryCancellable)]).catch(error => {
+        ensureAboutComputerDesktopEntry(this._extension.path, this._desktopEntryCancellable).catch(error => {
             if (!error.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 console.warn(`Andromeda About This Computer desktop entry: ${error.message}`);
         });
@@ -1042,13 +1041,36 @@ export class AppDrawerFeature {
     }
 
     _readLayout() {
-        const stored = parseLayout(this._settings.get_string('drawer-layout'));
+        const nameOf = id => this._appsById.get(id)?.get_name();
+        const ready = canPersistReconciledLayout(this._parentalControls.initialized, this._apps);
+        let stored = parseLayout(this._settings.get_string('drawer-layout'));
+        if (ready)
+            stored = this._resortRenamedApps(stored, nameOf);
         // Preserve orders saved before the custom key was introduced, before reconciliation can change them.
-        if (canPersistReconciledLayout(this._parentalControls.initialized, this._apps) &&
-            !this._settings.get_string('drawer-layout-custom') &&
-            !isSorted(stored, id => this._appsById.get(id)?.get_name()))
+        if (ready && !this._settings.get_string('drawer-layout-custom') && !isSorted(stored, nameOf))
             this._storeCustomLayout(serializeLayout(stored));
         return reconcile(stored, this._apps);
+    }
+
+    // Once per renamed app, after its new name shows: an A–Z drawer stays A–Z (spec 113 Rev 2).
+    _resortRenamedApps(stored, nameOf) {
+        const renamed = renamedApps(nameOf);
+        if (!renamed.length)
+            return stored;
+        const applied = this._settings.get_strv('drawer-renames-applied');
+        const pending = renamed.filter(id => !applied.includes(id));
+        if (!pending.length)
+            return stored;
+        // A layout that is the saved custom order is the user's own, even if it reads A–Z under the old name.
+        const own = serializeLayout(reconcile(parseLayout(this._settings.get_string('drawer-layout-custom')), this._apps).entries);
+        const sorted = own === serializeLayout(reconcile(stored, this._apps).entries) ? null
+            : resortAfterRename(stored, this._apps, pending);
+        // A rejected write leaves the rename pending, so the next read tries again.
+        if (sorted && serializeLayout(sorted) !== this._settings.get_string('drawer-layout') &&
+            !this._writeLayout(sorted, {automatic: true, sorted: true}))
+            return sorted;
+        this._settings.set_strv('drawer-renames-applied', [...applied, ...pending]);
+        return sorted ?? stored;
     }
 
     _writeLayout(entries, {automatic = false, sorted = null} = {}) {

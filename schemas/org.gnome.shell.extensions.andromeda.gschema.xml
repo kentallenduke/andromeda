@@ -450,6 +450,11 @@
       <summary>Last custom app drawer order and folders</summary>
       <description>The app drawer saves this arrangement to restore it after sorting by name.</description>
     </key>
+    <key name="drawer-renames-applied" type="as">
+      <default>[]</default>
+      <summary>Renamed apps already re-sorted in the app drawer</summary>
+      <description>Desktop IDs of renamed Andromeda apps whose A–Z drawer position was fixed once (Tips is now Explore).</description>
+    </key>
     <key name="drawer-show-recent" type="b">
       <default>true</default>
       <summary>Show recent apps in the app drawer</summary>

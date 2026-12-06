@@ -12,7 +12,7 @@ import {syncBrowserHosts} from '../lib/browserHost.js';
 import {STASH_BUS_NAME} from '../lib/toteDownloads.js';
 import {WINDOW_FILE, RESTORE_FILE} from '../lib/appWindowShape.js';
 import {phoneSettings} from '../lib/phoneDevices.js';
-import {ABOUT_ICON_PATH, APP_COLOR_ICON_DIR, SETTINGS_ICON_PATH, TIPS_ICON_PATH,
+import {ABOUT_ICON_PATH, APP_COLOR_ICON_DIR, SETTINGS_ICON_PATH, TIPS_ICON_NAME, TIPS_ICON_PATH,
     setAppColorIconSessionCheck, syncAppColorIcons} from '../lib/appColorIcons.js';
 import {ensureTipsDesktopEntry, TIPS_DESKTOP_ID} from '../lib/settingsDesktopEntry.js';
 import {EXTENSION_NAMES, LEGACY_SCRIPT_NAMES, syncDesktop, syncFilesComputer, syncQuickShare, uninstallLegacyScripts,
@@ -443,13 +443,15 @@ await ensureTipsDesktopEntry(source.get_path(), null);
 const desktopEntry = new GLib.KeyFile();
 desktopEntry.load_from_file(tipsEntry, GLib.KeyFileFlags.NONE);
 const entryValue = name => desktopEntry.get_string('Desktop Entry', name);
-assert(entryValue('Name') === 'Tips' && entryValue('Comment') === 'Get to know Andromeda with tips and tricks' &&
+assert(entryValue('Name') === 'Explore' && entryValue('Comment') === 'Get to know Andromeda with tips and tricks' &&
+    entryValue('Keywords') === 'tips;help;guide;whats new;shortcuts;' &&
     entryValue('StartupWMClass') === 'org.gnome.Andromeda.Tips' && entryValue('TryExec') === 'gjs' &&
     entryValue('Categories') === 'GNOME;GTK;Core;Documentation;' &&
     entryValue('Exec') === `gjs -m "${source.get_path()}/tips/main.js"` &&
-    entryValue('Icon') === tipsIcon && exists(tipsIcon), 'Tips installs a launcher and a user icon');
-assert(await syncAppColorIcons(svg => svg.replace('#3186FF', '#123456')) && read(tipsIcon).includes('#123456'),
-    'The Tips icon takes the app color tint');
+    entryValue('Icon') === tipsIcon && exists(tipsIcon), 'Explore installs a launcher and a user icon');
+write(tipsIcon, read(tipsIcon).replace('#3186FF', '#123456'));
+assert(await syncAppColorIcons(true) && read(tipsIcon) === read(`${source.get_path()}/icons/${TIPS_ICON_NAME}`),
+    'An apply rewrites a tinted Tips icon with the stock bytes');
 setAppColorIconSessionCheck(() => false);
 print('PASS: Tips desktop entry uses a tintable user icon and points to the Tips app');
 function seedAppIconTints() {

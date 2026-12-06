@@ -87,7 +87,7 @@ export class TipsSession {
             return proxy;
         } catch (error) {
             if (!this._cancel.is_cancelled())
-                logError(error, 'Andromeda Tips could not connect to the session bus');
+                logError(error, 'Andromeda Explore could not connect to the session bus');
             return null;
         }
     }
@@ -116,7 +116,7 @@ export class TipsSession {
             available = Boolean(Gio.DBusNodeInfo.new_for_xml(xml).lookup_interface(TIPS_INTERFACE));
         } catch (error) {
             if (!this._cancel.is_cancelled() && !missingObject(error))
-                logError(error, 'Andromeda Tips could not check for the Shell interface');
+                logError(error, 'Andromeda Explore could not check for the Shell interface');
         }
         if (!this._cancel.is_cancelled() && this._check === check && proxy.g_name_owner === owner)
             this._setAvailable(available);

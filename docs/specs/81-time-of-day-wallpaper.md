@@ -11,7 +11,7 @@ default wallpaper is one of these, "Andromeda Prism & Ember", made of four image
 | 17:00 | Ember dark (evening) | dark |
 | 21:00 | Prism dark (midnight) | dark |
 
-Each phase opens with a 1-hour crossfade from the previous image. The wallpaper itself is a standard GNOME
+Each phase opens with a crossfade from the previous image (1 hour until Rev 2026-12-06, now 1 minute). The wallpaper itself is a standard GNOME
 slideshow XML (`<background>` with `<starttime>`, `<static>`, `<transition type="overlay">`) shipped by the
 OS, never by the extension (wallpapers don't ship in the extension: user rule). Example on this machine:
 `~/.local/share/backgrounds/andromeda/prism-ember-time-of-day.xml` (it begins with the 6:00 transition).
@@ -216,3 +216,26 @@ compiled a day apart, around both clock changes; a New York calendar loaded in P
 publication leaves GNOME's cache untouched, and that a loading background keeps the pair.
 `tools/dark-theme-test.js` covers the moved override deadline and the published time,
 `tools/power-saver-test.js` the Preferences subtitle, and `tools/package-test.sh` the stamp.
+
+## Rev (2026-12-06) — One-minute fades so the desktop keeps up with the theme
+
+Bug (user, 2026-12-06 17:04): when the evening fade started, the UI went dark and the overview showed Ember
+dark, but the desktop still showed Prism light. Cause: the UI and the overview blur follow the fade's target
+from its first second (fade-start rule above), while GNOME draws the desktop's 1-hour crossfade, so the desktop
+stayed mostly on the old image for most of an hour. A light/dark pair (two different URIs) was not affected.
+
+User decision (2026-12-06): keep the fade-start rule and shorten the fades.
+- `data/backgrounds/andromeda/andromeda-prism-ember.xml`: each `<transition>` lasts **60 s** (was 3600 s);
+  each following `<static>` grows by 3540 s (17940, 21540, 14340, 32340) so the day stays 86400 s and fades
+  still start at 06:00, 11:00, 17:00 and 21:00 local time.
+- GNOME Shell 51 schedules the next slideshow redraw 1/63.75 of the sampled slide's duration later (at least
+  1 s, `background.js` `_queueUpdateAnimation`). A 5-hour still image wakes it every ~4.7 min, so it could skip a
+  60 s fade and jump to the new image minutes late (Codex review). Each still image therefore ends in two
+  same-image pieces, **600 s then 60 s** (main pieces 17280, 20880, 13680, 31680 s): the redraws tighten to
+  ~9 s and then 1 s, so GNOME samples every fade within a second of its start, also on clock-change days.
+  Andromeda ignores the pieces (`nextChange` skips same-image boundaries).
+- No extension code changes: `wallpaper-calendar.py` takes durations from the template, and every Andromeda
+  consumer already uses the fade's target.
+- GNOME keeps the calendar it parsed at sign-in, so the new fades show after the package update and a log out.
+- Check: `gjs -m tools/wallpaper-slides-test.js` (fades end one minute after each start, across DST; a replay
+  of GNOME's redraw timer from 28 points in the previous image reaches each fade within 1 s).

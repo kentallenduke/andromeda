@@ -9,7 +9,7 @@ import GObject from 'gi://GObject';
 import {deleteFile, identity, identitySync, io, RELOAD_ICON_THEME, isChromiumWindowClass, reloadIconThemeText,
     parseReloadIconTheme, readReloadIconTheme, writeReloadIconTheme, restoreReloadIconTheme,
     removeReloadIconTheme} from '../lib/appColors.js';
-import {tintAdwaitaSvg, tintAppColorSvg} from '../lib/adwaitaTint.js';
+import {tintAdwaitaSvg} from '../lib/adwaitaTint.js';
 import {ABOUT_ICON_PATH, setAppColorIconSessionCheck, syncAppColorIcons, SETTINGS_ICON_PATH} from '../lib/appColorIcons.js';
 import {ADWAITA_TINT_MARKER} from '../lib/adwaitaTintMarker.js';
 import {WINDOW_FILE, RESTORE_FILE, gtk3WindowCss, gtk4WindowCss, restoreGlyphSvg} from '../lib/appWindowShape.js';
@@ -17,7 +17,7 @@ import {Hct} from '../lib/material-color-utilities/hct/hct.js';
 import {SchemeTonalSpot} from '../lib/material-color-utilities/scheme/scheme_tonal_spot.js';
 import {fold, QuickInsertSources, rank, recentFiles} from '../lib/quickInsertSources.js';
 import {BOUNCER_DIM, curtainDim} from '../lib/lockCurtainDim.js';
-import {canPersistReconciledLayout, compareNames, entryId, isSorted, parseLayout, reconcile, serializeLayout} from '../lib/drawerLayout.js';
+import {canPersistReconciledLayout, compareNames, entryId, isSorted, parseLayout, reconcile, renamedApps, resortAfterRename, serializeLayout} from '../lib/drawerLayout.js';
 import {indexItem, matchIndex} from '../lib/textMatch.js';
 import {mergePeripherals, upowerPeripheral} from '../lib/peripheralBattery.js';
 import {quickShareAvailable, setQuickShareEntry, shareWithQuickShare} from '../lib/quickShareEntry.js';
@@ -1832,7 +1832,7 @@ const guardedGObject = new Proxy(GObject, {get(target, name) {
 }});
 const {ReachFeature, ReachIconThemeReload} = new Function('Gio', 'GLib', 'GObject', 'St', 'Main', 'nearestAccent', 'gtk3Css', 'gtk4Css',
     'WINDOW_FILE', 'RESTORE_FILE', 'gtk3WindowCss', 'gtk4WindowCss', 'restoreGlyphSvg', 'global', 'cancelImage',
-    'buildScheme', 'tintAdwaitaSvg', 'ADWAITA_TINT_MARKER', 'tintAppColorSvg', 'syncAppColorIcons', 'dynamicColorStats', 'unwatchStockSlideshow',
+    'buildScheme', 'tintAdwaitaSvg', 'ADWAITA_TINT_MARKER', 'syncAppColorIcons', 'dynamicColorStats', 'unwatchStockSlideshow',
     'holdReducedMotion', 'releaseReducedMotion', 'parseShellManifest', 'SHELL_SNAPSHOT_VERSION', 'EVENT_DOT_NAME',
     shellStyleBindings + colorHelpers + colorQueues +
     appColorSource.replace(/^import[^;]+;\n/gmu, '').replaceAll('export ', '') + '\n' +
@@ -1847,7 +1847,7 @@ const {ReachFeature, ReachIconThemeReload} = new Function('Gio', 'GLib', 'GObjec
     (seed, isDark, style, contrast) => {
         assert(!isDark && style === 'standard' && contrast === 'standard', 'icons use the light Standard palette');
         return {scheme: new SchemeTonalSpot(Hct.fromInt(seed), isDark, 0, '2025', 'phone')};
-    }, tintAdwaitaSvg, ADWAITA_TINT_MARKER, tintAppColorSvg, syncAppColorIcons, {themeSwaps: 0}, unwatchStockSlideshow,
+    }, tintAdwaitaSvg, ADWAITA_TINT_MARKER, syncAppColorIcons, {themeSwaps: 0}, unwatchStockSlideshow,
     () => {}, () => {}, parseShellManifest, SHELL_SNAPSHOT_VERSION, EVENT_DOT_NAME);
 const deferred = () => {
     let resolve;
@@ -1925,13 +1925,11 @@ try {
     setAppColorIconSessionCheck(() => true);
     const appIcons = [SETTINGS_ICON_PATH, ABOUT_ICON_PATH].map(path => {
         const file = Gio.File.new_for_path(fixture).resolve_relative_path(path);
-        return {file, stock: read(`icons/${file.get_basename()}`), tinted: path === ABOUT_ICON_PATH};
+        return {file, stock: read(`icons/${file.get_basename()}`)};
     });
-    const iconScheme = new SchemeTonalSpot(Hct.fromInt(0xff327f0e), false, 0, '2025', 'phone');
-    const iconsMatch = (style = null) => appIcons.every(({file, stock, tinted}) =>
-        reachRead(file) === (style && tinted ? tintAppColorSvg(stock, style, iconScheme) : stock));
-    // Settings is never tinted and has no palette colors, so its stale copy is just different bytes.
-    const staleIcon = (stock, style) => tintAppColorSvg(stock, style, iconScheme) ?? `${stock}<!-- stale -->`;
+    // Spec 19 Rev 17: the Settings, About and Tips icons stay stock whatever the palette style.
+    const iconsMatch = () => appIcons.every(({file, stock}) => reachRead(file) === stock);
+    const staleIcon = stock => `${stock}<!-- stale -->`;
     const probeSource = read('tools/probe/probe-ext/extension.js').split('async function appThemingReach(')[1];
     const readerFailures = [];
     const readers = new Function('Gio', 'GLib', 'global', 'state', 'check',
@@ -1993,7 +1991,7 @@ try {
         reachRead(documents) === reachRead(computer) &&
         reachRead(tintManifest) === 'scalable/devices/computer.svg\nscalable/places/folder-documents.svg\n',
     'apply retints and adopts the marker-only orphan, uses the first system source and preserves the user override');
-    assert(iconsMatch('standard') && JSON.stringify(feature.reloads) === '[[true,true]]',
+    assert(iconsMatch() && JSON.stringify(feature.reloads) === '[[true,true]]',
         'GTK CSS, folder icons and the About tint request one shared reload while Settings stays stock');
     assert(shellRestyles === 2 && iconRescans === 0 && iconRefreshes === 0,
         'one user wallpaper apply publishes CSS and accent once each and relies on the queued GTK alias for icons');
@@ -2023,15 +2021,15 @@ try {
     await until(() => iconRefreshes > 0);
     assert(iconRescans === 1 && iconRefreshes === 1 && shellRestyles === 3,
         'an icon-only apply with the alias deferred refreshes and restyles the Shell once');
-    assert(iconsMatch('vivid'), 'About follows the apps palette style and Settings stays stock');
+    assert(iconsMatch(), 'Settings and About stay stock with the apps palette style');
     const searchPathMtime = () => reachDirectory.get_child('icons')
         .query_info('time::modified', Gio.FileQueryInfoFlags.NONE, null).get_attribute_uint64('time::modified');
-    for (const {file, stock, tinted} of appIcons) {
+    for (const {file, stock} of appIcons) {
         const reloads = feature.reloads.length;
         const before = searchPathMtime();
-        readers.write(file, tinted ? stock : staleIcon(stock, 'vivid'));
+        readers.write(file, staleIcon(stock));
         await applyAgain();
-        assert(searchPathMtime() > before && iconsMatch('vivid') && JSON.stringify(feature.reloads.at(-1)) === '[false,true]' &&
+        assert(searchPathMtime() > before && iconsMatch() && JSON.stringify(feature.reloads.at(-1)) === '[false,true]' &&
             feature.reloads.length === reloads + 1 && iconRescans === reloads,
         `a change to ${file.get_basename()} alone triggers one reload`);
     }
@@ -2082,7 +2080,7 @@ try {
         'teardown removes the marker-only orphan and its empty directory without a manifest');
     assert(!removing.reloads.length, 'icon-only teardown requests no settings round trip');
     for (const {file, stock} of appIcons)
-        readers.write(file, staleIcon(stock, 'neutral'));
+        readers.write(file, staleIcon(stock));
     removing._queueApply();
     await removing.whenIdle();
     assert(iconsMatch() && JSON.stringify(removing.reloads) === '[[false,true]]',
@@ -2098,7 +2096,7 @@ try {
         reload.values.set('icon-theme', 'MoreWaita');
         reload.settingWrites.length = 0;
         for (const {file, stock} of appIcons) {
-            const contents = scenario === 'absent' ? null : scenario === 'unchanged' ? stock : staleIcon(stock, 'vivid');
+            const contents = scenario === 'absent' ? null : scenario === 'unchanged' ? stock : staleIcon(stock);
             readers.write(file, contents);
         }
         const identities = scenario === 'unchanged' ? appIcons.map(({file}) => identitySync(file)) : null;
@@ -2148,6 +2146,9 @@ try {
         holdReach = false;
         const owner = {_shuttingDown: false};
         const interrupted = reachFixture(owner);
+        // The icons stay stock, so a stale copy is what makes this apply an icon change.
+        for (const {file, stock} of appIcons)
+            readers.write(file, staleIcon(stock));
         interrupted._queueApply();
         await until(() => !!advanceTimestamp);
         const rescans = iconRescans;
@@ -2162,7 +2163,7 @@ try {
     }
 
     setAppColorIconSessionCheck(() => false);
-    assert(!await syncAppColorIcons(svg => tintAppColorSvg(svg, 'standard', iconScheme)) && iconsMatch(),
+    assert(!await syncAppColorIcons(true) && iconsMatch(),
         'lock and greeter paths leave both initialized icons alone');
 } finally {
     setAppColorIconSessionCheck(() => false);
@@ -2454,10 +2455,10 @@ const compareApps = drawerSource.match(/^export (function compareApps[\s\S]*?^})
 // The grid geometry constants are plain numbers at the top of the module.
 const drawerSizes = drawerSource.match(/^const (?:CELL_SIZE|GUTTER|ROW_HEIGHT) = [^;]+;$/gmu).join('\n');
 const AppDrawerFeature = new Function('GLib', 'global', 'SETTINGS_ID', 'canPersistReconciledLayout', 'compareNames', 'entryId', 'isSorted', 'parseLayout',
-    'reconcile', 'serializeLayout', 'indexItem', 'matchIndex', `${drawerSizes}\n${compareApps}\n${
+    'reconcile', 'renamedApps', 'resortAfterRename', 'serializeLayout', 'indexItem', 'matchIndex', `${drawerSizes}\n${compareApps}\n${
     drawerSource.slice(drawerSource.indexOf('export class AppDrawerFeature')).replace('export class', 'return class')}`)(
     idleGLib, {stage: {key_focus: null}}, 'org.gnome.Settings.desktop', canPersistReconciledLayout, compareNames, entryId, isSorted, parseLayout,
-    reconcile, serializeLayout, indexItem, matchIndex);
+    reconcile, renamedApps, resortAfterRename, serializeLayout, indexItem, matchIndex);
 let storedDrawerLayout = '';
 const drawer = new AppDrawerFeature({}, {get_string: () => storedDrawerLayout,
     set_string(_key, value) { storedDrawerLayout = value; return true; }});

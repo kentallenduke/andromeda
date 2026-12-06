@@ -114,3 +114,66 @@ variants live in a nested shell and chose **A2**: a stronger tilt that holds ful
 Everything else about P5 stays: trigger, skip rules, the 1500 ms rate limit (longer than the new duration), the
 glyph's rest frame at t = 0 and t = duration, and spec 85 Rev 3's pill glow starting on the same frame. Update the
 unit test's P5 duration and any probe timing that assumed 520 ms.
+
+## Rev 2 (2026-12-06): desk pill glyph motion
+
+User request: "We have button motion for the app drawer and the phone link icon, but not the virtual desk." The
+user reviewed live mockups on the real pill (canvas https://claude.ai/artifact/MUaNTbsJfswrQ8GK7zWdXh) and chose
+**S1 Shuffle, M1 Fan, N1 Pop and R1 Merge**, with the number roll ("Yes do S1, M1, N1, and R1", for Beta 7.0.2).
+S2 Slide, S3 Nudge, M2 Lift and N2 Deal are **not** shipped.
+
+### Glyph
+`icons/desk-switcher-symbolic.svg` (20-unit grid) is two 12 × 10 cards, each an outer rounded rect (radius 2) with
+a square 8 × 6 hole (inset 2). Rest: back card at (6, 3), front card at (2, 7). Each card, drawn back to front,
+first clears a 14 × 12 rounded rect (radius 3, the card grown by 1 unit) at the same opacity, which reproduces the
+SVG's 1-unit gap. A card is `[x, y, scale, opacity]`; scale is about the card's center.
+
+### What plays when (spec 108's pill, every face that is mapped)
+| ID | Trigger | Key | Duration |
+|---|---|---|---|
+| S1 | active desk index goes up, desk count unchanged | `next` | 460 ms |
+| S1 | active desk index goes down, desk count unchanged | `previous` | 460 ms |
+| M1 | the desk menu this pill asked for opens | `open` | 520 ms |
+| M1 | that menu closes | `close` | 320 ms |
+| N1 | desk count goes up (New desk does not switch, so the number stays) | `add` | 560 ms |
+| R1 | desk count goes down and the pill stays shown | `remove` | 600 ms |
+
+Only while the pill was shown before the change and stays shown (the pill's own appear/disappear motion covers
+count 1 ↔ 2). A count change wins over an index change in the same sync. Any jump plays one step by its sign.
+Rules of spec 91 hold: rest frame at both ends, a new trigger restarts from rest, mapped only, nothing with
+animations off or reduced motion, `adjustAnimationTime` only.
+
+### Frames (`t` in ms; `std`, `decel`, `accel`, `seg`, `bump`, `backOut` as in this spec)
+- **S1 next:** `q = decel(seg(t,0,300))`, `out = 1 − seg(t,0,240)`, `p = backOut(seg(t,0,440),1.3)`,
+  `pn = decel(seg(t,140,460))`, `on = seg(t,140,400)`; cards `[6+4(1−pn), 3−4(1−pn), 1, on]`, `[6−4p, 3+4p, 1, 1]`,
+  `[2−4q, 7+4q, 1, out]`.
+- **S1 previous:** same values; cards `[6+4q, 3−4q, 1, out]`, `[2+4p, 7−4p, 1, 1]`, `[2−4(1−pn), 7+4(1−pn), 1, on]`.
+- **M1 open:** `k = t < 180 ? 1.6·decel(seg(t,0,180)) : 1.6·(1 − backOut(seg(t,180,520),2.0))`; cards
+  `[6+k, 3−k]`, `[2−k, 7+k]`. **M1 close:** `k = −0.9·bump(std(seg(t,0,320)))`, same cards.
+- **N1 add:** `s = t < 120 ? 1 − 0.6·accel(seg(t,0,120)) : 0.4 + 0.6·backOut(seg(t,120,560),2.6)`,
+  `op = t < 120 ? 1 − 0.7·seg(t,0,120) : 0.3 + 0.7·seg(t,120,300)`, `r = bump(seg(t,120,420))`; cards
+  `[6, 3, s, op]`, `[2−r, 7+r]`.
+- **R1 remove:** `p = std(seg(t,0,260))`, `q = decel(seg(t,320,600))`; cards `[2+4q, 7−4q, 1, seg(t,320,440)]`,
+  `[6−4p, 3+4p, 1, 1 − seg(t,200,260)]`, `[2, 7, 1 − 0.1·bump(seg(t,220,420))]`.
+
+### Number roll (with S1 only)
+The number (or the desk name in spec 108 Rev 1 D's name mode) no longer swaps instantly on S1. Over 380 ms
+(`adjustAnimationTime`), with `p = std(seg(t,0,380))` and `d` = +1 for next, −1 for previous: the new label sits at
+`translation_y = 11 dp · d · (1 − p)` with opacity `std(seg(t,80,380))`; a copy of the old text stays where the old
+label was and moves to `−11 dp · d · p` with opacity `1 − std(seg(t,0,220))`. Next rolls up, previous rolls down.
+Not clipped (it stays inside the 40 dp pill). N1/R1 and any other text change still swap instantly and end a roll.
+
+### Rendering
+- `lib/taskbarIconMotion.js` gains the four motions and a desk drawing (`draw()` with `glyphPx = 20 × scale`).
+- Each face (rest and active) gets a `PillIconMotion` over the whole face, its glyph origin taken from the stored
+  allocations of the face's content box and icon (no layout calls); the roll's old-text label is a face child
+  (start-aligned, opacity 0 and empty at rest), moved with translations only.
+- Cleanup: timelines stopped and labels reset on unmap (deferred to an idle), stop() and destroy.
+
+### Checks
+- `tools/taskbar-icon-motion-test.js`: the six desk transitions start and end on the desk rest frame and move in
+  the middle; the rest frame matches `icons/desk-switcher-symbolic.svg` (Rsvg) at 20, 40 and 60 px; the roll math
+  ends at rest. The trigger choice is a pure function in `lib/deskPill.js` with cases in `tools/desk-pill-test.js`.
+- Probe `taskbarDeskPill`: switch, open/close the menu, add and remove a desk with the pill shown; each plays
+  (the overlay is visible mid-motion and hidden after), the number ends at rest (translation 0, opacity 255), no
+  CRITICALs.

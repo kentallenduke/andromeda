@@ -104,13 +104,36 @@ async function checkStock(file) {
             const at = local(month, day, hour, 0, year);
             const before = checkSlide(gnome, show, at - 1, `one second before ${label}`);
             const start = checkSlide(gnome, show, at, label);
-            const after = checkSlide(gnome, show, at + 3600, `one hour after ${label}`);
+            const after = checkSlide(gnome, show, at + 60, `one minute after ${label}`);
             assert(before.image === previous && before.from === null && before.endsAt === at,
                 `the previous image holds until ${label}`);
             assert(start.image === path(image) && start.dark === (hour >= 17) &&
-                start.from === previous && start.progress === 0 && start.endsAt === at + 3600,
+                start.from === previous && start.progress === 0 && start.endsAt === at + 60,
             `the stock fade begins at ${label}`);
-            assert(after.image === start.image && after.from === null, `the fade ends one hour after ${label}`);
+            assert(after.image === start.image && after.from === null, `the fade ends one minute after ${label}`);
+        }
+    }
+    // Replay GNOME Shell 51's redraw timer (background.js _queueUpdateAnimation): after each
+    // sample it waits 1/63.75 of the sampled slide's duration, at least a second. From
+    // anywhere in the previous image it must sample each one-minute fade within a second.
+    const redrawAt = (from, fadeStart) => {
+        let now = from;
+        for (;;) {
+            GLib.setenv('ANDROMEDA_SLIDES_TEST_TIME', String(Math.round(now * 1000000)), true);
+            const [, duration] = gnome.get_current_slide(1920, 1080);
+            if (now >= fadeStart)
+                return now;
+            now += Math.max(1, duration / (255 / 4));
+        }
+    };
+    let seed = 7;
+    const offsets = [0.5, 1, 30, 59.5, 60.5, 300, 599.5, 600.5, 659.5, 660.5, 900, 1800, 3600, 7200, 10800, 14000,
+        ...Array.from({length: 12}, () => 1 + (seed = (seed * 48271) % 2147483647) % 14300)];
+    for (const [month, day] of [[3, 8], [7, 15], [11, 1]]) {
+        for (const [hour] of phases) {
+            const at = local(month, day, hour);
+            const late = Math.max(...offsets.map(offset => redrawAt(at - offset, at) - at));
+            assert(late <= 1 + 1e-6, `GNOME's redraws reach the ${month}/${day} ${hour}:00 fade within a second (${late} s)`);
         }
     }
     for (const [month, day, nextMonth, nextDay] of [[3, 7, 3, 8], [10, 31, 11, 1]]) {

@@ -36,7 +36,7 @@ import {appMenuRunning, appWindows as menuAppWindows, canFavoriteApp, canOpenApp
 import {addGroupedMenuShadow, GroupedMenu, menuItemHasIcon, setMenuItemIcon} from '../lib/groupedMenu.js';
 import {addSoftShadow} from '../lib/softShadow.js';
 import {queueMappedDeferredWork} from '../lib/desktopStartup.js';
-import {deskPillAccessibleName, deskPillArrowOpacity, deskPillCanSwitch, deskPillLayout, deskPillMetrics,
+import {deskPillAccessibleName, deskPillArrowOpacity, deskPillCanSwitch, deskPillLayout, deskPillMetrics, deskPillMotion,
     deskPillScroll, deskPillSlotLength, deskPillSlotStep, deskPillTarget, deskPillTrackLength, deskPinOffset, DESK_PILL_APPEAR_DURATION,
     DESK_PILL_APPEAR_SCALE, DESK_PILL_CLOSE_DELAY, DESK_PILL_COLLAPSE_DELAY, DESK_PILL_COLLAPSE_DURATION,
     DESK_PILL_EXPAND_DURATION, DESK_PILL_FADE_IN_DELAY, DESK_PILL_FADE_IN_DURATION, DESK_PILL_FADE_OUT_DURATION,
@@ -52,7 +52,8 @@ import {notificationSourceAppId, rememberTaskbarNotificationRemoval, taskbarDotG
     taskbarNotificationCounts, taskbarNotificationGlowAllowed, taskbarNumberGeometry, taskbarPhoneGlowAllowed,
     taskbarShortcutNumbers} from '../lib/taskbarDots.js';
 import {BAR_HEIGHT, TASKBAR_START_INSET, barRestingRect, edgeHitZones, taskbarEdge} from '../lib/taskbarGeometry.js';
-import {draw as drawPillIcon, MOTIONS as PILL_ICON_MOTIONS} from '../lib/taskbarIconMotion.js';
+import {DESK_NUMBER_ROLL, DESK_NUMBER_ROLL_DISTANCE, deskNumberRoll, draw as drawPillIcon,
+    MOTIONS as PILL_ICON_MOTIONS} from '../lib/taskbarIconMotion.js';
 import {OVERFLOW_MINI_SIZE, overflowFrame, overflowPositions, overflowLayout} from '../lib/taskbarOverflow.js';
 import {taskbarDragSqueeze, taskbarWindowLayout} from '../lib/taskbarTitles.js';
 import {TouchOverviewSwipe} from '../lib/touchSwipe.js';
@@ -1860,10 +1861,13 @@ function addPressSquish(button, target) {
 
 const PillIconMotion = GObject.registerClass(
 class PillIconMotion extends St.DrawingArea {
-    _init(glyph, orientation) {
+    // anchor(glyphPx) gives the glyph's top left in this area; by default the glyph is centered.
+    _init(glyph, orientation, {glyphSize = 24, anchor = null} = {}) {
         super._init({x_expand: true, y_expand: true, visible: false});
         this.add_accessible_state(orientation);
         this._glyph = glyph;
+        this._glyphSize = glyphSize;
+        this._anchor = anchor;
         this._timeline = null;
         this._unmapId = 0;
         this.connect('repaint', () => {
@@ -1871,9 +1875,10 @@ class PillIconMotion extends St.DrawingArea {
             try {
                 if (this._timeline) {
                     const [width, height] = this.get_surface_size();
-                    const glyphPx = 24 * St.ThemeContext.get_for_stage(global.stage).scale_factor;
+                    const glyphPx = this._glyphSize * St.ThemeContext.get_for_stage(global.stage).scale_factor;
                     const color = this._glyph.get_theme_node().get_foreground_color();
-                    cr.translate(Math.round((width - glyphPx) / 2), Math.round((height - glyphPx) / 2));
+                    const [x, y] = this._anchor?.(glyphPx) ?? [(width - glyphPx) / 2, (height - glyphPx) / 2];
+                    cr.translate(Math.round(x), Math.round(y));
                     drawPillIcon(cr, {...this._motion, color, glyphPx,
                         t: this._timeline.get_elapsed_time() * this._motion.duration / this._timeline.duration});
                 }
@@ -1997,6 +2002,10 @@ class TaskbarDeskPill extends St.Widget {
         this._menuAsked = false;
         this._menuPending = null;
         this._menuWatch = null;
+        this._faces = [];
+        this._deskState = null;
+        this._roll = null;
+        this._rollStopId = 0;
         const stable = actor => {
             actor.add_accessible_state(bar._orientation);
             return actor;
@@ -2018,14 +2027,28 @@ class TaskbarDeskPill extends St.Widget {
             const content = stable(new St.BoxLayout({style_class: 'andromeda-taskbar-desk-content',
                 orientation: side ? Clutter.Orientation.VERTICAL : Clutter.Orientation.HORIZONTAL,
                 x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER}));
-            content.add_child(stable(new St.Icon({style_class: 'andromeda-taskbar-launcher-glyph', gicon: glyph,
-                icon_size: 20, x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER})));
+            const icon = stable(new St.Icon({style_class: 'andromeda-taskbar-launcher-glyph', gicon: glyph,
+                icon_size: 20, x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER}));
+            content.add_child(icon);
             const number = stable(new St.Label({
                 style_class: 'andromeda-taskbar-launcher-glyph andromeda-taskbar-desk-number',
                 x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER}));
             this._numbers.push(number);
             content.add_child(number);
             actor.add_child(content);
+            // Spec 91 Rev 2: the old text while the number rolls, and the glyph's motion over the whole face.
+            // BinLayout ignores the alignment of a child that doesn't expand (it centers it).
+            const oldNumber = stable(new St.Label({opacity: 0,
+                style_class: 'andromeda-taskbar-launcher-glyph andromeda-taskbar-desk-number',
+                x_expand: true, y_expand: true, x_align: Clutter.ActorAlign.START, y_align: Clutter.ActorAlign.START}));
+            actor.add_child(oldNumber);
+            const motion = new PillIconMotion(icon, bar._orientation, {glyphSize: 20, anchor: glyphPx => {
+                const box = content.allocation, iconBox = icon.allocation, own = motion.allocation;
+                return [box.x1 + (iconBox.x1 + iconBox.x2 - glyphPx) / 2 - own.x1,
+                    box.y1 + (iconBox.y1 + iconBox.y2 - glyphPx) / 2 - own.y1];
+            }});
+            actor.add_child(motion);
+            this._faces.push({content, number, oldNumber, motion});
             return actor;
         };
         // Never shown: it measures the widest label in the faces' own text style.
@@ -2077,8 +2100,17 @@ class TaskbarDeskPill extends St.Widget {
             'key-focus-in', () => this._focusChanged(true),
             'key-focus-out', () => this._focusChanged(false),
             'notify::mapped', () => {
-                if (!this.mapped)
+                if (!this.mapped) {
                     this.queueSnap();
+                    // Leave the unmap before resetting the labels.
+                    if (this._roll && !this._rollStopId) {
+                        this._rollStopId = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+                            this._rollStopId = 0;
+                            this._stopRoll();
+                            return GLib.SOURCE_REMOVE;
+                        });
+                    }
+                }
             },
             'destroy', () => this.stop(), this);
     }
@@ -2242,6 +2274,21 @@ class TaskbarDeskPill extends St.Widget {
         const expansionChanged = this._canExpand !== canExpand;
         this._canExpand = canExpand;
         const text = names ? name : `${index + 1}`;
+        // The bar stays mapped behind the lock shield: change the label but play nothing there.
+        const motion = Main.sessionMode.currentMode === 'user'
+            ? deskPillMotion(this._deskState, shown, index, count) : null;
+        this._deskState = {shown, index, count};
+        const oldText = this._numbers[0].text;
+        if (!shown)
+            this.stopGlyphMotion();
+        else if (oldText !== text || motion)
+            this._stopRoll();
+        // Where the old text sits now and its width, from the stored boxes: it stays there as it rolls out.
+        let rollFrom = motion?.[0] === 'S1' && oldText !== text && this.mapped
+            ? this._faces.map(({content, number}) => [content.allocation.x1 + number.allocation.x1,
+                content.allocation.y1 + number.allocation.y1, number.allocation.get_width()]) : null;
+        if (rollFrom?.some(([x, y]) => !Number.isFinite(x) || !Number.isFinite(y)))
+            rollFrom = null;
         for (const number of this._numbers) {
             if (number.text !== text)
                 number.text = text;
@@ -2271,6 +2318,73 @@ class TaskbarDeskPill extends St.Widget {
             }
         }
         this._syncPointer(true);
+        if (motion) {
+            for (const face of this._faces)
+                face.motion.play(...motion);
+            if (rollFrom)
+                this._startRoll(motion[1] === 'next' ? 1 : -1, oldText, rollFrom);
+        }
+    }
+
+    // Spec 91 Rev 2: the old text rolls out and the new one rolls in, with translations and opacity only.
+    _startRoll(direction, oldText, from) {
+        const duration = adjustAnimationTime(DESK_NUMBER_ROLL);
+        if (!duration || St.Settings.get().reducedMotion === St.ReducedMotion.REDUCE)
+            return;
+        const distance = DESK_NUMBER_ROLL_DISTANCE * this._scale();
+        this._faces.forEach((face, i) => {
+            const {number, oldNumber} = face;
+            [face.oldX, face.oldY, face.oldWidth] = from[i];
+            oldNumber.clutter_text.ellipsize = number.clutter_text.ellipsize;
+            oldNumber.clutter_text.single_line_mode = number.clutter_text.single_line_mode;
+            oldNumber.width = face.oldWidth;
+            oldNumber.text = oldText;
+        });
+        const timeline = new Clutter.Timeline({actor: this, duration: Math.max(1, Math.round(duration))});
+        this._roll = {timeline, direction, distance};
+        timeline.connectObject('new-frame', () => this._rollFrame(), 'completed', () => this._stopRoll(), this);
+        this._rollFrame();
+        timeline.start();
+    }
+
+    _rollFrame() {
+        const {timeline, direction, distance} = this._roll;
+        const roll = deskNumberRoll(timeline.get_elapsed_time() * DESK_NUMBER_ROLL / timeline.duration, direction);
+        for (const {number, oldNumber, oldX, oldY, oldWidth} of this._faces) {
+            number.translation_y = Math.round(distance * roll.newY);
+            number.opacity = Math.round(255 * roll.newOpacity);
+            // The copy sits at the start of its face (the right edge in RTL) with the old label's width, so its
+            // left edge follows from the face's stored box even before the layout after the text change.
+            const own = oldNumber.allocation;
+            const left = oldNumber.get_text_direction() === Clutter.TextDirection.RTL ? own.x2 - oldWidth : own.x1;
+            oldNumber.translation_x = Math.round(oldX - (Number.isFinite(left) ? left : 0));
+            oldNumber.translation_y = Math.round(oldY - (Number.isFinite(own.y1) ? own.y1 : 0) + distance * roll.oldY);
+            oldNumber.opacity = Math.round(255 * roll.oldOpacity);
+        }
+    }
+
+    // Animations turned off or reduced: end the glyph motions and the roll at rest.
+    stopGlyphMotion() {
+        this._stopRoll();
+        for (const face of this._faces)
+            face.motion.stop();
+    }
+
+    _stopRoll() {
+        this._cancel('_rollStopId');
+        if (!this._roll)
+            return;
+        this._roll.timeline.disconnectObject(this);
+        this._roll.timeline.stop();
+        this._roll = null;
+        for (const {number, oldNumber} of this._faces) {
+            number.translation_y = 0;
+            number.opacity = 255;
+            oldNumber.opacity = 0;
+            oldNumber.translation_x = oldNumber.translation_y = 0;
+            oldNumber.text = '';
+            oldNumber.width = -1;
+        }
     }
 
     // Size for every desk in the sync idle so a switch keeps the same width.
@@ -2470,6 +2584,7 @@ class TaskbarDeskPill extends St.Widget {
     finishMotion(collapse = false) {
         if (this._stopped)
             return;
+        this.stopGlyphMotion();
         if (this._appearTimeline || this._presenceTimeline) {
             this._stopAppear();
             this._appear = this._presence = this._shown ? 1 : 0;
@@ -2844,6 +2959,8 @@ class TaskbarDeskPill extends St.Widget {
             if (!this._menuAsked || this._stopped)
                 return;
             this._menuOpen = true;
+            for (const face of this._faces)
+                face.motion.play('M1', 'open');
             // The menu's grab takes the release.
             this._releasePress();
             this._cancel('_dwellId');
@@ -2859,6 +2976,14 @@ class TaskbarDeskPill extends St.Widget {
         this._menuOpen = false;
         if (this._stopped)
             return;
+        // Not while the pill is leaving (the menu closes first when the placement moves to the top bar).
+        if (this._shown && !this._blocked() && Main.sessionMode.currentMode === 'user' &&
+            this._bar.feature.canShowDeskPill(this._bar.monitorIndex)) {
+            for (const face of this._faces)
+                face.motion.play('M1', 'close');
+        } else {
+            this.stopGlyphMotion();
+        }
         this._bar.feature.menuOpenChanged(false);
         if (this.hover)
             this._hoverChanged();
@@ -2878,6 +3003,7 @@ class TaskbarDeskPill extends St.Widget {
         this._touchPoint = null;
         for (const name of ['_dwellId', '_collapseId', '_touchId', '_snapId', '_menuId'])
             this._cancel(name);
+        this.stopGlyphMotion();
         stopMotionTimeline(this._timeline, this);
         this._stopAppear();
         this._timeline = null;
@@ -6532,6 +6658,8 @@ export class TaskbarFeature {
             this._cancelDrags();
             this.hideTooltip();
             this.closeMenus();
+            for (const bar of this._bars)
+                bar.deskPill?.stopGlyphMotion();
         }
         // layout.js:869-872 and _updateRegions(): visibility never removes struts.
         // Keep geometry and chrome registration untouched; the shield covers the bars.

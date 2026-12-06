@@ -22,7 +22,7 @@ import {isHiddenPlayerWindow, WindowParentWatch} from '../lib/hiddenWindows.js';
 const PREFIX = 'andromeda-desk-switcher';
 const SPACING = 12;
 const PADDING = 16;
-const RING_OUTSET = 3;
+const RING_OUTSET = 2;
 const MIN_WIDTH = 72;
 const CARD_WIDTH = 136;
 const NAME_HEIGHT = 22;

@@ -375,3 +375,146 @@ a version name, a git tag (Claude adds it after the merge; not part of this comm
 - Git tag `v1.0-beta7.0.1` on the stable commit that carries this change; GitHub release "Andromeda 1.0 Beta 7.0.1".
 - **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 7.0.1`; `tools/tips-model-test.js`
   expects the newest short release name `Beta 7.0.1`.
+
+## *Rev 25* Galaxy easter egg: bigger and interactive (user request 2026-12-06)
+"For the easter egg, let's make it more interactive, and bigger." The user tried an interactive prototype
+(claude.ai design canvas "Galaxy easter egg — interaction mockups") and approved all four interactions plus
+"fill the window + fullscreen". The values below are the prototype's. Preferences only; the About page's 96 px
+tile, the five-tap trigger and its toasts are unchanged.
+
+### Files
+- **`lib/galaxySim.js`** (new, pure: no Gtk/Gdk/Gsk, only `lib/easing.js`): star layouts, camera, bursts, black
+  hole, collision, captions. All positions in logical px of the view. `createStars` and `starPosition` move here
+  unchanged in output; `prefsGalaxy.js` re-exports both (galaxy-test, branding import them from there).
+- **`prefsGalaxy.js`**: `GalaxyView` becomes a `Gtk.Widget` drawn in `vfunc_snapshot` (GSK nodes, GPU-drawn; a
+  full-size Cairo frame is CPU work). It owns a `GalaxySim`, input controllers and the tick callback.
+- **`prefsPages.js` `_presentGalaxy`**: dialog size, caption, fullscreen.
+
+### Stars
+- `createStars(animated, count = animated ? 1000 : 220)`; the first five stars of each existing count stay
+  identical (galaxy-test). New per-star `z` (disc thickness, in R units) from a **second** mulberry32 stream
+  seeded `0x4d3331 ^ 0x9e3779`: `gaussian · (core ? 0.09 : 0.012)`.
+- The animated view uses **2400** stars; the static tile 220 (as now).
+- Background field (animated only): 380 stars from mulberry32 seed `0x51ab`: x, y uniform over the view, size
+  0.5–1.3 px, alpha 0.12–0.45, twinkle rate 0.2–0.7 Hz, color `#dfe6ff`. Position offset
+  `(panX·0.1 − spin·14, panY·0.1)` px, wrapped modulo the view size.
+- Milky Way (collision only): `createStars(true, 900)` with seed `0x2a1755`, radii and z × 0.62, dots at 0.9 of the
+  star size formula (a smaller galaxy). Colors: gold
+  `[1, 0.8, 0.55]`, second tone `[0.75, 0.85, 1]`, whitened by `core ? 0.7 : 0.6·max(0, 1 − r/0.35)`; core glow gold
+  whitened 0.6, radius 0.4 R.
+
+### Projection
+`R = 0.46·min(W, H)`, `sc = max(1, R/240)`, center `(W/2 + panX, H/2 + panY)`. A disc point `(x, y, z)`
+(already rotated by its orbit angle + `spin`): `py = y·cos(incl) + z·sin(incl)`, then rotate `(x, py)` by TILT
+(−28°), then × `zoom`. Default `incl = acos(0.45)`, so the resting view matches today's. Orbit angle as today plus
+`spin`; the orbit clock (`rotT`) stops while a collision runs. Star size × `min(1.6, √sc) · clamp(√zoom, 0.7,
+2.5)`; stars ≥ 3 px drawn as circles (rounded clip), smaller as squares. Core glow: as today, centered on the
+projected center, radius 0.6 R·zoom, y-scale `max(0.3, cos(incl) + 0.1)`.
+
+### Interactions (animated view)
+- **Click** (press and release within 6 px, before the hold starts): supernova at the release point,
+  displacement `90·sc·e^(−d/(180·sc))` (today's values × sc), k = 6/s. It now fires on release, not press.
+- **Drag** (moved > 6 px): `spin −= dx·0.006` rad, `incl = clamp(incl + dy·0.005, 0.02, 1.5)`. Release with
+  velocity: `spinVel = clamp(−vx·0.006, −6, 6)` rad/s from the last 100 ms of motion, decaying `e^(−t/1.6 s)`.
+  Cursor `grab`, `grabbing` while dragging.
+- **Edge-on:** while `cos(incl) < 0.4` (and no collision), a dust lane: radial dark `#06070d` gradient, radius
+  0.75 R·zoom, stops (0, 0.8k), (0.6, 0.45k), (1, 0) with `k = (0.4 − cos incl)/0.4`, rotated by TILT, y-scaled
+  `max(0.035, 0.35·cos(incl) + 0.03)`, drawn over the stars.
+- **Zoom:** scroll (`Gtk.EventControllerScroll`, vertical): factor `e^(−dy·0.15)` for `Gdk.ScrollUnit.WHEEL`,
+  `e^(−dy·0.004)` for SURFACE; `Gtk.GestureZoom` (touch and touchpad pinch) multiplies the zoom at its begin by
+  its scale. Zoom 0.6–8, anchored at the pointer (or pinch center): the point under it stays put. Pan is clamped
+  to ±R·zoom each axis; at zoom ≤ 1.02, with no drag and no reset running, pan decays `e^(−5t)` to 0.
+- **Hold** (pointer down 0.35 s without moving 6 px): a black hole at the pointer, following it while held.
+  Mass `m = min(1, held/2.5 s)`, eased with cubic-bezier(0.2, 0, 0, 1) (`hm`). Each star's pull
+  `p += (1 − p)(1 − e^(−rate·dt))`, `rate = 2.2·hm·e^(−(d/rInf)²)`, `rInf = (70 + 280·hm)·sc`, d from the star's
+  free position; swirl angle `+= dt·(1.5 + 8p)·hm`; drawn at `hole + rotate(free − hole, swirl)·(1 − p)`; alpha
+  × `(1 + 1.5p)`, times a fade to 0 over p 0.92–1. Visual: accretion disc of radius 3.4·rh; its gradient runs from
+  0.8·rh to the edge, i.e. over u ∈ [0.235, 1] of the radius with `f = (u − 0.235)/0.765`: f 0 warm white
+  `[1, .95, .85]` α 0, f 0.05 warm white α 0.95, f 0.25 core color α 0.5, f 1 accent α 0, all × hm (the prototype's
+  canvas stops); rotated TILT + 0.35 rad, y × 0.4; photon ring 1.2·sc px white α 0.75·hm at 1.12·rh; black disc `rh = (3 + 15·hm)·sc`. Cursor hidden.
+- **Let go of the hole:** one burst carrying every star's current offset (`displayed − free`) and an outward
+  velocity from the hole: `p·(500 + 1300·m)·sc·(0.6 + 0.4·phase/2π) + (60 + 160m)·sc·e^(−d/(220 sc))·1.6e`,
+  k = 3.2/s; pulls and swirls reset; flash: radial white α 0.9 → core α 0.4 at 0.3 → 0, radius
+  `(40 + 260m)·sc·(0.4 + 1.6·age)`, fading over 0.6 s. (`e` above is Euler's number: the prototype's 3.2·e·½.)
+- **Bursts** (click and hole): offset `(d0 + (v0 + k·d0)·t)·e^(−kt)` per star, summed; dropped after 8/k s.
+- **Collision:** tap the core 3× within 1.5 s (within `0.15·R·zoom + 12` px of the projected center) or press M.
+  Ignored while one runs; no supernova, hole or core taps during it, camera input still works. Sim in R units,
+  G = 1, softening ε = 0.3 for centers and stars; Andromeda mass 1, Milky Way 0.6, barycentric start: relative
+  position (2.4, 2.0) and velocity (−0.538, 0.099) rotated −80°; stars start on circular Plummer orbits
+  (`v = √M·r/(r² + ε²)^¾`) around their galaxy at their current angle; semi-implicit Euler, substeps ≤ 1/120 s,
+  sim speed ramps 0 → 1 over the first 1.5 s; centers lose `0.25·h` of their velocity per step while closer than
+  0.9. At 13 s the sim stops and over 3.5 s (cubic-bezier 0.2, 0, 0, 1) Andromeda's stars ease back to their
+  orbit positions and the Milky Way (fading in over its first 1.2 s) fades out; at 16.5 s normal mode resumes.
+- **Reset:** double-click (two taps, as the sim classifies them, within 400 ms and 12 px) or 0: incl, zoom (log-interpolated) and pan ease back over 0.6 s (cubic-bezier 0.2, 0,
+  0, 1); spin stays, spinVel 0. Any press cancels a running reset; each reset frame re-clamps pan to the current
+  size.
+- **Keys** (the view is focusable; `Gtk.EventControllerKey`): ←/→ spinVel ±1.5, ↑/↓ incl ∓0.12, +/= and −
+  zoom ×1.25/÷1.25 at the center, 0 reset, M collision, Space or Enter: tap at the center on release, or a black
+  hole at the center when held 0.35 s.
+- **Reduced motion** (`gtk-enable-animations` false): no tick callback, no entrance, twinkle, orbit motion,
+  fling, supernova, hole or collision. Drag, zoom, reset (jumps, no ease) and keys still work and redraw; ←/→ turn
+  the disc 0.15 rad a press. Turning animations off mid-effect drops every running effect (collision, hole, bursts,
+  flash, fling, reset) and keeps the camera where it is (mid-reset too).
+- **Robustness:** a click is classified and placed at its release point; pan is re-clamped when the view resizes
+  (leaving fullscreen); a pinch keeps the world point under its first midpoint under the current one, and pan
+  doesn't decay while a pinch is active; focus leaving the view ends a Space hold and releases a Space-made hole.
+
+### Captions
+`GalaxyView` gets a read-only string property `caption`, notified only on change:
+- first 5 s: "Drag to spin · Scroll to zoom · Hold for a black hole";
+- collision < 6.5 s: "The Milky Way is on its way · 110 km/s"; < 13 s: "Milkomeda · one possible future, about
+  5 billion years from now"; then "" until it ends;
+- holding: "Hold on…", at full mass "Let go";
+- zoom ≥ 4.5 with the galaxy center within 0.25·min(W, H) of the view center: "Its core hides a black hole of about
+  140 million suns";
+- cos(incl) < 0.15: "Edge-on, Andromeda is about 152,000 light-years across";
+- otherwise "You found Andromeda · 2.5 million light-years from home".
+The dialog shows it in a `Gtk.Stack` of two caption labels (`CROSSFADE`, 250 ms, `can_target` false): set the hidden
+label's text and make it visible, so "" fades the caption out.
+
+### Dialog and fullscreen
+- **Size:** `content_width = max(520, rootWidth − 48)`, `content_height = max(520, rootHeight − 48)`, the root
+  being the version row's window at present time (Adw.Dialog clamps it to the window and goes bottom-sheet when
+  narrow, as before).
+- **Header:** the existing flat `osd` `Adw.HeaderBar` gains a pack-end `Gtk.Button` `view-fullscreen-symbolic`,
+  tooltip "Fullscreen", Adwaita's plain header-bar button style, next to the close button.
+- **Fullscreen** (button, F or F11): unparent the overlay (view + captions) from the dialog's toolbar view and put
+  it in a new `Adw.Window` (`transient_for` the root, `modal`, title "Andromeda") whose content is an
+  `Adw.ToolbarView` like the dialog's (flat `osd` header, `extend_content_to_top_edge`) with a pack-end button
+  `view-restore-symbolic`, tooltip "Leave Fullscreen"; then `fullscreen()` and `present()`. The view keeps its
+  state through the move (unrealize stops ticks only; realize resumes from the same time, no entrance replay).
+- **Leave fullscreen** (that button, Esc, F, F11, or closing the window): everything goes through the window's
+  `close-request`: move the overlay back into the dialog's toolbar view (only while the dialog is open) and let the
+  window close (return false). Closing the dialog while fullscreen closes the window first; the Settings window
+  unrealizing (destroyed without the dialog's `closed`) closes it too, without restoring into the dead dialog.
+- Esc in the dialog closes the dialog (Adw default).
+
+### Cleanup
+`vfunc_unrealize`: remove the tick callback and StyleManager/Settings handlers, keep sim state.
+Controllers are owned by the widget. No GLib sources. The fullscreen window holds no handlers beyond its own
+`close-request`; the dialog's `closed` drops `_galaxyDialog` and closes the window if open.
+
+### Checks
+- `tools/galaxy-test.js`: today's checks for 1000/220; `z` comes from its own stream (first five without `z`
+  match the old layout); a supernova's offsets are back under 0.5 px after 8/k s; a held hole pulls a star next to
+  it (p > 0.5 within 2 s) and after release every offset is back under 0.5 px within 8/k s; a collision returns
+  every Andromeda star to its orbit position (< 0.5 px) and `active` false at 16.6 s; zoom stays in 0.6–8 and pan
+  within ±R·zoom after any wheel input; the caption sequence for a collision.
+- `tools/settings-index-test.js` / `extension-guard-test.js`: unchanged; the GalaxyView stub still works.
+- Headless (Broadway) gjs check: a 1600×1000 view snapshots without warnings; JS snapshot time logged.
+- `tools/lint.sh` clean. No probe (preferences only).
+
+## *Rev 26* 1.0 Beta 7.0.2 (user request 2026-12-06)
+
+- **metadata.json:** `"version": 23`, `"version-name": "1.0 Beta 7.0.2"`: 114 Rev 2 (the Settings icon is a stack of
+  two switches, color and symbolic), 81 (one-minute Prism & Ember fades so the wallpaper keeps up with dark mode),
+  113 Rev 2 (Tips renamed Explore, rocket icon), 91 Rev 2 (desk pill glyph motion), 37 Rev 25 (interactive galaxy easter egg), 42 Rev 6 (3 px
+  current-desk outline) and 19 Rev 17 (About and Explore color icons stay stock, like Settings).
+- **lib/whatsNew.js:** a `1.0 Beta 7.0.2` release dated `December 6, 2026` with items "A new Settings icon"
+  (`andromeda-settings-symbolic`), "Prism & Ember keeps up with dark mode" (`andromeda-palette-symbolic`), "Tips is now
+  Explore" (`andromeda-tips-symbolic`), "The desk button moves" (`desk-switcher-symbolic`), "The hidden galaxy on About is now interactive" (`andromeda-about-symbolic`), and one-liners "The current-desk outline is the
+  same 3 px weight everywhere" (`desk-switcher-symbolic`) and "About This Computer and Explore keep their own icon colors"
+  (`andromeda-about-symbolic`).
+- Git tag `v1.0-beta7.0.2` on the stable commit that carries this change; GitHub release "Andromeda 1.0 Beta 7.0.2".
+- **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 7.0.2`; `tools/tips-model-test.js`
+  expects the newest short release name `Beta 7.0.2`.

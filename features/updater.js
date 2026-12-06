@@ -552,7 +552,7 @@ export class UpdaterFeature {
         try {
             process = launchTips(this._extension.path, '--whats-new');
         } catch (error) {
-            logError(error, 'Andromeda Tips could not launch');
+            logError(error, 'Andromeda Explore could not launch');
             return;
         }
 
@@ -568,7 +568,7 @@ export class UpdaterFeature {
             await io(process, 'wait_check_async', 'wait_check_finish', cancellable);
         } catch (error) {
             if (!cancellable.is_cancelled() && GLib.get_monotonic_time() < deadline) {
-                logError(error, 'Andromeda Tips could not launch');
+                logError(error, 'Andromeda Explore could not launch');
                 this._openAbout();
             }
         } finally {

@@ -10,7 +10,7 @@ const names = ['deskPillMetrics', 'deskPillSlotLength', 'deskPillSlotStep', 'des
     'DESK_PILL_COLLAPSE_DELAY', 'DESK_PILL_APPEAR_DURATION', 'DESK_PILL_FADE_IN_DELAY', 'DESK_PILL_FADE_IN_DURATION',
     'DESK_PILL_FADE_OUT_DURATION', 'DESK_PILL_CLOSE_DELAY', 'DESK_PILL_TOUCH_HOLD',
     'DESK_PILL_TOOLTIP_DELAY', 'DESK_PILL_INERT_OPACITY', 'DESK_PILL_APPEAR_SCALE', 'DESK_PILL_SIZING_NUMBERS',
-    'DESK_PILL_NAME_MAX_WIDTH'];
+    'DESK_PILL_NAME_MAX_WIDTH', 'deskPillMotion'];
 const pill = new Function(`${read('lib/deskPill.js').replace(/^export /gm, '')}
     return {${names.join(', ')}};`)();
 const {deskPillMetrics: metrics, deskPillSlotLength: slotLength, deskPillLayout: layout, deskPillTarget: target,
@@ -280,6 +280,20 @@ assert.equal(pill.deskPillAccessibleName('Work', 0, 2), 'Work, desktop 1 of 2');
     ({state, steps} = scroll(state, 0, 0, {horizontal: true}));
     assert.deepEqual(state, {x: 0, y: 0, axis: null});
     assert.ok(Object.is(scroll(null, 0, -0.5).steps, 0), 'no negative zero');
+}
+
+{
+    // Spec 91 Rev 2: which glyph motion a sync plays.
+    const motion = pill.deskPillMotion;
+    const was = (index, count, shown = true) => ({shown, index, count});
+    assert.equal(motion(null, true, 0, 2), null, 'first sync');
+    assert.equal(motion(was(0, 2, false), true, 0, 2), null, 'the pill appears');
+    assert.equal(motion(was(0, 2), false, 0, 1), null, 'the pill leaves');
+    assert.deepEqual(motion(was(0, 3), true, 1, 3), ['S1', 'next']);
+    assert.deepEqual(motion(was(2, 3), true, 0, 3), ['S1', 'previous'], 'a jump plays one step by its sign');
+    assert.deepEqual(motion(was(0, 3), true, 0, 4), ['N1', 'add']);
+    assert.deepEqual(motion(was(2, 4), true, 1, 3), ['R1', 'remove'], 'a count change wins');
+    assert.equal(motion(was(1, 3), true, 1, 3), null, 'a rename or reorder that keeps the index');
 }
 
 console.log('desk-pill-test: PASS');

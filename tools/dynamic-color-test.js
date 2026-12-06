@@ -1119,16 +1119,16 @@ for (const style of ['standard', 'vivid', 'neutral']) {
                 assertWindowPopupParts(previews, quickSwitch, popupStates, {panel, tile, ...ink,
                     error: deps.hexFromArgb(roles.error), onError: deps.hexFromArgb(roles.onError)});
                 for (const [classes, padding] of [
-                    [deskMenuClasses, '16px 13px 13px 16px'],
-                    [`${deskMenuClasses} test-rtl`, '16px 16px 13px 13px'],
-                    [`${deskMenuClasses} andromeda-desk-label-menu-editable`, '10px 7px 7px 10px'],
-                    [`${deskMenuClasses} andromeda-desk-label-menu-editable test-rtl`, '10px 10px 7px 7px'],
+                    [deskMenuClasses, '16px 14px 14px 16px'],
+                    [`${deskMenuClasses} test-rtl`, '16px 16px 14px 14px'],
+                    [`${deskMenuClasses} andromeda-desk-label-menu-editable`, '9px 7px 7px 9px'],
+                    [`${deskMenuClasses} andromeda-desk-label-menu-editable test-rtl`, '9px 9px 7px 7px'],
                 ]) {
                     const style = computed(actor(classes, ownedMenu), popupStates);
                     assert(style['border-radius'] === '28px' && style.padding === padding,
                         `${classes} keeps its geometry in either stylesheet order`);
                 }
-                assert(computed(switcher, sheet).padding === '19px 19px 16px',
+                assert(computed(switcher, sheet).padding === '18px 18px 16px',
                     'desk switcher keeps its geometry in either stylesheet order');
                 const arrowInk = [1, 3, 5].map(i => parseInt(ink.text.slice(i, i + 2), 16)).join(', ');
                 assert(computed(actor('andromeda-desk-label-scroll-arrow', desks), sheet).color === ink.text,

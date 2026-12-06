@@ -1,7 +1,7 @@
 // No display, Shell or D-Bus: gjs -m tools/app-drawer-layout-test.js
 import {
     MAX_FOLDER_APPS, UNNAMED_FOLDER, addToFolder, canPersistReconciledLayout, createFolder, isSorted, knownRecent, move, moveFolderApp,
-    parseLayout, pushRecent, reconcile, removeFromFolder, renameFolder, serializeLayout, sortByName,
+    parseLayout, pushRecent, reconcile, removeFromFolder, renameFolder, renamedApps, resortAfterRename, serializeLayout, sortByName,
 } from '../lib/drawerLayout.js';
 
 function assert(condition, message) {
@@ -261,6 +261,43 @@ const reverse = (a, b, idA, idB) => compareEnglish(b, a, idB, idA);
         'the visible slots use distinct known apps in saved order');
     equal(pushRecent(stored, ids[0], known, 12), [ids[0], ids[2], ids[1], ids[3], ids[4]],
         'a known launch repairs stale IDs and duplicates without mutating storage');
+}
+
+{
+    const tips = 'org.gnome.Andromeda.Tips.desktop';
+    const apps = [{id: 'files.desktop', name: 'Files'}, {id: tips, name: 'Explore'}, {id: 'zoom.desktop', name: 'Zoom'}];
+    const names = new Map(apps.map(({id, name}) => [id, name]));
+    const nameOf = id => names.get(id);
+    const newAZ = [{app: tips}, {app: 'files.desktop'}, {app: 'zoom.desktop'}];
+    const oldAZ = Object.freeze([{app: 'files.desktop'}, {app: tips}, {app: 'zoom.desktop'}]);
+    equal(resortAfterRename(oldAZ, apps, [tips]), newAZ,
+        'an A–Z layout saved while Explore was named Tips is re-sorted under the new name');
+    equal(resortAfterRename(newAZ, apps, [tips]), null, 'an order that was not A–Z under the old name is the user’s own');
+    equal(resortAfterRename([{app: 'zoom.desktop'}, {app: tips}, {app: 'files.desktop'}], apps, [tips]), null,
+        'a custom order is left alone');
+    equal(resortAfterRename([{app: 'files.desktop'}, {app: 'gone.desktop'}, {app: tips}], apps, [tips]), newAZ,
+        'uninstalled apps are dropped and an app installed since joins the old A–Z order');
+    equal(resortAfterRename([{app: 'files.desktop'}, {app: 'zoom.desktop'}], apps, [tips]), newAZ,
+        'a layout saved before the app existed is still A–Z');
+    equal(resortAfterRename([{app: 'zoom.desktop'}, {app: 'files.desktop'}], apps, [tips]), null,
+        'new apps do not turn a custom order into A–Z');
+    equal(resortAfterRename([], apps, [tips]), newAZ, 'an empty layout is A–Z');
+    const folder = [{folder: 'folder-1', name: 'Andromeda', apps: ['files.desktop', tips]}, {app: 'zoom.desktop'}];
+    equal(resortAfterRename(folder, apps, [tips]),
+        [{folder: 'folder-1', name: 'Andromeda', apps: [tips, 'files.desktop']}, {app: 'zoom.desktop'}],
+        'an A–Z folder is re-sorted too');
+    equal(resortAfterRename([{folder: 'folder-1', name: 'Andromeda', apps: [tips, 'files.desktop']}, {app: 'zoom.desktop'}],
+        apps, [tips]), null, 'a folder in its own order is left alone');
+    equal(resortAfterRename([{app: tips}, {folder: 'folder-1', name: 'Zed', apps: ['files.desktop', 'gone.desktop']}],
+        apps, [tips]), null, 'a folder that dissolves out of place reads as custom, as it does without a rename');
+    equal(resortAfterRename(oldAZ, apps, []), null, 'without a pending rename only the current names count');
+    const sorted = resortAfterRename(oldAZ, apps, [tips]);
+    assert(!reconcile(sorted, apps).changed, 'the re-sorted layout needs no further reconciliation');
+    equal(renamedApps(nameOf), [tips], 'Explore counts as renamed once its new name shows');
+    for (const name of ['Tips', 'Tutorials', undefined]) {
+        names.set(tips, name);
+        equal(renamedApps(nameOf), [], `the rename waits while the launcher shows ${name}`);
+    }
 }
 
 print('App drawer layout: repair, reconcile, sorting, folder edits, movement and recent apps PASS');

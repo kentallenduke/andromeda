@@ -82,6 +82,15 @@ function searchablePage(tag, title, box, filter, menu = null) {
     return page;
 }
 
+// Catalog text is plain. GJS doesn't apply constructor properties in the order given, so the text is set
+// after use_markup, or "Lock & Login" is parsed as markup and the row shows nothing.
+function textRow(RowType, {title, subtitle = '', ...props}) {
+    const row = new RowType({use_markup: false, ...props});
+    row.title = title;
+    row.subtitle = subtitle;
+    return row;
+}
+
 function shortcutWidget(read) {
     const widget = new Gtk.ShortcutLabel({disabled_text: 'Not set', valign: Gtk.Align.CENTER});
     return {widget, update: () => {
@@ -146,7 +155,7 @@ function homePage({art, icon, readShortcut, settings, showTip, showPage, menu}) 
         return {tip, card, done, layout: grid.get_layout_manager().get_layout_child(card)};
     });
     const rows = TIPS.slice(STARTER_TIPS.length).map(tip => {
-        const row = new Adw.ActionRow({title: tip.title, subtitle: tip.summary, activatable: true});
+        const row = textRow(Adw.ActionRow, {title: tip.title, subtitle: tip.summary, activatable: true});
         row.add_prefix(icon(tip.icon, 20));
         const badge = label('New', ['tips-new'], {valign: Gtk.Align.CENTER, wrap: false});
         row.add_suffix(badge);
@@ -184,7 +193,7 @@ function homePage({art, icon, readShortcut, settings, showTip, showPage, menu}) 
         list.visible = moreTitle.visible = visible.length > cardCount;
         empty.visible = visible.length === 0;
     };
-    const page = searchablePage('home', 'Tips', box, text => {
+    const page = searchablePage('home', 'Explore', box, text => {
         query = text;
         update();
     }, menu);
@@ -305,7 +314,7 @@ function whatsNewPage({art, icon, showTip, settings}) {
     const newest = new Adw.PreferencesGroup({title: 'New in this version'});
     const links = [];
     for (const item of NEWEST_RELEASE.items) {
-        const row = new Adw.ActionRow({title: item.title, subtitle: item.subtitle});
+        const row = textRow(Adw.ActionRow, {title: item.title, subtitle: item.subtitle});
         row.add_prefix(icon(item.icon, 20));
         if (item.tip) {
             const link = button('See tip', () => showTip(item.tip));
@@ -318,9 +327,9 @@ function whatsNewPage({art, icon, showTip, settings}) {
     box.append(newest);
     const earlier = new Adw.PreferencesGroup({title: 'Earlier versions'});
     for (const release of RELEASES.slice(1)) {
-        const row = new Adw.ExpanderRow({title: release.version, subtitle: release.date ?? ''});
+        const row = textRow(Adw.ExpanderRow, {title: release.version, subtitle: release.date ?? ''});
         for (const item of release.items)
-            row.add_row(new Adw.ActionRow({title: item.title, subtitle: item.subtitle}));
+            row.add_row(textRow(Adw.ActionRow, {title: item.title, subtitle: item.subtitle}));
         earlier.add(row);
     }
     box.append(earlier);
@@ -346,7 +355,7 @@ function shortcutsPage({readShortcut, settings, openPrefs}) {
             const read = readShortcut(binding);
             if (!read)
                 return [];
-            const row = new Adw.ActionRow({title: binding.title});
+            const row = textRow(Adw.ActionRow, {title: binding.title});
             const shortcut = shortcutWidget(read);
             row.add_suffix(shortcut.widget);
             group.add(row);
@@ -383,7 +392,7 @@ function shortcutsPage({readShortcut, settings, openPrefs}) {
 
 export function createTipsWindow(application, {extensionDir, settings, session, height = 800}) {
     const nav = new Adw.NavigationView();
-    const window = new Adw.ApplicationWindow({application, title: 'Tips', default_width: 860,
+    const window = new Adw.ApplicationWindow({application, title: 'Explore', default_width: 860,
         default_height: height, content: nav});
     const signals = [];
     const watch = (object, signal, callback) => signals.push([object, object.connect(signal, callback)]);

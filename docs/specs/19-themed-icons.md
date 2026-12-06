@@ -712,3 +712,19 @@ About This Computer (Rev 14d) keeps following the wallpaper.
   an update needs a logout anyway.
 - Unit tests and the `settingsIconTint` probe step expect the Settings icon at stock bytes with dynamic color on
   and off, and About tinted with dynamic color on.
+
+## *Rev 17* About and Tips icons stay stock too (user, 2026-12-06)
+
+The user: "revert the dynamic icon colors outside of nautilus, specifically andromeda settings, explore, tips, about
+this computer, etc". Rev 14d and spec 113's Tips tint are reverted the way Rev 16 reverted Settings: the Andromeda
+Settings, About This Computer and Tips color icons keep their bundled colors whatever the wallpaper or Palette style.
+The Files folder and My Computer tint (spec 20 Rev 8, the Adwaita overlay) is not changed.
+- `syncAppColorIcons(create)` writes the bundled stock bytes to every stable file; the apply path passes `true` (create a
+  missing file, as before), the dynamic color off path nothing (never recreate). An existing tinted file is rewritten to
+  stock on the next apply or restore, and that write still counts as an icon change, so the 14b/14e reload runs once.
+- The stable per-user files, the desktop entries' `Icon=`, the 14e reload and the Uninstall cleanup stay, so no path
+  changes. `tintAppColorSvg` stays in `lib/adwaitaTint.js` (unit-tested) but nothing calls it at runtime.
+- A tinted texture already loaded in the Shell may stay until the next login (Rev 14 known limit); an update needs a
+  logout anyway.
+- Tests: `performance-test.js` and the `settingsIconTint` probe step expect Settings and About at stock bytes with
+  dynamic color on and off; `uninstall-test.js` checks that an apply rewrites a tinted Tips file with the stock bytes.

@@ -78,7 +78,7 @@ const source = read('features/appDrawer.js');
     console.log('app drawer: bars picked above the root and moving sheet PASS');
 }
 {
-    const methods = ['_queueRefresh', '_readLayout', '_writeLayout', '_storeCustomLayout', '_restoreGridLayout',
+    const methods = ['_queueRefresh', '_readLayout', '_resortRenamedApps', '_writeLayout', '_storeCustomLayout', '_restoreGridLayout',
         '_syncGridMenuOrder', '_buildGrid', '_syncGridButtons',
         '_gridButton', '_addGridButton', '_buildMissingGridButtons',
         '_shouldShowApp', '_visibleApps', '_refreshAppData', '_syncAppButton', '_attachGridButton', '_updateGridLayout', '_updateScrollSections',
@@ -234,6 +234,101 @@ const source = read('features/appDrawer.js');
     storedLayout = JSON.stringify(customOrder);
     drawer._readLayout();
     assert.equal(storedCustom, JSON.stringify(legacyOrder), 'later reads keep an existing custom order');
+
+    {
+        // Spec 113 Rev 2: an A–Z drawer saved while Explore was named Tips is re-sorted and saved, once.
+        const tipsId = 'org.gnome.Andromeda.Tips.desktop';
+        const files = app('files.desktop', 'Files', 'files-icon');
+        const zoom = app('zoom.desktop', 'Zoom', 'zoom-icon');
+        const saved = {apps: drawer._apps, byId: drawer._appsById, settings: drawer._settings};
+        let applied, layout, custom, writable, writes;
+        const setApps = (...apps) => {
+            drawer._apps = apps;
+            drawer._appsById = new Map(apps.map(info => [info.get_id(), info]));
+        };
+        const start = (stored, tipsName, ...others) => {
+            [applied, layout, custom, writable, writes] = [[], JSON.stringify(stored), '', true, []];
+            setApps(...others, app(tipsId, tipsName, 'tips-icon'));
+        };
+        drawer._settings = {get_string: key => key === 'drawer-layout' ? layout : custom, set_string(key, value) {
+            writes.push(key);
+            if (!writable)
+                return false;
+            if (key === 'drawer-layout')
+                layout = value;
+            else
+                custom = value;
+            return true;
+        }, get_strv: () => [...applied], set_strv(_key, value) {
+            writes.push('applied');
+            applied = value;
+            return true;
+        }};
+        const oldAZ = [{app: 'files.desktop'}, {app: tipsId}];
+        const az = [{app: tipsId}, {app: 'files.desktop'}];
+
+        start([...oldAZ, {app: 'gone.desktop'}], 'Explore', files);
+        let read = drawer._readLayout();
+        assert.deepEqual(read.entries, az, 'an old A–Z layout shows A–Z under the new name');
+        assert(!read.changed, 'the grid build has nothing left to write');
+        assert.deepEqual(JSON.parse(layout), az, 'the re-sorted layout is saved, without the uninstalled app');
+        assert.deepEqual(writes, ['drawer-layout', 'applied'], 'the rename is recorded after the layout is saved');
+        assert.deepEqual(applied, [tipsId]);
+        assert.equal(custom, '', 'an A–Z drawer gets no custom backup from the rename');
+        layout = JSON.stringify(oldAZ);
+        custom = 'custom';
+        assert.deepEqual(drawer._readLayout().entries, oldAZ, 'a later move to the old position is kept');
+
+        start(oldAZ, 'Explore', files, zoom, app('calc.desktop', 'Calculator', 'calc-icon'));
+        const withNew = [{app: 'calc.desktop'}, {app: tipsId}, {app: 'files.desktop'}, {app: 'zoom.desktop'}];
+        assert.deepEqual(drawer._readLayout().entries, withNew, 'apps installed while the drawer was off keep an old A–Z layout A–Z');
+        assert.deepEqual(JSON.parse(layout), withNew);
+        assert.equal(custom, '');
+        assert.deepEqual(applied, [tipsId]);
+
+        start(oldAZ, 'Tutorials', files);
+        drawer._readLayout();
+        assert.deepEqual([applied, JSON.parse(layout)], [[], oldAZ], 'another launcher name leaves the rename pending');
+        setApps(files, app(tipsId, 'Explore', 'tips-icon'));
+        custom = '';
+        assert.deepEqual(drawer._readLayout().entries, az, 'the rename applies once Explore shows');
+        assert.deepEqual([applied, JSON.parse(layout)], [[tipsId], az]);
+
+        start(oldAZ, 'Explore', files);
+        writable = false;
+        assert.deepEqual(drawer._readLayout().entries, az, 'a rejected write still shows A–Z');
+        assert.deepEqual([applied, JSON.parse(layout), custom], [[], oldAZ, ''], 'a rejected write leaves the rename pending');
+        assert(!writes.includes('applied') && !writes.includes('drawer-layout-custom'));
+        writable = true;
+        drawer._readLayout();
+        assert.deepEqual([applied, JSON.parse(layout)], [[tipsId], az], 'the next read saves it and records the rename');
+
+        const ownOrder = [{app: 'zoom.desktop'}, {app: tipsId}, {app: 'files.desktop'}];
+        start(ownOrder, 'Explore', files, zoom);
+        assert.deepEqual(drawer._readLayout().entries, ownOrder, 'the user’s own order is kept');
+        assert.deepEqual([applied, JSON.parse(layout), custom], [[tipsId], ownOrder, JSON.stringify(ownOrder)],
+            'a custom order consumes the rename and is backed up as before');
+
+        start([{app: tipsId}, {app: 'zoom.desktop'}], 'Explore', zoom);
+        drawer._readLayout();
+        assert.deepEqual(writes, ['applied'], 'a layout that is A–Z under both names only records the rename');
+
+        start(oldAZ, 'Explore', files);
+        drawer._parentalControls.initialized = false;
+        drawer._readLayout();
+        assert.deepEqual([applied, writes], [[], []], 'the rename waits for parental controls');
+        drawer._parentalControls.initialized = true;
+
+        // Review of 869eab6b: arranged by hand under another name, then renamed back to Explore.
+        start(oldAZ, 'Explore', files);
+        custom = JSON.stringify(oldAZ);
+        read = drawer._readLayout();
+        assert.deepEqual(read.entries, oldAZ, 'a layout that is the saved custom order is kept');
+        assert.deepEqual(applied, [tipsId], 'the custom order uses up the rename');
+        drawer._apps = saved.apps;
+        drawer._appsById = saved.byId;
+        drawer._settings = saved.settings;
+    }
 
     const extra = app('extra.desktop', 'Extra', 'extra-icon');
     const ids = [added, neighbor, original, extra].map(info => info.get_id());

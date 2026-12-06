@@ -1258,8 +1258,8 @@ for (const dark of [false, true]) {
     assert(declarations(css, `${button}${button}:focus ${circle}`)['box-shadow'] ===
         `inset 0 0 0 2px ${hexFromArgb(primary)}`, 'keyboard ring follows the dynamic primary color');
 }
-assert(declarations(stylesheet, '.andromeda-desks-thumbnails .workspace-thumbnail-indicator').border === '2px solid #596400',
-    'current desk indicator fallback uses a 2px solid #596400 border');
+assert(declarations(stylesheet, '.andromeda-desks-thumbnails .workspace-thumbnail-indicator').border === '3px solid #596400',
+    'current desk indicator fallback uses a 3px solid #596400 border');
 assert(declarations(stylesheet, '.andromeda-desks-thumbnail-add')['background-color'] === '#596400',
     'strip New desk pill has a static primary fallback');
 assert(declarations(stylesheet, '.andromeda-desks-backdrop-scrim')['background-color'] === '#212121' &&

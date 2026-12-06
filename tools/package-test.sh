@@ -202,7 +202,9 @@ exec_start = ' '.join(['ExecStart=/usr/bin/python3', '-I', str(wallpaper_calenda
 assert 'Before=display-manager.service' in unit_text.splitlines() and exec_start in unit_text.splitlines()
 rendered = staged(datadir / slideshow)
 assert stat.S_IMODE(rendered.stat().st_mode) == 0o644
-assert len(ET.parse(rendered).getroot()) > 3100, 'Meson installs a generated calendar'
+# 13 months of the template's daily slides (2 comments/elements aside).
+daily = sum(element.tag in ('transition', 'static') for element in ET.parse(wallpaper_template).getroot())
+assert len(ET.parse(rendered).getroot()) > daily * 385, 'Meson installs a generated calendar'
 render = ('python3', '-I', wallpaper_calendar, wallpaper_template, rendered,
           '--zone', 'America/New_York', '--date', '2026-12-01')
 command(*render)
@@ -210,7 +212,7 @@ assert stat.S_IMODE(rendered.stat().st_mode) == 0o644
 slideshow_xml = ET.parse(rendered).getroot()
 assert slideshow_xml.tag == 'background'
 assert slideshow_xml.findtext('starttime/year') == '2026' and slideshow_xml.findtext('starttime/day') == '30'
-assert 3100 < len(slideshow_xml) < 3300
+assert daily * 385 < len(slideshow_xml) < daily * 412
 assert {staged(element.text) for element in slideshow_xml.iter() if element.tag in ('file', 'from', 'to')} == {
     staged(datadir / relative) for relative in slides}
 generated = rendered.read_bytes()

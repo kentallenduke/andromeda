@@ -1272,23 +1272,98 @@ export class PreferencesPages {
             Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), galaxyCaptionProvider,
                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
         }
-        const dialog = new Adw.Dialog({title: 'Andromeda', content_width: 520, content_height: 520});
-        const overlay = new Gtk.Overlay({child: new GalaxyView({animated: true, hexpand: true, vexpand: true})});
-        const caption = new Gtk.Label({
-            label: 'You found Andromeda · 2.5 million light-years from home',
-            css_classes: ['caption', 'dim-label', 'andromeda-galaxy-caption'],
-            halign: Gtk.Align.CENTER, valign: Gtk.Align.END,
+        const root = row.get_root();
+        const view = new GalaxyView({animated: true, hexpand: true, vexpand: true});
+        // Two labels crossfade, so each caption fades in over the last.
+        const captions = new Gtk.Stack({
+            transition_type: Gtk.StackTransitionType.CROSSFADE, transition_duration: 250,
+            halign: Gtk.Align.CENTER, valign: Gtk.Align.END, can_target: false,
             margin_top: 16, margin_bottom: 16, margin_start: 16, margin_end: 16,
-            wrap: true, justify: Gtk.Justification.CENTER,
         });
-        overlay.add_overlay(caption);
-        const toolbar = new Adw.ToolbarView({extend_content_to_top_edge: true,
-            top_bar_style: Adw.ToolbarStyle.FLAT, content: overlay});
-        toolbar.add_top_bar(new Adw.HeaderBar({css_classes: ['osd']}));
-        dialog.child = toolbar;
+        const labels = [0, 1].map(() => new Gtk.Label({
+            css_classes: ['caption', 'dim-label', 'andromeda-galaxy-caption'],
+            wrap: true, justify: Gtk.Justification.CENTER,
+        }));
+        labels.forEach(label => captions.add_child(label));
+        let shown = 0;
+        view.connect('notify::caption', () => {
+            shown = 1 - shown;
+            labels[shown].label = view.caption;
+            captions.visible_child = labels[shown];
+        });
+        const overlay = new Gtk.Overlay({child: view});
+        overlay.add_overlay(captions);
+
+        let fullscreen = null, dialogOpen = true;
+        const enterFullscreen = () => {
+            if (fullscreen || !dialogOpen)
+                return;
+            dialogToolbar.content = null;
+            const window = new Adw.Window({title: 'Andromeda', modal: true, destroy_with_parent: true,
+                transient_for: root instanceof Gtk.Window ? root : null});
+            const toolbar = this._galaxyToolbar(overlay, 'view-restore-symbolic', 'Leave Fullscreen', () => window.close());
+            window.content = toolbar;
+            window.add_controller(this._galaxyShortcut('Escape|F11|f', () => window.close()));
+            // Every way out (button, keys, the window manager) ends here.
+            window.connect('close-request', () => {
+                toolbar.content = null;
+                fullscreen = null;
+                if (dialogOpen) {
+                    dialogToolbar.content = overlay;
+                    view.grab_focus();
+                }
+                return false;
+            });
+            fullscreen = window;
+            window.fullscreen();
+            window.present();
+            view.grab_focus();
+        };
+        const dialogToolbar = this._galaxyToolbar(overlay, 'view-fullscreen-symbolic', 'Fullscreen', enterFullscreen);
+        const dialog = new Adw.Dialog({
+            title: 'Andromeda', child: dialogToolbar,
+            content_width: Math.max(520, (root ? root.get_width() : 0) - 48),
+            content_height: Math.max(520, (root ? root.get_height() : 0) - 48),
+        });
+        dialog.add_controller(this._galaxyShortcut('F11|f', enterFullscreen));
+        // Settings can go away without the dialog's closed signal: take fullscreen with it.
+        const rootId = root instanceof Gtk.Window ? root.connect('unrealize', () => {
+            dialogOpen = false;
+            fullscreen?.close();
+        }) : 0;
         this._galaxyDialog = dialog;
-        dialog.connect('closed', () => this._galaxyDialog = null);
+        dialog.connect('closed', () => {
+            dialogOpen = false;
+            if (rootId)
+                root.disconnect(rootId);
+            fullscreen?.close();
+            this._galaxyDialog = null;
+        });
         dialog.present(row);
+        view.grab_focus();
+    }
+
+    _galaxyToolbar(content, iconName, tooltip, callback) {
+        const button = new Gtk.Button({icon_name: iconName, tooltip_text: tooltip});
+        button.connect('clicked', callback);
+        const header = new Adw.HeaderBar({css_classes: ['osd']});
+        header.pack_end(button);
+        const toolbar = new Adw.ToolbarView({extend_content_to_top_edge: true,
+            top_bar_style: Adw.ToolbarStyle.FLAT, content});
+        toolbar.add_top_bar(header);
+        return toolbar;
+    }
+
+    _galaxyShortcut(trigger, callback) {
+        const controller = new Gtk.ShortcutController();
+        controller.add_shortcut(new Gtk.Shortcut({
+            trigger: Gtk.ShortcutTrigger.parse_string(trigger),
+            action: Gtk.CallbackAction.new(() => {
+                callback();
+                return true;
+            }),
+        }));
+        return controller;
     }
 
     _createDeveloperGroup(settings) {

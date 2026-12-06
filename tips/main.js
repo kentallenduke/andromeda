@@ -8,7 +8,7 @@ import {loadSettings, TipsSession} from './session.js';
 import {createTipsWindow, installTipsStyle} from './window.js';
 
 const extensionDir = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
-GLib.set_application_name('Tips');
+GLib.set_application_name('Explore');
 const app = new Adw.Application({application_id: 'org.gnome.Andromeda.Tips',
     flags: Gio.ApplicationFlags.HANDLES_COMMAND_LINE});
 app.add_main_option('whats-new', 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE, 'Open What’s new', null);
@@ -39,7 +39,7 @@ app.connect('command-line', (_app, commandLine) => {
         present(commandLine.get_options_dict());
         return 0;
     } catch (error) {
-        logError(error, 'Andromeda Tips could not open');
+        logError(error, 'Andromeda Explore could not open');
         if (!tips?.window.visible)
             app.quit();
         return 1;
