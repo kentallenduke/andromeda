@@ -298,3 +298,9 @@ added. Target: 1.0 Beta 4.1.2.
   rename of the picker XML isn't pruned by Rev 5's cleanup.
 - [Spec 81's 2026-12-01 revision](81-time-of-day-wallpaper.md#rev-2026-12-01--keep-prism--ember-on-local-time-through-dst)
   replaces the stock slideshow's fixed January anchor with a calendar compiled on install and at graphical boot.
+
+## Rev 8 (2026-12-06): end with the log-out line
+
+User request: a successful install ends with `Log out and log back in to enable Andromeda.`, printed after the
+`Restart now? [y/N]` prompt (Rev 2) returns, so someone who answers no still sees what turns the extension on.
+The restart line and prompt stay as they are. A failed install never reaches it (`set -e`).

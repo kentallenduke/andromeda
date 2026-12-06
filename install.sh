@@ -234,6 +234,7 @@ main() {
     run git log -1 --format='Commit %H'
     echo 'Restart your computer to finish installing Andromeda.'
     offer_restart
+    echo 'Log out and log back in to enable Andromeda.'
 }
 
 # Braces: a download cut off after "main" must not run it.
