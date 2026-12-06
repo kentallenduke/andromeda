@@ -30,6 +30,7 @@ const allowedLines = {
         'console.warn(`Andromeda: reconciling Quick Share user units: ${error.message}`);',
     ],
     'setup/setupDialog.js': [`body: '${compatibility}',`],
+    'lib/tipsCatalog.js': [`body: '${compatibility}',`],
     'tools/andromeda-test/setupDialog.js': [`'${compatibility}', true],`],
     'features/quickShare.js': [
         "console.warn('Unable to install Quick Share in Files: a file with the same name already exists');",

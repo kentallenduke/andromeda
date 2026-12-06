@@ -215,3 +215,78 @@ needed; `rpm -V` reports it until then), and no `%ghost` entries for helper-made
   from older phone schemas are reset; the development Connect service file is removed.
 - Skipped: a customized `.desktop` file the user made unreadable is not found by the scan and stays. Reading it is
   the only way to know it is ours.
+
+## Rev 3: progress window with the squiggle meter (user request 2026-12-05)
+
+"While andromeda is uninstalling, there should be a window that says uninstalling with a progress meter that has
+the material squiggle."
+
+### A. The window (`prefsPages.js`, new `lib/uninstallProgress.js`)
+- After "Uninstall" is chosen, present an `Adw.Dialog` over the preferences window: `content_width: 400`,
+  `can_close: false` (Escape and the close request do nothing), no header bar, title "Uninstalling Andromeda".
+  Close it with `force_close()` when `run()` returns.
+- Drop `window.sensitive = false/true`: an insensitive window grays out its dialog. The modal dialog blocks the
+  window, and the existing `close-request` hold stays as it is. The row subtitle and insensitive group stay.
+- Content, a vertical `Gtk.Box`, margins 24 on all sides, spacing 12:
+  1. Heading "Uninstalling Andromeda", style class `title-2`, centered, wraps.
+  2. Body "This can take a minute. Don't log out or turn off the computer.", centered, wraps, `dim-label`.
+  3. The squiggle meter (B), `hexpand`, 16 tall, with `margin-top` 12 (via CSS class or `set_margin_top`,
+     GTK has no St margin issue).
+  4. The current step, left-aligned, wraps, style classes `caption` and `dim-label`.
+- Text sizes come from the style classes, so Large Text grows the dialog.
+- `lib/uninstallProgress.js` exports the meter and a `createUninstallProgress()` that returns
+  `{dialog, setProgress(fraction, label)}`. GTK4/Adwaita only (no St, Clutter, Shell). `prefsPages.js` imports it
+  **statically**, like `lib/uninstall.js`, and it imports `lib/squiggle.js` statically: the folder is deleted
+  while the dialog is still showing.
+
+### B. The meter
+A `Gtk.DrawingArea` subclass (`GObject.registerClass`, GTypeName `AndromedaUninstallSquiggleMeter`) with a
+`progress` property 0 to 1, drawn by the existing `drawSquiggle()` from `lib/squiggle.js` with `scale: 1` (GTK's
+Cairo context is already in logical px and handles the device scale). It behaves like spec 29's setup meter
+(`setup/setupDialog.js` `SquiggleMeter`), ported to GTK:
+- Amplitude 0 below 10% and above 90%, 1 between; crossing animates over 500 ms, on with
+  `cubicBezierEase(0.2, 0, 0, 1)`, off with `cubicBezierEase(0.3, 0, 0.8, 0.15)`. Starts at 0.
+- The wave scrolls toward the end at half a wavelength per second while the amplitude is nonzero.
+- Frames come from `add_tick_callback` with the frame clock's time; remove the callback when nothing moves and on
+  `unmap`/`unrealize`, add it back on `map` if something moves. No GLib timers.
+- When `Gtk.Settings` `gtk-enable-animations` is false: amplitude changes snap and the wave doesn't scroll.
+- Color: `Adw.StyleManager.get_default().get_accent_color_rgba()`; redraw on its `notify::accent-color` and
+  `notify::dark` (disconnect on unrealize/destroy).
+- Progress changes jump, as in setup: no easing of `progress` itself.
+- Accessible role `PROGRESS_BAR` with `Gtk.AccessibleProperty.VALUE_MIN` 0, `VALUE_MAX` 100 and `VALUE_NOW`
+  updated with progress.
+
+### C. Progress from `run()` (`lib/uninstall.js`)
+`run({settings, path, onProgress})`, `onProgress(fraction, label)` optional and wrapped so a throwing callback
+can't fail the uninstall. `restoreUser(settings, {path, command, onStep})` calls `onStep()` after each `step()`.
+Values, in order (labels end with "…"):
+
+| When | Fraction | Label |
+|---|---|---|
+| Before `status` | 0.02 | Checking the system… |
+| Before `purge`, only if it runs | 0.12 | Restoring the login screen and boot animation… |
+| Before `DisableExtension` | 0.35 | Turning off Andromeda… |
+| Before `restoreUser` | 0.45 | Restoring your settings… |
+| After user step n | 0.45 + 0.45 × min(1, n / USER_STEPS) | Restoring your settings… |
+| Before `removeExtension` | 0.92 | Removing Andromeda… |
+| Success, before returning | 1 | Done |
+
+`USER_STEPS` is an exported constant equal to the number of `step()` calls in a run where every conditional
+branch is taken; count it from the code and comment how. The purge step jumps to 0.12 so the wave is already
+moving through the long Plymouth/initramfs wait and the administrator prompt.
+
+### D. Ending
+- Success: `setProgress(1, 'Done')`, wait 600 ms (`GLib.timeout_add`, source removed if the window goes away),
+  `force_close()` the progress dialog, then present the existing "Andromeda is uninstalled" dialog.
+- Failure: `force_close()` it at once, then the existing "Uninstall could not finish" alert. A second Uninstall
+  makes a new progress dialog.
+
+### Testing
+- `tools/uninstall-test.js`: progress values on a full stubbed run are non-decreasing, start at 0.02, end at 1 with
+  "Done"; no 0.12 when nothing needs a purge; a failure stops the sequence (no 1); a throwing `onProgress` doesn't
+  change the result; the last user-step fraction is ≥ 0.85 (so `USER_STEPS` isn't far off).
+- New `tools/uninstall-progress-shot.js` (gjs, `-m`): opens the dialog in an `Adw.ApplicationWindow` 640×520
+  with a fake sequence, and with `--out DIR` saves PNGs through `Gtk.WidgetPaintable` + `Gtk.Snapshot` (like
+  `tools/files-computer-shot.py`) at progress 0.02, 0.12, 0.6 and 1, in light and dark
+  (`Adw.StyleManager.color_scheme`), names `progress-<light|dark>-<pct>.png`. Run it in a nested shell through
+  `tools/nested.sh` (`NESTED_CHECK`, like `tools/files-nested.sh`), never on the user's display.

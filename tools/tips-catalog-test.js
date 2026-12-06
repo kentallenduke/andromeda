@@ -1,0 +1,92 @@
+// No display or session bus: gjs -m tools/tips-catalog-test.js
+import Gio from 'gi://Gio';
+
+import {TIPS_ACTIONS} from '../features/tips.js';
+import {ANDROMEDA, SHORTCUT_GROUPS} from '../lib/shortcutCatalog.js';
+import {TIPS, GLINT_SHAKE_STEP, isTipVisible} from '../lib/tipsCatalog.js';
+import {RELEASES} from '../lib/whatsNew.js';
+import {ILLUSTRATIONS} from '../setup/illustrations.js';
+
+const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
+const metadata = JSON.parse(new TextDecoder().decode(root.get_child('metadata.json').load_contents(null)[1]));
+const schema = new TextDecoder().decode(root.resolve_relative_path(
+    `schemas/${metadata['settings-schema']}.gschema.xml`).load_contents(null)[1]);
+const settingsKeys = new Map([...schema.matchAll(/<key name="([^"]+)" type="([^"]+)">/g)]
+    .map(([, key, type]) => [key, type]));
+const THEMED_ICONS = ['system-search-symbolic'];
+const shortcutRows = SHORTCUT_GROUPS.flatMap(group => group.rows);
+const nonEmpty = value => typeof value === 'string' && value.trim().length > 0;
+const assert = (value, message) => { if (!value) throw new Error(message); };
+
+function checkShortcut(shortcut, tipId) {
+    assert(shortcutRows.some(({schema, key}) => schema === shortcut.schema && key === shortcut.key),
+        `Unlisted shortcut in ${tipId}: ${shortcut.schema}/${shortcut.key}`);
+    if (shortcut.schema === ANDROMEDA)
+        assert(settingsKeys.has(shortcut.key), `Shortcut missing from schema: ${shortcut.key}`);
+}
+
+function checkIcon(name) {
+    assert(nonEmpty(name) && (THEMED_ICONS.includes(name) || root.resolve_relative_path(`icons/${name}.svg`).query_exists(null)),
+        `Missing icon: ${name}`);
+}
+
+const ids = TIPS.map(tip => tip.id);
+assert(ids.join() === 'glint,swoop-share,phone-link,web-suggestions,keyboard-quarters,clipboard,desks,drop-in,dictation',
+    'Tips must have the specified IDs and order');
+assert(nonEmpty(GLINT_SHAKE_STEP), 'Glint needs a first step for when shake to find the pointer is on');
+for (const tip of TIPS) {
+    for (const field of ['id', 'title', 'summary', 'body'])
+        assert(nonEmpty(tip[field]), `${tip.id} has no ${field}`);
+    assert(Array.isArray(tip.steps) && tip.steps.length, `${tip.id} has no steps`);
+    for (const step of tip.steps) {
+        assert(nonEmpty(step.text), `Empty step in ${tip.id}`);
+        if ('shortcut' in step)
+            checkShortcut(step.shortcut, tip.id);
+    }
+    if ('shortcut' in tip)
+        checkShortcut(tip.shortcut, tip.id);
+    if ('scene' in tip)
+        assert(Object.hasOwn(ILLUSTRATIONS, tip.scene), `Unknown scene: ${tip.scene}`);
+    if ('featureKey' in tip) {
+        const keys = Array.isArray(tip.featureKey) ? tip.featureKey : [tip.featureKey];
+        for (const key of keys)
+            assert(settingsKeys.get(key) === 'b', `Unknown or non-boolean feature key: ${key}`);
+    }
+    if ('tryIt' in tip)
+        assert(TIPS_ACTIONS.has(tip.tryIt), `Unknown Try it action: ${tip.tryIt}`);
+    checkIcon(tip.icon);
+}
+const dictation = TIPS.find(tip => tip.id === 'dictation');
+assert(!('featureKey' in dictation) && dictation.prefsPage === 'top-bar/dictation',
+    'Dictation stays visible while off and links to the Use Dictation row');
+assert(dictation.scene === 'dictation', 'Dictation uses its setup illustration');
+const webSuggestions = TIPS.find(tip => tip.id === 'web-suggestions');
+const desks = TIPS.find(tip => tip.id === 'desks');
+const enabledKeys = new Set();
+const settings = {get_boolean: key => enabledKeys.has(key)};
+assert(isTipVisible(dictation, settings) && !isTipVisible(desks, settings),
+    'Tips with no feature key are visible and a disabled feature is hidden');
+enabledKeys.add('desks-enabled');
+assert(isTipVisible(desks, settings), 'Desks is visible when enabled');
+enabledKeys.add('app-drawer-enabled');
+assert(!isTipVisible(webSuggestions, settings), 'Web suggestions are hidden when only the drawer is enabled');
+enabledKeys.add('drawer-web-suggestions');
+assert(isTipVisible(webSuggestions, settings), 'Web suggestions are visible when both keys are enabled');
+enabledKeys.delete('app-drawer-enabled');
+assert(!isTipVisible(webSuggestions, settings), 'Web suggestions are hidden when the drawer is disabled');
+
+const versions = RELEASES.map(release => release.version);
+const compare = (a, b) => a.localeCompare(b, 'en', {numeric: true});
+assert(versions.every((version, index) => index === 0 || compare(versions[index - 1], version) > 0),
+    'Releases must be unique and newest first');
+for (const release of RELEASES) {
+    assert(release.items.length, `Release has no items: ${release.version}`);
+    for (const item of release.items) {
+        assert(nonEmpty(item.title) && typeof item.subtitle === 'string', `Invalid item in ${release.version}`);
+        if ('tip' in item)
+            assert(ids.includes(item.tip), `Release links to an unknown tip: ${item.tip}`);
+        checkIcon(item.icon);
+    }
+}
+assert(TIPS.every(tip => !tip.newIn || versions.includes(tip.newIn)), 'Each New badge names a known release');
+print('PASS: Tips catalog fields, scenes, icons, schema and shortcut keys, action IDs and release links');

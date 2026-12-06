@@ -10,6 +10,7 @@ import {PhonePairing, phoneView, pairingNotification} from '../lib/phoneState.js
 import {PhonePanel} from './phone/panel.js';
 import {PhoneService} from '../lib/phoneService.js';
 import {PhoneNotifications} from './phone/notifications.js';
+import {markUsed} from '../lib/tipsUsage.js';
 
 // Consumers use devices.list, status, pairing and changed. No
 // daemon modules or D-Bus details need to enter the pill, panel or preferences.
@@ -43,7 +44,14 @@ export const PhoneFeature = GObject.registerClass({
         this.devices = new PhoneDevices();
         this._drives = new PhoneDrives(this.devices, this._settings);
         this._service = new PhoneService(this._extension.path);
-        this._deviceSignal = this.devices.connect('changed', () => this._changed());
+        let paired = false;
+        this._deviceSignal = this.devices.connect('changed', () => {
+            if (!paired && this.devices.list.some(device => device.paired)) {
+                markUsed(this._settings, 'phone-link');
+                paired = true;
+            }
+            this._changed();
+        });
         this._serviceSignal = this._service.connect('changed', () => this._changed());
         this._settings.connectObject('changed::phone-files-enabled', () => this._changed(), this);
         const devices = this.devices;
@@ -154,6 +162,12 @@ export const PhoneFeature = GObject.registerClass({
         this._panel.open(button);
         this._notifications?.hidePairRequests();
         this._syncPills();
+    }
+
+    openForTips() {
+        if (!this.panelOpen)
+            this.open();
+        return this.panelOpen;
     }
 
     close(animate = true) {

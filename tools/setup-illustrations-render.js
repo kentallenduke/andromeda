@@ -13,7 +13,7 @@ for (const scale of [1, 2]) {
         if (GLib.mkdir_with_parents(dir, 0o755) !== 0)
             throw new Error(`Could not create ${dir}`);
         for (const [page, draw] of Object.entries(ILLUSTRATIONS)) {
-            const duration = DURATIONS[page] ?? DURATIONS.quickShare;
+            const duration = DURATIONS[page];
             for (const ms of [null, ...[0.2, 0.4, 0.75].map(f => Math.round(f * duration))]) {
                 const size = Math.round(SIZE * scale);
                 const surface = new Cairo.ImageSurface(Cairo.Format.ARGB32, size, size);

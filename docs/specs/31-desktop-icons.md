@@ -1987,3 +1987,125 @@ icon unmapped; untracked About windows and windows opened by Open / double-click
 disable() drop tracking; the destroy motion's end scale equals the open's start scale for the same icon and frame,
 and position and scale share one curve. Probe: extend `desktopLaunchMotion` to open About from My Computer, close it,
 and check the scale shrinks toward `iconWidth/frameWidth` and the frame center ends near the My Computer icon center.
+
+## Rev 43 — Home screen apps have a launcher file in ~/Desktop (user, 2026-12-06)
+
+User request: "icons placed into the desktop would be shortcuts in the desktop folder in nautilus. If deleting the
+shortcuts in nautilus's desktop folder, it would also clear the icons on the desktop as well."
+
+Files and folders already mirror `~/Desktop` (watched directory, scan drops vanished names), and so do
+`.desktop` launchers placed there by other apps (Rev 9). Apps added with **Add to home screen**, drawer drags,
+`desktop-add-new-apps` and the seeded Andromeda Settings item live only in `desktop.json`. This Rev gives each of
+them a **backing launcher file** in the desktop directory. The in-memory and stored model does not change: app
+items stay `{type: 'app', app: id}` and app-folder entries stay app-id strings, so drag, snap, folders, menus,
+`follows` and App info keep working untouched. Only a sync step is added.
+
+**Backing file.**
+- Name: the app's display name (`app.get_name()`), with `/` replaced by `-`, leading dots stripped, trimmed, and
+  `.desktop` appended. If that name is taken in the directory (any file, any case-sensitive match), add ` 2`, ` 3`,
+  … before `.desktop`. Empty after cleanup → the app id itself. Pure helper `appLauncherName(displayName, id, taken)`
+  exported from `lib/desktopAppFiles.js` (new file).
+- Contents: the bytes of the app's own desktop file (`app.get_app_info().get_filename()`), loaded as a
+  `GLib.KeyFile` with `KEEP_COMMENTS | KEEP_TRANSLATIONS`, plus `X-Andromeda-App-Id=<app id>` in
+  `[Desktop Entry]`, saved with `to_data()`. Write with `replace_contents_bytes_async` (no backup, `REPLACE_DESTINATION`
+  not needed: the name is new), then set `unix::mode` 0o755 and `metadata::trusted` = `'true'` with
+  `set_attributes_async`, `NOFOLLOW_SYMLINKS` (same attributes as `_setLauncherTrusted`).
+  An app with no desktop file (`!hasDesktopEntry(app)`) gets no backing file and stays as it is.
+- A **backing file** is any regular `.desktop` file in the desktop directory whose `DesktopAppInfo` parses and has a
+  non-empty `X-Andromeda-App-Id` (`appInfo.get_string('X-Andromeda-App-Id')`), owned by the user. Read it in the
+  scan's existing launcher pass (`desktopLauncher` result gains `appId`, cached with the rest).
+- Backing files are **never shown as `file` items**: the scan leaves them out of the grid and out of app folders
+  (they are not Rev 9 launchers). Ordinary launchers without the key behave as today.
+
+**Records.** `desktop.json` gains a top-level `appFiles` object, app id → backing file name, saved with `items` and
+`grid` (keep `version: 1`; a missing or non-object `appFiles` loads as `{}`; drop entries whose value is not a
+non-empty string without `/`). The store exposes it as `store.appFiles`.
+
+**Sync** (one async pass after each scan, while `desktop-icons-enabled` is true, user mode only, never re-entered:
+a pass requested while one runs sets a flag and runs once more after it). Let *desktop ids* = app ids of top-level
+`app` items plus string entries of app folders, and *backing* = id → names of backing files found by the scan
+(pick the first name in sort order if several share an id; the others stay hidden and untouched).
+Decide with a pure, unit-tested function `planAppFiles({desktopIds, records, backing, held})` in
+`lib/desktopAppFiles.js` returning `{write, forget, remove, adopt, rename}`:
+1. id on the desktop, backing file present → if `records[id]` differs from the found name, **rename** the record
+   (the user renamed it in Files; WATCH_MOVES already reports it).
+2. id on the desktop, no backing file, **no record** → **write** a backing file and record it (this is also the
+   migration: the first pass after the update writes files for every existing app icon, including the seeded
+   Andromeda Settings item, which keeps its `follows`).
+3. id on the desktop, no backing file, **record present** → the user deleted it: **remove** the icon. A top-level
+   item leaves the store; a folder entry leaves its folder and the folder settles (`_settleFolder`). Forget the record.
+4. id not on the desktop, backing file present → **adopt**: add `{type: 'app', app: id}` at the first free cell (or
+   the drop cell when the file came from a drop, `_dropCells`), record the name. This covers restoring from Trash and
+   copying a backing file into the folder. If the app is not installed, adopt nothing and leave the file alone. If
+   the grid is full, adopt nothing.
+5. id not on the desktop, no backing file, record present → **forget** the record.
+- `held`: names in `_removingFiles` / `_restoringFiles`, plus ids whose write is still in flight. A held name or id
+  is skipped by every rule in this pass (undo and our own removals restore or trash the file asynchronously).
+- Rule 3 only for records that existed **before the scan's enumeration started** (snapshot `appFiles` at scan start),
+  so a write that finishes mid-scan is never read as a deletion.
+- App not installed (icon hidden by `_entryVisible` today): rules 1, 3 and 5 still apply by file; rule 2 does not
+  write (no desktop file to copy).
+- Store changes from rules 1–5 go through `_changed()` once per pass.
+
+**Removing from the home screen.** `remove(item)` for an `app` item, and for a folder's string entries, trashes each
+backing file the same way it already trashes a folder's `{file}` launchers: names into `_removingFiles` during the
+trash, paths into `removal.files` so the existing undo restores them, record kept until rule 5 forgets it (undo then
+finds item, record and file together). Removing a single app out of a folder by dragging it out does not touch files.
+The **App info** / menu labels stay **Remove from home screen** (the user sees an icon removal, not a file trash).
+
+**Unchanged.** Launching (`Shell.App.activate`), icons, labels, drag/snap, app folders' storage, widgets, places,
+drives, Rev 9 launchers. Turning desktop icons off writes and deletes nothing. disable() cancels an in-flight pass
+through the feature's existing `_cancellable` and generation checks; no new sources or signals.
+
+**Tests.** `tools/desktop-app-files-test.js` (new, in `run-unit-tests.sh`): `appLauncherName` (slash, leading dot,
+empty, ` 2`/` 3` collisions) and every `planAppFiles` rule including `held` and the pre-scan record snapshot.
+`tools/desktop-store-test.js`: `appFiles` round-trip and bad values dropped.
+
+### Rev 43 fixes (review, 2026-12-06)
+1. **No overwrite, no half-written launcher.** `_writeAppFile` writes to a hidden temporary file
+   `.andromeda-launcher-<app id>.tmp` in the desktop directory (`replace_contents_bytes_async`, overwriting a stale one is
+   fine), sets `unix::mode` 0o755 and `metadata::trusted` on it, re-checks `_enabled`, generation, user mode and
+   `desktop-icons-enabled`, then publishes it with `move_async(target, Gio.FileCopyFlags.NOFOLLOW_SYMLINKS)` (no
+   `OVERWRITE`). On `Gio.IOErrorEnum.EXISTS` it retries with the next `appLauncherName` suffix (add the failed name to
+   `taken`), at most 20 times. Any failure or bail-out deletes the temporary file (errors ignored). Hidden names are
+   already outside the scan.
+2. **Remove trashes only a confirmed backing file.** Before trashing a backing file in `remove()`, re-read it with
+   `_readLauncher` and trash it only if its `appId` equals the app id being removed; otherwise skip that file and
+   `_queueScan()`.
+3. **Backing files are found across the whole directory.** The scan classifies every non-hidden regular `.desktop` file
+   (`desktopLauncher`, cached as today) **before** the 100-item cap; backing files are taken out first and do not count
+   toward the 100. The cap then applies to the remaining ordinary files exactly as before. A backing file renamed to a
+   hidden name counts as deleted (as Files' "hide" means it's gone from the folder view).
+4. **Session and setting changes.** The write re-checks after every await (see 1). Returning to user mode (the existing
+   `Main.sessionMode` `updated` handler, when `currentMode === 'user'` and `this._ready`) calls `_queueScan()`, so changes
+   made in Files while locked apply on unlock.
+5. **Reset to default layout.** After `DesktopStore.reset()` the desktop trashes (`trash_async`, errors logged via
+   `_error`) every backing file whose app id is no longer on the desktop, after confirming it as in 2, and forgets those
+   records, so the next scan doesn't adopt them back. No undo (Reset has none). Dialog body (prefsPages.js and its
+   test in tools/desktop-test.js) becomes exactly: "Apps, app folders and widgets you added are removed and the default
+   home screen comes back. App shortcuts you added go to the Trash; other files in your Desktop folder are not
+   deleted."
+6. **Duplicates.** Removing an app (top level or a folder's string entry) trashes **every** backing file carrying that app
+   id (all names from the scan, each confirmed as in 2), not only the recorded one, so a surviving copy can't re-adopt
+   it; all go into `removal.files` so Undo restores them together.
+7. **Probe.** `desktopAppDrop` (tools/probe/probe-ext/extension.js, the step that makes
+   `andromeda-probe-app-drop-XXXXXX`) failed only in cleanup: the fixture directory now also holds the backing files of
+   the apps it dropped, so its final `delete_async` hit "Directory not empty". In its `finally`, after `feature.disable()`,
+   delete every remaining child of `directory` (flat; enumerate and delete each, ignoring errors), and save
+   `{...feature._store.appFiles}` at the step's start and restore it next to `savedItems`. Do the same appFiles save/restore
+   in the other steps that swap the desktop directory (`andromeda-probe-desktop-`, `-group-drag-`, `-widgets-`,
+   `-desktop-drag-out-`). Add to `desktopAppDrop`, after its first successful drawer drop of an app onto an empty cell:
+   `until('dropped app writes a backing launcher', ...)` that the directory holds a `.desktop` file whose key
+   `X-Andromeda-App-Id` equals the app id and that `feature._store.appFiles[id]` names it; then delete that file and
+   `until('deleting the backing launcher removes the icon', ...)` that no top-level `app` item with that id remains.
+   Place these checks where the rest of the step doesn't depend on that icon afterwards (or re-add it the same way).
+8. **Second review (a502c55a).** (a) The staging file name is unique per write:
+   `.andromeda-launcher-${GLib.uuid_string_random()}.tmp`, created with `create_async(Gio.FileCreateFlags.NONE)` (fails if
+   anything, including a symlink, is there) and written through that stream (`write_bytes_async`, `close_async`);
+   cleanup deletes only that write's own staging file. (b) `appLauncherName` caps the stem at 200 UTF-8 bytes (cut on a
+   character boundary, before the ` N` suffix) so the name stays under NAME_MAX; and an app id whose write fails for any
+   reason other than cancellation goes into a per-enable `_failedAppWrites` set that rule 2 skips until the next enable(),
+   so a persistent failure can't loop through the directory monitor. (c) Reset to default layout always calls
+   `_queueScan()` after a successful reset.
+   Not taken, on purpose: trash-after-confirm and rename-then-remove races (millisecond windows, user's own folder), and
+   aborting publication when `unix::mode`/`metadata::trusted` fail (backing files are never launched as files).

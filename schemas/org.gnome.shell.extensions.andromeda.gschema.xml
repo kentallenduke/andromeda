@@ -700,6 +700,23 @@
       <summary>Show desktop icon labels</summary>
       <description>Show names below desktop apps, files, folders, shortcuts and Trash. Accessible names remain available when labels are hidden.</description>
     </key>
+    <key name="tips-used" type="as">
+      <default>[]</default>
+      <summary>Tips whose features have been used</summary>
+    </key>
+    <key name="tips-nudges" type="b">
+      <default>true</default>
+      <summary>Show tips while I work</summary>
+    </key>
+    <key name="tips-nudge-state" type="s">
+      <default>'{}'</default>
+      <summary>Nudge counts and last shown day</summary>
+      <description>JSON mapping nudge IDs to their shown counts, with day holding the last local calendar date a nudge was shown.</description>
+    </key>
+    <key name="tips-seen-version" type="s">
+      <default>''</default>
+      <summary>Newest What's new version opened in Tips</summary>
+    </key>
     <key name="prefs-initial-page" type="s">
       <default>''</default>
       <summary>Initial preferences page</summary>

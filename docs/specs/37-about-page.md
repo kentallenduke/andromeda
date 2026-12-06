@@ -339,3 +339,14 @@ a version name, a git tag (Claude adds it after the merge; not part of this comm
   "Log out and log back in to enable Andromeda."). The `Beta` pills stay.
 - Git tag `v1.0-beta5.0.3` on the stable commit that carries this change; GitHub release "Andromeda 1.0 Beta 5.0.3".
 - **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 5.0.3`.
+
+## *Rev 22* 1.0 Beta 6 (user request 2026-12-06; first cut as 1.0 Beta 5.1, renamed before release)
+
+- **metadata.json:** `"version": 20`, `"version-name": "1.0 Beta 6"`: 28 Rev 3 (uninstall progress window), 21 Rev 3
+  (keyboard quarters; Super+Down on a half now goes to the bottom quarter), 109 Rev 2 (top bar tooltip colors), 03 Rev
+  (tray and banners 24 dp from the right edge), 29 Rev 13-15 (setup illustrations, Dictation page, Glint icon), 112
+  (Keyboard shortcuts page), 31 Rev 43 (home screen apps keep a launcher file in ~/Desktop), 113 (Tips app and
+  contextual nudges). The `Beta` pills stay.
+- **lib/whatsNew.js:** the Beta 6 release date is `December 6, 2026`.
+- Git tag `v1.0-beta6` on the stable commit that carries this change; GitHub release "Andromeda 1.0 Beta 6".
+- **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 6`.

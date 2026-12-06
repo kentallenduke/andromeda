@@ -182,6 +182,7 @@ class Timeline extends Signals {
 const Clutter = {Actor, Orientation: {HORIZONTAL: 0, VERTICAL: 1}, ActorAlign: {CENTER: 1},
     ActorBox: class { constructor(coords) { Object.assign(this, coords); } },
     SpriteRole: {POINTER: 1}, EventType: {KEY_PRESS: 1, BUTTON_PRESS: 2, BUTTON_RELEASE: 3, MOTION: 4, TOUCH_BEGIN: 5},
+    EventFlags: {FLAG_REPEATED: 4},
     KEY_Escape: 27, KEY_Tab: 9, KEY_Return: 13, KEY_KP_Enter: 14, KEY_ISO_Left_Tab: 15,
     KEY_Left: 37, KEY_Up: 38, KEY_Right: 39, KEY_Down: 40, EVENT_PROPAGATE: false, EVENT_STOP: true, BUTTON_PRIMARY: 1,
     OffscreenRedirect: {AUTOMATIC_FOR_OPACITY: 1}, CursorType: {DEFAULT: 1, COL_RESIZE: 2},
@@ -225,9 +226,9 @@ const resizeGLib = {SOURCE_REMOVE: GLib.SOURCE_REMOVE, PRIORITY_DEFAULT: GLib.PR
         GLib.source_remove(id);
     },
 };
-const {copyRect, matches, minFrameSize, tileRect, WindowTileState, WindowResize} = new Function(
+const {copyRect, keyboardTileStep, matches, minFrameSize, tileRect, WindowTileState, WindowResize} = new Function(
     'Atk', 'Clutter', 'GLib', 'Main', 'Meta', 'Mtk', 'St', 'global', 'adjustAnimationTime', 'WINDOW_ANIMATION_TIME',
-    plain(read('lib/windowResize.js')) + '\nreturn {copyRect, matches, minFrameSize, tileRect, WindowTileState, WindowResize};')(
+    plain(read('lib/windowResize.js')) + '\nreturn {copyRect, keyboardTileStep, matches, minFrameSize, tileRect, WindowTileState, WindowResize};')(
     {StateType: {HORIZONTAL: 1}}, Clutter, resizeGLib, resizeMain,
     {LaterType: MetaLaterType, WindowType: {NORMAL: 0}, SizeChange: {MAXIMIZE: 0}},
     Mtk, St, resizeGlobals, ms => ms, 250);
@@ -630,13 +631,13 @@ const Meta = {WindowType: {NORMAL: 0}, MaximizeFlags: {HORIZONTAL: 1, VERTICAL: 
     LaterType: MetaLaterType};
 const {WindowTilingFeature, cornerAt} = new Function(
     'Clutter', 'GLib', 'Meta', 'Mtk', 'Shell', 'St', 'Main', 'TilePreview',
-    'MonitorGroup', 'LayoutPicker', 'pickerGeometry', 'pickerState', 'copyRect', 'matches', 'minFrameSize', 'tileRect', 'WindowResize',
+    'MonitorGroup', 'LayoutPicker', 'pickerGeometry', 'pickerState', 'copyRect', 'keyboardTileStep', 'matches', 'minFrameSize', 'tileRect', 'WindowResize',
     'WindowTileState', 'SplitDivider', 'clampSplitCenter', 'splitAtCenter', 'filletCorners', 'WindowFillets',
     'appWindowRadius', 'taskbarFilletRects', 'global', 'logError',
-    ['lib/hiddenWindows.js', 'lib/topBars.js', 'features/windowTiling.js'].map(path => plain(read(path))).join('\n') +
+    ['lib/hiddenWindows.js', 'lib/topBars.js', 'lib/tipsUsage.js', 'features/windowTiling.js'].map(path => plain(read(path))).join('\n') +
     '\nreturn {WindowTilingFeature, cornerAt};')(
     Clutter, {SOURCE_REMOVE: false}, Meta, Mtk, {ActionMode: {NORMAL: 1, OVERVIEW: 2}}, St, Main, Preview,
-    MonitorGroup, LayoutPicker, pickerGeometry, pickerState, copyRect, matches, minFrameSize, tileRect, Resize, WindowTileState,
+    MonitorGroup, LayoutPicker, pickerGeometry, pickerState, copyRect, keyboardTileStep, matches, minFrameSize, tileRect, Resize, WindowTileState,
     SplitDivider, clampSplitCenter, splitAtCenter, filletCorners, WindowFillets,
     appWindowRadius, taskbarFilletRects, globals, error => errors.push(error));
 class Window extends Signals {
@@ -657,6 +658,7 @@ class Window extends Signals {
         this.workspace = activeWorkspace;
     }
     allows_resize() { return this.resizeable && !this.flags && !this.fullscreen; }
+    can_maximize() { return this.maximizable !== false; }
     get_window_type() { return Meta.WindowType.NORMAL; }
     get_id() { return this.id; }
     get_frame_rect() { return copyRect(this.frame); }
@@ -710,6 +712,9 @@ function fixture(enabled = true, divider = false, placeholder = 'always', {quart
         'window-tiling-snap-assist': settings.snapAssist,
         'window-tiling-layout-picker': settings.enabled})[key];
     settings.get_string = key => ({'window-tiling-divider-placeholder': settings.placeholder})[key];
+    settings.usedTips = [];
+    settings.get_strv = () => settings.usedTips;
+    settings.set_strv = (_key, value) => { settings.usedTips = value; };
     const feature = new WindowTilingFeature({disablingExtension: true}, settings);
     feature.enable();
     const baseline = [display.signals.length, window.signals.length, settings.signals.length, cursor.signals.length];
@@ -1470,6 +1475,116 @@ async function testTilingSettings() {
         stop(f);
         assert.equal(snapCancellations, 1, 'unloading tiling asks the still-enabled desks overview to cancel snapping');
     }
+}
+
+async function testKeyboardQuarters() {
+    const keys = ['toggle-tiled-left', 'toggle-tiled-right', 'maximize', 'unmaximize'];
+    const [left, right, up, down] = keys;
+    for (const [current, ...targets] of [
+        [null, null, null, null, null],
+        ['floating', null, null, null, null],
+        ['maximized', null, null, null, null],
+        ['top', null, null, null, null],
+        ['bottom', null, null, null, null],
+        ['left', null, null, 'top-left', 'bottom-left'],
+        ['right', null, null, 'top-right', 'bottom-right'],
+        ['top-left', 'left', 'top-right', 'maximize', 'left'],
+        ['top-right', 'top-left', 'right', 'maximize', 'right'],
+        ['bottom-left', 'left', 'bottom-right', 'left', null],
+        ['bottom-right', 'bottom-left', 'right', 'right', null],
+        ['unknown', null, null, null, null],
+    ]) {
+        keys.forEach((key, index) => assert.equal(keyboardTileStep(current, key), targets[index], `${current} + ${key}`));
+    }
+    for (const key of ['unknown', 'constructor', null])
+        assert.equal(keyboardTileStep('top-left', key), null);
+
+    const f = fixture(true, true);
+    const {window, feature, settings} = f;
+    const floating = copyRect(window.frame);
+    const press = (name, event) => bindings.get(name)(display, window, event);
+    const move = async (name, target) => {
+        press(name);
+        await settle();
+        flush();
+        await settle();
+        assert.equal(feature.getTile(window), target, `${name} lands at ${target}`);
+    };
+    await move(left, 'left');
+    assert.deepEqual(settings.usedTips, ['keyboard-quarters'], 'a successful keyboard half tile records the tip');
+    for (const key of keys) {
+        press(key, {get_flags: () => Clutter.EventFlags.FLAG_REPEATED});
+        assert.equal(feature.getTile(window), 'left', `${key} ignores repeat`);
+    }
+    for (const [key, target] of [[up, 'top-left'], [right, 'top-right'], [down, 'right'],
+        [down, 'bottom-right'], [down, null]])
+        await move(key, target);
+    assert.deepEqual(window.frame, floating);
+
+    await move(left, 'left');
+    // Delay the configure until the second press has already chosen its step.
+    const halfFrame = copyRect(window.frame);
+    const moveFrame = window.move_resize_frame;
+    window.move_resize_frame = () => {};
+    press(up);
+    assert.deepEqual(window.frame, halfFrame);
+    assert.equal(feature._windows.get(window).tile.side, 'top-left');
+    window.move_resize_frame = moveFrame;
+    press(up);
+    assert.equal(window.flags, Meta.MaximizeFlags.BOTH);
+    await settle();
+    await move(down, null);
+    assert.deepEqual(window.frame, floating, 'unmaximizing restores the full pre-tile frame');
+
+    await move(left, 'left');
+    window.move_resize_frame = () => {};
+    press(down);
+    window.move_resize_frame = moveFrame;
+    const state = feature._windows.get(window);
+    assert(state.changing);
+    assert.equal(state.tile.side, 'bottom-left');
+    assert.deepEqual(window.frame, halfFrame);
+    assert.equal(feature.untile(window), false, 'ordinary untile still requires the tile frame');
+    await move(down, null);
+    assert.deepEqual(window.frame, floating, 'a second Down restores floating before the quarter configures');
+    assert.equal(state.changing, false);
+
+    window.nativeRestore = copyRect(floating);
+    window.flags = Meta.MaximizeFlags.VERTICAL;
+    window.frame = tileRect(area, 'left');
+    window.emit('notify::maximized-vertically');
+    assert.equal(feature.getTile(window), 'left', 'a stock half counts as a left half');
+    feature._resize.realRestore = true;
+    press(up);
+    assert.equal(feature._windows.get(window).tile, null, 'the native restore configure is pending');
+    press(up);
+    assert.equal(window.flags, Meta.MaximizeFlags.BOTH, 'a second Up uses the requested quarter before native unmaximize finishes');
+    await settle();
+    feature._resize.realRestore = false;
+    await move(down, null);
+    assert.deepEqual(window.frame, floating);
+
+    settings.usedTips = [];
+    press(up);
+    assert.equal(window.flags, Meta.MaximizeFlags.BOTH, 'floating maximizes via the stock action');
+    assert.deepEqual(settings.usedTips, [], 'stock maximize and untile do not record the tip');
+    await move(down, null);
+    window.maximizable = false;
+    press(up);
+    assert.equal(window.flags, 0, 'the stock fallback checks can_maximize');
+
+    await move(left, 'left');
+    settings.quarters = false;
+    await move(down, null);
+    assert.deepEqual(window.frame, floating, 'Down restores a half with quarters off');
+
+    settings.quarters = true;
+    await move(left, 'left');
+    window.resizeable = false;
+    window.maximizable = true;
+    press(up);
+    assert.equal(window.flags, Meta.MaximizeFlags.BOTH, 'quarter-ineligible windows still get stock maximize');
+    stop(f);
 }
 
 async function testDesktopHalfOverview() {
@@ -2752,6 +2867,7 @@ async function testSplitDeskSwitch() {
 
 async function run() {
     await testTilingSettings();
+    await testKeyboardQuarters();
     await testDesktopHalfOverview();
     await testWindowFillets();
     // Existing corner behavior, including boundary misses and unchanged side/top centers.
@@ -3135,12 +3251,15 @@ async function run() {
     assert.equal(wm._allowedKeybindings['toggle-tiled-left'], 3, 'tiling bindings include Overview mode');
     bindings.get('toggle-tiled-left')(display, null);
     bindings.get('unmaximize')(display, null);
+    assert.equal(wm._allowedKeybindings.maximize, 1, 'maximize is enabled in normal mode only');
+    bindings.get('maximize')(display, null);
     assert.deepEqual(input.map(item => item.target), ['left', undefined], 'bindings route before querying the desktop focus');
     assert(input.every(item => item.owner === bindingTiling));
     const savedShortcut = bindings.get('toggle-tiled-left');
     overview.emit('hidden');
     assert.equal(bindings.size, 0, 'desktop Mutter bindings return with the divider off');
     assert.equal(wm._allowedKeybindings['toggle-tiled-left'], 4, 'the original allowed mode is restored');
+    assert(!Object.hasOwn(wm._allowedKeybindings, 'maximize'), 'the original maximize mode is restored');
     stop(overviewBindings);
     savedShortcut(display, null);
     assert.equal(input.length, 2, 'a retained handler has no effect after disable');
@@ -3315,10 +3434,12 @@ async function run() {
     f.settings.divider = true;
     f.settings.emit('changed::window-tiling-divider');
     await settleDividers();
+    f.settings.quarters = false;
     bindings.get('unmaximize')(display, right);
     await settleDividers();
     assert.deepEqual(right.frame, floatRight, 'unmaximize restores the original frame at a custom split');
     assert.equal(feature._dividers.size, 0);
+    f.settings.quarters = true;
     await feature.tile(right, 'right');
     await settleDividers();
     divider = feature._dividers.get(0);

@@ -38,6 +38,7 @@ import {isHiddenPlayerWindow, WindowParentWatch} from '../lib/hiddenWindows.js';
 import {halfPackBounds, halfSessionRegion, halfSetupPosition, oppositeSide, snapAssistCandidates, snapZoneAt, snapZoneRects, visibleTiles} from '../lib/overviewSnap.js';
 import {SNAP_OUTLINE_TIME, SnapZoneLayer} from '../lib/overviewSnapLayer.js';
 import {addSoftShadow} from '../lib/softShadow.js';
+import {markUsed} from '../lib/tipsUsage.js';
 import {matches} from '../lib/windowResize.js';
 import {DesktopSnackbar} from './desktopSnackbar.js';
 import {WindowTilingFeature} from './windowTiling.js';
@@ -3160,7 +3161,7 @@ export class DesksOverview {
             this._clearHalfSession();
     }
 
-    _queueOverviewSnap(tiling, window, side, monitor, preview) {
+    _queueOverviewSnap(tiling, window, side, monitor, preview, {fromKeyboard = false} = {}) {
         if (this._half || this._snapAction)
             return false;
         const identity = tiling.getSnapMonitor(monitor);
@@ -3172,7 +3173,7 @@ export class DesksOverview {
         }
         const workspace = global.workspace_manager.get_active_workspace();
         const {rect, split} = geometry;
-        const action = {tiling, window, side, monitor, workspace, identity, rect, split, preview};
+        const action = {tiling, window, side, monitor, workspace, identity, rect, split, preview, fromKeyboard};
         this._queueSnapAction(action);
         return action;
     }
@@ -3277,6 +3278,8 @@ export class DesksOverview {
         } catch (error) {
             logError(error);
         }
+        if (snapped && action.fromKeyboard)
+            markUsed(this._settings, 'keyboard-quarters');
         if (this._snapAction !== action)
             return;
         if (half && snapped && action.outline) {
@@ -3336,6 +3339,8 @@ export class DesksOverview {
             logError(error);
             return false;
         });
+        if (done && action.fromKeyboard)
+            markUsed(this._settings, 'keyboard-quarters');
         await hidden;
         if (!done && this._snapAction === action && this._enabled && tiling.getSnapMonitor(monitor) === identity)
             this._showSnapNotice(monitor, true);
@@ -3477,7 +3482,7 @@ export class DesksOverview {
         const focus = global.stage.key_focus;
         if (oppositeSide(target) && focus instanceof WindowPreview && !Main.overview._inWindowDrag &&
             this._canOverviewSnap(focus._workspace))
-            this._queueOverviewSnap(tiling, focus.metaWindow, target, focus._workspace.monitorIndex, focus);
+            this._queueOverviewSnap(tiling, focus.metaWindow, target, focus._workspace.monitorIndex, focus, {fromKeyboard: true});
     }
 
     _overviewSnapKey(event) {

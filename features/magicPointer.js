@@ -13,6 +13,7 @@ import {ASSISTANTS} from '../lib/assistants.js';
 import {EnergyEffect, prepareEnergy} from '../lib/energyEffect.js';
 import {ensureDesktopEntry} from '../lib/magicPointerDesktopEntry.js';
 import {placeInStatusArea} from '../lib/panelOrder.js';
+import {markUsed} from '../lib/tipsUsage.js';
 import {WiggleDetector} from '../lib/wiggleDetector.js';
 import {MagicPointerOverlay} from './magicPointerOverlay.js';
 
@@ -193,6 +194,14 @@ export class MagicPointerFeature {
             this._setActive(!this._active);
     }
 
+    openForTips() {
+        if (!this._enabled)
+            return false;
+        if (!this._active)
+            this._setActive(true);
+        return this._opening ?? this._active;
+    }
+
     _setActive(active) {
         const serial = this._activationSerial = (this._activationSerial ?? 0) + 1;
         this._active = active;
@@ -204,11 +213,18 @@ export class MagicPointerFeature {
         this._detector.reset();
         if (active) {
             this._extension._features.get('cursor-shake')?.stop();
-            this._overlay.open().then(opened => {
-                if (this._enabled && this._activationSerial === serial && !opened)
+            this._opening = this._overlay.open().then(opened => {
+                if (!this._enabled || this._activationSerial !== serial)
+                    return false;
+                this._opening = null;
+                if (opened)
+                    markUsed(this._settings, 'glint');
+                else
                     this._setActive(false);
+                return opened;
             });
         } else {
+            this._opening = null;
             if (this._overlay._root || this._overlay._cancellable)
                 this._overlay.close(false, this._enabled && !this._extension._shuttingDown);
             // A release inside the modal overlay does not pass through the stage listener.
@@ -219,6 +235,7 @@ export class MagicPointerFeature {
     disable() {
         this._enabled = false;
         this._active = false;
+        this._opening = null;
         this._desktopEntryCancellable.cancel();
         this._desktopEntryCancellable = null;
         if (this._desktopEntryId)

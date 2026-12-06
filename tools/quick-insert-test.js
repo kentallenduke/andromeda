@@ -3,6 +3,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {fold} from '../lib/quickInsertSources.js';
+import {markUsed} from '../lib/tipsUsage.js';
 
 let checks = 0;
 function assert(condition, message) {
@@ -172,7 +173,7 @@ const source = new TextDecoder().decode(bytes).replace(/^import[\s\S]*?;\n/gm, '
 const display = {focus_window: null};
 let dictationEnabled = false, dictationShortcut = 'Super+D', beforeCaret = '';
 const captured = [], started = [];
-const dependencies = {Atk, Clutter, St, Main, GLib, Gio, bindCardScrollbar, fold, global: {stage, display},
+const dependencies = {Atk, Clutter, St, Main, GLib, Gio, bindCardScrollbar, fold, markUsed, global: {stage, display},
     PopupMenu: {PopupMenu: Menu, PopupMenuManager: Manager, PopupImageMenuItem: Signals},
     Shell: {ActionMode: {POPUP: 1}}, INSERT_PROVIDERS: providers, Pango: {EllipsizeMode: {END: 1}},
     warmSearchProviders() {}, addSoftShadow(actor, params) { actor.shadow = params; }, addDeviceHairline() {},
@@ -190,11 +191,13 @@ const dependencies = {Atk, Clutter, St, Main, GLib, Gio, bindCardScrollbar, fold
         started.push(context);
     }};
 const Feature = new Function(...Object.keys(dependencies), source)(...Object.values(dependencies));
-const feature = new Feature({}, {});
+let usedTips = [];
+const feature = new Feature({}, {get_strv: () => usedTips, set_strv: (_key, value) => { usedTips = value; }});
 Object.assign(feature, {_enabled: true, _sourceCache: {providers: new Map(providers), recents: [], checkRecents() {}},
     _scale: () => 1, _place: () => ({}), _animate: () => false, _data: async () => null,
     _updateResults() {}, _startSearch() {}, _refreshLocalSource() {}, _stateLoaded: Promise.resolve()});
 feature.open();
+assert(usedTips.join() === 'drop-in', 'opening Drop-in records its tip');
 assert(feature._tooltip.accessibleStates.has(Atk.StateType.HORIZONTAL), 'hidden tooltip has a persistent accessible state');
 const root = feature._root, menu = feature._moreMenu, button = feature._moreButton;
 assert(menu.box.shadow.radius === 28, 'More uses the rounded popup shadow');

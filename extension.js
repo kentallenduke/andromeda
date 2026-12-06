@@ -165,6 +165,8 @@ const FEATURES = [
     ['bold-text', ['boldText.js', 'BoldTextFeature'], ['user', 'unlock-dialog']],
     ['notification-swipe', ['notificationSwipe.js', 'NotificationSwipeFeature'], ['user']],
     ['burn-in-shift', ['pixelShift.js', 'PixelShiftFeature'], ['user']],
+    ['tips', ['tips.js', 'TipsFeature'], ['user']],
+    ['nudges', ['nudges.js', 'NudgesFeature'], ['user']],
 ];
 const featureModules = new Map();
 
@@ -579,7 +581,7 @@ export default class Andromeda extends Extension {
     _featureKey(name) {
         return ['login-screen', 'desktop', 'window-menu', 'focus', 'alert-sounds', 'sound-theme', 'dark-theme',
             'keep-display-on', 'session-restore', 'eject-help', 'app-uninstall', 'redundant-apps', 'updater',
-            'screen-keyboard', 'hot-corners', 'desk-label'].includes(name) ? null
+            'screen-keyboard', 'hot-corners', 'desk-label', 'tips', 'nudges'].includes(name) ? null
             : name === 'screen-capture' ? 'screen-capture-redesign'
             : name === 'window-tiling' ? 'window-tiling-quarters'
             : name === 'wallpaper-parallax' ? 'wallpaper-parallax'

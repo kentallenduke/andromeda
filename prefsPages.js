@@ -16,9 +16,11 @@ import {ICON_SHAPES, iconShapeOutline} from './lib/iconShapeGeometry.js';
 import {readDisplayEdids} from './lib/oledDetect.js';
 import {visionCommand, visionRowSubtitle, visionStatusFile} from './lib/magicPointerVision.js';
 import {run as uninstall} from './lib/uninstall.js';
+import {createUninstallProgress} from './lib/uninstallProgress.js';
 import {CONNECT_BUS_NAME, CONNECT_OBJECT_PATH, CONNECT_INTERFACE, PhoneDevices} from './lib/phoneDevices.js';
 import {quickShareWifiOnlyNotice} from './lib/quickShare.js';
 import {GalaxyView} from './prefsGalaxy.js';
+import {ShortcutPreferences} from './prefsShortcuts.js';
 import {io} from './lib/appColors.js';
 import {formatMinute, scheduleSubtitle, wallpaperSubtitle, changeSubtitle,
     wallpaperScheduleFile, loadWallpaperSchedule} from './lib/darkThemeSchedule.js';
@@ -69,8 +71,8 @@ export class PreferencesPages {
         this._checks = runChecks({shellVersion: Config.PACKAGE_VERSION, checkGdm: () => true,
             pretend: parsePretend(GLib.getenv('ANDROMEDA_PRETEND') ?? '')});
         return [this._createTopBarPage(settings), this._createAppearancePage(settings), this._createHomePage(settings),
-            this._createMagicPointerPage(settings), this._createPhonePage(settings), this._createLockPage(settings),
-            this._createHotCornersPage(settings)];
+            this._createMagicPointerPage(settings), this._createPhonePage(settings), this._createKeyboardPage(settings),
+            this._createLockPage(settings), this._createHotCornersPage(settings)];
     }
 
     // A feature's on/off switch; bindings are removed when their target is finalized.
@@ -173,13 +175,14 @@ export class PreferencesPages {
         return row;
     }
 
-    _shortcut(settings, key, title) {
-        const row = new Adw.EntryRow({title, text: settings.get_strv(key).join(', ')});
-        row.add_suffix(new Gtk.Image({icon_name: 'preferences-desktop-keyboard-shortcuts-symbolic'}));
-        row.connect('apply', () => settings.set_strv(key,
-            row.text.split(',').map(value => value.trim()).filter(Boolean)));
-        row.show_apply_button = true;
-        return row;
+    _shortcut(settings, key, title, name) {
+        this._shortcuts ??= new ShortcutPreferences(settings);
+        return this._shortcuts.createRow(key, title, name);
+    }
+
+    _createKeyboardPage(settings) {
+        this._shortcuts ??= new ShortcutPreferences(settings);
+        return this._shortcuts.createPage();
     }
 
     _createTopBarPage(settings) {
@@ -250,10 +253,10 @@ export class PreferencesPages {
         const rows = [
             this._expander(settings, 'clipboard-enabled', 'Clipboard history',
                 'Super+C opens recent copies at the pointer', [this._switch(settings, 'clipboard-show-icon', 'Show in top bar'),
-                    this._shortcut(settings, 'clipboard-shortcut', 'Clipboard shortcut')]),
+                    this._shortcut(settings, 'clipboard-shortcut', 'Clipboard shortcut', 'clipboard-shortcut')]),
             this._expander(settings, 'quick-insert-enabled', 'Drop-in',
                 'Super+Q inserts emoji, symbols, clipboard items, files and more',
-                [this._shortcut(settings, 'quick-insert-shortcut', 'Drop-in shortcuts')]),
+                [this._shortcut(settings, 'quick-insert-shortcut', 'Drop-in shortcuts', 'drop-in-shortcuts')]),
             this._expander(settings, 'tote-enabled', 'Stash',
                 'Recent screenshots, screen recordings and downloads, plus pinned files', stashRows),
         ];
@@ -263,8 +266,7 @@ export class PreferencesPages {
     _createDictationGroup(settings) {
         const enabled = this._switch(settings, 'rambler-enabled', 'Use Dictation',
             'Hold the shortcut to speak into the focused field');
-        const shortcut = this._shortcut(settings, 'rambler-shortcut', 'Dictation shortcut');
-        shortcut.name = 'dictation-shortcut';
+        const shortcut = this._shortcut(settings, 'rambler-shortcut', 'Dictation shortcut', 'dictation-shortcut');
         const status = new Adw.ActionRow({visible: false});
         const retry = new Gtk.Button({label: 'Retry', visible: false, valign: Gtk.Align.CENTER});
         status.add_suffix(retry);
@@ -355,6 +357,8 @@ export class PreferencesPages {
             this._switch(settings, 'drawer-dictionary', 'Dictionary in search',
                 'Shows definitions from a built-in dictionary. Nothing is sent online.'),
             this._switch(settings, 'drawer-show-recent', 'Show recent apps'),
+            this._switch(settings, 'tips-nudges', 'Show tips while I work',
+                'Short hints when a shortcut could help'),
         ]));
         const restoreRow = this._choice(settings, 'session-restore-mode', 'Restore apps on sign-in',
             'Reopens apps on the same desks and puts their windows back',
@@ -469,7 +473,7 @@ export class PreferencesPages {
         reset.connect('clicked', () => {
             const dialog = new Adw.AlertDialog({heading: 'Reset to the default layout?',
                 body: 'Apps, app folders and widgets you added are removed and the default home screen comes back. ' +
-                    'Files in your Desktop folder are not deleted.'});
+                    'App shortcuts you added go to the Trash; other files in your Desktop folder are not deleted.'});
             dialog.add_response('cancel', 'Cancel');
             dialog.add_response('reset', 'Reset');
             dialog.default_response = dialog.close_response = 'cancel';
@@ -862,6 +866,8 @@ export class PreferencesPages {
 
     destroy() {
         this.closeAboutSubpage();
+        this._shortcuts?.destroy();
+        this._shortcuts = null;
         this._dictationCleanup?.();
         this._dictationCleanup = null;
         this._darkThemeCleanup?.();
@@ -961,17 +967,7 @@ export class PreferencesPages {
             scale.set_value(settings.get_int('magic-pointer-sensitivity')));
         sensitivity.connect('destroy', () => settings.disconnect(sensitivityId));
         sensitivity.add_suffix(scale);
-        const shortcut = new Adw.EntryRow({title: 'Keyboard shortcut',
-            text: settings.get_strv('magic-pointer-shortcut')[0] ?? '', show_apply_button: true});
-        shortcut.connect('apply', () => {
-            const text = shortcut.text.trim();
-            const [valid] = Gtk.accelerator_parse(text);
-            if (!text || valid)
-                settings.set_strv('magic-pointer-shortcut', text ? [text] : []);
-        });
-        const shortcutId = settings.connect('changed::magic-pointer-shortcut', () =>
-            shortcut.text = settings.get_strv('magic-pointer-shortcut')[0] ?? '');
-        shortcut.connect('destroy', () => settings.disconnect(shortcutId));
+        const shortcut = this._shortcut(settings, 'magic-pointer-shortcut', 'Keyboard shortcut', 'glint-shortcut');
         const setup = new Adw.ActionRow({title: 'Run Glint setup again'});
         const runSetup = new Gtk.Button({label: 'Run again', valign: Gtk.Align.CENTER,
             sensitive: settings.get_string('setup-stage') === 'finished'});
@@ -1325,17 +1321,46 @@ export class PreferencesPages {
                 row.subtitle = 'Uninstalling, this can take a minute…';
                 group.sensitive = false;
                 this._uninstalling = true;
-                window.sensitive = false;
                 // Keep the preferences process alive until its cleanup has finished.
                 const closeId = window.connect('close-request', () => true);
+                const {dialog: progress, setProgress} = createUninstallProgress();
+                let windowAlive = true;
+                let doneTimeout = 0;
+                let finishWait;
+                const unrealizeId = window.connect('unrealize', () => {
+                    windowAlive = false;
+                    if (doneTimeout) {
+                        GLib.Source.remove(doneTimeout);
+                        doneTimeout = 0;
+                        finishWait();
+                    }
+                });
+                progress.present(window);
                 let result;
                 try {
-                    result = await uninstall({settings, path: this.path});
-                } catch (error) {
-                    result = {failures: [error.message]};
+                    result = await uninstall({settings, path: this.path, onProgress: (fraction, label) => {
+                        if (windowAlive)
+                            setProgress(fraction, label);
+                    }}).catch(error => ({failures: [error.message]}));
+                    if (windowAlive && !result.failures.length) {
+                        setProgress(1, 'Done');
+                        await new Promise(resolve => {
+                            finishWait = resolve;
+                            doneTimeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 600, () => {
+                                doneTimeout = 0;
+                                resolve();
+                                return GLib.SOURCE_REMOVE;
+                            });
+                        });
+                    }
+                } finally {
+                    window.disconnect(unrealizeId);
+                    window.disconnect(closeId);
+                    if (windowAlive)
+                        progress.force_close();
                 }
-                window.disconnect(closeId);
-                window.sensitive = true;
+                if (!windowAlive)
+                    return;
                 if (result.failures.length) {
                     this._uninstalling = false;
                     row.subtitle = subtitle;

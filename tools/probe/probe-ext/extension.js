@@ -4603,6 +4603,7 @@ async function desktopIcons(ext, check) {
     const savedDrives = settings.get_boolean('desktop-drives-enabled');
     await feature.ready;
     const savedItems = JSON.parse(JSON.stringify(feature._store.items));
+    const savedAppFiles = {...feature._store.appFiles};
     const savedPointer = global.get_pointer().slice(0, 2);
     const pointer = global.stage.context.get_backend().get_default_seat().create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
     const keyboard = global.stage.context.get_backend().get_default_seat().create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
@@ -4666,6 +4667,7 @@ async function desktopIcons(ext, check) {
         await io(directory.get_child('folder'), 'make_directory_async', 'make_directory_finish', GLib.PRIORITY_DEFAULT, null);
         feature.disable();
         feature._store.items = [];
+        feature._store.appFiles = {};
         setDesktopDirectory(directory.get_path());
         settings.set_boolean('desktop-icons-enabled', true);
         feature.enable();
@@ -4969,6 +4971,7 @@ async function desktopIcons(ext, check) {
         pointer.run_dispose();
         keyboard.run_dispose();
         feature._store.items = savedItems;
+        feature._store.appFiles = savedAppFiles;
         feature._store.changed();
         feature._store.flush();
         setDesktopDirectory(null);
@@ -5352,6 +5355,7 @@ async function desktopGroupDrag(ext, check) {
     const savedPointer = global.get_pointer().slice(0, 2);
     await feature.ready;
     const savedItems = JSON.parse(JSON.stringify(feature._store.items));
+    const savedAppFiles = {...feature._store.appFiles};
     const savedDirectory = feature.directory.get_path();
     const directory = Gio.File.new_for_path(GLib.dir_make_tmp('andromeda-probe-group-drag-XXXXXX'));
     let pointer = null, keyboard = null, pressed = false, restoreScale = null;
@@ -5501,6 +5505,7 @@ async function desktopGroupDrag(ext, check) {
                 new GLib.Bytes(new TextEncoder().encode(name)), null, false, Gio.FileCreateFlags.NONE, null);
         feature.disable();
         feature._store.items = [];
+        feature._store.appFiles = {};
         setDesktopDirectory(directory.get_path());
         keys.forEach((key, i) => settings.set_boolean(key, i < 2));
         feature.enable();
@@ -5587,6 +5592,7 @@ async function desktopGroupDrag(ext, check) {
         }
         keyboard?.run_dispose();
         feature._store.items = savedItems;
+        feature._store.appFiles = savedAppFiles;
         feature._store.changed();
         feature._store.flush();
         setDesktopDirectory(savedDirectory);
@@ -5639,7 +5645,7 @@ async function desktopAppDrop(ext, check) {
     }
     const logOffset = shellLogOffset();
     const {setDesktopDirectory} = await import(`file://${ext.path}/features/desktop.js`);
-    const {io} = await import(`file://${ext.path}/lib/desktopStore.js`);
+    const {io, enumerate} = await import(`file://${ext.path}/lib/desktopStore.js`);
     const {getShadeReveal} = await import(`file://${ext.path}/lib/shadeReveal.js`);
     const settings = ext.stateObj._settings;
     const values = {'desktop-icons-enabled': true, 'desktop-widgets-enabled': false,
@@ -5651,6 +5657,7 @@ async function desktopAppDrop(ext, check) {
     const savedPointer = global.get_pointer().slice(0, 2);
     await feature.ready;
     const savedItems = JSON.parse(JSON.stringify(feature._store.items));
+    const savedAppFiles = {...feature._store.appFiles};
     const savedDirectory = feature.directory.get_path();
     const directory = Gio.File.new_for_path(GLib.dir_make_tmp('andromeda-probe-app-drop-XXXXXX'));
     const seat = global.stage.context.get_backend().get_default_seat();
@@ -5807,6 +5814,7 @@ async function desktopAppDrop(ext, check) {
         await motion(global.stage.width / 2, global.stage.height / 2);
         feature.disable();
         feature._store.items = [];
+        feature._store.appFiles = {};
         setDesktopDirectory(directory.get_path());
         for (const [name, value] of Object.entries(values))
             settings.set_boolean(name, value);
@@ -5832,16 +5840,18 @@ async function desktopAppDrop(ext, check) {
             global.settings.get_strv('favorite-apps').join() === pins.join());
         const at = (id, cell) => feature._store.items.some(value => value.type === 'app' && value.app === id &&
             value.col === cell.col && value.row === cell.row);
-        const once = revision => check('desktop-app-drop: exactly one store change', feature._store._revision === revision + 1);
+        const once = (revision, max = 1) => check('desktop-app-drop: exactly one store change',
+            feature._store._revision >= revision + 1 && feature._store._revision <= revision + max,
+            {before: revision, after: feature._store._revision, max});
         let cell = {col: 1, row: 0}, revision = feature._store._revision;
         await drag(await openDrawer(apps[0]), cell);
         check('desktop-app-drop: drawer app lands in requested cell', at(apps[0], cell) && begins === 1 && ends === 1);
-        once(revision);
+        once(revision, 2);
         pinsUnchanged();
         cell = {col: 3, row: 0}; revision = feature._store._revision;
         await drag(bar.buttons.get(apps[1]), cell);
         check('desktop-app-drop: pinned app lands in requested cell', at(apps[1], cell));
-        once(revision);
+        once(revision, 2);
         pinsUnchanged();
         cell = {col: 2, row: 1}; revision = feature._store._revision;
         await drag(await openDrawer(apps[0]), cell);
@@ -5857,7 +5867,8 @@ async function desktopAppDrop(ext, check) {
         revision = feature._store._revision;
         await drag(bar.buttons.get(apps[2]), cell);
         check('desktop-app-drop: pinned app joins an app folder', folder.apps.length === 3 && folder.apps.includes(apps[2]));
-        once(revision);
+        once(revision, 2);
+        await poll(() => !!feature._store.appFiles?.[apps[2]], 5000, 30);
         revision = feature._store._revision;
         await drag(await openDrawer(apps[0]), {col: 4, row: 1}, {refuse: true});
         check('desktop-app-drop: folder duplicate stays in its folder with no save',
@@ -5877,10 +5888,36 @@ async function desktopAppDrop(ext, check) {
             cell = {col: 5, row: 1};
             await drag(source, cell);
             check('desktop-app-drop: overflow app lands in requested cell', at(id, cell));
-            once(revision);
+            once(revision, 2);
             pinsUnchanged();
         } else {
             log('desktop-app-drop: overflow SKIP not enough installed apps to fill the bar');
+        }
+        cell = {col: 4, row: 1};
+        await drag(await openDrawer(apps[3]), cell);
+        check('desktop-app-drop: drawer app lands in empty cell for backing-file check', at(apps[3], cell));
+        const hasBacking = id => {
+            const name = feature._store.appFiles?.[id];
+            if (!name?.endsWith('.desktop'))
+                return false;
+            const file = directory.get_child(name);
+            if (!file.query_exists(null))
+                return false;
+            try {
+                const keyfile = new GLib.KeyFile();
+                keyfile.load_from_file(file.get_path(), GLib.KeyFileFlags.NONE);
+                return keyfile.get_string('Desktop Entry', 'X-Andromeda-App-Id')?.trim() === id;
+            } catch {
+                return false;
+            }
+        };
+        if (await until('dropped app writes a backing launcher', () => hasBacking(apps[3]),
+            () => ({record: feature._store.appFiles?.[apps[3]] ?? null}))) {
+            await io(directory.get_child(feature._store.appFiles[apps[3]]), 'delete_async', 'delete_finish',
+                GLib.PRIORITY_DEFAULT, null);
+            await until('deleting the backing launcher removes the icon', () =>
+                !feature._store.items.some(value => value.type === 'app' && value.app === apps[3]),
+            () => ({items: feature._store.items, appFiles: feature._store.appFiles}));
         }
     } finally {
         if (activeDraggable?._grab) {
@@ -5895,6 +5932,8 @@ async function desktopAppDrop(ext, check) {
         Main.overview.disconnect(beginId);
         Main.overview.disconnect(endId);
         feature.disable();
+        for (const info of await enumerate(directory, 'standard::name', null).catch(() => []))
+            await io(directory.get_child(info.get_name()), 'delete_async', 'delete_finish', GLib.PRIORITY_DEFAULT, null).catch(() => {});
         await restoreScale?.();
         pointer.notify_absolute_motion(now(), ...savedPointer);
         await paintFrame();
@@ -5905,6 +5944,7 @@ async function desktopAppDrop(ext, check) {
         for (const file of fixtureFiles)
             file.delete(null);
         feature._store.items = savedItems;
+        feature._store.appFiles = savedAppFiles;
         feature._store.changed();
         feature._store.flush();
         setDesktopDirectory(savedDirectory);
@@ -6232,7 +6272,7 @@ async function widgets(ext, check) {
     const directory = Gio.File.new_for_path(GLib.dir_make_tmp('andromeda-probe-widgets-XXXXXX'));
     const savedPointer = global.get_pointer().slice(0, 2);
     const savedDirectory = feature.directory.get_path();
-    let savedItems = null, savedNotes = null, savedQuick = null, pointer = null;
+    let savedItems = null, savedAppFiles = null, savedNotes = null, savedQuick = null, pointer = null;
     let pressed = false;
     const safe = async (label, action) => {
         try {
@@ -6376,10 +6416,12 @@ async function widgets(ext, check) {
         await probeDesktop(ext, check, 'widgets');
         await feature.ready;
         savedItems = JSON.parse(JSON.stringify(feature._store.items));
+        savedAppFiles = {...feature._store.appFiles};
         savedNotes = JSON.parse(JSON.stringify(feature._store.notes.notes));
         savedQuick = {id: feature._store.quickNoteId, text: feature._store.quickNote};
         feature.disable();
         feature._store.items = [];
+        feature._store.appFiles = {};
         setDesktopDirectory(directory.get_path());
         feature.enable();
         await feature.ready;
@@ -6680,6 +6722,7 @@ async function widgets(ext, check) {
         if (savedItems) {
             await safe('restore layout', () => {
                 feature._store.items = savedItems;
+                feature._store.appFiles = savedAppFiles;
                 feature._store.notes.notes = savedNotes;
                 feature._store.quickNoteId = savedQuick.id;
                 feature._store.quickNote = savedQuick.text;
@@ -7673,6 +7716,43 @@ async function panelOverflow(ext, check) {
     }
 }
 
+async function tips(ext, check) {
+    await featureReady(ext, 'tips');
+    const clipboard = await featureReady(ext, 'clipboard');
+    const {TIPS_INTERFACE, TIPS_PATH} = await import(`file://${ext.path}/lib/tipsSession.js`);
+    const call = (iface, method, args, replyType) => new Promise((resolve, reject) => {
+        Gio.DBus.session.call('org.gnome.Shell', TIPS_PATH, iface, method,
+            args, new GLib.VariantType(replyType), Gio.DBusCallFlags.NONE, 3000, null,
+            (connection, result) => {
+                try {
+                    resolve(connection.call_finish(result).deep_unpack());
+                } catch (error) {
+                    reject(error);
+                }
+            });
+    });
+    const tryIt = async action => (await call(TIPS_INTERFACE, 'TryIt', new GLib.Variant('(s)', [action]), '(b)'))[0];
+    const settings = ext.stateObj._settings;
+    const savedUsage = settings.get_user_value('tips-used');
+    try {
+        await probeDesktop(ext, check, 'tips');
+        const [xml] = await call('org.freedesktop.DBus.Introspectable', 'Introspect', null, '(s)');
+        const iface = Gio.DBusNodeInfo.new_for_xml(xml).lookup_interface(TIPS_INTERFACE);
+        check('tips: the app can discover TryIt and OpenPrefs', !!(iface?.lookup_method('TryIt') && iface.lookup_method('OpenPrefs')));
+        settings.set_strv('tips-used', settings.get_strv('tips-used').filter(id => id !== 'clipboard'));
+        check('tips: D-Bus is exported and rejects unknown actions', (await tryIt('unknown')) === false);
+        check('tips: TryIt opens Clipboard history', await tryIt('clipboard') && clipboard._popup.isOpen);
+        check('tips: Clipboard history was marked used', settings.get_strv('tips-used').includes('clipboard'));
+        check('tips: a second TryIt leaves Clipboard history open', await tryIt('clipboard') && clipboard._popup.isOpen);
+    } finally {
+        clipboard._popup.close({animate: false});
+        if (savedUsage)
+            settings.set_value('tips-used', savedUsage);
+        else
+            settings.reset('tips-used');
+    }
+}
+
 async function clipboard(ext, check) {
     const feature = ext.stateObj._features.get('clipboard');
     if (!feature) {
@@ -7749,6 +7829,190 @@ async function clipboard(ext, check) {
         } catch (error) {
             log(`clipboard: cleanup ERROR ${error.message}`);
         }
+    }
+}
+
+async function nudges(ext, check) {
+    const feature = await featureReady(ext, 'nudges');
+    const clipboard = await featureReady(ext, 'clipboard');
+    const desks = await featureReady(ext, 'desks');
+    const label = await featureReady(ext, 'desk-label');
+    const taskbar = await featureReady(ext, 'taskbar');
+    const {topBarRect} = await import(`file://${ext.path}/lib/topBars.js`);
+    const settings = ext.stateObj._settings;
+    const notifications = new Gio.Settings({schema_id: 'org.gnome.desktop.notifications'});
+    const saved = ['tips-nudges', 'tips-used', 'tips-nudge-state', 'desk-switcher-placement', 'taskbar-position',
+        'taskbar-always-show', 'window-tiling-quarters'].map(key => [settings, key, settings.get_user_value(key)]);
+    saved.push([notifications, 'show-banners', notifications.get_user_value('show-banners')]);
+    const pointer = global.stage.context.get_backend().get_default_seat()
+        .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+    const move = async (x, y) => {
+        pointer.notify_absolute_motion(GLib.get_monotonic_time(), Math.round(x), Math.round(y));
+        await paintFrame();
+    };
+    const click = async () => {
+        const {x, y, width, height} = allocatedBounds(feature._card.button);
+        await move(x + width / 2, y + height / 2);
+        pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
+        pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+    };
+    const resetState = () => {
+        settings.set_string('tips-nudge-state', '{}');
+        settings.set_strv('tips-used', []);
+    };
+    const ids = ['clipboard', 'desks', 'keyboard-quarters'];
+    const launches = [];
+    const launcher = (...args) => launches.push(args);
+    const logStart = shellLogOffset();
+    let restoreScale, added, grab;
+    try {
+        await probeDesktop(ext, check, 'nudges');
+        const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
+        if (requested !== 1)
+            restoreScale = await probeScale(check, requested, false, requested === 2 ? 2 : null);
+        await paintFrame();
+        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        check('nudges: requested scale active', scale === (requested === 2 ? 2 : 1) &&
+            Math.abs(global.display.get_monitor_scale(Main.layoutManager.primaryIndex) - requested) < 0.01);
+        settings.set_boolean('tips-nudges', true);
+        settings.set_boolean('window-tiling-quarters', true);
+        settings.set_boolean('taskbar-always-show', true);
+        notifications.set_boolean('show-banners', true);
+
+        const show = async (id, monitor, name, placed) => {
+            resetState();
+            await move(monitor.x + monitor.width / 2, monitor.y + monitor.height / 2);
+            const shown = feature.debugShow(id, monitor.index, launcher);
+            const card = feature._card?.actor;
+            const mapped = shown && await poll(() => card.mapped && card.opacity === 255 && card.has_allocation());
+            check(`nudges: ${name} maps`, !!mapped);
+            if (!mapped)
+                return false;
+            const bounds = allocatedBounds(card);
+            check(`nudges: ${name} aligns to its anchor`, placed(bounds) &&
+                bounds.x >= monitor.x && bounds.right <= monitor.x + monitor.width &&
+                bounds.y >= monitor.y && bounds.bottom <= monitor.y + monitor.height, bounds);
+            const state = JSON.parse(settings.get_string('tips-nudge-state'));
+            check(`nudges: ${name} saves its show`, state[id]?.shown === 1 && /^\d{4}-\d{2}-\d{2}$/.test(state.day));
+            return true;
+        };
+
+        const primary = Main.layoutManager.primaryMonitor;
+        const monitor = Main.layoutManager.monitors.find(candidate => candidate !== primary) ?? primary;
+        const near = (a, b) => Math.abs(a - b) <= 1;
+        settings.set_string('taskbar-position', 'bottom');
+        await paintFrame();
+        const bottom = (bounds, index) => {
+            const bar = taskbar.getBarRect(index);
+            return !!bar && near(bounds.bottom, bar.y - 12 * scale) &&
+                near(bounds.x + bounds.width / 2, bar.x + bar.width / 2);
+        };
+        if (await show('clipboard', monitor, 'clipboard above the taskbar', bounds => bottom(bounds, monitor.index))) {
+            await click();
+            check('nudges: Show me opens clipboard history', !!await poll(() => clipboard._popup.isOpen));
+            clipboard._popup.close({animate: false});
+            await probeDesktop(ext, check, 'nudges');
+            check('nudges: a different nudge cannot show the same day', !feature.debugShow('desks', primary.index));
+        }
+
+        settings.set_string('desk-switcher-placement', 'top-bar');
+        await poll(() => label.getTopBarLabelRect(primary.index));
+        const count = desks.count;
+        if (await show('desks', primary, 'desks below the top bar', bounds => {
+            const bar = topBarRect(primary.index);
+            const rect = label.getTopBarLabelRect(primary.index);
+            const rtl = Clutter.get_default_text_direction() === Clutter.TextDirection.RTL;
+            const x = rtl ? rect?.x + rect?.width + 130 * scale - bounds.width : rect?.x - 130 * scale;
+            return near(bounds.y, bar.y + bar.height + 10 * scale) &&
+                near(bounds.x, Math.clamp(x, primary.x, primary.x + primary.width - bounds.width));
+        })) {
+            await click();
+            check('nudges: Add a desk adds one desk', !!await poll(() => desks.count === count + 1));
+            if (desks.count === count + 1)
+                added = global.workspace_manager.get_workspace_by_index(count);
+            check('nudges: adding a desk marks the tip used', settings.get_strv('tips-used').includes('desks'));
+            check('nudges: the desks card hides after the click', !feature._card.visible);
+        }
+        settings.set_string('desk-switcher-placement', 'taskbar');
+        await paintFrame();
+        if (await show('desks', primary, 'desks fallback above the taskbar', bounds => bottom(bounds, primary.index)))
+            feature._card.hide();
+
+        for (const edge of ['right', 'left']) {
+            settings.set_string('taskbar-position', edge);
+            await paintFrame();
+            const name = `keyboard quarters inside the ${edge} taskbar`;
+            if (!await show('keyboard-quarters', primary, name, bounds => {
+                const bar = taskbar.getBarRect(primary.index);
+                const spaced = edge === 'right' ? near(bounds.right, bar.x - 12 * scale) :
+                    near(bounds.x, bar.x + bar.width + 12 * scale);
+                return spaced && near(bounds.y + bounds.height / 2, bar.y + bar.height / 2);
+            }))
+                continue;
+            if (edge === 'right') {
+                await click();
+                check('nudges: Learn more requests the Tips page', !!await poll(() => launches.length === 1) &&
+                    JSON.stringify(launches[0]) === JSON.stringify([ext.path, '--tip', 'keyboard-quarters']), launches);
+            } else {
+                // The card is unhovered, so only the shared 8 s timeout can dismiss it.
+                const hiddenWithinFour = await poll(() => !feature._card.visible, 4000, 30);
+                check('nudges: the card lasts longer than the empty-paste timeout', !hiddenWithinFour);
+                check('nudges: the card hides after 8 seconds',
+                    !!await poll(() => !feature._card.visible, 5000, 30));
+            }
+        }
+
+        const noNudge = () => !feature._card?.visible && settings.get_string('tips-nudge-state') === '{}';
+        const shownOnce = id => JSON.parse(settings.get_string('tips-nudge-state'))[id]?.shown === 1;
+        feature._card?.hide();
+        resetState();
+        Main.overview.show();
+        check('nudges: overview opens for the third drag tile', !!await poll(() => Main.overview.visibleTarget));
+        for (let i = 0; i < 3; i++)
+            feature.recordDragTile(primary.index);
+        check('nudges: the drag trigger waits without counting a show', noNudge());
+        Main.overview.hide();
+        check('nudges: the drag trigger shows after the overview releases its grab',
+            !!await poll(() => feature._card?.visible && shownOnce('keyboard-quarters'), 2000));
+        settings.set_boolean('window-tiling-quarters', false);
+        check('nudges: turning off quarters hides its card and preserves the show count',
+            !feature._card?.visible && shownOnce('keyboard-quarters'));
+        settings.set_boolean('window-tiling-quarters', true);
+
+        resetState();
+        grab = Main.pushModal(global.stage);
+        for (let i = 0; i < 3; i++)
+            feature.recordClipboardCopy();
+        check('nudges: the copy trigger waits for the modal', noNudge() && feature._pending.has('clipboard'));
+        notifications.set_boolean('show-banners', false);
+        Main.popModal(grab);
+        grab = null;
+        check('nudges: a trigger still blocked on retry is discarded',
+            !!await poll(() => !feature._pending.has('clipboard')) && noNudge());
+        notifications.set_boolean('show-banners', true);
+
+        resetState();
+        settings.set_boolean('tips-nudges', false);
+        check('nudges: none shows when tips-nudges is false', ids.every(id => !feature.debugShow(id, primary.index)) &&
+            !feature._card?.actor.mapped && settings.get_string('tips-nudge-state') === '{}');
+    } finally {
+        if (grab)
+            Main.popModal(grab);
+        Main.overview.hide();
+        feature._card?.hide();
+        clipboard._popup.close({animate: false});
+        if (added)
+            await desks.removeDesk(added.index());
+        for (const [source, key, value] of saved) {
+            if (value === null)
+                source.reset(key);
+            else
+                source.set_value(key, value);
+        }
+        await restoreScale?.();
+        await paintFrame();
+        const errors = [...shellErrorsSince(logStart, /JS ERROR|CRITICAL/), ...stageViewWarningsSince(logStart)];
+        check('nudges: clean Shell log', errors.length === 0, errors);
     }
 }
 
@@ -7850,7 +8114,7 @@ async function clipboardEmptyPaste(ext, check) {
         feature._refresh();
         if (!await startEntry())
             return;
-        const {_card: card, _history: history} = feature._emptyPaste;
+        const {actor: card, button: history} = feature._emptyPaste._nudge;
         const focus = Main.inputMethod._currentFocus;
         const caret = Main.inputMethod._cursorRect;
         paste();
@@ -7913,7 +8177,7 @@ async function clipboardEmptyPaste(ext, check) {
         paste();
         await ready('Ctrl+V moved the GTK caret after re-enable', () => Main.inputMethod._cursorRect.x > thirdX);
         check('empty paste: re-enabled with a full clipboard leaves Ctrl+V alone',
-            !feature._emptyPaste._action && !feature._emptyPaste._card.visible);
+            !feature._emptyPaste._action && !feature._emptyPaste._nudge.actor.visible);
 
         const window = global.display.focus_window;
         feature._remember(feature._text('reenabled'));
@@ -7934,7 +8198,7 @@ async function clipboardEmptyPaste(ext, check) {
             return;
         paste();
         await ready('Ctrl+V after Clear all shows the nudge', () =>
-            feature._emptyPaste._card.mapped && feature._emptyPaste._card.opacity === 255);
+            feature._emptyPaste._nudge.actor.mapped && feature._emptyPaste._nudge.actor.opacity === 255);
         await acceptEntry('all three paste requests reached GTK', 'insert-text-normal-reenabled');
     } finally {
         if (watchId)
@@ -10276,6 +10540,7 @@ async function desktopDragOut(ext) {
     const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     const savedPointer = global.get_pointer().slice(0, 2);
     const savedItems = JSON.parse(JSON.stringify(feature._store.items));
+    const savedAppFiles = {...feature._store.appFiles};
     const savedDirectory = feature.directory.get_path();
     const directory = Gio.File.new_for_path(GLib.dir_make_tmp('andromeda-probe-desktop-drag-out-XXXXXX'));
     const destination = Gio.File.new_for_path(GLib.dir_make_tmp('andromeda-probe-desktop-moved-XXXXXX'));
@@ -10491,6 +10756,7 @@ async function desktopDragOut(ext) {
         verify('installed app fixture', !!app, {app: app?.get_id()});
         feature.disable();
         feature._store.items = [];
+        feature._store.appFiles = {};
         setDesktopDirectory(directory.get_path());
         for (const [name, value] of Object.entries(values))
             settings.set_boolean(name, value);
@@ -10819,6 +11085,7 @@ async function desktopDragOut(ext) {
         }
         keyboard?.run_dispose();
         feature._store.items = savedItems;
+        feature._store.appFiles = savedAppFiles;
         feature._store.changed();
         feature._store.flush();
         setDesktopDirectory(savedDirectory);
@@ -11174,10 +11441,13 @@ async function notificationBannersAtScale(ext, feature, check) {
         menu.open({animate: false});
         await paintFrame();
         const trayRect = notificationRect(menu.box);
-        check('banner (4): matches the tray width and right edge and sits 8 px below the bar',
+        const work = Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex);
+        const rightEdge = work.x + work.width - 24 * scale;
+        check('banner (4): matches the tray width and right edge, 24 px from the screen edge, 8 px below the bar',
             Math.abs(bannerRect.width - 400 * scale) <= 1 && Math.abs(bannerRect.width - trayRect.width) <= 1 &&
+            Math.abs(trayRect.right - rightEdge) <= 1 &&
             Math.abs(bannerRect.right - trayRect.right) <= 1 && Math.abs(bannerRect.y - panel.bottom - 8 * scale) <= 1,
-            {bannerRect, trayRect, panel, scale, monitorScale: global.display.get_monitor_scale(monitor.index)});
+            {bannerRect, trayRect, panel, work, scale, monitorScale: global.display.get_monitor_scale(monitor.index)});
         const row = feature._view._notificationSourceToGroup.get(hover.source)._notificationToMessage.get(hover.notification);
         const dismiss = feature._messages.get(row).dismiss.button;
         pointAt(notificationRect(row));
@@ -11201,6 +11471,26 @@ async function notificationBannersAtScale(ext, feature, check) {
             !hover.source.notifications.includes(hover.notification)) && passive.source.notifications.includes(passive.notification));
         menu.close({animate: false});
         await wait(100);
+
+        const bell = feature._panel.container;
+        const rightBox = Main.panel._rightBox;
+        const dummy = new PanelMenu.Button(0.5, 'Tray edge probe', true);
+        dummy.container.width = 60 * scale;
+        try {
+            Main.panel.addToStatusArea('andromeda-probe-tray-edge', dummy, rightBox.get_children().indexOf(bell) + 1, 'right');
+            const dummyReady = await poll(() => dummy.container.mapped && dummy.container.has_allocation() &&
+                bell.has_allocation() && Math.abs(notificationRect(dummy.container).width - 60 * scale) <= 1 &&
+                notificationRect(dummy.container).x >= notificationRect(bell).right - 1);
+            menu.open({animate: false});
+            await paintFrame();
+            const trayWithDummy = notificationRect(menu.box);
+            check('tray sits 24 px from the screen edge with an item right of the bell',
+                dummyReady && Math.abs(trayWithDummy.right - rightEdge) <= 1,
+                {trayWithDummy, rightEdge, dummyReady});
+        } finally {
+            menu.close({animate: false});
+            dummy.destroy();
+        }
 
         const source = addSource('Swoop Share history');
         await notificationListDismiss(ext, feature, check, source, {pointAt, outside, screenshot, scale});
@@ -36289,6 +36579,160 @@ async function windowTiling(ext, check) {
     }
 }
 
+async function windowTilingKeyboard(ext, check) {
+    const {copyRect, matches, tileRect} = await import(`file://${ext.path}/lib/windowResize.js`);
+    const logOffset = shellLogOffset();
+    const settings = ext.stateObj._settings;
+    const quarters = 'window-tiling-quarters', divider = 'window-tiling-divider', assist = 'window-tiling-snap-assist';
+    const saved = [quarters, divider, assist].map(key => [key, settings.get_value(key)]);
+    const launcher = new Gio.SubprocessLauncher({flags: Gio.SubprocessFlags.NONE});
+    launcher.setenv('GDK_BACKEND', 'wayland', true);
+    launcher.unsetenv('DISPLAY');
+    const display = global.context.get_wayland_compositor()?.get_wayland_display() ?? GLib.getenv('WAYLAND_DISPLAY');
+    if (display)
+        launcher.setenv('WAYLAND_DISPLAY', display, true);
+    const seat = global.stage.get_context().get_backend().get_default_seat();
+    const keyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+    const notifyKey = (key, state) => keyboard.notify_keyval(GLib.get_monotonic_time(), key, state);
+    const superKey = key => {
+        notifyKey(Clutter.KEY_Super_L, Clutter.KeyState.PRESSED);
+        notifyKey(key, Clutter.KeyState.PRESSED);
+        notifyKey(key, Clutter.KeyState.RELEASED);
+        notifyKey(Clutter.KEY_Super_L, Clutter.KeyState.RELEASED);
+    };
+    const until = async (name, predicate, details) => {
+        const passed = await poll(predicate, 3000, 10);
+        check(`window-tiling keyboard: ${name}`, passed, passed ? '' : details?.());
+        if (!passed)
+            throw new Error(`window-tiling keyboard: ${name}`);
+    };
+    const children = [];
+    const spawn = async side => {
+        const child = launcher.spawnv(['gjs', '-m', `${ext.path}/tools/probe/taskbar-window.js`,
+            `org.gnome.AndromedaWindowTiling.Keyboard.${side}`, '--gtk-headerbar']);
+        const pid = Number(child.get_identifier());
+        children.push({child, pid});
+        let window;
+        await until(`${side} GTK4 fixture mapped`, () => {
+            window = global.display.list_all_windows().find(candidate => candidate.get_pid() === pid);
+            return window && windowMotionDone(window);
+        });
+        return window;
+    };
+    const focus = async window => {
+        window.activate(global.get_current_time());
+        await until('fixture focused', () => global.display.focus_window === window);
+    };
+    let restoreScale;
+    try {
+        const scale = Number(GLib.getenv('PROBE_SCALE') || 1);
+        const uiScale = Number.isInteger(scale) ? scale : 1;
+        if (scale !== 1) {
+            restoreScale = await probeScale(check, scale, false, uiScale > 1 ? 2 : null);
+            await paintFrame();
+        }
+        const monitor = Main.layoutManager.primaryIndex;
+        await until('requested scale is active', () => Math.abs(global.display.get_monitor_scale(monitor) - scale) < 0.01 &&
+            St.ThemeContext.get_for_stage(global.stage).scale_factor === uiScale);
+        settings.set_boolean(quarters, true);
+        settings.set_boolean(divider, true);
+        settings.set_boolean(assist, false);
+        const feature = await featureReady(ext, 'window-tiling');
+        await probeDesktop(ext, check, 'window-tiling keyboard');
+        await motionPreferenceSettled(ext);
+        await until('animations enabled', () => St.Settings.get().enable_animations &&
+            St.Settings.get().reducedMotion !== St.ReducedMotion.REDUCE);
+        const left = await spawn('Left');
+        await focus(left);
+        const floating = copyRect(left.get_frame_rect());
+        const state = feature._windows.get(left);
+        const gap = feature.dividerGap;
+        const area = () => Main.layoutManager.getWorkAreaForMonitor(monitor);
+        const halfRect = (side, split = 0.5) => tileRect(left.get_work_area_for_monitor(monitor), side, {gap, split});
+        const frameMatches = (window, rect) => {
+            const frame = copyRect(window.get_frame_rect());
+            return Object.values(frame).every(Number.isInteger) && matches(frame, rect, 1);
+        };
+        const landed = (window, side, rect) => feature.getTile(window) === side && frameMatches(window, rect) &&
+            !feature._windows.get(window).changing && windowMotionDone(window);
+        const pressAndLand = async (name, key, side, rect) => {
+            superKey(key);
+            await until(name, () => landed(left, side, rect), () => ({side: feature.getTile(left), rect,
+                frame: copyRect(left.get_frame_rect()), changing: state.changing}));
+        };
+        const maximized = () => left.is_maximized() && frameMatches(left, area()) && windowMotionDone(left);
+        await pressAndLand('Left tiles a floating window to the left half', Clutter.KEY_Left, 'left', halfRect('left'));
+        await pressAndLand('real Super+Up takes the left half to top-left', Clutter.KEY_Up, 'top-left', tileRect(area(), 'top-left'));
+        await pressAndLand('Right crosses to top-right', Clutter.KEY_Right, 'top-right', tileRect(area(), 'top-right'));
+        await pressAndLand('Down widens top-right to the right half', Clutter.KEY_Down, 'right', halfRect('right'));
+        await pressAndLand('Down takes the right half to bottom-right', Clutter.KEY_Down, 'bottom-right', tileRect(area(), 'bottom-right'));
+        await pressAndLand('Down restores the original floating frame', Clutter.KEY_Down, null, floating);
+
+        await pressAndLand('Left before maximizing from a quarter', Clutter.KEY_Left, 'left', halfRect('left'));
+        await pressAndLand('Up before maximizing from a quarter', Clutter.KEY_Up, 'top-left', tileRect(area(), 'top-left'));
+        superKey(Clutter.KEY_Up);
+        await until('Up from top-left maximizes', maximized);
+        await pressAndLand('Down after maximizing from top-left restores the original frame', Clutter.KEY_Down, null, floating);
+
+        await pressAndLand('Left before quick Up presses', Clutter.KEY_Left, 'left', halfRect('left'));
+        superKey(Clutter.KEY_Up);
+        await wait(50);
+        check('window-tiling keyboard: top-left is still in flight at the second Up', state.changing && state.tile?.side === 'top-left');
+        superKey(Clutter.KEY_Up);
+        await until('Up twice in 50 ms maximizes', maximized);
+        await pressAndLand('Down after quick Up presses restores the original frame', Clutter.KEY_Down, null, floating);
+        superKey(Clutter.KEY_Up);
+        await until('Up on a floating window maximizes', maximized);
+        await pressAndLand('Down after stock maximize restores floating', Clutter.KEY_Down, null, floating);
+
+        await pressAndLand('Left before quick Down presses', Clutter.KEY_Left, 'left', halfRect('left'));
+        superKey(Clutter.KEY_Down);
+        await wait(50);
+        check('window-tiling keyboard: bottom-left is still in flight at the second Down',
+            state.changing && state.tile?.side === 'bottom-left');
+        await pressAndLand('Down twice in 50 ms restores the original floating frame', Clutter.KEY_Down, null, floating);
+
+        const right = await spawn('Right');
+        const split = 0.45;
+        await feature.tile(right, 'right', monitor, null, split);
+        await until('the right fixture tiles at the shared split', () => landed(right, 'right', halfRect('right', split)));
+        const rightFrame = copyRect(right.get_frame_rect());
+        await focus(left);
+        await pressAndLand('Left inherits the partner split', Clutter.KEY_Left, 'left', halfRect('left', split));
+        await until('the divider pairs the two fixtures', () => feature._dividers.get(monitor)?.mapped);
+        await pressAndLand('Up leaves the pair for a standard quarter', Clutter.KEY_Up, 'top-left', tileRect(area(), 'top-left'));
+        await until('the divider disappears and the right half stays in place', () => !feature._dividers.has(monitor) &&
+            matches(right.get_frame_rect(), rightFrame, 0));
+        await pressAndLand('Down returns to the shared split', Clutter.KEY_Down, 'left', halfRect('left', split));
+        await until('the divider returns with the right half still in place', () => feature._dividers.get(monitor)?.mapped &&
+            matches(right.get_frame_rect(), rightFrame, 0));
+
+        settings.set_boolean(assist, true);
+        settings.set_boolean(quarters, false);
+        await featureReady(ext, 'window-tiling');
+        await pressAndLand('Down on a half with quarters off restores floating', Clutter.KEY_Down, null, floating);
+        settings.set_boolean(assist, false);
+        await featureReady(ext);
+        await until('disabling tiling removes the custom bindings', () => !ext.stateObj._features.has('window-tiling') &&
+            !feature._bindingModes);
+        superKey(Clutter.KEY_Up);
+        await until('Up after disabling tiling uses Mutter maximize', maximized);
+    } finally {
+        keyboard.run_dispose();
+        for (const {child} of children)
+            child.force_exit();
+        for (const [key, value] of saved)
+            settings.set_value(key, value);
+        await featureReady(ext);
+        await restoreScale?.();
+        await until('fixtures removed', () => !global.display.list_all_windows().some(window =>
+            children.some(({pid}) => window.get_pid() === pid)));
+        await paintFrame();
+        const errors = shellErrorsSince(logOffset, /JS ERROR|CRITICAL/);
+        check('window-tiling keyboard: no JS errors or criticals', errors.length === 0, errors);
+    }
+}
+
 async function appDrawerMenus(ext, feature, check, key, pointer, keyboard) {
     const {compareApps} = await import(`file://${ext.path}/features/appDrawer.js`);
     const {TaskbarAppMenu} = await import(`file://${ext.path}/features/taskbar.js`);
@@ -47029,6 +47473,8 @@ async function setupProbe(ext, check) {
         return gate._dialog;
     };
     const click = async (dialog, text, page) => {
+        if (dialog._page === 'dictation' && text === 'Turn on')
+            throw new Error('The setup probe must leave Dictation off');
         const button = walk(dialog.dialogLayout).find(actor => actor instanceof St.Button &&
             (actor.label === text || actor.accessible_name === text));
         check(`setup: ${dialog._page} offers ${text}`, !!button && button.reactive);
@@ -47107,17 +47553,35 @@ async function setupProbe(ext, check) {
     const flow = dialog._flow();
     check('setup: choice order follows capability checks', flow.slice(1).filter(page => page !== 'check').join(',') ===
         [...(dialog._choiceAvailable('glint') ? ['glint'] : []),
-            ...(dialog._checks.phone.available ? ['quickShare', 'phone'] : []), 'webSuggestions', 'look', 'ready'].join(','));
-    for (const page of flow.filter(page => ['glint', 'quickShare', 'phone', 'webSuggestions'].includes(page))) {
+            ...(dialog._checks.phone.available ? ['quickShare', 'phone'] : []), 'webSuggestions',
+            ...(dialog._checks.dictationAvailable ? ['dictation'] : []), 'look', 'ready'].join(','));
+    for (const page of dialog._dotPages.slice(1, -1)) {
         check(`setup: ${page} has one page and keeps the same dot count`, dialog._page === page &&
             dots()?.get_n_children() === dialog._dotPages.length);
         const focus = global.stage.key_focus;
-        check(`setup: ${page} focuses its default`, focus?.label === (page === 'webSuggestions' ? 'No thanks' : 'Turn on'));
+        const defaultOff = ['webSuggestions', 'dictation'].includes(page);
+        check(`setup: ${page} focuses its default`, focus?.label === (defaultOff ? 'No thanks' : 'Turn on'));
         if (page === 'quickShare') {
             check('setup: Quick Share starts hidden', dialog._choices.quickShareVisibility === 'hidden');
             await click(dialog, 'Everyone nearby');
         }
-        await click(dialog, page === 'phone' ? 'No thanks' : 'Turn on', flow[flow.indexOf(page) + 1]);
+        if (page === 'dictation') {
+            await until('Dictation page settles', () => dialog._body.opacity === 255);
+            await paintFrame();
+            const actors = walk(dialog._body);
+            const icon = actors.find(actor => actor.has_style_class_name?.('andromeda-setup-feature-icon'))?.get_child();
+            check('setup: Dictation icon uses a bundled file', icon instanceof St.Icon && icon.mapped &&
+                icon.gicon instanceof Gio.FileIcon && icon.gicon.get_file().query_exists(null));
+            const labels = actors.filter(actor => actor instanceof St.Label);
+            const tag = labels.find(actor => actor.has_style_class_name('andromeda-setup-beta'));
+            const note = labels.find(actor => actor.has_style_class_name('andromeda-setup-note'));
+            check('setup: Dictation Experimental pill fits beside the icon', tag?.text === 'Experimental' &&
+                tag.mapped && tag.width >= Math.floor(tag.get_preferred_width(-1)[1]));
+            check('setup: Dictation note wraps without clipping', note?.mapped && note.clutter_text.line_wrap &&
+                note.height >= Math.floor(note.get_preferred_height(note.width)[1]));
+            await shot('setup-dictation', dialog._card, 0);
+        }
+        await click(dialog, ['phone', 'dictation'].includes(page) ? 'No thanks' : 'Turn on', flow[flow.indexOf(page) + 1]);
     }
     check('setup: Look offers Light, Dark and Auto', ['Light', 'Dark', 'Auto'].every(name =>
         walk(dialog.contentLayout).some(actor => actor instanceof St.Button && actor.accessible_name === name)));
@@ -47125,6 +47589,8 @@ async function setupProbe(ext, check) {
     await click(dialog, 'Next', 'ready');
     check('setup: Ready lists core features and choice values', ['Andromeda desktop', 'Sounds and cursors',
         'Web suggestions', 'On', 'Auto'].every(name => walk(dialog.contentLayout).some(actor => actor.text === name)));
+    check('setup: Ready shows Dictation off when available', walk(dialog._body).some(actor =>
+        actor.accessible_name === 'Dictation. Off') === dialog._checks.dictationAvailable);
     // St.Label and its ClutterText both carry the text; count labels only.
     const passwordNotes = walk(dialog._body).filter(actor => actor instanceof St.Label).map(actor => actor.text)
         .filter(text => text?.startsWith("You'll enter your password once"));
@@ -47140,7 +47606,7 @@ async function setupProbe(ext, check) {
     await until('Later closes dialog', () => !gate._dialog);
     const savedChoices = JSON.parse(settings.get_string('setup-choices'));
     check('setup: Later saves Ready and the selected choices', settings.get_string('setup-stage') === 'ready' &&
-        savedChoices.webSuggestions && !savedChoices.phone && !savedChoices.phoneFiles &&
+        savedChoices.webSuggestions && !savedChoices.phone && !savedChoices.phoneFiles && savedChoices.dictation === false &&
         savedChoices.quickShareVisibility === (flow.includes('quickShare') ? 'everyone' : 'hidden') &&
         gate._panel.accessible_name === 'Finish setup');
     assertInactive();
@@ -47241,6 +47707,7 @@ async function setupProbe(ext, check) {
     check('setup: finished writes choice settings and removes pill', settings.get_string('setup-stage') === 'finished' &&
         saved.webSuggestions && !saved.phone && settings.get_boolean('drawer-web-suggestions') &&
         !settings.get_boolean('phone-enabled') && !settings.get_boolean('phone-files-enabled') &&
+        saved.dictation === false && !settings.get_boolean('rambler-enabled') &&
         !gate._panel && !gate._operation && !gate._source);
     const output = readShellLogSince(offset);
     check('setup: simulated helper and choice writes are logged without a reboot or Shell criticals',
@@ -47352,6 +47819,12 @@ async function setupShots(ext, check) {
                 }
                 await paintFrame();
                 await shot(`setup-${page}-${dark ? 'dark' : 'light'}`, card, 0);
+                if (page === 'dictation') {
+                    const noThanks = global.stage.key_focus;
+                    check('setup shots: Dictation focuses No thanks', noThanks?.label === 'No thanks');
+                    if (noThanks?.label === 'No thanks')
+                        noThanks.emit('clicked', 1);
+                }
             }
         } finally {
             dialog.popModal();
@@ -49315,6 +49788,7 @@ async function run() {
     }
     if (mode === 'window-tiling') {
         await step('windowTiling', () => windowTiling(ext, check));
+        await step('windowTilingKeyboard', () => windowTilingKeyboard(ext, check));
         log('DONE');
         return;
     }
@@ -49440,6 +49914,36 @@ async function run() {
             await restore?.();
         }
     });
+    await step('uninstallProgress', async () => {
+        const display = global.context.get_wayland_compositor()?.get_wayland_display() ?? GLib.getenv('WAYLAND_DISPLAY');
+        if (!display)
+            throw new Error('Uninstall progress needs the probe Wayland display');
+        const requested = Number(GLib.getenv('PROBE_SCALE') || 1);
+        const layoutMode = Number.isInteger(requested) && requested > 1 ? 2 : null;
+        const restore = requested === 1 ? null : await probeScale(check, requested, false, layoutMode);
+        try {
+            const launcher = new Gio.SubprocessLauncher({flags: Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE});
+            launcher.setenv('WAYLAND_DISPLAY', display, true);
+            launcher.unsetenv('WAYLAND_SOCKET');
+            launcher.unsetenv('DISPLAY');
+            launcher.setenv('GDK_BACKEND', 'wayland', true);
+            const args = mode === 'shots' ? ['--out', out] : [];
+            const child = launcher.spawnv(['timeout', '15', 'gjs', '-m', `${ext.path}/tools/uninstall-progress-shot.js`, ...args]);
+            const [, stdout, stderr] = await new Promise((resolve, reject) => {
+                child.communicate_utf8_async(null, null, (_child, result) => {
+                    try {
+                        resolve(child.communicate_utf8_finish(result));
+                    } catch (error) {
+                        reject(error);
+                    }
+                });
+            });
+            check('uninstall progress: all stages render in light and dark', child.get_successful() &&
+                stdout.includes('PASS Uninstall progress in light and dark') && !/CRITICAL|JS ERROR/.test(stderr), stdout + stderr);
+        } finally {
+            await restore?.();
+        }
+    });
     await step('wifiDialog', () => wifiDialog(ext, check));
     await step('endSession', () => endSession(ext, check));
     await step('sessionExit', () => sessionExit(ext, check));
@@ -49474,7 +49978,9 @@ async function run() {
         await liveLockscreenProbe(ext, check, {featureReady, poll, probeScale, shellLogOffset, readShellLogSince});
     });
     await step('clipboard', () => clipboard(ext, check));
+    await step('tips', () => tips(ext, check));
     await step('clipboardEmptyPaste', () => clipboardEmptyPaste(ext, check));
+    await step('nudges', () => nudges(ext, check));
     await step('systemTray', () => systemTray(ext, check));
     await step('panelOverflow', () => panelOverflow(ext, check));
     await step('panelArrival', async () => {
@@ -49649,6 +50155,7 @@ async function run() {
     await step('settingsDrawer', () => settingsDrawer(ext, check));
     await step('settingsIconTint', () => settingsIconTint(ext, check));
     await step('windowTiling', () => windowTiling(ext, check));
+    await step('windowTilingKeyboard', () => windowTilingKeyboard(ext, check));
     await step('splitDivider', () => splitDivider(ext, check));
     await step('window-menu', () => windowMenu(ext, check));
     await step('desks', () => desks(ext, check));

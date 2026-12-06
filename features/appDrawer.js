@@ -21,7 +21,8 @@ import {loadRemoteSearchProviders} from 'resource:///org/gnome/shell/ui/remoteSe
 
 import {appIcon, settingsIcon} from '../lib/appIconOverrides.js';
 import {stableTree} from '../lib/a11y.js';
-import {ensureAboutComputerDesktopEntry, ensureSettingsDesktopEntry} from '../lib/settingsDesktopEntry.js';
+import {ensureAboutComputerDesktopEntry, ensureSettingsDesktopEntry, ensureTipsDesktopEntry} from '../lib/settingsDesktopEntry.js';
+import {markUsed} from '../lib/tipsUsage.js';
 import {SETTINGS_INDEX} from '../lib/settingsIndex.js';
 import {hasNautilusPythonAsync} from '../lib/toteScripts.js';
 import {SYSTEM_TOGGLES} from '../lib/systemSettings.js';
@@ -690,6 +691,7 @@ export class AppDrawerFeature {
         this._windowsHiddenFromPick = false;
         this._desktopEntryCancellable = new Gio.Cancellable();
         Promise.all([ensureSettingsDesktopEntry(this._extension.path, this._desktopEntryCancellable),
+            ensureTipsDesktopEntry(this._extension.path, this._desktopEntryCancellable),
             ensureAboutComputerDesktopEntry(this._extension.path, this._desktopEntryCancellable)]).catch(error => {
             if (!error.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 console.warn(`Andromeda desktop entries: ${error.message}`);
@@ -2204,6 +2206,16 @@ export class AppDrawerFeature {
             this.close();
         else
             this.open(source);
+    }
+
+    openForTips() {
+        if (!this._enabled)
+            return false;
+        if (this.isOpen)
+            return true;
+        const monitor = global.display.get_current_monitor();
+        this.open(this._taskbar.getBarActor(monitor)?.launcher, monitor);
+        return this.isOpen;
     }
 
     syncStacking() {
@@ -4009,6 +4021,8 @@ export class AppDrawerFeature {
                         this._resultIcon(new St.Icon({icon_name: 'system-search-symbolic'})), '',
                         () => this._searchWeb(suggestion), true)));
             }
+            if (webRows.length > 1)
+                markUsed(this._settings, 'web-suggestions');
         } else if (!this._settings.get_boolean('drawer-web-suggestions-asked')) {
             webRows.push(reuse('web-prompt', engine.name, () => this._webSuggestionsPrompt()));
         }

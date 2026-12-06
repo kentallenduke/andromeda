@@ -339,3 +339,13 @@ no repeated tips; Drop-in never enables Dictation.
   - `dictationDropInClick`: same, but finish with a click on the pill.
   - `dictationDropInOutside`: start the same way, click outside the pill → nothing inserted, pill gone, modal popped.
   - Run through `tools/probe/select.sh` at s1, s1667, s2 and Large Text.
+
+## Rev 3 (2026-12-06): setup page and a What's New card
+User 2026-12-06: "add a What's New card for dictation, also, this should show up in the first install page". This
+lifts two items from Rev 2 G: "no setup card" and "no What's-new card" while Experimental.
+- First-run setup gets a Dictation choice page, default No thanks, that shows where the engine can install: spec 29
+  Rev 14.
+- Tips (spec 113) lists Dictation in What's new for 1.0 Beta 6 with a "See tip" button. The Dictation tip stays
+  visible while Dictation is off and links to its settings.
+- Everything else in G stands: no top-bar, Quick Settings or app-drawer mic, no caret tip, no repeated tips, and
+  Drop-in never turns Dictation on.

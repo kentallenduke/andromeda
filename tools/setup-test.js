@@ -1,20 +1,21 @@
 // Shell-free checks for the setup runner; invoked by lifecycle-test.js.
 import './motion-test-utils.js';
 import Cairo from 'cairo';
+import Gdk from 'gi://Gdk?version=4.0';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Pango from 'gi://Pango';
 import System from 'system';
 
 import {findChromiumBrowser} from '../lib/chromiumBrowser.js';
-import {hardRequirementsMet, parsePretend, runChecks} from '../lib/compatibility.js';
+import {hardRequirementsMet, parsePretend, RAMBLER_PYTHON, runChecks} from '../lib/compatibility.js';
 import {installBundledSoundTheme, selectSoundTheme} from '../setup/soundTheme.js';
 import {phoneConflict} from '../lib/phoneConflict.js';
 import {notificationSoundsAllowed} from '../lib/alertSounds.js';
 import {AnimationScale} from '../lib/animationScale.js';
 import {shouldDisableCursorShake} from '../lib/cursorShake.js';
 import {AdminHelperError, makeAdminArgv} from '../lib/adminHelper.js';
-import {ILLUSTRATIONS, SIZE} from '../setup/illustrations.js';
+import {DURATIONS, ILLUSTRATIONS, SIZE} from '../setup/illustrations.js';
 import {QR_SIZE, qrModule} from '../setup/kdeConnectQr.js';
 
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
@@ -26,7 +27,58 @@ function source(path) {
     return new TextDecoder().decode(root.resolve_relative_path(path).load_contents(null)[1]);
 }
 
+function checkDictationCompatibility(checkGdm) {
+    const temp = GLib.dir_make_tmp('andromeda-dictation-test-XXXXXX');
+    const archPath = `${temp}/arch`;
+    const pythonPath = `${temp}/python3`;
+    const versions = [RAMBLER_PYTHON, 'python3.14'];
+    const target = Gio.File.new_for_path(`${temp}/python-current`);
+    const options = {shellVersion: '51', checkGdm, archPath, findPython: () => GLib.find_program_in_path(pythonPath)};
+    try {
+        for (const version of versions) {
+            const path = `${temp}/${version}`;
+            GLib.file_set_contents(path, '');
+            assert(GLib.chmod(path, 0o700) === 0, 'test Python must be executable');
+        }
+        Gio.File.new_for_path(pythonPath).make_symbolic_link('python-current', null);
+        target.make_symbolic_link(RAMBLER_PYTHON, null);
+        GLib.file_set_contents(archPath, 'x86_64\n');
+        const supported = runChecks(options);
+        const hidden = runChecks({...options, pretend: parsePretend('no-dictation')});
+        assert(supported.dictationAvailable && !hidden.dictationAvailable &&
+            !supported.rows.some(({title}) => title === 'Dictation'),
+        'Dictation follows Python symlinks on x86_64, honors no-dictation and adds no Check row');
+        GLib.file_set_contents(archPath, 'aarch64\n');
+        assert(!runChecks(options).dictationAvailable, 'Dictation requires x86_64');
+        GLib.file_set_contents(archPath, 'x86_64\n');
+        target.delete(null);
+        assert(!runChecks(options).dictationAvailable, 'a broken Python symlink cannot enable Dictation');
+        target.make_symbolic_link(`${temp}/python3.14`, null);
+        assert(!runChecks(options).dictationAvailable, 'Dictation requires the Python version of the bundled wheels');
+        return [supported.dictationAvailable, hidden.dictationAvailable];
+    } finally {
+        for (const name of ['arch', 'python3', 'python-current', ...versions])
+            GLib.unlink(`${temp}/${name}`);
+        GLib.rmdir(temp);
+    }
+}
+
+function hasTone(pixbuf, [red, green, blue], [left, top, right, bottom] = [0, 0, SIZE - 1, SIZE - 1]) {
+    const pixels = pixbuf.get_pixels();
+    const stride = pixbuf.get_rowstride();
+    const channels = pixbuf.get_n_channels();
+    for (let y = top; y <= bottom; y++) {
+        for (let x = left; x <= right; x++) {
+            const offset = y * stride + x * channels;
+            if (pixels[offset] === red && pixels[offset + 1] === green && pixels[offset + 2] === blue)
+                return true;
+        }
+    }
+    return false;
+}
+
 function checkIllustrations() {
+    assert(DURATIONS.dictation === 6000 && ILLUSTRATIONS.dictation, 'Dictation has a six-second illustration cycle');
     assert(QR_SIZE === 29, 'KDE Connect QR is version 3');
     for (const [left, top] of [[0, 0], [QR_SIZE - 7, 0], [0, QR_SIZE - 7]]) {
         for (let y = 0; y < 7; y++) {
@@ -49,26 +101,73 @@ function checkIllustrations() {
     const eccM = [0x5412, 0x5125, 0x5e7c, 0x5b4b, 0x45f9, 0x40ce, 0x4f97, 0x4aa0];
     assert(format === copy && eccM.includes(format), 'both QR format words have ECC M and a valid mask');
 
+    const render = (draw, t, state, path = null) => {
+        const surface = new Cairo.ImageSurface(Cairo.Format.ARGB32, SIZE, SIZE);
+        const cr = new Cairo.Context(surface);
+        try {
+            draw(cr, SIZE, SIZE, t, state);
+            // GJS checks the Cairo context status and throws on error when getting the target.
+            cr.getTarget();
+            if (path)
+                surface.writeToPNG(path);
+        } finally {
+            cr.$dispose();
+        }
+        return surface;
+    };
+    const renderPixels = (draw, t, state) => Gdk.pixbuf_get_from_surface(render(draw, t, state), 0, 0, SIZE, SIZE);
+
     const temp = GLib.dir_make_tmp('setup-illustrations-XXXXXX');
-    const path = GLib.build_filenamev([temp, 'still.png']);
+    const path = GLib.build_filenamev([temp, 'frame.png']);
     try {
-        for (const draw of Object.values(ILLUSTRATIONS)) {
+        for (const [name, draw] of Object.entries(ILLUSTRATIONS)) {
+            const seconds = DURATIONS[name] / 1000;
             for (const dark of [false, true]) {
-                const surface = new Cairo.ImageSurface(Cairo.Format.ARGB32, SIZE, SIZE);
-                const cr = new Cairo.Context(surface);
-                try {
-                    draw(cr, SIZE, SIZE, null, {dark});
-                    surface.writeToPNG(path);
-                } finally {
-                    cr.$dispose();
+                render(draw, null, {dark}, path);
+                for (let frame = 0; frame <= seconds * 30; frame++)
+                    render(draw, frame / 30, {dark});
+
+                render(draw, seconds, {dark}, path);
+                const [, end] = GLib.file_get_contents(path);
+                render(draw, 2 * seconds, {dark}, path);
+                const [, next] = GLib.file_get_contents(path);
+                assert(end.length === next.length && end.every((byte, i) => byte === next[i]),
+                    `${name} must loop seamlessly in ${dark ? 'dark' : 'light'} mode`);
+                if (name === 'dictation') {
+                    render(draw, 0, {dark}, path);
+                    const [, first] = GLib.file_get_contents(path);
+                    assert(end.length === first.length && end.every((byte, i) => byte === first[i]),
+                        'Dictation wraps to the empty field and caret');
                 }
             }
+        }
+        for (const [dark, hi, mid] of [
+            [false, [185, 70, 70], [229, 139, 139]],
+            [true, [255, 194, 194], [202, 104, 104]],
+        ]) {
+            render(ILLUSTRATIONS.glint, 0, {dark, point: [150, 120]}, path);
+            // Use a red accent with known RGB values for the hi and mid tones.
+            const state = {dark, accent: [1, 0, 0]};
+            const mode = dark ? 'dark' : 'light';
+            for (const [point, region] of [
+                [[273, 120], [225, 100, 262, 145]],
+                [[150, 4], [182, 24, 205, 35]],
+                [[150, 289], [180, 254, 208, 282]],
+            ]) {
+                const frame = renderPixels(ILLUSTRATIONS.glint, 0, {...state, point});
+                assert(hasTone(frame, hi, region),
+                    `Glint's try-it sparkle must stay inside the tile at ${point} in ${mode} mode`);
+            }
+
+            const firstFrame = renderPixels(ILLUSTRATIONS.welcome, 0, state);
+            assert(!hasTone(firstFrame, mid) && !hasTone(firstFrame, hi),
+                `Welcome's galaxy must be hidden at t = 0 in ${mode} mode`);
         }
     } finally {
         GLib.unlink(path);
         GLib.rmdir(temp);
     }
-    print('Setup: illustration still frames and QR patterns PASS');
+    print('Setup: illustration stills, animation cycles, Welcome entrance, Glint try-it and QR patterns PASS');
 }
 
 function checkLabelLineHeights(prefix, css, js) {
@@ -183,10 +282,12 @@ export async function setupTests() {
         .replaceAll('-st-accent-fg-color', '#221133').replaceAll('-st-accent-color', '#eeccff'));
     assert(!themed.includes('andromeda-setup') && themed.includes('#eeccff'),
         'wallpaper recoloring must leave every setup control on the same native GNOME accent');
-    assert(JSON.stringify(parsePretend('requirements, ubuntu,ignored, atomic, no-gdm')) ===
-        JSON.stringify({requirements: true, distro: 'atomic', noGdm: true}), 'pretend flags must share one parser');
+    assert(JSON.stringify(parsePretend('requirements, ubuntu,ignored, atomic, no-gdm, no-dictation')) ===
+        JSON.stringify({requirements: true, distro: 'atomic', noGdm: true, noDictation: true}),
+    'pretend flags must share one parser');
     assert(parsePretend('no-gdm').noGdm && !parsePretend().noGdm, 'no-gdm must be opt-in');
     const checkGdm = () => true;
+    const [dictationAvailable, dictationHidden] = checkDictationCompatibility(checkGdm);
     const unsupported = runChecks({shellVersion: '52.1', checkGdm});
     assert(unsupported.blocked.gnome && !hardRequirementsMet(unsupported), 'unsupported shells must be blocked');
     const ubuntu = runChecks({shellVersion: '51.0', pretend: parsePretend('ubuntu'), checkGdm});
@@ -196,7 +297,7 @@ export async function setupTests() {
     assert(!atomic.loginAvailable && !atomic.bootAvailable && !atomic.packagesAvailable,
         'atomic systems must block system modifications');
     const defaults = {'magic-pointer-enabled': true, 'quick-share-enabled': true, 'phone-enabled': true,
-        'phone-files-enabled': true, 'drawer-web-suggestions': false, 'drawer-web-suggestions-asked': false};
+        'phone-files-enabled': true, 'drawer-web-suggestions': false, 'rambler-enabled': false, 'drawer-web-suggestions-asked': false};
     const settings = {settings_schema: {has_key: key => key in defaults},
         get_default_value: key => ({deep_unpack: () => defaults[key]})};
     const dialogSource = source('setup/setupDialog.js');
@@ -252,12 +353,24 @@ export async function setupTests() {
     }
     const choicesSource = dialogSource.slice(dialogSource.indexOf('const CHOICE_KEYS ='), dialogSource.indexOf('function column('))
         .replaceAll('export function', 'function');
-    const {defaultChoices, normalizeChoices, currentChoices, choiceSettings, OPT_PAGES, LOOKS} = new Function(
-        `${choicesSource}\nreturn {defaultChoices, normalizeChoices, currentChoices, choiceSettings, OPT_PAGES, LOOKS};`)();
+    const {defaultChoices, parseChoices, normalizeChoices, resumeSetupPage, currentChoices,
+        choiceSettings, OPT_PAGES, LOOKS, VISIBILITIES} = new Function('hardRequirementsMet', `${choicesSource}
+        return {defaultChoices, parseChoices, normalizeChoices, resumeSetupPage, currentChoices,
+            choiceSettings, OPT_PAGES, LOOKS, VISIBILITIES};`)(hardRequirementsMet);
+    for (const {icon} of Object.values(OPT_PAGES)) {
+        if (icon.startsWith('andromeda-')) {
+            const path = `icons/${icon}.svg`;
+            assert(root.resolve_relative_path(path).query_file_type(Gio.FileQueryInfoFlags.NONE, null) === Gio.FileType.REGULAR,
+                `setup option uses a bundled icon at ${path}`);
+        }
+    }
     const choices = defaultChoices();
     assert(JSON.stringify(choices) === JSON.stringify({glint: true, quickShare: true, quickShareVisibility: 'hidden',
-        phone: true, webSuggestions: false, look: 'auto', wifiDirect: true, installChromium: true, phoneFiles: true,
-        toteScripts: true}), 'Rev 8 defaults apply to all five choice pages');
+        phone: true, webSuggestions: false, dictation: false, look: 'auto', wifiDirect: true, installChromium: true,
+        phoneFiles: true, toteScripts: true}), 'first-run defaults apply to all choice pages');
+    assert(choiceSettings(choices)['rambler-enabled'] === false &&
+        choiceSettings({...choices, dictation: true})['rambler-enabled'] === true,
+    'Dictation writes the existing Rambler setting');
     assert(JSON.stringify(normalizeChoices('broken JSON')) === JSON.stringify(choices), 'invalid JSON uses defaults');
     const legacy = normalizeChoices('{"custom":true,"themed-icons":false,"loginScreen":false,"bootAnimation":false,' +
         '"magic-pointer-enabled":false,"quick-share-enabled":false,"drawer-web-suggestions":true,' +
@@ -266,15 +379,26 @@ export async function setupTests() {
         legacy.phone && legacy.phoneFiles && legacy.webSuggestions && legacy.toteScripts &&
         !('custom' in legacy) && !('themed-icons' in legacy) && !('loginScreen' in legacy) && !('bootAnimation' in legacy),
     'old saves keep feature decisions, ignore obsolete options and derive the extra work');
-    const saved = normalizeChoices({quickShare: true, quickShareVisibility: 'everyone', phone: false,
-        look: 'dark', wifiDirect: false, installChromium: false});
+    const legacySaved = parseChoices('{"quickShare":true,"quickShareVisibility":"everyone","phone":false,' +
+        '"look":"dark","wifiDirect":false,"installChromium":false}');
+    const saved = normalizeChoices(legacySaved);
     assert(saved.quickShareVisibility === 'everyone' && saved.look === 'dark' && !saved.phoneFiles &&
         !saved.wifiDirect && !saved.installChromium, 'new choices round trip with their derived state');
+    assert(saved.dictation === false, 'a saved setup from before Dictation defaults to No thanks');
+    const resumeChecks = {blocked: {}, dictationAvailable};
+    assert(resumeSetupPage(legacySaved, resumeChecks) === 'dictation' &&
+        resumeSetupPage({...legacySaved, dictation: 'false'}, resumeChecks) === 'dictation',
+    'a Ready save without a boolean Dictation choice resumes on Dictation when supported');
+    assert(resumeSetupPage(legacySaved, {...resumeChecks, dictationAvailable: dictationHidden}) === 'ready' &&
+        [true, false].every(dictation => resumeSetupPage({...legacySaved, dictation}, resumeChecks) === 'ready'),
+    'Ready resumes directly when Dictation is unavailable or already answered');
+    assert(resumeSetupPage(legacySaved, {...resumeChecks, blocked: {packages: true}}) === 'check',
+        'hard requirements take priority when resuming a Ready save');
     assert(normalizeChoices({look: ['dark'], quickShareVisibility: 'nobody', glint: 'yes'}).look === 'auto' &&
         normalizeChoices({quickShareVisibility: 'nobody'}).quickShareVisibility === 'hidden', 'invalid enums fall back');
-    const current = currentChoices({get_boolean: key => key === 'drawer-web-suggestions',
+    const current = currentChoices({get_boolean: key => ['drawer-web-suggestions', 'rambler-enabled'].includes(key),
         get_string: () => 'none'}, 'prefer-dark', '{}', 'everyone');
-    assert(!current.glint && !current.quickShare && !current.phone && current.webSuggestions &&
+    assert(!current.glint && !current.quickShare && !current.phone && current.webSuggestions && current.dictation &&
         current.look === 'dark' && current.quickShareVisibility === 'everyone', 'rerun reads current settings and visibility');
     const fakeChoices = fakeSource.slice(fakeSource.indexOf('const LOOK ='), fakeSource.indexOf('function column('))
         .replaceAll('export function', 'function');
@@ -310,13 +434,13 @@ export async function setupTests() {
     let nautilusPython = false;
     const methods = dialogSource.slice(dialogSource.indexOf('    _choiceAvailable(page)'), dialogSource.indexOf('    _showPage(')) +
         dialogSource.slice(dialogSource.indexOf('    _effectiveChoices()'), dialogSource.indexOf('    _readyPage()'));
-    const PackageDialog = new Function('GLib', 'findInstalledChromium', 'hasNautilusPython', 'normalizeChoices',
+    const PackageDialog = new Function('GLib', 'findInstalledChromium', 'hasNautilusPython', 'normalizeChoices', 'OPT_PAGES',
         `return class {${methods}}`)({find_program_in_path: command => programs.has(command)}, () => browser,
-        () => nautilusPython, normalizeChoices);
+        () => nautilusPython, normalizeChoices, OPT_PAGES);
     const packageDialog = new PackageDialog();
-    Object.assign(packageDialog, {_choices: {...choices}, _settings: {get_boolean: () => true},
+    Object.assign(packageDialog, {_choices: {...choices, dictation: true}, _settings: {get_boolean: () => true},
         _checks: {packagesAvailable: true, chromiumAvailable: true, magicAvailable: true,
-            phone: {available: true}, loginAvailable: false, bootAvailable: false}});
+            phone: {available: true}, loginAvailable: false, bootAvailable: false, dictationAvailable}});
     const expectPending = ids => assert(packageDialog._pendingPackages().join(',') === ids, `pending packages: ${ids}`);
     expectPending('tesseract,nautilus-python,sshfs,chromium');
     assert(packageDialog._wifiDirectStep() && packageDialog._needsPassword(), 'Quick Share implies Wi-Fi Direct when supported');
@@ -337,9 +461,11 @@ export async function setupTests() {
     expectPending('tesseract,sshfs,chromium');
     packageDialog._checks.chromiumAvailable = false;
     packageDialog._checks.phone.available = false;
+    packageDialog._checks.dictationAvailable = dictationHidden;
     expectPending('tesseract');
     const inaccessible = packageDialog._effectiveChoices();
-    assert(!inaccessible.glint && !inaccessible.phone && !inaccessible.phoneFiles && !inaccessible.quickShare,
+    assert(!inaccessible.glint && !inaccessible.phone && !inaccessible.phoneFiles && !inaccessible.quickShare &&
+        !inaccessible.dictation,
         'locked choices are saved off');
     packageDialog._checks = {...packageDialog._checks, magicAvailable: true, chromiumAvailable: true,
         loginAvailable: true, bootAvailable: true, phone: {available: true}};
@@ -354,7 +480,7 @@ export async function setupTests() {
     browser = null;
     packageDialog._adminStatus = null;
     const compatibility = new Function('Gio', 'GLib', source('lib/compatibility.js').replace(/^import .*;\n/gm, '')
-        .replaceAll('export async function', 'async function').replaceAll('export function', 'function') +
+        .replace(/^export /gm, '') +
         '\nreturn {runChecks, readSetupPower, gdmRunning, andromedaSoundPath, andromedaSoundThemeInstalled};');
     const fakeGLib = new Proxy(GLib, {get(target, key) {
         return {find_program_in_path: command => programs.has(command) ? `/bin/${command}` : null,
@@ -425,7 +551,8 @@ export async function setupTests() {
     const setupClutter = {ActorAlign: {START: 0, CENTER: 1, END: 2}, EventType: {KEY_PRESS: 1},
         KEY_Escape: 0xff1b, EVENT_STOP: true, EVENT_PROPAGATE: false};
     let routeChecks;
-    const Pages = new Function('OPT_PAGES', 'LOOKS', 'hardRequirementsMet', 'column', 'label', 'St', 'defaultChoices', 'normalizeChoices',
+    const Pages = new Function('OPT_PAGES', 'LOOKS', 'VISIBILITIES', 'hardRequirementsMet', 'column', 'label', 'St',
+        'defaultChoices', 'normalizeChoices',
         'Atk', 'Clutter', 'SetupRowLayout', 'Gio', 'ModalDialog', 'runChecks', 'Config', 'Main', 'SetupIllustration', `
         ${pick('export const RELEASE_TAG', 'const CHOICE_KEYS =').replace('export ', '')}
         return class {
@@ -441,36 +568,64 @@ export async function setupTests() {
         ${pick('    _readyPage()', '    _syncReady(')}
         ${pick('    _previewLook(value)', '    _effectiveChoices(')}
         ${pick('    _donePage()', '    _failedPage()')}
-    }`)(OPT_PAGES, LOOKS, hardRequirementsMet, params => new CheckActor(params),
+    }`)(OPT_PAGES, LOOKS, VISIBILITIES, hardRequirementsMet, params => new CheckActor(params),
         (text, styleClass) => ({text, styleClass}), {Bin: CheckActor, Button: CheckActor, BoxLayout: CheckActor, Icon: CheckActor,
             Label: CheckActor, Widget: CheckActor}, defaultChoices, normalizeChoices, {StateType: {HORIZONTAL: 0}},
         setupClutter,
-        class {}, {NetworkMonitor: {get_default: () => ({get_connectivity: () => 1})}, NetworkConnectivity: {FULL: 4}},
+        class {}, {File: Gio.File, FileIcon: Gio.FileIcon,
+            NetworkMonitor: {get_default: () => ({get_connectivity: () => 1})}, NetworkConnectivity: {FULL: 4}},
         {State: {CLOSING: 3}}, () => routeChecks, {PACKAGE_VERSION: '51'}, {sessionMode: {currentMode: 'user'}}, class {});
-    const featurePages = Object.assign(new Pages(), {_body: new CheckActor(), dialogLayout: {},
-        _animationsEnabled: () => false, _chromiumInstallable: () => false, _actions() {}});
+    const featurePages = Object.assign(new Pages(), {_body: new CheckActor(), dialogLayout: {}, _gate: {path: root.get_path()},
+        _choices: defaultChoices(), _animationsEnabled: () => false, _chromiumInstallable: () => false,
+        _actions() {}, _radioGroup() {}});
     featurePages._welcomePage();
     const [welcomeText] = featurePages._body.children[0].children;
     const [icon, beta] = welcomeText.children[0].children;
-    assert(icon.style_class === 'andromeda-setup-feature-icon' &&
+    assert(icon.style_class === 'andromeda-setup-feature-icon' && icon.child.icon_name === 'computer-symbolic' &&
         beta.style_class === 'andromeda-setup-beta' && beta.text === 'Beta',
     'Welcome shows a Beta pill beside its feature icon');
     featurePages._body = new CheckActor();
     featurePages._optPage('glint');
     const [glintText] = featurePages._body.children[0].children;
-    assert(glintText.children[0].style_class === 'andromeda-setup-feature-icon' &&
+    const [glintIcon] = glintText.children;
+    const glintFile = root.resolve_relative_path('icons/magic-pointer-symbolic.svg');
+    assert(glintIcon.style_class === 'andromeda-setup-feature-icon' && glintIcon.child.gicon instanceof Gio.FileIcon &&
+        glintIcon.child.gicon.get_file().equal(glintFile) && glintFile.query_exists(null) &&
         !labelsIn(featurePages._body).includes('Beta'), 'Glint keeps its bare icon and has no Beta pill');
+    featurePages._body = new CheckActor();
+    featurePages._optPage('quickShare');
+    const [shareText] = featurePages._body.children[0].children;
+    const [shareIcon] = shareText.children;
+    assert(shareIcon.child.icon_name === 'send-to-symbolic' && !shareIcon.child.gicon,
+        'Swoop Share uses the themed send-to icon');
+    featurePages._body = new CheckActor();
+    featurePages._optPage('dictation');
+    const [dictationText] = featurePages._body.children[0].children;
+    const [mic, experimental] = dictationText.children[0].children;
+    assert(mic.child.gicon instanceof Gio.FileIcon &&
+        mic.child.gicon.get_file().equal(root.resolve_relative_path('icons/andromeda-microphone-symbolic.svg')) &&
+        experimental.style_class === 'andromeda-setup-beta' && experimental.text === 'Experimental',
+    'Dictation shows the Experimental pill beside the bundled microphone icon');
 
     const pages = new Pages();
     const openPages = () => {
         routeChecks = pages._checks;
         pages._runChecks();
     };
-    Object.assign(pages, {_checks: {blocked: {}, rows: [], magicAvailable: true, phone: {available: true}},
+    Object.assign(pages, {_checks: {blocked: {}, rows: [], magicAvailable: true, phone: {available: true}, dictationAvailable},
         _phoneSubtitle: () => null, _showPage(page) { this._page = page; },
         _actions(back, primary, secondary, enabled) { this.actions = {back, primary, secondary, enabled}; }});
     openPages();
-    assert(pages._flow().join() === 'welcome,glint,quickShare,phone,webSuggestions,look,ready', 'full flow order');
+    assert(pages._dotPages.join() === 'welcome,glint,quickShare,phone,webSuggestions,dictation,look' &&
+        pages._flow().at(-1) === 'ready', 'Dictation has a dot after Web suggestions and before Look');
+    pages._page = resumeSetupPage(legacySaved, pages._checks);
+    pages._goNext();
+    assert(pages._page === 'look', 'a setup resumed on Dictation advances to Look');
+    pages._goNext();
+    assert(pages._page === 'ready', 'Look advances to Ready after a Dictation resume');
+    pages._checks.dictationAvailable = dictationHidden;
+    openPages();
+    assert(pages._dotPages.join() === 'welcome,glint,quickShare,phone,webSuggestions,look', 'no-dictation hides its dot');
     pages._page = 'welcome';
     await pages._start();
     assert(pages._page === 'glint', 'an all-green check is skipped');
@@ -753,6 +908,27 @@ export async function setupTests() {
         start() { this.running = true; }
         stop() { this.running = false; }
     }
+    class DrawingArea {
+        _init() {}
+        connect() {}
+    }
+    const SetupIllustration = new Function('St', 'Clutter', 'GObject', 'DURATIONS',
+        pick('const SetupIllustration =', 'export const SetupDialog =') + 'return SetupIllustration;')(
+        {DrawingArea}, {...setupClutter, Timeline}, {registerClass: (_options, cls) => cls}, DURATIONS);
+    const illustration = new SetupIllustration();
+    illustration._init('welcome', true);
+    for (const clock of [0, 2.5]) {
+        illustration._clock = clock;
+        illustration.mapped = true;
+        illustration._syncAnimation();
+        assert(illustration._timeline.running && illustration._time === illustration._clock,
+            'the first paint of a new illustration timeline uses the clock before any tick');
+        illustration.mapped = false;
+        illustration._syncAnimation();
+        assert(illustration._time === null, 'a stopped illustration timeline uses the still frame');
+    }
+    print('Setup: illustration timeline starts at the clock before its first tick PASS');
+
     const gateJS = source('setup/setupGate.js');
     const gateSource = gateJS.slice(gateJS.indexOf('const STEP_FAILURES'), gateJS.indexOf('const SetupButton')) +
         gateJS.slice(gateJS.indexOf('export class SetupGate')).replace('export class SetupGate', 'return class SetupGate');

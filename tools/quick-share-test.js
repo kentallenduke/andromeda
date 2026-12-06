@@ -15,6 +15,7 @@ import {DISABLED, findThemeSound, readThemeIndex, themeSound} from '../lib/sound
 import {cancelQuickShareRequest, MAX_QUICK_SHARE_FILES, prepareQuickShareSelection, quickShareAvailable,
     QuickShareSelectionError, setQuickShareEntry, shareQuickShareUris, shareWithQuickShare} from '../lib/quickShareEntry.js';
 import {publishToteDownloads, registerToteDownloadPublisher, setToteDownloadSink} from '../lib/toteDownloads.js';
+import {markUsed} from '../lib/tipsUsage.js';
 
 let checks = 0;
 const assert = (value, message) => { if (!value) throw new Error(message); checks++; };
@@ -67,6 +68,8 @@ class Settings extends Signals {
     get_boolean(key) { return this.values[key]; }
     set_boolean(key, value) { this.values[key] = value; this.emit(`changed::${key}`); }
     set_string(key, value) { this.values[key] = value; }
+    get_strv(key) { return this.values[key] ?? []; }
+    set_strv(key, value) { this.values[key] = value; }
 }
 
 for (const [visibility, subtitle, checked] of [['hidden', 'Off', false], ['everyone', 'Everyone', true],
@@ -1573,7 +1576,7 @@ const Feature = new Function('Atk', 'Clutter', 'Gio', 'GLib', 'GObject', 'St', '
     'cancelQuickShareRequest', 'setQuickShareEntry', 'QuickSharePage', 'shareQuickShareUris', 'syncQuickShareFiles',
     'PhoneDevices', 'QuickShareReceivePanel', 'finishQuickShareChipLeaves', 'finishQuickSharePanelLeaves',
     'playQuickShareSound', 'publishToteDownloads', 'registerToteDownloadPublisher', 'quickShareReceiveProgress',
-    'openQuickSettings', 'cancelQuickSettingsOpen',
+    'openQuickSettings', 'cancelQuickSettingsOpen', 'markUsed',
     `${strip(read('features/quickShare.js'))}\nreturn QuickShareFeature;`)(
     {Role: {RADIO_MENU_ITEM: 1}}, clutter,
     featureGio, fakeGLib, {registerClass: klass => klass},
@@ -1587,7 +1590,7 @@ const Feature = new Function('Atk', 'Clutter', 'Gio', 'GLib', 'GObject', 'St', '
     cancelQuickShareRequest, setQuickShareEntry, QuickSharePage, shareQuickShareUris,
     (_path, enabled) => { filesInstalled = enabled; return true; }, FeaturePhones, ReceivePanel,
     finishQuickShareChipLeaves, finishQuickSharePanelLeaves, playQuickShareSound, publishToteDownloads,
-    registerToteDownloadPublisher, quickShareReceiveProgress, openQuickSettings, cancelQuickSettingsOpen);
+    registerToteDownloadPublisher, quickShareReceiveProgress, openQuickSettings, cancelQuickSettingsOpen, markUsed);
 const settings = new Settings();
 let preferences = 0;
 const feature = new Feature({path: root.get_path(), getSettings: () => settings, openPreferences: () => preferences++});
@@ -1752,9 +1755,11 @@ assert(!feature._receivePanel && postCount() === initialPosts, 'the lock screen 
 lock(false);
 assert(feature._receivePanel?._unfocused && keyFocus === appFocus, 'unlock replays a pending ask without taking focus');
 panelAction('locked', 'decline'); emitTransfer('locked', 'declined');
+same(settings.get_strv('tips-used'), [], 'a declined transfer does not record the tip');
 emitOffer('finish-locked', {trusted: true});
 lock(true);
 emitTransfer('finish-locked', 'done', {paths: ['/tmp/locked.txt']});
+same(settings.get_strv('tips-used'), ['swoop-share'], 'a finished transfer records the tip even while locked');
 assert(!feature._receivePanel && postCount() === initialPosts, 'finishing while locked defers the list entry');
 lock(false);
 const lockedResult = feature._transfers.get('finish-locked').notification;
@@ -2934,6 +2939,12 @@ for (const [emitter, signal] of [[main.overview, 'showing'], [main.layoutManager
 const sendRow = feature._page.sendButton;
 sendRow.emit('clicked');
 const chooser = children.at(-1);
+let tipsOpened;
+const tryChooser = feature.openForTips().then(opened => {
+    tipsOpened = opened;
+});
+await flush();
+assert(tipsOpened === undefined, 'Tips waits for the chooser window to be shown');
 sendRow.emit('clicked');
 assert(children.at(-1) === chooser && main.panel.statusArea.quickSettings.menu.closed, 'send closes Quick Settings and allows only one chooser');
 const unrelated = new Signals(); unrelated.get_pid = () => 7;
@@ -2944,8 +2955,14 @@ display.emit('window-created', chooserWindow);
 assert(!activated.length, 'chooser is not raised before shown');
 chooserWindow.emit('shown');
 assert(activated.pop() === chooserWindow && !chooserWindow.signals.size, 'pid-matched chooser is raised once when shown');
+await tryChooser;
+assert(tipsOpened === true && await feature.openForTips() === true && children.at(-1) === chooser,
+    'Tips reports a shown chooser and reuses it on a second call');
 chooser.reply('null');
 assert(!feature._chooser && !feature._chooserWindowId && !feature._sendPanel && !timers.size, 'chooser cancellation disconnects its window watch');
+const tryUnshownChooser = feature.openForTips();
+children.at(-1).reply('null');
+assert(await tryUnshownChooser === false, 'Tips reports false when the chooser exits before being shown');
 for (const output of ['bad JSON', '{"paths":["relative"],"size":0}', '{"paths":[3],"size":0}']) {
     sendRow.emit('clicked'); children.at(-1).reply(output);
     assert(!feature._sendSource && !feature._sendPanel && !feature._chooserWindowId, 'invalid chooser output cannot open a panel');

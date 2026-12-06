@@ -12,6 +12,7 @@ import {compareNames} from '../lib/drawerLayout.js';
 import {Dictionary, parseDictionaryQuery} from '../lib/dictionary.js';
 import {SETTINGS_INDEX} from '../lib/settingsIndex.js';
 import {SYSTEM_TOGGLES} from '../lib/systemSettings.js';
+import {markUsed} from '../lib/tipsUsage.js';
 import {plain, read} from './widget-test-utils.js';
 
 const activateTile = new Function(`${plain('lib/qsTileWatch.js')}\nreturn activateTile;`)();
@@ -328,7 +329,7 @@ const AppDrawerFeature = new Function('Gio', 'GLib', 'St', 'Clutter', 'Atk', 'la
     'appIcon', 'settingsIcon', 'PopupMenu', 'stableTree',
     'loadRemoteSearchProviders', 'watchTiles', 'activateTile', 'SYSTEM_TOGGLES', 'Main',
     'isLightShell', 'addGroupedMenuShadow', 'destroyMenuAfterPaint', 'Pango', 'Meta', 'Shell', 'compareNames',
-    'DrawerDictionaryCard', 'parseDictionaryQuery',
+    'DrawerDictionaryCard', 'parseDictionaryQuery', 'markUsed',
     `${plain('lib/quickSettingsOpen.js')}\n${source.match(/^const SCROLL_FADE_HEIGHT = [^;]+;/m)[0]}\n` +
     source.slice(source.indexOf('function normalize('), source.indexOf('\nfunction label(')).replace(/^export /gm, '') +
     source.slice(source.indexOf('export class AppDrawerFeature')).replace('export class', 'return class'))(
@@ -358,9 +359,10 @@ const AppDrawerFeature = new Function('Gio', 'GLib', 'St', 'Clutter', 'Atk', 'la
             statusArea: {quickSettings: {mapped: true, reactive: true, menu: {open: () => quickSettingsOpens++}}}}},
     () => lightShell, menu => { menu.shadow = true; }, (menu, owner) => pendingMenuDestruction.push({menu, owner}),
     pango, {LaterType: {BEFORE_REDRAW: 0}}, {ActionMode: actionModes, util_set_hidden_from_pick() {}}, compareNames,
-    DrawerDictionaryCard, parseDictionaryQuery);
+    DrawerDictionaryCard, parseDictionaryQuery, markUsed);
 const settings = new Settings([['drawer-web-suggestions', false], ['drawer-web-suggestions-asked', false],
-    ['drawer-search-engine', 'duckduckgo'], ['screen-corners-enabled', true], ['dark-theme-schedule', 'sunset']]);
+    ['drawer-search-engine', 'duckduckgo'], ['screen-corners-enabled', true], ['dark-theme-schedule', 'sunset'],
+    ['tips-used', []]]);
 const drawer = new AppDrawerFeature({path: root.get_path()}, settings);
 assert(tileSubscriptions === 0, 'construction does not subscribe to system tiles');
 for (const [engine, url] of [
@@ -426,8 +428,10 @@ settings.set_boolean('drawer-web-suggestions-asked', false);
 drawer._renderResults();
 prompt = drawer._resultRows.get('web-prompt');
 prompt._drawerButtons[0]._drawerActivate();
+assert(settings.get_strv('tips-used').length === 0, 'consent alone does not record the tip');
 drawer._webSuggestions = ['cat', 'car'];
 drawer._renderResults();
+assert(settings.get_strv('tips-used').join() === 'web-suggestions', 'rendering suggestions records the tip');
 assert(settings.get_boolean('drawer-web-suggestions') && settings.get_boolean('drawer-web-suggestions-asked'),
     'Turn on must record both consent and the answer');
 const catRow = drawer._resultRows.get('web-suggestion:cat');

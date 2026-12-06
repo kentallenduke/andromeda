@@ -672,10 +672,11 @@ class UpdateWorkerTest(unittest.TestCase):
         self.assertIn(f'git clone --branch stable https://github.com/kentallenduke/andromeda.git {source}', result)
         self.assertIn(f'cd -- {source}\n', result)
         self.assertNotIn(str(xdg_data), result)
-        self.assertEqual(result.splitlines()[-2:], ['Restart your computer to finish installing Andromeda.',
+        self.assertEqual(result.splitlines()[-3:], ['Restart your computer to finish installing Andromeda.',
                                                     'gdbus call --session --timeout 600 --dest org.gnome.SessionManager '
                                                     '--object-path /org/gnome/SessionManager '
-                                                    '--method org.gnome.SessionManager.Reboot'])
+                                                    '--method org.gnome.SessionManager.Reboot',
+                                                    'Log out and log back in to enable Andromeda.'])
         self.assertFalse(self.calls_file.exists())
 
     def restart_prompt(self):

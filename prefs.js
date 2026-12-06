@@ -189,7 +189,7 @@ export default class AndromedaPreferences extends ExtensionPreferences {
                 });
                 return;
             }
-            const target = findRow(entry.title, page);
+            const target = findRow(entry.id, page, [], true) ?? findRow(entry.title, page);
             if (!target)
                 return;
             if (entry.focusFallback) {

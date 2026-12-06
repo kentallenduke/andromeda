@@ -14,9 +14,10 @@ import {clampSplitCenter, splitAtCenter, SplitDivider} from '../lib/splitDivider
 import {appWindowRadius} from '../lib/appWindowShape.js';
 import {taskbarFilletRects} from '../lib/taskbarGeometry.js';
 import {filletCorners, WindowFillets} from '../lib/windowFillets.js';
-import {copyRect, matches, minFrameSize, tileRect, WindowResize, WindowTileState} from '../lib/windowResize.js';
+import {copyRect, keyboardTileStep, matches, minFrameSize, tileRect, WindowResize, WindowTileState} from '../lib/windowResize.js';
 import {isHiddenPlayerWindow, WindowParentWatch} from '../lib/hiddenWindows.js';
 import {topBarActor, topBarRect, topBarSurface} from '../lib/topBars.js';
+import {markUsed} from '../lib/tipsUsage.js';
 
 // Only restoration data survives the feature being recreated on lock/unlock.
 let windowTiles = new WeakMap();
@@ -29,7 +30,7 @@ const DIVIDER_KEY = 'window-tiling-divider';
 const PLACEHOLDER_KEY = 'window-tiling-divider-placeholder';
 const OVERVIEW_SNAP_KEY = 'window-tiling-overview-snap';
 const SNAP_ASSIST_KEY = 'window-tiling-snap-assist';
-const TILE_BINDINGS = ['toggle-tiled-left', 'toggle-tiled-right', 'unmaximize'];
+const TILE_BINDINGS = ['toggle-tiled-left', 'toggle-tiled-right', 'maximize', 'unmaximize'];
 
 function overlaps(a, b) {
     return a.x < b.x + b.width && b.x < a.x + a.width &&
@@ -211,18 +212,30 @@ export class WindowTilingFeature {
             return;
         this._bindingModes = TILE_BINDINGS.map(name => Main.wm._allowedKeybindings[name]);
         for (const [index, name] of TILE_BINDINGS.entries()) {
-            Main.wm.setCustomKeybindingHandler(name, Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW, (display, window) => {
-                if (!this._enabled)
+            const modes = name === 'maximize' ? Shell.ActionMode.NORMAL : Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW;
+            Main.wm.setCustomKeybindingHandler(name, modes, (display, window, event) => {
+                if (!this._enabled || (event?.get_flags() & Clutter.EventFlags.FLAG_REPEATED))
                     return;
                 if (Main.actionMode === Shell.ActionMode.OVERVIEW) {
-                    this._desksOverview()?.handleOverviewTileBinding(this, HALVES[index]);
+                    if (name !== 'maximize')
+                        this._desksOverview()?.handleOverviewTileBinding(this, HALVES[index]);
                     return;
                 }
                 window ??= display.focus_window;
-                if (!window || isHiddenPlayerWindow(window))
+                if (!window)
+                    return;
+                if (Main.actionMode === Shell.ActionMode.NORMAL && this.handlesHalfTiles &&
+                    this.canTileQuarter(window) && this._stepTile(window, name))
+                    return;
+                if (name === 'maximize') {
+                    if (window.can_maximize())
+                        window.maximize();
+                    return;
+                }
+                if (isHiddenPlayerWindow(window))
                     return;
                 if (name === 'unmaximize') {
-                    const restored = this.handlesHalfTiles && this.untile(window);
+                    const restored = this.handlesHalfTiles && this.untile(window, {fromKeyboard: true});
                     if (restored) {
                         restored.catch(logError);
                         return;
@@ -231,9 +244,50 @@ export class WindowTilingFeature {
                     if (window.get_maximize_flags())
                         window.unmaximize();
                 } else if (this.handlesHalfTiles) {
-                    Promise.resolve(this.tileFromUser(window, HALVES[index])).catch(logError);
+                    this._recordKeyboardTile(this.tileFromUser(window, HALVES[index]));
                 }
             });
+        }
+    }
+
+    _stepTile(window, name) {
+        const state = this._windows.get(window);
+        const pending = state.unmaximizingTile;
+        const current = state.changing
+            ? (pending?.serial === state.serial ? pending.side : state.tile?.side)
+            : this.getTile(window);
+        const target = keyboardTileStep(current, name);
+        if (!target)
+            return false;
+        if (target === 'maximize')
+            this._maximizeQuarter(window, state);
+        else
+            this._recordKeyboardTile(QUARTERS.includes(target) ? this.tileQuarter(window, target) : this.tile(window, target));
+        return true;
+    }
+
+    _recordKeyboardTile(result) {
+        Promise.resolve(result).then(tiled => {
+            if (tiled === true)
+                markUsed(this._settings, 'keyboard-quarters');
+        }).catch(logError);
+    }
+
+    _maximizeQuarter(window, state) {
+        const floating = this.getFloatingFrame(window);
+        if (state.changing) {
+            ++state.serial;
+            state.changing = false;
+            this._resize.finish(window);
+        }
+        window.maximize();
+        if (window.get_maximize_flags() !== Meta.MaximizeFlags.BOTH)
+            return;
+        markUsed(this._settings, 'keyboard-quarters');
+        if (floating) {
+            // Mutter saved the quarter's position as well as its size.
+            state.stockRestore = {...floating, restorePosition: true};
+            this._saveWindow(window, state);
         }
     }
 
@@ -273,7 +327,7 @@ export class WindowTilingFeature {
             if (this._large(window)) {
                 state.floating = copyRect(saved.floating);
                 state.stockRestore = window.is_fullscreen() ? null
-                    : copyRect(saved.stockRestore ?? saved.floating);
+                    : {...(saved.stockRestore ?? saved.floating)};
             } else if (saved.tile && matchesTile(window.get_frame_rect(), saved.tile)) {
                 const {rect, side, monitor, floating, split, configuredFrame} = saved.tile;
                 state.remember(rect, side, monitor, floating, split);
@@ -315,7 +369,7 @@ export class WindowTilingFeature {
         if (state.floating) {
             windowTiles.set(window, {tile: state.tile, monitor: state.monitor,
                 floating: copyRect(state.floating),
-                stockRestore: state.stockRestore ? copyRect(state.stockRestore) : null});
+                stockRestore: state.stockRestore ? {...state.stockRestore} : null});
         } else {
             windowTiles.delete(window);
         }
@@ -335,7 +389,7 @@ export class WindowTilingFeature {
         }
         if (window.is_fullscreen())
             state.stockRestore = null;
-        else if (window.get_maximize_flags() !== 0 && state.floating &&
+        else if (window.get_maximize_flags() !== 0 && state.floating && !state.stockRestore?.restorePosition &&
             (state.tile || this._drag?.window === window && this._drag.restored))
             state.stockRestore = copyRect(state.floating);
         const awaiting = state.tile?.awaiting;
@@ -364,17 +418,17 @@ export class WindowTilingFeature {
     }
 
     _restoreFloating(window, state) {
-        const {width, height} = state.stockRestore;
+        const {x, y, width, height, restorePosition} = state.stockRestore;
         const serial = state.serial;
         state.changing = true;
-        // Correct the saved quarter size after Mutter has issued its unmaximize configure.
+        // Correct the saved quarter geometry after Mutter has issued its unmaximize configure.
         state.restoreLater = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
             state.restoreLater = 0;
             const rect = copyRect(window.get_frame_rect());
             if (!this._large(window))
                 state.stockRestore = null;
             const done = this._large(window) ? Promise.resolve()
-                : this._resize.move(window, {...rect, width, height});
+                : this._resize.move(window, {x: restorePosition ? x : rect.x, y: restorePosition ? y : rect.y, width, height});
             done.finally(() => {
                 if (this._enabled && this._windows.get(window) === state && state.serial === serial) {
                     state.changing = false;
@@ -425,7 +479,7 @@ export class WindowTilingFeature {
         const [x, y] = global.get_pointer();
         this._drag = {window, state, x, y, restore,
             original: {tile: state.tile, floating: state.floating ? copyRect(state.floating) : null,
-                stockRestore: state.stockRestore ? copyRect(state.stockRestore) : null, monitor: state.monitor},
+                stockRestore: state.stockRestore ? {...state.stockRestore} : null, monitor: state.monitor},
             floating: copyRect(restore ?? (this._large(window) ? state.floating ?? frame : frame)),
             nativeRestore: this._large(window), nativeFrame: frame, dropFrame: frame,
             ratio: Math.max(0, Math.min(1, (x - frame.x) / frame.width)),
@@ -1119,16 +1173,23 @@ export class WindowTilingFeature {
         }
     }
 
-    untile(window) {
+    untile(window, {fromKeyboard = false} = {}) {
         const state = this._enabled && this._windows.get(window);
         const tile = state?.tile;
-        if ((!HALVES.includes(tile?.side) && !QUARTERS.includes(tile?.side)) ||
-            this._large(window) || !matchesTile(window.get_frame_rect(), tile, 1))
+        const half = HALVES.includes(tile?.side);
+        if ((!half && !QUARTERS.includes(tile?.side)) || this._large(window))
+            return false;
+        // Down can restore from the current move's target before the client configures it.
+        const inFlight = fromKeyboard && state.changing && state.pendingTile?.serial === state.serial &&
+            (half || tile.side.startsWith('bottom-'));
+        if (!inFlight && !matchesTile(window.get_frame_rect(), tile, 1))
             return false;
         this._stopRestore(state);
         const serial = ++state.serial;
         state.changing = true;
         state.tile = null;
+        if (inFlight)
+            this._resize.finish(window);
         this._saveWindow(window, state);
         this._queueDividers();
         return this._restoreTile(window, state, tile.floating, serial);
@@ -1611,7 +1672,7 @@ export class WindowTilingFeature {
         const {window, state, serial} = drop;
         if (!this._enabled || this._windows.get(window) !== state || state.serial !== serial)
             return false;
-        return this.tileFromUser(window, zone.side, zone.monitor, pendingGeometry => {
+        const tiled = await this.tileFromUser(window, zone.side, zone.monitor, pendingGeometry => {
             if (!QUARTERS.includes(zone.side))
                 return this._applyTile(window, state, floating, {...zone, pendingGeometry},
                     serial, pendingGeometry ? null : source);
@@ -1623,6 +1684,10 @@ export class WindowTilingFeature {
             }
             return done;
         });
+        const nudges = this._extension._features?.get('nudges');
+        if (nudges && tiled === true && this.getTile(window) === zone.side)
+            nudges.recordDragTile(zone.monitor);
+        return tiled;
     }
 
     async _applyTile(window, state, floating, zone, serial, source) {
@@ -1684,6 +1749,9 @@ export class WindowTilingFeature {
                 }
             }
             if (maximizeFlags) {
+                // A native half has to finish unmaximizing before we can remember the new tile.
+                if (geometry)
+                    state.unmaximizingTile = {side: zone.side, serial};
                 let native = null;
                 const column = QUARTERS.includes(zone.side) ? zone.side.split('-')[1] : zone.side;
                 if (maximizeFlags === Meta.MaximizeFlags.BOTH)
@@ -1753,6 +1821,8 @@ export class WindowTilingFeature {
             }
             return true;
         } finally {
+            if (state.unmaximizingTile?.serial === serial)
+                state.unmaximizingTile = null;
             this._resize.releaseHold(window, hold);
             if (pendingTile && state.pendingTile === pendingTile) {
                 state.pendingTile = null;

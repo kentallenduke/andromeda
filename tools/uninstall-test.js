@@ -6,13 +6,15 @@ import GLib from 'gi://GLib';
 import {ASSISTANTS} from '../lib/assistants.js';
 
 import {AdminHelperError} from '../lib/adminHelper.js';
-import {run, restoreUser, removeExtension, removeBundledOcean, removeBundledSoundTheme} from '../lib/uninstall.js';
+import {run, restoreUser, removeExtension, removeBundledOcean, removeBundledSoundTheme, USER_STEPS} from '../lib/uninstall.js';
 import {RELOAD_ICON_THEME, syncAppReach, writeReloadIconTheme} from '../lib/appColors.js';
 import {syncBrowserHosts} from '../lib/browserHost.js';
 import {STASH_BUS_NAME} from '../lib/toteDownloads.js';
 import {WINDOW_FILE, RESTORE_FILE} from '../lib/appWindowShape.js';
 import {phoneSettings} from '../lib/phoneDevices.js';
-import {ABOUT_ICON_PATH, APP_COLOR_ICON_DIR, SETTINGS_ICON_PATH} from '../lib/appColorIcons.js';
+import {ABOUT_ICON_PATH, APP_COLOR_ICON_DIR, SETTINGS_ICON_PATH, TIPS_ICON_PATH,
+    setAppColorIconSessionCheck, syncAppColorIcons} from '../lib/appColorIcons.js';
+import {ensureTipsDesktopEntry, TIPS_DESKTOP_ID} from '../lib/settingsDesktopEntry.js';
 import {EXTENSION_NAMES, LEGACY_SCRIPT_NAMES, syncDesktop, syncFilesComputer, syncQuickShare, uninstallLegacyScripts,
     installStash, refreshStash, stashInstalled, uninstallStash} from '../lib/toteScripts.js';
 
@@ -433,10 +435,27 @@ function seedFolderTint() {
 seedFolderTint();
 const settingsIcon = `${data}/${SETTINGS_ICON_PATH}`;
 const aboutIcon = `${data}/${ABOUT_ICON_PATH}`;
+const tipsIcon = `${data}/${TIPS_ICON_PATH}`;
+const tipsEntry = `${data}/applications/${TIPS_DESKTOP_ID}`;
 const appIconsDir = `${data}/${APP_COLOR_ICON_DIR}`;
+setAppColorIconSessionCheck(() => true);
+await ensureTipsDesktopEntry(source.get_path(), null);
+const desktopEntry = new GLib.KeyFile();
+desktopEntry.load_from_file(tipsEntry, GLib.KeyFileFlags.NONE);
+const entryValue = name => desktopEntry.get_string('Desktop Entry', name);
+assert(entryValue('Name') === 'Tips' && entryValue('Comment') === 'Get to know Andromeda with tips and tricks' &&
+    entryValue('StartupWMClass') === 'org.gnome.Andromeda.Tips' && entryValue('TryExec') === 'gjs' &&
+    entryValue('Categories') === 'GNOME;GTK;Core;Documentation;' &&
+    entryValue('Exec') === `gjs -m "${source.get_path()}/tips/main.js"` &&
+    entryValue('Icon') === tipsIcon && exists(tipsIcon), 'Tips installs a launcher and a user icon');
+assert(await syncAppColorIcons(svg => svg.replace('#3186FF', '#123456')) && read(tipsIcon).includes('#123456'),
+    'The Tips icon takes the app color tint');
+setAppColorIconSessionCheck(() => false);
+print('PASS: Tips desktop entry uses a tintable user icon and points to the Tips app');
 function seedAppIconTints() {
     write(settingsIcon, '<svg><!-- tinted Settings --></svg>');
     write(aboutIcon, '<svg><!-- tinted About --></svg>');
+    write(tipsIcon, '<svg><!-- tinted Tips --></svg>');
 }
 seedAppIconTints();
 write(userIcon, userSvg);
@@ -533,7 +552,9 @@ const ops = stubs({
         throw new Error('systemctl could not connect to the service manager');
     },
 });
-const result = await run({settings, path: worktree}, ops);
+const progressWithoutPurge = [];
+const result = await run({settings, path: worktree,
+    onProgress: fraction => progressWithoutPurge.push(fraction)}, ops);
 shell.disconnect(shellChanged);
 assert(!result.failures.length, result.failures.join('\n'));
 assert(!result.packageOwned && !exists(extension), 'The user extension symlink must be removed');
@@ -580,6 +601,7 @@ for (const path of [`${data}/andromeda`, `${data}/tote`, `${cache}/andromeda`, `
     `${data}/applications/org.gnome.Andromeda.MagicPointer.Web.desktop`,
     `${data}/applications/org.gnome.Andromeda.Settings.desktop`,
     `${data}/applications/org.gnome.Andromeda.AboutComputer.desktop`,
+    tipsEntry,
     `${servicesDir}/org.gnome.Andromeda.Phone.service`, `${servicesDir}/org.gnome.Andromeda.Connect.service`,
     ...ASSISTANTS.map(provider => `${data}/applications/org.gnome.Andromeda.MagicPointer.${provider.name}.desktop`),
     ...['gtk-3.0', 'gtk-4.0'].flatMap(gtk => ['andromeda', 'tonal', 'chromeos-gnome'].map(name => `${config}/${gtk}/${name}-colors.css`))])
@@ -597,7 +619,7 @@ assert(exists(`${adwaitaOverlay}/scalable/places`) && read(userIcon) === userSvg
     'Uninstall must preserve the user SVG and its directories');
 assert(['devices', 'mimetypes'].every(dir => !exists(`${adwaitaOverlay}/scalable/${dir}`)),
     'Uninstall must remove empty icon directories');
-assert(!exists(settingsIcon) && !exists(aboutIcon) && !exists(appIconsDir),
+assert(!exists(settingsIcon) && !exists(aboutIcon) && !exists(tipsIcon) && !exists(appIconsDir),
     'Uninstall removes the Settings and About tints and their empty directory');
 for (const entry of [phone, device]) {
     for (const key of entry.settings_schema.list_keys())
@@ -624,7 +646,8 @@ assert(!second.failures.length && !second.packageOwned, `Second run failed: ${se
 const neighboringIcon = `${appIconsDir}/other.svg`;
 seedAppIconTints();
 write(neighboringIcon, userSvg);
-assert(!(await restoreFixture()).length && !exists(settingsIcon) && !exists(aboutIcon) && read(neighboringIcon) === userSvg,
+assert(!(await restoreFixture()).length && !exists(settingsIcon) && !exists(aboutIcon) &&
+    !exists(tipsIcon) && read(neighboringIcon) === userSvg,
     'Uninstall preserves a nonempty app icon directory and its unrelated icon');
 removeFixture(neighboringIcon);
 assert(!(await restoreFixture()).length && !exists(appIconsDir),
@@ -860,8 +883,11 @@ write(`${data}/andromeda/clipboard/keep`, 'state before disable');
 for (const options of [{system: true, cancel: true}, {invalid: true}, {disableError: 'Cannot update enabled-extensions'},
     {active: true}, {states: [7]}, {states: [8]}]) {
     const blocked = stubs(options);
-    const failed = await run({settings, path: extension}, blocked);
+    const progress = [];
+    const failed = await run({settings, path: extension, onProgress: fraction => progress.push(fraction)}, blocked);
     assert(failed.failures.length === 1, 'A failed system/disable step should stop the flow');
+    const expected = options.cancel ? [0.02, 0.12] : options.invalid ? [0.02] : [0.02, 0.35];
+    assert(progress.join() === expected.join(), `Progress continued after failure: ${progress}`);
     assert(read(`${data}/andromeda/clipboard/keep`) === 'state before disable' && exists(extension), 'A blocked flow changed user files');
     assert(settings.get_string('desks-saved-dynamic') === 'true', 'A blocked flow changed saved settings');
     if (options.active || options.states) {
@@ -893,8 +919,12 @@ for (const provider of ASSISTANTS) {
     write(`${data}/applications/org.gnome.Andromeda.MagicPointer.${provider.name}.desktop`, 'owned provider entry');
     write(`${data}/andromeda/assistant-icons/${provider.id}.svg`, 'owned site icon');
 }
-const failed = await run({settings, path: extension}, stubs());
+const partialProgress = [];
+const failed = await run({settings, path: extension,
+    onProgress: fraction => partialProgress.push(fraction)}, stubs());
 assert(failed.failures.some(failure => failure.startsWith('Accent and Flatpak overrides:')), 'Journal error was not named');
+assert(partialProgress.at(-1) >= 0.85 && partialProgress.every(fraction => fraction < 0.92),
+    'A failed restore must report the remaining restore steps and stop before removing the extension');
 assert(exists(extension) && read(`${data}/andromeda/clipboard/keep`) === 'state before disable', 'Failure removed code or the restore journal directory');
 assert(settings.get_int('magic-pointer-sensitivity') === 3, 'Failure erased retry settings');
 assert(!exists(`${data}/andromeda/web`) && !exists(`${data}/andromeda/web-chromium`),
@@ -1000,4 +1030,35 @@ assert(transitionOps.calls.filter(call => call === 100).length === 3 && transiti
 assert(!exists(extension) && !exists(`${data}/andromeda`) && settings.get_user_value('magic-pointer-sensitivity') === null,
     'User cleanup did not finish after state 2');
 print('PASS: states 1, 8 and 7 preserve user files and settings until state 2, then cleanup completes');
+
+const fullProgress = [];
+const fullOps = stubs({system: true});
+const fullResult = await run({settings, path: worktree,
+    onProgress: (fraction, label) => fullProgress.push([fraction, label, fullOps.calls.length])}, fullOps);
+assert(!fullResult.failures.length, fullResult.failures.join('\n'));
+assert(fullProgress.every(([fraction], i) => i === 0 || fraction >= fullProgress[i - 1][0]),
+    'Progress must be non-decreasing');
+const restoreLabel = 'Restoring your settings…';
+const milestones = fullProgress.filter(([, label]) => label !== restoreLabel).map(([fraction, label]) => [fraction, label]);
+assert(JSON.stringify(milestones) === JSON.stringify([
+    [0.02, 'Checking the system…'], [0.12, 'Restoring the login screen and boot animation…'],
+    [0.35, 'Turning off Andromeda…'], [0.92, 'Removing Andromeda…'], [1, 'Done'],
+]), 'Unexpected uninstall progress milestones');
+assert(fullProgress[0][2] === 0 && fullProgress[1][2] === 1 && fullProgress[2][2] === 2 &&
+    fullOps.calls[2][0] === 'disableSelf' && fullOps.calls[fullProgress[3][2]][0] === 'systemctl',
+    'System, purge, disable and restore progress must precede the corresponding operations');
+const userProgress = fullProgress.filter(([, label]) => label === restoreLabel).map(([fraction]) => fraction);
+assert(userProgress.length === USER_STEPS + 1 && userProgress.at(-1) >= 0.85 &&
+    userProgress.every((fraction, n) => fraction === 0.45 + 0.45 * Math.min(1, n / USER_STEPS)),
+    'Progress must report every user step using the full step count');
+assert(!progressWithoutPurge.includes(0.12) && progressWithoutPurge.at(-1) === 1,
+    'Uninstall without a purge must skip its progress update and still finish');
+let throwingUpdates = 0;
+const throwingResult = await run({settings, path: worktree, onProgress: () => {
+    throwingUpdates++;
+    throw new Error('The progress view failed');
+}}, stubs({system: true}));
+assert(JSON.stringify(throwingResult) === JSON.stringify(fullResult) && throwingUpdates === fullProgress.length,
+    'Throwing progress callbacks must not change the result or stop updates');
+print('PASS: uninstall reports ordered milestones and every restore step, skips an unneeded purge, and tolerates a throwing view');
 print('All uninstall tests passed (temporary HOME/XDG directories, memory settings, stubbed D-Bus and subprocesses).');

@@ -76,7 +76,7 @@ def ignored(path):
     if path.startswith('tools/'):
         return not (path.startswith('tools/probe/probe-ext/') or
                     (path.startswith('tools/probe/') and path.count('/') == 2 and path.endswith('.js')))
-    return path in ('prefs.js', 'prefsPages.js', 'prefsGalaxy.js')
+    return path in ('prefs.js', 'prefsPages.js', 'prefsGalaxy.js', 'prefsShortcuts.js', 'lib/shortcutCatalog.js')
 
 
 def changed_files(base):

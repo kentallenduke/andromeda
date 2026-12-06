@@ -372,7 +372,7 @@ try {
     store.items.push(unknown, {type: 'app', app: 'missing.desktop', col: 1, row: 2});
     store.changed();
     store.flush();
-    assert(equal(read(), {version: 1, grid: 3, computerSeeded: true, items: store.items, quickNote: '', quickNoteId: null, notes: []}),
+    assert(equal(read(), {version: 1, grid: 3, computerSeeded: true, items: store.items, appFiles: {}, quickNote: '', quickNoteId: null, notes: []}),
         'dirty disable flush persists the versioned shape');
     assert(equal(read().items[0], unknown), 'unknown item types round-trip untouched');
     assert(read().items[1].app === 'missing.desktop', 'uninstalled applications remain persisted');
@@ -389,7 +389,57 @@ try {
     assert(read().items[1].col === 4, 'in-flight replace cannot overwrite the final flush');
     const reloaded = new DesktopStore(file);
     await reloaded.load();
-    assert(equal(reloaded.items, store.items), 'persisted layout loads asynchronously');
+    assert(equal(reloaded.items, store.items) && equal(reloaded.appFiles, {}), 'persisted layout loads asynchronously');
+    // Rev 43: appFiles round-trip and validation on load.
+    const appFilesFile = fixture.get_child('app-files.json');
+    try {
+        const expectedAppFiles = {
+            'org.gnome.Nautilus.desktop': 'Files.desktop',
+            'org.gnome.Andromeda.Settings.desktop': 'Settings.desktop',
+        };
+        const appStore = new DesktopStore(appFilesFile);
+        await appStore.load();
+        assert(equal(appStore.appFiles, {}), 'missing desktop.json defaults appFiles to an empty object');
+        appStore.appFiles = {...expectedAppFiles};
+        appStore.changed();
+        appStore.flush();
+        const savedAppFiles = JSON.parse(new TextDecoder().decode(appFilesFile.load_contents(null)[1]));
+        assert(savedAppFiles.version === 1 && equal(savedAppFiles.appFiles, expectedAppFiles),
+            'appFiles saves at top level alongside version 1');
+        const reloadedAppFiles = new DesktopStore(appFilesFile);
+        await reloadedAppFiles.load();
+        assert(equal(reloadedAppFiles.appFiles, expectedAppFiles) && reloadedAppFiles._revision === 0,
+            'valid appFiles entries round-trip without triggering a rewrite');
+        for (const bad of [null, 'string', 42, true, ['Files.desktop']]) {
+            appFilesFile.replace_contents(JSON.stringify({version: 1, grid: 3, computerSeeded: true, items: [], appFiles: bad}),
+                null, false, Gio.FileCreateFlags.REPLACE_DESTINATION, null);
+            const badStore = new DesktopStore(appFilesFile);
+            await badStore.load();
+            assert(equal(badStore.appFiles, {}) && badStore._revision === 0,
+                `non-object appFiles (${JSON.stringify(bad)}) loads as empty object`);
+        }
+        appFilesFile.replace_contents(JSON.stringify({version: 1, grid: 3, computerSeeded: true, items: [], appFiles: {
+            'valid.desktop': 'Valid.desktop',
+            'empty.desktop': '',
+            'slash.desktop': 'sub/App.desktop',
+            'just-slash.desktop': '/',
+            'dot.desktop': '.',
+            'dotdot.desktop': '..',
+            'nul.desktop': 'bad\0name.desktop',
+            'number.desktop': 123,
+            'null.desktop': null,
+            'object.desktop': {name: 'App.desktop'},
+            'array.desktop': ['App.desktop'],
+            '': 'NoId.desktop',
+        }}), null, false, Gio.FileCreateFlags.REPLACE_DESTINATION, null);
+        const filteredStore = new DesktopStore(appFilesFile);
+        await filteredStore.load();
+        assert(equal(filteredStore.appFiles, {'valid.desktop': 'Valid.desktop'}),
+            'invalid appFiles entries are dropped while valid entries are kept');
+    } finally {
+        if (appFilesFile.query_exists(null))
+            appFilesFile.delete(null);
+    }
     for (const contents of [JSON.stringify({version: 1, grid: 3, computerSeeded: true, items: []}), '{broken']) {
         file.replace_contents(contents, null, false, Gio.FileCreateFlags.REPLACE_DESTINATION, null);
         const existing = new DesktopStore(file, {lookupApp: () => { throw new Error('existing file must not seed'); }});

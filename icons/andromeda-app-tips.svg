@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="108" height="108" viewBox="0 0 108 108">
+<defs>
+<!-- Tips (spec 113): family glass and base are tinted like About; the spark and its glow stay warm. -->
+<linearGradient id="shade" x1="28" y1="16" x2="80" y2="74" gradientUnits="userSpaceOnUse">
+<stop stop-color="#3186FF"/>
+<stop offset="1" stop-color="#7473FE"/>
+</linearGradient>
+<radialGradient id="gloss" cx="44" cy="32" r="24" gradientUnits="userSpaceOnUse">
+<stop stop-color="#ffffff" stop-opacity=".45"/>
+<stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+</radialGradient>
+<radialGradient id="glow" cx="54" cy="44" r="22" gradientUnits="userSpaceOnUse">
+<stop stop-color="#FFE082" stop-opacity=".95"/>
+<stop offset=".55" stop-color="#FFD54F" stop-opacity=".45"/>
+<stop offset="1" stop-color="#FFD54F" stop-opacity="0"/>
+</radialGradient>
+</defs>
+<path fill="url(#shade)" d="M40 74V68Q40 64 36 61C28 55 24 51 24 44A30 30 0 0 1 84 44C84 51 80 55 72 61Q68 64 68 68V74Z"/>
+<path fill="url(#gloss)" d="M40 74V68Q40 64 36 61C28 55 24 51 24 44A30 30 0 0 1 84 44C84 51 80 55 72 61Q68 64 68 68V74Z"/>
+<circle cx="54" cy="44" r="22" fill="url(#glow)"/>
+<path fill="#FFD54F" d="M54 29Q57 41 69 44Q57 47 54 59Q51 47 39 44Q51 41 54 29Z"/>
+<path fill="#FFF8E1" d="M54 38Q55.2 42.8 60 44Q55.2 45.2 54 50Q52.8 45.2 48 44Q52.8 42.8 54 38Z"/>
+<path d="M36 40A19 19 0 0 1 48 27" stroke="#9DD2FF" stroke-width="6" stroke-linecap="round" fill="none" opacity=".85"/>
+<rect x="38" y="78" width="32" height="8" rx="4" fill="#9DD2FF" opacity=".85"/>
+<rect x="44" y="89" width="20" height="7" rx="3.5" fill="#2C3796"/>
+</svg>

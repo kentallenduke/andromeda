@@ -83,18 +83,18 @@
 /* Clipboard and Stash share a fixed toolbar above their content. */
 .popup-menu-content.chromeos-clipboard-card,
 .popup-menu-content.chromeos-tote-menu,
-.andromeda-empty-paste {
+.andromeda-nudge-card {
     background-color: #c6c6c6;
     color: #1F1F1F;
 }
 .andromeda-static-dark .popup-menu-content.chromeos-clipboard-card,
 .andromeda-static-dark .popup-menu-content.chromeos-tote-menu,
-.andromeda-static-dark .andromeda-empty-paste {
+.andromeda-static-dark .andromeda-nudge-card {
     background-color: #303030;
     color: #E3E3E3;
 }
 
-.andromeda-empty-paste {
+.andromeda-nudge-card {
     /* St sizes the content box. Points keep the text responsive to Large Text. */
     width: 328px;
     min-width: 328px;
@@ -104,12 +104,12 @@
     spacing: 6px;
 }
 
-.andromeda-empty-paste-row { spacing: 14px; }
-.andromeda-empty-paste-text { spacing: 2px; }
-.andromeda-empty-paste-title { font-size: 11.25pt; font-weight: 600; }
-.andromeda-empty-paste-body { font-size: 10.125pt; color: #474747; text-align: left; }
+.andromeda-nudge-card-row { spacing: 14px; }
+.andromeda-nudge-card-text { spacing: 2px; }
+.andromeda-nudge-card-title { font-size: 11.25pt; font-weight: 600; }
+.andromeda-nudge-card-body { font-size: 10.125pt; color: #474747; text-align: left; }
 
-.andromeda-empty-paste-icon {
+.andromeda-nudge-card-icon {
     width: 40px;
     height: 40px;
     border-radius: 20px;
@@ -117,9 +117,9 @@
     color: #0842a0;
 }
 
-.andromeda-empty-paste-icon StIcon { icon-size: 22px; }
+.andromeda-nudge-card-icon StIcon { icon-size: 22px; }
 
-.andromeda-empty-paste-history {
+.andromeda-nudge-card-button {
     min-height: 36px;
     border-radius: 18px;
     padding: 0 14px;
@@ -129,11 +129,11 @@
     background-color: transparent;
 }
 
-.andromeda-empty-paste-history:hover { background-color: rgba(11, 87, 208, 0.08); }
-.andromeda-static-dark .andromeda-empty-paste-body { color: #c4c4c4; }
-.andromeda-static-dark .andromeda-empty-paste-icon { background-color: #0842a0; color: #d3e3fd; }
-.andromeda-static-dark .andromeda-empty-paste-history { color: #a8c7fa; }
-.andromeda-static-dark .andromeda-empty-paste-history:hover { background-color: rgba(168, 199, 250, 0.08); }
+.andromeda-nudge-card-button:hover { background-color: rgba(11, 87, 208, 0.08); }
+.andromeda-static-dark .andromeda-nudge-card-body { color: #c4c4c4; }
+.andromeda-static-dark .andromeda-nudge-card-icon { background-color: #0842a0; color: #d3e3fd; }
+.andromeda-static-dark .andromeda-nudge-card-button { color: #a8c7fa; }
+.andromeda-static-dark .andromeda-nudge-card-button:hover { background-color: rgba(168, 199, 250, 0.08); }
 
 .chromeos-clipboard-card .popup-menu-section,
 .chromeos-tote-menu .popup-menu-section {
@@ -1305,10 +1305,10 @@
     font-size: 9pt;
     max-width: 300px;
     text-align: center;
-    background-color: #e6e1e5;
-    color: #313033;
+    background-color: #222226;
+    color: #E3E3E3;
 }
-.andromeda-menus-light .andromeda-tray-tooltip { background-color: #313033; color: #f4eff4; }
+.andromeda-menus-light .andromeda-tray-tooltip { background-color: #f0f0f4; color: #1F1F1F; }
 .andromeda-system-tray.andromeda-tray-showing-menu.andromeda-system-tray { min-width: 248px; padding: 6px; }
 .andromeda-system-tray .popup-menu-section,
 .andromeda-system-tray .popup-sub-menu {
@@ -5693,7 +5693,6 @@
     height: 290px;
     border-radius: 24px;
     -andromeda-illustration-accent: -st-accent-color;
-    -andromeda-illustration-on-accent: -st-accent-fg-color;
 }
 
 .andromeda-setup-dialog .andromeda-setup-art-column {

@@ -351,3 +351,49 @@ Beta 4.1 sweep: `banner hover keeps the dismiss button flush with the top-right 
 s2 and s1667, and on reruns of every commit back to Beta 4 about 2 runs in 3 under load: the check sampled one painted
 frame after the hover made the button visible, before its queued relayout. The step now polls (1000 ms, 5 ms) for the
 button to be mapped and allocated, logs the wait (10-21 ms in 4 runs), then measures. No runtime change.
+
+## *Rev (2026-12-06)* Tray and banners sit at the screen's right edge, like Googlebook (user request)
+The user found the banner hanging under the bell, about 63 px short of the screen edge, with the "Log out to finish"
+pill and the status icons to its right. The tray opens in the same place. Googlebook places both at the screen's end edge:
+`ShadeModeInteractorImpl.getNotificationStackHorizontalAlignment()` returns `End` for the dual shade on desktop
+(`config_notificationShadeOnTopEnd` true, `config_isFullWidthShade` false at w600dp), heads-up placeholders use the
+same alignment, and `overlay_panel_margin_horizontal` is **24 dp** at w600dp (AOSP SystemUI resources). That equals the
+top bar's own 24 px side padding, so the tray and banner line up with the last top bar item (the power icon).
+
+### Tray
+- The open tray's visible box (`menu.box`, the 400 px card column measured by the probe as `trayRect`) has its right edge
+  **24 px** (logical; `24 * scale_factor` from JS) left of the right edge of the bell's monitor work area. With RTL text
+  it mirrors: its left edge is 24 px right of the work area's left edge.
+- Top, width, height, the shade reveal, the pull-down gesture, the max height and every motion are unchanged. Only the
+  horizontal position changes. The bell's position in the top bar no longer matters.
+- Implement as an instance `_reposition` override on the bell menu's BoxPointer, the same way
+  `features/statusIcons.js` (`_releaseArrivalMenu`) and `features/desktopMenu.js` do: call the original placement, then set
+  the box's x so the visible box lands at the edge (account for the pointer's margins, border and `-arrow-rise` exactly
+  as `_positionBanner` does today), rounded to whole px. Fall back to the original when the feature is off or disabling.
+  Restore the method in `disable()` (delete the own property if there was none before).
+- The tray has no visible arrow (`-arrow-rise: 0`), so no arrow change.
+
+### Banners
+- The banner keeps lining up with the tray: right edge and width equal to the open tray's visible box, top 8 px below the
+  top bar (unchanged). `_positionBanner` computes the same 24 px edge instead of the bell-centered BoxPointer math.
+- When the top bar is hidden (`panelBox` not visible), use the primary monitor's right edge minus 24 px, as the code already
+  picks `primaryMonitor` for the area today.
+- Primary monitor only, as now. Swipe dismissal, hover dismiss button, show/hide motion and the timer are unchanged.
+
+### Must hold
+- Scale 1, 1.667 (2560x1600) and 2, and Large Text: the tray and banner right edges are `work.x + work.width - 24 * scale_factor`
+  within 1 px, and the banner's right edge equals the tray's within 1 px.
+- Narrow work areas (exception): when the work area is less than the card width plus 24 px, the inset shrinks to
+  `max(0, area.width - cardWidth)` so the card stays inside the work area instead of crossing its far edge. No real monitor
+  hits this (Mutter's minimum logical width is far above 424 px); it only guards odd strut layouts.
+- No `get_allocation_box()` or preferred-size calls on uiGroup children outside layout (AGENTS.md); `_reposition` runs inside
+  the BoxPointer's allocation, so read only what it is given and the work area.
+
+### Probe
+- Extend `banner (4)` (tools/probe/probe-ext/extension.js) to also check
+  `Math.abs(trayRect.right - (work.x + work.width - 24 * scale)) <= 1` with `work` from
+  `Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex)`; rename it to
+  `banner (4): matches the tray width and right edge, 24 px from the screen edge, 8 px below the bar`.
+- New step check `tray sits 24 px from the screen edge with an item right of the bell`: add a 60 px wide dummy
+  `PanelMenu.Button` to the right box after the bell, open the tray, check the same edge, remove the dummy. Before this
+  revision the tray followed the bell and this check would fail.

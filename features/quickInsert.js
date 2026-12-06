@@ -24,6 +24,7 @@ import {activateProviderResult, calculate, dates, fold, INSERT_PROVIDERS,
     warmSearchProviders} from '../lib/quickInsertSources.js';
 import {addSoftShadow} from '../lib/softShadow.js';
 import {easeActor, EMPHASIZED_DECELERATE, STANDARD_ACCELERATE} from '../lib/motion.js';
+import {markUsed} from '../lib/tipsUsage.js';
 import {weatherCondition} from '../lib/widgets/weather.js';
 
 const CATEGORIES = [
@@ -227,6 +228,7 @@ export class QuickInsertFeature {
     open() {
         if (!this._enabled || this.isOpen)
             return;
+        markUsed(this._settings, 'drop-in');
         this._destroyPopup();
         this._window = global.display.focus_window;
         this._dictation = dictationAvailable() ? dictationContext(this._window) : null;

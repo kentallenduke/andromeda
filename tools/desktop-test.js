@@ -28,6 +28,7 @@ import {quickShareAvailable, setQuickShareEntry, shareWithQuickShare} from '../l
 
 import {DESKTOP_PITCH, MAX_WIDGET_COPIES, canAddWidget, widgetCount, arrange, defaultLayout, DesktopStore, enumerate, freeCell, fromDisplay, toDisplay, gridSize, legacyGridSize, groupDragCells, io, keepBothName, nearestFreeCells, overlaps, placeDrives, spans, surfaceToStage}
     from '../lib/desktopStore.js';
+import {appLauncherName, planAppFiles} from '../lib/desktopAppFiles.js';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {shelfOutsideMonitor} from '../lib/screenCapture.js';
 const {motionTime, EMPHASIZED_DECELERATE} = globalThis;
@@ -590,6 +591,7 @@ const {DesktopFeature: Host, PROPERTIES_LAUNCH} = new Function('Gio', 'GioUnix',
     'desktopCall', 'deleteTree', 'validName', 'nearestFreeCells', 'DesktopDropTarget', 'DesktopSnackbar', 'ShellMountOperation', 'widgetResize', 'groupDragCells', 'subtractBar', 'taskbarEdge', 'showClockFaces', 'disposeSoundTheme', 'ShortcutChooser', 'syncDesktop', 'toDisplay', 'fromDisplay', 'appIcon', 'quickShareAvailable', 'shareWithQuickShare', 'DesktopDragSurface', 'MAX_WIDGET_COPIES', 'canAddWidget', 'widgetCount',
     'ABOUT_COMPUTER_DESKTOP_ID', 'aboutComputerDesktopEntry',
     'acquireWindowEffects', 'WindowIconMotion', 'monitorForIconRect', 'isIconMotionWindow', 'physicalPixelNudge',
+    'appLauncherName', 'planAppFiles',
     shellStyleBindings + folderValues + '\n' + widgetGeometrySource + '\n' +
     source.match(/const FILES_DESKTOP_ID = [\s\S]+?const LAUNCH_TIMEOUT = [^;]+;/)[0] + '\n' +
     source.slice(source.indexOf('export class DesktopFeature')).replace('export class', 'class') +
@@ -626,7 +628,8 @@ const {DesktopFeature: Host, PROPERTIES_LAUNCH} = new Function('Gio', 'GioUnix',
     quickShareAvailable, shareWithQuickShare, DragSurfaceStub, MAX_WIDGET_COPIES, canAddWidget, widgetCount,
     ABOUT_COMPUTER_DESKTOP_ID, aboutComputerDesktopEntry,
     () => ({hasMap: false, release() {}}),
-    class { finishFullscreen() {} finishAll() {} }, monitorForIconRect, window => window.eligible !== false, physicalPixelNudge);
+    class { finishFullscreen() {} finishAll() {} }, monitorForIconRect, window => window.eligible !== false, physicalPixelNudge,
+    appLauncherName, planAppFiles);
 const Item = new Function('GObject', 'St', 'Clutter', 'DND', 'global', 'accessible', 'unit', 'guardAppDrag', 'watchAppIdentity',
     `${new TextDecoder().decode(root.resolve_relative_path('lib/widgetDrag.js').load_contents(null)[1])
         .replace(/^import[^;]+;\n/gmu, '').replaceAll('export ', '')}
@@ -5361,7 +5364,7 @@ function testMount(rootFile, props = {}) {
         store.changed(); store.flush();
         const persisted = JSON.parse(new TextDecoder().decode(file.load_contents(null)[1]));
         assert(JSON.stringify(persisted) === JSON.stringify({version: 1, computerSeeded: false, items: saved.items,
-            quickNote: saved.quickNote, quickNoteId: saved.quickNoteId, notes: saved.notes}),
+            appFiles: {}, quickNote: saved.quickNote, quickNoteId: saved.quickNoteId, notes: saved.notes}),
         'save persists without changing layout or note data');
         const restored = new DesktopStore(file);
         await restored.load();
@@ -8989,7 +8992,7 @@ try {
             'clicking Reset asks before writing a request');
         const confirmation = alerts[0];
         assert(confirmation.parent === parent && confirmation.heading === 'Reset to the default layout?' &&
-            confirmation.body === 'Apps, app folders and widgets you added are removed and the default home screen comes back. Files in your Desktop folder are not deleted.',
+            confirmation.body === 'Apps, app folders and widgets you added are removed and the default home screen comes back. App shortcuts you added go to the Trash; other files in your Desktop folder are not deleted.',
         'the confirmation is attached to preferences and explains the layout-only removal');
         assert(confirmation.responses.get('cancel') === 'Cancel' && confirmation.responses.get('reset') === 'Reset' &&
             confirmation.appearances.get('reset') === 'destructive' && confirmation.default_response === 'cancel' &&
@@ -9016,9 +9019,9 @@ try {
         open.emit('clicked');
         assert(location.subtitle === expectedPath && open.label === 'Open' && bindings[0].uri === Gio.File.new_for_path(expectedPath).get_uri(),
             'the read-only desktop location uses the XDG path and opens it asynchronously');
-        for (const name of ['TopBar', 'Appearance', 'MagicPointer', 'Phone', 'Lock', 'HotCorners'])
+        for (const name of ['TopBar', 'Appearance', 'MagicPointer', 'Phone', 'Keyboard', 'Lock', 'HotCorners'])
             pages[`_create${name}Page`] = () => new PrefNode({title: name});
-        assert(pages.createPreferencesPages(settings).map(value => value.title).join() === 'TopBar,Appearance,Home screen,MagicPointer,Phone,Lock,HotCorners',
+        assert(pages.createPreferencesPages(settings).map(value => value.title).join() === 'TopBar,Appearance,Home screen,MagicPointer,Phone,Keyboard,Lock,HotCorners',
             'the Home screen page is registered in the window');
         assert(iconPaths.join() === `${root.get_path()}/icons`, 'preferences registers its icon search path');
         class PrefSearchNode extends PrefNode {

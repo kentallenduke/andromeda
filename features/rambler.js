@@ -19,6 +19,7 @@ import {insertText, isTerminal} from '../lib/insertText.js';
 import {easeActor, STANDARD_ACCELERATE, STANDARD_DECELERATE} from '../lib/motion.js';
 import {exportRamblerStatus, modelStatus, RamblerHelper} from '../lib/ramblerHelper.js';
 import {RamblerSession} from '../lib/ramblerSession.js';
+import {markUsed} from '../lib/tipsUsage.js';
 
 const SHORTCUT = 'rambler-shortcut';
 const READY_NOTIFIED = 'rambler-ready-notified';
@@ -87,6 +88,7 @@ export function startDictation(context) {
     feature._monitor = context.window?.get_monitor() ?? global.display.get_current_monitor();
     feature._session.press({...context, toggle: true, mask: 0, keycode: null, shortcut: dictationShortcutLabel()},
         feature._microphoneMessage());
+    markUsed(feature._settings, 'dictation');
     return true;
 }
 
@@ -282,6 +284,7 @@ export class RamblerFeature {
         this._session.press({...context,
             mask: binding.get_mask(), keycode: event.get_key_code(), shortcut: shortcutLabel(binding, event)},
             this._microphoneMessage());
+        markUsed(this._settings, 'dictation');
     }
 
     _microphoneMessage() {

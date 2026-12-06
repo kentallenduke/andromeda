@@ -211,7 +211,7 @@ Hidden in fullscreen (spec 24 guard, `trackFullscreen`).
 
 | Phase | Chip | Card title / body | Actions |
 |---|---|---|---|
-| `available` (target ≠ `update-later`) | download icon, "Update" | "Update available" / "7 changes: <first change>, and 6 more." (non-ancestor: "Switch to e34283c") | What's New (opens Settings › About), Later, **Update** |
+| `available` (target ≠ `update-later`) | download icon, "Update" | "Update available" / "7 changes: <first change>, and 6 more." (non-ancestor: "Switch to e34283c") | What's New (opens Tips › What’s new, or Settings › About if Tips fails to launch), Later, **Update** |
 | `downloading`/`building` | spinner, "Updating 62%" (tabular digits, width reserved for "Updating 100%") | "Updating Andromeda" / "Downloading" or "Building · about N minutes left" + progress bar | Details (About), Cancel |
 | `installing` | spinner, "Updating 95%" | "Installing" | Details |
 | `ready-to-install` | download icon, "Install" | "Ready to install" / "Enter your password to finish the update." | Later, **Install** |

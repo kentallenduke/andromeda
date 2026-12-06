@@ -12,6 +12,7 @@ import {DesksAnimation} from './desksAnimation.js';
 import {DesksOverview} from './desksOverview.js';
 import {DesksWindows} from './desksWindows.js';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
+import {markUsed} from '../lib/tipsUsage.js';
 
 const CLOSE_TIMEOUT_MS = 5000;
 // ChromeOS's desk limit (Chromium's kDesksUpperLimit); also well inside GNOME's
@@ -140,6 +141,7 @@ export class DesksFeature {
         flip?.commit();
         if (this.count === index)
             return null;
+        markUsed(this._settings, 'desks');
         this._syncCountPreference();
         this.renameDesk(index, '');
         return global.workspace_manager.get_workspace_by_index(index);
@@ -215,6 +217,10 @@ export class DesksFeature {
     _deskWindows(workspace) {
         return this._closableWindows().filter(window =>
             !window.is_on_all_workspaces() && window.get_workspace() === workspace);
+    }
+
+    windowCount(workspace) {
+        return this._deskWindows(workspace).filter(window => window.get_window_type() === Meta.WindowType.NORMAL).length;
     }
 
     _workspaceIndex(workspace) {

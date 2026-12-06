@@ -482,6 +482,7 @@ export class NotificationsFeature {
             this._watchSource(source);
         this._panel.menu.box.add_style_class_name('chromeos-popup');
         this._panel.menu.box.add_style_class_name('chromeos-notifications-menu');
+        this._anchorTray(this._panel.menu._boxPointer);
         addSoftShadow(this._panel.menu.box);
         this._shadeReveal = configureShadeReveal(this._panel.menu,
             {floating: false, fades: () => [[this._list, 0.33, 0.50]],
@@ -601,7 +602,7 @@ export class NotificationsFeature {
         },
             'child-removed', () => this._queueSync(),
             'notify::x-align', () => this._queueBannerPosition(), this);
-        this._panel.menu.sourceActor.connectObject('notify::allocation',
+        Main.layoutManager.panelBox.connectObject('notify::visible',
             () => this._queueBannerPosition(), this);
         this._bannerBehavior = new NotificationBanner(Main.messageTray);
         this._bannerBehavior.enable();
@@ -622,11 +623,12 @@ export class NotificationsFeature {
         this._syncNotifications();
         // Only display and scale changes close the tray: work areas also change when a
         // taskbar or panel strut updates, which would close it right after it opens.
-        // Stock computes the tray's max-height only on open, so refresh it instead.
+        // Refresh the open tray's max-height and horizontal position instead.
         Main.layoutManager.connectObject('monitors-changed', () => this._queueClose(), this);
         global.display.connectObject('workareas-changed', () => {
             this._queueMaxHeight();
             this._queueSync();
+            this._queueBannerPosition();
         }, this);
         this._themeContext = St.ThemeContext.get_for_stage(global.stage);
         this._themeContext.connectObject('notify::scale-factor', () => this._queueClose(),
@@ -762,8 +764,10 @@ export class NotificationsFeature {
             return;
         this._maxHeightLaterId = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
             this._maxHeightLaterId = 0;
-            if (this._panel.menu.isOpen)
+            if (this._panel.menu.isOpen) {
                 this._panel._onOpenStateChanged(this._panel.menu, true);
+                this._panel.menu._boxPointer.queue_relayout();
+            }
             return GLib.SOURCE_REMOVE;
         });
     }
@@ -1885,53 +1889,65 @@ export class NotificationsFeature {
         this._positionBanner(banner);
     }
 
+    _notificationEdge(area, rtl, width) {
+        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const inset = Math.min(24 * scale, Math.max(0, area.width - width));
+        return Math.round(area.x + (rtl ? inset : area.width - inset));
+    }
+
+    _anchorTray(pointer) {
+        const hadReposition = Object.hasOwn(pointer, '_reposition');
+        const original = hadReposition ? pointer._reposition : null;
+        const prototype = Object.getPrototypeOf(pointer);
+        const feature = this;
+        let active = true;
+        const reposition = function (box, ...args) {
+            const result = (original ?? prototype._reposition).call(this, box, ...args);
+            if (!active || feature._disabling || !this._workArea)
+                return result;
+
+            const work = this._workArea;
+            const rtl = this.text_direction === Clutter.TextDirection.RTL;
+            // Clutter has already removed margins from the allocation. Mirror
+            // BoxPointer's bin allocation to reach the visible menu edges.
+            const theme = this.get_theme_node();
+            const width = theme.get_content_box(box).get_width();
+            const border = theme.get_length('-arrow-border-width');
+            const rise = theme.get_length('-arrow-rise');
+            const left = border + (this.arrowSide === St.Side.LEFT ? rise : 0);
+            const right = width - border - (this.arrowSide === St.Side.RIGHT ? rise : 0);
+            const edge = feature._notificationEdge(work, rtl, right - left);
+            const [valid, x] = this.get_parent().transform_stage_point(edge, work.y);
+            if (valid && Number.isFinite(x))
+                box.set_origin(Math.round(x - (rtl ? left : right)), box.y1);
+            return result;
+        };
+        pointer._reposition = reposition;
+        this._releaseTrayAnchor = () => {
+            active = false;
+            if (pointer._reposition !== reposition)
+                return;
+            if (hadReposition)
+                pointer._reposition = original;
+            else
+                delete pointer._reposition;
+        };
+    }
+
     _positionBanner(banner) {
         const {primaryIndex, primaryMonitor, panelBox} = Main.layoutManager;
         if (!primaryMonitor)
             return;
-        const work = Main.layoutManager.getWorkAreaForMonitor(primaryIndex);
-        // Use the same horizontal anchor and work-area clamp as the tray's
-        // BoxPointer. The menu may never have been opened, so measure its
-        // preferred width and theme offsets rather than its old allocation.
-        const menu = this._panel.menu;
-        const pointer = menu._boxPointer;
-        const source = menu.sourceActor;
-        const bounds = source.get_transformed_extents();
-        const content = source.get_theme_node().get_content_box(source.allocation);
-        const center = bounds.get_x() + content.x1 + content.get_width() * pointer._sourceAlignment;
-        // The panel button can be re-added on unlock before its first allocation.
-        // Use stock alignment until the source allocates and queues repositioning.
-        if (!Number.isFinite(center)) {
-            this._bannerBin.translation_x = 0;
-            return;
-        }
-        const [, width] = pointer.get_preferred_width(-1);
-        const theme = pointer.get_theme_node();
-        const inset = theme.get_length('-arrow-rise');
-        const border = theme.get_length('-arrow-border-width');
-        const base = theme.get_length('-arrow-base');
-        const radius = theme.get_length('-arrow-border-radius');
-        const margin = 4 * radius + border + base;
-        const rtl = pointer.text_direction === Clutter.TextDirection.RTL;
-        const alignment = rtl ? 1 - menu._arrowAlignment : menu._arrowAlignment;
-        let left = Math.min(Math.max(center - margin / 2 - (width - margin) * alignment, work.x + inset),
-            work.x + work.width - inset - width);
-        const origin = center - left;
-        const tip = radius + Math.floor(base / 2);
-        if (origin > border / 2 && origin <= border / 2 + tip)
-            left = center - border / 2;
-        else if (origin < width - border / 2 && origin >= width - border / 2 - tip)
-            left = center - width + border / 2;
-        const right = Math.floor(left) + width - border - pointer.margin_right;
-
+        const area = panelBox.visible ? Main.layoutManager.getWorkAreaForMonitor(primaryIndex) : primaryMonitor;
+        const rtl = this._panel.menu._boxPointer.text_direction === Clutter.TextDirection.RTL;
         const bin = this._bannerBin;
-        const area = panelBox.visible ? work : primaryMonitor;
         const [, bannerWidth] = banner.get_preferred_width(-1);
         const free = Math.max(0, area.width - bannerWidth);
         const binRtl = Main.messageTray.text_direction === Clutter.TextDirection.RTL;
         const offset = bin.x_align === Clutter.ActorAlign.CENTER ? free / 2
             : (bin.x_align === Clutter.ActorAlign.END) !== binRtl ? free : 0;
-        bin.translation_x = Math.round(right - (area.x + offset + bannerWidth));
+        const bannerEdge = area.x + offset + (rtl ? 0 : bannerWidth);
+        bin.translation_x = Math.round(this._notificationEdge(area, rtl, bannerWidth) - bannerEdge);
     }
 
     _watchItem(item, group = null) {
@@ -2150,11 +2166,13 @@ export class NotificationsFeature {
         if (this._disabling)
             return;
         this._disabling = true;
+        this._releaseTrayAnchor?.();
         this._extension._features.get('notification-swipe')?.resetTraySwipe();
         this._releaseHover();
         this._bannerBehavior?.disable();
         this._phoneSections?.phone?._notifications?.setBannerTimerOwned(false);
         this._animationSettings?.disconnectObject(this);
+        Main.layoutManager.panelBox.disconnectObject(this);
         Main.layoutManager.disconnectObject(this);
         global.display.disconnectObject(this);
         this._themeContext.disconnectObject(this);
@@ -2181,7 +2199,6 @@ export class NotificationsFeature {
             this._unwatchSource(source);
         this._chip.destroy();
         this._chip = null;
-        this._panel.menu.sourceActor.disconnectObject(this);
         this._panel.menu.disconnectObject(this);
         this._panel.menu.close({animate: false});
         this._dateMenu.menu.close({animate: false});

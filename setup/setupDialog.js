@@ -31,10 +31,11 @@ const CHOICE_KEYS = {
     phone: 'phone-enabled',
     phoneFiles: 'phone-files-enabled',
     webSuggestions: 'drawer-web-suggestions',
+    dictation: 'rambler-enabled',
 };
 const OPT_PAGES = {
     glint: {
-        title: 'Glint', icon: 'edit-find-symbolic',
+        title: 'Glint', icon: 'magic-pointer-symbolic',
         body: 'Wiggle the pointer over anything on screen to ask an assistant about it, or act on text, links and images.',
         note: 'What you point at is sent to the assistant you pick, under your account there.',
     },
@@ -44,7 +45,7 @@ const OPT_PAGES = {
     },
     phone: {
         title: 'Phone Link', icon: 'phone-symbolic',
-        body: "See your Android phone's battery, notifications and files from the top bar.",
+        body: "See your Android phone's battery, notifications and files from the taskbar.",
         note: "Scan the code to get the KDE Connect app while setup finishes. You'll pair at the end.",
     },
     webSuggestions: {
@@ -52,23 +53,33 @@ const OPT_PAGES = {
         body: 'Get suggestions from your search engine as you type in the app drawer.',
         note: 'What you type is sent to your search engine. Apps and files are always searched on this computer.',
     },
+    dictation: {
+        title: 'Dictation', icon: 'andromeda-microphone-symbolic', releaseTag: 'Experimental',
+        body: "Talk instead of typing. Hold Super+D, or pick Dictate in Drop-in, and clean text is typed where you're typing.",
+        note: 'Speech is turned into text on this computer and never sent anywhere. Turning it on downloads the speech engine, about 320 MB.',
+    },
 };
 const LOOKS = {light: 'Light', dark: 'Dark', auto: 'Auto'};
 const VISIBILITIES = {hidden: 'Hidden', everyone: 'Everyone nearby'};
 
 export function defaultChoices() {
     return {glint: true, quickShare: true, quickShareVisibility: 'hidden', phone: true, webSuggestions: false,
-        look: 'auto', wifiDirect: true, installChromium: true, phoneFiles: true, toteScripts: true};
+        dictation: false, look: 'auto', wifiDirect: true, installChromium: true, phoneFiles: true, toteScripts: true};
 }
 
-export function normalizeChoices(saved) {
+function parseChoices(saved) {
     if (typeof saved === 'string') {
         try {
             saved = JSON.parse(saved);
         } catch {
-            saved = null;
+            return null;
         }
     }
+    return typeof saved === 'object' ? saved : null;
+}
+
+export function normalizeChoices(saved) {
+    saved = parseChoices(saved);
     const choices = defaultChoices();
     for (const key of Object.keys(OPT_PAGES)) {
         const value = saved?.[key] ?? saved?.[CHOICE_KEYS[key]];
@@ -89,6 +100,14 @@ export function normalizeChoices(saved) {
     choices.phoneFiles = choices.phone;
     choices.toteScripts = !hasNewShape || saved.toteScripts !== false;
     return choices;
+}
+
+export function resumeSetupPage(saved, checks) {
+    if (!hardRequirementsMet(checks))
+        return 'check';
+    if (checks.dictationAvailable && typeof saved?.dictation !== 'boolean')
+        return 'dictation';
+    return 'ready';
 }
 
 export function choiceSettings(choices) {
@@ -265,6 +284,7 @@ class SetupIllustration extends St.DrawingArea {
         this._page = page;
         this._animationsEnabled = animationsEnabled;
         this._time = null;
+        this._clock = 0;
         this._reversals = [];
         this._resetWiggle();
         this.connect('repaint', () => this._repaint());
@@ -294,9 +314,12 @@ class SetupIllustration extends St.DrawingArea {
             this._stopTimeline();
             this.queue_repaint();
         } else if (duration && !this._timeline) {
+            this._clockBase = this._clock;
+            this._time = this._clock;
             this._timeline = new Clutter.Timeline({actor: this, duration, repeat_count: -1});
-            this._timeline.connectObject('new-frame', (_timeline, elapsed) => {
-                this._time = elapsed / 1000;
+            this._timeline.connectObject('new-frame', (timeline, elapsed) => {
+                this._time = this._clockBase + (timeline.get_current_repeat() * duration + elapsed) / 1000;
+                this._clock = this._time;
                 if (!this._tryPoint)
                     this.queue_repaint();
             }, this);
@@ -388,7 +411,6 @@ class SetupIllustration extends St.DrawingArea {
             const state = {
                 dark: St.Settings.get().color_scheme === St.SystemColorScheme.PREFER_DARK,
                 accent: ink('-andromeda-illustration-accent'),
-                onAccent: ink('-andromeda-illustration-on-accent'),
                 point: this._tryPoint,
             };
             if (this._page === 'phone') {
@@ -413,9 +435,10 @@ class SetupDialog extends ModalDialog.ModalDialog {
         this._desktopSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
         this._originalScheme = this._desktopSettings.get_string('color-scheme');
         this._rerun = state.rerun === true;
+        const saved = parseChoices(state.choices);
         this._choices = this._rerun
-            ? currentChoices(this._settings, this._originalScheme, state.choices, gate.quickShareVisibility)
-            : normalizeChoices(state.choices);
+            ? currentChoices(this._settings, this._originalScheme, saved, gate.quickShareVisibility)
+            : normalizeChoices(saved);
         this._saveState = (stage, choices) => {
             try {
                 gate.saveState(stage, choices);
@@ -462,11 +485,11 @@ class SetupDialog extends ModalDialog.ModalDialog {
         this._syncStyle();
         this.connect('captured-event', (_actor, event) => this._onKey(event));
         this.connect('destroy', () => this._cleanup());
-        const resumePage = hardRequirementsMet(this._checks) ? 'ready' : 'check';
         this._resuming = !this._rerun && state.stage === 'ready';
-        this._checkShown = this._resuming && resumePage === 'check';
+        const page = this._resuming ? resumeSetupPage(saved, this._checks) : 'welcome';
+        this._checkShown = page === 'check';
         this._refreshChecks();
-        this._showPage(this._resuming ? resumePage : 'welcome');
+        this._showPage(page);
     }
 
     _fadeOpen() {
@@ -569,6 +592,8 @@ class SetupDialog extends ModalDialog.ModalDialog {
             return this._checks.magicAvailable || this._checks.chromiumAvailable;
         if (page === 'quickShare' || page === 'phone')
             return this._checks.phone.available;
+        if (page === 'dictation')
+            return this._checks.dictationAvailable;
         return true;
     }
 
@@ -687,8 +712,11 @@ class SetupDialog extends ModalDialog.ModalDialog {
         row.add_accessible_state(Atk.StateType.HORIZONTAL);
         const text = column({style_class: 'andromeda-setup-body-box', x_expand: true,
             y_align: Clutter.ActorAlign.CENTER});
+        const iconProps = /^(andromeda|magic-pointer)-/.test(iconName)
+            ? {gicon: new Gio.FileIcon({file: Gio.File.new_for_path(`${this._gate.path}/icons/${iconName}.svg`)})}
+            : {icon_name: iconName};
         const icon = new St.Bin({style_class: 'andromeda-setup-feature-icon', x_align: Clutter.ActorAlign.START,
-            child: new St.Icon({icon_name: iconName, icon_size: 24})});
+            child: new St.Icon({...iconProps, icon_size: 24})});
         icon.add_accessible_state(Atk.StateType.HORIZONTAL);
         if (releaseTag) {
             const iconRow = new St.BoxLayout({style_class: 'andromeda-setup-feature-icon-row',
@@ -1034,8 +1062,8 @@ class SetupDialog extends ModalDialog.ModalDialog {
     }
 
     _optPage(page) {
-        const {title, body, icon, note} = OPT_PAGES[page];
-        const text = this._featurePage(page, title, body, icon);
+        const {title, body, icon, note, releaseTag} = OPT_PAGES[page];
+        const text = this._featurePage(page, title, body, icon, {releaseTag});
         if (page === 'quickShare') {
             text.add_child(label('WHO CAN SEE THIS COMPUTER', 'andromeda-setup-caption'));
             const group = column({style_class: 'andromeda-setup-rows'});
@@ -1091,9 +1119,7 @@ class SetupDialog extends ModalDialog.ModalDialog {
 
     _effectiveChoices() {
         return normalizeChoices({...this._choices,
-            glint: this._choices.glint && this._choiceAvailable('glint'),
-            quickShare: this._choices.quickShare && this._choiceAvailable('quickShare'),
-            phone: this._choices.phone && this._choiceAvailable('phone'),
+            ...Object.fromEntries(Object.keys(OPT_PAGES).map(page => [page, this._choices[page] && this._choiceAvailable(page)])),
             wifiDirect: this._wifiDirect(), installChromium: this._choices.glint && this._chromiumInstallable(),
             toteScripts: this._settings.get_boolean('tote-enabled') && Boolean(GLib.find_program_in_path('nautilus'))});
     }

@@ -12,26 +12,49 @@ let now = 100;
 let sourceId = 0;
 const timers = new Map();
 const checks = [];
+const launches = [];
+const addTimer = (_priority, delay, callback) => {
+    timers.set(++sourceId, {delay, callback});
+    return sourceId;
+};
 const clock = {
     get_real_time: () => now * 1e6,
-    timeout_add_seconds(_priority, delay, callback) {
-        timers.set(++sourceId, {delay, callback});
-        return sourceId;
-    },
+    get_monotonic_time: () => now * 1e6,
+    timeout_add_seconds: addTimer,
+    timeout_add: addTimer,
     source_remove: id => timers.delete(id),
     SOURCE_REMOVE: false,
 };
-const UpdaterFeature = new Function('GLib', 'Clutter', 'runUpdateWorker', `
+const gio = {Cancellable: Gio.Cancellable, SubprocessFlags: {NONE: 0}, Subprocess: {new(argv) {
+    assert(argv.join(' ') === 'gjs -m /extension/tips/main.js --whats-new', 'The updater launches the Tips page');
+    const launch = {};
+    launches.push(launch);
+    return launch;
+}}};
+const waitForTips = (process, method, finish, cancellable) => new Promise((resolve, reject) => {
+    assert(method === 'wait_check_async' && finish === 'wait_check_finish', 'Tips waits asynchronously for exit status');
+    Object.assign(process, {cancellable, resolve, reject});
+});
+const signals = {disconnectObject() {}};
+const main = {layoutManager: {...signals, panelBox: signals}, overview: signals};
+const launchTips = new Function('Gio', `${plain('lib/tipsLauncher.js')}\nreturn launchTips;`)(gio);
+const UpdaterFeature = new Function('GLib', 'Clutter', 'runUpdateWorker', 'Gio', 'io', 'Main', 'global', 'logError', 'launchTips', `
     ${plain('features/updater.js')}
     return UpdaterFeature;
 `)(clock, {Orientation: {}, ActorAlign: {}}, (command, {cancellable}) => {
     assert(command === 'check', 'The timer runs a check');
     return new Promise(resolve => checks.push({cancellable, resolve}));
-});
+}, gio, waitForTips, main, {display: signals}, () => {}, launchTips);
 const session = {firstCheckAt: 160};
 let lastCheck = 0;
-const settings = {get_boolean: () => true, get_int64: () => lastCheck};
-const createFeature = () => Object.assign(new UpdaterFeature({}, settings), {
+let prefsPage;
+let aboutOpens = 0;
+const settings = {...signals, get_boolean: () => true, get_int64: () => lastCheck, set_string(key, value) {
+    assert(key === 'prefs-initial-page', 'The fallback selects a preferences page');
+    prefsPage = value;
+}};
+const extension = {path: '/extension', openPreferences: () => aboutOpens++};
+const createFeature = () => Object.assign(new UpdaterFeature(extension, settings), {
     _session: session,
     _cancellable: new Gio.Cancellable(),
 });
@@ -84,3 +107,50 @@ feature._scheduleCheck();
 assert(timers.size === 1 && now + [...timers.values()][0].delay === lastCheck + hour,
     'The next check is scheduled 3600 seconds after the last check');
 print('Updater schedule checks passed');
+
+feature.disable();
+feature = createFeature();
+const failedExit = new Error('Tips exited unsuccessfully');
+
+function startTips() {
+    const done = feature._openWhatsNew();
+    const [id, timer] = Array.from(timers.entries()).at(-1);
+    assert(timer.delay === 5000, 'Tips has a five-second startup window');
+    return {done, launch: launches.at(-1), id, timer};
+}
+
+let attempt = startTips();
+now += 1;
+attempt.launch.reject(failedExit);
+await attempt.done;
+assert(aboutOpens === 1 && prefsPage === 'about' && !timers.size, 'An early failure opens About and clears the timeout');
+
+attempt = startTips();
+attempt.launch.resolve(true);
+await attempt.done;
+assert(aboutOpens === 1 && !timers.size, 'A successful exit clears the timeout without opening About');
+
+attempt = startTips();
+now += 6;
+attempt.launch.reject(failedExit);
+await attempt.done;
+assert(aboutOpens === 1 && !timers.size, 'A late failure skips About even if the timeout has yet to dispatch');
+
+attempt = startTips();
+now += 5;
+timers.delete(attempt.id);
+assert(attempt.timer.callback() === clock.SOURCE_REMOVE && attempt.launch.cancellable.is_cancelled(),
+    'The timeout stops watching a still-running Tips process');
+attempt.launch.reject(failedExit);
+await attempt.done;
+assert(aboutOpens === 1 && !timers.size, 'A failure after the timeout skips About');
+
+const pending = [startTips(), startTips()];
+feature.disable();
+for (const {launch, done} of pending) {
+    assert(launch.cancellable.is_cancelled(), 'Disabling cancels every pending Tips wait');
+    launch.reject(failedExit);
+    await done;
+}
+assert(aboutOpens === 1 && !timers.size, 'Disabling clears both startup timeouts and suppresses their fallbacks');
+print('PASS: Updater Tips fallback on early failure, late exits and disable');

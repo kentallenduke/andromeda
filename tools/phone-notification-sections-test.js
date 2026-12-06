@@ -101,16 +101,17 @@ class Banner {
 const messageList = {NotificationMessageGroup: Group, NotificationMessage: Banner};
 const main = {messageTray: {}};
 const animation = {enabled: true, reduced: false};
+const theme = {scale_factor: 1};
 const Feature = new Function('MessageList', 'Clutter', 'notificationDuration', 'Gio', 'GLib', 'Pango', 'popupHeightDuration',
     'formatPhoneNotificationBody', 'syncNotificationPill', 'reserveNotificationPill', 'Main', 'updateNotificationStack',
-    'MessageTray', 'BANNER_SHADOW', 'addSoftShadow', source.slice(source.indexOf('export class NotificationsFeature'))
+    'MessageTray', 'BANNER_SHADOW', 'addSoftShadow', 'St', 'global', source.slice(source.indexOf('export class NotificationsFeature'))
         .replace('export class NotificationsFeature', 'return class NotificationsFeature'))(messageList,
     {AnimationMode: {EASE_OUT_QUAD: 1}, OffscreenRedirect: {AUTOMATIC_FOR_OPACITY: 1},
         TextDirection: {LTR: 0, RTL: 1}, ActorAlign: {START: 0, CENTER: 1, END: 2}},
     () => 0, Gio, GLib, {EllipsizeMode: {END: 1, NONE: 0}},
     (actor, open) => actor?.mapped && open && animation.enabled && !animation.reduced ? 400 : 0,
     formatPhoneNotificationBody, syncPill, (content, _expand, thumbnail) => { content.thumbnail = thumbnail; },
-    main, () => {}, {Urgency: {CRITICAL: 3}}, [], () => {});
+    main, () => {}, {Urgency: {CRITICAL: 3}}, [], () => {}, {ThemeContext: {get_for_stage: () => theme}}, {});
 const feature = new Feature({}, {});
 feature._messages = new Map();
 feature._clearingItems = new WeakSet();
@@ -162,24 +163,22 @@ banner.expand = animate => {
     banner.expanded = true;
 };
 main.messageTray._banner = banner;
-let childAdded, sourceAllocated, sourceX = NaN;
+let childAdded, panelVisibilityChanged;
 let queued = 0;
 let scheduled = 0;
 const groupUpdates = [];
 let classified = false;
-const area = {x: 0, width: 1000};
-main.layoutManager = {primaryIndex: 0, primaryMonitor: area, panelBox: {visible: true},
-    getWorkAreaForMonitor: () => area};
-const sourceActor = {
-    connectObject(_signal, callback) { sourceAllocated = callback; },
-    get_transformed_extents: () => ({get_x: () => sourceX}),
-    get_theme_node: () => ({get_content_box: () => ({x1: 0, get_width: () => 24})}),
+const work = {x: 100, width: 1200};
+const panelBox = {
+    visible: true,
+    connectObject(_signal, callback) { panelVisibilityChanged = callback; },
 };
+main.layoutManager = {primaryIndex: 0, primaryMonitor: {x: 0, width: 1400}, panelBox,
+    getWorkAreaForMonitor: () => work};
+const pointer = {text_direction: 0};
 Object.assign(bannerFeature, {
-    _panel: {menu: {sourceActor, _arrowAlignment: 0, _boxPointer: {_sourceAlignment: 0.5,
-        text_direction: 0, margin_right: 0, get_preferred_width: () => [0, 376],
-        get_theme_node: () => ({get_length: () => 0})}}},
-    _bannerBin: {x_align: 2, connectObject(_signal, callback) { childAdded = callback; }},
+    _panel: {menu: {_boxPointer: pointer}},
+    _bannerBin: {x_align: 1, connectObject(_signal, callback) { childAdded = callback; }},
     _messages: new Map(),
     _groups: new Map([[group, {}]]),
     _dirtyGroups: new Set(),
@@ -207,19 +206,29 @@ assert(!classified && !banner.classes.size && queued === 1, 'unrelated children 
 childAdded(bannerFeature._bannerBin, banner);
 assert(banner.classes.has('andromeda-notification') && banner.expanded && queued === 2,
     'child-added styles and expands the current banner synchronously and still queues the deferred sync');
-banner.get_preferred_width = () => [0, 376];
+banner.get_preferred_width = () => [0, 400 * theme.scale_factor];
 Feature.prototype._positionBanner.call(bannerFeature, banner);
-assert(bannerFeature._bannerBin.translation_x === 0, 'a banner uses stock alignment before its panel button has a box');
-sourceX = 500;
-sourceAllocated();
+assert(bannerFeature._bannerBin.translation_x === 376, 'a banner aligns to the work area without a bell allocation');
+panelBox.visible = false;
+panelVisibilityChanged();
 bannerFeature._queueInteraction(group);
 assert(queued === 2 && scheduled === 2 && bannerFeature._bannerPositionDirty,
-    'allocating the panel button queues only repositioning outside allocation');
+    'hiding the panel queues only banner repositioning');
 delete bannerFeature._positionBanner;
 bannerFeature._flushSync();
-assert(bannerFeature._bannerBin.translation_x === -112, 'the banner aligns to the drawer once the button has a box');
+assert(bannerFeature._bannerBin.translation_x === 476, 'the banner aligns to the monitor edge while the bar is hidden');
 assert(groupUpdates.length === 1 && groupUpdates[0] === group && !bannerFeature._bannerPositionDirty,
     'a banner reposition in the same batch as hover updates only the hovered group');
+panelBox.visible = true;
+work.width = 416;
+bannerFeature._positionBanner(banner);
+assert(bannerFeature._bannerBin.translation_x === -8,
+    'a 16 px inset keeps the banner flush with the far edge of a narrow work area');
+work.width = 1200;
+pointer.text_direction = 1;
+theme.scale_factor = 2;
+bannerFeature._positionBanner(banner);
+assert(bannerFeature._bannerBin.translation_x === -152, 'RTL banners use the work area’s left edge and scaled inset');
 delete main.messageTray._banner;
 print('Banner insertion: synchronous styling, fresh phone classification and deferred alignment PASS');
 

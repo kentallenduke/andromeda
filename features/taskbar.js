@@ -1894,7 +1894,7 @@ class TaskbarDeskPill extends St.Widget {
         this._menuId = 0;
         this._menuOpen = false;
         this._menuAsked = false;
-        this._menuPending = false;
+        this._menuPending = null;
         this._menuWatch = null;
         const stable = actor => {
             actor.add_accessible_state(bar._orientation);
@@ -2239,13 +2239,14 @@ class TaskbarDeskPill extends St.Widget {
         // A pin taken on hover is only released by a collapse or by the pointer leaving.
         if (!this._expanded && !this.hover)
             bar._releaseDeskPin(true);
-        if (this._menuPending) {
-            this._menuPending = false;
+        const pendingMenu = this._menuPending;
+        if (pendingMenu) {
+            this._menuPending = null;
             // After this frame's layout, so the menu anchors to the pill at rest.
             this._menuId ||= GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
                 this._menuId = 0;
                 if (this._usable() && !this.sliding)
-                    this._openMenu();
+                    this._openMenu(pendingMenu);
                 return GLib.SOURCE_REMOVE;
             });
         }
@@ -2270,7 +2271,7 @@ class TaskbarDeskPill extends St.Widget {
             for (const name of ['_dwellId', '_collapseId', '_touchId', '_menuId'])
                 this._cancel(name);
             this._setExpanded(false, animate);
-            this._menuPending = false;
+            this._menuPending = null;
             this._releasePress();
             this._setPointed(null);
             bar._releaseDeskPin(animate);
@@ -2333,7 +2334,7 @@ class TaskbarDeskPill extends St.Widget {
         this._cancel('_collapseId');
         if (!expanded) {
             this._cancel('_touchId');
-            this._menuPending = false;
+            this._menuPending = null;
             this._bar._releaseDeskPin(animate);
         }
         const to = expanded ? 1 : 0;
@@ -2709,14 +2710,20 @@ class TaskbarDeskPill extends St.Widget {
         return Clutter.EVENT_PROPAGATE;
     }
 
-    _openMenu() {
+    openForTips() {
+        return this._usable() && this._openMenu({openOnly: true});
+    }
+
+    _openMenu({openOnly = false} = {}) {
         const label = this._bar.feature._extension._features.get('desk-label');
         if (!label?.openMenuFrom)
-            return;
+            return false;
+        if (openOnly && label.menuOpen)
+            return true;
         // Let the pill settle before starting the menu animation.
         if (this.sliding) {
-            this._menuPending = true;
-            return;
+            this._menuPending = {openOnly};
+            return false;
         }
         this._cancel('_dwellId');
         // Every bar's pill opens the same menu; only the one that asked holds itself open.
@@ -2728,6 +2735,7 @@ class TaskbarDeskPill extends St.Widget {
         } finally {
             this._menuAsked = false;
         }
+        return label.menuOpen;
     }
 
     _menuChanged(open) {

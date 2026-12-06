@@ -1,9 +1,12 @@
 // No display, session bus or user settings: gjs -m tools/settings-index-test.js
 import Gio from 'gi://Gio';
+import Gdk from 'gi://Gdk?version=4.0';
 import GLib from 'gi://GLib';
 import Graphene from 'gi://Graphene';
+import Gtk from 'gi://Gtk?version=4.0';
 
 import {SETTINGS_INDEX} from '../lib/settingsIndex.js';
+import * as ShortcutCatalog from '../lib/shortcutCatalog.js';
 import {deskSwitcherPlacement} from '../lib/desksSettings.js';
 import {ICON_SHAPES, iconShapeOutline} from '../lib/iconShapeGeometry.js';
 import {compareNames} from '../lib/drawerLayout.js';
@@ -41,14 +44,23 @@ class Node {
     }
     disconnect(id) { this.signals.delete(id); }
     emit(name, ...args) {
-        for (const signal of [...this.signals.values()]) if (signal.name === name) signal.callback(this, ...args);
+        let result;
+        for (const signal of [...this.signals.values()]) {
+            if (signal.name === name)
+                result = signal.callback(this, ...args);
+        }
+        return result;
     }
     add(child) { child.parent = this; this.children.push(child); }
     add_row(child) { this.add(child); }
     remove(child) { this.children = this.children.filter(candidate => candidate !== child); child.parent = null; }
     append(child) { this.add(child); }
     add_suffix(child) { this.add(child); }
-    add_controller() {}
+    add_prefix(child) { this.add(child); }
+    add_controller(controller) { this.controller = controller; }
+    add_css_class(name) { (this.css_classes ??= []).push(name); }
+    remove_css_class(name) { this.css_classes = this.css_classes?.filter(candidate => candidate !== name); }
+    update_property(_properties, [label]) { this.accessibleLabel = label; }
     add_mark() {}
     set_value(value) { this.value = value; }
     bind_property(property, target, targetProperty) {
@@ -58,8 +70,10 @@ class Node {
         }
     }
     get_first_child() { return this.children[0] ?? null; }
+    get_last_child() { return this.children.at(-1) ?? null; }
     get_next_sibling() { return this.parent?.children[this.parent.children.indexOf(this) + 1] ?? null; }
     get_parent() { return this.parent ?? null; }
+    hide() { this.visible = false; }
     get_mapped() { return this._mapped ?? false; }
     map() { this._mapped = true; this.emit('map'); }
     unmap() { this._mapped = false; this.emit('unmap'); }
@@ -86,7 +100,10 @@ class ToggleButton extends Node {
     set_group() {}
     connect_after(name, callback) { return this.connect(name, callback); }
 }
-class HeaderBar extends Node { pack_end(child) { this.add(child); } }
+class HeaderBar extends Node {
+    pack_start(child) { this.add(child); }
+    pack_end(child) { this.add(child); }
+}
 class ToolbarView extends Node {
     constructor(props) { super(props); this.add(this.content); }
     add_top_bar(child) { this.add(child); }
@@ -107,13 +124,42 @@ class Viewport extends Node {
     get_child() { return this.get_first_child(); }
     scroll_to(row, options) { this.scrolledRow = row; this.scrollOptions = options; }
 }
+class ShortcutLabel extends Node {
+    constructor(props) {
+        super(props);
+        const keycaps = new Node();
+        this.add(keycaps);
+        for (const label of props.accelerator === '<Super>' ? ['Super'] : [props.accelerator])
+            keycaps.add(new Node({label}));
+    }
+}
+let openDialog;
+const surface = {inhibited: false,
+    inhibit_system_shortcuts() { this.inhibited = true; },
+    restore_system_shortcuts() { this.inhibited = false; }};
+class Dialog extends Node {
+    set_child(child) { this.add(child); }
+    present(parent) { this.presentedFrom = parent; openDialog = this; }
+    close() { this.emit('closed'); openDialog = null; }
+    get_root() { return {get_surface: () => surface}; }
+    get_display() { return {translate_key: keycode => [true, keycode]}; }
+    add_response() {}
+    set_response_appearance() {}
+}
+class ListBox extends Node {
+    insert(child, index) { child.parent = this; this.children.splice(index, 0, child); }
+}
 const Adw = {PreferencesPage: Node, PreferencesGroup: Node, PreferencesRow: Row,
-    ActionRow: Row, SwitchRow, ExpanderRow, EntryRow, ComboRow, Banner: Node, HeaderBar, ToolbarView, NavigationPage};
+    ActionRow: Row, ButtonRow: Row, ShortcutLabel, Dialog, AlertDialog: Dialog, ResponseAppearance: {DESTRUCTIVE: 0},
+    SwitchRow, ExpanderRow, EntryRow, ComboRow, Banner: Node, HeaderBar, ToolbarView, NavigationPage};
 const gtk = {Button: Node, Switch: Node, Label: Node, Image: Node, Box: Node, LinkButton: Node, Viewport,
     Scale: Node, Adjustment: Node, GestureClick: Node, ToggleButton, SearchEntry, MenuButton: Node,
+    ListBox, SelectionMode: {NONE: 0}, PropagationPhase: Gtk.PropagationPhase,
+    EventControllerKey: class extends Node { get_current_event() { return this.event; } },
+    accelerator_parse: Gtk.accelerator_parse, accelerator_get_label: Gtk.accelerator_get_label, accelerator_name: Gtk.accelerator_name,
     DrawingArea: class extends Node { set_draw_func() {} }, AccessibleProperty: {LABEL: 0},
     StringList: {new: labels => labels},
-    Align: {CENTER: 0}, Orientation: {HORIZONTAL: 0, VERTICAL: 1}, Justification: {CENTER: 0},
+    Align: {CENTER: 0, START: 1, END: 2}, Orientation: {HORIZONTAL: 0, VERTICAL: 1}, Justification: {CENTER: 0},
     PositionType: {BOTTOM: 0}, CssProvider: class { load_from_string() {} },
     StyleContext: {add_provider_for_display() {}}, IconTheme: {get_for_display: () => ({add_search_path() {}})}};
 gtk.CheckButton = Node;
@@ -131,11 +177,37 @@ try {
     schemas.make_directory(null);
     const schemaName = 'org.gnome.shell.extensions.andromeda';
     GLib.file_set_contents(schemas.get_child(`${schemaName}.gschema.xml`).get_path(), read(`schemas/${schemaName}.gschema.xml`));
+    const {MUTTER, MEDIA_KEYS, CUSTOM_SHORTCUT, CUSTOM_LIST_KEY, pickCustomPath} = ShortcutCatalog;
+    const shellKeys = 'org.gnome.shell.keybindings';
+    const wmKeys = 'org.gnome.desktop.wm.keybindings';
+    // A mix of present and missing keys, with both supported value types.
+    GLib.file_set_contents(schemas.get_child('test-shortcuts.gschema.xml').get_path(), `<schemalist>
+        <schema id="${MUTTER}" path="/org/gnome/mutter/">
+            <key name="overlay-key" type="s"><default>'Super_L'</default></key>
+        </schema>
+        <schema id="${shellKeys}" path="/org/gnome/shell/keybindings/">
+            ${Array.from({length: 9}, (_, i) => `<key name="switch-to-application-${i + 1}" type="as"><default>['&lt;Super&gt;${i + 1}']</default></key>`).join('')}
+        </schema>
+        <schema id="${wmKeys}" path="/org/gnome/desktop/wm/keybindings/">
+            <key name="maximize" type="as"><default>['&lt;Super&gt;Up']</default></key>
+            <key name="switch-windows" type="as"><default>['&lt;Alt&gt;Tab']</default><summary>Cycle windows</summary></key>
+        </schema>
+        <schema id="${MEDIA_KEYS}" path="/org/gnome/settings-daemon/plugins/media-keys/">
+            <key name="magnifier" type="s"><default>'disabled'</default></key>
+            <key name="${CUSTOM_LIST_KEY}" type="as"><default>[]</default></key>
+        </schema>
+        <schema id="${CUSTOM_SHORTCUT}">
+            <key name="name" type="s"><default>''</default></key>
+            <key name="command" type="s"><default>''</default></key>
+            <key name="binding" type="s"><default>''</default></key>
+        </schema>
+    </schemalist>`);
     assert(Gio.Subprocess.new(['glib-compile-schemas', '--strict', schemas.get_path()], Gio.SubprocessFlags.NONE)
         .wait_check(null), 'fixture schema compiles');
-    const schema = Gio.SettingsSchemaSource.new_from_directory(schemas.get_path(), Gio.SettingsSchemaSource.get_default(), false)
-        .lookup(schemaName, false);
-    const memory = new Gio.Settings({settings_schema: schema, backend: Gio.memory_settings_backend_new()});
+    const schemaSource = Gio.SettingsSchemaSource.new_from_directory(schemas.get_path(), null, false);
+    const schema = schemaSource.lookup(schemaName, false);
+    const backend = Gio.memory_settings_backend_new();
+    const memory = new Gio.Settings({settings_schema: schema, backend});
     const settings = new Proxy(memory, {get(target, key) {
         if (key === 'bind') return (name, widget, property) => {
             assert(schema.has_key(name), `preferences binds a real key: ${name}`);
@@ -152,10 +224,13 @@ try {
     }});
     const gio = new Proxy(Gio, {get(target, key) {
         if (key === 'DBusProxy') return {new_for_bus() {}};
+        if (key === 'SettingsSchemaSource') return {get_default: () => schemaSource};
         if (key !== 'Settings') return target[key];
         return class extends Node {
-            constructor({schema_id: id}) {
+            constructor({schema_id: id, ...props}) {
                 super();
+                if (props.settings_schema)
+                    return new Gio.Settings({...props, backend});
                 this.schemaId = id;
                 this.values = {
                     'org.gnome.desktop.interface': {'color-scheme': 'prefer-dark', 'clock-format': '24h', 'enable-animations': true},
@@ -205,6 +280,10 @@ try {
         }
         destroy() { this.destroyed = true; }
     }
+    const gdk = Object.create(Gdk, {Display: {value: {get_default: () => ({})}}});
+    const ShortcutPreferences = new Function('Adw', 'Gdk', 'Gio', 'Gtk', ...Object.keys(ShortcutCatalog),
+        stripImports(read('prefsShortcuts.js')).replace('export class ', 'class ') + '\nreturn ShortcutPreferences;')(
+        Adw, gdk, gio, gtk, ...Object.values(ShortcutCatalog));
     const Pages = new Function('Adw', 'Gdk', 'Gio', 'GLib', 'GObject', 'Gtk', 'Config',
         'runChecks', 'parsePretend', 'snapAnimationScale', 'visionStatusFile', 'visionSubtitle', 'PhoneDevices', 'GalaxyView',
         'formatMinute', 'scheduleSubtitle', 'wallpaperScheduleFile', 'PowerSaverWatch', 'hasNautilusPython', 'stashInstalled',
@@ -212,9 +291,9 @@ try {
         'CONNECT_INTERFACE', 'quickShareWifiOnlyNotice', 'WIFI_DIRECT_TITLE', 'watchWifiDirectAccess',
         'wifiDirectAccessAvailable', 'wifiDirectAllowed', 'wifiDirectGrantPresent', 'wifiDirectCleanupPending', 'readDisplayEdids',
         'wifiDirectStatus', 'UpdatesPreferences', 'PublishPreferences', 'DEVELOPER_MODE_KEY', 'ICON_SHAPES', 'iconShapeOutline',
-        'deskSwitcherPlacement',
+        'deskSwitcherPlacement', 'ShortcutPreferences',
         stripImports(read('prefsPages.js')).replace('export class ', 'class ') + '\nreturn PreferencesPages;')(
-        Adw, {Display: {get_default: () => ({})}}, gio, glib, {BindingFlags: {SYNC_CREATE: 0}}, gtk,
+        Adw, gdk, gio, glib, {BindingFlags: {SYNC_CREATE: 0}}, gtk,
         {PACKAGE_VERSION: '51'}, () => checks, () => ({}), value => value, () => visionFile, () => '', PhoneDevices, Node,
         formatMinute, scheduleSubtitle, wallpaperScheduleFile, class { active = false; destroy() {} }, () => nautilusPython, () => false,
         (path, ...args) => ['pkexec', `${path}/gdm-install.sh`, ...args], class extends Error {},
@@ -222,7 +301,8 @@ try {
         'Fast transfers without shared Wi-Fi', () => () => {}, () => true, async () => false,
         () => new Promise(resolve => { finishPermissionCheck = resolve; }), () => false,
         cancellable => new Promise(resolve => { finishEdidRead = {resolve, cancellable}; }), async () => null,
-        UpdatesPreferences, PublishPreferences, 'extension-guard-developer-mode', ICON_SHAPES, iconShapeOutline, deskSwitcherPlacement);
+        UpdatesPreferences, PublishPreferences, 'extension-guard-developer-mode', ICON_SHAPES, iconShapeOutline,
+        deskSwitcherPlacement, ShortcutPreferences);
     // Prevent administrator helper/subprocess work, while building the actual static rows.
     // GDM's unconfigured path does no IO; boot's helper fails before spawning anything.
     const build = () => {
@@ -235,8 +315,7 @@ try {
         const walk = (widget, page) => {
             // The hidden, untitled login helper warning is a status line, not a setting.
             const statusLine = widget.visible === false && !widget.title;
-            // Spec 103 indexes the Dictation group through its switch.
-            if (widget instanceof Row && !['update-status', 'dictation-shortcut'].includes(widget.name) &&
+            if (widget instanceof Row && widget.name !== 'update-status' &&
                 widget.title !== 'Author' && !statusLine)
                 rows.push({page, row: widget});
             for (const child of widget.children) walk(child, page);
@@ -244,7 +323,7 @@ try {
         for (const page of widgets) walk(page, page);
         return rows;
     };
-    assert(widgets.map(page => page.name).join() === 'top-bar,appearance,home-screen,glint,phone,lock-login,hot-corners' &&
+    assert(widgets.map(page => page.name).join() === 'top-bar,appearance,home-screen,glint,phone,keyboard,lock-login,hot-corners' &&
         widgets.at(-2).title === 'Lock & Login', 'Hot corners follows Lock & Login and About is absent from the switcher');
     const hotCorners = widgets.at(-1);
     const [cornerGroup] = hotCorners.children;
@@ -270,7 +349,216 @@ try {
     assert(updates.children.map(row => row.title).join('|') ===
         'Andromeda is up to date|Update channel|Check for updates automatically', 'the idle update rows precede Details');
     const rows = collect([...widgets, aboutPage]);
-    assert(rows.find(({row}) => row.title === 'Version').row.subtitle === '1.0 Beta 5.0.3',
+    const keyboard = widgets.find(page => page.name === 'keyboard');
+    const [andromedaKeys, , windows, taskbar, accessibility, custom, resetShortcuts] = keyboard.children;
+    assert(keyboard.title === 'Keyboard' && keyboard.icon_name === 'input-keyboard-symbolic' &&
+        keyboard.children.map(group => group.title ?? '').join('|') ===
+            'Andromeda|Desks|Windows|Taskbar|Accessibility|Custom shortcuts|' &&
+        windows.children.length === 1, 'Keyboard preserves group order and omits unavailable keys and empty groups');
+    const drawerRow = andromedaKeys.children[0];
+    const drawerKeycap = drawerRow.children[0].children[0];
+    const taskbarRow = taskbar.children[0];
+    const addCustom = custom.children.at(-1);
+    assert(drawerRow.title === 'Open the app drawer' && drawerRow.name === 'keyboard-shortcuts' &&
+        !drawerRow.activatable && drawerKeycap.accelerator === '<Super>' &&
+        drawerKeycap.get_first_child().visible !== false && drawerKeycap.get_first_child().children.length === 1 &&
+        !taskbarRow.activatable && taskbarRow.children[0].children[1].label === 'to',
+    'the search target shows a single Super keycap and the read-only taskbar row shows a range');
+    const newSettings = (id, props = {}) => new gio.Settings({settings_schema: schemaSource.lookup(id, false), ...props});
+    const shellBindings = newSettings(shellKeys);
+    shellBindings.set_strv('switch-to-application-9', ['disabled']);
+    assert(taskbarRow.children[0].children[0].label === 'Off', 'the taskbar range follows changes to its last key live');
+    const quarterKey = ShortcutCatalog.QUARTER_TILING_KEY;
+    settings.set_boolean(quarterKey, false);
+    assert(windows.children[0].subtitle === '', 'quarter-tiling subtitle is hidden with the feature off');
+    settings.set_boolean(quarterKey, true);
+    assert(windows.children[0].subtitle === 'From a half: its top quarter', 'quarter-tiling subtitle changes live');
+    settings.reset(quarterKey);
+
+    const toggleKey = 'clipboard-shortcut';
+    const otherPageRow = rows.find(({page, row}) => page.name === 'top-bar' && row.title === 'Clipboard shortcut').row;
+    const clipboard = andromedaKeys.children.find(row => row.title === 'Clipboard history');
+    settings.set_strv(toggleKey, ['<Super>b', 'disabled', '', '<Alt>c']);
+    for (const row of [clipboard, otherPageRow]) {
+        const [dot, first, separator, second] = row.children[0].children;
+        assert(row.activatable && !(row instanceof EntryRow) && dot.tooltip_text === 'Changed' &&
+            first.accelerator === '<Super>b' && separator.label === 'or' && second.accelerator === '<Alt>c',
+        'both shortcut rows show live keycaps without disabled entries');
+    }
+    for (const id of ['clipboard-shortcut', 'drop-in-shortcuts', 'dictation-shortcut', 'glint-shortcut']) {
+        const entry = SETTINGS_INDEX.find(entry => entry.id === id);
+        const row = rows.find(({page, row}) => page.name === entry.page && row.title === entry.title).row;
+        assert(row.activatable && !(row instanceof EntryRow) && row.name === id,
+            `${entry.title} uses the keycap editor and has its search id as its name`);
+    }
+    const keyval = key => typeof key === 'number' ? key : Gdk.keyval_from_name(key);
+    const emitKey = (key, modifiers = 0, unshifted = key, modifier = false) => {
+        const controller = openDialog.controller;
+        controller.event = {is_modifier: () => modifier, get_layout: () => 0};
+        assert(controller.propagation_phase === Gtk.PropagationPhase.CAPTURE, 'the recorder is capturing keys');
+        return controller.emit('key-pressed', keyval(key), keyval(unshifted), modifiers);
+    };
+    const press = (...args) => assert(emitKey(...args) === true, `recording consumes ${args[0]}`);
+    otherPageRow.emit('activated');
+    assert(openDialog.title === 'Edit shortcut' && openDialog.content_width === 420 &&
+        openDialog.presentedFrom === otherPageRow, 'the original row opens the same shortcut editor');
+    const editor = openDialog.children[0].content;
+    const [list] = editor.children.filter(child => child instanceof ListBox);
+    const [reset, , done, cancelCapture, replace] = editor.children.at(-1).children;
+    const [addBinding, capture] = list.children.slice(-2);
+    assert(list.children[0].children[1].accessibleLabel.startsWith('Remove ') && reset.sensitive,
+        'the editor shows accessible remove buttons and an enabled per-key reset');
+    addBinding.emit('activated');
+    assert(surface.inhibited && !addBinding.visible && capture.visible, 'recording inhibits system shortcuts');
+    press('Control_L', 0, 'Control_L', true);
+    press('a', Gdk.ModifierType.SHIFT_MASK);
+    assert(capture.subtitle === 'Add Super, Ctrl or Alt to this key.', 'invalid keys keep recording active');
+    press(0x1008ff07);
+    assert(capture.subtitle === "This key can't be used for a shortcut." && settings.get_strv(toggleKey).length === 4,
+        'an XF86 key that cannot round-trip keeps recording active without writing');
+    const conflictLabel = editor.children.at(-2).children[1];
+    press('1', Gdk.ModifierType.SUPER_MASK);
+    assert(conflictLabel.label.endsWith('is used by “Open taskbar app 1 to 9”, which can\'t be changed here. Press a different shortcut.') &&
+        !done.visible && cancelCapture.visible && cancelCapture.css_classes.includes('pill') && !replace.visible,
+        'a read-only owner shows the warning and a pill-shaped Cancel, with Replace hidden');
+    press('Tab', Gdk.ModifierType.ALT_MASK);
+    assert(conflictLabel.label.includes('“Cycle windows”') &&
+        !done.visible && cancelCapture.visible && replace.visible, 'conflicts include off-page keys by schema summary');
+    for (const key of ['Tab', 'ISO_Left_Tab', 'Return', 'KP_Enter', 'space']) {
+        assert(emitKey(key, key === 'ISO_Left_Tab' ? Gdk.ModifierType.SHIFT_MASK : 0) === false,
+            `${key} reaches the dialog during a conflict`);
+    }
+    cancelCapture.emit('clicked');
+    const windowBindings = newSettings(wmKeys);
+    assert(!surface.inhibited && windowBindings.get_strv('switch-windows').join() === '<Alt>Tab' &&
+        settings.get_strv(toggleKey).length === 4, 'cancelling a conflict preserves both keys');
+    addBinding.emit('activated');
+    press('Tab', Gdk.ModifierType.ALT_MASK);
+    const glintKey = 'magic-pointer-shortcut';
+    settings.set_strv(glintKey, ['<Alt>Tab', '<Super>g']);
+    replace.emit('clicked');
+    assert(conflictLabel.label.includes('“Glint” and “Cycle windows”. Replace them') &&
+        windowBindings.get_strv('switch-windows').join() === '<Alt>Tab' &&
+        settings.get_strv(glintKey).join() === '<Alt>Tab,<Super>g' && settings.get_strv(toggleKey).length === 4,
+        'Replace reports a newly conflicting owner without changing any settings');
+    replace.emit('clicked');
+    assert(!surface.inhibited && !windowBindings.get_strv('switch-windows').length &&
+        settings.get_strv(glintKey).join() === '<Super>g' && settings.get_strv(toggleKey).at(-1) === '<Alt>Tab',
+        'Replace clears the accelerator from all owners and retains unrelated bindings');
+    settings.reset(glintKey);
+    addBinding.emit('activated');
+    press('braceleft', Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK, 'bracketleft');
+    assert(!surface.inhibited && settings.get_strv(toggleKey).at(-1) === '<Shift><Control>bracketleft' &&
+        !addBinding.visible, 'the level-0 key is recorded and the fourth accelerator fills the key');
+    list.children[0].children[1].emit('clicked');
+    assert(settings.get_strv(toggleKey).length === 3 && addBinding.visible, 'remove writes immediately and opens a slot');
+    addBinding.emit('activated');
+    press('Escape');
+    assert(!surface.inhibited && settings.get_strv(toggleKey).length === 3, 'plain Escape cancels recording');
+    addBinding.emit('activated');
+    openDialog.close();
+    assert(!surface.inhibited, 'closing the dialog restores shortcuts during recording');
+    settings.reset(toggleKey);
+    assert(list.children.length === 5, 'the closed dialog stops following changes');
+
+    const zoom = accessibility.children[0];
+    const media = newSettings(MEDIA_KEYS);
+    zoom.emit('activated');
+    const zoomList = openDialog.children[0].content.children.find(child => child instanceof ListBox);
+    zoomList.children[0].emit('activated');
+    press('AudioPlay');
+    assert(media.get_string('magnifier') === 'AudioPlay' && !zoomList.children.at(-2).visible,
+        'a bare XF86 key fills a string binding');
+    openDialog.close();
+
+    addCustom.emit('activated');
+    let toolbar = openDialog.children[0];
+    let [name, command, shortcut] = toolbar.content.children[0].children;
+    let confirm = toolbar.children.at(-1).children.at(-1);
+    assert(!confirm.sensitive && openDialog.title === 'Add custom shortcut', 'custom Add starts insensitive');
+    name.text = ' My command ';
+    command.text = ' example-command ';
+    command.emit('changed');
+    shortcut.emit('activated');
+    press('AudioPlay');
+    const [warning, actions] = toolbar.content.children[0].children.at(-1).children;
+    assert(warning.children[1].label.includes('“Zoom”') && media.get_string('magnifier') === 'AudioPlay',
+        'the custom recorder warns before changing the existing binding');
+    actions.children[1].emit('clicked');
+    assert(media.get_string('magnifier') === '' && !media.get_strv(CUSTOM_LIST_KEY).length,
+        'custom Replace clears the conflicting string key before confirming the draft');
+    media.set_string('magnifier', 'AudioPlay');
+    shortcut.emit('activated');
+    press('F5');
+    assert(confirm.sensitive && !media.get_strv(CUSTOM_LIST_KEY).length, 'recording a custom shortcut only edits the draft');
+    confirm.emit('clicked');
+    const path = pickCustomPath([]);
+    const customSettings = newSettings(CUSTOM_SHORTCUT, {path});
+    const customRow = custom.children[0];
+    assert(media.get_strv(CUSTOM_LIST_KEY).join() === path && customRow.title === 'My command' &&
+        customSettings.get_string('command') === 'example-command' && customSettings.get_string('binding') === 'F5' &&
+        customRow.children[0].children[0].accelerator === 'F5',
+    'Add trims and saves the GNOME custom shortcut before adding its row');
+    customSettings.set_string('name', '');
+    assert(customRow.title === 'Custom shortcut', 'custom rows follow external name changes');
+    resetShortcuts.children[0].emit('activated');
+    assert(openDialog.heading === 'Reset all shortcuts?' && openDialog.default_response === 'cancel', 'reset asks for confirmation');
+    openDialog.emit('response::reset');
+    openDialog.close();
+    assert(media.get_string('magnifier') === 'disabled' && shellBindings.get_strv('switch-to-application-9').join() === 'disabled' &&
+        customSettings.get_string('binding') === 'F5', 'reset restores editable keys and preserves read-only and custom shortcuts');
+    customSettings.set_string('name', 'My command');
+    customRow.emit('activated');
+    toolbar = openDialog.children[0];
+    [name, command, shortcut] = toolbar.content.children[0].children;
+    confirm = toolbar.children.at(-1).children.at(-1);
+    assert(openDialog.title === 'Edit custom shortcut' && confirm.label === 'Save', 'custom rows open in edit mode');
+    customSettings.set_string('name', 'External name');
+    customSettings.set_string('binding', 'F6');
+    name.text = 'Draft name';
+    name.text = 'My command';
+    command.text = ' edited-command ';
+    name.emit('changed');
+    confirm.emit('clicked');
+    assert(!openDialog && customSettings.get_string('name') === 'External name' &&
+        customSettings.get_string('command') === 'edited-command' && customSettings.get_string('binding') === 'F6',
+        'Save writes only the edited command and preserves concurrent changes to the other fields');
+
+    customRow.emit('activated');
+    toolbar = openDialog.children[0];
+    [name, command, shortcut] = toolbar.content.children[0].children;
+    confirm = toolbar.children.at(-1).children.at(-1);
+    name.text = 'Draft name';
+    shortcut.emit('activated');
+    press('F7');
+    windowBindings.set_strv('maximize', ['F7']);
+    confirm.emit('clicked');
+    const [saveWarning, saveActions] = toolbar.content.children[0].children.at(-1).children;
+    assert(saveWarning.visible && saveWarning.children[1].label.includes('“Maximize”') && surface.inhibited &&
+        customSettings.get_string('name') === 'External name' && customSettings.get_string('binding') === 'F6' &&
+        windowBindings.get_strv('maximize').join() === 'F7', 'Save rechecks the draft binding before writing any field');
+    saveActions.children[1].emit('clicked');
+    assert(!surface.inhibited && !windowBindings.get_strv('maximize').length &&
+        customSettings.get_string('binding') === 'F6', 'Replace at Save clears the owner and keeps the draft open');
+    customSettings.set_string('command', 'external-command');
+    confirm.emit('clicked');
+    assert(!openDialog && customSettings.get_string('name') === 'Draft name' &&
+        customSettings.get_string('command') === 'external-command' && customSettings.get_string('binding') === 'F7',
+        'Save applies the renamed shortcut and preserves the latest value of the unedited field');
+    windowBindings.reset('maximize');
+    customSettings.set_string('name', '');
+    customRow.emit('activated');
+    toolbar = openDialog.children[0];
+    toolbar.content.children.at(-1).children[0].emit('activated');
+    assert(!media.get_strv(CUSTOM_LIST_KEY).length && custom.children[0] === addCustom &&
+        !customSettings.get_string('binding') && !customSettings.get_string('command'),
+    'remove drops the custom path and resets its keys');
+    customSettings.set_string('name', 'Removed');
+    assert(customRow.title === 'Custom shortcut', 'a removed custom row stops following changes');
+    customSettings.reset('name');
+    windowBindings.reset('switch-windows');
+    shellBindings.reset('switch-to-application-9');
+    assert(rows.find(({row}) => row.title === 'Version').row.subtitle === '1.0 Beta 6',
         'the About Version row shows the beta version name from metadata');
     nautilusPython = false;
     const withoutPython = build();
@@ -305,6 +593,11 @@ try {
         pixelShift instanceof SwitchRow && pixelShift.title === 'Pixel shift' && pixelShift.active &&
         pixelShift.boundKey === 'burn-in-shift-enabled' && !pixelShift.sensitiveKeys?.length,
     'Pixel shift is a standalone Display switch enabled by default');
+    const tips = appearanceGroups.find(group => group.title === 'Desktop layout')
+        .children.find(row => row.title === 'Show tips while I work');
+    assert(tips instanceof SwitchRow && tips.active === true && tips.boundKey === 'tips-nudges' &&
+        tips.subtitle === 'Short hints when a shortcut could help' && !tips.sensitiveKeys?.length,
+    'Tips is a standalone Desktop layout switch enabled by default');
     const drawerSource = stripImports(read('features/appDrawer.js'));
     const matchItems = new Function('GLib', 'compareNames',
         drawerSource.slice(drawerSource.indexOf('function normalize('), drawerSource.indexOf('\nfunction label('))
@@ -315,6 +608,8 @@ try {
         ['color contrast', 'color-contrast'], ['OLED', 'pixel-shift'],
         ['quick share', 'quick-share'], ['nearby share', 'quick-share'],
         ['quickshare', 'quick-share'], ['swoop', 'quick-share'],
+        ['keyboard shortcuts', 'keyboard-shortcuts'], ['launch', 'custom-shortcuts'],
+        ['tips', 'tips-nudges'],
     ]) {
         assert(matchItems(SETTINGS_INDEX, phrase, 3, entry => entry.title, entry => entry.keywords)
             .some(entry => entry.id === id), `whole-query keyword finds its row: ${phrase}`);
@@ -339,11 +634,13 @@ try {
                 (group.description ?? '') === entry.subtitle), `About section matches the index: ${entry.id}`);
             continue;
         }
-        const matches = rows.filter(({page, row}) => page.name === entry.page && row.title === entry.title);
+        const matches = rows.filter(({page, row}) => page.name === entry.page &&
+            (entry.page === 'keyboard' ? row.name === entry.id : row.title === entry.title));
         assert(matches.length === 1, `index entry matches exactly one real row: ${entry.id} (${matches.length})`);
         const {page, row} = matches[0];
         assert(page.title === entry.pageTitle, `page title matches: ${entry.id}`);
-        assert((row.subtitle ?? '') === (runtimeSubtitles.get(entry.id) ?? entry.subtitle), `subtitle matches: ${entry.id}`);
+        if (entry.page !== 'keyboard')
+            assert((row.subtitle ?? '') === (runtimeSubtitles.get(entry.id) ?? entry.subtitle), `subtitle matches: ${entry.id}`);
         if (runtimeSubtitles.has(entry.id)) assert(entry.subtitle === '', `runtime subtitle is not frozen: ${entry.id}`);
         assert(['switch', 'expander', 'choice', 'slider', 'entry', 'action'].includes(entry.kind), `valid kind: ${entry.id}`);
         const owner = entry.schema ? Gio.SettingsSchemaSource.get_default().lookup(entry.schema, true) : schema;
@@ -438,7 +735,7 @@ try {
             `requires matches preferences sensitivity, visibility and parent expanders: ${entry.id}`);
     }
     for (const {page, row} of rows) {
-        if (page === hotCorners)
+        if (page === hotCorners || page === keyboard)
             continue;
         assert(SETTINGS_INDEX.filter(entry => entry.page === page.name && entry.title === row.title).length === 1,
             `real row has exactly one index entry: ${page.name}/${row.title}`);
@@ -563,6 +860,12 @@ try {
     allocate(wiggle);
     assert(wiggle.focused && viewports.get('glint').vadjustment.value === 774 &&
         wiggle.pointTarget === viewports.get('glint').get_child(), 'expanded child row is centered and focused');
+    for (const row of [drawerRow, addCustom]) {
+        settings.set_string('prefs-initial-page', `keyboard/${row.name}`);
+        row.map();
+        allocate(row);
+        assert(window.selectedPage === 'keyboard' && row.focused, `drawer search focuses the named ${row.name} row`);
+    }
     corners.focused = false;
     settings.set_string('prefs-initial-page', 'appearance/rounded-screen-corners');
     assert(corners.signals.size === 0 && corners.ticks.size === 1 && !corners.focused,
@@ -744,7 +1047,7 @@ try {
     aboutAction.activate(null);
     assert(aboutWindow.actionGroup === null && aboutWindow.navigation.signals.size === 0 && aboutWindow.pushes === 3,
         'closing preferences removes the menu action and navigation signal');
-    print('PASS: seven tabs and About main menu, fresh subpages, Version, Lock & Login and Hot corners deep links and cleanup');
+    print('PASS: eight tabs and About main menu, fresh subpages, Version, Lock & Login and Hot corners deep links and cleanup');
 
     const searchWindow = createWindow();
     const mapSignals = window => [...window.signals.values()].filter(signal => signal.name === 'map');

@@ -112,6 +112,8 @@ GNOME, Material, public videos and help pages); never a local copy of a propriet
 
 [Spec 105](105-screen-keyboard-theme.md) (2026-11-30) restyles the stock on-screen keyboard in Andromeda's colors, like Android's Material You keyboard: a surfaceContainer panel docked with 28 px top corners, light letter keys, secondaryContainer function keys (Enter included), primary for Shift/Caps Lock on, 12 px key corners, regular-weight labels; suggestions strip, accent popup and emoji panel too. Session, lock and login screens; no key. Swipe typing is not part of it.
 
+[Spec 112](112-keyboard-shortcuts.md) (2026-12-06) adds a Keyboard page to preferences: Andromeda, desk, window, taskbar, system and accessibility shortcuts as keycap rows, an Edit shortcut dialog (add, remove, record with system shortcuts inhibited, conflict Replace, reset), GNOME custom shortcuts and Reset all. The typed shortcut entry rows on other pages become the same keycap rows.
+
 ## Workflow (per spec)
 
 When writing or updating a spec, document Andromeda's visible behavior and cite only public

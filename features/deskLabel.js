@@ -341,6 +341,37 @@ export class DeskLabelFeature {
         });
     }
 
+    getTopBarLabelRect(monitorIndex) {
+        if (!this._enabled || this._placement !== 'top-bar')
+            return null;
+        const content = monitorIndex === Main.layoutManager.primaryIndex ? this._content :
+            [...this._secondaryLabels.values()].find(({monitor}) => monitor.index === monitorIndex)?.content;
+        const label = content?.label;
+        if (!label?.mapped || !label.has_allocation())
+            return null;
+        const [x, y] = label.get_transformed_position();
+        const [width, height] = label.get_transformed_size();
+        return {x, y, width, height};
+    }
+
+    openForTips() {
+        if (!this._enabled)
+            return false;
+        if (this._placement === 'top-bar') {
+            if (!this.menuOpen && this._panel.mapped)
+                this._panel.menu.open();
+            return this.menuOpen;
+        }
+        if (this._placement === 'taskbar') {
+            if (this.menuOpen)
+                return true;
+            const monitor = global.display.get_current_monitor();
+            const bar = this._extension._features.get('taskbar')?.getBarActor(monitor);
+            return bar?.deskPill?.openForTips() ?? false;
+        }
+        return false;
+    }
+
     openMenuFrom(anchorActor, monitorIndex) {
         if (!this._enabled || this._placement !== 'taskbar')
             return;

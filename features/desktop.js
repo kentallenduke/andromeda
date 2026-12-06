@@ -35,6 +35,7 @@ import {ItemSwitch} from '../lib/itemSwitch.js';
 import {setTimelineBezier} from '../lib/easing.js';
 import {DESKTOP_PITCH, MAX_WIDGET_COPIES, canAddWidget, widgetCount, desktopChanged, desktopStore, ensureDirectory, enumerate, freeCell, fromDisplay, gridSize, legacyGridSize, groupDragCells,
     defaultLayout, io, keepBothName, nearestFreeCells, overlaps, placeDrives, setDesktopHost, spans, toDisplay} from '../lib/desktopStore.js';
+import {appLauncherName, planAppFiles} from '../lib/desktopAppFiles.js';
 import {allWidgets, widgetDefinition, widgetResize} from '../lib/desktopWidgets.js';
 import {ShortcutChooser} from '../lib/desktopShortcutChooser.js';
 import {syncDesktop} from '../lib/toteScripts.js';
@@ -127,9 +128,10 @@ export async function desktopLauncher(file, info, previous, cancellable = null) 
     const trusted = canTrust && info.get_attribute_boolean('access::can-execute') &&
         info.get_attribute_type('metadata::trusted') === Gio.FileAttributeType.STRING &&
         info.get_attribute_string('metadata::trusted') === 'true';
-    if (unchanged && previous.canTrust === canTrust && previous.trusted === trusted)
+    const appId = canTrust ? appInfo.get_string?.('X-Andromeda-App-Id')?.trim() || null : null;
+    if (unchanged && previous.canTrust === canTrust && previous.trusted === trusted && previous.appId === appId)
         return previous;
-    return {modified, appInfo, canTrust, trusted};
+    return {modified, appInfo, canTrust, trusted, appId};
 }
 
 function accessible(actor) {
@@ -780,6 +782,12 @@ export class DesktopFeature {
         this._scanIdle = 0;
         this._scanAgain = false;
         this._scanning = false;
+        this._directoryNames = new Set();
+        this._writingAppFiles = new Set();
+        this._failedAppWrites = new Set();
+        this._syncingAppFiles = false;
+        this._syncAppFilesAgain = false;
+        this._lastScanRecords = null;
         this._pendingRenames = new Map();
         this._renamingFiles = new Set();
         this._dropCells = new Map();
@@ -838,7 +846,10 @@ export class DesktopFeature {
                 if (key === 'desktop-icons-enabled') {
                     this._syncFiles();
                     this._dragSurface?.sync();
-                    if (!this._settings.get_boolean(key)) {
+                    if (this._settings.get_boolean(key)) {
+                        if (this._ready)
+                            this._queueScan();
+                    } else {
                         this._endAppDrag();
                         this._shortcutChooser?.close();
                     }
@@ -924,6 +935,8 @@ export class DesktopFeature {
             this._syncInput();
             if (Main.sessionMode.currentMode !== 'user') this._shortcutChooser?.close();
             if (Main.sessionMode.currentMode === 'user') {
+                if (this._ready)
+                    this._queueScan();
                 const generation = this._generation;
                 try {
                     await thirdPartyWidgets.rescan();
@@ -1008,15 +1021,60 @@ export class DesktopFeature {
                 this._animateItemRemove(item);
         }
         this._places = places;
-        this._store.reset(this._files.keys(), {seed, positionFile: item => {
+        this._store.reset([...this._files.keys()].filter(name => !this._launchers?.get(name)?.appId), {seed, positionFile: item => {
             if (this._files.has(item.name))
                 this._positionNewFile(item);
         }});
-        // An in-flight scan may have looked up places from the previous layout.
-        if (this._scanning)
-            this._queueScan();
+        const staleIds = new Set();
+        for (const id of Object.keys(this._store.appFiles ?? {})) {
+            if (!this.hasApp(id))
+                staleIds.add(id);
+        }
+        for (const launcher of this._launchers?.values() ?? []) {
+            if (launcher?.appId && !this.hasApp(launcher.appId))
+                staleIds.add(launcher.appId);
+        }
+        const staleFiles = [];
+        let forgot = false;
+        for (const id of staleIds) {
+            for (const name of this._backingNames(id)) {
+                if (!staleFiles.some(entry => entry.name === name))
+                    staleFiles.push({name, appId: id});
+            }
+            if (this._store.appFiles && Object.hasOwn(this._store.appFiles, id)) {
+                delete this._store.appFiles[id];
+                forgot = true;
+            }
+        }
+        if (forgot)
+            this._store.changed?.();
+        const held = this._removingFiles ??= new Set();
+        for (const {name} of staleFiles)
+            held.add(name);
         desktopChanged();
         this._queueRender();
+        try {
+            for (const {name, appId} of staleFiles) {
+                if (!this._enabled || this._generation !== generation)
+                    return;
+                const file = this.directory.get_child(name);
+                const confirmed = await this._confirmBackingFile(file, appId, generation);
+                if (!this._enabled || this._generation !== generation)
+                    return;
+                if (!confirmed)
+                    continue;
+                try {
+                    await io(file, 'trash_async', 'trash_finish', GLib.PRIORITY_DEFAULT, this._cancellable);
+                } catch (error) {
+                    this._error(error);
+                }
+            }
+        } finally {
+            for (const {name} of staleFiles)
+                held.delete(name);
+            if (this._enabled && this._generation === generation)
+                this._queueScan();
+        }
     }
 
     async _start() {
@@ -1104,19 +1162,23 @@ export class DesktopFeature {
     async _scanOnce(generation) {
         const directory = this.directory, cancellable = this._cancellable;
         const revision = this._scanRevision;
+        const scanRecords = {...this._store.appFiles};
         const [all, places] = await Promise.all([
             enumerate(directory, ATTRIBUTES, cancellable),
             this._queryPlaces(this._store.items.filter(item => item.type === 'place').map(item => item.uri)),
         ]);
         if (!this._enabled || this._generation !== generation)
             return;
-        const visible = all.filter(info => !info.get_is_hidden() && !info.get_name().startsWith('.'))
+        const entries = all.filter(info => !info.get_is_hidden() && !info.get_name().startsWith('.'))
             .sort((a, b) => b.get_attribute_uint64('time::modified') - a.get_attribute_uint64('time::modified') ||
                 b.get_attribute_uint32('time::modified-usec') - a.get_attribute_uint32('time::modified-usec') ||
-                a.get_name().localeCompare(b.get_name())).slice(0, 100);
+                a.get_name().localeCompare(b.get_name()));
         const launchers = new Map();
-        for (const info of visible) {
+        for (const info of entries) {
             const name = info.get_name();
+            // desktopLauncher() also rejects non-regular files; skip other names before awaiting.
+            if (!name.endsWith('.desktop'))
+                continue;
             const launcher = await desktopLauncher(directory.get_child(name), info, this._launchers.get(name), cancellable)
                 .catch(error => {
                     if (error.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
@@ -1128,6 +1190,7 @@ export class DesktopFeature {
             if (launcher)
                 launchers.set(name, launcher);
         }
+        const visible = entries.filter(info => !launchers.get(info.get_name())?.appId).slice(0, 100);
         // Gio can expose the new directory entry before delivering the rename
         // operation's completion. Keep the existing model until it commits.
         if (this._renamingFiles?.size)
@@ -1138,6 +1201,7 @@ export class DesktopFeature {
         }
         this._places = places;
         const names = new Set(all.map(info => info.get_name()));
+        this._directoryNames = names;
         const items = this._store.items;
         let changed = false;
         for (const [before, after] of this._pendingRenames) {
@@ -1155,15 +1219,18 @@ export class DesktopFeature {
             }
         }
         this._pendingRenames.clear();
-        this._store.items = items.filter(item => item.type !== 'file' || names.has(item.name));
+        this._store.items = items.filter(item => item.type !== 'file' ||
+            names.has(item.name) && !launchers.get(item.name)?.appId);
         changed ||= items.length !== this._store.items.length;
         this._files = new Map(visible.map(info => [info.get_name(), info]));
         this._launchers = launchers;
+        this._lastScanRecords = scanRecords;
         // A launcher deleted, moved away, or renamed or edited into something that isn't a
         // launcher leaves its app folder; the loop below puts a still-visible file on the grid.
         // Files outside the scanned visible set keep their entry.
         for (const folder of this._store.items.filter(item => item.type === 'folder' && Array.isArray(item.apps))) {
             const kept = folder.apps.filter(entry => typeof entry === 'string' || names.has(entry?.file) &&
+                !launchers.get(entry.file)?.appId &&
                 (!this._files.has(entry.file) || !!launchers.get(entry.file)?.appInfo));
             if (kept.length === folder.apps.length)
                 continue;
@@ -1173,6 +1240,8 @@ export class DesktopFeature {
         }
         for (const info of visible) {
             const name = info.get_name();
+            if (launchers.get(name)?.appId)
+                continue;
             if (this._removingFiles?.has(name) || this._restoringFiles?.has(name))
                 continue;
             const dropped = this._dropCells?.get(name);
@@ -1188,6 +1257,282 @@ export class DesktopFeature {
         if (changed)
             this._store.changed();
         this._queueRender();
+        await this._syncAppFiles(scanRecords);
+    }
+
+    async _syncAppFiles(scanRecords = this._lastScanRecords) {
+        if (!this._enabled || !this._ready || !scanRecords || Main.sessionMode.currentMode !== 'user' ||
+            !this._settings.get_boolean('desktop-icons-enabled'))
+            return;
+        if (this._syncingAppFiles) {
+            this._syncAppFilesAgain = true;
+            return;
+        }
+        this._syncingAppFiles = true;
+        const generation = this._generation;
+        try {
+            let recordsForPass = scanRecords;
+            do {
+                this._syncAppFilesAgain = false;
+                await this._syncAppFilesOnce(generation, recordsForPass);
+                recordsForPass = this._lastScanRecords;
+            } while (this._syncAppFilesAgain && recordsForPass && this._enabled &&
+                this._generation === generation && Main.sessionMode.currentMode === 'user' &&
+                this._settings.get_boolean('desktop-icons-enabled'));
+        } finally {
+            if (this._generation === generation) {
+                this._syncingAppFiles = false;
+                this._syncAppFilesAgain = false;
+            }
+        }
+    }
+
+    async _syncAppFilesOnce(generation, scanRecords) {
+        if (!this._enabled || this._generation !== generation ||
+            Main.sessionMode.currentMode !== 'user' || !this._settings.get_boolean('desktop-icons-enabled'))
+            return;
+        const records = this._store.appFiles ?? {};
+        const setRecord = (id, name) => {
+            this._store.appFiles ??= records;
+            records[id] = name;
+        };
+        const deleteRecord = id => {
+            if (!Object.hasOwn(records, id))
+                return false;
+            this._store.appFiles ??= records;
+            delete records[id];
+            return true;
+        };
+        const desktopIds = new Set();
+        for (const item of this._store.items) {
+            if (item.type === 'app' && item.app)
+                desktopIds.add(item.app);
+            else if (item.type === 'folder' && Array.isArray(item.apps)) {
+                for (const entry of item.apps) {
+                    if (typeof entry === 'string')
+                        desktopIds.add(entry);
+                }
+            }
+        }
+        const backing = new Map();
+        for (const [name, launcher] of this._launchers) {
+            if (!launcher?.appId)
+                continue;
+            let list = backing.get(launcher.appId);
+            if (!list) {
+                list = [];
+                backing.set(launcher.appId, list);
+            }
+            list.push(name);
+        }
+        const held = new Set([
+            ...(this._removingFiles ?? []),
+            ...(this._restoringFiles ?? []),
+            ...(this._writingAppFiles ?? []),
+        ]);
+        const plan = planAppFiles({desktopIds, records, backing, held, scanRecords});
+        let changed = false;
+        for (const {id, name} of plan.rename) {
+            if (records[id] !== name) {
+                setRecord(id, name);
+                changed = true;
+            }
+        }
+        if (plan.remove.length) {
+            const removed = new Set(plan.remove);
+            const before = this._store.items.length;
+            this._store.items = this._store.items.filter(item => item.type !== 'app' || !removed.has(item.app));
+            if (this._store.items.length !== before)
+                changed = true;
+            for (const folder of this._store.items.filter(item => item.type === 'folder' && Array.isArray(item.apps))) {
+                const kept = folder.apps.filter(entry => typeof entry !== 'string' || !removed.has(entry));
+                if (kept.length === folder.apps.length)
+                    continue;
+                folder.apps = kept;
+                this._settleFolder(folder);
+                changed = true;
+            }
+        }
+        for (const id of plan.forget)
+            changed = deleteRecord(id) || changed;
+        for (const {id, name} of plan.adopt) {
+            const dropped = this._dropCells?.get(name);
+            this._dropCells?.delete(name);
+            if (this.hasApp(id))
+                continue;
+            const app = this._appSystem.lookup_app(id);
+            if (!hasDesktopEntry(app))
+                continue;
+            const item = {type: 'app', app: id};
+            const cell = dropped && !this._displayItems().some(other => overlaps({...item, ...dropped}, other))
+                ? dropped : this._freeCell();
+            if (!cell)
+                continue;
+            this._storePosition(item, cell, cell === dropped ? null : 'end');
+            this._store.items.push(item);
+            setRecord(id, name);
+            changed = true;
+        }
+        for (const [name, launcher] of this._launchers) {
+            if (launcher?.appId && !held.has(name))
+                this._dropCells?.delete(name);
+        }
+        const taken = new Set([...(this._directoryNames ?? this._files.keys()), ...(this._restoringFiles ?? [])]);
+        for (const id of plan.write) {
+            if (!this._enabled || this._generation !== generation ||
+                Main.sessionMode.currentMode !== 'user' || !this._settings.get_boolean('desktop-icons-enabled'))
+                break;
+            if (!this.hasApp(id) || Object.hasOwn(records, id) || this._failedAppWrites?.has(id))
+                continue;
+            const name = await this._writeAppFile(id, taken, generation);
+            if (!this._enabled || this._generation !== generation)
+                return;
+            if (name) {
+                taken.add(name);
+                this._directoryNames?.add(name);
+                setRecord(id, name);
+                changed = true;
+            }
+            if (Main.sessionMode.currentMode !== 'user' || !this._settings.get_boolean('desktop-icons-enabled'))
+                break;
+        }
+        if (changed && this._enabled && this._generation === generation)
+            this._changed();
+    }
+
+    _backingNames(id) {
+        const names = new Set();
+        if (this._store.appFiles?.[id])
+            names.add(this._store.appFiles[id]);
+        for (const [name, launcher] of this._launchers ?? []) {
+            if (launcher?.appId === id)
+                names.add(name);
+        }
+        return [...names];
+    }
+
+    async _confirmBackingFile(file, appId, generation) {
+        try {
+            const {launcher} = await this._readLauncher(file, null, this._cancellable);
+            if (!this._enabled || this._generation !== generation)
+                return false;
+            return launcher?.appId === appId;
+        } catch (error) {
+            if (!error.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
+                this._error(error);
+            return false;
+        }
+    }
+
+    async _writeAppFile(id, taken, generation) {
+        const alive = () => this._enabled && this._generation === generation &&
+            Main.sessionMode.currentMode === 'user' && this._settings.get_boolean('desktop-icons-enabled');
+        if (!alive())
+            return null;
+        const app = this._appSystem.lookup_app(id);
+        if (!hasDesktopEntry(app))
+            return null;
+        const sourcePath = app.get_app_info()?.get_filename?.();
+        if (!sourcePath)
+            return null;
+        const cancellable = this._cancellable;
+        const writing = this._writingAppFiles ??= new Set();
+        writing.add(id);
+        const temp = this.directory.get_child(`.andromeda-launcher-${GLib.uuid_string_random()}.tmp`);
+        let tempCreated = false, published = false;
+        try {
+            const sourceFile = Gio.File.new_for_path(sourcePath);
+            const [, sourceBytes] = await io(sourceFile, 'load_contents_async', 'load_contents_finish', cancellable);
+            if (!alive() || !this.hasApp(id))
+                return null;
+            const keyfile = new GLib.KeyFile();
+            keyfile.load_from_data(new TextDecoder().decode(sourceBytes), sourceBytes.length,
+                GLib.KeyFileFlags.KEEP_COMMENTS | GLib.KeyFileFlags.KEEP_TRANSLATIONS);
+            keyfile.set_string('Desktop Entry', 'X-Andromeda-App-Id', id);
+            const bytes = new GLib.Bytes(new TextEncoder().encode(keyfile.to_data()[0]));
+            // Not cancellable: a create cancelled late can still leave the file, which cleanup must see.
+            const stream = await io(temp, 'create_async', 'create_finish',
+                Gio.FileCreateFlags.NONE, GLib.PRIORITY_DEFAULT, null);
+            tempCreated = true;
+            let closed = false;
+            try {
+                if (!alive() || !this.hasApp(id))
+                    return null;
+                let offset = 0;
+                while (offset < bytes.get_size()) {
+                    const chunk = offset ? GLib.Bytes.new_from_bytes(bytes, offset, bytes.get_size() - offset) : bytes;
+                    const written = await io(stream, 'write_bytes_async', 'write_bytes_finish',
+                        chunk, GLib.PRIORITY_DEFAULT, cancellable);
+                    if (!written)
+                        throw new Error('Could not write app launcher');
+                    offset += written;
+                    if (!alive() || !this.hasApp(id))
+                        return null;
+                }
+                await io(stream, 'close_async', 'close_finish', GLib.PRIORITY_DEFAULT, cancellable);
+                closed = true;
+            } finally {
+                if (!closed)
+                    await io(stream, 'close_async', 'close_finish', GLib.PRIORITY_DEFAULT, null).catch(() => {});
+            }
+            if (!alive() || !this.hasApp(id))
+                return null;
+            const attributes = new Gio.FileInfo();
+            attributes.set_attribute_uint32('unix::mode', 0o755);
+            attributes.set_attribute_string('metadata::trusted', 'true');
+            try {
+                await io(temp, 'set_attributes_async', 'set_attributes_finish', attributes,
+                    Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, GLib.PRIORITY_DEFAULT, cancellable);
+            } catch (error) {
+                if (error.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                    throw error;
+                if (!error.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_SUPPORTED))
+                    this._error(error);
+            }
+            if (!alive() || !this.hasApp(id))
+                return null;
+            const displayName = app.get_name();
+            for (let attempt = 0; attempt < 20; attempt++) {
+                const name = appLauncherName(displayName, id, taken);
+                const target = this.directory.get_child(name);
+                try {
+                    await io(temp, 'move_async', 'move_finish', target,
+                        Gio.FileCopyFlags.NOFOLLOW_SYMLINKS, GLib.PRIORITY_DEFAULT, cancellable, null);
+                } catch (error) {
+                    if (error.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.EXISTS)) {
+                        taken.add(name);
+                        if (!alive() || !this.hasApp(id))
+                            return null;
+                        continue;
+                    }
+                    throw error;
+                }
+                published = true;
+                if (!this._enabled || this._generation !== generation)
+                    return null;
+                if (!this.hasApp(id)) {
+                    if (Main.sessionMode.currentMode === 'user' && this._settings.get_boolean('desktop-icons-enabled'))
+                        await io(target, 'delete_async', 'delete_finish', GLib.PRIORITY_DEFAULT, null).catch(() => {});
+                    return null;
+                }
+                if (!alive())
+                    return null;
+                return name;
+            }
+            if (this._enabled && this._generation === generation)
+                (this._failedAppWrites ??= new Set()).add(id);
+            return null;
+        } catch (error) {
+            if (!error.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED) &&
+                this._enabled && this._generation === generation)
+                (this._failedAppWrites ??= new Set()).add(id);
+            this._error(error);
+            return null;
+        } finally {
+            if (tempCreated && !published)
+                await io(temp, 'delete_async', 'delete_finish', GLib.PRIORITY_DEFAULT, null).catch(() => {});
+            writing.delete(id);
+        }
     }
 
     _stageViewScale(monitor) {
@@ -2296,7 +2641,9 @@ export class DesktopFeature {
         const item = {type: 'app', app: id};
         this._storePosition(item, cell, 'end');
         this._store.items.push(item);
+        delete this._store.appFiles?.[id];
         this._changed();
+        this._queueScan();
         return true;
     }
 
@@ -2362,9 +2709,11 @@ export class DesktopFeature {
 
     _appsChanged() {
         const installed = new Set(this._appSystem.get_installed().map(app => app.get_id()));
-        if (this._settings.get_boolean('desktop-add-new-apps')) {
-            for (const id of installed) {
-                if (!this._installed.has(id)) {
+        let added = false;
+        for (const id of installed) {
+            if (!this._installed.has(id)) {
+                added = true;
+                if (this._settings.get_boolean('desktop-add-new-apps')) {
                     if (this._ready)
                         this.addApp(id);
                     else
@@ -2373,6 +2722,8 @@ export class DesktopFeature {
             }
         }
         this._installed = installed;
+        if (this._ready && added && this._settings.get_boolean('desktop-icons-enabled'))
+            this._queueScan();
         thirdPartyWidgets.rescan().catch(error => console.warn(`Andromeda widget scan: ${error.message}`));
         this._queueRender();
     }
@@ -3802,6 +4153,12 @@ export class DesktopFeature {
                 }
                 this._store.items.splice(Math.min(index, this._store.items.length), 0, item);
             }
+            if (failed.size && this._store.appFiles) {
+                for (const [id, name] of Object.entries(this._store.appFiles)) {
+                    if (failed.has(name))
+                        delete this._store.appFiles[id];
+                }
+            }
             this._changed();
         } finally {
             for (const path of removal.files)
@@ -3824,18 +4181,45 @@ export class DesktopFeature {
         if (item.type === 'widget')
             this._animateItemRemove(item);
         removal.items.push({snapshot: JSON.parse(JSON.stringify(item)), index: removal.order.get(item)});
-        const files = item.type === 'folder' ? item.apps.filter(entry => entry?.file).map(entry => entry.file) : [];
+        const files = [];
+        const addBacking = id => {
+            if (!this._settings.get_boolean('desktop-icons-enabled'))
+                return;
+            for (const name of this._backingNames(id)) {
+                if (!files.some(entry => entry.name === name))
+                    files.push({name, appId: id});
+            }
+        };
+        if (item.type === 'app') {
+            addBacking(item.app);
+        } else if (item.type === 'folder' && Array.isArray(item.apps)) {
+            for (const entry of item.apps) {
+                if (typeof entry === 'string')
+                    addBacking(entry);
+                else if (entry?.file && !files.some(value => value.name === entry.file))
+                    files.push({name: entry.file, appId: null});
+            }
+        }
         const held = this._removingFiles ??= new Set();
-        for (const name of files)
+        for (const {name} of files)
             held.add(name);
         this._store.items = this._store.items.filter(value => value !== item);
         this.select(null);
         this._changed();
         try {
-            for (const name of files) {
+            for (const {name, appId} of files) {
                 if (!this._enabled || this._generation !== removal.generation)
                     return;
                 const file = this.directory.get_child(name);
+                if (appId) {
+                    const confirmed = await this._confirmBackingFile(file, appId, removal.generation);
+                    if (!this._enabled || this._generation !== removal.generation)
+                        return;
+                    if (!confirmed) {
+                        this._queueScan();
+                        continue;
+                    }
+                }
                 try {
                     await io(file, 'trash_async', 'trash_finish', GLib.PRIORITY_DEFAULT, this._cancellable);
                     removal.files.push(file.get_path());
@@ -3844,7 +4228,7 @@ export class DesktopFeature {
                 }
             }
         } finally {
-            for (const name of files)
+            for (const {name} of files)
                 held.delete(name);
             if (own)
                 this._finishRemoval(removal);
@@ -5296,11 +5680,16 @@ export class DesktopFeature {
         const targets = this._targets(item, candidate);
         if (!targets.length) {
             this._takeFolderApp(item);
-            if (this._appDrag?.item === item && !this._store.items.includes(item))
+            const addedApp = this._appDrag?.item === item && !this._store.items.includes(item);
+            if (addedApp) {
                 this._store.items.push(item);
+                delete this._store.appFiles?.[item.app];
+            }
             delete item.follows;
             this._storePosition(item, cell);
             this._changed();
+            if (addedApp)
+                this._queueScan();
             return true;
         }
         if (targets.length !== 1 || item.type === 'widget')
@@ -5313,6 +5702,7 @@ export class DesktopFeature {
         if (this._isShortcut(item) && (this._isShortcut(target) || target.type === 'folder')) {
             if (item.type === 'app' && target.type === 'folder' && target.apps.includes(item.app))
                 return false;
+            const addedApp = this._appDrag?.item === item && !this._store.items.includes(item);
             const position = this._position(target);
             const animation = this._prepareFolderDrop(item, target);
             this._takeFolderApp(item);
@@ -5333,7 +5723,11 @@ export class DesktopFeature {
                 this._pendingFolderDrop = animation;
             }
             this._store.items = this._store.items.filter(other => other !== item);
+            if (addedApp)
+                delete this._store.appFiles?.[item.app];
             this._changed();
+            if (addedApp)
+                this._queueScan();
             return true;
         }
         const directory = this._directoryTarget(target);
@@ -5508,6 +5902,12 @@ export class DesktopFeature {
         this._dismissSnackbar();
         this._removingFiles?.clear();
         this._restoringFiles?.clear();
+        this._directoryNames?.clear();
+        this._writingAppFiles?.clear();
+        this._failedAppWrites?.clear();
+        this._syncingAppFiles = false;
+        this._syncAppFilesAgain = false;
+        this._lastScanRecords = null;
         this._dropTarget?.disable();
         this._dropTarget = null;
         this._dropCells?.clear();

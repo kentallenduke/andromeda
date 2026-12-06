@@ -52,6 +52,8 @@ assert(!chip({}, {laterTarget: target}).chip.visible, 'Later hides the matching 
 assert(chip({target: 'c'.repeat(40)}, {laterTarget: target}).chip.visible, 'Later allows a new target');
 assert(chip({phase: 'ready-to-install'}, {laterTarget: target}).chip.visible, 'Later suppression only applies to available');
 assert(about({}, {laterTarget: target})[0].title === 'Update available', 'About still shows a deferred update');
+assert(chip().card.actions[0].id === 'whats-new', 'The available update links to What’s new in Tips');
+assert(chip({phase: 'building', percent: 62}).card.actions[0].id === 'about', 'Update progress details still link to About');
 
 const pendingBuild = 'b'.repeat(40);
 assert(chip({installed: pendingBuild}, {}, pendingBuild).chip.label === 'Update' &&

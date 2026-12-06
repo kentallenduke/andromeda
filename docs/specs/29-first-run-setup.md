@@ -777,7 +777,7 @@ rings pulse from the phone, a photo card leaves the phone and arcs over to land 
 then a received card with a green check slides in on the laptop screen. Nothing leaves the laptop's screen.
 
 ### Phone Link
-Title `Phone Link`. Body `See your Android phone's battery, notifications and files from the top bar.` Note `Scan the
+Title `Phone Link`. Body `See your Android phone's battery, notifications and files from the taskbar.` Note `Scan the
 code to get the KDE Connect app while setup finishes. You'll pair at the end.`; when KDE Connect or GSConnect runs
 (Rev 4 `phoneConflict`), the note is the existing conflict text instead. Keys `phone-enabled` and, with it,
 `phone-files-enabled` (on; `sshfs` joins the packages as in Rev 3).
@@ -1191,3 +1191,166 @@ And a D-Bus client can't take a sent `Reboot` back: Later or Esc only dropped th
 - Follow-ups (review 3, accepted): after a failed turn-on (`stopSetupRuntime()` dropped the session-mode handler), a
   lock during the ~250 ms close fade still sends the requested `Reboot` (the user asked for it); the report's
   `Try again` stays clickable during the one bus round trip and does nothing (the gate already has an operation).
+
+## Rev 13: Googlebook-style illustrations (2026-12-06)
+
+User: "The illustrations are not great, and the beginning animated illustration doesn't look like andromeda", then,
+on mockups that drew the desktop: "they're misleading with our current implementation. Also, let's make the
+illustrations the Googlebook style in their OOBE". Picked on the mockup canvas: the five scenes below, Welcome "B".
+
+**Style (all five).** Like Googlebook's setup wizard art: one rounded tile, a few big flat shapes in tones of one
+color, thick rounded bars for text, no literal UI, no words. A scene shows only what the feature does today; it never
+draws a panel, a menu or a flow. Nothing changes in the card: the art stays 290 x 290 logical px with a 24 px radius,
+in the same column, with the same `Wiggle your pointer here to try it` button under Glint.
+
+**Colors.** Five tones of `state.accent` (`-andromeda-illustration-accent`, fallback `#3584e4`), by hue with the
+accent's saturation scaled as `k = min(1, saturation / 0.7)` (HSL):
+
+| tone | use | dark (s, l) | light (s, l) |
+|---|---|---|---|
+| `bg` | the tile | 0.19k, 0.09 | 0.5k, 0.93 |
+| `deep` | big shapes | 0.42k, 0.34 | 0.76k, 0.87 |
+| `mid` | details on them | 0.48k, 0.6 | 0.63k, 0.72 |
+| `hi` | the bright tone | k, 0.88 | 0.45k, 0.5 |
+| `ink` | on `hi` | 0.48k, 0.22 | white |
+
+`state.onAccent` and `-andromeda-illustration-on-accent` are removed. Shapes of the same tone never touch: a shape
+that can cross another keeps a gap (the Glint sparkle strokes 7 px of the tone under it).
+
+**Motion.** Every scene is a cycle of its `DURATIONS` entry with the last frame equal to the first, so there is no
+visible restart: `welcome` 12000, `glint` 6000, `quickShare` 6000, `phone` 6000 (new: it was still), `webSuggestions`
+6000. Things settle with a damped spring (`1 - e^(-7p) cos(9p)`), travel on `cubic-bezier(0.45, 0, 0.15, 1)`, fade in
+while they grow or slide (never through a clip, never from a dot), and answer a launch or a landing with a short
+ring-out (`1.9 e^(-5x) sin(10x)`).
+
+- **Welcome.** A flat two-armed galaxy at the logo's tilt (-28 degrees, flattened to 0.55): arms in `mid` with three
+  `hi` stars each, loose `mid` stars between them (mirrored half a turn apart), a scalloped 8-lobe `hi` core that
+  turns the other way. It makes half a turn per cycle over two layers of soft hills (`deep`, and `deep` mixed 40%
+  toward `bg`) that move through three silhouettes and back; five `hi` sparkles twinkle, placed outside everything
+  the arms sweep. The entrance plays once when the page opens (hills come up 0-1.2 s; the galaxy rises from below
+  the tile, behind them, 0.3-1.6 s, and opens 0.5-2.3 s; sparkles pop 1.3-2.8 s), so the scene needs the time since
+  the page opened, not the time within the current cycle.
+- **Glint.** A pointer curves onto a picture and wiggles, leaning into each turn; a sparkle appears beside it, the
+  picture gives a little and gets an outline, and a question bar with a sparkle rises and is typed a word at a time.
+  With `state.point` (the try-it) the result shows at the user's own pointer and no pointer is drawn. The sparkle
+  stays on the tile near the right, top and bottom edges, sitting on the pointer's other side near the right edge.
+- **Swoop Share.** A photo pops up on a laptop, winds up, swoops to a phone (stretched along its path, with a short
+  tail), lands with two ripples and is taken in; then a document swoops back. The sender leans back, the receiver
+  gives, the phone floats. The files fade in from half size and fade out as they are taken in. One file at a time;
+  the next appears while the last is taken in.
+- **Phone Link.** The QR code, drawn exactly as before (still, whole physical pixels, 4-module quiet zone, 164 px white
+  box, now at 16,16). Corner marks close in on it, a phone beside it leans in and gets a download badge (the code only
+  gets the app), then a battery chip and a notification chip fade in under the code.
+- **Web suggestions.** A search field is typed a word at a time; three suggestions marked with a globe drop in and
+  settle one after another, and the last one in leaves first.
+
+**Stills** (reduce motion, or `t === null`): Welcome at 12 s, Glint 4.5 s, Swoop Share 2.68 s (photo landed), Phone
+Link 4 s, Web suggestions 3.6 s.
+
+**Code.**
+- `setup/illustrations.js`: the five scenes, same exports (`SIZE`, `DURATIONS`, `ILLUSTRATIONS` with keys `welcome`,
+  `glint`, `quickShare`, `phone`, `webSuggestions`) and the same `(cr, width, height, t, state)` contract; easing from
+  `lib/easing.js` `cubicBezier`. A scale that reaches 0 is skipped, never passed to Cairo (an invalid matrix puts the
+  context in an error state).
+- `setup/setupDialog.js` `SetupIllustration` keeps a clock that survives an unmap during the page visit, so
+  Welcome's entrance plays once per visit. The timeline stops while unmapped, and the first paint of a new timeline
+  is at the clock, not the still. The state drops `onAccent` and the code still repaints on `stage-views-changed`.
+- `stylesheet.css`: drop `-andromeda-illustration-on-accent`.
+- `tools/probe/coverage.json`: `setup/illustrations.js` and the `andromeda-setup` CSS prefix select `first-run-setup`.
+
+**Testing.**
+- `tools/setup-test.js`: stills render to PNG (as today); for every scene, light and dark, every 1/30 s over one
+  cycle plus `t = 0`, the Cairo context status stays SUCCESS and nothing throws; each scene's frame at `t = d` equals
+  its frame at `t = 2d` byte for byte (Welcome: 12 s and 24 s); Glint with `state.point` renders; the QR module
+  checks stay. In light and dark, Glint's try-it shows `hi` pixels inside the tile near pointers at `[273, 120]`
+  and `[150, 4]`, and Welcome at `t = 0` has no `mid` or `hi` pixels.
+- `tools/setup-illustrations-render.js` keeps working with the new durations.
+- Probe `PROBE_MODE=setup` at 1, 1.667 and 2: no CRITICAL, illustration geometry unchanged (290 x scale).
+
+## Rev 14: a Dictation page (2026-12-06)
+
+User 2026-12-06: "add a What's New card for dictation, also, this should show up in the first install page", and
+picked: the page defaults to **No thanks**, like Web suggestions. This lifts spec 103 Rev 2 G's "no setup card while
+Experimental" (spec 103 Rev 3). The What's New card is spec 113's.
+
+### Page
+- New choice page `dictation` after `webSuggestions`, before `look` (`OPT_PAGES` order), with a progress dot:
+  - Title `Dictation`, icon `andromeda-microphone-symbolic`.
+  - Release tag `Experimental` beside the icon: the Welcome `releaseTag` pill (`andromeda-setup-beta`), passed
+    through `_featurePage`.
+  - Body `Talk instead of typing. Hold Super+D, or pick Dictate in Drop-in, and clean text is typed where you're
+    typing.`
+  - Note `Speech is turned into text on this computer and never sent anywhere. Turning it on downloads the speech
+    engine, about 320 MB.`
+- `CHOICE_KEYS.dictation = 'rambler-enabled'` and `defaultChoices().dictation = false`. Initial focus then goes to
+  No thanks through the existing `!defaultChoices()[page]`, and Turn on / No thanks behave as on every choice page.
+  - `normalizeChoices`, `choiceSettings`, `currentChoices` (Run setup again shows the current value) and the
+    Ready summary row (`Dictation`, `On` / `Off`) pick it up through `OPT_PAGES` and `CHOICE_KEYS`. Add no special
+    case beyond the summary title.
+- Saved `setup-choices` from before Rev 14 have no `dictation`: it normalizes to `false`, so a resumed setup shows
+  the page with No thanks focused.
+- Turning it on only writes `rambler-enabled` while Applying. RamblerFeature's own enable path (spec 103 Rev 1)
+  installs the engine in the background and posts its one-time "Dictation is ready" notice. Setup neither waits for
+  nor shows that install, and it adds no package.
+
+### When it shows
+`runChecks` (`lib/compatibility.js`) returns `dictationAvailable`, which is true only when both hold:
+- `/proc/sys/kernel/arch` reads `x86_64`.
+- The `python3` on PATH resolves, following symlinks, to a file named `python3.15`. The wheels in
+  `data/rambler-requirements.txt` are cp315 x86_64. Name the version once, as an exported constant
+  `RAMBLER_PYTHON = 'python3.15'` next to the check, with a comment pointing at that file.
+
+`_choiceAvailable('dictation')` returns it. When the page is hidden, the choice counts as off (the Rev 8 rule) and
+gets no dot and no Ready row. Add a `parsePretend` flag `no-dictation` that sets it false, for tests. Dictation gets
+no Check page row.
+
+### Illustration: `dictation`
+This is Rev 13's style, tones and motion rules. `DURATIONS.dictation = 6000`, still at 4.2 s. Coordinates are on the
+290 tile.
+- **Field.** A rounded field (`deep`, x 34-256, y 72-124, radius 18). A `hi` caret (4 x 26, radius 2) starts at x 52,
+  vertically centered, and blinks 500 ms on, 500 ms off, starting on at t = 0. It doesn't blink while words type in
+  (3.0-3.7 s).
+- **Pill.** 0.2-0.7 s: a `hi` pill (132 x 48, radius 24, centered at x 145, y 206) fades in, grows from 0.6 with the
+  damped spring and rises 12 px.
+  - Inside, an `ink` mic at its left: a capsule 10 x 18 plus a stand arc and a 2 px foot.
+  - Then five `ink` level bars, 6 wide, 6 apart, radius 3. Each bar's height is
+    `8 + 18 * |sin(2π(t / 700 + i * 0.23))|` from 0.7 s to 2.6 s. Outside that window the bars are 8 high.
+- **Release.** At 2.6 s the pill answers with the ring-out (`1.9 e^(-5x) sin(10x)` on its scale, ±6%), then fades
+  and shrinks to 0.6 by 3.0 s. It is never drawn at scale 0.
+- **Words.** Three `mid` word bars (widths 54, 38 and 64; 14 tall, radius 7, gap 8) start at x 52 and appear at 3.0,
+  3.2 and 3.4 s. Each fades in while it slides 8 px from the left on `cubic-bezier(0.45, 0, 0.15, 1)` over 300 ms.
+  The caret moves to 8 px after the last bar shown.
+- **Loop.** 5.2-5.8 s: the words fade out and the caret slides back to x 52. The frame at 6000 equals the frame at 0
+  (field and caret only, no pill).
+- Add `dictation` to `ILLUSTRATIONS` and `DURATIONS`. `tools/setup-illustrations-render.js` renders it with the
+  others.
+
+### Testing
+- `tools/setup-test.js`:
+  - The Rev 13 loops cover `dictation`: every 1/30 s in light and dark with Cairo SUCCESS, `t = 6000` equal to
+    `t = 12000` byte for byte, and a still PNG.
+  - `defaultChoices().dictation === false`.
+  - `choiceSettings` maps `dictation` to `rambler-enabled`.
+  - `normalizeChoices` of an old saved object (no `dictation`) gives `false`.
+  - With `no-dictation` the dot pages leave out `dictation`; without it they list it between `webSuggestions` and
+    `look`.
+- `lib/compatibility.js` test (wherever `runChecks` is tested today): `dictationAvailable` with a fake arch file
+  and a fake `python3` symlink in a temp PATH dir (`python3.15` → true, `python3.14` → false). Delete the temp dir
+  even on failure.
+- Probe: `PROBE_MODE=setup` and the setup probe steps walk the extra page (update any fixed page count or dot
+  count). They must never click Turn on for Dictation: the probe keyfile has no venv, and an install would download.
+  Shots of the Dictation page at scales 1, 1.667 and 2 and with Large Text: the `Experimental` pill and the note wrap
+  with no clipping, and No thanks has focus.
+
+## Rev 15: the Glint page shows Glint's icon (2026-12-06)
+
+User, on the setup page: "the icon for glint uses a magnifying glass instead of the glint icon. Fix this."
+
+- `OPT_PAGES.glint.icon` is `magic-pointer-symbolic` (the pointer with a sparkle that Glint's own setup card uses,
+  `icons/magic-pointer-symbolic.svg`), in place of `edit-find-symbolic`.
+- `_featurePage` loads a page icon from the extension's `icons/` folder as a `Gio.FileIcon` when its name starts with
+  `andromeda-` (as today) or `magic-pointer-`; every other name stays a themed `icon_name`. Same 24 px size and the
+  same `andromeda-setup-feature-icon` bin, so the symbolic icon is tinted like the Dictation microphone.
+- Nothing else on the page changes (no pill, same text, same art).
+- Test (`tools/setup-test.js`): the Glint page's icon is a `Gio.FileIcon` of `icons/magic-pointer-symbolic.svg` and the
+  file exists; Swoop Share's icon is still the themed `send-to-symbolic`. Probe: `setupFirstRun` at 1.667 and 2.

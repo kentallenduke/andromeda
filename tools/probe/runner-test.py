@@ -103,10 +103,10 @@ class ProbeRunnerTest(unittest.TestCase):
         return status
 
     def test_docs_tools_and_preferences_need_no_probe(self):
-        self.changed = ['AGENTS.md', 'docs/specs/a.txt', 'lib/README.md', 'prefs.js', 'prefsGalaxy.js',
+        self.changed = ['AGENTS.md', 'docs/specs/a.txt', 'lib/README.md', 'prefs.js', 'prefsGalaxy.js', 'prefsShortcuts.js',
                         'tools/probe/select.sh', 'tools/motion/analyze.py', 'tools/coverage-test.js']
         self.untracked = ['tools/probe/fixtures/test.js', 'tools/probe/probe-ext/README.md',
-                          'prefs/page.js', 'prefsPages.js']
+                          'prefs/page.js', 'prefsPages.js', 'lib/shortcutCatalog.js']
         self.assertEqual(self.cli('select', 'base'), (0, 'no probe needed\n'))
 
     def test_fixture_and_driver_changes_select_the_affected_steps(self):

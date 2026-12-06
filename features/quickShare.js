@@ -21,6 +21,7 @@ import {playQuickShareSound} from '../lib/quickShareSounds.js';
 import {cancelQuickSettingsOpen, openQuickSettings} from '../lib/quickSettingsOpen.js';
 import {publishToteDownloads, registerToteDownloadPublisher} from '../lib/toteDownloads.js';
 import {syncQuickShare as syncQuickShareFiles} from '../lib/toteScripts.js';
+import {markUsed} from '../lib/tipsUsage.js';
 import {QuickShareNearbyChip} from './quickShareNearbyChip.js';
 import {QuickSharePanel} from './quickSharePanel.js';
 import {canAnimateChip, finishQuickShareChipLeaves, finishQuickSharePanelLeaves} from './quickSharePanelBase.js';
@@ -308,9 +309,13 @@ export class QuickShareFeature {
         return this._notificationSource;
     }
 
+    openForTips() {
+        return this._chooseFiles();
+    }
+
     _chooseFiles() {
         if (!this._enabled)
-            return;
+            return false;
         const event = Clutter.get_current_event();
         const keyboard = [Clutter.EventType.KEY_PRESS, Clutter.EventType.KEY_RELEASE].includes(event?.type());
         const menu = Main.panel.statusArea.quickSettings.menu;
@@ -321,13 +326,16 @@ export class QuickShareFeature {
             ?.find(output => output.get_number() === monitor?.index)
             ?.get_monitors().map(output => output.get_connector());
         if (this._sendBusy(keyboard, connectors))
-            return;
+            return this._chooserOpened ?? false;
         menu.close();
         const token = this._cancellable;
         try {
             const chooser = this._chooser = Gio.Subprocess.new(['gjs', '-m',
                 `${this._extension.path}/quick-share-chooser.js`],
             Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE);
+            this._chooserOpened = new Promise(resolve => {
+                this._resolveChooserOpened = resolve;
+            });
             const pid = Number(chooser.get_identifier());
             this._chooserWindowId = global.display.connect('window-created', (_display, window) => {
                 if (!this._enabled || this._chooser !== chooser || window.get_pid() !== pid)
@@ -342,6 +350,8 @@ export class QuickShareFeature {
                         const output = this._sendMonitor(connectors);
                         if (output && output.index !== window.get_monitor())
                             window.move_to_monitor(output.index);
+                        this._resolveChooserOpened?.(true);
+                        this._resolveChooserOpened = null;
                         Main.activateWindow(window);
                     }
                 }, this);
@@ -367,9 +377,13 @@ export class QuickShareFeature {
             this._chooser?.force_exit();
             this._chooser = null;
         }
+        return this._chooserOpened ?? false;
     }
 
     _disconnectChooserWindow() {
+        this._resolveChooserOpened?.(false);
+        this._resolveChooserOpened = null;
+        this._chooserOpened = null;
         this._chooserWindow?.disconnectObject(this);
         this._chooserWindow = null;
         if (this._chooserWindowId)
@@ -490,6 +504,7 @@ export class QuickShareFeature {
 
     _playTransferSound(state, outgoing, error, userCanceled = false) {
         if (state === 'done') {
+            markUsed(this._settings, 'swoop-share');
             if (outgoing)
                 this._playSound('quick-share-sent', 'complete', {feedback: true});
             else

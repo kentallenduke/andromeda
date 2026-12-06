@@ -30,6 +30,17 @@
       "scaled": false,
       "secs": {"extensionSelfGuard": 1}
     },
+    "uninstall-progress": {
+      "globs": ["prefsPages.js", "lib/uninstall.js", "lib/uninstallProgress.js", "lib/squiggle.js",
+        "tools/uninstall-progress-shot.js", "tools/uninstall-progress-nested.sh", "docs/specs/28-uninstall.md"],
+      "css": [],
+      "steps": ["uninstallProgress"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "lanes": ["s1", "s1667", "s2", "lt"],
+      "secs": {"uninstallProgress": 8}
+    },
     "bars": {
       "globs": ["features/fullscreenFront.js", "features/fullscreenBars.js", "features/appDrawer.js",
         "features/taskbar.js", "features/taskbarPreviews.js", "features/osd.js", "features/quickSettings.js", "lib/quickSettingsOpen.js",
@@ -727,13 +738,26 @@
       "secs": {"clipboard": 2, "clipboardPins": 1}
     },
     "clipboard-empty-paste": {
-      "globs": ["features/clipboard.js", "features/clipboardEmptyPaste.js", "lib/emptyPaste.js", "tools/empty-paste-test.js"],
-      "css": ["andromeda-empty-paste"],
+      "globs": ["features/clipboard.js", "features/clipboardEmptyPaste.js", "lib/emptyPaste.js", "lib/nudgeCard.js",
+        "lib/nudgePosition.js", "tools/empty-paste-test.js"],
+      "css": ["andromeda-nudge-card"],
       "steps": ["clipboardEmptyPaste"],
       "modes": [],
       "needs": [],
       "scaled": true,
       "secs": {"clipboardEmptyPaste": 12}
+    },
+    "nudges": {
+      "globs": ["features/nudges.js", "features/clipboard.js", "features/deskLabel.js", "features/desks.js",
+        "features/windowTiling.js", "lib/nudges.js", "lib/nudgeCard.js", "lib/nudgePosition.js", "lib/tipsLauncher.js",
+        "lib/shortcutCatalog.js", "tools/nudges-test.js", "icons/andromeda-paste-symbolic.svg",
+        "icons/desk-switcher-symbolic.svg", "icons/andromeda-tile-top-left-symbolic.svg"],
+      "css": ["andromeda-nudge-card"],
+      "steps": ["nudges"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"nudges": 15}
     },
     "quick-insert": {
       "globs": ["features/quickInsert.js", "lib/insertText.js", "tools/probe/quick-insert-*.js"],
@@ -934,13 +958,25 @@
       "secs": {"liveGreeterProbe": 8}
     },
     "first-run-setup": {
-      "globs": ["setup/setupDialog.js", "setup/setupGate.js", "lib/adminHelper.js", "helper/andromeda-admin", "helper/io.github.kentallenduke.Andromeda.policy", "gdm-install.sh", "packaging/policy.py"],
-      "css": [],
+      "globs": ["setup/setupDialog.js", "setup/setupGate.js", "setup/illustrations.js", "icons/andromeda-microphone-symbolic.svg", "lib/adminHelper.js", "lib/compatibility.js", "tools/setup-test.js", "helper/andromeda-admin", "helper/io.github.kentallenduke.Andromeda.policy", "gdm-install.sh", "packaging/policy.py"],
+      "css": ["andromeda-setup"],
       "steps": ["setupFirstRun"],
       "modes": ["setup"],
       "needs": [],
       "scaled": true,
       "secs": {"setupFirstRun": 45}
+    },
+    "tips": {
+      "globs": ["features/tips.js", "lib/tipsCatalog.js", "lib/tipsSession.js", "lib/tipsUsage.js", "lib/whatsNew.js",
+        "tips/**", "icons/andromeda-app-tips.svg", "icons/andromeda-tips-symbolic.svg", "icons/system-search-symbolic.svg",
+        "tools/tips-catalog-test.js", "tools/tips-usage-test.js", "tools/tips-model-test.js",
+        "tools/tips-shots.sh", "tools/tips-shot.js", "setup/illustrations.js", "lib/shortcutCatalog.js"],
+      "css": [],
+      "steps": ["tips"],
+      "modes": [],
+      "needs": [],
+      "scaled": false,
+      "secs": {"tips": 4}
     },
     "tiling": {
       "globs": ["features/windowTiling.js", "lib/windowResize.js", "tools/probe/slow-resize-window.js"],
@@ -950,6 +986,17 @@
       "needs": [],
       "scaled": false,
       "secs": {"windowTiling": 32}
+    },
+    "keyboard-quarters": {
+      "globs": ["features/windowTiling.js", "lib/windowResize.js", "tools/window-tiling-test.js",
+        "docs/specs/21-quarter-tiling.md"],
+      "css": [],
+      "steps": ["windowTilingKeyboard"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "lanes": ["s1", "s1667", "s2", "lt"],
+      "secs": {"windowTilingKeyboard": 8}
     },
     "split": {
       "globs": ["features/windowTiling.js", "features/desksOverview.js", "features/desksWindows.js", "lib/overviewSnap*.js",

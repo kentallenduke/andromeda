@@ -20,6 +20,7 @@ import {bindCardScrollbar} from '../lib/cardScrollbar.js';
 import {isTerminal, pressKey} from '../lib/insertText.js';
 import {placeInStatusArea} from '../lib/panelOrder.js';
 import {addSoftShadow, removeSoftShadow} from '../lib/softShadow.js';
+import {markUsed} from '../lib/tipsUsage.js';
 import {cancelImage, decodeImage} from '../lib/widgets/imageData.js';
 import {pixbufFromImage, streamPixbufFallback, withImageFallback} from '../lib/widgets/imagePixbuf.js';
 
@@ -433,7 +434,8 @@ export class ClipboardFeature {
             if (ignoreCopy(item))
                 return;
             this._chip.play();
-            this._remember(item);
+            if (this._remember(item))
+                this._extension?._features?.get('nudges')?.recordClipboardCopy();
         };
         const readText = () => this._clipboard.get_text(CLIPBOARD, (_clipboard, text) => {
             if (valid() && text?.trim() && (!ignoredTextHash || textChecksum(text) !== ignoredTextHash))
@@ -476,7 +478,7 @@ export class ClipboardFeature {
             pinned.copiedAt = Date.now();
             if (refresh)
                 this._refresh();
-            return;
+            return false;
         }
         const index = this._items.findIndex(entry => entry.hash === item.hash);
         if (index >= 0) {
@@ -488,6 +490,7 @@ export class ClipboardFeature {
         this._items.unshift(item);
         if (refresh)
             this._refresh();
+        return index < 0;
     }
 
     _select(item) {
@@ -943,6 +946,14 @@ export class ClipboardFeature {
         return selections[0] ?? null;
     }
 
+    openForTips() {
+        if (!this._enabled)
+            return false;
+        if (!this._popup.isOpen)
+            this._togglePopup();
+        return this._popup.isOpen;
+    }
+
     _togglePopup() {
         if (this._popup.isOpen) {
             this._popup.close();
@@ -957,6 +968,7 @@ export class ClipboardFeature {
         // Focus the newest item rather than the header action that comes first in tab order.
         const first = this._render(this._popup);
         this._popup.open();
+        markUsed(this._settings, 'clipboard');
         if (first)
             first.grab_key_focus();
         else

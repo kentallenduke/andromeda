@@ -2328,8 +2328,9 @@ function extensionRoleRules(c, scheme, light, dark) {
             {'background-color': tileLayer(tile, c.onSurface, scheme, 0.12)});
     }
     css += rule('.andromeda-tray-item.andromeda-tray-item:focus', {'box-shadow': `inset 0 0 0 2px ${hex(c.primary)}`});
+    // Same surface as the taskbar tooltip, so top bar and taskbar tooltips match.
     css += rule('.andromeda-tray-tooltip.andromeda-tray-tooltip',
-        {'background-color': hex(c.inverseSurface), 'color': hex(c.inverseOnSurface)});
+        {'background-color': hex(c.surfaceContainer), 'color': ink.text});
     // The chips look the same in both modes, so they use fixed primary tones. The charging
     // chip keeps its stylesheet's neutral pill instead of a wallpaper tone. The clipboard and
     // notification chips use the bright active tones, a tone 80 pill behind a tone 20 icon,
@@ -2427,13 +2428,13 @@ function extensionRoleRules(c, scheme, light, dark) {
     css += rule('.popup-menu-content.chromeos-clipboard-card, .popup-menu-content.chromeos-tote-menu', {
         'background-color': panel, 'color': ink.text,
     });
-    const emptyPaste = '.andromeda-empty-paste';
-    css += rule(emptyPaste, {'background-color': panel, 'color': hex(c.onSurface)});
-    css += rule(`${emptyPaste} .andromeda-empty-paste-icon`,
+    const nudgeCard = '.andromeda-nudge-card';
+    css += rule(nudgeCard, {'background-color': panel, 'color': hex(c.onSurface)});
+    css += rule(`${nudgeCard} .andromeda-nudge-card-icon`,
         {'background-color': hex(c.primaryContainer), 'color': hex(c.onPrimaryContainer)});
-    css += rule(`${emptyPaste} .andromeda-empty-paste-body`, {'color': hex(c.onSurfaceVariant)});
-    css += rule(`${emptyPaste} .andromeda-empty-paste-history`, {'color': hex(c.primary)});
-    css += rule(`${emptyPaste} .andromeda-empty-paste-history:hover`,
+    css += rule(`${nudgeCard} .andromeda-nudge-card-body`, {'color': hex(c.onSurfaceVariant)});
+    css += rule(`${nudgeCard} .andromeda-nudge-card-button`, {'color': hex(c.primary)});
+    css += rule(`${nudgeCard} .andromeda-nudge-card-button:hover`,
         {'background-color': rgba(c.primary, 0.08)});
     for (const selector of ['.chromeos-clipboard-row', '.chromeos-clipboard-clear', '.chromeos-tote-row']) {
         css += rule(selector, {'color': ink.text, 'background-color': hex(tile)});

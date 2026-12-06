@@ -3,8 +3,9 @@
 User request (2026-12-04): "Also add tooltips in the topbar". Ships in 1.0 Beta 5.0.1. Design by Fable (user
 authorized Fable to decide).
 
-Top bar tooltips use the existing `.andromeda-tray-tooltip` styling. The Material 3 PlainTooltip colors
-come from inverse surface and inverse on-surface in `features/dynamicColor.js`.
+Top bar tooltips use the existing `.andromeda-tray-tooltip` styling. Rev 2 (user, 2026-12-06): they match the
+taskbar tooltip colors (surface container + popup ink in `features/dynamicColor.js`), light in light mode and dark in
+dark mode, instead of the Material 3 PlainTooltip inverse surface.
 
 ## 1. Items and strings
 
