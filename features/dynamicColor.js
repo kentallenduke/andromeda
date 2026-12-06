@@ -23,6 +23,7 @@ import {syncAppColorIcons} from '../lib/appColorIcons.js';
 import {rescanAppIconTheme} from '../lib/shellIconTheme.js';
 import {WINDOW_FILE, RESTORE_FILE, gtk4WindowCss, gtk3WindowCss, restoreGlyphSvg} from '../lib/appWindowShape.js';
 import {holdReducedMotion, releaseReducedMotion} from '../lib/reducedMotionHold.js';
+import {parseShellManifest, SHELL_SNAPSHOT_VERSION, EVENT_DOT_NAME} from '../lib/dynamicColorManifest.js';
 
 import {Contrast} from '../lib/material-color-utilities/contrast/contrast.js';
 import {Hct} from '../lib/material-color-utilities/hct/hct.js';
@@ -40,13 +41,11 @@ const EXTRACTION_SIZE = 112;
 // Generated stylesheets are cached by inputs and only written when their bytes change.
 const RUNTIME_DIR = GLib.build_filenamev([GLib.get_user_runtime_dir(), 'andromeda']);
 const SNAPSHOT_DIR = GLib.build_filenamev([GLib.get_user_cache_dir(), 'andromeda', 'dynamic-color']);
-const SHELL_SNAPSHOT_VERSION = 3;
 // Shell theme resources are compiled into the running Shell and shared across session modes.
 const STOCK_THEME_URI = 'resource:///org/gnome/shell/theme/';
 const stockVariantSheets = new Map();
 const stockIdentities = new Map();
 const EVENT_DOT_PREFIX = 'calendar-dot-';
-const EVENT_DOT_NAME = /^calendar-dot-[a-fA-F0-9]{6}\.svg$/;
 const GENERATED_SHEET_NAME = /^dynamic-color-(?:shell|extension)(?:-(?:light|dark)-[a-f0-9]{64})?\.css$/;
 const SHELL_SETTINGS = [
     'dynamic-color-enabled', 'dynamic-color-style', 'dynamic-color-shell-style',
@@ -57,7 +56,7 @@ const SHELL_SETTINGS = [
 // Kept in sync with the local import graph by tools/performance-test.js.
 const GENERATOR_FILES = [
     'features/dynamicColor.js', 'lib/adwaitaTint.js', 'lib/adwaitaTintMarker.js', 'lib/appColorIcons.js', 'lib/appColors.js',
-    'lib/appWindowShape.js', 'lib/greeterExport.js', 'lib/reducedMotionHold.js', 'lib/shellIconTheme.js',
+    'lib/appWindowShape.js', 'lib/dynamicColorManifest.js', 'lib/greeterExport.js', 'lib/reducedMotionHold.js', 'lib/shellIconTheme.js',
     'lib/desktopActions.js', 'lib/desktopStore.js', 'lib/noteColors.js', 'lib/notesFormatting.js', 'lib/notesModel.js',
     'lib/greeterScheme.js', 'lib/greeterTheme.js', 'lib/shellStyle.js', 'lib/wallpaper.js', 'lib/wallpaperSlides.js',
     'lib/widgets/imageData.js', 'lib/widgets/imageDecode.js', 'lib/widgets/imagePixbuf.js', 'lib/widgets/imageSizing.js',
@@ -107,12 +106,8 @@ function shellFiles(set) {
 function readShellSet(variant) {
     try {
         const [, bytes] = shellManifest(variant).load_contents(null);
-        const data = JSON.parse(new TextDecoder().decode(bytes));
-        if (data.version === SHELL_SNAPSHOT_VERSION && data.variant === variant &&
-            typeof data.config?.generator === 'string' && /^[a-f0-9]{64}$/.test(data.config.generator) &&
-            Number.isInteger(data.seed) && data.seed >= 0 && data.seed <= 0xffffffff &&
-            typeof data.id === 'string' && /^[a-f0-9]{64}$/.test(data.id) &&
-            Array.isArray(data.dots) && data.dots.every(name => typeof name === 'string' && EVENT_DOT_NAME.test(name)))
+        const data = parseShellManifest(bytes, variant);
+        if (data)
             return shellSet(data, SNAPSHOT_DIR);
     } catch {
         // A missing or unreadable cache is rebuilt by the normal apply.
@@ -2303,6 +2298,8 @@ function extensionRoleRules(c, scheme, light, dark) {
     // wallpaper, system_accent2_600 over a light one.
     css += rule('.chromeos-lock-clock', {'color': hex(scheme.primaryPalette.tone(90))});
     css += rule('.chromeos-lock-light .chromeos-lock-clock', {'color': hex(scheme.secondaryPalette.tone(40))});
+    css += rule('.chromeos-lock-clock-ink2', {'color': hex(scheme.primaryPalette.tone(65))});
+    css += rule('.chromeos-lock-light .chromeos-lock-clock-ink2', {'color': hex(scheme.secondaryPalette.tone(65))});
     css += notificationCardRules(c, scheme);
     css += qsEditRules(c, scheme);
     for (const name of ['andromeda-system-tray', 'andromeda-panel-overflow']) {

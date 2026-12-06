@@ -2864,11 +2864,22 @@
 .chromeos-lock-clock {
     color: #d8e2ff;
     font-weight: 400;
-    font-feature-settings: "tnum";
 }
 
 .chromeos-lock-light .chromeos-lock-clock {
     color: #565e71;
+}
+
+.chromeos-lock-clock-ink2 {
+    color: #909dc3;
+}
+
+.chromeos-lock-light .chromeos-lock-clock-ink2 {
+    color: #979db3;
+}
+
+.chromeos-lock-digits {
+    font-feature-settings: "tnum";
 }
 
 .chromeos-lock-large {

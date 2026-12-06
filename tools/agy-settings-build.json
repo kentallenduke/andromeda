@@ -1,0 +1,25 @@
+{
+  "permissions": {
+    "allow": [
+      "command(grep)",
+      "command(sed)",
+      "command(cat)",
+      "command(ls)",
+      "command(head)",
+      "command(tail)",
+      "command(wc)",
+      "command(find)",
+      "command(git diff)",
+      "command(git log)",
+      "command(git show)",
+      "command(git status)",
+      "command(git blame)",
+      "command(tools/agy-test.sh)",
+      "command(./tools/agy-test.sh)",
+      "command(tools/run-unit-tests.sh)",
+      "command(./tools/run-unit-tests.sh)",
+      "command(tools/lint.sh)",
+      "command(./tools/lint.sh)"
+    ]
+  }
+}

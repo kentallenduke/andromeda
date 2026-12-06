@@ -6091,8 +6091,10 @@ try {
         const gicon = iconMenu._icon(basename);
         const svg = new TextDecoder().decode(gicon.get_file().load_contents(null)[1]);
         assert(gicon instanceof Gio.FileIcon && gicon.get_file().get_basename() === `${basename}.svg` &&
-            svg.includes('viewBox="0 0 960 960"') && (svg.match(/<path\b/gu) ?? []).length === 1 &&
-            svg.includes('fill="#bebebe"'), `${basename} is a bundled, recolorable single-path icon with the correct viewport`);
+            svg.includes('viewBox="0 0 960 960"') && svg.includes('fill="#bebebe"'),
+        `${basename} is a bundled, recolorable icon with the correct viewport`);
+        assert(name === 'settings' ? svg.includes('mask="url(#cut)"') : (svg.match(/<path\b/gu) ?? []).length === 1,
+            `${basename} has the expected artwork structure`);
         assert(menuSource.includes(`this._icon('${basename}')`), `${basename} is used by the desktop menu`);
     }
     const chevron = readText('icons/andromeda-expand-more-symbolic.svg');
@@ -9050,19 +9052,18 @@ try {
         header.add(toggleBox);
         toggleBox.add(searchToggle);
         header.add(searchEntry);
-        const prefsWindowSource = new TextDecoder().decode(root.get_child('prefs.js').load_contents(null)[1]);
-        const Preferences = new Function('ExtensionPreferences', 'PreferencesPages', 'ASSISTANTS', 'SETTINGS_INDEX', 'Gio', 'GLib', 'Adw', 'Gtk',
-            prefsWindowSource.replace(/^import[^;]+;\n/gmu, '').replace('export default ', '') + '\nreturn AndromedaPreferences;')(
-            class {}, class { createPreferencesPages() { return [searchPage]; } destroy() {} }, [], SETTINGS_INDEX, Gio, GLib,
+        const prefsWindowSource = new TextDecoder().decode(root.resolve_relative_path('lib/prefsWindow.js').load_contents(null)[1]);
+        const fillPreferencesWindow = new Function('PreferencesPages', 'ASSISTANTS', 'SETTINGS_INDEX', 'Gio', 'GLib', 'Adw', 'Gtk',
+            prefsWindowSource.replace(/^import[^;]+;\n/gmu, '').replace('export function ', 'return function '))(
+            class { createPreferencesPages() { return [searchPage]; } destroy() {} }, [], SETTINGS_INDEX, Gio, GLib,
             {HeaderBar: class extends PrefSearchNode {}},
             {ToggleButton: PrefSearchToggle, SearchEntry: PrefSearchEntry});
-        const prefs = new Preferences();
-        prefs.getSettings = () => settings;
+        const prefs = {getSettings: () => settings};
         let selectedPage = '';
         const window = new PrefSearchNode({set_default_size() {}, get_mapped: () => true,
             set_visible_page_name: name => { selectedPage = name; }});
         settings.set_string('prefs-initial-page', 'home-screen');
-        prefs.fillPreferencesWindow(window);
+        fillPreferencesWindow(prefs, window);
         assert(selectedPage === 'home-screen' && settings.get_string('prefs-initial-page') === '',
             'preferences selects the requested Home screen page and clears the one-shot key');
         window.add(header);
@@ -9075,7 +9076,7 @@ try {
         window.signals = [];
         window.children = [];
         selectedPage = '';
-        prefs.fillPreferencesWindow(window);
+        fillPreferencesWindow(prefs, window);
         assert(selectedPage === '', 'normal preference opens retain the default page');
         window.emit('close-request');
     } finally {

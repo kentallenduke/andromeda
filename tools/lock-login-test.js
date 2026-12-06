@@ -10,6 +10,7 @@ import {readGreeterTheme, NEUTRAL_GREETER_PALETTE, greeterTint, greeterImageFits
 import {LiveGreeterExport} from '../lib/greeterExport.js';
 import {buildScheme, greeterPaletteData} from '../lib/greeterScheme.js';
 import {BOUNCER_DIM, curtainDim} from '../lib/lockCurtainDim.js';
+import {clockRowsGeometry} from '../lib/lockClockGeometry.js';
 import {linearized} from '../lib/material-color-utilities/utils/color_utils.js';
 import {resolveWallpaper, wallpaperIdentity} from '../lib/wallpaper.js';
 import {decodeImage} from '../lib/widgets/imageData.js';
@@ -666,11 +667,11 @@ print('Login layout: zero-sized empty footer, primary wallpaper and stage-sized 
 print('Login accessibility: panel ownership, LTR/RTL alignment, repeated restore and dying-dialog cleanup PASS');
 
 const curtainSource = read('lib/lockCurtain.js');
-const measureSource = curtainSource.slice(curtainSource.indexOf('function inkExtents('),
-    curtainSource.indexOf('export function createCurtain'));
-const ClockRowsLayout = new Function('Clutter', 'GObject', 'ROW_GAP',
+const faceSource = read('lib/lockClockFaces.js');
+const measureSource = faceSource.slice(faceSource.indexOf('function inkExtents('), faceSource.indexOf('function clockLabel('));
+const ClockRowsLayout = new Function('Clutter', 'GObject', 'clockRowsGeometry',
     `${measureSource}\nreturn ClockRowsLayout;`)(
-    {LayoutManager: class {}}, {registerClass() {}}, 0.14);
+    {LayoutManager: class {}}, {registerClass() {}}, clockRowsGeometry);
 const label = ink => {
     // A color update invalidates the St label style. Until ensure_style(), its
     // internal ClutterText still exposes the previous Pango layout's metrics.
@@ -689,18 +690,26 @@ assert(rows.vfunc_get_preferred_height(clock)[1] === 203,
 assert(rows.vfunc_get_preferred_width(clock)[1] === 164, 'clock width must retain tabular advances');
 print('Curtain clock: pending St styles applied before Pango ink measurement PASS');
 
-const {sizeCurtain, allocateCurtain} = new Function(
+class ClockActorBox {
+    set_origin(x, y) { this.x1 = x; this.y1 = y; }
+    set_size(width, height) { this.width = width; this.height = height; }
+    get_width() { return this.width; }
+}
+const {sizeCurtain, allocateCurtain, CurtainClockLayout} = new Function('Clutter', 'GObject',
     `${curtainSource.match(/const LARGE_CLOCK_SIZE =[^;]+;/)[0]}\n` +
+    `${curtainSource.match(/const CLOCK_PADDING =[^;]+;/)[0]}\n` +
+    `${faceSource.match(/function smallClockX\([\s\S]*?\n\}/)[0]}\n` +
     curtainSource.slice(curtainSource.indexOf('export function sizeCurtain('),
         curtainSource.indexOf('// The same clock lift')).replaceAll('export ', '') +
-    '\nreturn {sizeCurtain, allocateCurtain};')();
+    '\nreturn {sizeCurtain, allocateCurtain, CurtainClockLayout};')(
+    {LayoutManager: class {}, ActorBox: ClockActorBox, TextDirection: {RTL: 1}}, {registerClass() {}});
 for (const [physicalWidth, physicalHeight, physicalScale, fontSize] of [
     [1366, 768, 1, 127], [2560, 1600, 1.667, 158], [3840, 2160, 1.5, 158], [5120, 2880, 2, 158],
 ]) {
     for (const uiScale of [1, 2]) {
         const width = Math.round(physicalWidth / physicalScale) * uiScale;
         const height = Math.round(physicalHeight / physicalScale) * uiScale;
-        const curtain = {large: {style: 'original'}};
+        const curtain = {large: {style: 'original'}, face: {resize() {}}};
         sizeCurtain(curtain, null, uiScale);
         assert(curtain.large.style === 'original', 'a missing monitor must retain the clock style');
         sizeCurtain(curtain, {height}, uiScale);
@@ -710,8 +719,9 @@ for (const [physicalWidth, physicalHeight, physicalScale, fontSize] of [
         // starts at 16px at text scale 1, independent of the large clock cap.
         const digitsHeight = Math.round(203 * fontSize / 158) * uiScale;
         const blockWidth = 320 * uiScale, blockHeight = digitsHeight + 44 * uiScale;
-        Object.assign(curtain.large, {get_preferred_size: () => [0, 0, blockWidth, blockHeight]});
-        curtain.digits = {get_preferred_height: () => [digitsHeight, digitsHeight]};
+        Object.assign(curtain.large, {get_preferred_width: () => [0, blockWidth],
+            get_preferred_height: () => [0, blockHeight]});
+        curtain.digits = {get_preferred_size: () => [0, 0, blockWidth, digitsHeight]};
         curtain.lockIcon = {get_preferred_size: () => [0, 0, 20 * uiScale, 20 * uiScale]};
         curtain.charging = {visible: true,
             get_preferred_width: () => [0, 160 * uiScale],
@@ -739,12 +749,96 @@ for (const [physicalWidth, physicalHeight, physicalScale, fontSize] of [
 }
 print('Curtain clock: capped lock/login sizing, date space, notification shift and bottom anchors PASS');
 
+function fittedClock(width, height, scale, notificationStart, size, rtl, faceWidth, faceHeight) {
+    const actor = (width, height) => ({
+        get_preferred_size: () => [0, 0, width, height],
+        get_preferred_width: () => [0, width],
+        get_preferred_height: () => [0, height],
+        set_scale(x, y) { this.scale = [x, y]; },
+        allocate(box) { this.box = {...box}; },
+    });
+    const clock = {size, digits: actor(faceWidth, faceHeight), dateRow: actor(165 * scale, 20 * scale),
+        lockIcon: actor(20 * scale, 20 * scale)};
+    const layout = new CurtainClockLayout(clock);
+    clock.large = {
+        get_preferred_width: () => layout.vfunc_get_preferred_width(),
+        get_preferred_height: width => layout.vfunc_get_preferred_height(clock.large, width),
+        get_theme_node: () => ({get_length: () => 20 * scale}),
+        get_text_direction: () => Number(rtl),
+    };
+    const shift = Number(notificationStart !== null);
+    allocateCurtain(clock, width, height, 32 * scale, scale, () => {}, shift, rtl, notificationStart);
+    const box = new ClockActorBox();
+    box.set_origin(0, 0);
+    box.set_size(clock.area.width, clock.area.height);
+    layout.vfunc_allocate(clock.large, box);
+    return clock;
+}
+
+// The portrait notification column starts at 448 stage px (half the output plus 24dp).
+for (const [face, largeWidth, largeHeight, smallWidth, smallHeight] of [
+    ['analog', 538, 538, 194, 194], ['line', 366, 148, 132, 54], ['weather', 366, 246, 132, 90],
+]) {
+    for (const [width, height, scale, column] of [
+        [800, 1920, 2, 448],
+        [Math.round(2560 / 1.6666667), Math.round(1600 / 1.6666667), 1, 912],
+    ]) {
+        for (const size of ['large', 'small']) {
+            const small = size === 'small';
+            const faceWidth = (small ? smallWidth : largeWidth) * scale / 2;
+            const faceHeight = (small ? smallHeight : largeHeight) * scale / 2;
+            for (const notificationStart of [column, null]) {
+                for (const rtl of [false, true]) {
+                    const {area, digits, dateRow} =
+                        fittedClock(width, height, scale, notificationStart, size, rtl, faceWidth, faceHeight);
+                    const inset = (small ? 48 : 28) * scale;
+                    const end = notificationStart === null ? width - inset : notificationStart - 28 * scale;
+                    const start = rtl ? width - end : inset;
+                    const limit = rtl ? width - inset : end;
+                    const fittedWidth = Math.min(faceWidth, end - inset);
+                    const factor = fittedWidth / faceWidth;
+                    const message = `${width}×${height} @${scale} ${face}/${size} ${rtl ? 'RTL' : 'LTR'} column=${notificationStart}`;
+                    assert(digits.scale.every(value => value === factor) &&
+                        digits.box.width === faceWidth && digits.box.height === faceHeight,
+                    `${message}: only shrink the natural face, uniformly`);
+                    const faceX = area.x + digits.box.x1;
+                    assert(faceX >= start && faceX + fittedWidth <= limit &&
+                        [area.x, area.y, area.width, area.height, digits.box.x1, dateRow.box.y1].every(Number.isInteger),
+                    `${message}: clamp the face inside the padded interval and use whole-pixel boxes`);
+                    assert(dateRow.box.y1 === Math.ceil(faceHeight * factor) + 20 * scale &&
+                        dateRow.box.height === 20 * scale,
+                    `${message}: keep the date at its natural height below the fitted face`);
+                    if (!small && factor === 1) {
+                        const center = width / 2 + (rtl ? 1 : -1) * Number(notificationStart !== null) * width / 4;
+                        assert(Math.abs(faceX + faceWidth / 2 - center) <= 1,
+                            `${message}: keep the existing large clock anchor when it fits`);
+                    } else if (small) {
+                        assert(rtl ? faceX + fittedWidth === width - inset : faceX === inset,
+                            `${message}: keep the small clock at its start inset`);
+                    }
+                }
+            }
+        }
+    }
+}
+const wideSmall = fittedClock(800, 1920, 2, 448, 'small', false, 400, 100);
+assert(wideSmall.area.x === 96 && wideSmall.area.width === 296 && wideSmall.digits.scale[0] === 296 / 400,
+    'An oversized small face must shrink from its 48dp inset to the padded notification column');
+const wideLarge = fittedClock(800, 1920, 2, null, 'large', false, 1000, 100);
+assert(wideLarge.area.x === 56 && wideLarge.area.width === 688 && wideLarge.digits.scale[0] === 688 / 1000,
+    'An oversized large face without notifications must fit between the two 28dp insets');
+print('Curtain clock: portrait face fit and unchanged fractional landscape geometry PASS');
+
 const {syncCurtainClock, freezeCurtainClockForProbe} = new Function('GLib',
     curtainSource.slice(curtainSource.indexOf('export function syncCurtainClock('),
         curtainSource.indexOf('export function sizeCurtain(')).replaceAll('export ', '') +
     '\nreturn {syncCurtainClock, freezeCurtainClockForProbe};')(GLib);
 const clockLabels = [{text: '23'}, {text: '59'}];
-const probeClock = {digits: {queue_relayout() {}, get_children: () => clockLabels, get_child_at_index: i => clockLabels[i]},
+const probeClock = {digits: {queue_relayout() {}, get_children: () => clockLabels},
+    face: {sync(now, twelveHour) {
+        clockLabels[0].text = now.format(twelveHour ? '%I' : '%H');
+        clockLabels[1].text = now.format('%M');
+    }},
     date: {text: 'Original date'}, large: {accessible_name: 'Original name'}};
 const restoreClock = freezeCurtainClockForProbe(probeClock);
 const fixedClock = () => [...clockLabels, probeClock.date].map(item => item.text).join('|');

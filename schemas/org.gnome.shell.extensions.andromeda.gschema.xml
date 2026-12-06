@@ -822,6 +822,51 @@
       <default>true</default>
       <summary>Android-style lock screen: a large clock without blur, a small clock with notifications on the right, and blur only when swiping up to the password prompt</summary>
     </key>
+    <key name="lock-clock-face" type="s">
+      <choices>
+        <choice value="default"/>
+        <choice value="thin"/>
+        <choice value="heavy"/>
+        <choice value="overlap"/>
+        <choice value="line"/>
+        <choice value="mono"/>
+        <choice value="analog"/>
+        <choice value="weather"/>
+        <choice value="script"/>
+        <choice value="bubble"/>
+      </choices>
+      <default>'default'</default>
+      <summary>Lock screen clock face</summary>
+    </key>
+    <key name="lock-clock-color" type="s">
+      <choices>
+        <choice value="auto"/>
+        <choice value="gray"/>
+        <choice value="red"/>
+        <choice value="orange"/>
+        <choice value="yellow"/>
+        <choice value="green"/>
+        <choice value="blue"/>
+        <choice value="indigo"/>
+        <choice value="violet"/>
+        <choice value="teal"/>
+      </choices>
+      <default>'auto'</default>
+      <summary>Lock screen clock color</summary>
+    </key>
+    <key name="lock-clock-tone" type="i">
+      <range min="0" max="100"/>
+      <default>75</default>
+      <summary>Lock screen clock color slider position</summary>
+    </key>
+    <key name="lock-clock-size" type="s">
+      <choices>
+        <choice value="large"/>
+        <choice value="small"/>
+      </choices>
+      <default>'large'</default>
+      <summary>Lock screen clock size</summary>
+    </key>
     <key name="dynamic-color-enabled" type="b">
       <default>true</default>
       <summary>Theme the shell and apps with Android-style colors from the wallpaper</summary>

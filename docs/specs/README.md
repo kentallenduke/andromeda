@@ -57,6 +57,8 @@ Spec 69 (2026-11-16) puts ChromeOS's desk button on the top bar: the current des
 
 Spec 71 (2026-11-18) strengthens the top bar scrim over busy wallpapers: when the bar region's adjacent-pixel luminance difference is at least 0.03 (star trails), the 70 dp SysUiScrim becomes a 96 dp black gradient at 55% with a smoothstep fade. Googlebook has no equivalent; it keeps the fixed SysUiScrim.
 
+Spec 115 (2026-12-06) adds lock screen clock styles: ten original faces (Adwaita Sans/Mono, analog, weather, and bundled OFL Caveat and Fredoka), Android's nine clock colors with a tone slider, and Large/Small size, picked on the Lock & Login preferences page. Lock screen only; the login screen keeps the default clock.
+
 Spec 01 Rev (2026-11-16) turns the full-width "N apps are active" row into a regular Active apps tile (board ActiveAppsTile) that moves, resizes and removes like any other tile.
 
 Spec 74 (2026-11-20) builds Computer in Files as Andromeda's own clean-room work: a Computer page with drive groups, usage bars and pinned folders, storage breakdown with Free up space, eject help and drive health notifications, the phone as a drive, folder sizes, Copy path, sidebar customization and a hybrid column view with preview. Nobody reads the removed third-party plugin's code (see the spec's clean-room rule).

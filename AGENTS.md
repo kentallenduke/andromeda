@@ -4,6 +4,15 @@ Andromeda (`andromeda@kent`) is a GNOME Shell 51 extension that recreates Google
 behaviors on GNOME. These rules apply to every agent that edits or reviews this repo.
 Specs and the per-spec workflow are in `docs/specs/README.md`.
 
+## Implementer agents
+- Never change git state or run `gsettings`, `tools/probe/*` or nested shells. The manager handles them.
+- Match surrounding code. Skip `?.`, `??` and `??=` on fields always set in the constructor
+  or `enable()`, skip guards for impossible states, and use the simplest Gio call that works.
+- `tools/desktop-test.js` and similar host tests rebuild `DesktopFeature` methods with
+  `new Function(...)` and only a few names in scope. A new GI or module reference such as
+  `Gio.FileType` can break an extracted method. Put new logic in a pure `lib/` module or
+  use names already in scope.
+
 ## Code
 - GJS with ES modules only: `import St from 'gi://St'`,
   `import * as Main from 'resource:///org/gnome/shell/ui/main.js'`. Never `imports.gi` or
@@ -44,6 +53,8 @@ Specs and the per-spec workflow are in `docs/specs/README.md`.
 - `StWidget` has no `accessible-description` property in GNOME 51. Passing it to a constructor throws.
 - St resets an `St.Label`'s `clutter_text.line_alignment` from CSS `text-align` (default left) on every
   restyle, so a wrapped label set to `Pango.Alignment.CENTER` from JS goes left-aligned. Put `text-align: center` in CSS.
+- Avoid `Clutter.Text.get_font_description()` in GJS because the GNOME 51 GIR marks the actor-owned
+  description as `transfer-ownership="full"`, causing a double free when the text is destroyed.
 - An editable `ClutterText`/`St.Entry` that changes text or cursor without input-method focus logs
   `clutter_input_focus_*` CRITICALs; keep inline-rename entries `editable = false` until they get focus.
 - Never size or restyle actors from `notify::width`/allocation; it relayouts in allocation

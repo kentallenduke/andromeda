@@ -2868,8 +2868,7 @@ export class LoginScreen {
             this._sampleClockPalette = clockPalette;
             const light = this._wallpaper && area && this._wallpaperSupportsDarkText(area);
             const clockColor = light ? clockPalette.clockLight : clockPalette.clock;
-            for (const label of this._curtain.digits.get_children())
-                setStyle(label, `color: ${clockColor};`);
+            this._curtain.face.setColor(clockColor);
             setStyle(this._curtain.date, `color: ${light ? '#1f1f1f' : '#ffffff'};`);
         }
         this.backButton.visible = this.signInButton.visible = !this._returningUsers &&

@@ -32,6 +32,7 @@ import {DEVELOPER_MODE_KEY, UpdatesPreferences} from './lib/updatePreferences.js
 import {PublishPreferences} from './lib/publishPreferences.js';
 import {RAMBLER_BUS_NAME, RAMBLER_OBJECT_PATH, RamblerStatusProxy} from './lib/ramblerHelper.js';
 import {deskSwitcherPlacement} from './lib/desksSettings.js';
+import {createClockPicker} from './lib/prefsClockPicker.js';
 
 const AUTHOR = 'Kent Duke';
 const RELEASE_TAG = 'Beta';
@@ -871,6 +872,8 @@ export class PreferencesPages {
         this._dictationCleanup?.();
         this._dictationCleanup = null;
         this._darkThemeCleanup?.();
+        this._clockPicker?.destroy();
+        this._clockPicker = null;
         this._gdmCleanup?.();
         this._gdmCleanup = null;
         this._phoneCleanup?.();
@@ -1099,15 +1102,40 @@ export class PreferencesPages {
                 'Large clock in wallpaper colors, a small clock beside notifications, and blur only when swiping up to unlock',
                 [pinKeypad]),
         ]));
+        const style = new Adw.ActionRow({name: 'clock-style', title: 'Clock style', focusable: true});
+        const color = new Adw.ActionRow({name: 'clock-color', title: 'Clock color',
+            subtitle: 'Match the wallpaper theme or choose your own color', focusable: true});
+        const large = new Adw.ActionRow({name: 'clock-size-large', title: 'Large',
+            subtitle: 'Big clock in the middle of the screen, beside notifications when there are any'});
+        const small = new Adw.ActionRow({name: 'clock-size-small', title: 'Small',
+            subtitle: 'Small clock at the top left'});
+        this._clockPicker?.destroy();
+        const picker = this._clockPicker = createClockPicker(settings, this.path, {large, small},
+            () => !this._uninstalling && settings.get_boolean('lock-screen-enabled'));
+        const colorControls = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL});
+        colorControls.append(picker.chips);
+        colorControls.append(picker.tone);
+        const size = new Gtk.Label({label: 'Size', xalign: 0, margin_start: 12, margin_top: 8, margin_bottom: 4});
+        size.add_css_class('heading');
+        // Keep the controls in row order and expose the titled rows to libadwaita search.
+        const contentRow = child => new Gtk.ListBoxRow({child, activatable: false, selectable: false, focusable: false});
+        const clock = this._group('Clock', [style, contentRow(picker.faces), color, contentRow(colorControls),
+            contentRow(size), large, small]);
+        settings.bind('lock-screen-enabled', clock, 'sensitive', Gio.SettingsBindFlags.GET);
+        page.add(clock);
         page.add(this._createGdmGroup());
         page.add(this._createStartupGroup());
         page.add(this._createUninstallGroup(settings));
         return page;
     }
 
-    createAboutSubpage() {
+    createAboutPage() {
         ensureTagStyle();
-        const toolbar = new Adw.ToolbarView({content: this._createAboutPage()});
+        return this._createAboutPage();
+    }
+
+    createAboutSubpage() {
+        const toolbar = new Adw.ToolbarView({content: this.createAboutPage()});
         toolbar.add_top_bar(new Adw.HeaderBar());
         return new Adw.NavigationPage({title: 'About', child: toolbar});
     }

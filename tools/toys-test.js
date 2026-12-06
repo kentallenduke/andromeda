@@ -2,6 +2,7 @@
 import Cairo from 'cairo';
 import Gio from 'gi://Gio';
 
+import {rounded} from '../lib/analogDial.js';
 import {BALL_STEP, clampBall, collideBalls, createBall, stepBall, throwVelocity, updateBallSupports} from '../lib/widgets/ballPhysics.js';
 import {eyesLayout, pupilOffset} from '../lib/widgets/eyesMath.js';
 import {BALL_COLORS, BALL_SIZES, ballColor, ballGravity, ballSize} from '../lib/widgets/ballConfig.js';
@@ -416,8 +417,7 @@ const {BallWidget, EyesWidget, sphere, seam, getRuntime} = new Function('Atk', '
         get_pointer: () => { pointerReads++; return pointer; }},
     () => value => value, BALL_STEP, clampBall, collideBalls, createBall,
     (...args) => { steps++; return stepBall(...args); }, throwVelocity, updateBallSupports, eyesLayout, pupilOffset,
-    ballSize, ballColor, ballGravity, widgetLongPress, new Function(`${read('lib/widgets/clock.js')
-        .match(/export function rounded\([\s\S]*?\n\}/)[0].replace('export ', '')}; return rounded;`)());
+    ballSize, ballColor, ballGravity, widgetLongPress, rounded);
 
 // The texture is deterministic, translucent and rasterized in one fill.
 {

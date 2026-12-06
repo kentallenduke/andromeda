@@ -103,7 +103,7 @@ class ProbeRunnerTest(unittest.TestCase):
         return status
 
     def test_docs_tools_and_preferences_need_no_probe(self):
-        self.changed = ['AGENTS.md', 'docs/specs/a.txt', 'lib/README.md', 'prefs.js', 'prefsGalaxy.js', 'prefsShortcuts.js',
+        self.changed = ['AGENTS.md', 'docs/specs/a.txt', 'lib/README.md', 'prefsGalaxy.js', 'prefsShortcuts.js',
                         'tools/probe/select.sh', 'tools/motion/analyze.py', 'tools/coverage-test.js']
         self.untracked = ['tools/probe/fixtures/test.js', 'tools/probe/probe-ext/README.md',
                           'prefs/page.js', 'prefsPages.js', 'lib/shortcutCatalog.js']
@@ -113,7 +113,12 @@ class ProbeRunnerTest(unittest.TestCase):
         for path, step in [('tools/probe/quick-insert-provider.js', 'quickInsert'),
                            ('tools/probe/probe-ext/appMenu.js', 'app-menu'),
                            ('lib/settingsIndex.js', 'settingsDrawer'),
-                           ('features/appDrawer.js', 'settingsDrawer')]:
+                           ('features/appDrawer.js', 'settingsDrawer'),
+                           ('prefs.js', 'settingsAppHandoff'),
+                           ('settings/window.js', 'settingsAppHandoff'),
+                           ('lib/prefsWindow.js', 'settingsAppHandoff'),
+                           ('features/settingsApp.js', 'settingsAppHandoff'),
+                           ('lib/textMatch.js', 'settingsAppHandoff')]:
             with self.subTest(path=path):
                 self.changed = [path]
                 self.assertIn(step, self.cli('select', 'base')[1].split('PROBE_STEPS=')[1].split()[0].split(','))

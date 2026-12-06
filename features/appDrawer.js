@@ -21,9 +21,10 @@ import {loadRemoteSearchProviders} from 'resource:///org/gnome/shell/ui/remoteSe
 
 import {appIcon, settingsIcon} from '../lib/appIconOverrides.js';
 import {stableTree} from '../lib/a11y.js';
-import {ensureAboutComputerDesktopEntry, ensureSettingsDesktopEntry, ensureTipsDesktopEntry} from '../lib/settingsDesktopEntry.js';
+import {ensureAboutComputerDesktopEntry, ensureTipsDesktopEntry} from '../lib/settingsDesktopEntry.js';
 import {markUsed} from '../lib/tipsUsage.js';
-import {SETTINGS_INDEX} from '../lib/settingsIndex.js';
+import {parseRequirements, requirementsMet, settingsSearchItems} from '../lib/settingsIndex.js';
+import {indexText, indexItem, matchIndex} from '../lib/textMatch.js';
 import {hasNautilusPythonAsync} from '../lib/toteScripts.js';
 import {SYSTEM_TOGGLES} from '../lib/systemSettings.js';
 import {activateTile, watchTiles} from '../lib/qsTileWatch.js';
@@ -95,79 +96,8 @@ const SETTINGS_ID = 'org.gnome.Settings.desktop';
 
 Gio._promisify(Gio.AppInfo, 'get_default_for_uri_scheme_async');
 
-function normalize(text) {
-    return GLib.utf8_normalize(text, -1, GLib.NormalizeMode.ALL).replace(/\p{M}/gu, '');
-}
-
-function indexText(name) {
-    const normalized = normalize(name);
-    const folded = normalized.toLowerCase();
-    // Keep case until boundaries have been found: lowercasing first loses camelCase.
-    const wordStarts = [];
-    const characters = Array.from(normalized);
-    for (let i = 1; i < characters.length; i++) {
-        const previous = characters[i - 1];
-        const current = characters[i];
-        const boundary = /[^\p{L}\p{N}]/u.test(previous) ||
-            /\p{Ll}/u.test(previous) && /\p{Lu}/u.test(current) ||
-            /\p{L}/u.test(previous) && /\p{Nd}/u.test(current) ||
-            /\p{Nd}/u.test(previous) && /\p{L}/u.test(current);
-        if (boundary)
-            wordStarts.push(characters.slice(i).join('').toLowerCase());
-    }
-    return {folded, wordStarts};
-}
-
-function matchRank({folded, wordStarts}, query, han) {
-    if (folded === query)
-        return 0;
-    if (folded.startsWith(query))
-        return 1;
-    return (han ? folded.includes(query) : wordStarts.some(word => word.startsWith(query))) ? 2 : -1;
-}
-
 export function compareApps(a, b) {
     return compareNames(a.get_name(), b.get_name(), a.get_id(), b.get_id());
-}
-
-export function matchItems(items, query, limit, getName, getKeywords, compare = (a, b) =>
-    compareNames(getName(a), getName(b), a.id, b.id)) {
-    return matchIndex(items.map(item => indexItem(item, getName(item), getKeywords(item))),
-        query, limit, compare);
-}
-
-function indexItem(item, name, keywords) {
-    return {item, name: indexText(name), keywords: keywords.map(indexText)};
-}
-
-function matchIndex(index, query, limit, compare) {
-    const foldedQuery = normalize(query).toLowerCase();
-    const han = /\p{Script=Han}/u.test(foldedQuery);
-    const ranked = [[], [], []];
-    const unmatched = [];
-    for (const entry of index) {
-        const rank = matchRank(entry.name, foldedQuery, han);
-        if (rank >= 0)
-            ranked[rank].push(entry.item);
-        else
-            unmatched.push(entry);
-    }
-    const matches = [];
-    for (const group of ranked) {
-        if (compare)
-            group.sort(compare);
-        matches.push(...group.slice(0, limit - matches.length));
-        if (matches.length === limit)
-            return matches;
-    }
-    if (matches.length < limit && Array.from(query).length >= 3) {
-        const extra = unmatched.filter(({keywords}) =>
-            keywords.some(keyword => matchRank(keyword, foldedQuery, han) >= 0)).map(({item}) => item);
-        if (compare)
-            extra.sort(compare);
-        matches.push(...extra.slice(0, limit - matches.length));
-    }
-    return matches;
 }
 
 function label(text, styleClass = '') {
@@ -690,11 +620,10 @@ export class AppDrawerFeature {
         this._grabRevokedId = 0;
         this._windowsHiddenFromPick = false;
         this._desktopEntryCancellable = new Gio.Cancellable();
-        Promise.all([ensureSettingsDesktopEntry(this._extension.path, this._desktopEntryCancellable),
-            ensureTipsDesktopEntry(this._extension.path, this._desktopEntryCancellable),
+        Promise.all([ensureTipsDesktopEntry(this._extension.path, this._desktopEntryCancellable),
             ensureAboutComputerDesktopEntry(this._extension.path, this._desktopEntryCancellable)]).catch(error => {
             if (!error.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
-                console.warn(`Andromeda desktop entries: ${error.message}`);
+                console.warn(`Andromeda About This Computer desktop entry: ${error.message}`);
         });
         this._overOverview = false;
         this._layoutId = 0;
@@ -3541,9 +3470,7 @@ export class AppDrawerFeature {
     }
 
     _buildSettingsIndex(hasNautilusPython) {
-        this._settingsIndex = SETTINGS_INDEX.filter(entry => !entry.requiresNautilusPython || hasNautilusPython)
-            .map(entry => indexItem({id: entry.id, name: entry.title, andromeda: entry},
-                entry.title, [...entry.keywords, entry.pageTitle, entry.subtitle]));
+        this._settingsIndex = settingsSearchItems(hasNautilusPython);
     }
 
     async _refreshBrowser() {
@@ -3700,13 +3627,7 @@ export class AppDrawerFeature {
             return row;
         const settings = this._settingsForSchema(entry.schema);
         const shell = entry.id === 'dark-theme-schedule' ? this._settingsForSchema('org.gnome.shell') : null;
-        const requirements = (entry.requires ?? []).map(requirement => {
-            const negated = requirement.startsWith('!');
-            const [key, value] = (negated ? requirement.slice(1) : requirement).split('=');
-            return [key, value, negated];
-        });
-        const sensitive = () => requirements.every(([key, value, negated]) => value === undefined
-            ? this._settings.get_boolean(key) !== negated : this._settings.get_string(key) === value) &&
+        const sensitive = () => requirementsMet(entry, this._settings) &&
             (entry.key !== 'magic-pointer-enabled' || this._extension._compatibility?.magicAvailable !== false) &&
             !shell?.get_strv('enabled-extensions').includes('nightthemeswitcher@romainvigier.fr');
         const state = () => entry.values
@@ -3719,7 +3640,7 @@ export class AppDrawerFeature {
                     settings.set_boolean(entry.key, !state());
             });
         settings.connectObject(`changed::${entry.key}`, sync, row);
-        for (const [key] of requirements)
+        for (const [key] of parseRequirements(entry))
             this._settings.connectObject(`changed::${key}`, sync, row);
         shell?.connectObject('changed::enabled-extensions', sync, row);
         return row;

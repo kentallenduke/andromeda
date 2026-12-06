@@ -26,6 +26,8 @@ Quick Share is a trademark of its respective owners; Swoop Share is not affiliat
 | Component | Files | License |
 |---|---|---|
 | Material Color Utilities (Google) | `lib/material-color-utilities/` | Apache-2.0, see its `LICENSE` |
+| [Caveat](https://github.com/googlefonts/caveat) | `fonts/Caveat-VF.ttf` | SIL OFL 1.1, Copyright 2014 The Caveat Project Authors, [license text](fonts/OFL-Caveat.txt) |
+| [Fredoka](https://github.com/hafontia/Fredoka-One) | `fonts/Fredoka-VF.ttf` | SIL OFL 1.1, Copyright 2016 The Fredoka Project Authors, [license text](fonts/OFL-Fredoka.txt) |
 | Android Open Source Project | Other adaptations from `android-17.0.0_r1` include battery sizes and colors in `features/battery.js` and values and behavior in `features/dynamicColor.js`, `features/lockScreen.js`, `features/statusBarFeature.js`, `features/swipeDismiss.js`, `lib/slider.js`, `lib/boldText.js` and `stylesheet.css`. | Apache-2.0, Copyright The Android Open Source Project, [license text](lib/material-color-utilities/LICENSE) |
 | QR Code generator library (Project Nayuki) | `lib/qrcodegen/` | MIT, see its `LICENSE` |
 | rquickshare `rqs_lib` (Martichou and contributors, [nozwock fork at `c9ac93f5`](https://github.com/nozwock/rquickshare/tree/c9ac93f5)) | Rewritten protocol port in `connect/quickshare/src/` (apart from the generated bindings below) and the sender sequence in `connect/daemon/src/quickshare/outbound.rs` | GPL-3.0-only, see [LICENSE](LICENSE) |

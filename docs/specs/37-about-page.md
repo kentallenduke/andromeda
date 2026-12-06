@@ -350,3 +350,14 @@ a version name, a git tag (Claude adds it after the merge; not part of this comm
 - **lib/whatsNew.js:** the Beta 6 release date is `December 6, 2026`.
 - Git tag `v1.0-beta6` on the stable commit that carries this change; GitHub release "Andromeda 1.0 Beta 6".
 - **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 6`.
+
+## *Rev 23* 1.0 Beta 7 (user request 2026-12-06)
+
+- **metadata.json:** `"version": 21`, `"version-name": "1.0 Beta 7"`: 114 (Andromeda Settings, its own GTK 4 app with a
+  sidebar and one search), 115 (lock screen clock styles: faces, color and size on the Lock & Login page). The `Beta`
+  pills stay.
+- **lib/whatsNew.js:** a `1.0 Beta 7` release dated `December 6, 2026` with two items, "Andromeda Settings is its own
+  app" (icon `andromeda-settings-symbolic`) and "Lock screen clock styles" (icon `andromeda-lock-symbolic`).
+- Git tag `v1.0-beta7` on the stable commit that carries this change; GitHub release "Andromeda 1.0 Beta 7".
+- **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 7`; `tools/tips-model-test.js`
+  expects the newest short release name `Beta 7`.

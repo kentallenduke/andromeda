@@ -1,17 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="108" height="108" viewBox="0 0 108 108">
   <defs>
     <linearGradient id="shade" x1="0" y1="12" x2="0" y2="96" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#3186FF"/>
-      <stop offset="1" stop-color="#7473FE"/>
+      <stop stop-color="#5B6CFF"/>
+      <stop offset="1" stop-color="#8E5BF5"/>
     </linearGradient>
   </defs>
   <g id="artwork">
     <rect x="12" y="12" width="84" height="84" rx="25" fill="url(#shade)"/>
-    <path fill="#9DD2FF" opacity=".85" d="M30 34H78A5 5 0 0 1 78 44H30A5 5 0 0 1 30 34Z"/>
-    <path fill="#2C3796" d="M30 34H45A5 5 0 0 1 45 44H30A5 5 0 0 1 30 34Z"/>
-    <circle cx="50" cy="39" r="9" fill="#9DD2FF"/>
-    <path fill="#9DD2FF" opacity=".85" d="M35 59H49A10 10 0 0 1 49 79H35A10 10 0 0 1 35 59Z"/>
-    <circle cx="49" cy="69" r="6.5" fill="#2C3796"/>
-    <circle cx="76" cy="69" r="6.5" fill="#9DD2FF" opacity=".85"/>
+    <ellipse cx="54" cy="54" rx="38" ry="13" transform="rotate(-25 54 54)" fill="none" stroke="#C9D4FF" stroke-width="3" opacity=".7"/><path fill="#C9D4FF" d="M54.00 35.00 L58.68 30.46 L63.18 31.83 L64.56 38.20 L67.44 40.56 L73.96 40.67 L76.17 44.82 L72.63 50.29 L73.00 54.00 L77.54 58.68 L76.17 63.18 L69.80 64.56 L67.44 67.44 L67.33 73.96 L63.18 76.17 L57.71 72.63 L54.00 73.00 L49.32 77.54 L44.82 76.17 L43.44 69.80 L40.56 67.44 L34.04 67.33 L31.83 63.18 L35.37 57.71 L35.00 54.00 L30.46 49.32 L31.83 44.82 L38.20 43.44 L40.56 40.56 L40.67 34.04 L44.82 31.83 L50.29 35.37Z"/><circle cx="54" cy="54" r="9" fill="#2C3796"/><circle cx="86.96" cy="36.14" r="4" fill="#FFFFFF"/>
   </g>
 </svg>

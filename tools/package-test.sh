@@ -122,7 +122,7 @@ def command(*arguments, **kwargs):
 
 
 extension = staged(paths['extension'])
-for name in ('AGENTS.md', 'meson.build', 'meson.options', 'cursors', 'build'):
+for name in ('AGENTS.md', 'meson.build', 'meson.options', 'cursors', 'build', 'tests'):
     assert not (extension / name).exists(), name
 hidden = list(extension.rglob('.*'))
 assert not hidden, hidden
@@ -145,6 +145,9 @@ assert (extension / themed).read_bytes() == (source / themed).read_bytes()
 for name in ('andromeda-apps.svg', 'andromeda-quick-share.svg'):
     icon = Path('icons') / name
     assert (extension / icon).read_bytes() == (source / icon).read_bytes(), icon
+for name in ('Caveat-VF.ttf', 'Fredoka-VF.ttf', 'OFL-Caveat.txt', 'OFL-Fredoka.txt'):
+    font = Path('fonts') / name
+    assert (extension / font).read_bytes() == (source / font).read_bytes(), font
 sound_theme = Path('sounds/andromeda-os')
 packaged_sound = staged(datadir / sound_theme)
 assert (packaged_sound / 'stereo').is_symlink()

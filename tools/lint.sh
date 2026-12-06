@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$(realpath "$0")")/.."
 paths=("$@")
 if [[ ${#paths[@]} -eq 0 ]]; then
-    paths=(extension.js prefs.js features lib setup tools magic-pointer-helper.js tote-drag.js desktop-drop.js)
+    paths=(extension.js prefs.js features lib settings setup tools magic-pointer-helper.js tote-drag.js desktop-drop.js)
     [[ -n $(find tips -type f -name '*.js' -print -quit) ]] && paths+=(tips)
 fi
 for optional in prefsPages.js prefsGalaxy.js prefsShortcuts.js magic-pointer-web.js magic-pointer-chromium.js; do

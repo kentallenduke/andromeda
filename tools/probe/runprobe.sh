@@ -85,6 +85,8 @@
 # PROBE_MODE=lock-fingerprint checks fingerprint messages, colors, retry and teardown on the lock bouncer.
 # PROBE_MODE=unlock-animation checks verified home rings, window fade, stock fallbacks and saves PNGs.
 # PROBE_MODE=shots also saves lock-fingerprint-*.png for dark/light idle, errors and success.
+# PROBE_STEPS=lockClockFaces PROBE_MODE=shots saves lock-clock-<face>-<size>.png.
+# Repeat at MONITOR=2560x1600 with PROBE_SCALE=1|1.6666667|2, PROBE_TEXT_SCALE=1|1.5 and SCHEME=default|prefer-dark.
 # PROBE_BLUR_REDUCTION=8 tries eighth-size lock blur for screenshot comparison (default 4).
 # PROBE_MODE=gc-idle idles PERF_IDLE_SECS (60) then dumps the JS heap to <outdir>/heap.dump; PROBE_NO_ANDROMEDA=1 leaves Andromeda disabled
 # (compare with tools/perf/heapsum.py <with> <without>).

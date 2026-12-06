@@ -400,7 +400,7 @@ for (const driver of ['xe', 'i915', 'amdgpu']) {
             return [height, height];
         }
     }});
-    const {rounded} = e.load('lib/widgets/clock.js', 'rounded');
+    const {rounded} = e.load('lib/analogDial.js', 'rounded');
     const drawing = e.load('lib/widgets/systemDrawing.js', 'allocateMeter, meterBar, meterInk, meterRing, paintMeter, systemStyle, widgetScale', {rounded, Cairo});
     for (const fraction of [null, 0.6]) {
         const area = new e.Actor(), ops = [];

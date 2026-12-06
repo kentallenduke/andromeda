@@ -1133,7 +1133,7 @@ async function settle() {
 
 {
     const authority = new Authority();
-    const settings = makeSettings();
+    const settings = makeSettings({'lock-screen-enabled': true});
     const dialogs = [];
     const toasts = [];
     const window = new Signals(['close-request']);
@@ -1175,13 +1175,14 @@ async function settle() {
         append(child) { this.add(child); }
         add_suffix(child) { this.add(child); }
         add_controller() {}
+        add_css_class() {}
         connect() {}
     }
     const Adw = {SwitchRow, AlertDialog, PreferencesPage: Widget, PreferencesGroup: Widget, ActionRow: Widget,
         ResponseAppearance: {DESTRUCTIVE: 'destructive'}, Toast: class {
             constructor(props) { Object.assign(this, props); }
         }};
-    const Gtk = {Box: Widget, Label: Widget, GestureClick: Widget, Button: Widget, Align: {CENTER: 0},
+    const Gtk = {Box: Widget, Label: Widget, ListBoxRow: Widget, GestureClick: Widget, Button: Widget, Align: {CENTER: 0},
         Orientation: {VERTICAL: 1}, Justification: {CENTER: 0}};
     settings.bind = (key, row, property, flags) => {
         assert(flags === Gio.SettingsBindFlags.GET, 'Developer switch only reads the setting through its binding');
@@ -1190,11 +1191,12 @@ async function settle() {
     };
     const authorize = (action, request, options) => checkPolkitAction(action, request, {...options, bus: authority});
     const Pages = new Function('Adw', 'Gtk', 'Gio', 'Config', 'GalaxyView', 'checkPolkitAction', 'DEVELOPER_MODE_ACTION',
-        'ALLOWED_EXTENSIONS', 'DEVELOPER_MODE_KEY', 'UpdatesPreferences', 'PublishPreferences',
+        'ALLOWED_EXTENSIONS', 'DEVELOPER_MODE_KEY', 'UpdatesPreferences', 'PublishPreferences', 'createClockPicker',
         `${source('prefsPages.js')}\nreturn PreferencesPages;`)(Adw, Gtk, Gio,
         {PACKAGE_VERSION: '51'}, Widget, authorize, DEVELOPER_MODE_ACTION, ALLOWED_EXTENSIONS, DEVELOPER_MODE,
         class { group = new Widget({title: 'Updates'}); },
-        class { group = new Widget({title: 'Publish update', visible: false}); });
+        class { group = new Widget({title: 'Publish update', visible: false}); },
+        () => ({faces: new Widget(), chips: new Widget(), tone: new Widget(), destroy() {}}));
     const pages = new Pages({metadata: {version: 1}});
     pages._settings = settings;
     pages._switch = (_settings, _key, title) => new Widget({title});

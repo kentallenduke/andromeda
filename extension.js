@@ -130,6 +130,7 @@ const FEATURES = [
     ['fullscreen-bar-slide', ['fullscreenBars.js', 'FullscreenBarsFeature'], ['user']],
     ['quick-switch', ['quickSwitch.js', 'QuickSwitchFeature'], ['user']],
     ['app-drawer', ['appDrawer.js', 'AppDrawerFeature'], ['user']],
+    ['settings-app', ['settingsApp.js', 'SettingsAppFeature'], ['user']],
     ['app-uninstall', ['appUninstall.js', 'AppUninstallFeature'], ['user']],
     ['redundant-apps', ['redundantApps.js', 'RedundantAppsFeature'], ['user']],
     ['window-tiling', ['windowTiling.js', 'WindowTilingFeature'], ['user']],
@@ -581,7 +582,7 @@ export default class Andromeda extends Extension {
     _featureKey(name) {
         return ['login-screen', 'desktop', 'window-menu', 'focus', 'alert-sounds', 'sound-theme', 'dark-theme',
             'keep-display-on', 'session-restore', 'eject-help', 'app-uninstall', 'redundant-apps', 'updater',
-            'screen-keyboard', 'hot-corners', 'desk-label', 'tips', 'nudges'].includes(name) ? null
+            'screen-keyboard', 'hot-corners', 'desk-label', 'settings-app', 'tips', 'nudges'].includes(name) ? null
             : name === 'screen-capture' ? 'screen-capture-redesign'
             : name === 'window-tiling' ? 'window-tiling-quarters'
             : name === 'wallpaper-parallax' ? 'wallpaper-parallax'

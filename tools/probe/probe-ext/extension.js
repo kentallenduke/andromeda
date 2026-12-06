@@ -12656,10 +12656,11 @@ async function startupModules(ext, check) {
     const forbidden = ['appDrawer', 'clipboard', 'quickInsert', 'magicPointer', 'cursorShake', 'tote', 'notifications',
         'calendar', 'desktopMenu', 'taskbar', 'windowTiling', 'desks', 'desksOverview', 'osdPosition',
         'statusBarFeature', 'workspaceWall', 'workspaceCorners', 'lockScreen', 'boldText', 'deskLabel',
-        'notificationSwipe', 'wifiDialog', 'media'];
-    const unexpected = forbidden.filter(name => modules.has(`features/${name}.js`));
+        'notificationSwipe', 'wifiDialog', 'media', 'settingsApp'];
+    const unexpected = [...forbidden.map(name => `features/${name}.js`), 'lib/widgets/clock.js']
+        .filter(path => modules.has(path));
     log(`startup: GDM loaded-module list ${JSON.stringify([...modules].sort())}`);
-    check('startup: GDM loads no user-only feature modules', unexpected.length === 0, unexpected);
+    check('startup: GDM loads no user-only modules', unexpected.length === 0, unexpected);
     // 07 rev 9: dynamic color runs on the greeter, but only from the validated export and never for apps.
     const dynamicColor = state._features.get('dynamic-color');
     check('startup: GDM dynamic color is greeter-only (no app export, no session settings)',
@@ -38451,7 +38452,7 @@ async function appDrawer(ext, check, requestedScale = Number(GLib.getenv('PROBE_
         const appNames = () => sectionRows('Apps').map(row => row.accessible_name);
         const settingsKeys = () => [...feature._resultRows]
             .filter(([, row]) => sectionRows('Settings').includes(row)).map(([key]) => key);
-        const {matchItems} = await import(`file://${ext.path}/features/appDrawer.js`);
+        const {matchItems} = await import(`file://${ext.path}/lib/textMatch.js`);
         const {SETTINGS_INDEX} = await import(`file://${ext.path}/lib/settingsIndex.js`);
         // Spec 65 Revs 1/2 merge Andromeda and system rows into Settings. Short
         // queries may match either source's names, but never panel keywords.
@@ -39982,6 +39983,95 @@ async function drawerFolder(ext, check) {
     }
 }
 
+async function settingsAppHandoff(ext, check) {
+    await featureReady(ext, 'settings-app');
+    const service = 'org.gnome.Shell.Extensions';
+    const isSettings = window => window.get_gtk_application_id() === 'org.gnome.Andromeda.Settings';
+    const isStockPrefs = window => window.get_wm_class() === service || window.get_gtk_application_id() === service;
+    const settingsWindows = () => global.display.list_all_windows().filter(isSettings);
+    const runHandoff = async (source, open, timeout) => {
+        const label = `settings hand-off: ${source}`;
+        const ready = await poll(() => settingsWindows().length === 0, 2000, 25);
+        check(`${label} starts with no Settings windows`, ready);
+        if (!ready)
+            return;
+        let finishWindowWait;
+        const windowWait = new Promise(resolve => {
+            let waitSource = GLib.timeout_add(GLib.PRIORITY_DEFAULT, timeout, () => {
+                waitSource = 0;
+                resolve(false);
+                return GLib.SOURCE_REMOVE;
+            });
+            finishWindowWait = appeared => {
+                if (!waitSource)
+                    return;
+                GLib.Source.remove(waitSource);
+                waitSource = 0;
+                resolve(appeared);
+            };
+        });
+        let stockPrefsWindow = null;
+        const windowSignals = new Map();
+        const stopWatching = window => {
+            for (const id of windowSignals.get(window))
+                window.disconnect(id);
+            windowSignals.delete(window);
+        };
+        const classify = window => {
+            if (isStockPrefs(window))
+                stockPrefsWindow = window;
+            else if (isSettings(window))
+                finishWindowWait(true);
+            else
+                return false;
+            return true;
+        };
+        const signal = global.display.connect('window-created', (_display, window) => {
+            if (classify(window))
+                return;
+            const onIdentityChanged = () => {
+                if (classify(window))
+                    stopWatching(window);
+            };
+            windowSignals.set(window, [
+                window.connect('notify::wm-class', onIdentityChanged),
+                window.connect('notify::gtk-application-id', onIdentityChanged),
+            ]);
+        });
+        let opened, appeared, closed;
+        try {
+            [opened, appeared] = await Promise.all([open(), windowWait]);
+        } finally {
+            finishWindowWait(false);
+            try {
+                for (const window of settingsWindows())
+                    window.delete(global.get_current_time());
+                closed = await poll(() => settingsWindows().length === 0, 2000, 25);
+            } finally {
+                global.display.disconnect(signal);
+                for (const window of windowSignals.keys())
+                    stopWatching(window);
+            }
+        }
+        check(`${label} opened Andromeda Settings within ${timeout / 1000} s`, opened === true && appeared);
+        check(`${label}: no stock prefs window was created`, !stockPrefsWindow);
+        check(`${label}: all Settings windows closed`, closed);
+    };
+    await runHandoff('Shell', () => Main.extensionManager.openExtensionPrefs('andromeda@kent', '', {}), 5000);
+    await runHandoff('Extensions D-Bus', () => new Promise((resolve, reject) => {
+        Gio.DBus.session.call(service, '/org/gnome/Shell/Extensions', service, 'OpenExtensionPrefs',
+            new GLib.Variant('(ssa{sv})', ['andromeda@kent', '', {}]), null, Gio.DBusCallFlags.NONE, 10000,
+            null, (connection, result) => {
+                try {
+                    connection.call_finish(result);
+                    resolve(true);
+                } catch (error) {
+                    reject(error);
+                }
+            });
+    }), 10000);
+}
+
 // Spec 65: exercise the installed tile and the real, separate preferences process.
 async function settingsDrawer(ext, check) {
     check('settings-drawer: isolated settings backend', GLib.getenv('GSETTINGS_BACKEND') === 'keyfile');
@@ -39994,7 +40084,6 @@ async function settingsDrawer(ext, check) {
     const interfaceSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     const savedColorScheme = interfaceSettings.get_user_value('color-scheme');
     const system = Shell.AppSystem.get_default();
-    const tracker = Shell.WindowTracker.get_default();
     const settingsId = 'org.gnome.Andromeda.Settings.desktop';
     const extensionsId = 'org.gnome.Shell.Extensions.desktop';
     const rowKey = 'andromeda-settings:rounded-screen-corners';
@@ -40018,7 +40107,7 @@ async function settingsDrawer(ext, check) {
         if (prefsWindow)
             return true;
         prefsWindow = global.display.list_all_windows().find(window => !existingWindows.has(window) &&
-            tracker.get_window_app(window)?.get_id() === extensionsId);
+            window.get_gtk_application_id() === 'org.gnome.Andromeda.Settings');
         if (!prefsWindow)
             return false;
         unmanagedId = prefsWindow.connect('unmanaged', () => {
@@ -40223,7 +40312,7 @@ async function settingsDrawer(ext, check) {
         check('settings-drawer: switch click keeps the drawer open without opening preferences',
             drawer.isOpen && prefsCalls === 0 && settings.get_string('prefs-initial-page') === '' &&
             global.display.list_all_windows().every(window => existingWindows.has(window) ||
-                tracker.get_window_app(window)?.get_id() !== extensionsId));
+                window.get_gtk_application_id() !== 'org.gnome.Andromeda.Settings'));
         corners.grab_key_focus();
         await tapBouncerKey(Clutter.KEY_space);
         check('settings-drawer: Space toggles back and retains row focus and query',
@@ -40476,10 +40565,10 @@ async function settingsDrawer(ext, check) {
             prefsDestination === 'appearance/rounded-screen-corners');
         await until('activating the result closes the drawer', () => !drawer.isOpen && !drawer.isAnimating &&
             !drawer._actor.visible);
-        const prefsReady = await until('preferences window has the stock Extensions app', findPrefs, null, 30000,
-            'no org.gnome.Shell.Extensions.desktop window appeared within 30 s in the headless session');
+        const prefsReady = await until('preferences window belongs to Andromeda Settings', findPrefs, null, 30000,
+            'no Andromeda Settings window appeared within 30 s in the headless session');
         if (!prefsReady) {
-            for (const name of ['preferences title matches extension metadata', 'preferences consumes prefs-initial-page',
+            for (const name of ['preferences title is Andromeda Settings', 'preferences consumes prefs-initial-page',
                 'taskbar groups the running window under Andromeda Settings', 'taskbar has no Extensions button',
                 'preferences window becomes unmanaged', 'unpinned Settings button disappears'])
                 log(`settings-drawer: ${name}: SKIP preferences window unavailable`);
@@ -40487,9 +40576,9 @@ async function settingsDrawer(ext, check) {
                 log('shot: settings-drawer-taskbar SKIP preferences window unavailable');
             return;
         }
-        const titleMatches = await poll(() => prefsWindow.get_title() === ext.metadata.name, 6000, 50);
+        const titleMatches = await poll(() => prefsWindow.get_title() === 'Andromeda Settings', 6000, 50);
         log(`settings-drawer: preferences title=${JSON.stringify(prefsWindow.get_title())}`);
-        check('settings-drawer: preferences title matches extension metadata', titleMatches);
+        check('settings-drawer: preferences title is Andromeda Settings', titleMatches);
         await until('preferences consumes prefs-initial-page', () => settings.get_string('prefs-initial-page') === '',
             () => ({value: settings.get_string('prefs-initial-page')}));
         await until('taskbar groups the running window under Andromeda Settings', () => {
@@ -49969,6 +50058,12 @@ async function run() {
     await step('notificationPerformance', () => notificationPerformance(ext, check));
     await step('lockNotifications', () => lockNotifications(ext));
     await step('lockTopBar', () => lockTopBar(ext, check));
+    await step('lockClockFaces', async () => {
+        await motionPreferenceSettled(ext);
+        const {lockClockFacesProbe} = await import(`file://${ext.path}/tools/probe/lockClockFaces.js`);
+        await lockClockFacesProbe(ext, check, {featureReady, poll, probeScale, paintFrame, allocatedBounds,
+            shot, shellLogOffset, readShellLogSince});
+    });
     await step('lockBouncerSheet', () => lockBouncerSheet(ext, check));
     await step('lockFingerprint', () => lockFingerprint(ext, check));
     await step('unlockAnimation', () => unlockAnimation(ext, check));
@@ -50153,6 +50248,7 @@ async function run() {
     await step('iconShapes', () => iconShapes(ext, check));
     await step('drawerOpenTrace', () => drawerOpenTrace(ext, check));
     await step('settingsDrawer', () => settingsDrawer(ext, check));
+    await step('settingsAppHandoff', () => settingsAppHandoff(ext, check));
     await step('settingsIconTint', () => settingsIconTint(ext, check));
     await step('windowTiling', () => windowTiling(ext, check));
     await step('windowTilingKeyboard', () => windowTilingKeyboard(ext, check));

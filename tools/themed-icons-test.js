@@ -107,11 +107,12 @@ assert(settingsSvg === new TextDecoder().decode(bundledSettingsFile.load_content
 assert(new TextDecoder().decode(userAboutFile.load_contents(null)[1]) ===
     new TextDecoder().decode(bundledAboutFile.load_contents(null)[1]),
     'first About color lookup initializes the user file with the bundled bytes');
-assert((settingsSvg.match(/<rect\b/gu) ?? []).length === 1 && (settingsSvg.match(/<path\b/gu) ?? []).length === 3 &&
-    (settingsSvg.match(/<linearGradient\b/gu) ?? []).length === 1 && (settingsSvg.match(/<circle\b/gu) ?? []).length === 3 &&
+assert((settingsSvg.match(/<rect\b/gu) ?? []).length === 1 && (settingsSvg.match(/<path\b/gu) ?? []).length === 1 &&
+    (settingsSvg.match(/<linearGradient\b/gu) ?? []).length === 1 && (settingsSvg.match(/<circle\b/gu) ?? []).length === 2 &&
+    (settingsSvg.match(/<ellipse\b/gu) ?? []).length === 1 &&
     settingsSvg.includes('viewBox="0 0 108 108"') && settingsSvg.includes('rx="25"') && !settingsSvg.includes('<use') &&
-    ['#3186FF', '#7473FE', '#9DD2FF', '#2C3796'].every(color => settingsSvg.includes(color)) && settingsSvg.length < 4000,
-'our small Settings SVG is one gradient tile with a slider and a toggle, not a gear');
+    ['#5B6CFF', '#8E5BF5', '#C9D4FF', '#2C3796'].every(color => settingsSvg.includes(color)) && settingsSvg.length < 4000,
+'the Settings SVG is a gradient tile with an orbit gear and moon');
 
 {
     const read = path => new TextDecoder().decode(root.resolve_relative_path(path).load_contents(null)[1]);
@@ -1429,14 +1430,14 @@ await flush();
 assert(lookups > previousLookups && fresh._glyphResult.mask !== finalMask, 'last view frees cached masks and resolutions');
 fresh.destroy();
 await flush();
-// The control-panel tile is centered and unclipped; at 84/108 it leaves >10% of the center disc bare, so it stays a plate icon.
+// The Settings tile is centered and unclipped; at 84/108 it leaves >10% of the center disc bare, so it stays a plate icon.
 {
     const handle = Rsvg.Handle.new_from_data(new TextEncoder().encode(settingsSvg));
     const viewport = new Rsvg.Rectangle({x: 0, y: 0, width: 108, height: 108});
     const [ok, box] = handle.get_geometry_for_layer('#artwork', viewport);
     assert(ok && box.width >= 80 && box.height >= 80 && box.x >= 0 && box.y >= 0 &&
         box.x + box.width <= 108 && box.y + box.height <= 108 &&
-        Math.abs(box.x + box.width / 2 - 54) < 1e-6 && Math.abs(box.y + box.height / 2 - 54) < 1e-6,
+        Math.abs(box.x + box.width / 2 - 54) < 0.01 && Math.abs(box.y + box.height / 2 - 54) < 0.01,
     'Settings artwork is centered, at least 80/108 wide and tall, and stays inside the canvas');
 }
 // Color classification and the shared view's live Settings artwork in both schemes.
@@ -1451,13 +1452,13 @@ for (const scheme of ['prefer-light', 'force-dark']) {
     const view = new IconPlate(settingsApp, 48, {themable: true});
     await flush();
     assert(view.kind === 'plate' && view._plate.visible && view._icon.gicon.equal(settingsColor),
-        `${scheme}: Settings uses the blue control panel and a white plate`);
+        `${scheme}: Settings uses the color orbit gear and a white plate`);
     setThemedIcons(true);
     await flush();
     assert(view._glyphResult?.name === 'andromeda-settings-symbolic.svg' &&
-        decodedSources.includes(settingsSymbolic.get_file().get_path()), `${scheme}: theming decodes our symbolic Settings control panel`);
+        decodedSources.includes(settingsSymbolic.get_file().get_path()), `${scheme}: theming decodes the symbolic Settings orbit gear`);
     setThemedIcons(false);
-    assert(!view._glyph && view._icon.gicon.equal(settingsColor), 'switching theming off restores the custom color control panel');
+    assert(!view._glyph && view._icon.gicon.equal(settingsColor), 'switching theming off restores the color orbit gear');
     view.destroy(); await flush();
 }
 

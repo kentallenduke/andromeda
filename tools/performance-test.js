@@ -18,6 +18,7 @@ import {SchemeTonalSpot} from '../lib/material-color-utilities/scheme/scheme_ton
 import {fold, QuickInsertSources, rank, recentFiles} from '../lib/quickInsertSources.js';
 import {BOUNCER_DIM, curtainDim} from '../lib/lockCurtainDim.js';
 import {canPersistReconciledLayout, compareNames, entryId, isSorted, parseLayout, reconcile, serializeLayout} from '../lib/drawerLayout.js';
+import {indexItem, matchIndex} from '../lib/textMatch.js';
 import {mergePeripherals, upowerPeripheral} from '../lib/peripheralBattery.js';
 import {quickShareAvailable, setQuickShareEntry, shareWithQuickShare} from '../lib/quickShareEntry.js';
 import {DownloadRates, DownloadStore, downloadStatus, isDownloadPlaceholder, PARTIAL_DOWNLOAD_SOURCE,
@@ -27,6 +28,7 @@ import {watchStockSlideshow, unwatchStockSlideshow} from '../lib/wallpaperSlides
 import {cancelImage} from '../lib/widgets/imageData.js';
 import {withImageFallback} from '../lib/widgets/imagePixbuf.js';
 import {shouldDisableCursorShake} from '../lib/cursorShake.js';
+import {parseShellManifest, SHELL_SNAPSHOT_VERSION, EVENT_DOT_NAME} from '../lib/dynamicColorManifest.js';
 
 // Shell's signalTracker installs these helpers on GObject.Object. Supply the
 // same ownership surface here while exercising actual Gio monitor signals.
@@ -511,6 +513,7 @@ function colorFixture(holdWrites = false) {
     }}), Main: main, Config: config, LoginManager: {getLoginManager: () => login},
         global: {stage: {}, get_window_actors: () => windows.map(wmClass => ({meta_window: {get_wm_class: () => wmClass}}))},
         deleteFile, identity, io, resolveWallpaper, wallpaperSlideTimeout, cancelImage, colorWrites: {pending: Promise.resolve()},
+        parseShellManifest, SHELL_SNAPSHOT_VERSION, EVENT_DOT_NAME,
         watchStockSlideshow, unwatchStockSlideshow,
         holdReducedMotion() {}, releaseReducedMotion() {},
         RELOAD_ICON_THEME, isChromiumWindowClass, writeReloadIconTheme, restoreReloadIconTheme, removeReloadIconTheme,
@@ -1766,7 +1769,7 @@ const guardedGObject = new Proxy(GObject, {get(target, name) {
 const {ReachFeature, ReachIconThemeReload} = new Function('Gio', 'GLib', 'GObject', 'St', 'Main', 'nearestAccent', 'gtk3Css', 'gtk4Css',
     'WINDOW_FILE', 'RESTORE_FILE', 'gtk3WindowCss', 'gtk4WindowCss', 'restoreGlyphSvg', 'global', 'cancelImage',
     'buildScheme', 'tintAdwaitaSvg', 'ADWAITA_TINT_MARKER', 'tintAppColorSvg', 'syncAppColorIcons', 'dynamicColorStats', 'unwatchStockSlideshow',
-    'holdReducedMotion', 'releaseReducedMotion',
+    'holdReducedMotion', 'releaseReducedMotion', 'parseShellManifest', 'SHELL_SNAPSHOT_VERSION', 'EVENT_DOT_NAME',
     shellStyleBindings + colorHelpers + colorQueues +
     appColorSource.replace(/^import[^;]+;\n/gmu, '').replaceAll('export ', '') + '\n' +
     shellIconThemeSource + '\n' +
@@ -1781,7 +1784,7 @@ const {ReachFeature, ReachIconThemeReload} = new Function('Gio', 'GLib', 'GObjec
         assert(!isDark && style === 'standard' && contrast === 'standard', 'icons use the light Standard palette');
         return {scheme: new SchemeTonalSpot(Hct.fromInt(seed), isDark, 0, '2025', 'phone')};
     }, tintAdwaitaSvg, ADWAITA_TINT_MARKER, tintAppColorSvg, syncAppColorIcons, {themeSwaps: 0}, unwatchStockSlideshow,
-    () => {}, () => {});
+    () => {}, () => {}, parseShellManifest, SHELL_SNAPSHOT_VERSION, EVENT_DOT_NAME);
 const deferred = () => {
     let resolve;
     const promise = new Promise(done => (resolve = done));
@@ -2382,15 +2385,14 @@ const idleGLib = {PRIORITY_DEFAULT_IDLE: 0, SOURCE_CONTINUE: true, SOURCE_REMOVE
     idle_add(_priority, callback) { idles.set(++idleId, callback); return idleId; },
     source_remove(id) { idles.delete(id); }};
 const drawerSource = read('features/appDrawer.js');
-const drawerMatcher = drawerSource.slice(drawerSource.indexOf('function normalize('),
-    drawerSource.indexOf('\nfunction label(')).replace(/^export /gm, '');
+const compareApps = drawerSource.match(/^export (function compareApps[\s\S]*?^})/m)[1];
 // The grid geometry constants are plain numbers at the top of the module.
 const drawerSizes = drawerSource.match(/^const (?:CELL_SIZE|GUTTER|ROW_HEIGHT) = [^;]+;$/gmu).join('\n');
 const AppDrawerFeature = new Function('GLib', 'global', 'SETTINGS_ID', 'canPersistReconciledLayout', 'compareNames', 'entryId', 'isSorted', 'parseLayout',
-    'reconcile', 'serializeLayout', `${drawerSizes}\n${drawerMatcher}\n${
+    'reconcile', 'serializeLayout', 'indexItem', 'matchIndex', `${drawerSizes}\n${compareApps}\n${
     drawerSource.slice(drawerSource.indexOf('export class AppDrawerFeature')).replace('export class', 'return class')}`)(
     idleGLib, {stage: {key_focus: null}}, 'org.gnome.Settings.desktop', canPersistReconciledLayout, compareNames, entryId, isSorted, parseLayout,
-    reconcile, serializeLayout);
+    reconcile, serializeLayout, indexItem, matchIndex);
 let storedDrawerLayout = '';
 const drawer = new AppDrawerFeature({}, {get_string: () => storedDrawerLayout,
     set_string(_key, value) { storedDrawerLayout = value; return true; }});

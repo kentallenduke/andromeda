@@ -3,6 +3,7 @@ import GdkPixbuf from 'gi://GdkPixbuf';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
+import Meta from 'gi://Meta';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
 import Gettext from 'gettext';
@@ -25,8 +26,9 @@ import {makeSwipeDismissable} from './swipeDismiss.js';
 import {removeWallpaperBlur} from '../lib/wallpaperBlur.js';
 import {PowerSaverWatch} from '../lib/powerSaver.js';
 import {WeatherBadge} from '../lib/weather.js';
+import {parseClockSettings} from '../lib/lockClockFaces.js';
 import {createCurtain, syncCurtainClock, sizeCurtain, allocateCurtain, curtainProgress, easeCurtain,
-    createCurtainScrim, syncCurtainVeil, syncCurtainBackdrop,
+    createCurtainScrim, syncCurtainVeil, syncCurtainBackdrop, setCurtainClockFace, CLOCK_PADDING,
     TO_BOUNCER_TIME, FROM_BOUNCER_TIME} from '../lib/lockCurtain.js';
 import {dressBouncerPrompt, undressBouncerPrompt, hideCancelButton, bouncerActions, allocateBouncer,
     dressBouncerUser, undressBouncerUser, bouncerAvatarFallback, bouncerControls, BouncerFocus, ENTER_PASSWORD,
@@ -62,7 +64,6 @@ import {UnlockAnimation} from '../lib/unlockAnimation.js';
 //   FromBouncerTransition (500ms back to the lock screen) slides the content 48dp down, fading it
 //   over the first half and the background over the second; the lock screen fades in over the
 //   last 20% (bouncerToLockscreenTransition).
-const CLOCK_PADDING = 28;
 const CLOCK_MOVE_TIME = 350;
 const NOTIFICATIONS_MARGIN = 24;
 // The notification cards' widest, centered in the end half: narrower than the half, like
@@ -72,6 +73,11 @@ const TO_BOUNCER_SWIPE_DISTANCE_FRACTION = 0.5;
 const NOTIFICATIONS_TRANSLATION = 72;
 
 const clamp = value => Math.max(0, Math.min(1, value));
+
+function clockSettings(settings) {
+    return parseClockSettings(settings.get_string('lock-clock-face'), settings.get_string('lock-clock-color'),
+        settings.get_int('lock-clock-tone'), settings.get_string('lock-clock-size'));
+}
 
 function isStockBackground(actor) {
     return actor instanceof St.Widget && actor.has_style_class_name('screen-shield-background');
@@ -116,24 +122,26 @@ class LockScreenLayout extends Clutter.LayoutManager {
         };
         const {panelBox} = Main.layoutManager;
         const top = (panelBox.visible ? panelBox.height : 0) + CLOCK_PADDING * scaleFactor;
+        const rtl = container.get_text_direction() === Clutter.TextDirection.RTL;
 
         allocateBouncer(dialog._stack, lock.backButton, width, height, scaleFactor, place, lock.signInButton, lock._card);
 
-        const iconY = allocateCurtain(lock._curtain, width, height, panelBox.visible ? panelBox.height : 0,
-            scaleFactor, place, lock.shift);
-
         const notifications = dialog._notificationsBox;
+        const margin = NOTIFICATIONS_MARGIN * scaleFactor;
+        const halfWidth = Math.max(0, width / 2 - 2 * margin);
+        const columnWidth = Math.min(halfWidth, NOTIFICATIONS_MAX_WIDTH * scaleFactor);
+        const columnStart = width / 2 + margin + (halfWidth - columnWidth) / 2;
+        const columnX = Math.floor(rtl ? width - columnStart - columnWidth : columnStart);
+        const clockLimit = rtl ? width - columnX - Math.ceil(columnWidth) : columnX;
+        const iconY = allocateCurtain(lock._curtain, width, height, panelBox.visible ? panelBox.height : 0,
+            scaleFactor, place, lock.shift, rtl, notifications.visible ? clockLimit : null);
         if (notifications.visible) {
-            const margin = NOTIFICATIONS_MARGIN * scaleFactor;
-            const halfWidth = width / 2 - 2 * margin;
-            const columnWidth = Math.min(halfWidth, NOTIFICATIONS_MAX_WIDTH * scaleFactor);
             const [, natHeight] = notifications.get_preferred_height(columnWidth);
-            place(notifications, width / 2 + margin + (halfWidth - columnWidth) / 2, top, columnWidth,
+            place(notifications, columnX, top, columnWidth,
                 Math.max(0, Math.min(natHeight, iconY - margin - top)));
         }
 
         // Back at the bottom start, then background authentication methods as in GNOME.
-        const rtl = container.get_text_direction() === Clutter.TextDirection.RTL;
         let start = 0;
         for (const actor of [dialog._authIndicatorButton]) {
             if (!actor.visible)
@@ -257,11 +265,11 @@ class LockScreen {
 
         this._card = createBouncerCard(this._palette, this._blurEnabled);
         this._mainBox.insert_child_below(this._card, dialog._stack);
-        this._curtain = createCurtain(extensionPath);
+        this._curtain = createCurtain(extensionPath, clockSettings(settings));
         this._curtain.charging = stable(new St.Label({visible: false, style_class: 'chromeos-lock-charging'}));
         this._batteryRelease = batteryModel.ref(() => this._syncCharging());
-        Object.assign(this, this._curtain);
-        this._weather = new WeatherBadge('chromeos-lock-date chromeos-lock-weather');
+        ({large: this.large, date: this.date, lockIcon: this.lockIcon, charging: this.charging} = this._curtain);
+        this._weather = new WeatherBadge('chromeos-lock-date chromeos-lock-weather', () => this._syncClock());
         this.date.get_parent().add_child(this._weather.actor);
         dialog._clock._hint.hide();
 
@@ -338,7 +346,10 @@ class LockScreen {
             this._blurEnabled = settings.get_boolean('popup-blur-enabled');
             this._syncCardStyle();
             this.syncProgress(this._progress);
-        }, this);
+        }, 'changed::lock-clock-face', () => this._queueClockFace(),
+        'changed::lock-clock-color', () => this._queueClockFace(),
+        'changed::lock-clock-tone', () => this._queueClockFace(),
+        'changed::lock-clock-size', () => this._queueClockFace(), this);
         this._watchRows();
         // St.Button has its own ClickGesture in Shell 51. Also exclude its
         // sequences from the dialog gesture before it can lift the curtain.
@@ -741,9 +752,20 @@ class LockScreen {
     _syncClock() {
         if (!this._alive || !this.dialog.get_stage())
             return;
-        const now = syncCurtainClock(this._curtain, this._interface, this._weather.text);
+        const now = syncCurtainClock(this._curtain, this._interface, this._weather);
         for (const state of this._rows.values())
             this._syncRowTimes(state, now);
+    }
+
+    _queueClockFace() {
+        this._clockFaceLater ||= global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
+            this._clockFaceLater = 0;
+            if (this._alive && this.dialog.get_stage()) {
+                setCurtainClockFace(this._curtain, clockSettings(this._settings));
+                this._syncClock();
+            }
+            return GLib.SOURCE_REMOVE;
+        });
     }
 
     _syncLargeSize() {
@@ -1175,6 +1197,9 @@ class LockScreen {
     // restore is false when the dialog itself is going away.
     destroy(restore = true) {
         this._alive = false;
+        if (this._clockFaceLater)
+            global.compositor.get_laters().remove(this._clockFaceLater);
+        this._clockFaceLater = 0;
         // The adjustment is a GObject, not a child actor. Its clock-page
         // completion would otherwise focus/repaint a dialog already disposed.
         this.dialog._adjustment.remove_transition('value');

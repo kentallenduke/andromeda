@@ -16,13 +16,29 @@ const iconFile = temporary.resolve_relative_path(SETTINGS_ICON_PATH);
 const aboutIconFile = temporary.resolve_relative_path(ABOUT_ICON_PATH);
 let writes = 0;
 const tokens = [];
+let cancelledTemporary = null;
+let cancelMove = false;
 const wrap = file => new Proxy(file, {get(target, key) {
     if (key === 'get_child' || key === 'get_parent') return (...args) => wrap(target[key](...args));
-    if (['read_async', 'make_directory_async', 'replace_async'].includes(key)) return (...args) => {
+    if (['read_async', 'make_directory_async'].includes(key)) return (...args) => {
         assert(args.at(-3) === GLib.PRIORITY_LOW, `${key} runs at low priority`);
         tokens.push(args.at(-2));
-        if (key === 'replace_async') writes++;
         return target[key](...args);
+    };
+    if (key === 'replace_contents_bytes_async') return (...args) => {
+        writes++;
+        tokens.push(args.at(-2));
+        return target[key](...args);
+    };
+    if (key === 'move_async') return (destination, flags, priority, token, ...callbacks) => {
+        assert(priority === GLib.PRIORITY_LOW, 'move_async runs at low priority');
+        tokens.push(token);
+        if (cancelMove) {
+            assert(target.query_exists(null), 'the staged launcher exists before the move');
+            cancelledTemporary = target;
+            token.cancel();
+        }
+        return target.move_async(Gio.File.new_for_path(destination.get_path()), flags, priority, token, ...callbacks);
     };
     const value = target[key];
     return typeof value === 'function' ? value.bind(target) : value;
@@ -37,28 +53,30 @@ const {ensureSettingsDesktopEntry: ensure, ensureAboutComputerDesktopEntry: ensu
     source.replace(/^import[^;]+;\n/gmu, '').replace(/^export /gmu, '') +
     '\nreturn {ensureSettingsDesktopEntry, ensureAboutComputerDesktopEntry};')(gio, glib,
     appColorIconPath, SETTINGS_ICON_NAME, ABOUT_ICON_NAME);
-const metadataFile = temporary.get_child('metadata.json');
 const entryFile = temporary.resolve_relative_path('applications/org.gnome.Andromeda.Settings.desktop');
 const aboutId = 'org.gnome.Andromeda.AboutComputer.desktop';
 const aboutFile = temporary.resolve_relative_path(`applications/${aboutId}`);
 const cancellable = new Gio.Cancellable();
 try {
-    GLib.file_set_contents(metadataFile.get_path(), JSON.stringify({uuid: 'renamed@example'}));
     await ensure(temporary.get_path(), cancellable);
     const entry = new GLib.KeyFile();
     entry.load_from_file(entryFile.get_path(), GLib.KeyFileFlags.NONE);
     for (const [key, value] of [
-        ['Name', 'Andromeda Settings'], ['Exec', 'gnome-extensions prefs renamed@example'],
+        ['Name', 'Andromeda Settings'], ['Exec', `gjs -m "${temporary.get_path()}/settings/main.js"`],
         ['Icon', iconFile.get_path()],
         ['Keywords', 'andromeda;settings;preferences;options;features;extension;'],
-        ['StartupNotify', 'false'], ['TryExec', 'gnome-extensions'], ['OnlyShowIn', 'GNOME;'],
+        ['StartupNotify', 'true'], ['TryExec', 'gjs'], ['StartupWMClass', 'org.gnome.Andromeda.Settings'],
+        ['OnlyShowIn', 'GNOME;'],
     ]) assert(entry.get_string('Desktop Entry', key) === value, `desktop entry has ${key}`);
     assert(writes === 1 && tokens.every(token => token === cancellable), 'one cancellable async write');
     await ensure(temporary.get_path(), cancellable);
     assert(writes === 1, 'identical contents are not rewritten');
-    GLib.file_set_contents(metadataFile.get_path(), JSON.stringify({uuid: 'updated@example'}));
-    await ensure(temporary.get_path(), cancellable);
-    assert(writes === 2 && read(entryFile).includes('prefs updated@example'), 'metadata changes update the entry');
+    const extensionPath = `${temporary.get_path()}/fixture's path 100%f " \` $ \\`;
+    await ensure(extensionPath, cancellable);
+    const settingsApp = GioUnix.DesktopAppInfo.new_from_filename(entryFile.get_path());
+    const [, settingsArgs] = GLib.shell_parse_argv(settingsApp.get_commandline());
+    assert(writes === 2 && settingsArgs.join('\n') === `gjs\n-m\n${extensionPath.replaceAll('%', '%%')}/settings/main.js`,
+        'moving the extension updates and escapes the Settings app command');
     const cancelled = new Gio.Cancellable();
     cancelled.cancel();
     let rejected = false;
@@ -70,9 +88,8 @@ try {
     assert(appIcon(app).get_file().equal(iconFile) &&
         appIcon(app, {symbolic: true}).get_file().equal(root.resolve_relative_path('icons/andromeda-settings-symbolic.svg')),
     'Andromeda Settings uses the user color icon and bundled symbolic icon');
-    print('PASS: Settings desktop entry uses metadata UUID, low-priority cancellable IO, writes only changes and has a themed icon');
+    print('PASS: Settings desktop entry launches the app with low-priority cancellable IO, writes only changes and has a themed icon');
 
-    const extensionPath = `${temporary.get_path()}/fixture's path 100%f " \` $ \\`;
     const aboutTokens = tokens.length;
     await ensureAbout(extensionPath, cancellable);
     const about = new GLib.KeyFile();
@@ -100,12 +117,23 @@ try {
         appIcon(info, {symbolic: true}).get_file().equal(root.resolve_relative_path('icons/andromeda-about-symbolic.svg')),
     'About uses its own stable color icon and bundled symbolic icon');
     print('PASS: About desktop entry is hidden, uses the stable color icon and writes only changes');
+
+    cancelMove = true;
+    const previousContents = read(entryFile);
+    aboutFile.delete(null);
+    for (const install of [ensure, ensureAbout]) {
+        cancelledTemporary = null;
+        let rejected = false;
+        try { await install(`${extensionPath}/cancelled`, new Gio.Cancellable()); } catch (error) {
+            rejected = error.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED);
+        }
+        assert(rejected && cancelledTemporary && !cancelledTemporary.query_exists(null),
+            'cancelling before the rename removes the staged launcher');
+    }
+    assert(read(entryFile) === previousContents && !aboutFile.query_exists(null),
+        'cancellation preserves the existing launcher and leaves a new launcher absent');
+    print('PASS: cancelled launcher updates and first installs leave no partial file');
 } finally {
-    if (entryFile.query_exists(null)) entryFile.delete(null);
-    if (aboutFile.query_exists(null)) aboutFile.delete(null);
-    const applications = temporary.get_child('applications');
-    if (applications.query_exists(null)) applications.delete(null);
-    metadataFile.delete(null);
     cleanSettingsIconFixture();
 }
 

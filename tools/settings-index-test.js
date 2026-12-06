@@ -9,7 +9,7 @@ import {SETTINGS_INDEX} from '../lib/settingsIndex.js';
 import * as ShortcutCatalog from '../lib/shortcutCatalog.js';
 import {deskSwitcherPlacement} from '../lib/desksSettings.js';
 import {ICON_SHAPES, iconShapeOutline} from '../lib/iconShapeGeometry.js';
-import {compareNames} from '../lib/drawerLayout.js';
+import {matchItems} from '../lib/textMatch.js';
 import {ASSISTANTS} from '../lib/assistants.js';
 import {formatMinute, scheduleSubtitle, wallpaperScheduleFile} from '../lib/darkThemeSchedule.js';
 import {CONNECT_BUS_NAME, CONNECT_OBJECT_PATH, CONNECT_INTERFACE} from '../lib/phoneDevices.js';
@@ -154,7 +154,7 @@ const Adw = {PreferencesPage: Node, PreferencesGroup: Node, PreferencesRow: Row,
     SwitchRow, ExpanderRow, EntryRow, ComboRow, Banner: Node, HeaderBar, ToolbarView, NavigationPage};
 const gtk = {Button: Node, Switch: Node, Label: Node, Image: Node, Box: Node, LinkButton: Node, Viewport,
     Scale: Node, Adjustment: Node, GestureClick: Node, ToggleButton, SearchEntry, MenuButton: Node,
-    ListBox, SelectionMode: {NONE: 0}, PropagationPhase: Gtk.PropagationPhase,
+    ListBox, ListBoxRow: Node, SelectionMode: {NONE: 0}, PropagationPhase: Gtk.PropagationPhase,
     EventControllerKey: class extends Node { get_current_event() { return this.event; } },
     accelerator_parse: Gtk.accelerator_parse, accelerator_get_label: Gtk.accelerator_get_label, accelerator_name: Gtk.accelerator_name,
     DrawingArea: class extends Node { set_draw_func() {} }, AccessibleProperty: {LABEL: 0},
@@ -291,7 +291,7 @@ try {
         'CONNECT_INTERFACE', 'quickShareWifiOnlyNotice', 'WIFI_DIRECT_TITLE', 'watchWifiDirectAccess',
         'wifiDirectAccessAvailable', 'wifiDirectAllowed', 'wifiDirectGrantPresent', 'wifiDirectCleanupPending', 'readDisplayEdids',
         'wifiDirectStatus', 'UpdatesPreferences', 'PublishPreferences', 'DEVELOPER_MODE_KEY', 'ICON_SHAPES', 'iconShapeOutline',
-        'deskSwitcherPlacement', 'ShortcutPreferences',
+        'deskSwitcherPlacement', 'ShortcutPreferences', 'createClockPicker',
         stripImports(read('prefsPages.js')).replace('export class ', 'class ') + '\nreturn PreferencesPages;')(
         Adw, gdk, gio, glib, {BindingFlags: {SYNC_CREATE: 0}}, gtk,
         {PACKAGE_VERSION: '51'}, () => checks, () => ({}), value => value, () => visionFile, () => '', PhoneDevices, Node,
@@ -302,7 +302,8 @@ try {
         () => new Promise(resolve => { finishPermissionCheck = resolve; }), () => false,
         cancellable => new Promise(resolve => { finishEdidRead = {resolve, cancellable}; }), async () => null,
         UpdatesPreferences, PublishPreferences, 'extension-guard-developer-mode', ICON_SHAPES, iconShapeOutline,
-        deskSwitcherPlacement, ShortcutPreferences);
+        deskSwitcherPlacement, ShortcutPreferences,
+        () => ({faces: new Node(), chips: new Node(), tone: new Node(), destroy() {}}));
     // Prevent administrator helper/subprocess work, while building the actual static rows.
     // GDM's unconfigured path does no IO; boot's helper fails before spawning anything.
     const build = () => {
@@ -310,6 +311,15 @@ try {
         return {pages, widgets: pages.createPreferencesPages(settings)};
     };
     const {pages, widgets} = build();
+    const lockPage = widgets.find(page => page.name === 'lock-login');
+    const clock = lockPage.children[1];
+    const clockEntries = ['clock-style', 'clock-color', 'clock-size-large', 'clock-size-small'];
+    assert(lockPage.children[0].title === 'Lock screen' && clock.title === 'Clock' &&
+        clock.children.filter(row => row instanceof Row).map(row => row.name).join() === clockEntries.join(),
+        'Lock & Login lists the four searchable Clock controls after Lock screen');
+    assert(SETTINGS_INDEX.filter(entry => clockEntries.includes(entry.id)).map(entry => entry.key).join() ===
+        'lock-clock-face,lock-clock-color,lock-clock-size,lock-clock-size',
+        'clock search entries point to the face, color and size keys');
     const collect = widgets => {
         const rows = [];
         const walk = (widget, page) => {
@@ -558,7 +568,7 @@ try {
     customSettings.reset('name');
     windowBindings.reset('switch-windows');
     shellBindings.reset('switch-to-application-9');
-    assert(rows.find(({row}) => row.title === 'Version').row.subtitle === '1.0 Beta 6',
+    assert(rows.find(({row}) => row.title === 'Version').row.subtitle === '1.0 Beta 7',
         'the About Version row shows the beta version name from metadata');
     nautilusPython = false;
     const withoutPython = build();
@@ -598,10 +608,6 @@ try {
     assert(tips instanceof SwitchRow && tips.active === true && tips.boundKey === 'tips-nudges' &&
         tips.subtitle === 'Short hints when a shortcut could help' && !tips.sensitiveKeys?.length,
     'Tips is a standalone Desktop layout switch enabled by default');
-    const drawerSource = stripImports(read('features/appDrawer.js'));
-    const matchItems = new Function('GLib', 'compareNames',
-        drawerSource.slice(drawerSource.indexOf('function normalize('), drawerSource.indexOf('\nfunction label('))
-            .replace(/^export /gm, '') + '\nreturn matchItems;')(GLib, compareNames);
     for (const [phrase, id] of [
         ['color style', 'color-style'], ['shell color style', 'shell-color-style'],
         ['apps color style', 'apps-color-style'], ['app color style', 'apps-color-style'],
@@ -719,6 +725,7 @@ try {
             required.push('!cursor-shake-enabled');
         }
         for (let parent = row.get_parent(); parent; parent = parent.get_parent()) {
+            required.push(...(parent.sensitiveKeys ?? []));
             if (parent instanceof ExpanderRow && parent.boundKey)
                 required.push(parent.boundKey);
         }
@@ -767,9 +774,9 @@ try {
             assert(callback() === GLib.SOURCE_REMOVE, 'search idle runs only once');
         }
     };
-    const Preferences = new Function('ExtensionPreferences', 'PreferencesPages', 'ASSISTANTS', 'Adw', 'Gtk', 'Gio', 'GLib', 'Graphene', 'SETTINGS_INDEX',
-        stripImports(read('prefs.js')).replace('export default ', '') + '\nreturn AndromedaPreferences;')(
-        class {}, class {
+    const fillPreferencesWindow = new Function('PreferencesPages', 'ASSISTANTS', 'Adw', 'Gtk', 'Gio', 'GLib', 'Graphene', 'SETTINGS_INDEX',
+        stripImports(read('lib/prefsWindow.js')).replace('export function ', 'function ') + '\nreturn fillLegacyPreferencesWindow;')(
+        class {
             get wifiDirectAccess() { return pages.wifiDirectAccess; }
             createPreferencesPages() { return widgets; }
             createAboutSubpage() { return pages.createAboutSubpage(); }
@@ -777,8 +784,8 @@ try {
             closeAboutSubpage() { pages.closeAboutSubpage(); }
             destroy() { this.closeAboutSubpage(); }
         }, ASSISTANTS, Adw, gtk, Gio, prefsGLib, Graphene, SETTINGS_INDEX);
-    const preferences = new Preferences();
-    preferences.getSettings = () => settings;
+    const preferences = {fillPreferencesWindow(window) { fillPreferencesWindow(this, window); },
+        getSettings: () => settings};
     const viewports = new Map();
     const outerViewport = new Viewport();
     const createWindow = (mapped = false) => new Node({_mapped: mapped, navigation: new Node(), pushes: 0,

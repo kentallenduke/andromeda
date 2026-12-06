@@ -10,7 +10,8 @@ import {appIcon, settingsIcon} from '../lib/appIconOverrides.js';
 import {setAppColorIconSessionCheck, SETTINGS_ICON_PATH} from '../lib/appColorIcons.js';
 import {compareNames} from '../lib/drawerLayout.js';
 import {Dictionary, parseDictionaryQuery} from '../lib/dictionary.js';
-import {SETTINGS_INDEX} from '../lib/settingsIndex.js';
+import {parseRequirements, requirementsMet, SETTINGS_INDEX, settingsSearchItems} from '../lib/settingsIndex.js';
+import {indexText, indexItem, matchIndex} from '../lib/textMatch.js';
 import {SYSTEM_TOGGLES} from '../lib/systemSettings.js';
 import {markUsed} from '../lib/tipsUsage.js';
 import {plain, read} from './widget-test-utils.js';
@@ -325,13 +326,14 @@ const [DrawerDictionary, DrawerDictionaryCard] = new Function('Clutter', 'Gio', 
         ClipboardType: {CLIPBOARD: 1}, Clipboard: {get_default: () => ({set_text: (_type, text) => copies.push(text)})}},
     actor => actor, Dictionary, parseDictionaryQuery);
 const AppDrawerFeature = new Function('Gio', 'GLib', 'St', 'Clutter', 'Atk', 'label', 'ResultTextLayout', 'global',
-    'SEARCH_DELAY', 'SEARCH_ENGINES', 'SETTINGS_ID', 'FILES_ID', 'GioUnix', 'SETTINGS_INDEX', 'hasNautilusPythonAsync',
+    'SEARCH_DELAY', 'SEARCH_ENGINES', 'SETTINGS_ID', 'FILES_ID', 'GioUnix', 'settingsSearchItems', 'parseRequirements',
+    'requirementsMet', 'hasNautilusPythonAsync',
     'appIcon', 'settingsIcon', 'PopupMenu', 'stableTree',
     'loadRemoteSearchProviders', 'watchTiles', 'activateTile', 'SYSTEM_TOGGLES', 'Main',
     'isLightShell', 'addGroupedMenuShadow', 'destroyMenuAfterPaint', 'Pango', 'Meta', 'Shell', 'compareNames',
-    'DrawerDictionaryCard', 'parseDictionaryQuery', 'markUsed',
+    'DrawerDictionaryCard', 'parseDictionaryQuery', 'indexText', 'indexItem', 'matchIndex', 'markUsed',
     `${plain('lib/quickSettingsOpen.js')}\n${source.match(/^const SCROLL_FADE_HEIGHT = [^;]+;/m)[0]}\n` +
-    source.slice(source.indexOf('function normalize('), source.indexOf('\nfunction label(')).replace(/^export /gm, '') +
+    source.match(/^export (function compareApps[\s\S]*?^})/m)[1] + '\n' +
     source.slice(source.indexOf('export class AppDrawerFeature')).replace('export class', 'return class'))(
     {Cancellable: Gio.Cancellable, Settings: ForeignSettings, File: Gio.File, FileIcon: Gio.FileIcon,
         AppInfo: {async get_default_for_uri_scheme_async(scheme, cancellable) {
@@ -344,7 +346,8 @@ const AppDrawerFeature = new Function('Gio', 'GLib', 'St', 'Clutter', 'Atk', 'la
     {stage, window_group: windowGroup, top_window_group: topWindowGroup,
         display: {get_current_monitor: () => 0}, compositor: {get_laters: () => laters},
         create_app_launch_context() {}, get_current_time: () => 0},
-    150, SEARCH_ENGINES, 'org.gnome.Settings.desktop', 'org.gnome.Nautilus.desktop', GioUnix, SETTINGS_INDEX,
+    150, SEARCH_ENGINES, 'org.gnome.Settings.desktop', 'org.gnome.Nautilus.desktop', GioUnix, settingsSearchItems,
+    parseRequirements, requirementsMet,
     () => new Promise(resolve => { resolveNautilusPython = resolve; }), appIcon, settingsIcon,
     {Switch: class extends Actor { constructor(state) { super({reactive: true}); this.state = state; } },
         PopupMenu: Menu, PopupMenuItem: MenuItem, Ornament: {NONE: 0, CHECK: 1}},
@@ -359,7 +362,7 @@ const AppDrawerFeature = new Function('Gio', 'GLib', 'St', 'Clutter', 'Atk', 'la
             statusArea: {quickSettings: {mapped: true, reactive: true, menu: {open: () => quickSettingsOpens++}}}}},
     () => lightShell, menu => { menu.shadow = true; }, (menu, owner) => pendingMenuDestruction.push({menu, owner}),
     pango, {LaterType: {BEFORE_REDRAW: 0}}, {ActionMode: actionModes, util_set_hidden_from_pick() {}}, compareNames,
-    DrawerDictionaryCard, parseDictionaryQuery, markUsed);
+    DrawerDictionaryCard, parseDictionaryQuery, indexText, indexItem, matchIndex, markUsed);
 const settings = new Settings([['drawer-web-suggestions', false], ['drawer-web-suggestions-asked', false],
     ['drawer-search-engine', 'duckduckgo'], ['screen-corners-enabled', true], ['dark-theme-schedule', 'sunset'],
     ['tips-used', []]]);

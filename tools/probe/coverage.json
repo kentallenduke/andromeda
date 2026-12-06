@@ -203,7 +203,7 @@
       "secs": {"taskbarPosition": 24, "taskbarAlignment": 16}
     },
     "taskbar-titles": {
-      "globs": ["features/dynamicColor.js", "tools/dynamic-color-test.js"],
+      "globs": ["features/dynamicColor.js", "lib/dynamicColorManifest.js", "tools/dynamic-color-test.js"],
       "css": ["andromeda-taskbar-window", "andromeda-taskbar-indicator"],
       "steps": ["taskbarWindowTitles"],
       "modes": ["taskbar-titles"],
@@ -308,6 +308,17 @@
       "needs": [],
       "scaled": true,
       "secs": {"settingsDrawer": 24, "settingsIconTint": 18}
+    },
+    "settings-app": {
+      "globs": ["settings/*.js", "prefs.js", "lib/prefsWindow.js", "features/settingsApp.js",
+        "lib/textMatch.js", "lib/settingsIndex.js", "lib/settingsDesktopEntry.js", "tools/settings-app-test.js",
+        "tools/settings-handoff-test.js", "tools/text-match-test.js", "tools/settings-desktop-entry-test.js"],
+      "css": [],
+      "steps": ["settingsAppHandoff"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"settingsAppHandoff": 23}
     },
     "app-menu": {
       "globs": ["features/appUninstall.js", "tools/probe/probe-ext/appMenu.js"],
@@ -891,6 +902,15 @@
       "needs": [],
       "scaled": true,
       "secs": {"lockNotifications": 19, "lockTopBar": 5, "lockBouncerSheet": 6, "liveLockscreen": 4}
+    },
+    "lock-clock-faces": {
+      "globs": ["features/lockScreen.js", "lib/bouncer.js", "lib/bouncerFingerprint.js", "lib/lockCurtain.js", "tools/probe/liveLockscreen.js", "lib/lockClockFaces.js", "lib/lockClockGeometry.js", "lib/lockClockColors.js", "lib/prefsClockPicker.js", "lib/prefsClockPreview.js", "lib/analogDial.js", "lib/clockFonts.js", "lib/widgets/clock.js", "lib/weather.js", "features/dynamicColor.js", "fonts/*", "tools/probe/lockClockFaces.js"],
+      "css": ["chromeos-lock-clock", "chromeos-lock-digits"],
+      "steps": ["lockClockFaces"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"lockClockFaces": 8}
     },
     "lock-auth": {
       "globs": ["features/lockScreen.js", "features/passwordShapes.js", "lib/bouncerFingerprint.js", "lib/unlockAnimation.js", "tools/probe/unlockAnimation.js", "tools/probe/probe-ext/lottiePixels.js"],

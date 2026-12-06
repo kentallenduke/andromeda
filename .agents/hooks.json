@@ -1,0 +1,11 @@
+{
+  "andromeda-harness": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [{"command": "./hooks/gate.py", "timeout": 10}]
+      }
+    ],
+    "Stop": [{"command": "./hooks/stop-tests.py", "timeout": 900}]
+  }
+}

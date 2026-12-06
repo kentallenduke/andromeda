@@ -8,6 +8,8 @@ const expectedSessionMessages = [
 const nextLogEntry = /^(?:\([\w.-]+:\d+\): |\*\* |[\w.-]+(?: [\w.-]+)*-(?:Message|INFO|DEBUG): \d{2}:\d{2}:\d{2}\.\d{3}: )/;
 const stockFrame = /^\s*[^@]*@resource:\/\/\/org\/gnome\/(?:shell|gjs)\/[^\s]+:\d+:\d+\s*$/;
 const stockShutdownPop = /^\(gnome-shell:\d+\): Gjs-CRITICAL \*\*: \d{2}:\d{2}:\d{2}\.\d+: JS ERROR: Error: incorrect pop$/;
+const stockPasswordMode = /^(?:\(gnome-shell:\d+\): )?Gjs-WARNING \*\*: .*AccountsService\.User::password-mode does not match return type\b/;
+const probeWarning = /^(?:\(gnome-shell:\d+\): )?GNOME Shell-WARNING \*\*: \d{2}:\d{2}:\d{2}\.\d+: probe:/;
 const interleavedDiagnostic = /^(?:MajorGC: (?:PID\s+Runtime\s+Timestamp|\d+\s+0x[\da-f]+\s)|\*\* Message: \d{2}:\d{2}:\d{2}\.\d+: \[WINSYS\] |[ \t]+GL_(?:VENDOR|RENDERER|VERSION|EXTENSIONS): )/;
 
 export function shellLogLines(contents, {ignoreStockShutdown = false} = {}) {
@@ -41,5 +43,6 @@ export function shellLogLines(contents, {ignoreStockShutdown = false} = {}) {
 }
 
 export function shellErrorLines(contents, pattern, options) {
-    return shellLogLines(contents, options).filter(line => pattern.test(line) && !line.includes('probe:'));
+    return shellLogLines(contents, options).filter(line =>
+        pattern.test(line) && !probeWarning.test(line) && !stockPasswordMode.test(line));
 }

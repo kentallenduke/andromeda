@@ -55,6 +55,7 @@ const plain = source => (source.includes("import {checklistPreviewText, softLine
     }\n` : '') +
     (source.includes("from './upNextData.js'") ? plain(read('lib/widgets/upNextData.js')) : '') +
     (source.includes("from './resizeLayout.js'") ? plain(read('lib/widgets/resizeLayout.js')) : '') +
+    (source.includes("from '../analogDial.js'") ? plain(read('lib/analogDial.js')) : '') +
     source.replace(/^import[^;]+;\n/gmu, '').replaceAll('export ', '')
         .replace(calendarLabelImport.test(source) ? /\blabel\(/g : /$^/g, 'calendarLabel(');
 const fadeNoteScroll = new Function('GLib', `${plain(read('lib/widgets/note.js')).match(/function fadeNoteScroll\([\s\S]*?\n\}/)[0]}; return fadeNoteScroll;`)(GLib);
