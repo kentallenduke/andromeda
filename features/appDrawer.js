@@ -2864,16 +2864,29 @@ export class AppDrawerFeature {
             ].map(([sorted, label, icon, activate]) => {
                 const item = new PopupMenu.PopupMenuItem(label);
                 item.accessible_role = Atk.Role.RADIO_MENU_ITEM;
-                item.label.x_expand = true;
-                item.label.clutter_text.set({line_wrap: true, line_wrap_mode: Pango.WrapMode.WORD_CHAR,
-                    ellipsize: Pango.EllipsizeMode.NONE});
+                item.label.x_expand = sorted;
+                const wrap = {line_wrap: true, line_wrap_mode: Pango.WrapMode.WORD_CHAR,
+                    ellipsize: Pango.EllipsizeMode.NONE};
+                item.label.clutter_text.set(wrap);
                 setMenuItemIcon(item, appMenuIcon(icon), 20);
+                let hint = null;
+                if (!sorted) {
+                    const labels = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL,
+                        x_expand: true, y_expand: true, y_align: Clutter.ActorAlign.CENTER, style: 'spacing: 2px;'});
+                    labels.add_accessible_state(Atk.StateType.HORIZONTAL);
+                    item.replace_child(item.label, labels);
+                    item.label.y_expand = false;
+                    labels.add_child(item.label);
+                    hint = new St.Label({text: 'Drag apps to arrange them', style_class: 'andromeda-drawer-sort-hint'});
+                    hint.clutter_text.set(wrap);
+                    labels.add_child(hint);
+                }
                 const check = new St.Icon({gicon: checkIcon, icon_size: 20, style_class: 'andromeda-app-menu-check',
                     opacity: 0, y_align: Clutter.ActorAlign.CENTER});
                 item.add_child(check);
                 item.connectObject('activate', activate, this);
                 menu.addMenuItem(item);
-                return {item, check, sorted};
+                return {item, check, sorted, hint};
             });
             menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
             const recent = new ItemSwitch('Show recent apps', this._settings.get_boolean('drawer-show-recent'));
@@ -2909,7 +2922,7 @@ export class AppDrawerFeature {
         if (!menu)
             return;
         const hasCustom = !this._layoutSorted || parseLayout(this._settings.get_string('drawer-layout-custom')).length > 0;
-        for (const {item, check, sorted} of menu.sortItems) {
+        for (const {item, check, sorted, hint} of menu.sortItems) {
             const checked = sorted === this._layoutSorted;
             const opacity = checked ? 255 : 0;
             if (check.opacity !== opacity) {
@@ -2919,7 +2932,12 @@ export class AppDrawerFeature {
                 else
                     item.remove_accessible_state(Atk.StateType.CHECKED);
             }
-            item.setSensitive(sorted || hasCustom);
+            const sensitive = sorted || hasCustom;
+            item.setSensitive(sensitive);
+            if (hint) {
+                hint.visible = !sensitive;
+                item.accessible_name = sensitive ? item.label.text : `${item.label.text}, ${hint.text}`;
+            }
         }
     }
 

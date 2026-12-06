@@ -18,13 +18,14 @@ def git(*args):
         return None
 
 
-info = dict.fromkeys(('commit', 'date', 'ref', 'origin'))
+info = dict.fromkeys(('commit', 'tree', 'date', 'ref', 'origin'))
 # A worktree has a .git file. An archive unpacked inside another repository
 # must still report nulls instead of that repository's version.
 if (source / '.git').exists():
-    version = git('log', '-1', '--format=%H%n%cI')
+    # One call, so the commit and its tree always match.
+    version = git('log', '-1', '--format=%H%n%T%n%cI')
     if version:
-        info['commit'], info['date'] = version.split('\n', 1)
+        info['commit'], info['tree'], info['date'] = version.split('\n', 2)
         info['ref'] = (git('symbolic-ref', '--quiet', '--short', 'HEAD') or
                        git('describe', '--tags', '--exact-match', info['commit']))
         info['origin'] = git('config', '--get', 'remote.origin.url')

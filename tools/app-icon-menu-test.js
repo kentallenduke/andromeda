@@ -1650,10 +1650,13 @@ for (const {name, classes} of [{name: 'app', classes: appClasses}, ...barFixture
                 rule('.toggle-switch:checked:hover', {'background-color': '#generic-switch'}) : '');
             const context = `${name}/${light}/${dynamic}`;
             const content = style(css, chain);
-            const width = name.startsWith('bar-') ? '264px' : '216px';
+            // Spec 108 Rev 2: the bar menu grows from 264 px to its longest label; the others stay 216 px.
+            const bar = name.startsWith('bar-');
+            const width = bar ? '264px' : '216px';
             assert(content['border-radius'] === '24px' && content['border-width'] === '0',
                 `${context}: app/phone/overflow surfaces keep their radius and border`);
-            assert(content.width === width && content['min-width'] === width && content['max-width'] === width &&
+            assert(content.width === (bar ? 'auto' : width) && content['min-width'] === width &&
+                content['max-width'] === (bar ? 'auto' : width) &&
                 content.padding === '0' && content['background-color'] === 'transparent' && content['box-shadow'] === 'none',
             `${context}: ${width} content has no inset, fill or column shadow`);
             const gap = style(css, [...chain, ['andromeda-menu-group-separator']]);

@@ -405,3 +405,30 @@ rewritten, so turning Developer mode back on restores Branch.
 - **Known limit (review, accepted):** a Branch offer already found while Developer mode was on stays shown until the
   next successful Dev check replaces it (within an hour, or Check Now); a failed Dev check (e.g. expired `gh` sign-in)
   leaves it. Installing it still needs the user's click, and it comes from the same private repo.
+
+## Rev 4 (2026-12-05): same files, different commit = up to date (user report)
+User reinstalled from the private stable checkout (`b2d865d`) and About showed "Update available · 1 change ·
+Stable" with Switch to `d4e0b03`. That is the public squashed copy of the same release: both commits have git tree
+`c1f94d08`. The worker compares commit SHAs only, so every install built from the private repo is offered its own
+public twin (and the reverse on the Dev channel).
+
+Rule: **the installed build is up to date when the target commit's git tree equals the installed build's git tree**,
+whatever the commit SHAs are.
+
+- `packaging/build-info.py`: add `"tree"`, the output of `git rev-parse HEAD^{tree}` in the same `.git`-exists
+  branch as `commit` (null otherwise, and null if git fails). Key order: commit, tree, date, ref, origin.
+- Worker (`helper/andromeda-update`): `build_tree(path)` beside `build_commit`, same validation (`SHA.fullmatch`,
+  else None). In `find_target`, after the fetch and `rev-parse` of the target: if the installed tree is known and
+  `git rev-parse --verify <target>^{tree}` equals it, return None (same result as `sha == installed`, so the state goes
+  back to idle and a stale `available`/`failed` offer for that target clears). The `sha == installed` early return
+  before the fetch stays.
+- A build-info without `tree` (every install before this rev) keeps today's commit-only behavior; nothing else
+  changes. No prefs, shell or schema changes.
+- Known limit (accepted): if private stable is ahead of public stable (public published only when asked), a private
+  install is still offered the older public commit as "Switch"; installing it needs the user's click.
+- **Tests:** `tools/update-worker-test.py`: (1) installed build-info `{commit: X, tree: T}`, remote branch at a
+  different commit Y whose tree is T → check leaves phase `idle`, no target; (2) same with an existing `available`
+  state for Y → back to idle; (3) Y with a different tree → `available` with `ancestor: false` as today; (4) build-info
+  without `tree` → `available` as today. A packaging test (existing build-info test if there is one, else in
+  `tools/package-test.sh` or a small check in `tools/update-worker-test.py`) that `build-info.py` on a git checkout writes
+  `tree` == `git rev-parse HEAD^{tree}`, and null outside a checkout.

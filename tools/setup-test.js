@@ -412,33 +412,39 @@ export async function setupTests() {
         add_accessible_state() {}
         add_style_class_name() {}
         add_child(child) { this.children.push(child); }
+        get_children() { return this.children; }
         get_child() { return this.child; }
         set_child(child) { this.child = child; }
         connect(_signal, callback) { this.activate = callback; }
+        grab_key_focus() { this.hasKeyFocus = true; }
         destroy() { this.destroyed = true; }
     }
     const labelsIn = actor => [actor.text, ...((actor.children ?? []).flatMap(labelsIn)),
         ...(actor.child ? labelsIn(actor.child) : [])].filter(Boolean);
     const pick = (start, end) => dialogSource.slice(dialogSource.indexOf(start), dialogSource.indexOf(end));
+    const setupClutter = {ActorAlign: {START: 0, CENTER: 1, END: 2}, EventType: {KEY_PRESS: 1},
+        KEY_Escape: 0xff1b, EVENT_STOP: true, EVENT_PROPAGATE: false};
     let routeChecks;
     const Pages = new Function('OPT_PAGES', 'LOOKS', 'hardRequirementsMet', 'column', 'label', 'St', 'defaultChoices', 'normalizeChoices',
         'Atk', 'Clutter', 'SetupRowLayout', 'Gio', 'ModalDialog', 'runChecks', 'Config', 'Main', 'SetupIllustration', `
         ${pick('export const RELEASE_TAG', 'const CHOICE_KEYS =').replace('export ', '')}
         return class {
+        ${pick('    _onKey(event)', '    close(timestamp)')}
         ${pick('    _choiceAvailable(page)', '    _showPage(')}
-        ${pick('    _dots(step)', '    _focus(')}
+        ${pick('    _dots(step)', '    _button(')}
         ${pick('    _button(', '    _openAccessibility(')}
         ${pick('    _runChecks()', '    async _checkPhone(')}
         ${pick('    _checkAgain()', '    _powerNote()')}
         ${pick('    _powerNote()', '    _setChecked(')}
         ${pick('    _optPage(page)', '    _lookPage()')}
+        ${pick('    _wifiDirect()', '    _readyPage()')}
         ${pick('    _readyPage()', '    _syncReady(')}
         ${pick('    _previewLook(value)', '    _effectiveChoices(')}
         ${pick('    _donePage()', '    _failedPage()')}
     }`)(OPT_PAGES, LOOKS, hardRequirementsMet, params => new CheckActor(params),
         (text, styleClass) => ({text, styleClass}), {Bin: CheckActor, Button: CheckActor, BoxLayout: CheckActor, Icon: CheckActor,
             Label: CheckActor, Widget: CheckActor}, defaultChoices, normalizeChoices, {StateType: {HORIZONTAL: 0}},
-        {ActorAlign: {START: 0, CENTER: 1, END: 2}},
+        setupClutter,
         class {}, {NetworkMonitor: {get_default: () => ({get_connectivity: () => 1})}, NetworkConnectivity: {FULL: 4}},
         {State: {CLOSING: 3}}, () => routeChecks, {PACKAGE_VERSION: '51'}, {sessionMode: {currentMode: 'user'}}, class {});
     const featurePages = Object.assign(new Pages(), {_body: new CheckActor(), dialogLayout: {},
@@ -1493,6 +1499,10 @@ export async function setupTests() {
     assert(dryDialog._page === 'done' && dryDialog._result.items[0].steps.join() === 'login' &&
         dryDialog._result.installed.has('plymouth') && dryGate.events.includes('turn-on') &&
         dryLines[0].includes('--wifi-direct'), 'dry run simulates a helper failure and turns on in place');
+    dryDialog.close = () => { dryDialog.closed = true; };
+    dryGate.reboot(dryDialog);
+    assert(dryDialog.closed && dryLines.at(-1) === 'Andromeda setup: dry run, would reboot' &&
+        !dryGate.events.includes('reboot'), 'Restart now logs and closes during a dry run without calling either bus');
     const setupCalls = [];
     const combined = makeGate(gateClass({
         adminArgv: (_path, action, ...flags) => {
@@ -1501,13 +1511,29 @@ export async function setupTests() {
                 'STEP packages', 'OK packages', 'STEP plymouth', 'OK plymouth']);
         },
     }));
-    const all = makeDialog();
-    all._wifiDirectStep = () => true;
+    const wifiStatus = {installed: true, dropIn: false, optionalSetupGrant: true, granted: false,
+        dropInRestore: true, manualInstall: false, packageReason: null, reason: null};
+    const all = Object.assign(new Pages(), makeDialog(), {
+        _body: new CheckActor(), _gate: combined, _dotPages: ['welcome'], _choices: {...choices},
+        _checks: {magicAvailable: true, phone: {available: true}, loginAvailable: true,
+            bootAvailable: true, packagesAvailable: true},
+        _adminStatus: {wifiDirect: wifiStatus}, _wifiDirectStep: Pages.prototype._wifiDirectStep,
+        _wifiDirectReason: 'Reinstall Andromeda to repair fast transfers',
+    });
+    const wifiCheck = PhoneDialog.prototype._checkWifiDirect.call(all, new Gio.Cancellable());
+    probes.at(-1).resolve(wifiStatus);
+    await wifiCheck;
+    assert(all._wifiDirectStep(), 'Setup schedules Wi-Fi Direct for a packaged helper with a missing drop-in');
+    all._readyPage();
+    assert(labelsIn(all._body).includes(
+        "You'll enter your password once to set up Andromeda and grant Swoop Share Wi-Fi Direct access. Nothing restarts."),
+    'Ready announces the Wi-Fi Direct grant when restoring a packaged drop-in');
     await run(combined, all);
     assert(setupCalls.length === 1 && setupCalls[0].join(' ') ===
         'setup --wifi-direct --login --packages=tesseract,chromium --plymouth hide-volume=false' &&
+        combined.captured.steps[0].text === 'Setting up Swoop Share' &&
         combined.captured.reported.has('wifi-direct') && !all._result.items.length,
-    'One setup helper call grants Wi-Fi Direct and runs the other admin steps');
+    'One setup helper call restores Wi-Fi Direct with --wifi-direct and runs the other admin steps');
     print('Setup: independent helper reports, scoped retries, startup, timeout, rerun and locked settings PASS');
 
     let filesApp = null;
@@ -1812,53 +1838,162 @@ export async function setupTests() {
         Gio.File.new_for_path(directory).delete(null);
     }
 
-    for (const failures of [0, 1, 2]) {
-        const calls = [];
-        const bus = name => ({call(service, path, iface, method, params, replyType, flags, timeout, cancellable, callback) {
-            calls.push({name, service, method, params});
-            callback(this, null);
-        }, call_finish() {
-            if (calls.length <= failures)
-                throw new Error('Simulated reboot refusal');
-        }});
-        const RebootGate = gateClass({Gio: {DBus: {system: bus('system'), session: bus('session')},
-            DBusCallFlags: Gio.DBusCallFlags, Cancellable: Gio.Cancellable}});
-        const gate = new RebootGate({}, {}, {});
-        gate._enabled = true;
-        let reboot;
-        const request = gate._reboot.bind(gate);
-        gate._reboot = operation => reboot = request(operation);
-        const dialog = Object.assign(new Pages(), {_gate: gate, dialogLayout: {},
-            _result: {installed: new Set(), items: []}, _focus() {}, close() { this.closed = true; gate.cancel(); },
+    const makeDoneDialog = (gate, {rerun = false, startFailed = false} = {}) => {
+        const dialog = Object.assign(new Pages(), {_gate: gate, _rerun: rerun, dialogLayout: {}, mapped: true,
+            _result: {items: [], startFailed},
+            setInitialKeyFocus(actor) { this.initialFocus = actor; },
+            _cancelAuthentication() { this._gate?.cancel(); },
+            close() { this.closed = true; },
+            // The reboot checks end the close fade themselves by calling the 'closed' handler.
+            connectObject(signal, callback) { this[`on_${signal}`] = callback; },
             _showPage(page) {
+                this._restarting = false;
                 this._page = page;
                 this._body = new CheckActor();
                 this._footer = new CheckActor();
                 this._donePage();
             }});
         dialog._showPage('done');
-        const restartButton = () => dialog._footer.children.find(button => button.label === 'Restart now');
-        const button = restartButton();
-        button.activate();
-        assert(!button.reactive, 'Restart now is insensitive during the reboot request');
-        await reboot;
-        assert(calls[0].name === 'system' && calls[0].params.deep_unpack()[0] === false &&
-            calls.length === (failures ? 2 : 1) && (!failures || calls[1].name === 'session'),
-        'reboot must try logind first and SessionManager on refusal');
-        if (failures < 2) {
-            assert(dialog.closed, 'an accepted reboot closes Done');
+        return dialog;
+    };
+    const footerActions = dialog => dialog._footer.children.filter(button => button.label);
+    const checkFirstInstallActions = dialog => {
+        const actions = footerActions(dialog);
+        const [later, restart] = actions;
+        assert(actions.length === 2 && later.label === 'Later' && !later.style_class.includes('andromeda-setup-primary') &&
+            later.reactive && later.can_focus && restart.label === 'Restart now' &&
+            restart.style_class.includes('andromeda-setup-primary') && restart.reactive && restart.can_focus &&
+            dialog.initialFocus === restart && restart.hasKeyFocus,
+        'first-install Done offers Later alongside the focused primary Restart now');
+        return {later, restart};
+    };
+    const escape = {type: () => setupClutter.EventType.KEY_PRESS, get_key_symbol: () => setupClutter.KEY_Escape};
+    for (const [state, body] of [
+        [{}, 'Everything is set up. Restart your computer to finish, so the login screen, ' +
+            'boot animation and open apps all use Andromeda.'],
+        [{startFailed: true}, 'Restart to finish setting up.'],
+        [{rerun: true}, 'Your changes are saved.'],
+    ]) {
+        const dialog = makeDoneDialog(null, state);
+        if (state.rerun) {
+            const actions = footerActions(dialog);
+            const [done] = actions;
+            assert(actions.length === 1 && done.label === 'Done' &&
+                done.style_class.includes('andromeda-setup-primary') && dialog.initialFocus === done && done.hasKeyFocus,
+            'rerun has a single focused primary action, Done');
         } else {
-            assert(dialog._page === 'done' && !dialog.closed && !gate._operation &&
-                dialog._body.children.some(({text, styleClass}) =>
-                    text === "Your computer couldn't restart. Restart it from the power menu." &&
-                    styleClass.includes('andromeda-setup-note-bad')) && restartButton().reactive && restartButton().can_focus,
-            'two reboot refusals keep Done open with a red note and a sensitive Restart now button');
-            restartButton().activate();
+            const {later} = checkFirstInstallActions(dialog);
+            later.activate();
+            assert(dialog.closed, 'Later dismisses the first-install Done page');
+        }
+        assert(dialog._body.children.some(({text, styleClass}) => styleClass === 'andromeda-setup-body' && text === body),
+            'Done shows the body for the setup result');
+        const escapeDialog = makeDoneDialog(null, state);
+        assert(escapeDialog._onKey(escape) === setupClutter.EVENT_STOP && escapeDialog.closed,
+            'Escape dismisses the Done page');
+    }
+
+    const serviceUnknown = 'org.freedesktop.DBus.Error.ServiceUnknown';
+    for (const {owned = false, probeError, logindError, teardown} of [
+        {owned: true},
+        {owned: true, teardown: 'fade'},
+        {},
+        {probeError: 'org.freedesktop.DBus.Error.Disconnected'},
+        {logindError: serviceUnknown},
+        {logindError: 'org.freedesktop.DBus.Error.AccessDenied'},
+        {owned: true, teardown: 'request'},
+        {teardown: 'request'},
+    ]) {
+        const calls = [];
+        let rebootError = logindError;
+        const bus = name => ({
+            call(service, path, iface, method, params, replyType, flags, timeout, cancellable, callback) {
+                calls.push({name, service, path, iface, method, params, timeout, cancellable, callback});
+                callback?.(this, method);
+            },
+            call_finish(method) {
+                const error = method === 'NameHasOwner' ? probeError : rebootError;
+                if (method === 'Reboot')
+                    rebootError = null;
+                if (error)
+                    throw Gio.DBusError.new_for_dbus_error(error, 'Simulated reboot error');
+                return new GLib.Variant('(b)', [owned]);
+            },
+        });
+        const RebootGate = gateClass({Gio: {DBus: {system: bus('system'), session: bus('session')},
+            DBusCallFlags: Gio.DBusCallFlags, DBusError: Gio.DBusError, Cancellable: Gio.Cancellable}});
+        const gate = new RebootGate({}, {}, {});
+        gate._enabled = true;
+        let reboot;
+        const request = gate._reboot.bind(gate);
+        gate._reboot = operation => reboot = request(operation);
+        const dialog = makeDoneDialog(gate);
+        const {later, restart} = checkFirstInstallActions(dialog);
+        const failed = Boolean(logindError);
+        restart.activate();
+        assert(!restart.reactive && !restart.can_focus && !later.reactive && !later.can_focus &&
+            dialog._onKey(escape) === setupClutter.EVENT_STOP && !dialog.closed && gate._operation,
+        'Restart now, Later and Escape are all inert while the restart request is out');
+        const [probe] = calls;
+        assert(calls.length === 1 && probe.name === 'session' && probe.service === 'org.freedesktop.DBus' &&
+            probe.path === '/org/freedesktop/DBus' && probe.iface === probe.service && probe.method === 'NameHasOwner' &&
+            probe.params.deep_unpack()[0] === 'org.gnome.SessionManager' && probe.cancellable === gate._operation.cancellable,
+        'Restart now first asks the bus whether SessionManager is there, and sends no reboot yet');
+        if (teardown === 'request') {
+            // What destroy() does to a pending operation.
+            gate._enabled = false;
+            gate.cancel();
             await reboot;
-            assert(calls.length === 3 && dialog.closed, 'Restart now can be used again after two refusals');
+            dialog.on_closed?.();
+            assert(calls.length === 1 && probe.cancellable.is_cancelled() && !dialog.closed && !dialog._rebootFailed,
+                'teardown during the request sends no reboot and leaves the card alone');
+            continue;
+        }
+        await reboot;
+        if (owned) {
+            assert(calls.length === 1 && dialog.closed && typeof dialog.on_closed === 'function',
+                'with SessionManager on the bus the card closes before anything is sent to GNOME');
+            if (teardown === 'fade')
+                gate.cancel();
+            dialog.on_closed();
+            const [, session] = calls;
+            if (teardown === 'fade') {
+                assert(calls.length === 1, 'teardown during the close fade sends no reboot');
+                continue;
+            }
+            assert(calls.length === 2 && session.name === 'session' && session.service === 'org.gnome.SessionManager' &&
+                session.path === '/org/gnome/SessionManager' && session.iface === session.service &&
+                session.method === 'Reboot' && session.params === null && session.cancellable === null &&
+                session.callback === null,
+            'SessionManager.Reboot leaves once the card has closed, with no reply expected and nothing to call back');
+            continue;
+        }
+        const [, logind] = calls;
+        assert(calls.length === 2 && logind.name === 'system' && logind.service === 'org.freedesktop.login1' &&
+            logind.path === '/org/freedesktop/login1' && logind.iface === 'org.freedesktop.login1.Manager' &&
+            logind.method === 'Reboot' && logind.params.deep_unpack()[0] === false,
+        `without SessionManager on the bus the fallback requests logind Reboot(false) (${probeError ?? 'no owner'})`);
+        if (!failed) {
+            dialog.on_closed?.();
+            assert(dialog.closed && calls.length === 2, 'an accepted logind reboot closes Done and sends nothing else');
+            continue;
+        }
+        assert(dialog._page === 'done' && !dialog.closed && !gate._operation,
+            'a failed fallback clears the operation and shows Done again');
+        assert(dialog._body.children.some(({text, styleClass}) =>
+            text === "Your computer couldn't restart. Restart it from the power menu." &&
+            styleClass.includes('andromeda-setup-note-bad')), 'a failed fallback shows the red restart note');
+        const again = checkFirstInstallActions(dialog);
+        if (logindError === serviceUnknown) {
+            again.restart.activate();
+            await reboot;
+            assert(calls.length === 4 && dialog.closed, 'Restart now can be used again after a failed fallback');
+        } else {
+            assert(dialog._onKey(escape) === setupClutter.EVENT_STOP && dialog.closed && calls.length === 2,
+                'Escape dismisses Done again after a failed fallback');
         }
     }
-    print('Setup: atomic settings writes and both reboot fallbacks PASS (memory settings and fake buses)');
+    print('Setup: atomic settings writes, Done actions, and reboot fallback PASS (memory settings and fake buses)');
     const extensionSource = source('extension.js');
     const staticImports = [...extensionSource.matchAll(/^import .* from '([^']+)';/gm)].map(match => match[1]);
     const stableImports = ['gi://GLib', 'gi://Gio', 'gi://St',

@@ -270,6 +270,10 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
         const expected = ['Always show Taskbar', ...(bar._side ? [] : ['Show window titles']), 'Center taskbar items', '|',
             ...deskOptions, 'Left', 'Bottom', 'Right'];
         expect(`${bar._edgeName}: visible taskbar switches and group separators`, names.join() === expected.join(), {names, expected});
+        // Spec 108 Rev 2: the menu grows to its longest label (Large Text too); nothing is ellipsized.
+        const cut = rows.filter(actor => actor.label?.clutter_text.get_layout().is_ellipsized()).map(actor => actor.label.text);
+        expect(`${bar._edgeName}: no taskbar menu label is ellipsized`, cut.length === 0,
+            {cut, width: allocatedBounds(menu.box).width});
         for (const [name, key] of [[deskAlwaysShow, alwaysShowKey], [deskShowName, showNameKey]]) {
             const item = rows.find(actor => actor.label?.text === name);
             if (item)

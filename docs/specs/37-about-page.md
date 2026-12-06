@@ -322,3 +322,13 @@ a version name, a git tag (Claude adds it after the merge; not part of this comm
   moves as one piece), probe flake fixes. The `Beta` pills stay.
 - Git tag `v1.0-beta5.0.1` on the stable commit that carries this change; GitHub release "Andromeda 1.0 Beta 5.0.1".
 - **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 5.0.1`.
+
+## *Rev 20* 1.0 Beta 5.0.2 (user request 2026-12-05)
+
+- **metadata.json:** `"version": 18`, `"version-name": "1.0 Beta 5.0.2"`: 29 Rev 11 (setup restores Swoop Share fast
+  transfers after Uninstall on a packaged install), 29 Rev 12 (a first install ends with Restart now and Later; Restart
+  now goes through GNOME's restart dialog), 95 Rev 4 (the updater counts the same git tree as up to date), 97 Rev 6
+  (the Balanced scale rocks harder), 10 ("Your own order" dims and says "Drag apps to arrange them" while off), 108 Rev 2
+  (the taskbar right-click menu grows to its longest label). The `Beta` pills stay.
+- Git tag `v1.0-beta5.0.2` on the stable commit that carries this change; GitHub release "Andromeda 1.0 Beta 5.0.2".
+- **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 5.0.2`.

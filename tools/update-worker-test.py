@@ -183,6 +183,12 @@ class UpdateWorkerTest(unittest.TestCase):
     def publish(self, remote=None, ref='stable'):
         self.git('push', '-q', remote or self.stable, f'HEAD:refs/heads/{ref}')
 
+    def publish_snapshot(self):
+        tree = self.git('write-tree')
+        target = self.git('commit-tree', tree, '-m', 'Public release')
+        self.git('push', '-q', self.stable, f'+{target}:refs/heads/stable')
+        return target
+
     def worker(self, *args, code=0, timeout=15, **env):
         result = subprocess.run([WORKER, *args], cwd=self.root, env={**self.env, **env},
                                 text=True, capture_output=True, timeout=timeout)
@@ -235,6 +241,33 @@ class UpdateWorkerTest(unittest.TestCase):
         for _, argv, _, prompt in remote:
             self.assertEqual(argv[2:4], ['-c', 'credential.helper='])
             self.assertEqual(prompt, '0')
+
+    def test_matching_tree_is_up_to_date_and_clears_an_existing_offer(self):
+        target = self.publish_snapshot()
+        self.assertNotEqual(target, self.base)
+        tree = self.git('rev-parse', 'HEAD^{tree}')
+        self.build_info.write_text(json.dumps({'commit': self.base, 'tree': tree}))
+        self.worker('check')
+        self.assertEqual((self.state()['phase'], self.state()['target']), ('idle', None))
+
+        self.build_info.write_text(json.dumps({'commit': self.base}))
+        self.worker('check')
+        self.assertEqual((self.state()['phase'], self.state()['target'], self.state()['ancestor']),
+                         ('available', target, False))
+
+        self.build_info.write_text(json.dumps({'commit': self.base, 'tree': tree}))
+        self.worker('check')
+        self.assertEqual((self.state()['phase'], self.state()['target']), ('idle', None))
+
+    def test_unrelated_commit_with_a_different_tree_is_available(self):
+        tree = self.git('rev-parse', 'HEAD^{tree}')
+        self.build_info.write_text(json.dumps({'commit': self.base, 'tree': tree}))
+        (self.seed / 'tracked').write_text('updated content')
+        self.git('add', 'tracked')
+        target = self.publish_snapshot()
+        self.worker('check')
+        self.assertEqual((self.state()['phase'], self.state()['target'], self.state()['ancestor']),
+                         ('available', target, False))
 
     def test_check_command_timeouts(self):
         self.commit('new release')

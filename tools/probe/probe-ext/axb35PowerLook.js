@@ -313,7 +313,7 @@ export async function axb35PowerLook(ext, check, {
         icon.icon_name = BALANCED;
         await until('bar plays the B2 handoff when motion is enabled with Quick Settings closed', () =>
             !statusArea.quickSettings.menu.isOpen && motion._powerRecord?.state === 1 &&
-            (animateIcon ? view?.frame?.from === 2 && view.frame.to === 1 && view.frame.ms === 1040 : !view?.timeline));
+            (animateIcon ? view?.frame?.from === 2 && view.frame.to === 1 && view.frame.ms === 1100 : !view?.timeline));
         await paintFrame();
         check('AXB35 Power: the overlay keeps the icon preferred size and the button and panel allocation',
             view?.wrapper && preferred(view.wrapper) === preferred(icon) &&

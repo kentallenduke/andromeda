@@ -91,7 +91,7 @@ function alphaDifference(a, b) {
 const durations = {
     wifi: [360, 900], wired: [420, 560], bluetooth: [400, 860, 860],
     'nm-bluetooth': [400, 860, 860], 'quick-share': [420, 760], vpn: [480, 480],
-    mobile: [600, 540], airplane: [300, 880], 'power-mode': [800, 1040, 800],
+    mobile: [600, 540], airplane: [300, 880], 'power-mode': [800, 1100, 800],
     dnd: [640, 300], focus: [380, 640], 'dark-mode': [560, 560], 'night-light': [460, 720],
     'keep-display-on': [460, 760], rotation: [420, 540], camera: [380, 600],
     microphone: [380, 640], location: [380, 660], 'high-contrast': [480, 1060], zoom: [400, 540],
@@ -742,10 +742,10 @@ print('PASS: approved timeline durations, Cairo playback and immediate handoff')
     icon.icon_name = profiles[1];
     sync();
     assert(view.frame?.from === 0 && view.frame.to === 1 && view.frame.t === 0 &&
-        view.timeline.duration === 1040 && saver.opacity === 0, 'the bar plays B2 with Quick Settings closing');
+        view.timeline.duration === 1100 && saver.opacity === 0, 'the bar plays B2 with Quick Settings closing');
     view.timeline.emit('completed');
     sync();
-    assert(view.finished && view.frame?.t === 1040 && saver.opacity === 0 && handoffTimers.size === 1,
+    assert(view.finished && view.frame?.t === 1100 && saver.opacity === 0 && handoffTimers.size === 1,
         'the completed bar motion holds until the owned glyph is ready');
     const balanced = icon.load(255);
     sync();

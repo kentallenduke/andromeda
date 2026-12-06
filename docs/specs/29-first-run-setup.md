@@ -1065,3 +1065,129 @@ cancel or `_fail` before `_writeChoices` restores the original and clears
 - Skipped: a distribution whose schema default is already `Andromeda` leaves the key unset, and the helper reads only
   the user's database, so GDM would keep Adwaita. No distribution ships that default; Andromeda OS would set the
   greeter cursor in its own image.
+
+## Rev 11: setup restores fast transfers after Uninstall on a packaged install (2026-12-05)
+
+User, after Uninstall in Settings and turning Andromeda back on (desktop, packaged install): Swoop Share fast
+transfers were off. "This needs to be part of the initial setup."
+
+**What happened.** Uninstall runs `andromeda-admin purge`, which (not `--package-erase`) removes the Wi-Fi Direct
+grant rule and `/etc/NetworkManager/conf.d/50-andromeda-quickshare.conf`. The package's helper files stay. The
+setup that followed ran `setup --login --plymouth` with no Wi-Fi Direct step: `wifiDirectStatus()`
+(`lib/adminHelper.js` ~372) counts `installed && !dropIn` on a packaged helper as a broken package
+(`packageReason = WIFI_DIRECT_PACKAGE_REQUIRED`, reason "Reinstall Andromeda to repair fast transfers"), so
+`_wifiDirect()` in `setup/setupDialog.js` is false and the step is skipped. Settings' **Allow…** is blocked by the
+same status, and `wifiDirectAccessArgv()` (~308) throws the manual-installer text for any `installed && !dropIn`.
+Yet `andromeda-admin wifi-direct-install` (and `setup --wifi-direct`) already rewrites the drop-in on a packaged
+layout (`helper/andromeda-admin` `wifi_direct_install`, the `DROP_IN_CONTENTS` block), so nothing needs a reinstall.
+
+**Change (JS only, no helper change).**
+1. `wifiDirectStatus()`: on a package-owned helper, a status with `installed: true`, `dropIn: false` and
+   `optionalSetupGrant: true` is restorable, not broken: `packageReason: null`, `manualInstall: false`,
+   `reason: status.reason` (null from a current helper), plus a new field `dropInRestore: true`.
+   `installed: false` on a package keeps today's result ("Reinstall Andromeda to repair fast transfers",
+   `WIFI_DIRECT_PACKAGE_REQUIRED`). A packaged helper without `optionalSetupGrant` (older helper) keeps today's
+   result too. Checkout and no-helper paths are unchanged.
+2. `wifiDirectAccessArgv(…, allowed = true, status)`: when `status.dropInRestore`, return
+   `admin(extensionPath, 'wifi-direct-install')` (same as the bundle-install path) instead of throwing at the
+   `installed && !dropIn` check. Revoke is unchanged.
+3. Setup: no code change expected. With the status above, `_wifiDirect()` is true, `_wifiDirectStep()` is true
+   (not granted), the ready page shows the existing Wi-Fi Direct password note, the gate runs the existing
+   `wifi-direct` step ("Setting up Swoop Share") and the helper call carries `--wifi-direct`. Confirm in a test.
+4. Settings (prefsPages.js phone page): no code change expected; `canGrant` is true for this status, so
+   **Allow…** is enabled and runs `wifi-direct-install`. Confirm in a test.
+
+**Restore only an absent file, only for a packaged extension (review fixes).** The helper reports `dropIn: false`
+for a missing, edited or untrusted (symlink, wrong owner) drop-in alike, so `dropInRestore` also requires:
+- the drop-in path `/etc/NetworkManager/conf.d/50-andromeda-quickshare.conf` is absent: a Gio `query_info` with
+  `NOFOLLOW_SYMLINKS` fails with `NOT_FOUND` (a dangling symlink is present, not absent). Read it through an
+  injectable option (default a real query) so tests can fake it. An edited or symlinked file keeps today's result,
+  so setup never overwrites an administrator's config;
+- `helper.packagedExtension` is true: a development checkout on a machine with the packaged helper keeps today's
+  result.
+
+**Not changed.** Uninstall still removes the drop-in (spec 80: remove/purge drop it with the rest).
+
+**Follow-up (not in this Rev).** **Allow…** in Settings runs `wifi-direct-install` through
+`/usr/libexec/andromeda-admin`, whose polkit message is "Authentication is required to update the login screen",
+then the separate grant prompt. Same as the existing checkout bundle-install path. A fix needs its own polkit action
+and exec path (a packaged policy change).
+
+**Tests.** `tools/admin-helper-test.js`: the packaged `missingDropIn` case (~651) now expects
+`packageReason === null`, `!manualInstall`, `dropInRestore`, and `wifiDirectAccessArgv(..., true, status)` ending in
+`wifi-direct-install`; packaged `missing` (installed false) still expects the reinstall text; the old helper without
+`optionalSetupGrant` (~657) keeps its current expectation. `tools/setup-test.js`: a packaged status with
+`installed: true, dropIn: false, optionalSetupGrant: true, granted: false` makes `_wifiDirectStep()` true and puts
+`--wifi-direct` in the setup argv. `tools/phone-prefs-test.js`: that status leaves **Allow…** sensitive and a click
+runs the `wifi-direct-install` argv.
+- Follow-up (review 2, accepted risk): the absent-file check runs before authentication, and
+  `wifi_direct_install` replaces any non-matching drop-in, so a custom drop-in created between the check and the
+  password prompt would be replaced. Same as every existing `wifi-direct-install` caller. A fix needs a helper mode
+  that writes the drop-in only when absent (`O_EXCL`-style) and reports a conflict otherwise.
+
+## Rev 12: a first install ends with Restart now only (2026-12-05)
+
+User, after a reinstall: "it said at the very end to either continue or reboot. it should only offer the ability to
+reboot because of so many things that changed." A first install changes the login screen, the boot animation, the
+cursor and sound themes, browser policies (Stash), polkit, NetworkManager and the firewall; open apps and the greeter
+only pick all of that up after a restart. Andromeda itself still turns on live (Rev 8 unchanged).
+
+**Done page (`setup/setupDialog.js` `_donePage`), first install (`!this._rerun`):**
+- Buttons: `Restart now` only, primary, initial focus. No `Done`. Esc does nothing on this page (the card stays
+  until the restart); other pages keep their Esc behavior.
+- Body when start succeeded: `Everything is set up. Restart your computer to finish, so the login screen, boot
+  animation and open apps all use Andromeda.` (replaces `Everything is set up and running.` and the
+  ` Restart when you're ready…` suffix). Body when start failed stays `Restart to finish setting up.`
+- Report rows, `Try again` and the files note stay as they are.
+- When the restart call failed (`_rebootFailed`), keep the note `Your computer couldn't restart. Restart it from the
+  power menu.` and show `Done` (secondary) next to `Restart now` (primary), so the card can always be closed.
+- Rerun (`this._rerun`) is unchanged: `Your changes are saved.` and `Done` only.
+
+**Restart (`setup/setupGate.js` `_reboot`):** call `org.gnome.SessionManager.Reboot` on the session bus first, so GNOME
+shows its restart dialog (apps with unsaved work, Cancel, countdown); fall back to logind `Reboot(false)` only when
+the session manager call fails; when both fail, show the failure state as above. On success the card closes as
+today. Dry run unchanged (logs `Andromeda setup: dry run, would reboot` and closes).
+
+**Tests:** `tools/setup-test.js`: first-install Done page has exactly one action, `Restart now`, focused; the new body
+text; Esc doesn't close it; after a simulated reboot failure both `Restart now` and `Done` show; rerun still shows
+`Done` only; `_reboot` tries SessionManager before logind and falls back on error. Update the probe's
+`PROBE_MODE=setup` expectations (`tools/probe/probe-ext/`) if any of them pressed `Done` on a first install.
+
+**Later button (user, 2026-12-05, replaces "Restart now only" above).** Asked whether a way to continue should stay,
+the user agreed to a quieter one: the first-install Done page shows `Restart now` (primary, initial focus) and
+`Later` (secondary). `Later` and Esc close the card. After a reboot failure, the note shows and `Later` stays the
+secondary button (no separate `Done`). Rerun unchanged (`Done` only).
+
+**Restart call (review 1 fixes).** GNOME's restart dialog counts down 60 s and the session manager replies only after
+the user confirms or cancels, so:
+- Call `org.gnome.SessionManager.Reboot` with no client timeout (`GLib.MAXINT32`; `-1` means GIO's 25 s default),
+  still cancellable when setup tears down.
+- Fall back to logind `Reboot(false)` only when the session manager isn't on the bus: `ServiceUnknown`,
+  `NameHasNoOwner` or `UnknownMethod`. Any other error means the user cancelled (or GNOME refused): never reboot.
+  Clear the operation and show the Done page again with `Restart now` reactive and focused, and `Later`; no failure
+  note.
+- Both calls failing for the "not available" reasons keeps the failure note as above.
+
+**Restart call (review 2 fixes, replaces the three bullets above).** Stock `ModalDialog` adds itself to
+`modalDialogGroup` when it is constructed and never raises on `open()`, and Main builds GNOME's `EndSessionDialog` at
+startup: the setup card, created later, painted (with its dimming) above the restart dialog and covered its Cancel.
+And a D-Bus client can't take a sent `Reboot` back: Later or Esc only dropped the local wait. So:
+- `Restart now` first asks the bus daemon `NameHasOwner('org.gnome.SessionManager')` (answers at once, nothing sent to
+  GNOME yet). From the click until the answer the card is locked like Applying: `Restart now` and `Later`
+  insensitive, Esc ignored (`_lockRestart`; any `_showPage` unlocks).
+- SessionManager on the bus: close the card (same path as `Later`: modal released, gate finished), and only on the
+  dialog's `closed` signal send `org.gnome.SessionManager.Reboot` with no callback (GIO then sets "no reply
+  expected"), no timeout and no cancellable. GNOME's dialog owns confirm and cancel; a cancel or a refusal leaves the
+  user in the session exactly as `Later` does, and the card never comes back. Teardown before `closed` (disable(),
+  lock) destroys the card without that signal, so nothing is sent and nothing is left to call back.
+- SessionManager not on the bus (no owner, or the query failed): logind `Reboot(false)` while the card is still
+  open. Accepted: close. Failed: Done again in place with the failure note, `Restart now` and `Later`. The card is
+  only closed once a restart is in GNOME's or logind's hands, so there is no reopening from saved state (closing Done
+  destroys the gate and the report rows live only on the dialog).
+- Dropped: the `UnknownMethod` fallback (gnome-session 51 exports `Reboot`; a session manager that owns the name but
+  refuses counts as a refusal) and re-showing Done after a GNOME cancel.
+- Dry run unchanged. Tests: `tools/setup-test.js` covers the lock, the query, close-before-send, the no-reply
+  `Reboot`, both teardown points, the logind fallback and its failure state.
+- Follow-ups (review 3, accepted): after a failed turn-on (`stopSetupRuntime()` dropped the session-mode handler), a
+  lock during the ~250 ms close fade still sends the requested `Reboot` (the user asked for it); the report's
+  `Try again` stays clickable during the one bus round trip and does nothing (the gate already has an operation).

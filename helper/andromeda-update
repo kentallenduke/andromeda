@@ -46,12 +46,18 @@ def timestamp():
     return datetime.now(timezone.utc).isoformat()
 
 
-def build_commit(path):
+def build_shas(path, *keys):
+    """Read the keys from one snapshot of build-info.json; invalid values are None."""
     try:
-        commit = json.loads(path.read_text(encoding='utf-8')).get('commit')
+        info = json.loads(path.read_text(encoding='utf-8'))
+        values = [info.get(key) for key in keys]
     except (OSError, ValueError, AttributeError):
-        return None
-    return commit if isinstance(commit, str) and SHA.fullmatch(commit) else None
+        return [None] * len(keys)
+    return [value if isinstance(value, str) and SHA.fullmatch(value) else None for value in values]
+
+
+def build_commit(path):
+    return build_shas(path, 'commit')[0]
 
 
 class CheckError(Exception):
@@ -196,7 +202,7 @@ class Worker:
         return dict(target=target, targetDate=self.git('show', '-s', '--format=%cI', target).stdout.strip(),
                     changes=changes, moreChanges=more, ancestor=ancestor)
 
-    def find_target(self, channel, branch, installed):
+    def find_target(self, channel, branch, installed, installed_tree):
         if channel not in CHANNELS:
             raise CheckError('check-failed', f'Unknown update channel: {channel}')
         if channel == 'branch':
@@ -233,7 +239,11 @@ class Worker:
                         url, f'+{branch_ref}:{update_ref}', private=private, timeout=FETCH_TIMEOUT)
         # If the branch moved during the check, show the commit we fetched.
         target = self.git('rev-parse', '--verify', f'{update_ref}^{{commit}}').stdout.strip()
-        return self.describe_target(installed, target) if target != installed else None
+        if target == installed:
+            return None
+        if installed_tree and self.git('rev-parse', '--verify', f'{target}^{{tree}}').stdout.strip() == installed_tree:
+            return None
+        return self.describe_target(installed, target)
 
     def check(self, channel, branch):
         previous = signal.signal(signal.SIGTERM, self.terminate_check)
@@ -250,14 +260,14 @@ class Worker:
             signal.signal(signal.SIGTERM, previous)
 
     def check_target(self, state, checked, channel, branch):
-        installed = build_commit(self.build_info)
+        installed, installed_tree = build_shas(self.build_info, 'commit', 'tree')
         changes = dict(installed=installed, checkError=None)
         try:
             if channel is None:
                 channel = self.get_setting('update-channel', 'stable')
                 if channel == 'branch' and not self.get_setting('extension-guard-developer-mode', False):
                     channel = 'dev'
-            target = self.find_target(channel, branch, installed)
+            target = self.find_target(channel, branch, installed, installed_tree)
         except (CheckError, OSError, ValueError, SyntaxError, subprocess.SubprocessError) as error:
             code = error.code if isinstance(error, CheckError) else (
                 'network' if isinstance(error, subprocess.TimeoutExpired) else 'check-failed')

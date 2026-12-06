@@ -354,3 +354,12 @@ must all keep the **same 8 dp gap** from the taskbar's resting edge (the drawer'
 - Probe (`taskbarDeskPill` + the phone panel's existing probe step): for a bottom, a left and a right bar, after the
   open animation settles, |gap − 8 × scale| ≤ 1 for the desk menu and the phone panel, and the drawer's gap is
   unchanged; at s1, s1.6666667 (2560x1600), s2 and Large Text.
+
+## Rev 2 (2026-12-05): taskbar menu labels never ellipsized
+
+User report (screenshot): "Always show virtual des…" was cut off in the taskbar's right-click menu. The bar menu
+kept spec 36 Rev 3's fixed 264 px width, fit to "Always show Taskbar" before Rev 1 added longer rows.
+- `.andromeda-taskbar-bar-menu .popup-menu-content`: `width: auto; min-width: 264px; max-width: auto`, so the menu
+  takes its longest row's natural width (label + icon + switch), at any text scale (the review measured "Always show virtual desks" at 428 dp at 3×, past a fixed cap). App icon and phone
+  menus keep 216 px.
+- Probe `taskbarDeskPill` (`barMenu`): no visible row label's Pango layout is ellipsized, on every edge.

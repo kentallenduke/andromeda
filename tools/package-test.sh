@@ -580,12 +580,16 @@ assert json.loads((helper / 'paths.json').read_text()) == paths
 assert json.loads((extension / 'paths.json').read_text()) == paths
 assert (extension / 'gdm-helper-path').read_text().strip() == paths['helper']
 build_info = json.loads((extension / 'build-info.json').read_text())
-assert set(build_info) == {'commit', 'date', 'ref', 'origin'}
+assert list(build_info) == ['commit', 'tree', 'date', 'ref', 'origin']
 if (source / '.git').exists():
     assert [build_info['commit'], build_info['date']] == command(
         'git', '-C', source, 'log', '-1', '--format=%H%n%cI').splitlines()
+    assert build_info['tree'] == command('git', '-C', source, 'rev-parse', 'HEAD^{tree}')
 else:
     assert all(value is None for value in build_info.values()), build_info
+archive_build_info = temporary / 'archive-build-info.json'
+command(sys.executable, '-I', source / 'packaging/build-info.py', temporary / 'without-vendor', archive_build_info)
+assert json.loads(archive_build_info.read_text()) == dict.fromkeys(build_info)
 actions = ET.parse(policy).getroot()
 action = actions.find("action[@id='io.github.kentallenduke.Andromeda.admin']")
 assert action.find('annotate').text == paths['helper']

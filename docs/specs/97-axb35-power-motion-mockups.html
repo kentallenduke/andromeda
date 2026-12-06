@@ -101,7 +101,7 @@ const SAVER = [
 ];
 
 const WATTS = ['55 W', '85 W', '120 W'];
-const entryMs = to => to === 1 ? 880 : 640;
+const entryMs = to => to === 1 ? 940 : 640;
 
 function build(svg) {
   const g = el('g', {}, svg);
@@ -127,7 +127,7 @@ function entry(p, to, t) {
     op(p.vein, prog(t, 300, 440)); op(p.minus, prog(t, 360, 500)); op(p.plus, prog(t, 360, 500));
   } else {
     op(p.beam, prog(t, 120, 240));
-    tf(p.lever, { r: kf(t, [[0, 0], [380, 0], [460, -7, E.io], [560, 6, E.io], [660, -3.5, E.io], [760, 1.5, E.io], [880, 0, E.io]]), cy: 8.5 });
+    tf(p.lever, { r: kf(t, [[0, 0], [380, 0], [450, -14, E.io], [550, 12, E.io], [650, -8, E.io], [750, 4.5, E.io], [850, -2, E.io], [940, 0, E.io]]), cy: 8.5 });
     op(p.diamond, prog(t, 180, 300)); tf(p.diamond, { y: kf(t, [[0, -4], [180, -4], [380, 0, E.dec]]) });
     op(p.circle, prog(t, 240, 360)); tf(p.circle, { y: kf(t, [[0, -4], [240, -4], [440, 0, E.dec]]) });
     op(p.tri, prog(t, 200, 320)); tf(p.tri, { y: kf(t, [[0, 4], [200, 4], [400, 0, E.dec]]) });

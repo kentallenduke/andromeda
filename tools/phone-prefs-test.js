@@ -2,7 +2,7 @@
 // display, dconf, daemon activation or imports from the daemon.
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
-import {WIFI_DIRECT_PACKAGE_REQUIRED} from '../lib/adminHelper.js';
+import {WIFI_DIRECT_PACKAGE_REQUIRED, wifiDirectAccessArgv} from '../lib/adminHelper.js';
 import {CONNECT_BUS_NAME, CONNECT_OBJECT_PATH, CONNECT_INTERFACE} from '../lib/phoneDevices.js';
 import {quickShareWifiOnlyNotice} from '../lib/quickShare.js';
 
@@ -107,7 +107,7 @@ let permissionError = null;
 let statusError = null;
 let wifiStatus = {installed: true, dropIn: true, helperVersion: 7};
 const permissionChanges = [];
-const allowedPaths = [];
+const allowedCommands = [];
 const settleWifi = () => new Promise(resolve => GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
     resolve();
     return GLib.SOURCE_REMOVE;
@@ -135,8 +135,11 @@ const wifi = {
     },
     async changeWifiDirectAccess(grant, cancellable, path, status) {
         permissionChanges.push(grant);
-        if (grant)
-            allowedPaths.push([path, status.installed && status.dropIn]);
+        if (grant) {
+            const argv = wifiDirectAccessArgv(path, grant, status, {available: true,
+                admin: (extensionPath, action) => ['pkexec', '/usr/libexec/andromeda-admin', action, '--source', extensionPath]});
+            allowedCommands.push([path, argv]);
+        }
         if (deferRevoke) {
             await deferRevoke;
             assert(!cancellable?.is_cancelled(), 'Leaving Preferences preserves the helper output read');
@@ -233,7 +236,8 @@ await stopWatching();
 assert(wifiButton.sensitive && wifiButton.label === 'Allow…', 'A complete bundle can grant access');
 wifiButton.emit('clicked');
 await settleWifi();
-assert(allowedPaths[0].join(',') === `${root.get_path()},true`, 'Allow checks installation before routing');
+assert(allowedCommands[0][0] === root.get_path() && allowedCommands[0][1].join('|') ===
+    '/usr/bin/pkexec|/usr/libexec/andromeda/andromeda-wifi-direct-access|grant', 'Allow checks installation before routing');
 wifiStatus = {installed: true, dropIn: true, helperVersion: 5, packageReason: 'Update the Andromeda system package'};
 permissionError = new Error('The grant action is unavailable');
 await stopWatching();
@@ -263,6 +267,17 @@ assert(!grantPresent && wifiButton.label === 'Allow…' && !wifiButton.sensitive
     'After revoking, the failed status check blocks Allow and still shows the repair reason');
 wifiButton.emit('clicked');
 assert(permissionChanges.join() === 'false,false,true,false', 'A failed status check cannot start a grant');
+statusError = null;
+wifiStatus = {installed: true, dropIn: false, optionalSetupGrant: true, granted: false,
+    dropInRestore: true, manualInstall: false, packageReason: null, reason: null};
+await stopWatching();
+assert(wifiButton.visible && wifiButton.sensitive && wifiButton.label === 'Allow…',
+    'Allow is enabled when the packaged helper can restore the drop-in');
+wifiButton.emit('clicked');
+await settleWifi();
+assert(allowedCommands.at(-1)[1].join('|') ===
+    `pkexec|/usr/libexec/andromeda-admin|wifi-direct-install|--source|${root.get_path()}`,
+'Allow runs wifi-direct-install to restore the packaged drop-in');
 const request = proxyRequests.at(-1);
 const proxy = new QuickShareProxy();
 request.reply(proxy);

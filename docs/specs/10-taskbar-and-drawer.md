@@ -1365,3 +1365,27 @@ the current order was invisible. Mockups https://claude.ai/artifact/XZx6hS4XRs6P
   At Large Text 1.25 the icon sits 4 px higher, so that point was 36 px from the next row's icon center, inside the
   38 px folder radius, and the drawer (correctly) offered a folder instead of a slot. Probes now use
   `drawerSlotPoint()`: half a cell height below the icon center (half a row from each icon). No runtime change.
+
+## Rev — "Your own order" says why it's off (user, 2026-12-05)
+User: "why can't i select 'your own order'". Nothing was stored in `drawer-layout-custom` (sorted before the Rev that
+backs it up), so the row was correctly insensitive, but it looked like every other row and gave no reason.
+- **Disabled look:** while "Your own order" is insensitive, its label and its drag-handle icon use the M3 disabled ink:
+  `rgba(230, 224, 233, 0.38)` on the dark menu, `rgba(29, 27, 32, 0.38)` on the light one
+  (`.andromeda-drawer-sort-menu.andromeda-taskbar-light`). Scope the rule to `.andromeda-drawer-sort-menu` with
+  `:insensitive`; other menus don't change. It doesn't react to hover (no hover fill; stock insensitive items are
+  already non-reactive, keep it so).
+- **Hint line:** under the label, a second line **"Drag apps to arrange them"**, shown only while the row is
+  insensitive (nothing stored and the layout is sorted), hidden otherwise. Same left edge as the label, 2 px gap
+  (inline style or CSS, never a JS margin), font-size 9pt, weight 400, color `#cac4d0` dark / `#49454f` light (full
+  readable on-surface-variant, *not* dimmed: the hint must be legible). It wraps (`WORD_CHAR`, no ellipsis) like the
+  label, so Large Text grows the row. Build it as a vertical `St.BoxLayout` (`orientation: VERTICAL`) holding the
+  existing `item.label` and the hint `St.Label`, put where the label was; `x_expand` stays on that box so the trailing
+  check stays at the end. `item.label_actor` stays the title label; the hint is announced by setting the item's
+  `accessible_name` to "Your own order, Drag apps to arrange them" while shown and back to "Your own order" otherwise.
+- `_syncGridMenuOrder()` drives both: it already runs on menu open and on `changed::drawer-layout-custom`, so the hint
+  disappears as soon as a hand arrangement is stored.
+- Nothing else changes: "Name, A to Z" row, check, Show recent apps, activation behavior.
+- Probe: extend `drawerSortByName` (or the step that opens the sort menu with an empty `drawer-layout-custom` in the
+  probe's own settings): with nothing stored and the layout sorted, the row is insensitive, the hint is visible with
+  that exact text, the label's color alpha is 0.38 (±0.01); after an own order is stored, the hint is hidden and the row
+  sensitive. Holds at s1, s1667, s2, lt.

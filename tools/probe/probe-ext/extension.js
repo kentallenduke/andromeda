@@ -26374,9 +26374,11 @@ async function taskbar(ext, check) {
         const unifiedContainer = (target, contentWidth = 248) => {
             const style = menuStyle(target.box);
             if (target.actor.has_style_class_name('andromeda-taskbar-app-menu')) {
-                // 36 Rev 3 fixes: the bar menu is 264 wide so its switch label fits.
-                const width = target.actor.has_style_class_name('andromeda-taskbar-bar-menu') ? 264 : 216;
-                return Math.abs(style.width - width) <= 1 && style.alpha === 0 &&
+                // 36 Rev 3 fixes: the bar menu is at least 264 wide; spec 108 Rev 2: wider when its longest
+                // label needs it (Large Text). App icon and phone menus stay 216.
+                const bar = target.actor.has_style_class_name('andromeda-taskbar-bar-menu');
+                const width = bar ? 264 : 216;
+                return (bar ? style.width >= width - 1 : Math.abs(style.width - width) <= 1) && style.alpha === 0 &&
                     style.padding.every(value => value === 0) && style.radius.every(value => value === 24) &&
                     target.box.get_theme_node().get_length('spacing') === 0;
             }
@@ -26634,13 +26636,14 @@ async function taskbar(ext, check) {
         const barPopup = barMenu._menu.actor;
         await until('bar menu mapped and faded in', () => barPopup.mapped && barPopup.opacity === 255 &&
             barPopup.scale_x === 1 && !barPopup.get_transition('scale-x') && barPopup.has_allocation());
-        check(`taskbar: bar menu is 264px with a 52px ${switchRows === 3 ? 'three' : 'two'}-row switch card`,
+        check(`taskbar: bar menu is at least 264px with a 52px ${switchRows === 3 ? 'three' : 'two'}-row switch card`,
             unifiedContainer(barMenu._menu) && switches.every(item => item.height === 52 * scale &&
+                Math.abs(item.width - barMenu._menu.box.width) <= 1 &&
                 menuStyle(item).margin.every(value => value === 0)) &&
             menuStyle(switches[0]).radius.join() === '24,24,4,4' &&
             (barMenu._side || menuStyle(switches[1]).radius.join() === '4,4,4,4') &&
             menuStyle(switches.at(-1)).radius.join() === '4,4,24,24',
-        {container: menuStyle(barMenu._menu.box), rows: switches.map(menuStyle), expectedWidth: 264});
+        {container: menuStyle(barMenu._menu.box), rows: switches.map(menuStyle), minWidth: 264});
         const popupBounds = allocatedBounds(barPopup);
         check('taskbar: bar menu anchors upward at pointer x',
             barPopup.arrowSide === St.Side.BOTTOM && popupBounds.bottom <= barBounds.y &&
@@ -38601,6 +38604,7 @@ async function drawerSortByName(ext, check) {
         const items = menu._getMenuItems();
         const row = label => items.find(item => item.label?.text === label);
         const custom = row('Your own order');
+        const hint = menu.sortItems.find(({item}) => item === custom)?.hint;
         const sort = row('Name, A to Z');
         const recent = row('Show recent apps');
         const separator = items.find(item => item instanceof PopupMenu.PopupSeparatorMenuItem);
@@ -38608,16 +38612,25 @@ async function drawerSortByName(ext, check) {
             row.get_accessible().ref_state_set().contains_state(Atk.StateType.CHECKED) === current;
         check('drawer sort: the two order rows precede the separator and recent apps',
             separator?.visible && items.length === 4 && [custom, sort, separator, recent].every((item, i) => item === items[i]));
+        const labelX = allocatedBounds(sort.label).x;
         check('drawer sort: leading icons are 20 px and label positions line up',
             [custom, sort, recent].every(row => row._andromedaIcon.icon_size === 20 &&
-                row.label.allocation.x1 === sort.label.allocation.x1));
+                Math.abs(allocatedBounds(row.label).x - labelX) <= 1));
         check('drawer sort: alphabetical order is checked and custom order is insensitive with nothing stored',
             checked(sort, true) && checked(custom, false) && sort.sensitive && !custom.sensitive);
+        check('drawer sort: the disabled custom order shows and announces the drag hint',
+            hint?.mapped && hint.text === 'Drag apps to arrange them' && custom.label_actor === custom.label &&
+            custom.accessible_name === 'Your own order, Drag apps to arrange them');
+        const alpha = custom.label.get_theme_node().get_foreground_color().alpha / 255;
+        check('drawer sort: the disabled custom order title uses 38% alpha', Math.abs(alpha - 0.38) <= 0.01, {alpha});
         for (const savedLayout of ['[]', '{']) {
             settings.set_string('drawer-layout-custom', savedLayout);
             check(`drawer sort: custom order is insensitive with ${savedLayout === '[]' ? 'an empty array' : 'invalid JSON'}`,
                 !custom.sensitive);
         }
+        settings.set_string('drawer-layout-custom', serialize(shuffled));
+        check('drawer sort: saving a custom order enables the row and hides the hint immediately',
+            custom.sensitive && hint && !hint.visible && custom.accessible_name === 'Your own order');
         settings.reset('drawer-layout-custom');
         await click(sort);
         await until('selecting the current alphabetical order just closes the menu', () =>
@@ -47241,11 +47254,16 @@ async function setupProbe(ext, check) {
             rows.some(actor => actor.text === "The login screen wasn't set up") &&
             rows.some(actor => actor.label === 'Try again') && dialog._result.installed.has('plymouth'));
     }
-    check('setup: Done is focused and the runtime is active', global.stage.key_focus?.label === 'Done' &&
+    const actions = dialog._footer.get_children().filter(actor => actor instanceof St.Button);
+    const [later, restart] = actions;
+    check('setup: Later is available and Restart now has focus while the runtime is active',
+        actions.length === 2 && later.label === 'Later' && restart.label === 'Restart now' &&
+        global.stage.key_focus === restart &&
         extension._features.has('taskbar') && extension._setupGate === gate);
-    await click(dialog, 'Done');
-    await until('Done closes and destroys the gate', () => !extension._setupGate && !gate._dialog);
-    check('setup: Done closes onto the running desktop', Main.modalCount < modalCount &&
+    await click(dialog, 'Restart now');
+    await until('Restart now closes and destroys the gate in a dry run', () => !extension._setupGate && !gate._dialog);
+    check('setup: a dry-run restart is logged and returns to the running desktop', Main.modalCount < modalCount &&
+        readShellLogSince(offset).includes('Andromeda setup: dry run, would reboot') &&
         extension._features.has('taskbar') && extension._runtimeEnabled);
     teardown();
     if ((GLib.getenv('ANDROMEDA_PRETEND') ?? '').split(',').includes('ubuntu')) {

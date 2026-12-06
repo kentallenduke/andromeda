@@ -519,7 +519,7 @@ class SetupDialog extends ModalDialog.ModalDialog {
         if (key === Clutter.KEY_Escape) {
             if (this._sheet) {
                 this._closeAccessibility();
-            } else if (this._page !== 'applying') {
+            } else if (this._page !== 'applying' && !this._restarting) {
                 this._cancelAuthentication();
                 this.close();
             }
@@ -589,6 +589,7 @@ class SetupDialog extends ModalDialog.ModalDialog {
 
     _showPage(page, direction = 0, devices = null) {
         this._clearPhonePairing();
+        this._restarting = false;
         if (page !== 'ready' && page !== 'applying') {
             if (this._auth === 'waiting')
                 this._cancelAuthentication();
@@ -1486,12 +1487,11 @@ class SetupDialog extends ModalDialog.ModalDialog {
     }
 
     _donePage() {
-        const {startFailed, installed, items, filesNote} = this._result;
+        const {startFailed, items, filesNote} = this._result;
         this._heading(this._body, startFailed ? "Andromeda couldn't turn on" : 'Andromeda is on');
-        let body = this._rerun ? 'Your changes are saved.' : startFailed ? 'Restart to finish setting up.'
-            : 'Everything is set up and running.';
-        if (!this._rerun && !startFailed && installed.size)
-            body += " Restart when you're ready to see the new login screen and boot animation.";
+        const body = this._rerun ? 'Your changes are saved.' : startFailed ? 'Restart to finish setting up.'
+            : 'Everything is set up. Restart your computer to finish, so the login screen, ' +
+                'boot animation and open apps all use Andromeda.';
         this._body.add_child(label(body, 'andromeda-setup-body'));
         if (items.length) {
             const group = column({style_class: 'andromeda-setup-rows'});
@@ -1511,15 +1511,25 @@ class SetupDialog extends ModalDialog.ModalDialog {
         if (this._rebootFailed)
             this._body.add_child(label("Your computer couldn't restart. Restart it from the power menu.",
                 'andromeda-setup-note andromeda-setup-note-bad'));
-        const done = ['Done', () => this.close()];
-        const restart = ['Restart now', button => {
+        if (this._rerun) {
+            this._actions(null, ['Done', () => this.close()]);
+        } else {
+            this._actions(null, ['Restart now', button => {
+                button.reactive = button.can_focus = false;
+                this._gate.reboot(this);
+            }], ['Later', () => {
+                this._cancelAuthentication();
+                this.close();
+            }]);
+        }
+    }
+
+    // A restart request can't be taken back from the card, so Later and Esc wait for the gate's answer:
+    // the card closes, or Done comes back with the failure note.
+    _lockRestart() {
+        this._restarting = true;
+        for (const button of this._footer.get_children())
             button.reactive = button.can_focus = false;
-            this._gate.reboot(this);
-        }];
-        if (startFailed)
-            this._actions(null, restart, done);
-        else
-            this._actions(null, done, this._rerun ? null : restart);
     }
 
     _failedPage() {

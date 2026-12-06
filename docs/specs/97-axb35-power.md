@@ -355,3 +355,23 @@ color, and the white glyph only comes back when the overlay stops.
 - `tools/qs-icon-motion-test.js`: a theme node whose foreground changes mid-play paints the new color on the
   next frame, and `style-changed` queues a repaint. `tools/run-unit-tests.sh && tools/lint.sh`.
 - Live: switch modes from the AXB35 menu (menu closes mid-morph): the glyph stays legible white on the bar.
+
+## Rev 6 (2026-12-05): the Balanced scale rocks harder (B)
+**User request:** the scale's side-to-side rocking when the mode goes into Balanced should be more aggressive.
+Mockup with A (current) / B / C side by side: https://claude.ai/artifact/CpGJ4BGi8CYdstQHVswSiA. **Chosen: B**
+(peak 14°, 5 swings). Only the lever rotation and the Balanced duration change; the pans' drop, the fades and the
+exit stay as in Rev 3. The Quick Settings tile and the top-bar icon share the definition, so both change.
+- `drawPowerProfile` Balanced lever `r` keyframes (entry clock, ms → degrees, pivot (8, 8.5) unchanged), every
+  segment after the first two `E.io` as now:
+  `[[0, 0], [380, 0], [450, -14], [550, 12], [650, -8], [750, 4.5], [850, -2], [940, 0]]`
+  (was `[[0, 0], [380, 0], [460, -7], [560, 6], [660, -3.5], [760, 1.5], [880, 0]]`).
+- `duration(to) = 160 + (to === 1 ? 940 : 640)`: Saver/Performance 800, Balanced **1100** (was 1040).
+- The reference `entry()` in `97-axb35-power-motion-mockups.html` gets the same keyframes, so it stays the reference.
+- At 14° the beam ends move about 1.7 px; the overlay already paints past the icon box (Rev 3 "Paint room"), and
+  the top bar must still not grow.
+### Checks
+- `tools/qs-icon-motion-test.js`: `power-mode` durations `[800, 1100, 800]`, the bar timeline 1100; the rest-frame
+  raster match and t = 0 = `rest(from)` still hold. Probe `axb35PowerLook`: `frame.ms === 1100`.
+  `tools/run-unit-tests.sh && tools/lint.sh`.
+- Live (owed logout check): switch into Balanced from the AXB35 menu and from Quick Settings; the scale tips
+  about twice as far and settles in one more swing.

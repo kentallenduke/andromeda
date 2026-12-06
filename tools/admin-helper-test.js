@@ -633,12 +633,10 @@ assert snapshot(paths.assets) == assets_before and snapshot(paths.live) == live_
     const strictPackage = await probe(7, {...ready, optionalSetupGrant: undefined}, customEntrypoint);
     assert(strictPackage.reason === updatePackage && !strictPackage.packageReason,
         'Setup requires the package update if a grant conflict would still fail setup');
-    for (const status of [missing, missingDropIn]) {
-        const incompletePackage = await probe(7, status, customEntrypoint);
-        assert(incompletePackage.reason === WIFI_DIRECT_PACKAGE_REQUIRED && !incompletePackage.manualInstall,
-            'An incomplete system package keeps the package instructions');
-        refusedGrant(incompletePackage, true, WIFI_DIRECT_PACKAGE_REQUIRED);
-    }
+    const incompletePackage = await probe(7, missing, customEntrypoint);
+    assert(incompletePackage.reason === WIFI_DIRECT_PACKAGE_REQUIRED && !incompletePackage.manualInstall,
+        'A missing system package helper keeps the package instructions');
+    refusedGrant(incompletePackage, true, WIFI_DIRECT_PACKAGE_REQUIRED);
     assert(await adminHelperUpdateNotice(root.get_path(), null, {query, policy}) === packageUpdate,
         'Package metadata takes precedence over a helper marker when reporting skew to a checkout');
     GLib.file_set_contents(policy, generated);
@@ -648,17 +646,53 @@ assert snapshot(paths.assets) == assets_before and snapshot(paths.live) == live_
     assert(!await adminHelperUpdateNotice(localExtension.get_path(), null, {query, policy}),
         'A packaged extension skips the checkout comparison');
     entries.set(extensionPaths, regular);
-    for (const status of [missing, missingDropIn]) {
-        const packaged = await wifiDirectStatus(localExtension.get_path(), null, {query, readStatus: async () => status});
-        assert(packaged.reason === fastTransfersRepair && packaged.packageReason === WIFI_DIRECT_PACKAGE_REQUIRED &&
-            !packaged.manualInstall, 'An incomplete package tells its own users to reinstall');
-        refusedGrant(packaged, true, fastTransfersRepair, localExtension.get_path());
+    const packagePath = localExtension.get_path();
+    const dropInPath = '/etc/NetworkManager/conf.d/50-andromeda-quickshare.conf';
+    const queryDropIn = file => {
+        assert(file.get_path() === dropInPath, 'Query the NetworkManager drop-in');
+        return query(file);
+    };
+    const packagedWifiStatus = (status, dropInQuery = queryDropIn) => wifiDirectStatus(packagePath, null, {
+        query, queryDropIn: dropInQuery, readStatus: async () => status,
+    });
+    const missingPackage = await packagedWifiStatus(missing);
+    assert(missingPackage.reason === fastTransfersRepair && missingPackage.packageReason === WIFI_DIRECT_PACKAGE_REQUIRED &&
+        !missingPackage.manualInstall && !missingPackage.dropInRestore, 'A missing packaged helper tells its users to reinstall');
+    refusedGrant(missingPackage, true, fastTransfersRepair, packagePath);
+    const restorablePackage = await packagedWifiStatus(missingDropIn);
+    assert(restorablePackage.packageReason === null && !restorablePackage.manualInstall &&
+        restorablePackage.dropInRestore && restorablePackage.reason === missingDropIn.reason,
+        'A current packaged helper can restore its missing drop-in');
+    assert(wifiDirectAccessArgv(packagePath, true, restorablePackage, accessOptions).join('|') ===
+        ['pkexec', customEntrypoint, 'wifi-direct-install', '--source', packagedExtension].join('|'),
+    'Allow restores the drop-in through the packaged helper');
+    for (const [label, info] of [['An edited drop-in', regular],
+        ['A dangling drop-in symlink', {...symlink, target: 'missing.conf'}]]) {
+        entries.set(dropInPath, info);
+        const blocked = await packagedWifiStatus(missingDropIn);
+        assert(blocked.reason === fastTransfersRepair && blocked.packageReason === WIFI_DIRECT_PACKAGE_REQUIRED &&
+            !blocked.manualInstall && !blocked.dropInRestore, `${label} keeps the reinstall result`);
+        refusedGrant(blocked, true, fastTransfersRepair, packagePath);
     }
+    entries.delete(dropInPath);
+    const unreadableDropIn = await packagedWifiStatus(missingDropIn, () => {
+        throw new GLib.Error(Gio.IOErrorEnum, Gio.IOErrorEnum.PERMISSION_DENIED, 'Access denied');
+    });
+    assert(unreadableDropIn.reason === fastTransfersRepair &&
+        unreadableDropIn.packageReason === WIFI_DIRECT_PACKAGE_REQUIRED &&
+        !unreadableDropIn.manualInstall && !unreadableDropIn.dropInRestore,
+    'A failed drop-in query keeps the reinstall result');
+    const incompleteCheckout = await wifiDirectStatus(checkout, null, {
+        query, queryDropIn, readStatus: async () => missingDropIn,
+    });
+    assert(incompleteCheckout.reason === WIFI_DIRECT_PACKAGE_REQUIRED &&
+        incompleteCheckout.packageReason === WIFI_DIRECT_PACKAGE_REQUIRED &&
+        !incompleteCheckout.manualInstall && !incompleteCheckout.dropInRestore,
+    'A checkout using the packaged helper still needs the system package to repair an absent drop-in');
+    refusedGrant(incompleteCheckout, true, WIFI_DIRECT_PACKAGE_REQUIRED);
     const oldIncompleteStatus = {...missingDropIn};
     delete oldIncompleteStatus.optionalSetupGrant;
-    const oldIncompletePackage = await wifiDirectStatus(localExtension.get_path(), null, {
-        query, readStatus: async () => oldIncompleteStatus,
-    });
+    const oldIncompletePackage = await packagedWifiStatus(oldIncompleteStatus);
     const busGet = Gio.bus_get;
     Gio.bus_get = () => { throw new Error('An incomplete older helper must not poll Polkit'); };
     try {
