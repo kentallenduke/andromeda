@@ -332,3 +332,10 @@ a version name, a git tag (Claude adds it after the merge; not part of this comm
   (the taskbar right-click menu grows to its longest label). The `Beta` pills stay.
 - Git tag `v1.0-beta5.0.2` on the stable commit that carries this change; GitHub release "Andromeda 1.0 Beta 5.0.2".
 - **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 5.0.2`.
+
+## *Rev 21* 1.0 Beta 5.0.3 (user request 2026-12-06)
+
+- **metadata.json:** `"version": 19`, `"version-name": "1.0 Beta 5.0.3"`: 93 Rev 8 (a successful install ends with
+  "Log out and log back in to enable Andromeda."). The `Beta` pills stay.
+- Git tag `v1.0-beta5.0.3` on the stable commit that carries this change; GitHub release "Andromeda 1.0 Beta 5.0.3".
+- **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 5.0.3`.
