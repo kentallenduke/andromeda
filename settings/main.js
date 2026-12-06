@@ -58,12 +58,17 @@ application.set_accels_for_action('app.quit', ['<Ctrl>q']);
 application.set_accels_for_action('window.close', ['<Ctrl>w']);
 application.set_accels_for_action('win.search', ['<Ctrl>f']);
 application.connect('activate', () => {
-    let window = application.active_window;
-    if (!window) {
-        Gtk.IconTheme.get_for_display(Gdk.Display.get_default()).add_search_path(`${path}/icons`);
-        const pages = new PreferencesPages({path, uuid: metadata.uuid, metadata, assistants: ASSISTANTS});
-        window = new SettingsWindow(application, settings, pages);
+    try {
+        let window = application.active_window;
+        if (!window) {
+            Gtk.IconTheme.get_for_display(Gdk.Display.get_default()).add_search_path(`${path}/icons`);
+            const pages = new PreferencesPages({path, uuid: metadata.uuid, metadata, assistants: ASSISTANTS});
+            window = new SettingsWindow(application, settings, pages);
+        }
+        window.present();
+    } catch (error) {
+        logError(error, 'Andromeda Settings');
+        System.exit(1);
     }
-    window.present();
 });
 System.exit(canRunAsync ? await application.runAsync([]) : application.run([]));

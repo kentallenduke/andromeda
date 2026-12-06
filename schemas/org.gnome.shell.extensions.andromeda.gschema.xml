@@ -485,6 +485,10 @@
       <summary>Notification dot on app icon</summary>
       <description>Show a dot on taskbar apps with notifications when Do Not Disturb and Focus are off.</description>
     </key>
+    <key name="taskbar-shortcut-numbers" type="b">
+      <default>true</default>
+      <summary>Show Super+number badges on pinned taskbar apps while Super is held</summary>
+    </key>
     <key name="taskbar-centered" type="b">
       <default>true</default>
       <summary>Center taskbar items</summary>
@@ -870,6 +874,19 @@
     <key name="dynamic-color-enabled" type="b">
       <default>true</default>
       <summary>Theme the shell and apps with Android-style colors from the wallpaper</summary>
+    </key>
+    <key name="dynamic-color-source" type="s">
+      <choices>
+        <choice value="wallpaper"/>
+        <choice value="custom"/>
+      </choices>
+      <default>'wallpaper'</default>
+      <summary>Theme colors come from the wallpaper or from dynamic-color-custom-hue</summary>
+    </key>
+    <key name="dynamic-color-custom-hue" type="i">
+      <range min="0" max="359"/>
+      <default>269</default>
+      <summary>HCT hue of the custom theme color</summary>
     </key>
     <key name="dynamic-color-style" type="s">
       <choices>

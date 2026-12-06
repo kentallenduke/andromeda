@@ -6093,7 +6093,7 @@ try {
         assert(gicon instanceof Gio.FileIcon && gicon.get_file().get_basename() === `${basename}.svg` &&
             svg.includes('viewBox="0 0 960 960"') && svg.includes('fill="#bebebe"'),
         `${basename} is a bundled, recolorable icon with the correct viewport`);
-        assert(name === 'settings' ? svg.includes('mask="url(#cut)"') : (svg.match(/<path\b/gu) ?? []).length === 1,
+        assert((svg.match(/<path\b/gu) ?? []).length === 1 && !svg.includes('mask'),
             `${basename} has the expected artwork structure`);
         assert(menuSource.includes(`this._icon('${basename}')`), `${basename} is used by the desktop menu`);
     }
@@ -8917,7 +8917,7 @@ try {
         const page = pages._createHomePage(settings);
         assert(page.title === 'Home screen' && page.name === 'home-screen' && page.icon_name === 'user-desktop-symbolic',
             'preferences exposes the named Home screen page and desktop icon');
-        assert(page.children.map(group => group.title).join() === 'Desktop,Appearance,Taskbar,Context menu',
+        assert(page.children.map(group => group.title).join() === 'Desktop,Appearance,Taskbar',
             'Home screen groups appear in the requested order');
         const rows = page.children.flatMap(group => group.children);
         const rowKeys = new Map([
@@ -8925,7 +8925,7 @@ try {
             ['Mounted drives', 'desktop-drives-enabled'],
             ['Add new apps to home screen', 'desktop-add-new-apps'],
             ['App icon backgrounds', 'app-icon-circles'], ['Icon labels', 'desktop-icon-labels'],
-            ['Always show Taskbar', 'taskbar-always-show'], ['Home settings toggles in the right-click menu', 'desktop-menu-enabled'],
+            ['Always show Taskbar', 'taskbar-always-show'],
         ]);
         for (const [title, key] of rowKeys) {
             const row = rows.find(value => value.title === title);
@@ -9021,9 +9021,9 @@ try {
         open.emit('clicked');
         assert(location.subtitle === expectedPath && open.label === 'Open' && bindings[0].uri === Gio.File.new_for_path(expectedPath).get_uri(),
             'the read-only desktop location uses the XDG path and opens it asynchronously');
-        for (const name of ['TopBar', 'Appearance', 'MagicPointer', 'Phone', 'Keyboard', 'Lock', 'HotCorners'])
+        for (const name of ['TopBar', 'Appearance', 'MagicPointer', 'Phone', 'Sounds', 'Keyboard', 'Lock', 'HotCorners'])
             pages[`_create${name}Page`] = () => new PrefNode({title: name});
-        assert(pages.createPreferencesPages(settings).map(value => value.title).join() === 'TopBar,Appearance,Home screen,MagicPointer,Phone,Keyboard,Lock,HotCorners',
+        assert(pages.createPreferencesPages(settings).map(value => value.title).join() === 'TopBar,Appearance,Home screen,MagicPointer,Phone,Sounds,Keyboard,Lock,HotCorners',
             'the Home screen page is registered in the window');
         assert(iconPaths.join() === `${root.get_path()}/icons`, 'preferences registers its icon search path');
         class PrefSearchNode extends PrefNode {

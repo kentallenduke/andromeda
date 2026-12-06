@@ -239,6 +239,16 @@
       "scaled": true,
       "secs": {"taskbarDots": 7}
     },
+    "taskbar-shortcut-numbers": {
+      "globs": ["features/taskbar.js", "features/dynamicColor.js", "lib/taskbarDots.js", "tools/taskbar-dots-test.js",
+        "schemas/org.gnome.shell.extensions.andromeda.gschema.xml"],
+      "css": ["andromeda-taskbar-number"],
+      "steps": ["taskbarShortcutNumbers"],
+      "modes": [],
+      "needs": [],
+      "scaled": true,
+      "secs": {"taskbarShortcutNumbers": 12}
+    },
     "taskbar-desk-pill": {
       "globs": ["features/taskbar.js", "features/deskLabel.js", "features/desks.js", "features/dynamicColor.js",
         "features/deskSwitcher.js", "features/panelMenuReveal.js",

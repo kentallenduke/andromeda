@@ -45,6 +45,14 @@ assert(settingsColor instanceof Gio.FileIcon && settingsColor.get_file().equal(u
     appIcon(settingsApp) === settingsColor, 'Andromeda Settings Shell.App and AppInfo share one stable FileIcon');
 assert(settingsSymbolic.get_file().equal(root.resolve_relative_path('icons/andromeda-settings-symbolic.svg')),
     'Andromeda Settings themed mode uses the bundled symbolic control panel');
+// Symbolic recoloring forces every rect/circle/path fill to the text color, mask contents included,
+// so a masked symbolic icon renders as a faded solid shape (the Home settings rows, 12-06). Clip paths are fine.
+const maskedSymbolic = [...root.resolve_relative_path('icons').enumerate_children('standard::name', 0, null)]
+    .map(info => info.get_name()).filter(name => name.endsWith('-symbolic.svg') && /<mask\b|\bmask=/.test(
+        new TextDecoder().decode(root.resolve_relative_path(`icons/${name}`).load_contents(null)[1])));
+if (maskedSymbolic.length)
+    cleanSettingsIconFixture();
+assert(!maskedSymbolic.length, `symbolic icons draw without a mask: ${maskedSymbolic.join(', ')}`);
 assert(appIcon(aboutApp, {symbolic: true}).get_file().equal(root.resolve_relative_path('icons/andromeda-about-symbolic.svg')) &&
     !userAboutFile.query_exists(null), 'the About symbolic icon uses the bundled file without creating a color icon');
 const aboutColor = appIcon(aboutInfo);
@@ -107,12 +115,12 @@ assert(settingsSvg === new TextDecoder().decode(bundledSettingsFile.load_content
 assert(new TextDecoder().decode(userAboutFile.load_contents(null)[1]) ===
     new TextDecoder().decode(bundledAboutFile.load_contents(null)[1]),
     'first About color lookup initializes the user file with the bundled bytes');
-assert((settingsSvg.match(/<rect\b/gu) ?? []).length === 1 && (settingsSvg.match(/<path\b/gu) ?? []).length === 1 &&
+assert((settingsSvg.match(/<rect\b/gu) ?? []).length === 0 && (settingsSvg.match(/<path\b/gu) ?? []).length === 1 &&
     (settingsSvg.match(/<linearGradient\b/gu) ?? []).length === 1 && (settingsSvg.match(/<circle\b/gu) ?? []).length === 2 &&
     (settingsSvg.match(/<ellipse\b/gu) ?? []).length === 1 &&
-    settingsSvg.includes('viewBox="0 0 108 108"') && settingsSvg.includes('rx="25"') && !settingsSvg.includes('<use') &&
-    ['#5B6CFF', '#8E5BF5', '#C9D4FF', '#2C3796'].every(color => settingsSvg.includes(color)) && settingsSvg.length < 4000,
-'the Settings SVG is a gradient tile with an orbit gear and moon');
+    settingsSvg.includes('viewBox="0 0 108 108"') && !settingsSvg.includes('<use') &&
+    ['#3A48D6', '#6534C8', '#C9D4FF'].every(color => settingsSvg.includes(color)) && settingsSvg.length < 4000,
+'the Settings SVG is a bare gradient orbit gear and moon, no tile');
 
 {
     const read = path => new TextDecoder().decode(root.resolve_relative_path(path).load_contents(null)[1]);
@@ -1430,15 +1438,22 @@ await flush();
 assert(lookups > previousLookups && fresh._glyphResult.mask !== finalMask, 'last view frees cached masks and resolutions');
 fresh.destroy();
 await flush();
-// The Settings tile is centered and unclipped; at 84/108 it leaves >10% of the center disc bare, so it stays a plate icon.
+// The bare Settings orbit gear is centered and unclipped (librsvg's layer box is loose around the rotated orbit,
+// so measure painted pixels); it leaves the plate's center disc mostly bare, so it stays a plate icon.
 {
-    const handle = Rsvg.Handle.new_from_data(new TextEncoder().encode(settingsSvg));
-    const viewport = new Rsvg.Rectangle({x: 0, y: 0, width: 108, height: 108});
-    const [ok, box] = handle.get_geometry_for_layer('#artwork', viewport);
-    assert(ok && box.width >= 80 && box.height >= 80 && box.x >= 0 && box.y >= 0 &&
-        box.x + box.width <= 108 && box.y + box.height <= 108 &&
-        Math.abs(box.x + box.width / 2 - 54) < 0.01 && Math.abs(box.y + box.height / 2 - 54) < 0.01,
-    'Settings artwork is centered, at least 80/108 wide and tall, and stays inside the canvas');
+    const pixbuf = Rsvg.Handle.new_from_data(new TextEncoder().encode(settingsSvg)).get_pixbuf();
+    const pixels = pixbuf.get_pixels(), stride = pixbuf.get_rowstride();
+    let [left, right, top, bottom] = [108, -1, 108, -1];
+    for (let y = 0; y < 108; y++) {
+        for (let x = 0; x < 108; x++) {
+            if (!pixels[y * stride + x * 4 + 3])
+                continue;
+            [left, right, top, bottom] = [Math.min(left, x), Math.max(right, x), Math.min(top, y), Math.max(bottom, y)];
+        }
+    }
+    assert(pixbuf.get_width() === 108 && left > 0 && top > 0 && right < 107 && bottom < 107 && right - left >= 80 &&
+        Math.abs((left + right) / 2 - 53.5) <= 1 && Math.abs((top + bottom) / 2 - 53.5) <= 1,
+    'Settings artwork is centered, at least 80/108 wide, and stays inside the canvas');
 }
 // Color classification and the shared view's live Settings artwork in both schemes.
 for (const size of [48, 96]) {

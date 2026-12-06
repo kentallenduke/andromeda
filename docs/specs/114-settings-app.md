@@ -113,8 +113,10 @@ whenever its contents differ (existing `ensureDesktopEntry` behavior), so update
   `app.activate()` (launches it, or raises its window if running); if not found (entry not written yet),
   `Gio.Subprocess.new(['gjs', '-m', `${extension.path}/settings/main.js`], Gio.SubprocessFlags.NONE)`.
 - `extension.openPreferences()` reaches `Main.extensionManager.openExtensionPrefs`, so every existing caller
-  (deep links set the keys first) opens the app with no other change. Extensions, Extension Manager and
-  `gnome-extensions prefs` call the Shell's `OpenExtensionPrefs` D-Bus method, which calls the same function.
+  (deep links set the keys first) opens the app with no other change. Extensions and Extension Manager call the
+  Shell's `OpenExtensionPrefs` D-Bus method (`org.gnome.Shell`, `/org/gnome/Shell`), which calls the same function.
+  `gnome-extensions prefs` instead calls the standalone `org.gnome.Shell.Extensions` service
+  (`/org/gnome/Shell/Extensions`), which runs `prefs.js`; its hand-off below opens the app (Rev 2).
 - `disable()`: put the original back.
 - Flash test result (GNOME 51, headless nested): app first frame 155 ms after the D-Bus call, no prefs process.
 
@@ -167,3 +169,63 @@ whenever its contents differ (existing `ensureDesktopEntry` behavior), so update
   was created meanwhile, then close it. Add `settings/`, `prefs.js`, `lib/prefsWindow.js`,
   `features/settingsApp.js`, `lib/textMatch.js` to `tools/probe/coverage.json` / `probe_plan.py`'s prefs paths.
 - Lint: add `settings` to `tools/lint.sh`'s default paths.
+
+## Rev 2 (12-06): review fixes
+
+Codex review of the merged code found four gaps. All four ship in Beta 7.0.1.
+
+1. **prefs.js waits for the app before dropping its window.** Today `show()` destroys the window as soon as the
+   spawn succeeds, so a `settings/main.js` that fails during start-up leaves the user with nothing.
+   - Keep the `Gio.Subprocess` from step 1 (flags `NONE`).
+   - `window.show` and `window.present` both become own properties pointing to one `hold()` function. Its first call
+     starts the wait below; later calls (the service re-presenting its dialog) do nothing. The window stays hidden
+     (never shown) until the outcome is known.
+   - Rev 2b (review 1 + stock service check): the first build waited 3 s with the service's dialog tracked (GNOME
+     51's standalone service rejects every `OpenExtensionPrefs` call while it tracks one) and asked the bus after an
+     exit (closing the app within 3 s popped up the legacy window). Releasing the service early and keeping the
+     window is not possible: the service runs a plain `GLib.MainLoop` (no default `Gio.Application` to hold) and
+     quits 2 s after its last hold is released. So the decision comes as soon as the app registers. Final rules:
+   - At the first `hold()`: start `subprocess.wait_async` (with a `Gio.Cancellable`),
+     `Gio.bus_watch_name(Gio.BusType.SESSION, 'org.gnome.Andromeda.Settings', Gio.BusNameWatcherFlags.NONE,
+     appeared, null)` and a 3000 ms `GLib.timeout_add`.
+   - Outcome, at the first of:
+     - the name appears (the app loaded its modules and registered, typically 200-500 ms; fires at once when the app
+       already runs): success;
+     - the subprocess exits before that: success when `get_if_exited()` and `get_exit_status() === 0`, any other
+       exit is a failure (module load errors exit 1);
+     - 3000 ms pass: failure; `subprocess.force_exit()` first, so a late app can't open next to the fallback.
+     At the outcome: unwatch the name, cancel the wait, remove the timeout (whichever are still pending). Later
+     signals do nothing.
+   - Success: `window.emit('close-request')` then `Gtk.Window.prototype.destroy.call(window)` (as today).
+   - Accepted gap: an exception in the app's `activate` handler after registration is not caught here (the Shell
+     override path has the same gap); `tools/settings-app-test.js` covers building the window.
+   - `settings/main.js`: the `activate` handler body runs in `try`; on an exception `logError(error, 'Andromeda
+     Settings')` and `System.exit(1)`, so a window that can't be built doesn't leave a silent windowless exit 0.
+   - The "Open Andromeda Settings" button keeps its behavior (launch again, close).
+2. **Settings search: Enter opens the selected result.** Connect `Gtk.SearchEntry::activate` in
+   `settings/window.js` `_buildSidebar`. If the entry's trimmed text differs from the text the last `_refreshSearch`
+   used (store it as `this._searchedText` there; `search-changed` fires 150 ms after typing), call `_refreshSearch()`
+   first. Then if the results stack is visible and `this._results.get_selected_row()` is a row, call
+   `this._navigateTo(row._destination)`. No results: do nothing.
+3. **Shell override restores only its own wrapper.** `features/settingsApp.js` `disable()` puts the original back
+   only while `Main.extensionManager.openExtensionPrefs === this._override`; otherwise it leaves the manager alone
+   (our override already falls through to the original once `_override` is cleared).
+4. **Probe covers the Shell D-Bus endpoint.** `settingsAppHandoff` gains a third `runHandoff('Shell D-Bus', ...)`
+   calling `OpenExtensionPrefs` on bus name `org.gnome.Shell`, path `/org/gnome/Shell`, interface
+   `org.gnome.Shell.Extensions`, args `('andromeda@kent', '', {})`, timeout 5000 ms, between the existing `Shell`
+   and `Extensions D-Bus` runs. The existing standalone-service run stays (it covers `prefs.js` and the CLI).
+   Rev 2b: `runHandoff` keeps its stock-window watcher connected for 1000 ms after the Settings windows close, then
+   asserts no stock window appeared.
+
+Tests: `tools/settings-handoff-test.js` adds a case where another wrapper replaced `openExtensionPrefs` after
+enable: disable leaves it in place and our function then calls the original. `tools/settings-app-test.js` adds:
+type a query, emit `activate` on the search entry (GTK 4.24 emits `search-changed` at once for a text set from code,
+so don't assert it is still pending), assert the page and row of the first
+result are shown and search mode is off. A new `tools/prefs-handoff-test.js` (plain gjs, fakes for the window, a
+subprocess-like object and the name watch; extract `fillPreferencesWindow`'s hand-off through a small pure helper in
+`lib/prefsHandoff.js` if that is simpler) covers: name appears → close-request + destroyed, never presented, wait cancelled and timeout removed; child
+exits 0 before the name → destroyed; child exits 1 before the name → legacy filled and presented in the same window;
+3000 ms without the name → `force_exit` then legacy; a second `present()` during the wait does nothing; a late
+exit, name or timeout after the outcome does nothing. Register it in
+`tools/run-unit-tests.sh`.
+

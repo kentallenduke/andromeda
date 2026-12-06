@@ -600,16 +600,18 @@ const regressions = {
     },
     engineStatus() {
         class Widget {
-            constructor(properties) { Object.assign(this, properties); }
-            add_suffix(button) { this.retry = button; }
+            constructor(properties) { this.children = []; this.suffixes = []; Object.assign(this, properties); }
+            append(child) { this.children.push(child); }
+            add_suffix(child) { this.suffixes.push(child); this.retry = child; }
             connect(_signal, callback) { this.click = callback; }
         }
         const retryCalls = [], sent = [];
-        let status;
+        let status, enabled = true, onEnabledChanged;
         const Proxy = class {
             constructor(_bus, _name, _path, callback) { callback(this); }
             get_cached_property() { return {deep_unpack: () => status}; }
             connect(_signal, refresh) { this.refresh = refresh; return 1; }
+            disconnect() {}
             RetryRemote() {
                 retryCalls.push(status[0]);
                 feature._prepare();
@@ -617,27 +619,51 @@ const regressions = {
         };
         const buildPrefs = new Function('Adw', 'Gtk', 'Gio', 'RamblerStatusProxy', 'RAMBLER_BUS_NAME', 'RAMBLER_OBJECT_PATH',
             `${plain('prefsPages.js')}\nreturn PreferencesPages;`);
-        const Prefs = buildPrefs({ActionRow: Widget}, {Button: Widget, Align: {}},
-            {Cancellable: Gio.Cancellable, DBus: {}}, Proxy);
+        const Prefs = buildPrefs({ActionRow: Widget},
+            {Box: Widget, Button: Widget, Image: Widget, Label: Widget, Switch: Widget,
+                Align: {CENTER: 'center'}, Orientation: {HORIZONTAL: 'horizontal'}},
+            {Cancellable: Gio.Cancellable, DBus: {}, SettingsBindFlags: {DEFAULT: 0}}, Proxy);
         const prefs = new Prefs({});
         const buildFeature = new Function('St', 'GObject', 'Clutter', 'GLib', 'modelStatus', 'console',
             `${plain('features/rambler.js')}\nreturn RamblerFeature;`);
         const Feature = buildFeature({Widget: class {}}, {registerClass: actor => actor}, {}, GLib, modelStatus, {warn() {}});
-        const settings = {get_boolean: () => true, connect: () => 1};
+        const settings = {
+            get_boolean: () => enabled,
+            bind: (key, widget, prop) => { widget.boundKey = key; widget.boundProp = prop; },
+            connect: (_signal, callback) => { onEnabledChanged = callback; return 1; },
+            disconnect() {},
+        };
         const feature = new Feature({}, settings);
         feature._session = {event() {}};
         feature._helper = {send(command) { sent.push(command); return true; }};
         prefs._switch = prefs._shortcut = () => ({});
-        prefs._group = (title, rows, description) => ({title, description, row: rows.at(-1)});
+        prefs._group = (title, rows, description) => ({title, description, enabledRow: rows[0], row: rows.at(-1)});
         for (const [event, title] of [
             [{event: 'progress', stage: 'engine', value: 0.25}, 'Installing speech engine…'],
             [{event: 'progress', stage: 'model', value: 0.43}, 'Downloading speech model 43%'],
-            [{event: 'ready'}, 'Ready'],
         ]) {
             status = modelStatus(event);
-            const {row} = prefs._createDictationGroup(settings);
-            check(row.title === title && !row.retry.visible, `${title} is shown without Retry`);
+            const {enabledRow, row} = prefs._createDictationGroup(settings);
+            const [ready] = enabledRow.suffixes;
+            check(row.visible && row.title === title && !row.retry.visible && !ready.visible,
+                `${title} is shown in the status row without Retry or Ready badge`);
         }
+        status = modelStatus({event: 'ready'});
+        const {enabledRow, row: readyStatus} = prefs._createDictationGroup(settings);
+        const [readyBadge, toggle] = enabledRow.suffixes;
+        const [readyIcon, readyLabel] = readyBadge.children;
+        check(enabledRow.title === 'Use Dictation' &&
+            enabledRow.subtitle === 'Hold the shortcut to speak into the focused field' &&
+            enabledRow.activatable_widget === toggle && toggle.boundKey === 'rambler-enabled' &&
+            readyBadge.orientation === 'horizontal' && readyBadge.spacing === 6 && readyBadge.valign === 'center' &&
+            readyBadge.visible && readyIcon.icon_name === 'object-select-symbolic' && readyIcon.pixel_size === 16 &&
+            readyIcon.css_classes.join() === 'success' && readyLabel.label === 'Ready' &&
+            readyLabel.css_classes.join() === 'caption,dim-label' && !readyStatus.visible && !readyStatus.retry.visible,
+        'ready state hides the status row and shows the Ready checkmark badge before the switch');
+        enabled = false;
+        onEnabledChanged();
+        check(!readyBadge.visible && !readyStatus.visible, 'turning Dictation off hides both the Ready badge and status row');
+        enabled = true;
         for (const [code, title] of [['engine-install-failed', "Couldn't install the speech engine."],
             ['download-failed', "Couldn't download the speech model."], ['no-network', 'No internet connection.']]) {
             status = modelStatus({event: 'error', code});
@@ -654,7 +680,8 @@ const regressions = {
             check(group.title === 'Dictation' &&
                 group.description === 'Experimental. Speech is turned into text on this device.',
             'Dictation is labeled Experimental');
-            check(group.row.title === title && group.row.retry.visible, `${code} must show its status and Retry`);
+            check(group.row.visible && group.row.title === title && group.row.retry.visible &&
+                !group.enabledRow.suffixes[0].visible, `${code} must show its status and Retry`);
             group.row.retry.click();
         }
         check(retryCalls.join() === 'engine-install-failed,download-failed,no-network' &&

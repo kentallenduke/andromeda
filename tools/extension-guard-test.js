@@ -378,7 +378,7 @@ async function settle() {
     equal(notifications[0].actions, [], 'Unconditional D has no action');
     equal(notifications[1].actions.map(action => action.label), ['Open Settings'], 'Conditional D has one action');
     notifications[1].actions[0].callback();
-    equal(settings.values['prefs-initial-page'], 'appearance/system-tray', 'Open the actual System tray row');
+    equal(settings.values['prefs-initial-page'], 'top-bar/system-tray', 'Open the actual System tray row');
     equal(settings.values['prefs-initial-search'], '', 'Clear an earlier preferences search');
     assert(prefsOpened() === 1 && sources.length === 1, 'Preferences opened and only one source created');
 
@@ -436,14 +436,14 @@ async function settle() {
     for (const notice of [turnOff, remove]) {
         settings.set_string('prefs-initial-search', 'prior search');
         notice.actions[0].callback();
-        equal(settings.values['prefs-initial-page'], 'lock-login/uninstall-andromeda', 'Open the Uninstall row');
+        equal(settings.values['prefs-initial-page'], 'about/uninstall-andromeda', 'Open the Uninstall row');
         equal(settings.values['prefs-initial-search'], '', 'Clear the previous settings search');
     }
     equal([prefsOpened(), shell.writes, manager.disables, service.uninstalls], [2, [], [], []],
         'The actions open preferences without starting Uninstall');
     const entry = SETTINGS_INDEX.find(row => row.id === 'uninstall-andromeda');
     equal([entry.page, entry.title, entry.subtitle, entry.keywords, entry.key, entry.kind],
-        ['lock-login', 'Uninstall Andromeda', 'Restore stock GNOME and remove this extension',
+        ['about', 'Uninstall Andromeda', 'Restore stock GNOME and remove this extension',
             ['remove', 'turn off', 'disable', 'stock gnome'], null, 'action'], 'Index the preferences row by its title');
 
     assert(disable(ANDROMEDA) === false, 'Refuse another self-disable');
@@ -1176,7 +1176,8 @@ async function settle() {
         add_suffix(child) { this.add(child); }
         add_controller() {}
         add_css_class() {}
-        connect() {}
+        connect(signal, callback) { (this.handlers ??= {})[signal] = callback; }
+        get_root() { return window; }
     }
     const Adw = {SwitchRow, AlertDialog, PreferencesPage: Widget, PreferencesGroup: Widget, ActionRow: Widget,
         ResponseAppearance: {DESTRUCTIVE: 'destructive'}, Toast: class {
@@ -1192,11 +1193,13 @@ async function settle() {
     const authorize = (action, request, options) => checkPolkitAction(action, request, {...options, bus: authority});
     const Pages = new Function('Adw', 'Gtk', 'Gio', 'Config', 'GalaxyView', 'checkPolkitAction', 'DEVELOPER_MODE_ACTION',
         'ALLOWED_EXTENSIONS', 'DEVELOPER_MODE_KEY', 'UpdatesPreferences', 'PublishPreferences', 'createClockPicker',
-        `${source('prefsPages.js')}\nreturn PreferencesPages;`)(Adw, Gtk, Gio,
+        'resetAndromedaSettings', `${source('prefsPages.js')}\nreturn PreferencesPages;`)(Adw, Gtk, Gio,
         {PACKAGE_VERSION: '51'}, Widget, authorize, DEVELOPER_MODE_ACTION, ALLOWED_EXTENSIONS, DEVELOPER_MODE,
         class { group = new Widget({title: 'Updates'}); },
         class { group = new Widget({title: 'Publish update', visible: false}); },
-        () => ({faces: new Widget(), chips: new Widget(), tone: new Widget(), destroy() {}}));
+        () => ({faces: new Widget(), chips: new Widget(), tone: new Widget(), destroy() {}}),
+        target => resets.push(target));
+    const resets = [];
     const pages = new Pages({metadata: {version: 1}});
     pages._settings = settings;
     pages._switch = (_settings, _key, title) => new Widget({title});
@@ -1205,10 +1208,13 @@ async function settle() {
     pages._createStartupGroup = () => new Widget({title: 'Startup'});
     const about = pages._createAboutPage();
     const lock = pages._createLockPage(settings);
-    equal(about.children.map(({title}) => title), ['', 'Updates', 'Details', 'Developer', 'Publish update'],
-        'About puts Updates above Details and Publish update below Developer');
-    equal(lock.children.at(-1).children[0].title, 'Uninstall Andromeda', 'Uninstall is the last Lock & Login group');
-    const [row] = about.children.at(-2).children;
+    equal(about.children.map(({title}) => title),
+        ['', 'Updates', 'Details', 'Developer', 'Publish update', 'Reset and uninstall'],
+        'About puts Updates above Details, Publish update below Developer and Reset and uninstall last');
+    equal(about.children.at(-1).children.map(({title}) => title),
+        ['Run setup again', 'Reset all settings', 'Uninstall Andromeda'], 'Uninstall is the last About row');
+    equal(lock.children.at(-1).title, 'Startup', 'Lock & Login no longer ends with Uninstall');
+    const [row] = about.children.at(-3).children;
     row.active = true;
     assert(!settings.get_boolean(DEVELOPER_MODE) && !authority.checks.length, 'Switch opens a warning before authentication');
     equal([dialogs[0].default_response, dialogs[0].close_response, dialogs[0].appearance],
@@ -1255,6 +1261,31 @@ async function settle() {
     equal(window.signals.length, 0, 'The canceled request disconnects the window close handler');
     const entry = SETTINGS_INDEX.find(item => item.id === 'developer-mode');
     assert(entry?.page === 'about' && entry.kind === 'action', 'Drawer search opens the row in About');
+
+    const resetGroup = about.children.at(-1);
+    const [, resetRow, uninstallRow] = resetGroup.children;
+    const [resetButton] = resetRow.children;
+    const [uninstallButton] = uninstallRow.children;
+    equal([resetButton.label, resetButton.css_classes, resetRow.activatable_widget === resetButton],
+        ['Reset…', ['destructive-action'], true], 'Reset all settings has a destructive Reset… button');
+    resetButton.handlers.clicked();
+    const resetDialog = dialogs.at(-1);
+    equal([resetDialog.heading, resetDialog.default_response, resetDialog.close_response, resetDialog.appearance],
+        ['Reset all settings?', 'cancel', 'cancel', ['reset', 'destructive']], 'Reset asks first, Cancel is default');
+    resetDialog.respond(resetDialog, 'cancel');
+    equal([resets.length, toasts.length], [0, 1], 'Cancel resets nothing');
+    resetDialog.respond(resetDialog, 'reset');
+    assert(resets.length === 1 && resets[0] === settings && toasts.at(-1) === 'Settings reset',
+        'Reset resets the Andromeda settings once and shows a toast');
+
+    pages._aboutUpdates.pending = 'check';
+    uninstallButton.handlers.clicked();
+    const uninstallDialog = dialogs.at(-1);
+    equal(uninstallDialog.heading, 'Uninstall Andromeda?', 'Uninstall asks first');
+    await uninstallDialog.respond(uninstallDialog, 'uninstall');
+    assert(dialogs.at(-1).heading === 'Wait for the update to finish' && resetGroup.sensitive !== false &&
+        pages._aboutUpdates.group.sensitive !== false && !pages._uninstalling,
+    'Uninstall waits while an update action runs on the About page');
 }
 
 print('PASS: Extension guard, notifications, developer authorization, policy handling and preferences confirmation');

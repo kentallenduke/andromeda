@@ -333,15 +333,18 @@ const colorFile = root.resolve_relative_path('features/dynamicColor.js');
 const colorModules = [...moduleGraph(colorFile)].filter(path => path.includes(materialPath));
 assert(colorModules.length === 27 && !colorModules.some(path => path.endsWith('/index.js')),
     `dynamic color must load 27 Material modules through direct imports, got ${colorModules.length}`);
-assert(![...moduleGraph(root.resolve_relative_path('prefs.js'))].some(path => path.includes(materialPath)),
-    'preferences must not load the Material color library');
+const prefsColorModules = [...moduleGraph(root.resolve_relative_path('prefs.js'))]
+    .filter(path => path.includes(materialPath)).map(path => path.split(materialPath)[1]);
+assert(prefsColorModules.sort().join() === ['hct/cam16.js', 'hct/hct.js', 'hct/hct_solver.js', 'hct/viewing_conditions.js',
+    'utils/color_utils.js', 'utils/math_utils.js', 'utils/string_utils.js'].join(),
+'the hue slider loads only HCT and its color utilities in preferences');
 for (const [, names, path] of read('features/dynamicColor.js')
     .matchAll(/import \{([^}]+)\} from '([^']*material-color-utilities[^']+)'/gu)) {
     const imported = await import(colorFile.get_parent().resolve_relative_path(path).get_uri());
     for (const name of names.split(',').map(value => value.trim()))
         assert(name in imported, `direct Material import must export ${name}`);
 }
-print('Material imports: PASS (27 modules, exports resolve, preferences load none)');
+print('Material imports: PASS (27 shell modules, exports resolve, preferences load only HCT and color utilities)');
 
 // Pause actual _apply/_applyShell file reads, change inputs, then resolve them.
 const colorSource = read('features/dynamicColor.js');
@@ -350,6 +353,8 @@ const shellIconThemeSource = read('lib/shellIconTheme.js').replace(/^import[^;]+
 const iconThemeReloadSource = appColorSource.slice(
     appColorSource.indexOf('export class IconThemeReload'), appColorSource.indexOf('export async function removeReloadIconTheme'));
 const colorHelpers = colorSource.slice(colorSource.indexOf('const RUNTIME_DIR'), colorSource.indexOf('// GNOME 47'));
+const customSeedSource = colorSource.slice(colorSource.indexOf('export function customSeed'),
+    colorSource.indexOf('export function buildScheme')).replace('export ', '');
 const colorQueues = colorSource.slice(colorSource.indexOf('let appReachWrites'), colorSource.indexOf('const seedCache'));
 const generatorFiles = new Function(colorHelpers.slice(colorHelpers.indexOf('const GENERATOR_FILES'),
     colorHelpers.indexOf('function generatorIdentity')) + '\nreturn GENERATOR_FILES;')();
@@ -412,6 +417,7 @@ function colorFixture(holdWrites = false) {
         'dynamic-color-style': 'standard', 'dynamic-color-contrast': 'standard',
         'dynamic-color-apps-style': undefined, 'dynamic-color-shell-style': undefined,
         'dynamic-color-light-overview': false, 'app-window-shape': false,
+        'dynamic-color-source': 'wallpaper', 'dynamic-color-custom-hue': 269,
         'color-scheme': 'default', 'gtk-theme': 'Adwaita', 'icon-theme': 'MoreWaita',
         'picture-uri': wallpaper.get_uri(), 'picture-uri-dark': darkWallpaper.get_uri(),
         'picture-options': undefined, 'primary-color': undefined}));
@@ -440,7 +446,7 @@ function colorFixture(holdWrites = false) {
         const keys = new Set([...entries.keys(), ...defaults.keys()]);
         const get = key => entries.get(key) ?? defaults.get(key);
         const valueOf = value => ({deep_unpack: () => value});
-        return signals({get_boolean: get, get_string: get, get_value: key => valueOf(get(key) ?? null),
+        return signals({get_boolean: get, get_string: get, get_int: get, get_value: key => valueOf(get(key) ?? null),
             get_user_value: key => entries.has(key) ? valueOf(entries.get(key)) : null,
             set_string(key, value) {
                 assert(keys.has(key), `unknown setting ${key}`);
@@ -451,6 +457,7 @@ function colorFixture(holdWrites = false) {
                     this.emit(`changed::${key}`);
                 return true;
             },
+            set_int(key, value) { return this.set_string(key, value); },
             reset(key) {
                 assert(keys.has(key), `unknown setting ${key}`);
                 const previous = get(key);
@@ -532,7 +539,7 @@ function colorFixture(holdWrites = false) {
             stats.quantizations++;
             return file.equal(darkWallpaper) ? 2 : 1;
         },
-        knownScheme: (style, contrast) => style === 'standard' && contrast === 'standard', GOOGLE_BLUE: 0xff1b6ef3,
+        knownScheme: (style, contrast) => style === 'standard' && contrast === 'standard', GOOGLE_BLUE: 0xff1b6ef3, Hct,
         readGreeterTheme: () => ({shellTheme: main.greeterTheme}),
         LiveGreeterExport: class { disable() {} },
         St: {Theme, ThemeContext: {get_for_stage: () => ctx}, Settings: {get: () => system}},
@@ -565,7 +572,7 @@ function colorFixture(holdWrites = false) {
         shellStyleBindings + 'setDynamicShell(true);\n' +
         colorQueues +
         'const seedCache = new Map();\n' +
-        colorHelpers + colorSource.slice(colorSource.indexOf('export class DynamicColorFeature'))
+        colorHelpers + customSeedSource + colorSource.slice(colorSource.indexOf('export class DynamicColorFeature'))
             .replace('export class DynamicColorFeature', 'class DynamicColorFeature') +
         '\nreturn {Feature: DynamicColorFeature, isLightShell, generatorIdentity, seedCache, colorIdle: () => colorWrites.pending};')(...Object.values(deps));
     const apps = [];
@@ -954,6 +961,63 @@ await warmSeed.whenIdle();
 warmSeed.disable();
 await warmSeed.whenIdle();
 
+{
+    const custom = colorFixture();
+    custom.ctx.disconnectObject(custom.feature);
+    const feature = custom.newFeature();
+    let finishExtraction;
+    feature._extractSeed = () => new Promise(resolve => { finishExtraction = resolve; });
+    const exports = [];
+    feature._exportGreeterPalette = async (_dark, _light, inputs) => exports.push(inputs.seed);
+    let applies = 0;
+    feature._scheduleApply = () => applies++;
+    feature.enable();
+    await new Promise(resolve => GLib.idle_add(GLib.PRIORITY_LOW, () => {
+        resolve();
+        return GLib.SOURCE_REMOVE;
+    }));
+    const startupApplies = applies;
+    custom.settings.set_string('dynamic-color-source', 'custom');
+    custom.settings.set_int('dynamic-color-custom-hue', 140);
+    assert(applies === startupApplies + 2 && feature._seed === null,
+        'source and hue changes each queue an apply during extraction');
+    await publishColor(custom, feature);
+    const wanted = Hct.from(140, 48, 50).toInt();
+    const {inputs} = custom.apps.at(-1);
+    assert(inputs.seed === wanted && inputs.wallpaperKey.endsWith('|custom:140') &&
+        feature._installedSet.data.seed === wanted && exports.at(-1) === wanted,
+    'the custom hue reaches the shell, apps and greeter export before wallpaper extraction completes');
+
+    const wallpaperIdentity = identitySync(custom.wallpaper);
+    finishExtraction({seed: 1, wallpaper: [[custom.wallpaper.get_uri(), wallpaperIdentity]]});
+    await feature.whenIdle();
+    await publishColor(custom, feature);
+    await feature.whenIdle();
+    delete feature._extractSeed;
+    const prepare = feature._prepareShell(custom.apps.at(-1).inputs, false, new Gio.Cancellable());
+    await until(() => custom.requests.length === 3);
+    custom.requests[2].resolve();
+    await prepare;
+    await feature.whenIdle();
+    const dark = feature._preparedSets.get('dark');
+    assert(dark.data.seed === wanted && fileText(dark.shell).includes(`|custom:140",${wanted},`) &&
+        dark.data.wallpaper[0][0] === custom.darkWallpaper.get_uri(),
+    'the opposite variant keeps the custom seed and caches it under its own wallpaper identity');
+
+    custom.seedCache.clear();
+    const quantizations = custom.stats.quantizations;
+    const sampled = await feature._extractSeed(custom.wallpaper.get_uri(), new Gio.Cancellable());
+    assert(sampled.seed === 1 && custom.stats.quantizations === quantizations + 1,
+        'wallpaper extraction ignores the saved custom seed');
+    custom.settings.set_string('dynamic-color-source', 'wallpaper');
+    await publishColor(custom, feature);
+    assert(custom.apps.at(-1).inputs.wallpaperKey === wallpaperIdentity &&
+        feature._installedSet.data.seed === 1 && exports.at(-1) === 1 && custom.stats.quantizations === quantizations + 1,
+    'returning to wallpaper uses the seed already extracted in custom mode');
+    feature.disable();
+    await feature.whenIdle();
+}
+
 const runtime = colorFixture();
 const unmanaged = runtime.runtime.get_child('unmanaged.css');
 const orphan = runtime.runtime.get_child(`dynamic-color-shell-light-${'a'.repeat(64)}.css`);
@@ -1252,7 +1316,7 @@ const accessibleGreeter = greeter.newFeature();
 accessibleGreeter.enable();
 assert(greeter.ctx.get_theme() === greeterStock && !accessibleGreeter.greeterThemePending,
     'GDM high-contrast startup uses the stock sheet and releases the greeter cover gate');
-print('dynamic color: PASS (live stylesheets, high contrast, warm seeds, generator identity, runtime pruning, atomic publication, GDM)');
+print('dynamic color: PASS (live stylesheets, high contrast, custom and warm seeds, generator identity, runtime pruning, atomic publication, GDM)');
 
 for (const wmClass of ['brave-origin', 'brave-browser', 'brave-abcdef-Default', 'google-chrome',
     'chromium-browser', 'microsoft-edge', 'vivaldi-stable', 'Chrome', 'msedge', 'opera', 'thorium', 'cromite'])
@@ -1866,6 +1930,8 @@ try {
     const iconScheme = new SchemeTonalSpot(Hct.fromInt(0xff327f0e), false, 0, '2025', 'phone');
     const iconsMatch = (style = null) => appIcons.every(({file, stock, tinted}) =>
         reachRead(file) === (style && tinted ? tintAppColorSvg(stock, style, iconScheme) : stock));
+    // Settings is never tinted and has no palette colors, so its stale copy is just different bytes.
+    const staleIcon = (stock, style) => tintAppColorSvg(stock, style, iconScheme) ?? `${stock}<!-- stale -->`;
     const probeSource = read('tools/probe/probe-ext/extension.js').split('async function appThemingReach(')[1];
     const readerFailures = [];
     const readers = new Function('Gio', 'GLib', 'global', 'state', 'check',
@@ -1963,7 +2029,7 @@ try {
     for (const {file, stock, tinted} of appIcons) {
         const reloads = feature.reloads.length;
         const before = searchPathMtime();
-        readers.write(file, tinted ? stock : tintAppColorSvg(stock, 'vivid', iconScheme));
+        readers.write(file, tinted ? stock : staleIcon(stock, 'vivid'));
         await applyAgain();
         assert(searchPathMtime() > before && iconsMatch('vivid') && JSON.stringify(feature.reloads.at(-1)) === '[false,true]' &&
             feature.reloads.length === reloads + 1 && iconRescans === reloads,
@@ -2016,7 +2082,7 @@ try {
         'teardown removes the marker-only orphan and its empty directory without a manifest');
     assert(!removing.reloads.length, 'icon-only teardown requests no settings round trip');
     for (const {file, stock} of appIcons)
-        readers.write(file, tintAppColorSvg(stock, 'neutral', iconScheme));
+        readers.write(file, staleIcon(stock, 'neutral'));
     removing._queueApply();
     await removing.whenIdle();
     assert(iconsMatch() && JSON.stringify(removing.reloads) === '[[false,true]]',
@@ -2032,8 +2098,7 @@ try {
         reload.values.set('icon-theme', 'MoreWaita');
         reload.settingWrites.length = 0;
         for (const {file, stock} of appIcons) {
-            const contents = scenario === 'absent' ? null : scenario === 'unchanged' ? stock :
-                tintAppColorSvg(stock, 'vivid', iconScheme);
+            const contents = scenario === 'absent' ? null : scenario === 'unchanged' ? stock : staleIcon(stock, 'vivid');
             readers.write(file, contents);
         }
         const identities = scenario === 'unchanged' ? appIcons.map(({file}) => identitySync(file)) : null;

@@ -1,7 +1,10 @@
 // No display, Shell or D-Bus: gjs -m tools/taskbar-dots-test.js
+import Gio from 'gi://Gio';
+
 import {countsForTaskbarDot, notificationSourceAppId, rememberTaskbarNotificationRemoval, taskbarDotGeometry,
     taskbarDotShown, taskbarNotificationArrived, taskbarNotificationCounts,
-    taskbarNotificationGlowAllowed, taskbarPhoneGlowAllowed} from '../lib/taskbarDots.js';
+    taskbarNotificationGlowAllowed, taskbarNumberGeometry, taskbarPhoneGlowAllowed,
+    taskbarShortcutNumbers} from '../lib/taskbarDots.js';
 
 function assert(value, message) {
     if (!value)
@@ -115,3 +118,134 @@ for (const [scale, diameter, ring, x, y] of [[1, 12, 1, 31, 5], [2, 24, 2, 62, 1
 assert(taskbarDotGeometry(36, 48, 48, 1).diameter === 11, 'A 36 px icon has an 11 px dot');
 assert(taskbarDotGeometry(16, 32, 32, 1).ring === 1, 'The outline is at least one logical pixel');
 console.log('Taskbar notification dots: filtering, identity, counts, visibility, geometry and app/phone glow PASS');
+
+{
+    const button = (id, inOverflow = false, visible = true) => ({id, inOverflow, visible});
+    const [a, b, d, unpinned] = ['a', 'b', 'd', 'unpinned'].map(id => button(id));
+    const hidden = button('b', false, false);
+    const duplicate = button('b');
+    const overflow = button('a', true);
+    const buttons = [overflow, a, hidden, b, duplicate, d, unpinned];
+    const bindings = Array.from({length: 9}, (_, i) => [`<Super>${i + 1}`]);
+    const numbers = taskbarShortcutNumbers(['a', 'b', 'c', 'd'], buttons, bindings);
+    assert(numbers.get(a) === 1 && numbers.get(b) === 2 && numbers.get(d) === 4 && numbers.size === 3,
+        'Preserve stock favorite indices through gaps and badge only the first visible non-overflow button per app');
+    const c = button('c');
+    const overflowC = button('c', true);
+    assert(!taskbarShortcutNumbers(['a', 'b', 'c'], [a, b, overflowC], bindings).has(overflowC),
+        'A favorite with only an overflow button gets no badge');
+    assert(taskbarShortcutNumbers(['a', 'b', 'c'], [a, b, c], bindings).get(c) === 3,
+        'The default binding gives favorite three its badge');
+    for (const rebound of [['<Control>3'], [], ['<Super>3', '<Control>3'], ['<Super><Shift>3']]) {
+        const changed = taskbarShortcutNumbers(['a', 'b', 'c'], [a, b, c],
+            [bindings[0], ['<mOd4>2'], rebound, ...bindings.slice(3)]);
+        assert(changed.get(b) === 2 && !changed.has(c) && changed.size === 2,
+            `Match Mod4 case-insensitively and skip the changed binding ${JSON.stringify(rebound)}`);
+    }
+    const all = Array.from({length: 11}, (_, i) => button(String(i)));
+    const firstNine = taskbarShortcutNumbers(all.map(item => item.id), all, bindings);
+    assert(firstNine.size === 9 && all.slice(0, 9).every((item, i) => firstNine.get(item) === i + 1),
+        'Only the first nine favorites have shortcut numbers');
+}
+
+for (const [shape, scale, x, y] of [['circle', 1, 28, 29], ['circle', 2, 56, 57],
+    ['square', 1, 30, 31], ['square', 2, 60, 62]]) {
+    const width = 18 * scale, height = 17 * scale;
+    const badge = taskbarNumberGeometry(40, 48, 48, scale, shape, width, height);
+    assert(badge.x === x && badge.y === y, `Scale ${scale}, ${shape}: place the badge at the lower right`);
+    const dot = taskbarDotGeometry(40, 48, 48, scale, shape);
+    assert(dot.y + dot.diameter <= badge.y, `Scale ${scale}, ${shape}: leave room for the notification dot`);
+    const clamped = taskbarNumberGeometry(40, 24, 28, scale, shape, width + 0.5, height + 0.5);
+    assert(clamped.x === 24 * scale - width - 1 && clamped.y === 28 * scale - height - 1,
+        `Scale ${scale}, ${shape}: clamp both axes to whole pixels inside the button`);
+}
+
+{
+    // Exercise the feature's signal handlers without loading Shell or waiting on a real timer.
+    const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
+    const source = new TextDecoder().decode(root.resolve_relative_path('features/taskbar.js').load_contents(null)[1]);
+    const methods = ['_superModifierDown', '_shortcutSuperChanged', '_shortcutNumbersAllowed', '_shortcutGrabBegan',
+        '_hideShortcutNumbers', '_setShortcutNumbersShown'].map(name =>
+        source.match(new RegExp(`^    ${name}\\([\\s\\S]*?^    }`, 'm'))[0]).join(',\n');
+    const hold = source.match(/^const SHORTCUT_NUMBER_HOLD = \d+;/m)[0];
+    const ModifierType = {MOD4_MASK: 1 << 6, SUPER_MASK: 1 << 26, SHIFT_MASK: 1};
+    const {MOD4_MASK, SUPER_MASK, SHIFT_MASK} = ModifierType;
+    let modifiers = 0, time = 0, timer = null, nextId = 0;
+    const clock = {
+        PRIORITY_DEFAULT: 0, SOURCE_REMOVE: false,
+        timeout_add(_priority, delay, callback) {
+            assert(!timer, 'A Super press starts at most one timeout');
+            timer = {at: time + delay, callback, id: ++nextId};
+            return timer.id;
+        },
+        source_remove(id) {
+            assert(timer?.id === id, 'Remove the pending Super timeout');
+            timer = null;
+        },
+    };
+    const ActionMode = {NORMAL: 1 << 1, OVERVIEW: 1 << 2, POPUP: 1 << 8};
+    const main = {sessionMode: {hasOverview: true}, actionMode: ActionMode.NORMAL};
+    const feature = new Function('GLib', 'Clutter', 'Shell', 'global', 'Main', `${hold} return {${methods}};`)(
+        clock, {ModifierType}, {ActionMode}, {get_pointer: () => [0, 0, modifiers]}, main);
+    let syncs = 0;
+    Object.assign(feature, {_shortcutSuperDown: false, _shortcutNumbersCancelled: false, _shortcutNumberTimeout: 0,
+        _shortcutNumbersShown: false, _settings: {get_boolean: () => true}, interactive: true,
+        syncVisibility() {}, _syncShortcutNumbers() { syncs++; }});
+    const change = mask => {
+        modifiers = mask;
+        feature._shortcutSuperChanged();
+    };
+    const advance = ms => {
+        time += ms;
+        if (timer && time >= timer.at) {
+            const {callback} = timer;
+            timer = null;
+            assert(callback() === clock.SOURCE_REMOVE, 'The Super timeout runs once');
+        }
+    };
+
+    change(MOD4_MASK);
+    advance(200);
+    change(MOD4_MASK | SHIFT_MASK);
+    advance(299);
+    assert(!feature._shortcutNumbersShown && syncs === 0, 'Shift leaves the original 500 ms delay intact');
+    advance(1);
+    assert(feature._shortcutNumbersShown && syncs === 1, 'Holding Super for 500 ms shows and syncs the badges');
+    change(MOD4_MASK);
+    assert(feature._shortcutNumbersShown && syncs === 1, 'Releasing Shift while Super stays down does not resync');
+    feature._shortcutGrabBegan();
+    advance(500);
+    assert(!feature._shortcutNumbersShown && syncs === 2, 'A window grab hides shown badges for the rest of the press');
+    change(0);
+
+    change(SUPER_MASK);
+    advance(499);
+    change(0);
+    advance(500);
+    assert(!feature._shortcutNumbersShown && !feature._shortcutNumberTimeout && syncs === 2,
+        'Releasing Super before 500 ms prevents the badges from appearing');
+
+    change(SUPER_MASK);
+    feature._shortcutGrabBegan();
+    change(SUPER_MASK | SHIFT_MASK);
+    advance(500);
+    assert(!feature._shortcutNumbersShown && syncs === 2, 'A window grab also cancels a pending reveal');
+    change(0);
+    change(SUPER_MASK);
+    advance(500);
+    assert(feature._shortcutNumbersShown && syncs === 3, 'A fresh Super press clears the grab cancellation');
+    change(0);
+    assert(!feature._shortcutNumbersShown && syncs === 4, 'Releasing Super hides the badges immediately');
+
+    main.actionMode = ActionMode.POPUP;
+    change(SUPER_MASK);
+    advance(500);
+    assert(!feature._shortcutNumbersShown && syncs === 4, 'An open menu (POPUP action mode) shows no badges');
+    change(0);
+    main.actionMode = ActionMode.OVERVIEW;
+    change(SUPER_MASK);
+    advance(500);
+    assert(feature._shortcutNumbersShown && syncs === 5, 'The overview shows the badges like the desktop');
+    change(0);
+}
+console.log('Taskbar shortcut numbers: numbering, geometry and Super edges PASS');

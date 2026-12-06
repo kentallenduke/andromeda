@@ -1390,7 +1390,12 @@ try {
     settings.set_boolean('desks-enabled', false);
     assert(!switcher.sensitive, 'the row is disabled with desks off');
     switcher.emit('destroy');
-    const group = rows.find(item => item.title === 'Sounds');
+    assert(!rows.some(item => item.title === 'Sounds'), 'Sounds moved off Top Bar');
+    const soundsPage = pages._createSoundsPage(settings);
+    assert(soundsPage.name === 'sounds' && soundsPage.title === 'Sounds' &&
+        soundsPage.icon_name === 'audio-volume-high-symbolic' && soundsPage.rows.length === 1 &&
+        soundsPage.rows[0].title === '', 'Sounds is its own page with one untitled group');
+    const group = soundsPage.rows[0];
     const expected = [
         ['notification-sounds-enabled', 'Notification sounds', 'Including sounds apps choose'],
         ['dialog-sounds-enabled', 'Alert sounds', 'Prompts, permission requests and apps not responding'],

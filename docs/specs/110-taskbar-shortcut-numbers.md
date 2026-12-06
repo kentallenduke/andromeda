@@ -40,10 +40,10 @@ Precedent (public sources):
 - **Rebound shortcuts:** badge N shows only while `switch-to-application-N` holds exactly `<Super>N` (compare
   after replacing `<Mod4>` with `<Super>`; ignore case). If the user changed or cleared it, badge N doesn't
   show. Read `org.gnome.shell.keybindings` (read-only) and resync on `changed`.
-- **Auto-hide taskbar** (`taskbar-always-show` false): while the badges show, the bar is revealed (the same
+- **Auto-hide taskbar** (`taskbar-always-show` false): while the badges show and that bar has at least one badge, the bar is revealed (the same
   "forced" path as an open menu). After Super is released, the bar follows its normal hide rules again.
 - **Not shown:** on a monitor in fullscreen (the bar is hidden there), when `Main.sessionMode.hasOverview` is
-  false (same rule as stock), on lock and login screens (no taskbar), and while `taskbar-shortcut-numbers` is
+  false or `Main.actionMode` is neither `NORMAL` nor `OVERVIEW` (an open menu or dialog; same rules as stock), on lock and login screens (no taskbar), and while `taskbar-shortcut-numbers` is
   false.
 
 ## 2. Look
@@ -53,9 +53,9 @@ Precedent (public sources):
   `taskbarDotGeometry()` (`round(0.325 × APP_ICON_SIZE)` = 13 dp for the circle shape; the diagonal formula for
   other `app-icon-shape` values). Clamp it inside the button as `place()` does. Round to whole physical px.
 - **Size:** from the label's preferred size, never a constant, so Large Text grows it. CSS:
-  `.andromeda-taskbar-number { min-width: 12px; padding: 0 3px; border-width: 2px; border-radius: 7px;
-  font-size: 10px; font-weight: bold; text-align: center; }`. At scale 1 with default text that comes to about
-  18 × 17 dp.
+  `.andromeda-taskbar-number { min-width: 8px; padding: 0 3px; border-width: 2px; border-radius: 7px;
+  font-size: 7.5pt; font-weight: bold; text-align: center; }`. At scale 1 with default text that comes to about
+  18 × 17 dp (St's `min-width` is the content box; pt, not px, so Large Text grows the digit).
 - **Colors** (`features/dynamicColor.js`, next to the launcher glyph rule): background `c.onSurfaceVariant` (the
   launcher glyph color), text and border `taskbarSurface` (the bar's own fill, so the ring separates the badge
   from the icon). Static fallback in `stylesheet.css`: dark `background-color: #c9c7e3; color: #1f2034;
@@ -66,6 +66,8 @@ Precedent (public sources):
 - It stays above the plate and icon like the dot (`set_child_above_sibling` after IconPlate's async children),
   bounces with the icon (add it to the actors moved in the bounce at `features/taskbar.js` ~1135 and ~1190), and
   never overlaps the dot.
+- **Side taskbar** (`taskbar-position` left or right): same bottom-right placement as on the bottom bar, as the
+  dot keeps top right there. Badges follow the bar's order (top to bottom).
 
 ## 3. Implementation
 
@@ -79,7 +81,8 @@ Precedent (public sources):
 - **State lives in the taskbar feature** (`this._shortcutNumbersShown`). When it changes, every bar updates its
   buttons and calls `syncVisibility()`; add `this.feature._shortcutNumbersShown` to `forced` in
   `syncVisibility()`.
-- **Badge actor:** one `St.Label` per `TaskbarAppButton`, created in `_init` next to the notification dot,
+- **Badge actor:** one `St.Label` per `TaskbarAppButton`, inside a `Clutter.FixedLayout` layer added to the
+  icon plate (the plate's BinLayout squeezes a fixed-position child to the plate edge), created in `_init` next to the notification dot,
   `visible: false`, `opacity: 0`, `accessible_role: Atk.Role.REDUNDANT_OBJECT`,
   `Shell.util_set_hidden_from_pick(badge, true)`. Set its text only when showing. Don't create one for overflow
   buttons. No `accessible-description` (St 51 has none).

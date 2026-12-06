@@ -15,6 +15,7 @@
 <stop offset="1" stop-color="#FFD54F" stop-opacity="0"/>
 </radialGradient>
 </defs>
+<g transform="translate(54 55) scale(1.13) translate(-54 -55)">
 <path fill="url(#shade)" d="M40 74V68Q40 64 36 61C28 55 24 51 24 44A30 30 0 0 1 84 44C84 51 80 55 72 61Q68 64 68 68V74Z"/>
 <path fill="url(#gloss)" d="M40 74V68Q40 64 36 61C28 55 24 51 24 44A30 30 0 0 1 84 44C84 51 80 55 72 61Q68 64 68 68V74Z"/>
 <circle cx="54" cy="44" r="22" fill="url(#glow)"/>
@@ -23,4 +24,5 @@
 <path d="M36 40A19 19 0 0 1 48 27" stroke="#9DD2FF" stroke-width="6" stroke-linecap="round" fill="none" opacity=".85"/>
 <rect x="38" y="78" width="32" height="8" rx="4" fill="#9DD2FF" opacity=".85"/>
 <rect x="44" y="89" width="20" height="7" rx="3.5" fill="#2C3796"/>
+</g>
 </svg>

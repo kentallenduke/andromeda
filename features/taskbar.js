@@ -49,7 +49,8 @@ import {sessionExit} from '../lib/sessionExit.js';
 import {hasOnlyHiddenPlayerWindows, isHiddenPlayerWindow, WindowParentWatch} from '../lib/hiddenWindows.js';
 import {spring} from '../lib/spring.js';
 import {notificationSourceAppId, rememberTaskbarNotificationRemoval, taskbarDotGeometry, taskbarDotShown, taskbarNotificationArrived,
-    taskbarNotificationCounts, taskbarNotificationGlowAllowed, taskbarPhoneGlowAllowed} from '../lib/taskbarDots.js';
+    taskbarNotificationCounts, taskbarNotificationGlowAllowed, taskbarNumberGeometry, taskbarPhoneGlowAllowed,
+    taskbarShortcutNumbers} from '../lib/taskbarDots.js';
 import {BAR_HEIGHT, TASKBAR_START_INSET, barRestingRect, edgeHitZones, taskbarEdge} from '../lib/taskbarGeometry.js';
 import {draw as drawPillIcon, MOTIONS as PILL_ICON_MOTIONS} from '../lib/taskbarIconMotion.js';
 import {OVERFLOW_MINI_SIZE, overflowFrame, overflowPositions, overflowLayout} from '../lib/taskbarOverflow.js';
@@ -88,6 +89,8 @@ const APP_ICON_SIZE = 40;
 const APP_BUTTON_SIZE = 48;
 const APP_INDICATOR_OFFSET = 2;
 const APP_BOUNCE_OFFSET = 4;
+const SHORTCUT_NUMBER_HOLD = 500;
+const SHORTCUT_NUMBER_FADE = 150;
 const NOTIFICATION_DOT_DURATION = 300;
 const NOTIFICATION_GLOW_IN = 250;
 const NOTIFICATION_GLOW_HOLD = 350;
@@ -831,12 +834,50 @@ class TaskbarAppButton extends St.Button {
         const dot = this._notificationDot = new St.Widget({style_class: 'andromeda-taskbar-notification-dot',
             visible: false, scale_x: 0, scale_y: 0, accessible_role: Atk.Role.REDUNDANT_OBJECT,
             pivot_point: new Graphene.Point({x: 0.5, y: 0.5})});
+        const badge = this._shortcutNumber = inOverflow ? null : new St.Label({
+            style_class: 'andromeda-taskbar-number', visible: false, opacity: 0,
+            accessible_role: Atk.Role.REDUNDANT_OBJECT,
+            offscreen_redirect: Clutter.OffscreenRedirect.AUTOMATIC_FOR_OPACITY});
         const settings = bar.feature._settings;
         this._syncIconShape(settings.get_boolean('app-icon-circles'), settings.get_string('app-icon-shape'));
         Shell.util_set_hidden_from_pick(dot, true);
         this._iconPlate.add_child(dot);
+        if (badge) {
+            badge.add_accessible_state(Atk.StateType.HORIZONTAL);
+            // The plate's BinLayout clamps a fixed-position child to the plate and squeezes it; a FixedLayout
+            // layer gives the label its preferred size where it hangs past the plate edge.
+            const layer = this._shortcutNumberLayer = new St.Widget({layout_manager: new Clutter.FixedLayout(),
+                accessible_role: Atk.Role.REDUNDANT_OBJECT});
+            layer.add_accessible_state(Atk.StateType.HORIZONTAL);
+            Shell.util_set_hidden_from_pick(layer, true);
+            Shell.util_set_hidden_from_pick(badge, true);
+            layer.add_child(badge);
+            this._iconPlate.add_child(layer);
+            let positionId = 0;
+            const queuePosition = () => {
+                if (!badge.visible || positionId)
+                    return;
+                // Style and resource scale can change during stage layout.
+                positionId = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+                    positionId = 0;
+                    this._positionShortcutNumber();
+                    return GLib.SOURCE_REMOVE;
+                });
+            };
+            badge.connectObject('style-changed', queuePosition, GObject.ConnectFlags.AFTER, this);
+            // ClutterText drops measurements from its last paint before this runs.
+            badge.clutter_text.connectObject('resource-scale-changed', queuePosition, GObject.ConnectFlags.AFTER, this);
+            badge.connect('destroy', () => {
+                if (positionId)
+                    GLib.source_remove(positionId);
+            });
+        }
         // IconPlate adds themed glyphs and raster artwork asynchronously.
-        this._iconPlate.connectObject('child-added', plate => plate.set_child_above_sibling(dot, null), this);
+        this._iconPlate.connectObject('child-added', plate => {
+            plate.set_child_above_sibling(dot, null);
+            if (badge)
+                plate.set_child_above_sibling(this._shortcutNumberLayer, null);
+        }, this);
         dot.connectObject('destroy', () => dot.remove_all_transitions(), dot);
         const content = new St.Widget({layout_manager: new Clutter.BinLayout(),
             x_expand: !window, y_expand: true});
@@ -946,6 +987,7 @@ class TaskbarAppButton extends St.Button {
     _syncIconShape(enabled, shape) {
         if (!enabled)
             shape = 'circle';
+        this._shortcutNumberShape = shape;
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         const {diameter, ring, x, y} = taskbarDotGeometry(APP_ICON_SIZE, APP_BUTTON_SIZE, APP_BUTTON_SIZE, scale, shape);
         const plateInset = Math.floor((APP_BUTTON_SIZE - APP_ICON_SIZE) * scale / 2);
@@ -958,6 +1000,55 @@ class TaskbarAppButton extends St.Button {
         this._iconShadow.visible = enabled && (shape === 'circle' || shape === 'square');
         this._iconShadowEffect.setRadius(squareRadius ?? APP_ICON_SIZE / 2);
         this._notificationGlow._shadowEffect.setRadius(squareRadius ?? 'capsule');
+        this._positionShortcutNumber();
+    }
+
+    _positionShortcutNumber() {
+        const badge = this._shortcutNumber;
+        if (!badge || !badge.visible)
+            return;
+        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const [, width] = badge.get_preferred_width(-1);
+        const [, height] = badge.get_preferred_height(Math.ceil(width));
+        const {x, y} = taskbarNumberGeometry(APP_ICON_SIZE, APP_BUTTON_SIZE, APP_BUTTON_SIZE, scale,
+            this._shortcutNumberShape, Math.ceil(width), Math.ceil(height));
+        const plateInset = Math.floor((APP_BUTTON_SIZE - APP_ICON_SIZE) * scale / 2);
+        badge.set_position(x - plateInset, y - plateInset);
+    }
+
+    syncShortcutNumber(number) {
+        const badge = this._shortcutNumber;
+        if (!number) {
+            if (badge.visible) {
+                badge.remove_transition('opacity');
+                badge.opacity = 0;
+                badge.hide();
+            }
+            return;
+        }
+        const text = String(number);
+        if (badge.text !== text) {
+            badge.text = text;
+            if (badge.visible)
+                this._positionShortcutNumber();
+        }
+        const settings = St.Settings.get();
+        const animate = settings.enable_animations && settings.reducedMotion !== St.ReducedMotion.REDUCE;
+        if (badge.visible) {
+            if (!animate) {
+                badge.remove_transition('opacity');
+                badge.opacity = 255;
+            }
+            return;
+        }
+        badge.ensure_style();
+        badge.show();
+        this._positionShortcutNumber();
+        badge.save_easing_state();
+        badge.set_easing_duration(animate ? SHORTCUT_NUMBER_FADE : 0);
+        badge.set_easing_mode(Clutter.AnimationMode.EASE_OUT_QUAD);
+        badge.opacity = 255;
+        badge.restore_easing_state();
     }
 
     setApp(app) {
@@ -1132,8 +1223,11 @@ class TaskbarAppButton extends St.Button {
         this._stopBounce();
         const offset = APP_INDICATOR_OFFSET * St.ThemeContext.get_for_stage(global.stage).scale_factor;
         if (this._side) {
-            for (const actor of [this._icon, this._plateLayer, this._iconShadow, this._notificationDot, this._notificationGlow])
-                actor.translation_x = 0;
+            for (const actor of [this._icon, this._plateLayer, this._iconShadow, this._notificationDot, this._notificationGlow,
+                this._shortcutNumber]) {
+                if (actor)
+                    actor.translation_x = 0;
+            }
             this._indicator.translation_x = this._bar._edgeName === 'left' ? -offset : offset;
             this._indicator.height = -1;
             return;
@@ -1142,6 +1236,8 @@ class TaskbarAppButton extends St.Button {
         this._plateLayer.translation_y = 0;
         this._iconShadow.translation_y = 0;
         this._notificationDot.translation_y = 0;
+        if (this._shortcutNumber)
+            this._shortcutNumber.translation_y = 0;
         this._notificationGlow.translation_y = 0;
         this._indicator.translation_y = offset;
         if (this._window) {
@@ -1187,8 +1283,11 @@ class TaskbarAppButton extends St.Button {
             const width = phaseOne ? fromWidth + (peakWidth - fromWidth) * progress
                 : peakWidth + (toWidth - peakWidth) * progress;
             if (this._side) {
-                for (const actor of [this._icon, this._plateLayer, this._iconShadow, this._notificationDot, this._notificationGlow])
-                    actor.translation_x = translation;
+                for (const actor of [this._icon, this._plateLayer, this._iconShadow, this._notificationDot, this._notificationGlow,
+                    this._shortcutNumber]) {
+                    if (actor)
+                        actor.translation_x = translation;
+                }
                 this._indicator.translation_x = indicatorOffset + translation;
                 this._indicator.height = width;
                 return;
@@ -1197,6 +1296,8 @@ class TaskbarAppButton extends St.Button {
             this._plateLayer.translation_y = translation;
             this._iconShadow.translation_y = translation;
             this._notificationDot.translation_y = translation;
+            if (this._shortcutNumber)
+                this._shortcutNumber.translation_y = translation;
             this._notificationGlow.translation_y = translation;
             this._indicator.translation_y = indicatorOffset + translation;
             if (this._window)
@@ -2820,6 +2921,7 @@ class Taskbar extends St.Widget {
         // Clutter's union of two empty state sets is NULL; children-changed during
         // destruction then breaks AT-SPI. A toolbar's orientation persists hidden.
         this._edgeName = taskbarEdge(feature._settings);
+        this._shortcutNumberCount = 0;
         this._side = this._edgeName !== 'bottom';
         this._length = this._side ? 'height' : 'width';
         this._rowTranslation = this._side ? 'translation_y' : 'translation_x';
@@ -3138,6 +3240,8 @@ class Taskbar extends St.Widget {
                 this._launcherMotion.stop();
                 this._phoneMotion.stop();
                 this._stopPhoneAlert();
+                if (feature._shortcutNumbersShown)
+                    this.syncShortcutNumbers();
             }
         };
         St.Settings.get().connectObject('notify::enable-animations', syncAnimation,
@@ -4058,6 +4162,8 @@ class Taskbar extends St.Widget {
             }
             this._heldSqueeze = null;
         }
+        if (this.feature._shortcutNumbersShown)
+            this.syncShortcutNumbers();
         this.feature.queueIconGeometry();
         return motion;
     }
@@ -4502,7 +4608,7 @@ class Taskbar extends St.Widget {
         const focus = global.stage.key_focus;
         // The drawer keeps the bars shown until its sheet finishes closing.
         const drawerRevealsBars = (this.feature._drawer()?.launcherMonitor ?? -1) >= 0;
-        const forced = Main.overview.visible || Main.overview.visibleTarget ||
+        const forced = this._shortcutNumberCount > 0 || Main.overview.visible || Main.overview.visibleTarget ||
             this.feature._launcherExpanded || drawerRevealsBars || this.feature._drawerTracking() ||
             (this.feature._extension._features.get('phone')?.panelOpen &&
                 this.feature._extension._features.get('phone')._panel.button === this.phone) ||
@@ -4612,6 +4718,23 @@ class Taskbar extends St.Widget {
         yield* this.buttons.values();
         yield* this._windowButtons.values();
         yield* this._overflowButtons.values();
+    }
+
+    syncShortcutNumbers() {
+        const buttons = this.row.get_children().flatMap(slot => {
+            const button = slot._titleFadeButton ?? slot.child;
+            if (!(button instanceof TaskbarAppButton))
+                return [];
+            return [{button, id: currentApp(button.app).get_id(), inOverflow: button._inOverflow,
+                visible: button.visible && slot.visible && !button._titleHiding && !button._removing}];
+        });
+        const numbers = this.feature._shortcutNumbersShown && !this._monitor.inFullscreen
+            ? taskbarShortcutNumbers(this.feature._favorites.getFavorites().map(app => app.get_id()), buttons,
+                Array.from({length: 9}, (_, i) => this.feature._shortcutNumberBindings.get_strv(`switch-to-application-${i + 1}`)))
+            : new Map();
+        this._shortcutNumberCount = numbers.size;
+        for (const entry of buttons)
+            entry.button.syncShortcutNumber(numbers.get(entry));
     }
 
     _stopNotificationGlows() {
@@ -4750,6 +4873,7 @@ class Taskbar extends St.Widget {
                 this.buttons.delete(id);
                 this._removingButtons.set(id, button);
                 button._removing = true;
+                button.syncShortcutNumber();
                 button.reactive = false;
                 button.can_focus = false;
                 this.feature.hideTooltip(button);
@@ -5693,6 +5817,7 @@ export class TaskbarFeature {
         Main.layoutManager.addTopChrome(this._tooltip);
         this._previews = new TaskbarPreviews(() => this.syncVisibility());
         this._enableNotificationDots();
+        this._enableShortcutNumbers();
         this._favorites.connectObject('changed', () => this.queueApps(), this);
         this._appSystem.connectObject('app-state-changed', (_system, app) => this._appStateChanged(app),
             'installed-changed', () => {
@@ -5727,6 +5852,8 @@ export class TaskbarFeature {
             for (const bar of this._bars) {
                 if (bar._monitor.inFullscreen)
                     bar._finishAlignmentSlide();
+                if (this._shortcutNumbersShown)
+                    bar.syncShortcutNumbers();
             }
         },
         'workareas-changed', () => {
@@ -5810,6 +5937,8 @@ export class TaskbarFeature {
         connectShellStyle(() => this._syncStyle(), this);
         Main.sessionMode.connectObject('updated', () => {
             this._syncSession();
+            if (!Main.sessionMode.hasOverview || !this.interactive)
+                this._hideShortcutNumbers();
             this._queueNotificationDots();
         }, this);
         this._controls._stateAdjustment.connectObject('notify::value', () => this._syncLauncher(), this);
@@ -5902,6 +6031,88 @@ export class TaskbarFeature {
         for (const source of Main.messageTray.getSources())
             this._watchNotificationSource(source);
         this._syncNotificationDots();
+    }
+
+    _enableShortcutNumbers() {
+        this._shortcutNumbersShown = false;
+        this._shortcutNumberTimeout = 0;
+        this._shortcutNumbersCancelled = false;
+        this._shortcutSuperDown = this._superModifierDown();
+        this._shortcutNumberBindings = new Gio.Settings({schema_id: 'org.gnome.shell.keybindings'});
+        this._shortcutNumberBindings.connectObject('changed', () => {
+            if (this._shortcutNumbersShown)
+                this._syncShortcutNumbers();
+        }, this);
+        this._shortcutKeymap = global.stage.context.get_backend().get_default_seat().get_keymap();
+        this._shortcutKeymap.connectObject('state-changed', () => this._shortcutSuperChanged(), this);
+        global.display.connectObject('grab-op-begin', () => this._shortcutGrabBegan(), this);
+        // pushModal sets the action mode before it moves key focus: Super+S opening Quick Settings mid-hold.
+        global.stage.connectObject('notify::key-focus', () => {
+            if (this._shortcutNumbersShown && !this._shortcutNumbersAllowed())
+                this._setShortcutNumbersShown(false);
+        }, this);
+        this._settings.connectObject('changed::taskbar-shortcut-numbers', settings => {
+            if (!settings.get_boolean('taskbar-shortcut-numbers'))
+                this._hideShortcutNumbers();
+        }, this);
+    }
+
+    _superModifierDown() {
+        return Boolean(global.get_pointer()[2] & (Clutter.ModifierType.MOD4_MASK | Clutter.ModifierType.SUPER_MASK));
+    }
+
+    _shortcutSuperChanged() {
+        const down = this._superModifierDown();
+        if (down === this._shortcutSuperDown)
+            return;
+        this._shortcutSuperDown = down;
+        if (!down) {
+            this._hideShortcutNumbers();
+            return;
+        }
+        this._shortcutNumbersCancelled = false;
+        if (!this._settings.get_boolean('taskbar-shortcut-numbers') || !this._shortcutNumbersAllowed())
+            return;
+        this._shortcutNumberTimeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, SHORTCUT_NUMBER_HOLD, () => {
+            this._shortcutNumberTimeout = 0;
+            if (!this._shortcutNumbersCancelled && this._shortcutNumbersAllowed())
+                this._setShortcutNumbersShown(true);
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    // Stock switch-to-application-N runs only in NORMAL | OVERVIEW, so an open menu or dialog shows none.
+    _shortcutNumbersAllowed() {
+        return Main.sessionMode.hasOverview && this.interactive &&
+            Boolean(Main.actionMode & (Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW));
+    }
+
+    _shortcutGrabBegan() {
+        if (this._shortcutSuperDown) {
+            this._shortcutNumbersCancelled = true;
+            this._setShortcutNumbersShown(false);
+        }
+    }
+
+    _hideShortcutNumbers() {
+        if (this._shortcutNumberTimeout) {
+            GLib.source_remove(this._shortcutNumberTimeout);
+            this._shortcutNumberTimeout = 0;
+        }
+        this._setShortcutNumbersShown(false);
+    }
+
+    _setShortcutNumbersShown(shown) {
+        if (this._shortcutNumbersShown === shown)
+            return;
+        this._shortcutNumbersShown = shown;
+        this._syncShortcutNumbers();
+        this.syncVisibility();
+    }
+
+    _syncShortcutNumbers() {
+        for (const bar of this._bars)
+            bar.syncShortcutNumbers();
     }
 
     _watchNotificationSource(source) {
@@ -7227,6 +7438,12 @@ export class TaskbarFeature {
         this._appSystem.disconnectObject(this);
         this._tracker.disconnectObject(this);
         this._disableNotificationDots();
+        this._hideShortcutNumbers();
+        this._shortcutKeymap.disconnectObject(this);
+        this._shortcutKeymap = null;
+        global.stage.disconnectObject(this);
+        this._shortcutNumberBindings.disconnectObject(this);
+        this._shortcutNumberBindings = null;
         this._settings.disconnectObject(this);
         global.workspace_manager.disconnectObject(this);
         this._deskNames?.disconnectObject(this);

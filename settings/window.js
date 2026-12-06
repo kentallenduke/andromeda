@@ -36,6 +36,7 @@ class SettingsWindow extends Adw.ApplicationWindow {
         this._settings = settings;
         this._pages = pages;
         this._searchIndex = settingsSearchItems(false);
+        this._searchedText = '';
         this._pageRows = new Map();
         this._about = null;
         this._closed = false;
@@ -123,6 +124,15 @@ class SettingsWindow extends Adw.ApplicationWindow {
         this._searchBar = new Gtk.SearchBar({child: this._searchEntry, key_capture_widget: this});
         this._searchBar.connect_entry(this._searchEntry);
         this._searchEntry.connect('search-changed', () => this._refreshSearch());
+        this._searchEntry.connect('activate', () => {
+            if (this._searchEntry.text.trim() !== this._searchedText)
+                this._refreshSearch();
+            if (this._sidebarStack.visible_child_name !== 'results')
+                return;
+            const row = this._results.get_selected_row();
+            if (row)
+                this._navigateTo(row._destination);
+        });
         const search = Gio.SimpleAction.new_stateful('search', null, new GLib.Variant('b', false));
         search.connect('activate', () => this._searchBar.search_mode_enabled = !this._searchBar.search_mode_enabled);
         this.add_action(search);
@@ -193,6 +203,7 @@ class SettingsWindow extends Adw.ApplicationWindow {
 
     _refreshSearch() {
         const text = this._searchEntry.text.trim();
+        this._searchedText = text;
         if (!this._searchBar.search_mode_enabled || !text) {
             this._sidebarStack.visible_child_name = 'pages';
             return;

@@ -290,3 +290,76 @@ moving through the long Plymouth/initramfs wait and the administrator prompt.
   `tools/files-computer-shot.py`) at progress 0.02, 0.12, 0.6 and 1, in light and dark
   (`Adw.StyleManager.color_scheme`), names `progress-<light|dark>-<pct>.png`. Run it in a nested shell through
   `tools/nested.sh` (`NESTED_CHECK`, like `tools/files-nested.sh`), never on the user's display.
+
+## Rev 4: Uninstall moves to About, with a new Reset all settings (user request 2026-12-06)
+
+The user: "Uninstall should be put into the about section, along with reset"; asked which reset, they picked a new
+"Reset all settings" row, at the bottom of About.
+
+### A. The group
+- `_createUninstallGroup(settings)` leaves the Lock & Login page. `_createAboutPage()` adds it as its **last** group,
+  after `this._aboutPublish.group`, with `this._settings`. Both About hosts get it: the prefs window's About subpage
+  and the Settings app's About page (spec 114), which both build the page through `_createAboutPage()`.
+- Group title **"Reset and uninstall"**. Rows in this order:
+  1. "Run setup again" (unchanged row and button).
+  2. **"Reset all settings"**, subtitle "Put every option in Andromeda Settings back to its default", suffix button
+     "Reset…" with `destructive-action`, `activatable_widget` = the button.
+  3. "Uninstall Andromeda" (unchanged row, button, dialogs and flow). While it runs the whole group is insensitive, as
+     today.
+- The `settingsIndex.js` entries `run-setup-again` and `uninstall-andromeda` change only `page: 'about'`,
+  `pageTitle: 'About'` (no `aboutSection`: the rows exist as soon as the page is built, so the title lookup finds
+  them). The extension guard's "Uninstall…" notification action follows the index, so it now opens
+  `about/uninstall-andromeda`. New entry after `run-setup-again`:
+  `{id: 'reset-all-settings', page: 'about', pageTitle: 'About', title: 'Reset all settings', subtitle: 'Put every
+  option in Andromeda Settings back to its default', keywords: ['defaults', 'restore', 'factory', 'start over'],
+  key: null, kind: 'action'}`.
+
+### B. Reset dialog
+`Adw.AlertDialog`, "Cancel" the default and close response, "Reset" with `DESTRUCTIVE`:
+
+> **Reset all settings?**
+> Every option in Andromeda Settings goes back to its default, including the choices you made in setup and your
+> Andromeda shortcuts. Your home screen, app order, Stash pins, clipboard history and desk names stay.
+
+On "Reset": `resetAndromedaSettings(settings)` (C), then, if `get_root()?.add_toast` is a function, an `Adw.Toast`
+"Settings reset" (timeout 3). Nothing else: the pages are bound to the keys and the features already follow
+`changed::` on every key that a row writes.
+
+### C. What is reset: `lib/settingsReset.js` (new, pure; Gio only)
+- `RESET_KEYS`: sorted, unique union of
+  - every `SETTINGS_INDEX` entry's `key` where `key` is set and `schema` is not (rows of GNOME's own schemas, Dark
+    theme and Animations, stay: they are GNOME settings),
+  - every `SHORTCUT_GROUPS` row whose `schema === ANDROMEDA` (GNOME's own shortcuts on the Keyboard page stay),
+  - the rows with no index entry of their own: `dynamic-color-enabled` (Wallpaper colors switch), `lock-clock-tone`
+    (clock color tone slider), `hot-corner-top-left`, `hot-corner-top-right`, `hot-corner-bottom-left`,
+    `hot-corner-bottom-right` (Hot corners page), and `desk-label-enabled` (read by `deskSwitcherPlacement()` when
+    `desk-switcher-placement` has no user value; resetting only the latter would turn an old `false` into "gnome").
+- `resetAndromedaSettings(settings)`: a second `Gio.Settings({settings_schema: settings.settings_schema, backend: settings.backend})`,
+  `delay()`, `reset()` every `RESET_KEYS` key, `apply()`; one dconf write.
+- Everything else stays: user data (Stash, drawer and desktop layouts, pinned folders, quick settings tiles),
+  saved `*-original` values that Uninstall and disable() restore from, setup/update/tips/nudge state, Quick Settings
+  values chosen in their menus (Focus, Keep display on), Files window state, and the always-on feature keys with no
+  row (Simpler preferences). The phone schema is not touched.
+
+### D. Review notes
+- Updates share the About page now: if `this._aboutUpdates.pending` is set when the user confirms Uninstall, show
+  **"Wait for the update to finish"** / "Uninstall can start once Andromeda has finished checking for or installing an
+  update." (one "Close" response) and start nothing. While Uninstall runs, the Updates group is insensitive too; a
+  failed Uninstall makes it sensitive again. (A shell-side automatic update racing Uninstall was possible before this
+  Rev and stays out of scope.)
+- Resetting `dark-theme-schedule` applies the default schedule at once, exactly as picking it in its row does; that
+  can switch GNOME's Dark theme. Intended.
+- Known limit: the legacy fallback preferences window's built-in search covers only its main pages, so it no longer
+  finds Uninstall (as it never found Version or Updates). The Settings app's search (SETTINGS_INDEX) does.
+
+### Testing
+- New `tools/settings-reset-test.js` (gjs -m): every `RESET_KEYS` key exists in the Andromeda schema; a `KEPT`
+  list in the test names every other schema key, and `RESET_KEYS ∪ KEPT` equals the schema exactly with no overlap,
+  so a new key fails the test until it is classified; `setup-stage`, `cursor-theme-original`, `tote-pinned`,
+  `drawer-layout-custom` and `update-branch` are kept. With a temporary compiled schema and the memory backend
+  (`GSETTINGS_BACKEND=memory` set before Gio loads, or `Gio.memory_settings_backend_new()`), changed reset and kept
+  keys, call `resetAndromedaSettings`: reset keys are back to default, kept keys untouched.
+- `tools/settings-index-test.js`, `tools/extension-guard-test.js`, `tools/settings-app-test.js`: the Uninstall
+  row deep link and index expectations move from `lock-login` to `about`; the About page ends with the
+  "Reset and uninstall" group and the Lock & Login page no longer has it.
+- Probe: prefs page steps through `select.sh`; screenshot of About bottom at s1667 and s2.

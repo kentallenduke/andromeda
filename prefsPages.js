@@ -33,6 +33,9 @@ import {PublishPreferences} from './lib/publishPreferences.js';
 import {RAMBLER_BUS_NAME, RAMBLER_OBJECT_PATH, RamblerStatusProxy} from './lib/ramblerHelper.js';
 import {deskSwitcherPlacement} from './lib/desksSettings.js';
 import {createClockPicker} from './lib/prefsClockPicker.js';
+import {resetAndromedaSettings} from './lib/settingsReset.js';
+import {Hct} from './lib/material-color-utilities/hct/hct.js';
+import {hexFromArgb} from './lib/material-color-utilities/utils/string_utils.js';
 
 const AUTHOR = 'Kent Duke';
 const RELEASE_TAG = 'Beta';
@@ -45,6 +48,7 @@ const CORNER_ACTIONS = [
 // A small accent pill for release labels. Libadwaita has no tag widget; the class is
 // ours, so one provider per prefs process is harmless to other extensions' windows.
 let tagProvider = null;
+let hueScaleProvider = null;
 let galaxyCaptionProvider = null;
 function ensureTagStyle() {
     if (tagProvider)
@@ -54,6 +58,22 @@ function ensureTagStyle() {
         padding: 2px 8px; border-radius: 9999px; font-size: 0.75rem; font-weight: bold;
         background: var(--accent-bg-color); color: var(--accent-fg-color); }`);
     Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), tagProvider,
+        Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
+}
+
+function ensureHueScaleStyle() {
+    if (hueScaleProvider)
+        return;
+    const stops = Array.from({length: 13}, (_, i) => hexFromArgb(Hct.from(i * 30, 48, 60).toInt()));
+    hueScaleProvider = new Gtk.CssProvider();
+    hueScaleProvider.load_from_string(`
+        scale.andromeda-hue-scale trough {
+            min-height: 8px; border-radius: 4px;
+            background-image: linear-gradient(to right, ${stops.join(', ')});
+        }
+        scale.andromeda-hue-scale highlight { background: none; box-shadow: none; }
+    `);
+    Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), hueScaleProvider,
         Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
 }
 
@@ -72,8 +92,8 @@ export class PreferencesPages {
         this._checks = runChecks({shellVersion: Config.PACKAGE_VERSION, checkGdm: () => true,
             pretend: parsePretend(GLib.getenv('ANDROMEDA_PRETEND') ?? '')});
         return [this._createTopBarPage(settings), this._createAppearancePage(settings), this._createHomePage(settings),
-            this._createMagicPointerPage(settings), this._createPhonePage(settings), this._createKeyboardPage(settings),
-            this._createLockPage(settings), this._createHotCornersPage(settings)];
+            this._createMagicPointerPage(settings), this._createPhonePage(settings), this._createSoundsPage(settings),
+            this._createKeyboardPage(settings), this._createLockPage(settings), this._createHotCornersPage(settings)];
     }
 
     // A feature's on/off switch; bindings are removed when their target is finalized.
@@ -86,13 +106,7 @@ export class PreferencesPages {
     // A feature whose options fold away under its switch while it's off.
     _expander(settings, key, title, subtitle, rows) {
         const expander = new Adw.ExpanderRow({title, subtitle, show_enable_switch: true});
-        if (key === 'magic-pointer-enabled' && !this._checks.magicAvailable) {
-            expander.enable_expansion = false;
-            expander.sensitive = false;
-            expander.subtitle = this._checks.magicReason;
-        } else {
-            settings.bind(key, expander, 'enable-expansion', Gio.SettingsBindFlags.DEFAULT);
-        }
+        settings.bind(key, expander, 'enable-expansion', Gio.SettingsBindFlags.DEFAULT);
         for (const row of rows)
             expander.add_row(row);
         return expander;
@@ -208,16 +222,14 @@ export class PreferencesPages {
                 'The volume slider stays in Quick Settings. A headset icon shows while headphones are connected'),
             this._switch(settings, 'media-chip-enabled', 'Media chip',
                 "Shows what's playing in the top bar, with play and pause"),
+            this._switch(settings, 'system-tray-enabled', 'System tray',
+                'Show icons from apps that use the legacy tray'),
         ]));
         page.add(this._createMenuGroup(settings));
         page.add(this._createDictationGroup(settings));
-        const openComputer = this._switch(settings, 'files-computer-on-launch', 'Open Files on Computer',
-            'Start Files on the Computer page');
-        settings.bind('files-computer-enabled', openComputer, 'sensitive', Gio.SettingsBindFlags.GET);
         page.add(this._group('Files', [
             this._switch(settings, 'files-computer-enabled', 'Computer in Files',
                 'Show your drives and pinned folders in Files'),
-            openComputer,
             this._switch(settings, 'files-column-view-enabled', 'Column view',
                 'Browse folders in columns with a preview pane'),
             this._switch(settings, 'files-open-folders-double-click', 'Open folders with a double-click',
@@ -235,7 +247,12 @@ export class PreferencesPages {
             this._switch(settings, 'peripheral-battery-enabled', 'Low battery alerts for devices',
                 'Mouse, keyboard, headphones and other wireless devices'),
         ]));
-        page.add(this._group('Sounds', [
+        return page;
+    }
+
+    _createSoundsPage(settings) {
+        const page = new Adw.PreferencesPage({name: 'sounds', title: 'Sounds', icon_name: 'audio-volume-high-symbolic'});
+        page.add(this._group('', [
             this._switch(settings, 'notification-sounds-enabled', 'Notification sounds',
                 'Including sounds apps choose'),
             this._switch(settings, 'dialog-sounds-enabled', 'Alert sounds',
@@ -265,8 +282,19 @@ export class PreferencesPages {
     }
 
     _createDictationGroup(settings) {
-        const enabled = this._switch(settings, 'rambler-enabled', 'Use Dictation',
-            'Hold the shortcut to speak into the focused field');
+        // An ActionRow, not a SwitchRow: a SwitchRow's own switch comes before any added suffix.
+        const enabled = new Adw.ActionRow({title: 'Use Dictation',
+            subtitle: 'Hold the shortcut to speak into the focused field'});
+        const ready = new Gtk.Box({orientation: Gtk.Orientation.HORIZONTAL, spacing: 6,
+            valign: Gtk.Align.CENTER, visible: false});
+        ready.append(new Gtk.Image({icon_name: 'object-select-symbolic', pixel_size: 16,
+            css_classes: ['success']}));
+        ready.append(new Gtk.Label({label: 'Ready', css_classes: ['caption', 'dim-label']}));
+        const toggle = new Gtk.Switch({valign: Gtk.Align.CENTER});
+        settings.bind('rambler-enabled', toggle, 'active', Gio.SettingsBindFlags.DEFAULT);
+        enabled.add_suffix(ready);
+        enabled.add_suffix(toggle);
+        enabled.activatable_widget = toggle;
         const shortcut = this._shortcut(settings, 'rambler-shortcut', 'Dictation shortcut', 'dictation-shortcut');
         const status = new Adw.ActionRow({visible: false});
         const retry = new Gtk.Button({label: 'Retry', visible: false, valign: Gtk.Align.CENTER});
@@ -275,14 +303,18 @@ export class PreferencesPages {
             'Experimental. Speech is turned into text on this device.');
         let cancellable, proxy, proxySignal;
         const update = ([state, progress] = ['installing', 0]) => {
-            status.title = {
-                installing: 'Installing speech engine…',
-                ready: 'Ready',
-                downloading: `Downloading speech model ${progress}%`,
-                'engine-install-failed': "Couldn't install the speech engine.",
-                'download-failed': "Couldn't download the speech model.",
-                'no-network': 'No internet connection.',
-            }[state] ?? 'Installing speech engine…';
+            const isReady = state === 'ready';
+            ready.visible = isReady;
+            status.visible = !isReady;
+            if (!isReady) {
+                status.title = {
+                    installing: 'Installing speech engine…',
+                    downloading: `Downloading speech model ${progress}%`,
+                    'engine-install-failed': "Couldn't install the speech engine.",
+                    'download-failed': "Couldn't download the speech model.",
+                    'no-network': 'No internet connection.',
+                }[state] ?? 'Installing speech engine…';
+            }
             retry.visible = !!proxy && ['engine-install-failed', 'download-failed', 'no-network'].includes(state);
         };
         const stop = () => {
@@ -294,9 +326,11 @@ export class PreferencesPages {
         };
         const sync = () => {
             stop();
-            status.visible = settings.get_boolean('rambler-enabled');
-            if (!status.visible)
+            if (!settings.get_boolean('rambler-enabled')) {
+                ready.visible = false;
+                status.visible = false;
                 return;
+            }
             update();
             const request = new Gio.Cancellable();
             cancellable = request;
@@ -337,14 +371,6 @@ export class PreferencesPages {
         const page = new Adw.PreferencesPage({name: 'appearance', title: 'Appearance', icon_name: 'applications-graphics-symbolic'});
         page.add(this._createColorGroup(settings));
         page.add(this._createDarkThemeGroup(settings));
-        const searchEngine = this._choice(settings, 'drawer-search-engine', 'Web search engine',
-            'Used for web searches and suggestions in the app drawer', [['duckduckgo', 'DuckDuckGo'], ['google', 'Google']]);
-        const webSuggestions = this._switch(settings, 'drawer-web-suggestions', 'Web suggestions in search',
-            'Sends what you type in the app drawer to your search engine');
-        webSuggestions.connect('notify::active', () => {
-            if (!this._uninstalling && settings.get_string('setup-stage') === 'finished')
-                settings.set_boolean('drawer-web-suggestions-asked', true);
-        });
         page.add(this._group('Desktop layout', [
             this._switch(settings, 'window-tiling-layout-picker', 'Layout picker',
                 'Drop a dragged window on a layout at the top of the screen'),
@@ -353,13 +379,23 @@ export class PreferencesPages {
             this._choice(settings, 'window-tiling-divider-placeholder', 'Resize placeholder',
                 'Show app icons over side-by-side windows while you drag the divider between them',
                 [['auto', 'Automatic'], ['always', 'Always'], ['never', 'Never']]),
+            this._switch(settings, 'tips-nudges', 'Show tips while I work',
+                'Short hints when a shortcut could help'),
+        ]));
+        const searchEngine = this._choice(settings, 'drawer-search-engine', 'Web search engine',
+            'Used for web searches and suggestions in the app drawer', [['duckduckgo', 'DuckDuckGo'], ['google', 'Google']]);
+        const webSuggestions = this._switch(settings, 'drawer-web-suggestions', 'Web suggestions in search',
+            'Sends what you type in the app drawer to your search engine');
+        webSuggestions.connect('notify::active', () => {
+            if (!this._uninstalling && settings.get_string('setup-stage') === 'finished')
+                settings.set_boolean('drawer-web-suggestions-asked', true);
+        });
+        page.add(this._group('App drawer', [
             searchEngine,
             webSuggestions,
             this._switch(settings, 'drawer-dictionary', 'Dictionary in search',
                 'Shows definitions from a built-in dictionary. Nothing is sent online.'),
             this._switch(settings, 'drawer-show-recent', 'Show recent apps'),
-            this._switch(settings, 'tips-nudges', 'Show tips while I work',
-                'Short hints when a shortcut could help'),
         ]));
         const restoreRow = this._choice(settings, 'session-restore-mode', 'Restore apps on sign-in',
             'Reopens apps on the same desks and puts their windows back',
@@ -368,10 +404,6 @@ export class PreferencesPages {
         page.add(this._createAnimationGroup(settings));
         page.add(this._group('Shapes', [
             this._switch(settings, 'screen-corners-enabled', 'Rounded screen corners'),
-        ]));
-        page.add(this._group('Top bar', [
-            this._switch(settings, 'system-tray-enabled', 'System tray',
-                'Show icons from apps that use the legacy tray'),
         ]));
         page.add(this._group('Display', [this._createPixelShiftRow(settings)]));
         return page;
@@ -523,9 +555,6 @@ export class PreferencesPages {
                 'One button per window, with its title. Bottom taskbar only'),
             this._switch(settings, 'taskbar-notification-dots', 'Notification dot on app icon',
                 'Mark taskbar apps that have notifications'),
-        ]));
-        page.add(this._group('Context menu', [
-            this._switch(settings, 'desktop-menu-enabled', 'Home settings toggles in the right-click menu'),
         ]));
         return page;
     }
@@ -941,17 +970,24 @@ export class PreferencesPages {
     }
 
     _createMagicPointerGroup(settings) {
+        const available = this._checks.magicAvailable;
+        const enabled = available
+            ? this._switch(settings, 'magic-pointer-enabled', 'Use Glint',
+                'Select something on screen with Super+G or a cursor wiggle')
+            : new Adw.SwitchRow({title: 'Use Glint', subtitle: this._checks.magicReason,
+                active: false, sensitive: false});
         const wiggle = this._switch(settings, 'magic-pointer-wiggle', 'Wiggle to start');
         const sensitivity = new Adw.ActionRow({title: 'Cursor wiggling sensitivity'});
         for (const row of [wiggle, sensitivity]) {
             const sync = () => {
                 const shake = settings.get_boolean('cursor-shake-enabled');
-                row.sensitive = !shake;
+                row.sensitive = available && settings.get_boolean('magic-pointer-enabled') && !shake;
                 if (row === wiggle)
                     wiggle.subtitle = shake ? 'Off while Shake to find cursor is on' : '';
             };
-            const id = settings.connect('changed::cursor-shake-enabled', sync);
-            row.connect('destroy', () => settings.disconnect(id));
+            const ids = ['magic-pointer-enabled', 'cursor-shake-enabled']
+                .map(key => settings.connect(`changed::${key}`, sync));
+            row.connect('destroy', () => ids.forEach(id => settings.disconnect(id)));
             sync();
         }
         const scale = new Gtk.Scale({
@@ -977,17 +1013,14 @@ export class PreferencesPages {
         runSetup.connect('clicked', () => settings.set_boolean('magic-pointer-setup-done', false));
         setup.add_suffix(runSetup);
         setup.activatable_widget = runSetup;
-        return this._group('', [
-            this._expander(settings, 'magic-pointer-enabled', 'Use Glint',
-                'Select something on screen with Super+G or a cursor wiggle', [
-                    wiggle,
-                    sensitivity,
-                    shortcut,
-                    ...this._assistantRows(settings),
-                    setup,
-                    this._visionDeviceRow(settings),
-                ]),
-        ]);
+        const dependent = [shortcut, ...this._assistantRows(settings), setup, this._visionDeviceRow(settings)];
+        for (const row of dependent) {
+            if (available)
+                settings.bind('magic-pointer-enabled', row, 'sensitive', Gio.SettingsBindFlags.GET);
+            else
+                row.sensitive = false;
+        }
+        return this._group('', [enabled, wiggle, sensitivity, ...dependent]);
     }
 
     _assistantRows(settings) {
@@ -1125,7 +1158,6 @@ export class PreferencesPages {
         page.add(clock);
         page.add(this._createGdmGroup());
         page.add(this._createStartupGroup());
-        page.add(this._createUninstallGroup(settings));
         return page;
     }
 
@@ -1229,6 +1261,7 @@ export class PreferencesPages {
         page.add(this._group('Details', rows));
         page.add(this._createDeveloperGroup(this._settings));
         page.add(this._aboutPublish.group);
+        page.add(this._createUninstallGroup(this._settings));
         return page;
     }
 
@@ -1325,13 +1358,38 @@ export class PreferencesPages {
         rerun.add_suffix(rerunButton);
         rerun.activatable_widget = rerunButton;
         rerunButton.connect('clicked', () => settings.set_boolean('setup-rerun-requested', true));
+        const reset = new Adw.ActionRow({title: 'Reset all settings',
+            subtitle: 'Put every option in Andromeda Settings back to its default'});
+        const resetButton = new Gtk.Button({label: 'Reset…', valign: Gtk.Align.CENTER,
+            css_classes: ['destructive-action']});
+        reset.add_suffix(resetButton);
+        reset.activatable_widget = resetButton;
+        resetButton.connect('clicked', () => {
+            const dialog = new Adw.AlertDialog({heading: 'Reset all settings?',
+                body: 'Every option in Andromeda Settings goes back to its default, including the choices you made ' +
+                    'in setup and your Andromeda shortcuts. Your home screen, app order, Stash pins, clipboard ' +
+                    'history and desk names stay.'});
+            dialog.add_response('cancel', 'Cancel');
+            dialog.add_response('reset', 'Reset');
+            dialog.default_response = dialog.close_response = 'cancel';
+            dialog.set_response_appearance('reset', Adw.ResponseAppearance.DESTRUCTIVE);
+            dialog.connect('response', (_dialog, response) => {
+                if (response !== 'reset')
+                    return;
+                resetAndromedaSettings(settings);
+                const root = resetButton.get_root();
+                if (typeof root?.add_toast === 'function')
+                    root.add_toast(new Adw.Toast({title: 'Settings reset', timeout: 3}));
+            });
+            dialog.present(resetButton.get_root());
+        });
         const subtitle = 'Restore stock GNOME and remove this extension';
         const row = new Adw.ActionRow({title: 'Uninstall Andromeda', subtitle});
         const button = new Gtk.Button({label: 'Uninstall…', valign: Gtk.Align.CENTER,
             css_classes: ['destructive-action']});
         row.add_suffix(button);
         row.activatable_widget = button;
-        const group = this._group('Uninstall', [row, rerun]);
+        const group = this._group('Reset and uninstall', [rerun, reset, row]);
         button.connect('clicked', () => {
             const window = button.get_root();
             const dialog = new Adw.AlertDialog({heading: 'Uninstall Andromeda?',
@@ -1346,8 +1404,20 @@ export class PreferencesPages {
             dialog.connect('response', async (_dialog, response) => {
                 if (response !== 'uninstall')
                     return;
+                // Updates share the About page: a running check or install could rewrite files Uninstall removes.
+                const updates = this._aboutUpdates;
+                if (updates?.pending) {
+                    const wait = new Adw.AlertDialog({heading: 'Wait for the update to finish',
+                        body: 'Uninstall can start once Andromeda has finished checking for or installing an update.'});
+                    wait.add_response('close', 'Close');
+                    wait.default_response = wait.close_response = 'close';
+                    wait.present(window);
+                    return;
+                }
                 row.subtitle = 'Uninstalling, this can take a minute…';
                 group.sensitive = false;
+                if (updates)
+                    updates.group.sensitive = false;
                 this._uninstalling = true;
                 // Keep the preferences process alive until its cleanup has finished.
                 const closeId = window.connect('close-request', () => true);
@@ -1393,6 +1463,8 @@ export class PreferencesPages {
                     this._uninstalling = false;
                     row.subtitle = subtitle;
                     group.sensitive = true;
+                    if (updates)
+                        updates.group.sensitive = true;
                     const failed = new Adw.AlertDialog({heading: 'Uninstall could not finish',
                         body: `These steps failed:\n${result.failures.join('\n')}\n\nYou can run Uninstall again.`});
                     failed.add_response('close', 'Close');
@@ -1529,17 +1601,88 @@ export class PreferencesPages {
         return group;
     }
 
-    // Wallpaper colors, with one style for everything like Android, or Custom to give the
-    // shell and apps their own.
     _createColorGroup(settings) {
+        ensureHueScaleStyle();
         const styles = [['standard', 'Standard'], ['vivid', 'Vivid'], ['neutral', 'Neutral']];
         const toggle = new Gtk.Switch({valign: Gtk.Align.CENTER});
         settings.bind('dynamic-color-enabled', toggle, 'active', Gio.SettingsBindFlags.DEFAULT);
         const group = new Adw.PreferencesGroup({
-            title: 'Wallpaper colors',
-            description: 'Theme the shell and apps with colors from the wallpaper',
+            title: 'Theme colors',
+            description: 'Theme the shell and apps with colors from the wallpaper or a color you choose',
             header_suffix: toggle,
         });
+        const source = this._choice(settings, 'dynamic-color-source', 'Colors from', '',
+            [['wallpaper', 'Wallpaper'], ['custom', 'Custom color']]);
+        const color = new Adw.ActionRow({title: 'Select a color', name: 'custom-color'});
+        const swatch = new Gtk.DrawingArea({content_width: 24, content_height: 24, valign: Gtk.Align.CENTER});
+        const scale = new Gtk.Scale({
+            orientation: Gtk.Orientation.HORIZONTAL,
+            adjustment: new Gtk.Adjustment({lower: 0, upper: 359, step_increment: 1, page_increment: 10}),
+            digits: 0, round_digits: 0, draw_value: false, width_request: 240, valign: Gtk.Align.CENTER,
+        });
+        scale.set_flippable(false);
+        scale.add_css_class('andromeda-hue-scale');
+        scale.update_property([Gtk.AccessibleProperty.LABEL], [color.title]);
+        const hue = () => Math.round(scale.get_value());
+        swatch.set_draw_func((_area, cr, width, height) => {
+            // Same HCT seed as the Shell generator, for an immediate preview while dragging.
+            const argb = Hct.from(hue(), 48, 50).toInt();
+            cr.setSourceRGB(((argb >> 16) & 0xff) / 255, ((argb >> 8) & 0xff) / 255, (argb & 0xff) / 255);
+            cr.arc(width / 2, height / 2, Math.min(width, height) / 2, 0, 2 * Math.PI);
+            cr.fill();
+        });
+        color.add_suffix(swatch);
+        color.add_suffix(scale);
+        color.activatable_widget = scale;
+
+        const hueKey = 'dynamic-color-custom-hue';
+        let hueTimeout = 0;
+        let syncingHue = false;
+        const cancelHue = () => {
+            if (hueTimeout)
+                GLib.source_remove(hueTimeout);
+            hueTimeout = 0;
+        };
+        const writeHue = () => {
+            const value = hue();
+            if (!this._uninstalling && value !== settings.get_int(hueKey))
+                settings.set_int(hueKey, value);
+        };
+        const flushHue = () => {
+            if (hueTimeout) {
+                cancelHue();
+                writeHue();
+            }
+        };
+        const syncHue = () => {
+            cancelHue();
+            syncingHue = true;
+            scale.set_value(settings.get_int(hueKey));
+            syncingHue = false;
+        };
+        const syncSource = () => color.visible = settings.get_string('dynamic-color-source') === 'custom';
+        syncSource();
+        syncHue();
+        scale.connect('value-changed', () => {
+            swatch.queue_draw();
+            if (syncingHue || this._uninstalling)
+                return;
+            cancelHue();
+            hueTimeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 250, () => {
+                hueTimeout = 0;
+                writeHue();
+                return GLib.SOURCE_REMOVE;
+            });
+        });
+        const hueId = settings.connect(`changed::${hueKey}`, syncHue);
+        const sourceId = settings.connect('changed::dynamic-color-source', syncSource);
+        color.connect('unrealize', flushHue);
+        color.connect('destroy', () => {
+            settings.disconnect(hueId);
+            settings.disconnect(sourceId);
+            flushHue();
+        });
+
         const style = this._choice(settings, 'dynamic-color-style', 'Style', '',
             [...styles, ['custom', 'Custom']]);
         const shell = this._choice(settings, 'dynamic-color-shell-style', 'Shell', '', styles);
@@ -1554,6 +1697,8 @@ export class PreferencesPages {
         group.connect('destroy', () => settings.disconnect(id));
         const boldText = this._switch(settings, 'bold-text-enabled', 'Bold text');
         const rows = [
+            source,
+            color,
             style,
             shell,
             apps,
@@ -1570,20 +1715,6 @@ export class PreferencesPages {
                 settings.bind('dynamic-color-enabled', row, 'sensitive', Gio.SettingsBindFlags.GET);
             group.add(row);
         }
-        const windowShape = this._switch(settings, 'app-window-shape', 'Googlebook windows',
-            'Rounder corners, a slimmer title bar and round window buttons in apps. Reopen apps to see changes');
-        const syncWindowShape = () => {
-            windowShape.sensitive = settings.get_boolean('dynamic-color-enabled') &&
-                settings.get_boolean('dynamic-color-apps');
-        };
-        syncWindowShape();
-        const colorId = settings.connect('changed::dynamic-color-enabled', syncWindowShape);
-        const appsId = settings.connect('changed::dynamic-color-apps', syncWindowShape);
-        group.connect('destroy', () => {
-            settings.disconnect(colorId);
-            settings.disconnect(appsId);
-        });
-        group.add(windowShape);
         return group;
     }
 

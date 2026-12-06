@@ -1,6 +1,7 @@
 // No real display or dconf: gjs -m tools/settings-app-test.js
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
 
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const assert = (condition, message) => { if (!condition) throw new Error(message); };
@@ -127,6 +128,23 @@ async function testWindow(schemaDir) {
             window._contentStack.visible_child_name === firstClipboardResult._destination.split('/')[0] &&
             window._results.get_selected_row() === firstClipboardResult && window.get_focus() === focus,
         'turning off clipboard removes its dependent result and preserves the query, first preview and search focus');
+
+        const entry = window._searchEntry;
+        GObject.signal_handlers_block_matched(entry, {signalId: 'search-changed'});
+        try {
+            entry.text = ' dark theme ';
+            assert(window._results.get_row_at_index(0) === firstClipboardResult &&
+                firstClipboardResult._destination !== 'appearance/dark-theme',
+            'before Enter, the results still show the clipboard query');
+            entry.emit('activate');
+        } finally {
+            GObject.signal_handlers_unblock_matched(entry, {signalId: 'search-changed'});
+        }
+        assert(window._results.get_row_at_index(0)?._destination === 'appearance/dark-theme' &&
+            window._contentStack.visible_child_name === 'appearance' && !window._searchBar.search_mode_enabled &&
+            window._sidebarStack.visible_child_name === 'pages', 'Enter refreshes the query, opens Appearance and closes search');
+        // The focus itself lands on a frame tick, which headless Broadway never delivers; check the queued target.
+        assert(window._focusRow?.title === 'Dark theme', 'Enter queues focus on the preference row for the first result');
 
         const clockDestinations = ['clock-style', 'clock-color', 'clock-size-large', 'clock-size-small']
             .map(id => `lock-login/${id}`);

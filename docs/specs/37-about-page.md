@@ -361,3 +361,17 @@ a version name, a git tag (Claude adds it after the merge; not part of this comm
 - Git tag `v1.0-beta7` on the stable commit that carries this change; GitHub release "Andromeda 1.0 Beta 7".
 - **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 7`; `tools/tips-model-test.js`
   expects the newest short release name `Beta 7`.
+
+## *Rev 24* 1.0 Beta 7.0.1 (user request 2026-12-06)
+
+- **metadata.json:** `"version": 22`, `"version-name": "1.0 Beta 7.0.1"`: 116 (preferences cleanup, Sounds page,
+  custom theme color from a hue slider), 110 (taskbar Super-hold app numbers), 28 Rev 4 (Uninstall, Run setup again and Reset all settings at the bottom of
+  About), 114 Rev 2/2b (Settings hand-off and search fixes), the Settings icon without its tile and the larger Tips
+  bulb. The `Beta` pills stay.
+- **lib/whatsNew.js:** a `1.0 Beta 7.0.1` release dated `December 6, 2026` with items "Pick your own theme color"
+  (`andromeda-palette-symbolic`), "Taskbar app numbers" (`andromeda-keyboard-symbolic`), "Sounds has its own page in Settings" (`andromeda-settings-symbolic`), "Reset all
+  settings" (`andromeda-reset-symbolic`) and one-liners "Settings search: Enter opens the top result" and "Settings
+  icons in menus no longer show as a gray tile" (the symbolic Settings glyph without a mask, master 27f67d97).
+- Git tag `v1.0-beta7.0.1` on the stable commit that carries this change; GitHub release "Andromeda 1.0 Beta 7.0.1".
+- **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 7.0.1`; `tools/tips-model-test.js`
+  expects the newest short release name `Beta 7.0.1`.

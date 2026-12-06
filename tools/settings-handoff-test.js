@@ -73,4 +73,14 @@ assert(desktopEntries[0].cancellable.is_cancelled(), 'disabling Settings cancels
 assert(manager.openExtensionPrefs === original, 'disable restores the original method');
 assert(bound(extension.uuid, 'parent', options) === result && calls.length === 3,
     'a previously bound override calls the original when disabled');
+
+feature.enable();
+const override = manager.openExtensionPrefs;
+const otherWrapper = function (...args) { return override.apply(this, args); };
+manager.openExtensionPrefs = otherWrapper;
+feature.disable();
+assert(manager.openExtensionPrefs === otherWrapper, 'disable leaves a later wrapper installed');
+assert(open(extension.uuid) === result && calls.length === 4 && calls[3].receiver === manager &&
+    calls[3].args[0] === extension.uuid && calls[3].args[1] === 'parent' && calls[3].args[2] === options &&
+    errors.length === 1, 'the disabled override forwards through to the original');
 print('PASS: the Shell hands off Andromeda prefs and preserves the original fallback');

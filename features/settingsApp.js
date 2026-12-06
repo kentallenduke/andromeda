@@ -48,8 +48,9 @@ export class SettingsAppFeature {
     disable() {
         this._desktopEntryCancellable?.cancel();
         this._desktopEntryCancellable = null;
-        if (this._override)
-            Main.extensionManager.openExtensionPrefs = this._original;
+        const manager = Main.extensionManager;
+        if (this._override && manager.openExtensionPrefs === this._override)
+            manager.openExtensionPrefs = this._original;
         this._override = null;
         this._original = null;
     }

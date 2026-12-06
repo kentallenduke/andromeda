@@ -954,8 +954,8 @@ drawer._renderResults();
 const cornerShortcuts = drawer._resultRows.get('andromeda-settings:corner-shortcuts');
 assert(cornerShortcuts?.accessible_name === 'Hot corners, Andromeda · Hot corners' &&
     drawer._resultButtons[0] === cornerShortcuts &&
-    [...drawer._resultRows.keys()].filter(key => key.startsWith('andromeda-settings:')).length === 3,
-    'corners ranks Hot corners first among the three Settings results');
+    [...drawer._resultRows.keys()].filter(key => key.startsWith('andromeda-settings:')).length === 2,
+    'corners ranks Hot corners first among the two Settings results');
 
 // Andromeda and GNOME rows share ranking, row ownership and keyboard navigation.
 query = 'round';
@@ -966,14 +966,11 @@ drawer._renderResults();
 const cornersKey = 'andromeda-settings:rounded-screen-corners';
 const corners = drawer._resultRows.get(cornersKey);
 const iconCircles = drawer._resultRows.get('andromeda-settings:app-icon-circles');
-const windowShape = drawer._resultRows.get('andromeda-settings:app-window-shape');
 assert(iconCircles?.accessible_name === 'App icon backgrounds, Andromeda · Home screen' &&
-    windowShape?.accessible_name === 'Googlebook windows, Andromeda · Appearance' &&
-    [...drawer._resultRows.keys()].filter(key => key.startsWith('andromeda-settings:')).length === 3,
-    'round finds the screen corners, app icons and GTK window shape settings');
+    [...drawer._resultRows.keys()].filter(key => key.startsWith('andromeda-settings:')).length === 2,
+    'round finds the screen corners and app icon background settings');
 assert(corners?.accessible_name === 'Rounded screen corners, Andromeda · Appearance' &&
     drawer._resultButtons[0] === corners && drawer._resultButtons[1] === iconCircles &&
-    drawer._resultButtons[2] === windowShape &&
     drawer._results.get_children().filter(actor => actor._drawerSectionTitle)
         .map(actor => actor._drawerSectionTitle).join(',') === 'Settings,Web Search,Search in Apps',
     'Andromeda Settings section appears before Web Search without a GNOME provider');
@@ -1020,11 +1017,7 @@ assert(drawer._resultRows.get(cornersKey) === corners &&
 press(2);
 assert(stage.key_focus === iconCircles, 'Down moves to the App icon backgrounds Settings row');
 press(2);
-assert(stage.key_focus === windowShape, 'Down moves to the Googlebook windows Settings row');
-press(2);
 assert(stage.key_focus === drawer._resultRows.get('web-header'), 'Down follows Settings with the Web Search header');
-press(3);
-assert(stage.key_focus === windowShape, 'Up returns to the Googlebook windows Settings row');
 press(3);
 assert(stage.key_focus === iconCircles, 'Up returns to the App icon backgrounds Settings row');
 press(3);
@@ -1126,6 +1119,12 @@ const colorApps = drawer._resultRows.get('andromeda-settings:color-apps');
 assert(!colorApps._drawerSwitchButton.reactive, 'Color apps requires wallpaper colors');
 settings.set_boolean('dynamic-color-enabled', true);
 assert(colorApps._drawerSwitchButton.reactive, 'wallpaper-color dependency updates live');
+search('material you');
+assert(drawer._resultRows.get('andromeda-settings:colors-from')?.accessible_name === 'Colors from, Andromeda · Appearance',
+    'the theme source choice appears as an Appearance result in drawer search');
+search('hue');
+assert(drawer._resultRows.get('andromeda-settings:custom-color')?.accessible_name === 'Select a color, Andromeda · Appearance',
+    'the hue slider has a searchable Appearance action');
 search('clock on the left');
 assert(!drawer._resultRows.has('andromeda-settings:clock-on-the-left'), 'the hidden clock switch stays out of drawer search');
 settings.set_boolean('clock-left-enabled', false);

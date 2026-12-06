@@ -3638,6 +3638,14 @@
     background-color: #ffd6f7; border-color: #ffffff;
 }
 .andromeda-taskbar-light .andromeda-taskbar-notification-dot { background-color: #e2bada; }
+.andromeda-taskbar-number {
+    min-width: 8px; padding: 0 3px; border-width: 2px; border-radius: 7px;
+    font-size: 7.5pt; font-weight: bold; text-align: center;
+    background-color: #c9c7e3; color: #1f2034; border-color: #1f2034;
+}
+.andromeda-taskbar-light .andromeda-taskbar-number {
+    background-color: #47435b; color: #efebf6; border-color: #efebf6;
+}
 .andromeda-taskbar-notification-glow { -glow-color: #e2bada; }
 .andromeda-taskbar-light .andromeda-taskbar-notification-glow { -glow-color: #c6a0bf; }
 .andromeda-taskbar-app:focus, .andromeda-taskbar-app:drop,

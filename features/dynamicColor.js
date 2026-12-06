@@ -50,7 +50,7 @@ const GENERATED_SHEET_NAME = /^dynamic-color-(?:shell|extension)(?:-(?:light|dar
 const SHELL_SETTINGS = [
     'dynamic-color-enabled', 'dynamic-color-style', 'dynamic-color-shell-style',
     'dynamic-color-apps-style', 'dynamic-color-apps', 'dynamic-color-contrast',
-    'dynamic-color-light-overview',
+    'dynamic-color-light-overview', 'dynamic-color-source', 'dynamic-color-custom-hue',
 ];
 
 // Kept in sync with the local import graph by tools/performance-test.js.
@@ -278,6 +278,10 @@ async function wallpaperSeed(file, cancellable, priority) {
         return GOOGLE_BLUE;
     dynamicColorStats.quantizations++;
     return seedColors(quantizePixbuf(small))[0];
+}
+
+export function customSeed(hue) {
+    return Hct.from(hue, 48, 50).toInt();
 }
 
 export function buildScheme(seed, isDark, style, contrast, wallpaper = '') {
@@ -1860,6 +1864,8 @@ function extensionRoleRules(c, scheme, light, dark) {
     css += rule(taskbar('.andromeda-taskbar-launcher:checked .andromeda-taskbar-phone-alert-fill'),
         {'background-color': 'transparent'});
     css += rule(taskbar('.andromeda-taskbar-launcher-glyph'), {'color': hex(c.onSurfaceVariant)});
+    css += rule(windowStyle('.andromeda-taskbar-number'),
+        {'background-color': hex(c.onSurfaceVariant), 'color': hex(taskbarSurface), 'border-color': hex(taskbarSurface)});
     const alertGlyph = taskbar('.andromeda-taskbar-launcher.andromeda-taskbar-phone-alert .andromeda-taskbar-launcher-glyph');
     css += rule(`${launcher('glyph', true)}, ${alertGlyph}`, {'color': hex(c.onPrimary)});
     css += rule(taskbar('.andromeda-taskbar-divider'), {'background-color': hex(c.outline)});
@@ -2733,6 +2739,8 @@ export class DynamicColorFeature {
                 this._queueChromiumReload();
             }, 'changed::gtk-theme', () => this._queueApply(), this);
             this._settings.connectObject(
+                'changed::dynamic-color-source', () => this._queueApply(),
+                'changed::dynamic-color-custom-hue', () => this._queueApply(),
                 'changed::dynamic-color-style', () => this._queueApply(),
                 'changed::dynamic-color-shell-style', () => this._queueApply(),
                 'changed::dynamic-color-apps-style', () => this._queueApply(),
@@ -2972,6 +2980,9 @@ export class DynamicColorFeature {
         this._slideSource = 0;
         cancelImage(this._cancellable);
         const cancellable = this._cancellable = new Gio.Cancellable();
+        // A custom hue doesn't wait for the wallpaper; extraction goes on for a switch back.
+        if (this._settings.get_string('dynamic-color-source') === 'custom')
+            this._queueApply();
         this._trackWork(this._extractSeed(uri, cancellable, true).catch(e => {
             if (!e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 console.warn(`andromeda: can't read wallpaper colors from ${uri}: ${e.message}`);
@@ -3008,9 +3019,11 @@ export class DynamicColorFeature {
         const key = JSON.stringify([this._generatorIdentity, sample]);
         if (seedCache.has(key))
             return {seed: seedCache.get(key), wallpaper};
+        // A custom palette snapshot records wallpaper identities for shell restoration too.
         for (const variant of ['light', 'dark']) {
             const cached = readShellSet(variant)?.data;
             if (cached && cached.config.generator === this._generatorIdentity &&
+                cached.config.settings?.[SHELL_SETTINGS.indexOf('dynamic-color-source')] === 'wallpaper' &&
                 Array.isArray(cached.wallpaper) && JSON.stringify(cached.wallpaper.at(-1)) === JSON.stringify(sample))
                 return {seed: remember(seedCache, key, cached.seed), wallpaper};
         }
@@ -3102,21 +3115,25 @@ export class DynamicColorFeature {
         const variant = isLight ? 'light' : 'dark';
         const wallpaperUri = this._wallpaperUri();
         const lightOverview = !this._greeter && this._settings.get_boolean('dynamic-color-light-overview');
+        const customHue = !this._greeter && this._settings.get_string('dynamic-color-source') === 'custom'
+            ? this._settings.get_int('dynamic-color-custom-hue') : null;
         const settings = this._greeter ? [] : SHELL_SETTINGS.map(key => this._settings.get_value(key).deep_unpack());
         const config = {stylesheetName, variant, highContrast, wallpaperUri, settings,
             shellVersion: Config.PACKAGE_VERSION, generator: this._generatorIdentity};
-        return {stylesheetName, highContrast, ownSheet, variant, config, isLight, lightOverview, wallpaperUri};
+        return {stylesheetName, highContrast, ownSheet, variant, config, isLight, lightOverview, wallpaperUri, customHue};
     }
 
     async _apply() {
         // Every palette, cache key and stylesheet must describe the same inputs,
         // even when settings or wallpaper extraction change during file I/O.
+        const shell = this._shellInputs();
+        const {customHue} = shell;
         const inputs = {
             generation: this._applyGeneration = {},
-            ...this._shellInputs(),
+            ...shell,
             apps: this._settings.get_boolean('dynamic-color-apps'),
-            seed: this._seed,
-            wallpaperKey: this._wallpaperKey,
+            seed: customHue === null ? this._seed : customSeed(customHue),
+            wallpaperKey: customHue === null ? this._wallpaperKey : `${this._wallpaperKey}|custom:${customHue}`,
             wallpaper: this._wallpaper,
             shellStyle: this._style('shell'),
             appsStyle: this._style('apps'),
@@ -3676,11 +3693,15 @@ export class DynamicColorFeature {
             highContrast: false, config: {...inputs.config, variant, wallpaperUri, highContrast: false}};
         let set = this._findShellSet(prepared);
         if (!set) {
-            const {seed, wallpaper} = wallpaperUri === inputs.wallpaperUri && inputs.wallpaper
+            const sample = wallpaperUri === inputs.wallpaperUri && inputs.wallpaper
                 ? inputs : await this._extractSeed(wallpaperUri, cancellable);
-            if (!this._current(inputs) || seed === null)
+            if (!this._current(inputs) || sample.seed === null)
                 return;
-            const wallpaperKey = wallpaper.map(([, id]) => id).join('|');
+            const {wallpaper} = sample;
+            const {customHue} = inputs;
+            const seed = customHue === null ? sample.seed : inputs.seed;
+            const key = wallpaper.map(([, id]) => id).join('|');
+            const wallpaperKey = customHue === null ? key : `${key}|custom:${customHue}`;
             Object.assign(prepared, {seed, wallpaper, wallpaperKey});
             prepared.ownIdentity = await this._ownIdentity(prepared);
             if (!this._current(inputs))

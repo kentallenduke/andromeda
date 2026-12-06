@@ -15,6 +15,8 @@ import {formatMinute, scheduleSubtitle, wallpaperScheduleFile} from '../lib/dark
 import {CONNECT_BUS_NAME, CONNECT_OBJECT_PATH, CONNECT_INTERFACE} from '../lib/phoneDevices.js';
 import {quickShareWifiOnlyNotice} from '../lib/quickShare.js';
 import {updateAboutRows} from '../lib/updateView.js';
+import {Hct} from '../lib/material-color-utilities/hct/hct.js';
+import {hexFromArgb} from '../lib/material-color-utilities/utils/string_utils.js';
 
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const read = name => new TextDecoder().decode(root.resolve_relative_path(name).load_contents(null)[1]);
@@ -100,6 +102,16 @@ class ToggleButton extends Node {
     set_group() {}
     connect_after(name, callback) { return this.connect(name, callback); }
 }
+class Scale extends Node {
+    get_value() { return this.value; }
+    set_value(value) {
+        if (this.value === value)
+            return;
+        super.set_value(value);
+        this.emit('value-changed');
+    }
+    set_flippable() {}
+}
 class HeaderBar extends Node {
     pack_start(child) { this.add(child); }
     pack_end(child) { this.add(child); }
@@ -153,11 +165,12 @@ const Adw = {PreferencesPage: Node, PreferencesGroup: Node, PreferencesRow: Row,
     ActionRow: Row, ButtonRow: Row, ShortcutLabel, Dialog, AlertDialog: Dialog, ResponseAppearance: {DESTRUCTIVE: 0},
     SwitchRow, ExpanderRow, EntryRow, ComboRow, Banner: Node, HeaderBar, ToolbarView, NavigationPage};
 const gtk = {Button: Node, Switch: Node, Label: Node, Image: Node, Box: Node, LinkButton: Node, Viewport,
-    Scale: Node, Adjustment: Node, GestureClick: Node, ToggleButton, SearchEntry, MenuButton: Node,
+    Scale, Adjustment: Node, GestureClick: Node, ToggleButton, SearchEntry, MenuButton: Node,
     ListBox, ListBoxRow: Node, SelectionMode: {NONE: 0}, PropagationPhase: Gtk.PropagationPhase,
     EventControllerKey: class extends Node { get_current_event() { return this.event; } },
     accelerator_parse: Gtk.accelerator_parse, accelerator_get_label: Gtk.accelerator_get_label, accelerator_name: Gtk.accelerator_name,
-    DrawingArea: class extends Node { set_draw_func() {} }, AccessibleProperty: {LABEL: 0},
+    DrawingArea: class extends Node { set_draw_func(draw) { this.draw = draw; } queue_draw() { this.redraw = true; } },
+    AccessibleProperty: {LABEL: 0},
     StringList: {new: labels => labels},
     Align: {CENTER: 0, START: 1, END: 2}, Orientation: {HORIZONTAL: 0, VERTICAL: 1}, Justification: {CENTER: 0},
     PositionType: {BOTTOM: 0}, CssProvider: class { load_from_string() {} },
@@ -248,9 +261,19 @@ try {
             }
         };
     }});
+    const hueTimers = new Map();
+    let nextHueTimer = -1;
     const glib = Object.create(GLib, {
         file_test: {value: () => false},
         get_user_special_dir: {value: () => '/fixture/Desktop'},
+        timeout_add: {value: (priority, ms, callback) => {
+            if (ms !== 250)
+                return GLib.timeout_add(priority, ms, callback);
+            const id = nextHueTimer--;
+            hueTimers.set(id, callback);
+            return id;
+        }},
+        source_remove: {value: id => id < 0 ? hueTimers.delete(id) : GLib.source_remove(id)},
     });
     const visionFile = {load_contents() { throw new Error('No vision status'); }, monitor_file() { throw new Error('No monitor'); }};
     // Add the source-code index entry back if metadata.json gains a url.
@@ -291,7 +314,7 @@ try {
         'CONNECT_INTERFACE', 'quickShareWifiOnlyNotice', 'WIFI_DIRECT_TITLE', 'watchWifiDirectAccess',
         'wifiDirectAccessAvailable', 'wifiDirectAllowed', 'wifiDirectGrantPresent', 'wifiDirectCleanupPending', 'readDisplayEdids',
         'wifiDirectStatus', 'UpdatesPreferences', 'PublishPreferences', 'DEVELOPER_MODE_KEY', 'ICON_SHAPES', 'iconShapeOutline',
-        'deskSwitcherPlacement', 'ShortcutPreferences', 'createClockPicker',
+        'deskSwitcherPlacement', 'ShortcutPreferences', 'createClockPicker', 'Hct', 'hexFromArgb',
         stripImports(read('prefsPages.js')).replace('export class ', 'class ') + '\nreturn PreferencesPages;')(
         Adw, gdk, gio, glib, {BindingFlags: {SYNC_CREATE: 0}}, gtk,
         {PACKAGE_VERSION: '51'}, () => checks, () => ({}), value => value, () => visionFile, () => '', PhoneDevices, Node,
@@ -303,7 +326,7 @@ try {
         cancellable => new Promise(resolve => { finishEdidRead = {resolve, cancellable}; }), async () => null,
         UpdatesPreferences, PublishPreferences, 'extension-guard-developer-mode', ICON_SHAPES, iconShapeOutline,
         deskSwitcherPlacement, ShortcutPreferences,
-        () => ({faces: new Node(), chips: new Node(), tone: new Node(), destroy() {}}));
+        () => ({faces: new Node(), chips: new Node(), tone: new Node(), destroy() {}}), Hct, hexFromArgb);
     // Prevent administrator helper/subprocess work, while building the actual static rows.
     // GDM's unconfigured path does no IO; boot's helper fails before spawning anything.
     const build = () => {
@@ -333,7 +356,7 @@ try {
         for (const page of widgets) walk(page, page);
         return rows;
     };
-    assert(widgets.map(page => page.name).join() === 'top-bar,appearance,home-screen,glint,phone,keyboard,lock-login,hot-corners' &&
+    assert(widgets.map(page => page.name).join() === 'top-bar,appearance,home-screen,glint,phone,sounds,keyboard,lock-login,hot-corners' &&
         widgets.at(-2).title === 'Lock & Login', 'Hot corners follows Lock & Login and About is absent from the switcher');
     const hotCorners = widgets.at(-1);
     const [cornerGroup] = hotCorners.children;
@@ -353,8 +376,11 @@ try {
     const [aboutTitle, betaTag] = titleRow.children;
     assert(aboutTitle.label === 'Andromeda' && betaTag.label === 'Beta' && betaTag.css_classes.includes('andromeda-tag'),
         'the About header shows a Beta tag next to Andromeda');
-    assert(aboutPage.children.map(group => group.title).join('|') === '|Updates|Details|Developer|Publish update' &&
-        !aboutPage.children.at(-1).visible, 'updates follow the header and publishing is hidden below Developer mode');
+    assert(aboutPage.children.map(group => group.title).join('|') ===
+        '|Updates|Details|Developer|Publish update|Reset and uninstall' && !aboutPage.children.at(-2).visible,
+    'updates follow the header, publishing is hidden below Developer mode and Reset and uninstall comes last');
+    assert(aboutPage.children.at(-1).children.map(row => row.title).join('|') ===
+        'Run setup again|Reset all settings|Uninstall Andromeda', 'Uninstall is the last About row, after Reset');
     const updates = aboutPage.children[1];
     assert(updates.children.map(row => row.title).join('|') ===
         'Andromeda is up to date|Update channel|Check for updates automatically', 'the idle update rows precede Details');
@@ -568,7 +594,7 @@ try {
     customSettings.reset('name');
     windowBindings.reset('switch-windows');
     shellBindings.reset('switch-to-application-9');
-    assert(rows.find(({row}) => row.title === 'Version').row.subtitle === '1.0 Beta 7',
+    assert(rows.find(({row}) => row.title === 'Version').row.subtitle === '1.0 Beta 7.0.1',
         'the About Version row shows the beta version name from metadata');
     nautilusPython = false;
     const withoutPython = build();
@@ -585,10 +611,27 @@ try {
         cornerEntry.title === hotCorners.title && cornerEntry.subtitle === 'Customize corner shortcuts' &&
         cornerEntry.kind === 'action' && cornerEntry.key === null, 'drawer search indexes the Hot corners tab itself');
     assert(new Set(SETTINGS_INDEX.map(entry => entry.id)).size === SETTINGS_INDEX.length, 'index IDs are unique');
-    const weather = widgets[0].children.find(group => group.title === 'Bar')?.children[0];
+    const topBarGroups = widgets[0].children;
+    const barGroup = topBarGroups.find(group => group.title === 'Bar');
+    const weather = barGroup?.children[0];
     assert(weather instanceof SwitchRow && weather.title === 'Weather in top bar' &&
         weather.boundKey === 'clock-left-weather' && !weather.sensitiveKeys?.length,
     'Weather in top bar is the first row in Bar and has an independent switch');
+    const systemTray = barGroup.children.at(-1);
+    assert(barGroup.children.at(-2).title === 'Media chip' && systemTray instanceof SwitchRow &&
+        systemTray.title === 'System tray' && systemTray.boundKey === 'system-tray-enabled',
+    'System tray is the last row in Top Bar > Bar after Media chip');
+    assert(!topBarGroups.some(group => group.title === 'Sounds') &&
+        !topBarGroups.find(group => group.title === 'Files').children.some(row => row.boundKey === 'files-computer-on-launch') &&
+        schema.get_key('files-computer-on-launch').get_default_value().deep_unpack() === false &&
+        !SETTINGS_INDEX.some(entry => entry.key === 'files-computer-on-launch'),
+    'Top Bar drops the Sounds group and Open Files on Computer while keeping its key');
+    const soundsPage = widgets.find(page => page.name === 'sounds');
+    assert(soundsPage.title === 'Sounds' && soundsPage.icon_name === 'audio-volume-high-symbolic' &&
+        soundsPage.children.length === 1 && soundsPage.children[0].title === '' &&
+        soundsPage.children[0].children.map(row => row.title).join('|') ===
+            'Notification sounds|Alert sounds|Sound when signing in and out',
+    'Sounds is its own page with one untitled group and the three sound switches');
     const weatherEntry = SETTINGS_INDEX.find(entry => entry.id === 'weather-in-top-bar');
     assert(weatherEntry?.page === 'top-bar' && weatherEntry.kind === 'switch' &&
         weatherEntry.key === weather.boundKey && !weatherEntry.requires,
@@ -598,20 +641,110 @@ try {
         !SETTINGS_INDEX.some(entry => entry.key === 'clock-left-enabled'),
     'the clock key defaults to on and has no preferences or search row');
     const appearanceGroups = widgets[1].children;
+    assert(appearanceGroups.slice(1).map(group => group.title).join('|') ===
+        'Dark theme|Desktop layout|App drawer|Desks|Animations|Shapes|Display',
+    'Appearance places App drawer after Desktop layout and drops the Top bar group');
+    const desktopLayout = appearanceGroups.find(group => group.title === 'Desktop layout');
+    const appDrawerGroup = appearanceGroups.find(group => group.title === 'App drawer');
+    assert(desktopLayout.children.map(row => row.title).join('|') ===
+        'Layout picker|Window suggestions|Resize placeholder|Show tips while I work' &&
+        appDrawerGroup.children.map(row => row.title).join('|') ===
+        'Web search engine|Web suggestions in search|Dictionary in search|Show recent apps',
+    'Desktop layout and App drawer hold the expected rows in order');
+    const themeColors = appearanceGroups.find(group => group.title === 'Theme colors');
+    assert(themeColors.description === 'Theme the shell and apps with colors from the wallpaper or a color you choose' &&
+        themeColors.header_suffix.boundKey === 'dynamic-color-enabled' &&
+        themeColors.children.map(row => row.title).join() === 'Colors from,Select a color,Style,Shell,Apps,Contrast,Bold text,Color apps',
+    'Theme colors shows the required rows and keeps the header switch');
+    assert(schema.get_key('app-window-shape').get_default_value().deep_unpack() === true &&
+        !rows.some(({row}) => row.boundKey === 'app-window-shape') &&
+        !SETTINGS_INDEX.some(entry => entry.key === 'app-window-shape'), 'window shape keeps its default and has no search row');
+    {
+        const group = pages._createColorGroup(settings);
+        const [source, color] = group.children;
+        const [swatch, scale] = color.children;
+        const sourceKey = 'dynamic-color-source';
+        const hueKey = 'dynamic-color-custom-hue';
+        assert(!color.visible && color.name === 'custom-color' && scale.get_value() === 269 &&
+            swatch.content_width === 24 && swatch.content_height === 24 && scale.width_request === 240 &&
+            scale.adjustment.lower === 0 && scale.adjustment.upper === 359 && scale.adjustment.step_increment === 1,
+        'the hue row starts hidden with the specified default, sizes and scale range');
+        settings.set_string(sourceKey, 'custom');
+        assert(color.visible, 'the hue row appears when the source changes to Custom color');
+        scale.set_value(0);
+        const firstTimer = [...hueTimers.keys()][0];
+        scale.set_value(140);
+        assert(hueTimers.size === 1 && !hueTimers.has(firstTimer) && settings.get_int(hueKey) === 269 && swatch.redraw,
+            'dragging repaints immediately and restarts a single 250 ms timer');
+        let rgb;
+        swatch.draw(swatch, {setSourceRGB(...channels) { rgb = channels; }, arc() {}, fill() {}}, 24, 24);
+        const argb = Hct.from(140, 48, 50).toInt();
+        assert(rgb.map(channel => Math.round(channel * 255)).join() === [16, 8, 0].map(shift => (argb >> shift) & 0xff).join(),
+            'the swatch paints the current drag hue at tone 50');
+        const [[id, callback]] = hueTimers;
+        hueTimers.delete(id);
+        assert(callback() === GLib.SOURCE_REMOVE && settings.get_int(hueKey) === 140 && !hueTimers.size,
+            'the debounce saves the last hue once');
+        scale.set_value(359);
+        settings.set_int(hueKey, 50);
+        assert(scale.get_value() === 50 && !hueTimers.size, 'an external hue change cancels the pending write and updates the scale');
+        scale.set_value(90);
+        color.emit('unrealize');
+        assert(settings.get_int(hueKey) === 90 && !hueTimers.size, 'closing the realized row flushes its pending hue');
+        scale.set_value(100);
+        pages._uninstalling = true;
+        color.emit('unrealize');
+        scale.set_value(110);
+        assert(settings.get_int(hueKey) === 90 && !hueTimers.size, 'uninstall suppresses pending and new writes');
+        pages._uninstalling = false;
+        scale.set_value(359);
+        color.emit('destroy');
+        assert(settings.get_int(hueKey) === 359 && !hueTimers.size, 'destroy flushes the last hue and removes the timer');
+        settings.reset(hueKey);
+        settings.reset(sourceKey);
+        assert(scale.get_value() === 359 && color.visible, 'destroy disconnects both external watches');
+        source.emit('destroy');
+        group.emit('destroy');
+    }
     const pixelShift = appearanceGroups.at(-1).children[0];
-    assert(appearanceGroups.at(-2).title === 'Top bar' && appearanceGroups.at(-1).title === 'Display' &&
+    assert(appearanceGroups.at(-2).title === 'Shapes' && appearanceGroups.at(-1).title === 'Display' &&
         pixelShift instanceof SwitchRow && pixelShift.title === 'Pixel shift' && pixelShift.active &&
         pixelShift.boundKey === 'burn-in-shift-enabled' && !pixelShift.sensitiveKeys?.length,
     'Pixel shift is a standalone Display switch enabled by default');
-    const tips = appearanceGroups.find(group => group.title === 'Desktop layout')
-        .children.find(row => row.title === 'Show tips while I work');
+    const tips = desktopLayout.children.find(row => row.title === 'Show tips while I work');
     assert(tips instanceof SwitchRow && tips.active === true && tips.boundKey === 'tips-nudges' &&
         tips.subtitle === 'Short hints when a shortcut could help' && !tips.sensitiveKeys?.length,
     'Tips is a standalone Desktop layout switch enabled by default');
+    const homePage = widgets.find(page => page.name === 'home-screen');
+    assert(homePage.children.map(group => group.title).join() === 'Desktop,Appearance,Taskbar' &&
+        schema.get_key('desktop-menu-enabled').get_default_value().deep_unpack() === true &&
+        !SETTINGS_INDEX.some(entry => entry.key === 'desktop-menu-enabled'),
+    'Home screen drops the Context menu group while keeping desktop-menu-enabled');
+    const glintPage = widgets.find(page => page.name === 'glint');
+    const glintGroup = glintPage.children[1];
+    assert(glintGroup.title === '' && !glintGroup.children.some(row => row instanceof ExpanderRow) &&
+        glintGroup.children[0] instanceof SwitchRow &&
+        glintGroup.children.map(row => row.title).join('|') ===
+            'Use Glint|Wiggle to start|Cursor wiggling sensitivity|Keyboard shortcut|Assistant|Run Glint setup again|Vision processor',
+    'Glint settings are always expanded as top-level rows in order');
+    checks.magicAvailable = false;
+    checks.magicReason = 'Glint unavailable in fixture';
+    const unavailableGlint = build();
+    const unavailableGroup = unavailableGlint.widgets.find(page => page.name === 'glint').children[1];
+    const [unavailableUseGlint, ...unavailableDependents] = unavailableGroup.children;
+    assert(unavailableUseGlint instanceof SwitchRow && !unavailableUseGlint.sensitive &&
+        !unavailableUseGlint.active && !unavailableUseGlint.boundKey &&
+        unavailableUseGlint.subtitle === 'Glint unavailable in fixture' &&
+        unavailableDependents.every(row => !row.sensitive),
+    'when Glint is unavailable, Use Glint is unbound and insensitive with its reason and every row after it is insensitive');
+    unavailableGlint.pages.destroy();
+    checks.magicAvailable = true;
+    delete checks.magicReason;
     for (const [phrase, id] of [
         ['color style', 'color-style'], ['shell color style', 'shell-color-style'],
         ['apps color style', 'apps-color-style'], ['app color style', 'apps-color-style'],
         ['color contrast', 'color-contrast'], ['OLED', 'pixel-shift'],
+        ['material you', 'colors-from'], ['hue', 'custom-color'],
         ['quick share', 'quick-share'], ['nearby share', 'quick-share'],
         ['quickshare', 'quick-share'], ['swoop', 'quick-share'],
         ['keyboard shortcuts', 'keyboard-shortcuts'], ['launch', 'custom-shortcuts'],
@@ -621,9 +754,9 @@ try {
             .some(entry => entry.id === id), `whole-query keyword finds its row: ${phrase}`);
     }
     assert(SETTINGS_INDEX.filter(entry => entry.choices).map(entry => entry.id).sort().join() ===
-        ['color-style', 'shell-color-style', 'apps-color-style', 'color-contrast', 'dark-theme-schedule',
+        ['colors-from', 'color-style', 'shell-color-style', 'apps-color-style', 'color-contrast', 'dark-theme-schedule',
             'resize-placeholder', 'web-search-engine', 'restore-apps', 'taskbar-position'].sort().join(),
-    'only the nine inline choice rows expose choices');
+    'only the ten inline choice rows expose choices');
     const runtimeSubtitles = new Map([
         ['dark-theme', 'Will turn off automatically at sunrise'],
         ['dark-theme-schedule', 'Uses your location in Weather, or your time zone'],
@@ -694,22 +827,19 @@ try {
             required.push('dynamic-color-style=custom');
             settings.set_value('dynamic-color-style', saved);
         }
-        if (entry.id === 'app-window-shape') {
-            const keys = ['dynamic-color-enabled', 'dynamic-color-apps'];
-            const saved = keys.map(key => settings.get_value(key));
-            for (const key of keys)
-                settings.set_boolean(key, true);
-            assert(row.sensitive, 'Googlebook windows is sensitive with both color settings on');
-            for (const key of keys) {
-                settings.set_boolean(key, false);
-                assert(!row.sensitive, `Googlebook windows is insensitive with ${key} off`);
-                settings.set_boolean(key, true);
-            }
-            keys.forEach((key, index) => settings.set_value(key, saved[index]));
-            required.push(...keys);
+        if (entry.id === 'custom-color') {
+            const saved = settings.get_value('dynamic-color-source');
+            settings.set_string('dynamic-color-source', 'wallpaper');
+            assert(!row.visible, 'Select a color is hidden while colors come from the wallpaper');
+            settings.set_string('dynamic-color-source', 'custom');
+            assert(row.visible, 'Select a color appears for Custom color');
+            required.push('dynamic-color-source=custom');
+            settings.set_value('dynamic-color-source', saved);
         }
         if (['wiggle-to-start', 'wiggle-sensitivity'].includes(entry.id)) {
-            const saved = settings.get_user_value('cursor-shake-enabled');
+            const savedShake = settings.get_user_value('cursor-shake-enabled');
+            const savedGlint = settings.get_user_value('magic-pointer-enabled');
+            settings.set_boolean('magic-pointer-enabled', true);
             settings.set_boolean('cursor-shake-enabled', true);
             assert(!row.sensitive, `${entry.id} is insensitive while shake is on`);
             if (entry.id === 'wiggle-to-start')
@@ -718,11 +848,19 @@ try {
             assert(row.sensitive, `${entry.id} becomes sensitive as soon as shake is off`);
             if (entry.id === 'wiggle-to-start')
                 assert(row.subtitle === '', 'wiggle restores its ordinary subtitle');
-            if (saved)
-                settings.set_value('cursor-shake-enabled', saved);
+            settings.set_boolean('magic-pointer-enabled', false);
+            assert(!row.sensitive, `${entry.id} is insensitive while Glint is off`);
+            settings.set_boolean('magic-pointer-enabled', true);
+            assert(row.sensitive, `${entry.id} returns when Glint is back on`);
+            if (savedShake)
+                settings.set_value('cursor-shake-enabled', savedShake);
             else
                 settings.reset('cursor-shake-enabled');
-            required.push('!cursor-shake-enabled');
+            if (savedGlint)
+                settings.set_value('magic-pointer-enabled', savedGlint);
+            else
+                settings.reset('magic-pointer-enabled');
+            required.push('magic-pointer-enabled', '!cursor-shake-enabled');
         }
         for (let parent = row.get_parent(); parent; parent = parent.get_parent()) {
             required.push(...(parent.sensitiveKeys ?? []));
@@ -846,27 +984,27 @@ try {
             `centering clamps to the scroll limit: ${expected}`);
     }
     corners.contentY = 700;
-    const uninstallRow = rows.find(({row}) => row.title === 'Uninstall Andromeda').row;
-    uninstallRow.contentY = 1200;
-    settings.set_string('prefs-initial-page', 'lock-login/uninstall-andromeda');
-    assert(window.selectedPage === 'lock-login' && uninstallRow.get_parent().title === 'Uninstall' && !uninstallRow.focused,
-        'The notification request selects Lock & Login and waits for the Uninstall row');
-    uninstallRow.map();
-    allocate(uninstallRow);
-    assert(uninstallRow.focused && viewports.get('lock-login').vadjustment.value === 1024,
-        'The notification request centers and focuses the Uninstall row');
-    const glint = rows.find(({row}) => row.title === 'Use Glint').row;
-    const wiggle = rows.find(({row}) => row.title === 'Wiggle to start').row;
-    wiggle.contentY = 950;
-    glint.enable_expansion = true;
-    settings.set_string('prefs-initial-page', 'glint/wiggle-to-start');
-    assert(window.selectedPage === 'glint' && glint.expanded, 'already open prefs expands the parent');
-    assert([...wiggle.signals.values()].filter(({name}) => name === 'map').length === 1 && !wiggle.focused,
+    const bootRow = rows.find(({row}) => row.title === 'Boot animation').row;
+    bootRow.contentY = 1200;
+    settings.set_string('prefs-initial-page', 'lock-login/boot-animation');
+    assert(window.selectedPage === 'lock-login' && bootRow.get_parent().title === 'Startup' && !bootRow.focused,
+        'A Lock & Login request selects the page and waits for the Boot animation row');
+    bootRow.map();
+    allocate(bootRow);
+    assert(bootRow.focused && viewports.get('lock-login').vadjustment.value === 1024,
+        'A Lock & Login request centers and focuses the Boot animation row');
+    const clipboardExpander = rows.find(({row}) => row.title === 'Clipboard history').row;
+    const clipboardIcon = rows.find(({row}) => row.title === 'Show in top bar').row;
+    clipboardIcon.contentY = 950;
+    clipboardExpander.enable_expansion = true;
+    settings.set_string('prefs-initial-page', 'top-bar/clipboard-show-icon');
+    assert(window.selectedPage === 'top-bar' && clipboardExpander.expanded, 'already open prefs expands the parent');
+    assert([...clipboardIcon.signals.values()].filter(({name}) => name === 'map').length === 1 && !clipboardIcon.focused,
         'already open prefs also waits for mapping');
-    wiggle.map();
-    allocate(wiggle);
-    assert(wiggle.focused && viewports.get('glint').vadjustment.value === 774 &&
-        wiggle.pointTarget === viewports.get('glint').get_child(), 'expanded child row is centered and focused');
+    clipboardIcon.map();
+    allocate(clipboardIcon);
+    assert(clipboardIcon.focused && viewports.get('top-bar').vadjustment.value === 774 &&
+        clipboardIcon.pointTarget === viewports.get('top-bar').get_child(), 'expanded child row is centered and focused');
     for (const row of [drawerRow, addCustom]) {
         settings.set_string('prefs-initial-page', `keyboard/${row.name}`);
         row.map();
@@ -877,16 +1015,16 @@ try {
     settings.set_string('prefs-initial-page', 'appearance/rounded-screen-corners');
     assert(corners.signals.size === 0 && corners.ticks.size === 1 && !corners.focused,
         'an already mapped row still waits for a frame');
-    glint.expanded = false;
-    glint.enable_expansion = false;
-    wiggle.focused = false;
-    settings.set_string('prefs-initial-page', 'glint/wiggle-to-start');
+    clipboardExpander.expanded = false;
+    clipboardExpander.enable_expansion = false;
+    clipboardIcon.focused = false;
+    settings.set_string('prefs-initial-page', 'top-bar/clipboard-show-icon');
     corners.tick();
-    assert(!glint.expanded && corners.ticks.size === 0 && !corners.focused,
+    assert(!clipboardExpander.expanded && corners.ticks.size === 0 && !corners.focused,
         'a second request removes the earlier tick and leaves disabled expanders closed');
     settings.set_string('prefs-initial-page', 'appearance/not-a-row');
-    wiggle.tick();
-    assert(window.selectedPage === 'appearance' && wiggle.ticks.size === 0 && !wiggle.focused,
+    clipboardIcon.tick();
+    assert(window.selectedPage === 'appearance' && clipboardIcon.ticks.size === 0 && !clipboardIcon.focused,
         'unknown row shows the page and cancels earlier focus');
     corners.unmap();
     settings.set_string('prefs-initial-page', 'appearance/rounded-screen-corners');
@@ -1009,6 +1147,13 @@ try {
     version.tick();
     assert(aboutWindow.pushes === 1 && aboutWindow.subpage === firstAbout && version.focused,
         'the menu and deep links reuse the shown About page, and a deep link can focus Version again');
+    settings.set_string('prefs-initial-page', 'about/uninstall-andromeda');
+    const uninstallRow = collect([firstAbout]).find(({row}) => row.title === 'Uninstall Andromeda').row;
+    assert(aboutWindow.pushes === 1 && uninstallRow.get_parent().title === 'Reset and uninstall' && !uninstallRow.focused,
+        'The Uninstall notification request reuses About and waits for the Uninstall row');
+    uninstallRow.map();
+    allocate(uninstallRow);
+    assert(uninstallRow.focused, 'The Uninstall notification request focuses the Uninstall row in About');
     settings.set_string('prefs-initial-page', 'about/update-channel');
     const firstUpdates = pages._aboutUpdates;
     const updateChannelRow = collect([firstAbout]).find(({row}) => row.title === 'Update channel').row;
@@ -1054,7 +1199,7 @@ try {
     aboutAction.activate(null);
     assert(aboutWindow.actionGroup === null && aboutWindow.navigation.signals.size === 0 && aboutWindow.pushes === 3,
         'closing preferences removes the menu action and navigation signal');
-    print('PASS: eight tabs and About main menu, fresh subpages, Version, Lock & Login and Hot corners deep links and cleanup');
+    print('PASS: nine tabs and About main menu, fresh subpages, Version, Lock & Login and Hot corners deep links and cleanup');
 
     const searchWindow = createWindow();
     const mapSignals = window => [...window.signals.values()].filter(signal => signal.name === 'map');

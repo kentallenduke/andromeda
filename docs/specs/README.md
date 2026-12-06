@@ -239,7 +239,9 @@ These features stay, with no row in preferences, and all but Light overview are 
 - Extension guard (spec 77): `extension-guard-enabled`.
 - Top Bar (spec 84): `secondary-top-bar-enabled`.
 - Top Bar (spec 99): `ddc-brightness-enabled`.
+- Taskbar (spec 110): `taskbar-shortcut-numbers`.
 - Performance (spec 23 Rev 5): `gc-pacing-enabled`.
+- Preferences cleanup 116 (2026-12-06): `desktop-menu-enabled`, `app-window-shape`, and `files-computer-on-launch`, which stays default `false` (Files opens on its usual page).
 
 Schema: `desks-enabled` and `app-drawer-enabled` change to default `true`; every other key above already is, except `dynamic-color-light-overview`, which changes to default `false` (the user's choice: the overview stays dark). The drawer still needs the taskbar: `taskbar-enabled` keeps its row, and `_wantsFeature` keeps that dependency. A value already saved as false stays false, because no row can change it now.
 
@@ -254,12 +256,11 @@ Unverified in a shell (no probes while prototyping).
 
 **Layout picker exception (explicit user request 2026-11-14):** `window-tiling-layout-picker` gets a row in Appearance > Desktop layout (spec 47 Rev 2).
 
-**Home screen exception (explicit user request 2026-11-10):** `desktop-menu-enabled` regains
-its row on the dedicated **Home screen** page. Desktop icons, Add new apps to home screen,
-App icons in circles and Always show Taskbar move there from Appearance; new Widgets, Trash
-icon and Icon labels switches and the read-only desktop folder location join them. Expanded
-Home settings gains More home settings to open that page. See specs 31 and 16 Rev 7. The
-other always-on features above still keep their keys without rows.
+**Home screen (explicit user request 2026-11-10):** Desktop icons, Add new apps to home screen,
+App icons in circles and Always show Taskbar move to the dedicated **Home screen** page from
+Appearance; new Widgets, Trash icon and Icon labels switches and the read-only desktop folder
+location join them. Expanded Home settings gains More home settings to open that page. See specs
+31 and 16 Rev 7. The always-on features above still keep their keys without rows.
 
 ## Preferences cleanup 2 (user request 2026-11-06)
 

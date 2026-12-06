@@ -28,16 +28,21 @@ for (const [, names, path] of source.matchAll(/import \{([^}]+)\} from '([^']*ma
     for (const name of names.split(',').map(value => value.trim()))
         deps[name] = module[name];
 }
-const {buildScheme, gtk4Css, gtk3Css, ROLES, shellRoleRules, extensionRoleRules, screenKeyboardRules,
+const {customSeed, buildScheme, gtk4Css, gtk3Css, ROLES, shellRoleRules, extensionRoleRules, screenKeyboardRules,
     bubbleColors, popupInk, rgba, layer, dotFiles} = new Function(...Object.keys(deps),
     source.slice(0, source.indexOf('export class DynamicColorFeature'))
         .replace(/^import[\s\S]*?;\n/gm, '').replace(/^export /gm, '') +
-    '\nreturn {buildScheme, gtk4Css, gtk3Css, ROLES, shellRoleRules, extensionRoleRules, screenKeyboardRules, bubbleColors, popupInk, rgba, layer, dotFiles};')(...Object.values(deps));
+    '\nreturn {customSeed, buildScheme, gtk4Css, gtk3Css, ROLES, shellRoleRules, extensionRoleRules, screenKeyboardRules, bubbleColors, popupInk, rgba, layer, dotFiles};')(...Object.values(deps));
 let checks = 0;
 function assert(value, message) {
     if (!value)
         throw new Error(message);
     checks++;
+}
+
+for (const hue of [0, 140, 269, 359]) {
+    assert(customSeed(hue) === deps.Hct.from(hue, 48, 50).toInt(),
+        `custom hue ${hue} uses HCT chroma 48 and tone 50`);
 }
 
 const {scheme: folderScheme} = buildScheme(0xff327f0e, false, 'standard', 'standard');
