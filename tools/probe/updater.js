@@ -40,7 +40,7 @@ export async function updateChip(ext, check, {paintFrame, poll, shot}) {
     const savedState = destination.query_exists(null) ? destination.load_contents(null)[1] : null;
     const savedLater = settings.get_string('update-later');
     const put = (phase, percent = 0, extra = {}) => {
-        const snapshot = {schema: 1, phase, percent, installed, target, channel: 'dev',
+        const snapshot = {schema: 1, phase, percent, installed, target, channel: 'stable',
             changes: ['Smooth wheel scrolling in the app drawer'], moreChanges: 6,
             ...extra};
         GLib.file_set_contents(temporary.get_path(), JSON.stringify(snapshot));

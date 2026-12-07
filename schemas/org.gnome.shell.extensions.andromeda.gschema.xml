@@ -9,6 +9,7 @@
     <key name="update-channel" enum="org.gnome.shell.extensions.andromeda.UpdateChannel">
       <default>'stable'</default>
       <summary>Andromeda update channel</summary>
+      <description>The dev channel is obsolete and is read as stable.</description>
     </key>
     <key name="update-branch" type="s">
       <default>''</default>

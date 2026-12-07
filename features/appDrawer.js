@@ -822,7 +822,7 @@ export class AppDrawerFeature {
             overlay_scrollbars: true, x_expand: true, child: this._content,
             hscrollbar_policy: St.PolicyType.NEVER,
             vscrollbar_policy: St.PolicyType.EXTERNAL});
-        this._wheelScroll = smoothWheelScroll(this._scroll);
+        this._wheelScroll = smoothWheelScroll(this._scroll, {touchpad: true});
         // Bound the fade's offscreen texture to the viewport. St owns the "fade" name.
         this._scroll.add_effect_with_name('andromeda-drawer-scroll-bounds', new RevealBounds());
         this._scroll.add_effect_with_name('andromeda-drawer-scroll-fade', new St.ScrollViewFade({fade_edges: false}));
@@ -1570,6 +1570,7 @@ export class AppDrawerFeature {
             vscrollbar_policy: St.PolicyType.AUTOMATIC});
         panel.add_child(scroll);
         const view = {id: folder.folder, panel, entry, grid, scroll, viewport, buttons: [], editing: false};
+        view.wheelScroll = smoothWheelScroll(scroll, {touchpad: true});
         this._folderView = view;
         entry.clutter_text.connectObject('key-focus-in', () => {
             if (this._folderView !== view)
@@ -1689,6 +1690,7 @@ export class AppDrawerFeature {
         if (!view)
             return;
         this._folderView = null;
+        view.wheelScroll.stop();
         this._finishFolderRename(view, !this._enabled);
         this._closeMenu();
         global.focus_manager.remove_group(view.panel);
@@ -1717,6 +1719,7 @@ export class AppDrawerFeature {
         if (this._enabled && this.isOpen && focus && view.panel.contains(focus))
             (this._folderButtons.get(view.id) ?? this._grid).grab_key_focus();
         view.panel.remove_all_transitions();
+        view.wheelScroll.destroy();
         view.panel.destroy();
     }
 
@@ -1852,6 +1855,7 @@ export class AppDrawerFeature {
         if (drag.boxes.some(box => !box))
             this._queueGridDragGeometry(drag);
         this._wheelScroll.stop();
+        this._folderView?.wheelScroll.stop();
         const {vadjustment} = drag.scroll;
         vadjustment.connectObject('notify::value', () => {
             // St.Viewport can clamp the adjustment during allocation.
@@ -2088,6 +2092,8 @@ export class AppDrawerFeature {
         if (!direction || (direction < 0 ? value <= lower : value >= max)) {
             this._stopGridAutoScroll(drag);
         } else if (!drag.scrollClock) {
+            this._wheelScroll.stop();
+            this._folderView?.wheelScroll.stop();
             const clock = drag.scrollClock = new Clutter.Timeline({actor: drag.scroll, duration: 1000, repeat_count: -1});
             clock.connectObject('new-frame', () => {
                 const delta = drag.scrollDirection * REORDER_SCROLL_SPEED * scale * clock.get_delta() / 1000;
@@ -4296,6 +4302,8 @@ export class AppDrawerFeature {
         // The first row sits under its section title; show that too on focus.
         const value = showTitle ? lower : adjustment.value;
         this._wheelScroll.stop();
+        if (inFolder)
+            view.wheelScroll.stop();
         adjustment.value = Math.clamp(Math.max(value, bottom - pageSize), lower,
             Math.min(fadeLimit, Math.max(lower, upper - pageSize)));
     }

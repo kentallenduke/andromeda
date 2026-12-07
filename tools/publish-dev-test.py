@@ -11,6 +11,7 @@ import unittest
 
 SCRIPT = Path(__file__).with_name("publish-dev.sh").resolve()
 ORIGIN_ERROR = "This checkout's origin isn't the Dev repository."
+STABLE_BLOCKED = "Stable is released to the public repository with tools/release-stable.sh."
 
 
 class PublishDevTest(unittest.TestCase):
@@ -36,10 +37,10 @@ class PublishDevTest(unittest.TestCase):
             "PUBLISH_DEV_LINT_CMD": str(self.stub("lint", "exit 0")),
         }
         self.git("init", "-q", "--bare", str(self.remote), cwd=self.root)
-        self.git("init", "-q", "-b", "stable", str(self.checkout), cwd=self.root)
+        self.git("init", "-q", "-b", "master", str(self.checkout), cwd=self.root)
         self.git("remote", "add", "origin", str(self.remote))
         self.old = self.commit('First "commit"')
-        self.git("push", "-q", "origin", "HEAD:refs/heads/stable")
+        self.git("push", "-q", "origin", "HEAD:refs/heads/master")
 
     def stub(self, name, body):
         path = self.root / name
@@ -58,7 +59,7 @@ class PublishDevTest(unittest.TestCase):
         return self.git("rev-parse", "HEAD")
 
     def tip(self):
-        return self.git("rev-parse", "refs/heads/stable", cwd=self.remote)
+        return self.git("rev-parse", "refs/heads/master", cwd=self.remote)
 
     def wrap_push(self, body):
         git = shlex.quote(shutil.which("git", path=self.env["PATH"]))
@@ -84,16 +85,28 @@ exec "$real_git" "$@"
     def test_publish_and_undo(self):
         new = self.commit('Unicode “subject” and a "quote"')
         status = json.loads(self.command("status").stdout)
-        self.assertEqual(status, dict(branch="stable", head=new, origin=str(self.remote),
-                                      upstream=self.old, commits=['Unicode “subject” and a "quote"'], dirty=False))
+        self.assertEqual(status, dict(branch="master", head=new, origin=str(self.remote),
+                                      upstream=self.old, commits=['Unicode “subject” and a "quote"'], dirty=False,
+                                      blocked=None))
         result = self.command("publish")
         self.assertIn("step\tunit-tests\tcomplete\t2/2\n", result.stdout)
         self.assertIn("step\tlint\tcomplete\t0 issues\n", result.stdout)
         self.assertIn("step\tpush\tcomplete", result.stdout)
-        self.assertIn(f"result\tpublished\t{self.old}\t{new}\tstable", result.stdout)
+        self.assertIn(f"result\tpublished\t{self.old}\t{new}\tmaster", result.stdout)
         self.assertEqual(self.tip(), new)
         self.command("undo", self.old, new)
         self.assertEqual(self.tip(), self.old)
+
+    def test_stable_is_blocked(self):
+        self.git("switch", "-q", "-c", "stable")
+        self.commit("Local stable change")
+        status = json.loads(self.command("status").stdout)
+        self.assertEqual(status["branch"], "stable")
+        self.assertEqual(status["blocked"], STABLE_BLOCKED)
+        result = self.command("publish", check=False)
+        self.assertEqual(result.stderr.strip(), STABLE_BLOCKED)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(self.git("for-each-ref", "--format=%(refname)", cwd=self.remote), "refs/heads/master")
 
     def test_status_publish_and_undo_use_the_single_push_url(self):
         public = self.root / "other.git"
@@ -163,7 +176,7 @@ exec "$real_git" "$@"
         new = self.commit("Second commit")
         self.command("publish")
         third = self.commit("Someone else publishes")
-        self.git("push", "-q", "origin", "HEAD:refs/heads/stable")
+        self.git("push", "-q", "origin", "HEAD:refs/heads/master")
         self.assertIn("stale info", self.command("undo", self.old, new, check=False).stderr)
         self.assertEqual(self.tip(), third)
 
@@ -195,7 +208,7 @@ exec "$real_git" "$@"
 
     def test_checkout_changed_after_review(self):
         reviewed = self.commit("Reviewed change")
-        self.env.update(PUBLISH_DEV_BRANCH="stable", PUBLISH_DEV_HEAD=reviewed)
+        self.env.update(PUBLISH_DEV_BRANCH="master", PUBLISH_DEV_HEAD=reviewed)
         self.commit("Unreviewed change")
         result = self.command("publish", check=False)
         self.assertIn("The checkout changed", result.stderr)
@@ -209,12 +222,12 @@ exec "$real_git" "$@"
         result = self.command("publish")
         self.assertEqual(self.git("rev-parse", "HEAD"), later)
         self.assertEqual(self.tip(), reviewed)
-        self.assertIn(f"result\tpublished\t{self.old}\t{reviewed}\tstable", result.stdout)
+        self.assertIn(f"result\tpublished\t{self.old}\t{reviewed}\tmaster", result.stdout)
 
     def test_success_requires_porcelain_confirmation_of_the_reviewed_commit(self):
         reviewed = self.commit("Reviewed change")
         other = "a" * 40
-        self.wrap_push(f"printf ' \\t%s\\t%s\\n' '{reviewed}:refs/heads/stable' '{self.old}..{other}'; exit 0")
+        self.wrap_push(f"printf ' \\t%s\\t%s\\n' '{reviewed}:refs/heads/master' '{self.old}..{other}'; exit 0")
         result = self.command("publish", check=False)
         self.assertIn("step\tpush\tfailed", result.stdout)
         self.assertNotIn("result\tpublished", result.stdout)
@@ -222,7 +235,7 @@ exec "$real_git" "$@"
 
     def test_diverged_remote_is_never_force_pushed(self):
         remote = self.commit("Third-party change")
-        self.git("push", "-q", "origin", "HEAD:refs/heads/stable")
+        self.git("push", "-q", "origin", "HEAD:refs/heads/master")
         self.git("reset", "--hard", self.old)
         self.commit("Local change")
         self.assertIn("step\tpush\tfailed", self.command("publish", check=False).stdout)

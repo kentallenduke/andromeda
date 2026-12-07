@@ -15,10 +15,10 @@ from .device import (
 from .drives import Drive, DriveModel, Group, PHONE_ICON, SHOW_SYSTEM_KEY, group_drives, os_name
 from .item_menu import place_item_menu
 from .pins import PINNED_KEY, change_pin, get_pins, load_pins, reorder_pin
-from .quick_share import EMPTY_INBOX, InboxDialog, InboxStore, inbox_caption
+from .quick_share import EMPTY_INBOX, Inbox, inbox_caption
 from .selectors import NETWORK_VIEW_URI
 from .servers import ServerStore, unmounted_servers
-from .settings import OPEN_FOLDERS_DOUBLE_CLICK_KEY, QUICK_SHARE_SEEN_KEY, Settings
+from .settings import OPEN_FOLDERS_DOUBLE_CLICK_KEY, QUICK_SHARE_ENABLED_KEY, QUICK_SHARE_SEEN_KEY, Settings
 from .storage import CALCULATING, USAGE_STYLE, _usage_bar, present_storage, storage_available
 
 def _launch_desktop_app(desktop_id):
@@ -142,8 +142,7 @@ class ComputerPage(Adw.Bin):
         self._pin_rows = {}
         self._server_store = None
         self._servers = self._shown_servers = ()
-        self._inbox_store = self._inbox_dialog = None
-        self._open_inbox = False
+        self._inbox = Inbox(self._settings, self._navigate, self._inbox_ready)
         self._receipts = ()
         self._shown = {}
         self._drive_rows = {}
@@ -278,33 +277,20 @@ class ComputerPage(Adw.Bin):
                 self._navigate(self._apps_file.get_uri())
                 return
             if row is self._inbox_tile:
-                if self._inbox_store is not None and self._inbox_dialog is None:
-                    self._open_inbox = True
-                    self._inbox_store.refresh()
+                self._inbox.open(parent)
                 return
             drive = self._root_drive() or Drive('file:///', os_name(), uri='file:///', path='/')
             present_storage(parent, drive, self._usage.get(drive.id), settings=self._settings,
                             initial_page=row.initial_page)
 
     @guarded
-    def _inbox_ready(self, available, records):
+    def _inbox_ready(self, records):
         self._receipts = records
-        self._inbox_tile.set_visible(available)
-        if self._open_inbox:
-            self._open_inbox = False
-            parent = self.get_root()
-            if available and isinstance(parent, Gtk.Window):
-                dialog = self._inbox_dialog = InboxDialog(records, self._navigate)
-                dialog.connect('closed', self._inbox_closed)
-                dialog.present(parent)
-                self._settings.set(QUICK_SHARE_SEEN_KEY, GLib.DateTime.new_now_local().to_unix())
-        elif self._inbox_dialog is not None:
-            self._inbox_dialog.set_records(records)
         self._update_inbox_caption()
 
-    def _inbox_closed(self, dialog):
-        if dialog is self._inbox_dialog:
-            self._inbox_dialog = None
+    @guarded
+    def _sync_inbox_tile(self, *_args):
+        self._inbox_tile.set_visible(self._settings.get(QUICK_SHARE_ENABLED_KEY, False))
 
     @guarded
     def _update_inbox_caption(self, *_args):
@@ -336,12 +322,14 @@ class ComputerPage(Adw.Bin):
             self._settings.connect_changed(PINNED_KEY, self._queue_pins),
             self._settings.connect_changed(SHOW_SYSTEM_KEY, self._render_drives),
             self._settings.connect_changed(OPEN_FOLDERS_DOUBLE_CLICK_KEY, self._sync_card_activation),
+            self._settings.connect_changed(QUICK_SHARE_ENABLED_KEY, self._sync_inbox_tile),
             self._settings.connect_changed(QUICK_SHARE_SEEN_KEY, self._update_inbox_caption),
         ]
         self._sync_card_activation()
+        self._sync_inbox_tile()
         self._monitor_handlers = self._model.connect_changed(self._queue_refresh)
         self._server_store = ServerStore(self._servers_ready)
-        self._inbox_store = InboxStore(self._inbox_ready)
+        self._inbox.refresh()
         self._queue_refresh()
 
     @guarded
@@ -352,13 +340,6 @@ class ComputerPage(Adw.Bin):
         if self._server_store is not None:
             self._server_store.stop()
             self._server_store = None
-        if self._inbox_store is not None:
-            self._inbox_store.stop()
-            self._inbox_store = None
-        self._open_inbox = False
-        if self._inbox_dialog is not None:
-            self._inbox_dialog.close()
-            self._inbox_dialog = None
         self._inbox_tile.set_visible(False)
         Gtk.StyleContext.remove_provider_for_display(self.get_display(), self._css)
         for source in (self._refresh_idle, self._pins_idle):
@@ -382,6 +363,7 @@ class ComputerPage(Adw.Bin):
                 root.disconnect(self._active_handler)
             self._root_ref.unref()
             self._root_ref = self._active_handler = None
+        self._inbox.stop()
 
     @guarded
     def _sync_card_activation(self, *_args):
@@ -394,8 +376,7 @@ class ComputerPage(Adw.Bin):
     def _active_changed(self, window, _pspec):
         if window.is_active():
             self._queue_refresh()
-            if self._inbox_store is not None:
-                self._inbox_store.refresh()
+            self._inbox.refresh()
 
     def _queue_refresh(self):
         if not self._refresh_idle and self._operation_cancel is not None:

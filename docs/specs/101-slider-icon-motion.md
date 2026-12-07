@@ -220,3 +220,105 @@ thump only; the shapes, the mute slash, the threshold and Rev 2's level stay.
   - The rest frame still matches Adwaita; RTL mirrors.
   - Probe: the existing slider-icon step still passes at scale 1, 1.667 and 2; save a QS and an OSD
     shot mid-thump at 100% to check nothing clips the icon.
+
+## Rev 5: Microphone mute (M4) and keyboard light (K1) (user pick, 2026-12-06)
+
+User request: "animate the microphone off/on, and also the keyboard brightness". The user reviewed seven
+concepts in a live preview and picked **M4 "Drain, cross and nod"** (M2 with M3's nod) for the microphone and
+**K1 "Rays in turn"** for the keyboard light. The reference is `docs/specs/101-mic-keyboard-reference.html`
+(`MIC` entry `M4`, `KBD` entry `K1`, with `micFilled()`, `cross()`, `ray()`, `springTo()`, `tw`/`twTo`/`twStep`,
+`CAPSULE`, `RING`, `STAND`, `KEY`, `RAYS`, `GROUP`, `FILL`, `DIM`, `micState()`). Port those two entries 1:1;
+M1–M3, K2 and K3 are not built. When this text and the reference disagree, the reference wins. This lifts
+the base spec's "not animated: the microphone (input) slider, the keyboard backlight OSD" and spec 90's
+"Keyboard brightness" exclusion (the tile gets this level glyph, not a spec 90 on/off motion).
+
+**Scope**
+- **Microphone (M4):** the Quick Settings input slider icon (stock `InputStreamSlider`, `item._iconButton.child`)
+  and the icon in the generic OSD when its icon is a `microphone-sensitivity-*-symbolic` name (the mic-mute key).
+- **Keyboard light (K1):** the keyboard backlight OSD icon (`features/osd.js` kind `keyboard`) and the icon of
+  the stock Keyboard tile (`Main.panel.statusArea.quickSettings._backlight.quickSettingsItems[0]`, a
+  `KeyboardBrightnessToggle`). Stock shows `display-brightness-symbolic` (a sun) on that tile; it now shows the
+  keyboard light, matching the Edit tiles catalogue (`keyboard-brightness-symbolic`).
+- Still not animated: the Microphone access privacy tile (spec 90 P2 already animates it), the top-bar
+  microphone indicators, generic OSDs with any other icon.
+
+**Microphone: M4** (16 grid; Adwaita paths)
+- State from the icon name, as V1 does: `microphone-sensitivity-muted|low|medium|high-symbolic` → s = 0…3
+  (thresholds stay stock's `getIcon()`). Any other name (`audio-input-microphone-symbolic` before a stream
+  exists, and so on) is pass-through, with V1's rules: an instant cut into or out of it, never animated.
+- Shapes: capsule = rounded rect x 5…11, y 1…11, r 3; ring = capsule minus the hollow (rounded rect x 7…9,
+  y 3…9, r 1), drawn even-odd; stand = the Adwaita stand path (`STAND`). DIM = 0.670588 (Adwaita's
+  fill-opacity).
+- Three values: fill line `f` (tween, target `FILL[s]` = 11, 8, 6, 1; 200 ms ease-out cubic), cross `x`
+  (tween, target 1 when s = 0 else 0; 240 ms ease-out cubic), nod `y` (spring, rest 0). A new target
+  mid-tween restarts from the current value (`twTo`).
+- **Nod:** when the muted state (s = 0) flips, add +85 (muting, down) or −85 (unmuting, up) grid units/s
+  to the spring's velocity; spring ω = 34 / timeScale, ζ = 0.4, with the same integrator as
+  `SunMotion` (substeps ≤ 4 ms); clamp y to −2…2. A change only between low, medium and high never nods.
+  Settled when `|y| < 1e-4` and `|vel| < 1e-3` (set both to 0) and both tweens are done.
+- Draw (`micFilled` + `cross`): translate by (0, y) for the capsule only: the solid capsule clipped to
+  y ≥ f, then if f > 1.01 the ring at alpha DIM clipped to y < f. Untranslated: the stand at alpha
+  `lerp(1, DIM, x)`. Then the cross: `p1 = clamp(2x)`, `p2 = clamp(2x − 1)`; segment (11, 11)→(11 + 4p1,
+  11 + 4p1), then (15, 11)→(15 − 4p2, 11 + 4p2) once p2 > 0; first clear the segments (Cairo
+  `Operator.CLEAR` inside a group, as the slashes do) with width 4.2, round caps, then stroke them with
+  width 2, round caps, alpha `clamp(3x)`.
+- Rest frames (tweens done, y = 0): low, medium and high must match the Adwaita
+  `microphone-sensitivity-*-symbolic` SVGs with the existing V1 tolerance. Muted is close to Adwaita but not
+  identical (its gap around the cross is a 4.2 clear stroke, Adwaita's is a hand-cut notch); compare it with
+  a looser tolerance and say in the test why.
+
+**Keyboard light: K1**
+- Level `l` in 0…1 follows the target through the critically damped spring (ω = 20 / timeScale, ζ = 1,
+  `springTo` with substeps ≤ 4 ms). Settled as `SunMotion`.
+- Draw: the Adwaita key (`KEY` path) filled. Five rays at angles π, 1.25π, 1.5π, 1.75π, 0 (y down) about
+  (8, 11), groups 0, 1, 2, 1, 0 (sides, diagonals, top). For each ray, `t = clamp(3l − group)`; stroke the
+  segment from radius `6.5 − 0.5t` to `6.5 + 0.5t` (+0.001 so a dot still draws its round caps) at alpha
+  `lerp(0.35, 1, t)`, width 2, round caps. At l = 1 this is exactly Adwaita's `keyboard-brightness-symbolic`
+  (rays from radius 6 to 7); at l = 0 it is the key with five faint dots.
+- The level is continuous: a 2-step keyboard at 50% shows the side rays lit and the diagonals half grown.
+  That is intended (no snapping to thirds).
+- RTL: mirror about x = 8 (both drawings are symmetric except the mic's cross, which moves to the left).
+
+**Wiring**
+- `lib/sliderIconMotion.js`: new `MicMotion` and `KeyboardMotion` with the same API as the others (`snap`,
+  `setTarget(target, adjustTime)`, `advance(ms)`, `draw(cr, {size, rtl})`), plus an exported
+  `microphoneState(name)` (−1 for pass-through) beside `volumeState`.
+- `lib/sliderGlyph.js`: kinds `microphone` and `keyboard`. `keyboard` behaves like `brightness` (always drawn,
+  `setLevel(level)`). `microphone` behaves like the speaker V1 path (`setIconName`/`setGicon` parse the name;
+  pass-through shows the `St.Icon`); it never uses the headphone path.
+- `features/quickSettings.js` `_restyleSlider`, `InputStreamSlider`: `installGlyph('microphone')`;
+  `syncIcon` calls `glyph.setIconName(item.getIcon() ?? item.iconName)` on `stream-updated` and
+  `notify::icon-name`. The saved icon child is restored exactly like the output slider's.
+- Keyboard tile (in `features/quickSettings.js`, next to the other tile restyling): replace the tile's stock
+  `_icon` (`tile._box.get_first_child()._icon`, the same lookup as spec 90's `tileIcon`) with a `SliderGlyph`
+  kind `keyboard`, `icon_size: 20`, carrying the stock icon's style classes (`quick-toggle-icon`), inserted at
+  the icon's index while the stock icon is hidden in place (keep it parented so stock code that sets
+  `iconName` still works). Level = `tile._sliderItem.value / 100`, from its `notify::value` (stock `_sync`
+  sets it in both slider and discrete modes). On disable/unrestyle destroy the glyph and show the stock icon.
+  Check that the chip background, the on/off radius change and the on-accent color still apply (they come
+  from `.quick-toggle-icon` selectors), at normal and small (icon-only) tile size.
+- `features/osd.js`:
+  - Keyboard kind: `this.glyph` becomes a `SliderGlyph` kind `keyboard` (icon_size 24, style class
+    `chromeos-osd-slider-icon`, same alignment as now); `_segments(value)` calls `this.glyph.setLevel(value)`;
+    the keyboard kind no longer writes `glyph.gicon`.
+  - Generic kind: when the request's names include a `microphone-sensitivity-*-symbolic` name, the 20 px
+    glyph is a `SliderGlyph` kind `microphone` fed with `setGicon(this._requestIcon)`. Make that a separate
+    content variant (e.g. `generic:mic`) so switching between a mic OSD and another generic OSD rebuilds
+    the content. Label handling is unchanged.
+- Snap, animate-only-while-mapped, reduced-motion and `adjustAnimationTime` rules: exactly as the base spec.
+  As in the base spec, an OSD that appears shows the current icon at rest: the mic-mute key's first press
+  only animates if the mic OSD was already showing; with the QS open, the icon click always animates.
+- Session modes: those of the hosting features (unchanged).
+
+**Checks**
+- `tools/slider-icon-motion-test.js`: low/medium/high rest frames match Adwaita (and muted with the looser
+  tolerance); the keyboard rest at l = 1 matches Adwaita `keyboard-brightness-symbolic`; every mic transition
+  starts on the from-state's rest frame and ends on the to-state's rest after the nod settles (≤ 1 s);
+  muted↔unmuted nods (y leaves 0) and low↔high does not; K1's frame at l = 0 has the five dots and at
+  l = 1/3 exactly the two side rays at full length; retargets mid-motion are continuous; RTL mirrors.
+- Probe (`sliderIconMotion` step): add the mic OSD (`microphone-sensitivity-muted-symbolic` then
+  `-high-symbolic` with a level), the keyboard OSD stepping 0 → 1/3 → 2/3 → 1 → 0, and, if the session has a
+  Keyboard tile, its level. No JS errors or CRITICALs. Shots mode saves the mic OSD mid-nod, the keyboard OSD
+  at each level, and the QS input slider muted, at scale 1, 1.667 and 2. The user has no keyboard backlight,
+  so these shots are the only check of K1: if the headless session has no Keyboard tile, fake
+  `org.gnome.SettingsDaemon.Power.Keyboard` (Brightness, Steps) on the probe's private bus so the tile shows.

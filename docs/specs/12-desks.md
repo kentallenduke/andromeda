@@ -2498,3 +2498,56 @@ Checks:
 - Also re-run `overviewPerf` (close path) and the existing desks overview steps that click cards (`select.sh` picks
   them from `desksOverview.js`).
 - OWED: user logout check on the AW2725Q desktop at 1.5 with a 4K screencast, same gesture as the report.
+
+## *Rev 66* A desk preview shows it will take the dragged window (user request 2026-12-06)
+User: "When dragging a window into a virtual desk in the overview, there needs to be feedback that shows you can drop it
+into the virtual desk", "specifically the virtual desk preview". The big neighbor cards already show their ring while a
+window is over them (`_dragPeek`); the previews in the top strip are stock `WorkspaceThumbnail`s and show nothing,
+although stock accepts the drop there and moves the window.
+
+Look (ChromeOS part 7's mini view highlight, in this strip's style):
+- A **drop ring** over the target preview: an St widget, style class `andromeda-desks-thumbnail-drop`,
+  `border: 3px solid #596400; border-radius: 11px; background-color: rgba(89, 100, 0, 0.3)`. Same geometry as the
+  current desk indicator (`.workspace-thumbnail-indicator`: the preview's box grown by the border width on every
+  side), so the ring sits outside the preview's edge and stays visible while the shrunken window covers the preview's
+  middle; the 30% fill is ChromeOS's `kHighlightTransparency` overlay. dynamicColor themes it like the indicator:
+  `border-color: primary`, `background-color: rgba(primary, 0.3)`.
+- **Fade** like the card rings (`_syncHover` `fade`): opacity to 255 over `motionTime(300)`, to 0 over
+  `motionTime(133)`, bezier (0.05, 0.7, 0.1, 1). Moving from one preview to the next fades one out and the other in.
+
+When it shows: exactly when stock would accept the drop on that preview, i.e. `ThumbnailsBox.handleDragOver` set
+`_dropWorkspace` to it and the thumbnail's `handleDragOverInternal` returned `MOVE_DROP` or `COPY_DROP`. That leaves
+the window's own desk, windows on all desks (`_isMyWindow` is true on every desk), Xdnd drags and thumbnails that
+are being added or removed (`state > NORMAL`) without a ring. App drags from the drawer that stock accepts
+(`COPY_DROP`) get the ring too. It hides when the pointer leaves the strip (stock `_onLeave`), on drop, on
+`drag-end`/`drag-cancelled` (stock `_endDrag`), and when the overview starts closing. Every strip (secondary
+monitors too) has its own.
+
+Build:
+- One ring per thumbnail, created with the name/close/merge widgets in `_syncNames` and destroyed with them; not
+  reactive, opacity 0 at rest. Allocate it in the `ThumbnailsBox.vfunc_allocate` patch's per-thumbnail loop from
+  `thumbnail.allocation` grown by the ring's own theme-node border widths (as stock allocates the indicator), whole
+  px. Bind `translation-x` from the thumbnail as `close` does, so it follows glides. Stack it above its thumbnail and
+  below the name, close and merge widgets and the indicator.
+- Target tracking: patch `ThumbnailsBox.handleDragOver` (call the original, then pick the target from its result and
+  `_dropWorkspace`), and `_onLeave` / `_endDrag` to clear it. Stock binds `_onDragMotion` at drag begin but calls
+  `this._onLeave()` / `this._endDrag()` through `this`, so prototype patches reach them. Overrides fall back to the
+  original once the feature is off. Keep the current target per box; `disable()` needs no extra work beyond
+  destroying the rings.
+- Nothing here runs in allocation except the allocate itself; opacity eases start from the drag handlers.
+
+Checks:
+- Unit (`tools/desks-overview-test.js` or `tools/desks-windows-test.js`, wherever the thumbnail patches are tested): the
+  CSS fallback rule; the dynamicColor rule; `handleDragOver` sets the target only for MOVE_DROP/COPY_DROP and clears
+  the previous one; `_onLeave` and `_endDrag` clear it; no target for the active desk or a sticky window.
+- Probe: extend the `desks rev3` step that calls `acceptDropInternal` (probe-ext near "stock thumbnail accepts preview
+  drop"): before the drop, call `controls._thumbnailsBox.handleDragOver(preview, null, x, y, time)` at thumbnail 1's
+  center (box coordinates) and check thumbnail 1's ring targets 255 and lies 3 px (× `scale_factor`) outside the
+  thumbnail on each side; at thumbnail 0 (the preview's own desk) no ring; `_onLeave()` fades it out. `PROBE_MODE=shots`:
+  `desks-thumbnail-drop.png` with the ring shown. Run at s1, s1667 and s2 (`MONITOR=2560x1600`).
+- OWED: user logout check, dragging a real window onto a desk preview, both themes.
+
+Review fixes (Codex review 2026-12-06): no ring while the box's stock `_dragCancelled` is set (a hover idle queued
+before Escape fires during the snap back, after `_endDrag()` already cleared it); `removeThumbnails` clears the box's
+ring. Not a bug: with desks on several monitors, a window's own desk on another monitor's strip does get the ring;
+stock accepts that drop and moves the window to that monitor.

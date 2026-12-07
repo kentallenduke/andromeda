@@ -311,15 +311,7 @@ export class ToteFeature {
         });
         this._dbus.export(Gio.DBus.session, TOTE_PATH);
         this.refreshFiles();
-        const special = name => GLib.get_user_special_dir(GLib.UserDirectory[name]);
-        this._sources = [
-            [special('DIRECTORY_DOWNLOAD'), 'download'],
-            [special('DIRECTORY_PICTURES'), 'screenshot', 'Screenshots'],
-            [special('DIRECTORY_VIDEOS'), 'recording', 'Screencasts'],
-        ].filter(([path]) => path).map(([path, type, child]) => ({
-            file: Gio.File.new_for_path(child ? GLib.build_filenamev([path, child]) : path),
-            parent: child ? Gio.File.new_for_path(path) : null, type,
-        }));
+        this._sources = this._sourceDirectories();
         this._themeContext = St.ThemeContext.get_for_stage(global.stage);
         this._scaleFactor = this._themeContext.scale_factor;
         Main.layoutManager.connectObject('monitors-changed', () => this._queueGeometryChange(), this);
@@ -901,61 +893,113 @@ export class ToteFeature {
             this._query(file, accept);
     }
 
-    _watchSources() {
+    _sourceDirectories() {
+        const special = name => GLib.get_user_special_dir(GLib.UserDirectory[name]);
+        const home = GLib.get_home_dir();
+        const configured = special('DIRECTORY_DOWNLOAD');
+        const downloads = configured && configured !== home ? configured : GLib.build_filenamev([home, 'Downloads']);
+        return [
+            [downloads, 'download'],
+            [downloads, 'download', 'Swoop Share'],
+            [special('DIRECTORY_PICTURES'), 'screenshot', 'Screenshots'],
+            [special('DIRECTORY_VIDEOS'), 'recording', 'Screencasts'],
+        ].filter(([path]) => path).map(([path, type, child]) => {
+            const directory = Gio.File.new_for_path(path);
+            return {file: child ? directory.get_child(child) : directory,
+                parent: child ? directory : directory.get_parent(), type};
+        });
+    }
+
+    _sourceChildrenChanged(parent, file, other, event) {
         const {CREATED, CHANGES_DONE_HINT, DELETED, MOVED_IN, MOVED_OUT, RENAMED} = Gio.FileMonitorEvent;
         for (const source of this._sources) {
-            if (source.parent) {
-                this._watch(source.parent, (file, _other, event) => {
-                    if (file.equal(source.file) && [DELETED, MOVED_OUT, RENAMED].includes(event)) {
-                        const uri = source.file.get_uri();
-                        const watched = this._monitors.get(uri);
-                        if (watched) {
-                            watched.monitor.disconnect(watched.id);
-                            watched.monitor.cancel();
-                            this._monitors.delete(uri);
-                        }
-                    }
-                    this._watchSources();
-                });
-            }
-            if (this._monitors.has(source.file.get_uri()))
+            if (!source.parent?.equal(parent))
                 continue;
-            this._query(source.file, info => {
-                if (!info || info.get_file_type() !== Gio.FileType.DIRECTORY)
-                    return;
-                if (this._watch(source.file, (file, other, event) => {
-                    const downloads = source.type === 'download';
-                    const renamed = event === RENAMED && other;
-                    const acceptedRename = renamed && this._acceptable(other);
-                    // WATCH_MOVES reports both filenames for a rename within Downloads.
-                    const completion = downloads && acceptedRename && !!partialDownloadSuffix(file.get_basename());
-                    const partial = downloads ? this._partialDownloadChanged(file, other, event, completion) : null;
-                    if (renamed) {
-                        const old = file.get_uri();
-                        const uri = other.get_uri();
-                        this._pinRequests.delete(old);
-                        this._metadataRequests.delete(old);
-                        if (acceptedRename) {
-                            this._discardAdd(old);
-                            this._pinned = this._pinned.map(value => value === old ? uri : value);
-                            this._recent.forEach(item => {
-                                if (item.uri === old)
-                                    item.uri = uri;
-                            });
-                            this._records.delete(old);
-                            this._save();
-                            this._add(other, source.type, {completion, partial});
-                        } else {
-                            this._remove(old);
-                        }
-                    } else if ([DELETED, MOVED_OUT].includes(event)) {
-                        this._remove(file.get_uri());
-                    } else if ([CHANGES_DONE_HINT, MOVED_IN].includes(event) || (downloads && event === CREATED)) {
-                        this._add(file, source.type);
+            const same = source.file.equal(file);
+            if (same && [DELETED, MOVED_OUT, RENAMED].includes(event)) {
+                for (const {file: watched} of this._sources) {
+                    if (!watched.equal(file) && !watched.has_prefix(file))
+                        continue;
+                    const uri = watched.get_uri();
+                    const entry = this._monitors.get(uri);
+                    if (entry) {
+                        entry.monitor.disconnect(entry.id);
+                        entry.monitor.cancel();
+                        this._monitors.delete(uri);
                     }
-                }))
-                    this._scan(source);
-            });
+                }
+                this._validate();
+            }
+            const appeared = event === RENAMED ? other?.equal(source.file) :
+                same && [CREATED, CHANGES_DONE_HINT, MOVED_IN].includes(event);
+            if (appeared)
+                this._watchSource(source);
+        }
+    }
+
+    _watchSources() {
+        for (const source of this._sources) {
+            const {parent} = source;
+            if (parent && this._sources.some(({file}) => file.equal(parent)))
+                continue;
+            if (parent)
+                this._watch(parent, (file, other, event) => this._sourceChildrenChanged(parent, file, other, event));
+            this._watchSource(source);
+        }
+    }
+
+    _watchSource(source) {
+        const watchChildren = () => {
+            for (const child of this._sources) {
+                if (child.parent?.equal(source.file))
+                    this._watchSource(child);
+            }
+        };
+        if (this._monitors.has(source.file.get_uri())) {
+            watchChildren();
+            return;
+        }
+        this._query(source.file, info => {
+            if (!info || info.get_file_type() !== Gio.FileType.DIRECTORY)
+                return;
+            if (this._watch(source.file, (file, other, event) => this._sourceChanged(source, file, other, event))) {
+                this._scan(source);
+                watchChildren();
+            }
+        });
+    }
+
+    _sourceChanged(source, file, other, event) {
+        const {CREATED, CHANGES_DONE_HINT, DELETED, MOVED_IN, MOVED_OUT, RENAMED} = Gio.FileMonitorEvent;
+        this._sourceChildrenChanged(source.file, file, other, event);
+        const downloads = source.type === 'download';
+        const renamed = event === RENAMED && other;
+        const acceptedRename = renamed && this._acceptable(other);
+        // WATCH_MOVES reports both filenames for a rename within the watched directory.
+        const completion = downloads && acceptedRename && !!partialDownloadSuffix(file.get_basename());
+        const partial = downloads ? this._partialDownloadChanged(file, other, event, completion) : null;
+        if (renamed) {
+            const old = file.get_uri();
+            const uri = other.get_uri();
+            this._pinRequests.delete(old);
+            this._metadataRequests.delete(old);
+            if (acceptedRename) {
+                this._discardAdd(old);
+                this._pinned = this._pinned.map(value => value === old ? uri : value);
+                this._recent.forEach(item => {
+                    if (item.uri === old)
+                        item.uri = uri;
+                });
+                this._records.delete(old);
+                this._save();
+                this._add(other, source.type, {completion, partial});
+            } else {
+                this._remove(old);
+            }
+        } else if ([DELETED, MOVED_OUT].includes(event)) {
+            this._remove(file.get_uri());
+        } else if ([CHANGES_DONE_HINT, MOVED_IN].includes(event) || (downloads && event === CREATED)) {
+            this._add(file, source.type);
         }
     }
 

@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mic and Keyboard Light Motion</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500&display=swap">
+<style>
+/* VOICE work: a motion review sheet, the follow-up to the slider icon and headphone thump sheets (spec 101)
+   IDEA a contact sheet of looping clips of the real Andromeda controls, one card per concept
+   PICTURE players: OSD or Quick Settings, a loupe with the icon enlarged, and the concept's rest icons for every state
+   COLOUR neutral page; clips use Andromeda's OSD and Quick Settings colors (#303030 / #c6c6c6, accent #a8c7fa / #0b57d0)
+   TYPE Inter, JetBrains Mono for icon names
+   LAYOUT title + controls across the top; one section per icon; player cards 2 across wide, 1 on narrow screens */
+:root{color-scheme:light dark;--bg:light-dark(#f3f4f6,#111214);--ink:light-dark(#16181c,#e6e7ea);--muted:light-dark(#5b616e,#9aa0ac);--card:light-dark(#fff,#1a1c20);--line:light-dark(#dcdfe5,#2b2e35);--chip:light-dark(#e6e9ee,#24272d);--focus:light-dark(#0b57d0,#a8c7fa);--sans:"Inter","Adwaita Sans",system-ui,sans-serif;--mono:"JetBrains Mono",ui-monospace,monospace}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 var(--sans);overflow-x:clip;margin:0}
+.wrap{max-width:1240px;margin:0 auto;padding-block:32px 56px;padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+header{display:grid;gap:12px;margin-bottom:28px}
+h1{font-size:clamp(28px,4vw,40px);line-height:1.08;letter-spacing:-.02em;margin:0;font-weight:700;text-wrap:balance}
+h2{font-size:22px;margin:36px 0 6px;letter-spacing:-.01em}
+.lede,.sub{margin:0;max-width:78ch;color:var(--muted);font-size:16px}
+.sub{font-size:15px;margin-bottom:16px}
+.controls{display:flex;flex-wrap:wrap;gap:10px 20px;align-items:center;margin-top:4px}
+.ctl{display:flex;align-items:center;gap:8px}
+.ctl>span{font-size:13px;color:var(--muted);font-weight:500}
+.seg{display:inline-flex;background:var(--chip);border-radius:999px;padding:3px;gap:2px}
+.seg button{border:0;background:transparent;color:var(--ink);font:500 13px var(--sans);padding:6px 12px;border-radius:999px;cursor:pointer;min-height:32px}
+.seg button[aria-pressed=true]{background:var(--card);box-shadow:0 1px 2px rgb(0 0 0/.18)}
+.btn{border:1px solid var(--line);background:var(--card);color:var(--ink);font:500 13px var(--sans);padding:7px 14px;border-radius:999px;cursor:pointer;min-height:34px}
+.btn:hover{border-color:var(--muted)}
+button:focus-visible,input:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.grid{display:grid;gap:18px;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr))}
+.card{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:14px;display:grid;gap:10px;align-content:start}
+.card h3{margin:0;font-size:17px;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+.tag{font:500 12px var(--mono);background:var(--chip);color:var(--muted);padding:2px 8px;border-radius:6px}
+.pick{font-size:12px;font-weight:600;color:var(--focus)}
+.card p{margin:0;color:var(--muted);font-size:14px;min-height:6em}
+.player{display:grid;gap:8px}
+canvas{width:100%;aspect-ratio:520/264;border-radius:14px;display:block;touch-action:none;cursor:pointer;background:#3a2fb8}
+.bar{display:flex;align-items:center;gap:10px}
+.play{width:36px;height:36px;border-radius:50%;border:0;background:var(--chip);color:var(--ink);display:grid;place-items:center;cursor:pointer;flex:none}
+.play svg{width:16px;height:16px;fill:currentColor}
+.bar input{flex:1;accent-color:var(--focus);height:28px}
+.time{font:500 12px var(--mono);color:var(--muted);white-space:nowrap;width:4.2em;text-align:right}
+.live{font-size:12px;color:var(--focus);font-weight:600;white-space:nowrap}
+.notes{margin-top:34px;display:grid;gap:6px;color:var(--muted);font-size:14px;max-width:82ch}
+.notes b{color:var(--ink);font-weight:600}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <h1>Microphone mute and keyboard light, animated</h1>
+  <p class="lede"><b>Picked 2026-12-06: M4 (M2 with the nod) and K1.</b> The follow-up to the volume, brightness and headphone motion (spec 101). Three ideas for each icon, playing in the real Andromeda controls. Each clip loops; <b>click or drag inside a clip to drive it yourself</b>: click the microphone icon or the key to mute, click a keyboard segment or the tile, or drag a slider. The column on the right of each clip shows the icon at rest in every state.</p>
+  <div class="controls">
+    <div class="ctl"><span>Where</span><div class="seg" id="place"><button data-v="osd" aria-pressed="true">On-screen display</button><button data-v="qs" aria-pressed="false">Quick Settings</button></div></div>
+    <div class="ctl"><span>Theme</span><div class="seg" id="mtheme"><button data-v="dark" aria-pressed="true">Dark</button><button data-v="light" aria-pressed="false">Light</button></div></div>
+    <div class="ctl"><span>Speed</span><div class="seg" id="speed"><button data-v="1" aria-pressed="true">1×</button><button data-v="0.5" aria-pressed="false">½×</button><button data-v="0.25" aria-pressed="false">¼×</button></div></div>
+    <button class="btn" id="restart">Restart all together</button>
+  </div>
+</header>
+
+<h2>Microphone off and on</h2>
+<p class="sub">In the on-screen display that the mic-mute key shows, and on the microphone slider in Quick Settings, where clicking the icon mutes. The OSD clip presses the key five times, the last two 150 ms apart; the Quick Settings clip mutes, unmutes, drags the level down and up, and mutes again.</p>
+<div class="grid" id="g-mic"></div>
+
+<h2>Keyboard light</h2>
+<p class="sub">In the keyboard light on-screen display (one segment per level) and on the Keyboard tile in Quick Settings, which turns the light off and on, with its slider beside it. The OSD clip steps through the levels with the light key, wraps to off, clicks segments, and presses the key twice quickly. The Quick Settings clip turns the tile off and on and drags the slider.</p>
+<div class="grid" id="g-kbd"></div>
+
+<div class="notes">
+  <p><b>Rest icons.</b> M2 rests on the stock Adwaita <i>microphone-sensitivity</i> icons (muted, low, medium, high), like the speaker's V1. M1 and M3 rest on a plain microphone and, when muted, the same microphone with a slash, like the headphones. Every keyboard concept rests on Adwaita's <i>keyboard-brightness</i> icon at full light.</p>
+  <p><b>Levels.</b> Keyboards usually have 2 or 3 light levels; these clips use 3. In Quick Settings the level is continuous, so the keyboard icon follows the slider smoothly.</p>
+  <p><b>Not shown.</b> With animations off or reduced motion every change snaps to its rest icon, as in spec 101. The OSD label is whatever GNOME sends with the key press (usually the microphone's name).</p>
+</div>
+</div>
+
+<script>
+{
+const SW = 520, SH = 264, TAU = Math.PI * 2, H = 1 / 240;
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const lerp = (a, b, t) => a + (b - a) * t;
+const eoc = t => 1 - (1 - t) ** 3;
+const eio = t => t < .5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
+
+function tw(v) { return {from: v, to: v, v, e: 1, d: .2}; }
+function twTo(o, to, d) { if (to !== o.to) { o.from = o.v; o.to = to; o.e = 0; o.d = d; } }
+function twStep(o, h) { o.e = Math.min(1, o.e + h / o.d); o.v = lerp(o.from, o.to, eoc(o.e)); }
+function springTo(o, target, h, w, z) { o.vel += (w * w * (target - o.x) - 2 * z * w * o.vel) * h; o.x += o.vel * h; }
+
+/* ---------- Microphone (16 grid, Adwaita paths) ---------- */
+const CAPSULE = new Path2D(); CAPSULE.roundRect(5, 1, 6, 10, 3);
+const RING = new Path2D(); RING.roundRect(5, 1, 6, 10, 3); RING.roundRect(7, 3, 2, 6, 1);
+const STAND = new Path2D('M2 7v1.011719c0 2.964843 2.164062 5.429687 5 5.90625V16h2v-2.082031c2.835938-.476563 5-2.941407 5-5.90625V7h-1.5v1.011719c0 2.5-1.992188 4.488281-4.5 4.488281s-4.5-1.988281-4.5-4.488281V7z');
+const DIM = .670588;
+const FILL = [11, 8, 6, 1];           // top of the solid part for muted, low, medium, high
+const NAMES = ['muted', 'low', 'medium', 'high'];
+const micState = i => i.muted || i.v <= 0 ? 0 : clamp(Math.ceil(3 * i.v - 1e-9), 1, 3);
+
+function slash(ctx, x) {
+  if (x <= .002) return;
+  const e = lerp(1.5, 14.5, x);
+  ctx.save(); ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(1.5, 1.5); ctx.lineTo(e, e);
+  ctx.globalCompositeOperation = 'destination-out'; ctx.lineWidth = 4.2; ctx.stroke();
+  ctx.globalCompositeOperation = 'source-over'; ctx.lineWidth = 2; ctx.stroke(); ctx.restore();
+}
+// Adwaita's badge cross at (13, 13), drawn on like V1's: first stroke, then the second.
+function cross(ctx, x) {
+  if (x <= .002) return;
+  const p1 = clamp(2 * x), p2 = clamp(2 * x - 1);
+  ctx.save(); ctx.lineCap = 'round'; ctx.beginPath();
+  ctx.moveTo(11, 11); ctx.lineTo(11 + 4 * p1, 11 + 4 * p1 + .001);
+  if (p2 > 0) { ctx.moveTo(15, 11); ctx.lineTo(15 - 4 * p2, 11 + 4 * p2); }
+  ctx.globalCompositeOperation = 'destination-out'; ctx.lineWidth = 4.2; ctx.stroke();
+  ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = clamp(3 * x); ctx.lineWidth = 2; ctx.stroke(); ctx.restore();
+}
+// The capsule (and its fill line) moves by dy; the stand never moves.
+function micFilled(ctx, f, standAlpha, dy = 0) {
+  ctx.save(); ctx.translate(0, dy);
+  ctx.save(); ctx.beginPath(); ctx.rect(0, f, 16, 16); ctx.clip(); ctx.fill(CAPSULE); ctx.restore();
+  if (f > 1.01) { ctx.save(); ctx.beginPath(); ctx.rect(0, 0, 16, f); ctx.clip(); ctx.globalAlpha = DIM; ctx.fill(RING, 'evenodd'); ctx.restore(); }
+  ctx.restore();
+  ctx.save(); ctx.globalAlpha = standAlpha; ctx.fill(STAND); ctx.restore();
+}
+
+const MIC = [
+  {id: 'M1', name: 'Slash',
+    desc: 'The microphone stays whole; a slash draws across it on mute and slides back out on unmute, exactly like the headphone slash. The level shows only on the slider, never in the icon.',
+    init: i => ({x: tw(micState(i) ? 0 : 1)}),
+    step(st, h, i) { twTo(st.x, micState(i) ? 0 : 1, .24); twStep(st.x, h); },
+    draw(ctx, st) { ctx.fill(CAPSULE); ctx.fill(STAND); slash(ctx, st.x.v); }},
+  {id: 'M2', name: 'Drain and cross',
+    desc: 'The stock sensitivity icons joined up, like the speaker\'s V1: the capsule fills to the level. Muting drains it, dims the stand and draws the corner cross stroke by stroke.',
+    init(i) { const s = micState(i); return {f: tw(FILL[s]), x: tw(s ? 0 : 1)}; },
+    step(st, h, i) { const s = micState(i); twTo(st.f, FILL[s], .2); twTo(st.x, s ? 0 : 1, .24); twStep(st.f, h); twStep(st.x, h); },
+    draw(ctx, st) { micFilled(ctx, st.f.v, lerp(1, DIM, st.x.v)); cross(ctx, st.x.v); }},
+  {id: 'M3', name: 'Nod',
+    desc: 'M1\'s slash, plus the capsule nods: it dips into its stand as the mic goes off and hops up as it comes back on, then settles on a spring. The stand stays still.',
+    init: i => ({x: tw(micState(i) ? 0 : 1), y: {x: 0, vel: 0}, m: !micState(i)}),
+    step(st, h, i) {
+      const m = !micState(i);
+      if (m !== st.m) { st.m = m; st.y.vel += m ? 85 : -85; }
+      twTo(st.x, m ? 1 : 0, .24); twStep(st.x, h);
+      springTo(st.y, 0, h, 34, .4); st.y.x = clamp(st.y.x, -2, 2);
+    },
+    draw(ctx, st) { ctx.save(); ctx.translate(0, st.y.x); ctx.fill(CAPSULE); ctx.restore(); ctx.fill(STAND); slash(ctx, st.x.v); }},
+  {id: 'M4', name: 'Drain, cross and nod', pick: true,
+    desc: 'The pick: M2 with M3\'s nod. The capsule fills to the level; muting drains it, dims the stand, draws the corner cross and dips the capsule; unmuting refills it and hops it up. Level changes alone don\'t nod.',
+    init(i) { const s = micState(i); return {f: tw(FILL[s]), x: tw(s ? 0 : 1), y: {x: 0, vel: 0}, m: !s}; },
+    step(st, h, i) {
+      const s = micState(i), m = !s;
+      if (m !== st.m) { st.m = m; st.y.vel += m ? 85 : -85; }
+      twTo(st.f, FILL[s], .2); twTo(st.x, s ? 0 : 1, .24); twStep(st.f, h); twStep(st.x, h);
+      springTo(st.y, 0, h, 34, .4); st.y.x = clamp(st.y.x, -2, 2);
+    },
+    draw(ctx, st) { micFilled(ctx, st.f.v, lerp(1, DIM, st.x.v), st.y.x); cross(ctx, st.x.v); }},
+];
+
+/* ---------- Keyboard light ---------- */
+const KEY = new Path2D('M6.246094 9c-.167969.007812-.324219.117188-.375.261719l-.835938 2.21875c-.101562.230469.125.527343.402344.519531h5.136719c.277343.007812.5-.289062.402343-.519531l-.835937-2.21875c-.074219-.191407-.339844-.308594-.550781-.234375-.210938.066406-.820313.261718-1.585938.261718s-1.375-.195312-1.585937-.261718C6.363281 9.007812 6.304688 8.996094 6.246094 9');
+// Adwaita's five rays sit on a half circle about (8, 11), each from radius 6 to 7, width 2, round caps.
+const RAYS = [Math.PI, 1.25 * Math.PI, 1.5 * Math.PI, 1.75 * Math.PI, 0], GROUP = [0, 1, 2, 1, 0];
+function ray(ctx, a, r0, r1) {
+  const c = Math.cos(a), s = Math.sin(a);
+  ctx.moveTo(8 + r0 * c, 11 + r0 * s); ctx.lineTo(8 + (r1 + .001) * c, 11 + (r1 + .001) * s);
+}
+function strokeRays(ctx) { ctx.lineCap = 'round'; ctx.lineWidth = 2; ctx.stroke(); }
+
+const KBD = [
+  {id: 'K1', name: 'Rays in turn', pick: true,
+    desc: 'Off, the rays wait as faint dots. Each level lights the next pair: the side rays first, then the diagonals, then the top ray, each growing from its dot. Going down, they go out in reverse.',
+    init: i => ({l: {x: i.v, vel: 0}}),
+    step(st, h, i) { springTo(st.l, i.v, h, 20, 1); },
+    draw(ctx, st) {
+      ctx.fill(KEY);
+      RAYS.forEach((a, k) => {
+        const t = clamp(3 * st.l.x - GROUP[k]);
+        ctx.save(); ctx.globalAlpha = lerp(.35, 1, t); ctx.beginPath(); ray(ctx, a, 6.5 - .5 * t, 6.5 + .5 * t); strokeRays(ctx); ctx.restore();
+      });
+    }},
+  {id: 'K2', name: 'Backlight',
+    desc: 'The key itself is the light. Off, it is a faint key with no rays. As the level rises the key fills from the bottom up and all five rays grow out together, on a spring like the brightness sun.',
+    init: i => ({l: {x: i.v, vel: 0}}),
+    step(st, h, i) { springTo(st.l, i.v, h, 26, 1); },
+    draw(ctx, st) {
+      const L = clamp(st.l.x);
+      ctx.save(); ctx.globalAlpha = .35; ctx.fill(KEY); ctx.restore();
+      ctx.save(); ctx.beginPath(); ctx.rect(0, 12 - 3.05 * L, 16, 16); ctx.clip(); ctx.fill(KEY); ctx.restore();
+      if (L > .002) { ctx.save(); ctx.globalAlpha = clamp(3 * L); ctx.beginPath(); for (const a of RAYS) ray(ctx, a, 6, 6 + L); strokeRays(ctx); ctx.restore(); }
+    }},
+  {id: 'K3', name: 'Fan out',
+    desc: 'Off, the rays fold into one dot above the key. Turning the light up opens them like a fan, wider and longer at each level, with a little overshoot; turning it down folds them back.',
+    init: i => ({s: {x: i.v, vel: 0}}),
+    step(st, h, i) { springTo(st.s, i.v, h, 22, .6); },
+    draw(ctx, st) {
+      const S = st.s.x, len = clamp(S);
+      ctx.fill(KEY);
+      ctx.save(); ctx.globalAlpha = lerp(.5, 1, len); ctx.beginPath();
+      for (let k = 0; k < 5; k++) ray(ctx, -Math.PI / 2 + (k - 2) * Math.PI / 4 * S, 6.5 - .5 * len, 6.5 + .5 * len);
+      strokeRays(ctx); ctx.restore();
+    }},
+];
+
+/* ---------- Timelines: val [t, v, how] (h = jump, d = drag ending at t); flips = mute toggles; keys = key presses; ev = OSD shows ---------- */
+const TLS = {
+  mic: {
+    osd: {dur: 9, val: [[0, .62, 'h']], flips: [.6, 2.4, 4.2, 6.4, 6.55], keys: [.6, 2.4, 4.2, 6.4, 6.55], cur: [[0, 'off']], press: []},
+    qs: {dur: 12.5, val: [[0, .62, 'h'], [3.9, .62, 'h'], [5.6, .15, 'd'], [6.5, .15, 'h'], [8.4, 1, 'd']], flips: [1.2, 2.8, 9.4, 10.9], keys: [],
+      cur: [[0, 'off'], [.7, 'icon'], [3.1, 'icon'], [3.8, 'thumb'], [5.7, 'thumb'], [6.4, 'thumb'], [8.5, 'thumb'], [9.0, 'icon'], [11.3, 'icon'], [12, 'off']],
+      press: [[1.15, 1.3], [2.75, 2.9], [3.9, 5.65], [6.5, 8.45], [9.35, 9.5], [10.85, 11]]}},
+  kbd: {
+    osd: {dur: 12, val: [[0, 0, 'h'], [.6, 1 / 3, 'h'], [1.3, 2 / 3, 'h'], [2, 1, 'h'], [2.7, 0, 'h'], [4, 1 / 3, 'h'], [5.6, 1, 'h'], [7.2, 1 / 3, 'h'], [8.6, 2 / 3, 'h'], [8.75, 1, 'h']],
+      flips: [], keys: [.6, 1.3, 2, 2.7, 4, 8.6, 8.75], ev: [.6, 1.3, 2, 2.7, 4, 5.6, 7.2, 8.6, 8.75],
+      cur: [[0, 'off'], [4.6, 'off'], [5.3, 'seg3'], [6.1, 'seg3'], [6.8, 'seg1'], [7.6, 'seg1'], [8.2, 'off']], press: [[5.55, 5.7], [7.15, 7.3]]},
+    qs: {dur: 12.5, val: [[0, 2 / 3, 'h'], [1, 0, 'h'], [2.4, 2 / 3, 'h'], [3.6, 2 / 3, 'h'], [5.4, .04, 'd'], [6.2, .04, 'h'], [8, 1, 'd'], [9.2, 0, 'h'], [10.6, 1, 'h']],
+      flips: [], keys: [],
+      cur: [[0, 'off'], [.5, 'tile'], [2.7, 'tile'], [3.4, 'thumb'], [5.5, 'thumb'], [6.1, 'thumb'], [8.1, 'thumb'], [8.8, 'tile'], [11.2, 'tile'], [12, 'off']],
+      press: [[.95, 1.1], [2.35, 2.5], [3.6, 5.45], [6.2, 8.05], [9.15, 9.3], [10.55, 10.7]]}},
+};
+const within = (list, t) => list.some(([a, b]) => t >= a && t < b);
+function inputAt(tl, t) {
+  const kf = tl.val; let i = 0;
+  while (i + 1 < kf.length && kf[i + 1][0] <= t) i++;
+  const j = kf[i + 1];
+  const drag = !!(j && j[2] === 'd');
+  const v = drag ? lerp(kf[i][1], j[1], eio(clamp((t - kf[i][0]) / (j[0] - kf[i][0])))) : kf[i][1];
+  return {v, drag, muted: tl.flips.filter(f => f <= t).length % 2 === 1};
+}
+function osdOpacity(ev, t) {
+  let run = null, last = null;
+  for (const e of ev) { if (e > t) break; if (last === null || e > last + 1.6) run = e; last = e; }
+  if (last === null) return 0;
+  return Math.min(clamp((t - run) / .1), 1 - clamp((t - last - 1.5) / .1));
+}
+
+const THEMES = {
+  dark: {bg: '#303030', ink: '#E3E3E3', accent: '#a8c7fa', on: '#062e6f', rest: 'rgba(128,128,128,.25)', tile: '#202020', dual: '#3d3d3d', gray: '#8e918f', onGray: '#1f1f1f'},
+  light: {bg: '#c6c6c6', ink: '#1F1F1F', accent: '#0b57d0', on: '#ffffff', rest: 'rgba(128,128,128,.25)', tile: '#e2e2e2', dual: '#ebebeb', gray: '#747775', onGray: '#ffffff'},
+};
+let place = 'osd', mtheme = 'dark', speed = 1;
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const LABEL = 'Built-in Microphone';
+
+function rr(ctx, x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); }
+const OC = document.createElement('canvas'), OX = OC.getContext('2d');
+function drawIcon(ctx, k, c, st, cx, cy, size, col) {
+  // Own layer so a slash or cross gap doesn't erase what is under the icon.
+  const pad = size * .3, px = Math.ceil((size + 2 * pad) * k);
+  if (OC.width < px || OC.height < px) OC.width = OC.height = Math.max(px, OC.width);
+  OX.setTransform(1, 0, 0, 1, 0, 0); OX.clearRect(0, 0, OC.width, OC.height);
+  OX.globalAlpha = 1; OX.globalCompositeOperation = 'source-over';
+  OX.setTransform(k * size / 16, 0, 0, k * size / 16, pad * k, pad * k);
+  OX.fillStyle = OX.strokeStyle = col; c.draw(OX, st);
+  ctx.drawImage(OC, 0, 0, px, px, cx - size / 2 - pad, cy - size / 2 - pad, px / k, px / k);
+}
+function cursor(ctx, x, y, pressed) {
+  ctx.save(); ctx.translate(x, y); if (pressed) ctx.scale(.88, .88);
+  ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, 16); ctx.lineTo(4.2, 12.2); ctx.lineTo(7, 18.2); ctx.lineTo(9.6, 17); ctx.lineTo(6.9, 11.2); ctx.lineTo(12.2, 11.2); ctx.closePath();
+  ctx.fillStyle = '#fff'; ctx.strokeStyle = '#111'; ctx.lineWidth = 1.2; ctx.lineJoin = 'round'; ctx.fill(); ctx.stroke(); ctx.restore();
+}
+function wallpaper(ctx) {
+  const gr = ctx.createLinearGradient(0, 0, SW, SH);
+  gr.addColorStop(0, '#2f27a6'); gr.addColorStop(1, '#6f66f4');
+  ctx.fillStyle = gr; ctx.fillRect(0, 0, SW, SH);
+  ctx.save(); ctx.globalAlpha = .14; ctx.fillStyle = '#fff'; ctx.lineJoin = 'round'; ctx.lineWidth = 40; ctx.strokeStyle = '#fff';
+  ctx.beginPath(); ctx.moveTo(330, 300); ctx.lineTo(440, 120); ctx.lineTo(560, 300); ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.globalAlpha = .1; ctx.beginPath(); ctx.moveTo(-40, 300); ctx.lineTo(60, 150); ctx.lineTo(180, 300); ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.restore();
+  ctx.fillStyle = '#fff'; ctx.font = '600 13px Inter, sans-serif'; ctx.fillText('9:41', 14, 20);
+  rr(ctx, SW - 44, 9, 28, 14, 7); ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.fill();
+}
+// The physical key, bottom right of OSD clips: mic-mute or keyboard-light key.
+const KEYCAP = [14, 190, 60, 48];
+function keycap(ctx, kind, down) {
+  const [x, y, w, h] = KEYCAP, d = down ? 3 : 0;
+  rr(ctx, x, y + 4, w, h, 10); ctx.fillStyle = 'rgba(10,8,40,.55)'; ctx.fill();
+  rr(ctx, x, y + d, w, h - 2, 10); ctx.fillStyle = down ? '#d9d9e6' : '#f2f2f8'; ctx.fill();
+  ctx.save(); ctx.translate(x + w / 2 - 10, y + d + h / 2 - 11); ctx.scale(20 / 16, 20 / 16); ctx.fillStyle = '#25252d';
+  if (kind === 'mic') { ctx.fill(CAPSULE); ctx.fill(STAND); slash(ctx, 1); }
+  else { ctx.fill(KEY); ctx.beginPath(); for (const a of RAYS) ray(ctx, a, 6, 7); strokeRays(ctx); }
+  ctx.restore();
+  ctx.fillStyle = 'rgba(255,255,255,.8)'; ctx.font = '500 11px Inter, sans-serif'; ctx.textAlign = 'center';
+  ctx.fillText(kind === 'mic' ? 'Mic key' : 'Light key', x + w / 2, y - 6); ctx.textAlign = 'left';
+}
+
+/* Scene geometry per section and place. */
+function geom(sec, ctx) {
+  if (sec === 'mic' && place === 'osd') {
+    ctx.font = '600 14px Inter, sans-serif';
+    const w = 8 + 40 + 12 + Math.ceil(ctx.measureText(LABEL).width) + 24, x = Math.round((SW - w) / 2);
+    return {box: [x, 40, w, 56, 28], icx: x + 28, cy: 68, size: 20};
+  }
+  if (sec === 'mic') return {box: [70, 36, 380, 64, 32], x0: 86, x1: 434, cy: 68, size: 20};
+  if (place === 'osd') { const x0 = 102, x1 = 418, sw = (x1 - x0 - 8) / 3; return {box: [90, 40, 340, 56, 24], x0, x1, sw, cy: 68, icx: x0 + 18, size: 24}; }
+  return {box: [40, 30, 440, 76, 30], tile: [54, 40, 168, 56], icx: 82, cy: 68, x0: 252, x1: 466, size: 20};
+}
+function sliderLayout(g, v) {
+  const tx = g.x0 + 1.5 + v * (g.x1 - g.x0 - 3), fR = tx - 7.5, rL = tx + 7.5;
+  let icx, onFill;
+  if (g.x1 - rL >= 36) { icx = g.x1 - 18; onFill = false; } else { icx = fR - 18; onFill = true; }
+  return {tx, fR, rL, icx, onFill};
+}
+function slider(ctx, T, g, L, fillCol) {
+  if (L.fR - g.x0 > .5) { rr(ctx, g.x0, g.cy - 16, L.fR - g.x0, 32, [12, 2, 2, 12]); ctx.fillStyle = fillCol; ctx.fill(); }
+  if (g.x1 - L.rL > .5) { rr(ctx, L.rL, g.cy - 16, g.x1 - L.rL, 32, [2, 12, 12, 2]); ctx.fillStyle = T.rest; ctx.fill(); }
+  rr(ctx, L.tx - 1.5, g.cy - 20, 3, 40, 1.5); ctx.fillStyle = fillCol; ctx.fill();
+}
+const SEGR = [[16, 4, 4, 16], 4, [4, 16, 16, 4]];
+
+// Draws the control; returns where the live icon sits and on what: {icx, cy, size, bg, fg}.
+function scene(ctx, p, T, g, op) {
+  const S = p.sim, sec = p.sec;
+  ctx.save(); ctx.globalAlpha = op;
+  const [bx, by, bw, bh, br] = g.box;
+  ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.28)'; ctx.shadowBlur = 18; ctx.shadowOffsetY = 4;
+  rr(ctx, bx, by, bw, bh, br); ctx.fillStyle = T.bg; ctx.fill(); ctx.restore();
+  let at;
+  if (sec === 'mic' && place === 'osd') {
+    ctx.beginPath(); ctx.arc(g.icx, g.cy, 20, 0, TAU); ctx.fillStyle = T.accent; ctx.fill();
+    ctx.fillStyle = T.ink; ctx.font = '600 14px Inter, sans-serif'; ctx.fillText(LABEL, g.icx + 32, g.cy + 5);
+    at = {icx: g.icx, cy: g.cy, size: 20, bg: T.accent, fg: T.on};
+  } else if (sec === 'mic') {
+    const L = sliderLayout(g, S.v), muted = S.in.muted;
+    slider(ctx, T, g, L, muted ? T.gray : T.accent);
+    at = {icx: L.icx, cy: g.cy, size: 20, bg: L.onFill ? (muted ? T.gray : T.accent) : T.bg, fg: L.onFill ? (muted ? T.onGray : T.on) : T.ink};
+  } else if (place === 'osd') {
+    const active = Math.round(S.in.v * 3);
+    for (let n = 0; n < 3; n++) { rr(ctx, g.x0 + n * (g.sw + 4), g.cy - 16, g.sw, 32, SEGR[n]); ctx.fillStyle = n < active ? T.accent : T.rest; ctx.fill(); }
+    at = {icx: g.icx, cy: g.cy, size: 24, bg: active ? T.accent : T.bg, fg: active ? T.on : T.ink};
+  } else {
+    const on = S.in.v > 0, [tx, ty, tw_, th] = g.tile;
+    rr(ctx, tx, ty, tw_, th, on ? 18 : 28); ctx.fillStyle = T.tile; ctx.fill();
+    rr(ctx, g.icx - 22, g.cy - 22, 44, 44, on ? 12 : 22); ctx.fillStyle = on ? T.accent : T.dual; ctx.fill();
+    ctx.fillStyle = T.ink; ctx.font = '700 14px Inter, sans-serif'; ctx.fillText('Keyboard', g.icx + 28, g.cy - 2);
+    ctx.font = '400 12px Inter, sans-serif'; ctx.globalAlpha = op * .8; ctx.fillText(on ? `${Math.round(S.v * 100)}%` : 'Off', g.icx + 28, g.cy + 14); ctx.globalAlpha = op;
+    slider(ctx, T, g, sliderLayout(g, S.v), T.accent);
+    at = {icx: g.icx, cy: g.cy, size: 20, bg: on ? T.accent : T.dual, fg: on ? T.on : T.ink};
+  }
+  drawIcon(ctx, p.k, p.c, S.st, at.icx, at.cy, at.size, at.fg);
+  ctx.restore();
+  return at;
+}
+
+// Rest icons for every state, from the concept's own init.
+const RESTS = {mic: [['Muted', {v: .62, muted: true}], ['Low', {v: .2}], ['Medium', {v: .5}], ['High', {v: .9}]],
+  kbd: [['Off', {v: 0}], ['1 of 3', {v: 1 / 3}], ['2 of 3', {v: 2 / 3}], ['3 of 3', {v: 1}]]};
+const GX = 424, GY = 112, GW = 84, GH = 136;
+function rests(ctx, p) {
+  rr(ctx, GX, GY, GW, GH, 12); ctx.fillStyle = 'rgba(16,12,60,.42)'; ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.font = '600 11px Inter, sans-serif'; ctx.fillText('At rest', GX + 10, GY + 17);
+  RESTS[p.sec].forEach(([name, i], n) => {
+    const y = GY + 38 + n * 26;
+    drawIcon(ctx, p.k, p.c, p.c.init({muted: false, ...i}), GX + 20, y, 16, '#fff');
+    ctx.fillStyle = 'rgba(255,255,255,.75)'; ctx.font = '500 11px Inter, sans-serif'; ctx.fillText(name, GX + 34, y + 4);
+  });
+}
+
+function newSim(c, tl) { const i = inputAt(tl, 0); return {v: i.v, tw: null, in: i, st: c.init(i)}; }
+function simStep(S, c, h, inp) {
+  // The slider eases a jump over 100 ms, as the OSD and Quick Settings do; the icon gets the raw level.
+  if (!inp.drag && Math.abs(inp.v - S.in.v) > .015) S.tw = {from: S.v, to: inp.v, e: 0};
+  if (S.tw) { S.tw.to = inp.v; S.tw.e = Math.min(1, S.tw.e + h / .1); const q = S.tw.e; S.v = lerp(S.tw.from, S.tw.to, 1 - (1 - q) * (1 - q)); if (q >= 1) S.tw = null; }
+  else S.v = inp.v;
+  S.in = inp;
+  c.step(S.st, h, inp);
+}
+const tlOf = p => TLS[p.sec][place];
+function seek(p, t) {
+  const tl = tlOf(p); p.t = t; p.sim = newSim(p.c, tl);
+  for (let x = 0; x < t; x += H) simStep(p.sim, p.c, Math.min(H, t - x), inputAt(tl, x));
+}
+
+function render(p) {
+  const ctx = p.ctx, T = THEMES[mtheme], S = p.sim, tl = tlOf(p);
+  ctx.setTransform(p.k, 0, 0, p.k, 0, 0); ctx.clearRect(0, 0, SW, SH);
+  wallpaper(ctx);
+  const g = geom(p.sec, ctx);
+  let op = 1;
+  if (place === 'osd' && p.mode === 'video') op = osdOpacity(tl.ev || tl.keys, p.t);
+  const at = scene(ctx, p, T, g, op);
+  // Loupe: the icon enlarged on whatever it sits on right now.
+  ctx.save(); rr(ctx, 86, 116, 128, 128, 28); ctx.fillStyle = at.bg; ctx.fill(); ctx.clip();
+  drawIcon(ctx, p.k, p.c, S.st, 150, 180, 80, at.fg); ctx.restore();
+  const i = S.in, pct = `${Math.round(i.v * 100)}%`;
+  let big, mono;
+  if (p.sec === 'mic') { const s = micState(i); big = s ? pct : 'Muted'; mono = `microphone · ${NAMES[s]}`; }
+  else { big = i.v > 0 ? pct : 'Off'; mono = place === 'osd' ? `keyboard · ${Math.round(i.v * 3)} of 3` : `keyboard · ${pct}`; }
+  ctx.fillStyle = '#fff'; ctx.font = '600 32px Inter, sans-serif'; ctx.fillText(big, 230, 166);
+  ctx.font = '500 12px "JetBrains Mono", monospace'; ctx.fillStyle = 'rgba(255,255,255,.88)'; ctx.fillText(mono, 230, 192);
+  ctx.font = '500 12.5px Inter, sans-serif'; ctx.fillStyle = 'rgba(255,255,255,.7)';
+  ctx.fillText(p.mode === 'live' ? 'You are driving it' : place === 'osd' ? 'Key presses' + (p.sec === 'kbd' ? ', clicks' : '') : 'Clicks and drags', 230, 214);
+  rests(ctx, p);
+  if (place === 'osd') keycap(ctx, p.sec, p.mode === 'video' ? tl.keys.some(k => p.t >= k && p.t < k + .15) : !!p.keyDown);
+  if (p.mode === 'video') {
+    let n = 0; const cur = tl.cur;
+    while (n + 1 < cur.length && cur[n + 1][0] <= p.t) n++;
+    const A = anchor(cur[n][1], g, S, at), B = cur[n + 1] ? anchor(cur[n + 1][1], g, S, at) : A;
+    const q = cur[n + 1] ? eio(clamp((p.t - cur[n][0]) / (cur[n + 1][0] - cur[n][0]))) : 0;
+    const x = lerp(A[0], B[0], q), y = lerp(A[1], B[1], q);
+    if (x < SW + 4) cursor(ctx, x, y, within(tl.press, p.t));
+  }
+}
+function anchor(name, g, S, at) {
+  if (name === 'icon') return [at.icx, at.cy];
+  if (name === 'tile') return [g.icx + 70, g.cy];
+  if (name === 'thumb') return [sliderLayout(g, S.v).tx, g.cy];
+  if (name === 'seg1') return [g.x0 + g.sw / 2 + 20, g.cy];
+  if (name === 'seg3') return [g.x0 + 2.5 * g.sw + 8, g.cy];
+  return [SW + 30, SH - 30];
+}
+
+/* Live input: clicks and drags drive the clip. */
+function liveDown(p, sx, sy) {
+  const g = geom(p.sec, p.ctx), L = p.live, [kx, ky, kw, kh] = KEYCAP;
+  const onKey = place === 'osd' && sx >= kx && sx <= kx + kw && sy >= ky && sy <= ky + kh;
+  if (p.sec === 'mic') {
+    if (onKey) { L.muted = !L.muted; p.keyDown = true; return 'key'; }
+    if (place === 'osd') { if (Math.hypot(sx - g.icx, sy - g.cy) < 22) { L.muted = !L.muted; return 'tap'; } return null; }
+    const lay = sliderLayout(g, p.sim.v);
+    if (Math.hypot(sx - lay.icx, sy - g.cy) < 16) return 'icon';
+  } else if (place === 'osd') {
+    if (onKey) { L.v = ((Math.round(L.v * 3) + 1) % 4) / 3; p.keyDown = true; return 'key'; }
+    if (Math.abs(sy - g.cy) < 18 && sx >= g.x0 && sx <= g.x1) { L.v = clamp(Math.floor((sx - g.x0) / (g.sw + 4)) + 1, 1, 3) / 3; return 'tap'; }
+    return null;
+  } else {
+    const [tx, ty, tw_, th] = g.tile;
+    if (sx >= tx && sx <= tx + tw_ && sy >= ty && sy <= ty + th) { if (L.v > 0) { L.last = L.v; L.v = 0; } else L.v = L.last || 2 / 3; return 'tap'; }
+  }
+  if (sx > g.x0 - 8 && sx < g.x1 + 8 && Math.abs(sy - g.cy) < 26) { liveDrag(p, sx); return 'drag'; }
+  return null;
+}
+function liveDrag(p, sx) { const g = geom(p.sec, p.ctx); p.live.v = clamp((sx - g.x0 - 1.5) / (g.x1 - g.x0 - 3)); }
+
+const players = [];
+const PLAY = '<svg viewBox="0 0 16 16"><path d="M4 2.5v11l9.5-5.5z"/></svg>', PAUSE = '<svg viewBox="0 0 16 16"><path d="M3.5 2.5h3v11h-3zM9.5 2.5h3v11h-3z"/></svg>';
+for (const [sec, list] of [['mic', MIC], ['kbd', KBD]]) for (const c of list) {
+  const card = document.createElement('article'); card.className = 'card';
+  card.innerHTML = `<h3><span class="tag">${c.id}</span>${c.name}${c.pick ? '<span class="pick">Picked</span>' : ''}</h3><p>${c.desc}</p>
+    <div class="player"><canvas aria-label="${c.id} ${c.name} mockup"></canvas>
+    <div class="bar"><button class="play" aria-label="Play or pause"></button><input type="range" min="0" max="12500" step="10" value="0" aria-label="${c.id} position"><span class="time">0.0 s</span><span class="live" hidden>Live</span></div></div>`;
+  document.getElementById(`g-${sec}`).appendChild(card);
+  const cv = card.querySelector('canvas');
+  const p = {sec, c, cv, ctx: cv.getContext('2d'), k: 1, t: 0, mode: 'video', playing: !reduce, visible: true, live: null, press: null, keyDown: false,
+    btn: card.querySelector('.play'), range: card.querySelector('input'), time: card.querySelector('.time'), liveTag: card.querySelector('.live')};
+  seek(p, 0);
+  players.push(p);
+  const syncBtn = () => { p.btn.innerHTML = p.playing ? PAUSE : PLAY; p.liveTag.hidden = p.mode !== 'live'; p.range.max = tlOf(p).dur * 1000; };
+  p.syncBtn = syncBtn; syncBtn();
+  p.btn.addEventListener('click', () => {
+    if (p.mode === 'live') { p.mode = 'video'; p.live = null; seek(p, p.t); p.playing = true; }
+    else p.playing = !p.playing;
+    syncBtn();
+  });
+  p.range.addEventListener('input', () => { p.mode = 'video'; p.live = null; seek(p, p.range.value / 1000); syncBtn(); });
+  const toScene = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * SW / r.width, (e.clientY - r.top) * SW / r.width]; };
+  cv.addEventListener('pointerdown', e => {
+    const [sx, sy] = toScene(e);
+    const prev = p.live;
+    if (p.mode !== 'live') p.live = {v: p.sim.in.v, muted: p.sim.in.muted, last: 2 / 3};
+    const what = liveDown(p, sx, sy);
+    if (!what) { if (p.mode !== 'live') p.live = prev; return; }
+    if (p.mode !== 'live') { p.mode = 'live'; p.playing = false; syncBtn(); }
+    p.press = {what, sx, sy, moved: false};
+    cv.setPointerCapture(e.pointerId);
+  });
+  cv.addEventListener('pointermove', e => {
+    if (!p.press) return;
+    const [sx, sy] = toScene(e);
+    if (!p.press.moved && Math.hypot(sx - p.press.sx, sy - p.press.sy) > 4) p.press.moved = true;
+    if (p.press.what === 'drag' || (p.press.what === 'icon' && p.press.moved)) liveDrag(p, sx);
+  });
+  const up = () => { if (p.press && p.press.what === 'icon' && !p.press.moved) p.live.muted = !p.live.muted; p.press = null; p.keyDown = false; };
+  cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', () => { p.press = null; p.keyDown = false; });
+  const ro = new ResizeObserver(() => { const w = cv.clientWidth, d = devicePixelRatio || 1; cv.width = Math.round(w * d); cv.height = Math.round(w * SH / SW * d); p.k = w * d / SW; render(p); });
+  ro.observe(cv);
+  const io = new IntersectionObserver(es => { p.visible = es[0].isIntersecting; });
+  io.observe(cv);
+}
+
+function seg(id, set) {
+  const el = document.getElementById(id);
+  el.addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    for (const x of el.children) x.setAttribute('aria-pressed', x === b);
+    set(b.dataset.v);
+  });
+}
+seg('place', v => { place = v; for (const p of players) { p.mode = 'video'; p.live = null; seek(p, 0); p.syncBtn(); render(p); } });
+seg('mtheme', v => { mtheme = v; for (const p of players) render(p); });
+seg('speed', v => { speed = +v; });
+document.getElementById('restart').addEventListener('click', () => {
+  for (const p of players) { p.mode = 'video'; p.live = null; seek(p, 0); p.playing = true; p.syncBtn(); }
+});
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(.05, (now - last) / 1000) * speed; last = now;
+  for (const p of players) {
+    if (!p.visible) continue;
+    const tl = tlOf(p);
+    if (p.mode === 'live') {
+      for (let x = 0; x < dt; x += H) simStep(p.sim, p.c, Math.min(H, dt - x), {v: p.live.v, drag: !!(p.press && p.press.what === 'drag'), muted: p.live.muted});
+    } else if (p.playing) {
+      if (p.t + dt >= tl.dur) seek(p, 0);
+      else { for (let x = 0; x < dt; x += H) simStep(p.sim, p.c, Math.min(H, dt - x), inputAt(tl, p.t + x)); p.t += dt; }
+      p.range.value = Math.round(p.t * 1000); p.time.textContent = `${p.t.toFixed(1)} s`;
+    }
+    render(p);
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>

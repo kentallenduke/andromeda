@@ -169,6 +169,7 @@ export class DeskSheet {
         this.items = [];
         this.active = -1;
         this._idle = 0;
+        this._frozen = false;
         this._changedParents = new Set();
         this._windowParents = new WindowParentWatch(window => {
             this._changedParents.add(window);
@@ -358,7 +359,7 @@ export class DeskSheet {
     }
 
     _queueUpdate() {
-        if (this._idle || this._destroyed)
+        if (this._idle || this._destroyed || this._frozen)
             return;
         this._idle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             this._idle = 0;
@@ -1178,6 +1179,10 @@ export class DeskSheet {
     }
 
     stopMenuInput() {
+        this._frozen = true;
+        if (this._idle)
+            GLib.source_remove(this._idle);
+        this._idle = 0;
         this.actor.disconnectObject(this);
         this._stopScrollPress();
         this._cancelDeskDrag(true);

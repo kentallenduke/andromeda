@@ -1,5 +1,6 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import {deleteTree} from '../lib/desktopActions.js';
 import {DesktopStore} from '../lib/desktopStore.js';
 import {NotesModel} from '../lib/notesModel.js';
 import {changeText, checklistItemState, checklistPatch, formatRange, length, noteKeyEdit, replaceRange, toggleBullets} from '../lib/notesFormatting.js';
@@ -7,7 +8,8 @@ import {NOTE_COLORS, noteSurface} from '../lib/noteColors.js';
 import {noteAttributes} from '../lib/notesRender.js';
 let checks = 0;
 function assert(value, message) { if (!value) throw new Error(message); checks++; }
-const store = new DesktopStore(Gio.File.new_for_path('/tmp/andromeda-notes-unit-unused.json'));
+const directory = Gio.File.new_for_path(GLib.dir_make_tmp('andromeda-notes-test-XXXXXX'));
+const store = new DesktopStore(directory.get_child('notes.json'));
 const note = store.createNote();
 let calls = 0, stop;
 const render = () => {
@@ -108,4 +110,5 @@ assert(list.checklist[1].id === 'c' && list.checklist[1].checked && list.spans.s
 const inlineRestored = new NotesModel(JSON.parse(JSON.stringify(inline.notes)));
 assert(inlineRestored.text('list') === '☑ Edited\n☑ Same' && inlineRestored.get('list').spans.length === 2,
     'inline checklist changes round trip with the plain Quick note mirror and rich spans');
+await deleteTree(directory, null);
 print(`${checks} notes checks passed`);

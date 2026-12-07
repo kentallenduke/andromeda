@@ -9,12 +9,32 @@ gi.require_version('Gtk', '4.0')
 from gi.repository import Adw, Gio, GLib, Gtk
 
 from .callbacks import Signals, guarded, log_once
+from .settings import QUICK_SHARE_SEEN_KEY
 
 INBOX_FILE = 'quick-share-received.json'
 INBOX_TITLE = 'Received with Swoop Share'
 EMPTY_INBOX = 'Nothing received yet'
 MAX_RECORDS = 100
 MAX_TIMESTAMP = 253402300799  # Last Unix second in GLib.DateTime's year range.
+
+
+def swoop_share_folder():
+    # Same folder as the daemon, Stash and install.sh: a Download dir set to Home means ~/Downloads.
+    home = GLib.get_home_dir()
+    downloads = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD)
+    if not downloads or Path(downloads) == Path(home):
+        downloads = Path(home) / 'Downloads'
+    return Gio.File.new_for_path(str(Path(downloads) / 'Swoop Share'))
+
+
+def prepare_swoop_share_folder():
+    folder = swoop_share_folder()
+    try:
+        folder.make_directory_with_parents(None)
+    except GLib.Error as error:
+        if not error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.EXISTS):
+            log_once(error)
+    return folder
 
 
 @dataclass(frozen=True)
@@ -253,3 +273,56 @@ class InboxDialog(Adw.Dialog):
     def _closed(self, _dialog):
         self._row_signals.clear()
         self.disconnect(self._closed_handler)
+
+
+class Inbox:
+    def __init__(self, settings, navigate, changed=None):
+        self._settings = settings
+        self._navigate = navigate
+        self._changed = changed
+        self._store = self._parent = self._dialog = None
+        self._dialog_signals = Signals()
+
+    def refresh(self):
+        if self._store is None:
+            self._store = InboxStore(self._ready)
+        else:
+            self._store.refresh()
+
+    def open(self, parent):
+        if self._parent is None and self._dialog is None:
+            self._parent = parent.weak_ref()
+            self.refresh()
+
+    @guarded
+    def _ready(self, _available, records):
+        if self._changed is not None:
+            self._changed(records)
+        if self._dialog is not None:
+            self._dialog.set_records(records)
+        if self._parent is None:
+            return
+        parent, self._parent = self._parent(), None
+        if parent is not None and not any(isinstance(dialog, InboxDialog) for dialog in parent.get_dialogs()):
+            dialog = self._dialog = InboxDialog(records, self._navigate)
+            self._dialog_signals.connect(dialog, 'closed', self._closed)
+            dialog.present(parent)
+            self._settings.set(QUICK_SHARE_SEEN_KEY, GLib.DateTime.new_now_local().to_unix())
+        elif self._changed is None:
+            self.stop()
+
+    def _closed(self, _dialog):
+        self._dialog_signals.clear()
+        self._dialog = None
+        if self._changed is None:
+            self.stop()
+
+    def stop(self):
+        self._parent = None
+        if self._store is not None:
+            self._store.stop()
+            self._store = None
+        if self._dialog is not None:
+            self._dialog_signals.clear()
+            self._dialog.close()
+            self._dialog = None

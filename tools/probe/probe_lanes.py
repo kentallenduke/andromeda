@@ -1,8 +1,11 @@
-"""Run targeted probe lanes and full sweeps with the shared heavy-job lock."""
+"""Run targeted lanes using two shared probe slots, with 8 GiB free for slot 2.
+
+Sweep probes take both slots, starting with the original heavy-job lock.
+"""
 
 import argparse
 from collections import defaultdict
-from contextlib import suppress
+from contextlib import ExitStack, contextmanager, suppress
 import ctypes
 import fcntl
 import json
@@ -12,7 +15,7 @@ import shutil
 import signal
 import subprocess
 import sys
-from tempfile import mkdtemp
+from tempfile import TemporaryFile, mkdtemp
 import time
 
 from probe_logs import results, timings
@@ -21,6 +24,7 @@ from probe_plan import (COVERAGE, GDM_MODES, GDM_STARTUP, LANES, OVERVIEW_ONLY, 
 
 HERE = ROOT / 'tools/probe'
 LOCK = '/run/user/1000/andromeda-heavy.lock'
+SLOT2_MEMORY = 8 * 1024 * 1024  # MemAvailable is in KiB.
 CACHE = Path.home() / '.cache/andromeda-probe'
 REQUIRED_SWEEP_STEPS = {'overviewDeskExit': {'s1', 's1667', 's2'}}
 
@@ -89,14 +93,70 @@ def output_root(path):
     return path
 
 
+def available_memory():
+    with open('/proc/meminfo') as meminfo:
+        return next(int(line.split()[1]) for line in meminfo if line.startswith('MemAvailable:'))
+
+
 def wait_for_memory():
     while True:
-        with open('/proc/meminfo') as meminfo:
-            available = next(int(line.split()[1]) for line in meminfo if line.startswith('MemAvailable:'))
+        available = available_memory()
         if available >= 3 * 1024 * 1024:
             return
         print(f'Waiting for 3 GiB available memory ({available // 1024} MiB now)', flush=True)
         time.sleep(20)
+
+
+def try_lock(lock):
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+def lane_message(lane, message):
+    for line in message.splitlines():
+        sys.stdout.write(f'{lane} {line}\n')
+        sys.stdout.flush()
+
+
+@contextmanager
+def probe_slot(lane):
+    with open(LOCK, 'a') as first, open(f'{LOCK}.2', 'a') as second:
+        waiting = allow_second = False
+        next_memory_check = 0
+        while True:
+            if try_lock(first):
+                slot = 1
+                break
+            now = time.monotonic()
+            if now >= next_memory_check:
+                allow_second = available_memory() >= SLOT2_MEMORY
+                next_memory_check = now + 10
+            if allow_second and try_lock(second):
+                # The memory reading may have changed since we last checked.
+                if available_memory() >= SLOT2_MEMORY:
+                    slot = 2
+                    break
+                fcntl.flock(second, fcntl.LOCK_UN)
+                allow_second = False
+                next_memory_check = now + 10
+            if not waiting:
+                lane_message(lane, 'waiting for a probe slot')
+                waiting = True
+            time.sleep(0.25)
+        lane_message(lane, f'started in slot {slot}')
+        yield
+
+
+@contextmanager
+def sweep_slots():
+    with open(LOCK, 'a') as first:
+        fcntl.flock(first, fcntl.LOCK_EX)
+        with open(f'{LOCK}.2', 'a') as second:
+            fcntl.flock(second, fcntl.LOCK_EX)
+            yield
 
 
 def finish_process(process):
@@ -202,31 +262,86 @@ def report(lane, failed, skipped, flakes=()):
     print(f'{status} {lane}{extra}', flush=True)
 
 
+def run_lane(lane, runs, lane_dir):
+    failures, skips = set(), set()
+    lane_dir.mkdir()
+    with probe_slot(lane):
+        for mode, steps, _ in runs:
+            _, failed, skipped = run_probe(lane, mode, steps, lane_dir / (mode or 'steps'))
+            for index, name in enumerate(sorted(failed.intersection(steps)), start=1):
+                retry = lane_dir / f'{mode or "steps"}-retry-{index}'
+                lane_message(lane, f'retrying {name}')
+                _, retry_failures, retry_skips = run_probe(lane, mode, [name], retry)
+                if not (retry_failures or retry_skips):
+                    failed.remove(name)
+            failures.update(failed)
+            skips.update(skipped)
+    return failures, skips
+
+
+def lane_worker(lane, runs, lane_dir, result):
+    status = 1
+    try:
+        interrupt.deferred = False
+        interrupt.check()
+        failed, skipped = run_lane(lane, runs, lane_dir)
+        json.dump([sorted(failed), sorted(skipped)], result)
+        result.flush()
+        status = 0
+    except ProbeInterrupted as error:
+        status = 128 + error.args[0]
+    except Exception as error:
+        lane_message(lane, f'worker failed: {error}')
+    finally:
+        os._exit(status)
+
+
 def run_selected(lanes, root):
+    selected = [(lane, runs) for lane, runs, _ in lanes if runs]
+    workers, outcomes = {}, {}
+    sys.stdout.flush()
+    with ExitStack() as files:
+        # Publish and reap worker PIDs before acting on a pending signal.
+        interrupt.deferred = True
+        try:
+            for lane, runs in selected:
+                if interrupt.signum is not None:
+                    break
+                result = files.enter_context(TemporaryFile(mode='w+'))
+                pid = os.fork()
+                if pid == 0:
+                    lane_worker(lane, runs, root / lane, result)
+                workers[pid] = lane, result
+            while workers and interrupt.signum is None:
+                for pid, (lane, result) in list(workers.items()):
+                    finished, status = os.waitpid(pid, os.WNOHANG)
+                    if not finished:
+                        continue
+                    del workers[pid]
+                    if status == 0:
+                        result.seek(0)
+                        outcomes[lane] = json.load(result)
+                    else:
+                        outcomes[lane] = (['[worker]'], [])
+                if workers:
+                    time.sleep(0.1)
+        finally:
+            for pid in workers:
+                with suppress(ProcessLookupError):
+                    os.kill(pid, interrupt.signum or signal.SIGTERM)
+            for pid in workers:
+                os.waitpid(pid, 0)
+            interrupt.deferred = False
+            interrupt.check()
+
     passed = True
-    for lane, runs, _ in lanes:
-        if not runs:
-            continue
-        failures, skips = set(), set()
-        lane_dir = root / lane
-        lane_dir.mkdir()
-        with open(LOCK, 'a') as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            for mode, steps, _ in runs:
-                _, failed, skipped = run_probe(lane, mode, steps, lane_dir / (mode or 'steps'))
-                for index, name in enumerate(sorted(failed.intersection(steps)), start=1):
-                    retry = lane_dir / f'{mode or "steps"}-retry-{index}'
-                    print(f'{lane} retrying {name}', flush=True)
-                    _, retry_failures, retry_skips = run_probe(lane, mode, [name], retry)
-                    if not (retry_failures or retry_skips):
-                        failed.remove(name)
-                failures.update(failed)
-                skips.update(skipped)
+    for lane, _ in selected:
+        failures, skips = outcomes[lane]
         report(lane, failures, skips)
         if failures or skips:
             passed = False
         else:
-            shutil.rmtree(lane_dir)
+            shutil.rmtree(root / lane)
     if passed:
         root.rmdir()
     else:
@@ -248,8 +363,7 @@ def refresh_times(logs):
 
 
 def run_sweep_probe(lane, mode, steps, path, **kwargs):
-    with open(LOCK, 'a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with sweep_slots():
         return run_probe(lane, mode, steps, path, sweep=True, **kwargs)
 
 
@@ -286,8 +400,7 @@ def run_hardware_sweep(root):
                     path = Path(mkdtemp(prefix=f'{profile}-', dir=config_dir))
                 index += 1
                 print(f'RUN {index}/{total} {config} {profile} — {path}', flush=True)
-                with open(LOCK, 'a') as lock:
-                    fcntl.flock(lock, fcntl.LOCK_EX)
+                with sweep_slots():
                     wait_for_memory()
                     start = time.monotonic()
                     with (path / 'runner.log').open('w') as log:

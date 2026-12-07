@@ -8,15 +8,18 @@ from . import selectors as ui
 from .bookmark_icons import BOOKMARK_ICONS_KEY, BookmarkIcons, is_symbolic_icon
 from .callbacks import guarded, log_once
 from .drives import SHOW_SYSTEM_KEY
+from .settings import QUICK_SHARE_ENABLED_KEY
 
 HIDDEN_KEY = 'files-sidebar-hidden'
 APPS_TOGGLE_URI = 'apps:///'
+SWOOP_SHARE_TOGGLE_URI = 'swoop-share:///'
 LOCATIONS = (
     ('recent:///', 'show-recent', 'Show Recent'),
     ('starred:///', 'show-starred', 'Show Starred'),
     ('network:///', 'show-network', 'Show Network'),
     ('trash:///', 'show-trash', 'Show Trash'),
     (APPS_TOGGLE_URI, 'show-apps', 'Show Apps'),
+    (SWOOP_SHARE_TOGGLE_URI, 'show-swoop-share', 'Show Swoop Share'),
 )
 TOGGLE_URIS = frozenset(uri for uri, _action, _label in LOCATIONS)
 ACTION_GROUP = 'computer-sidebar'
@@ -76,7 +79,7 @@ class SidebarCustomization:
         self._previews = {}
         self._controllers = []
         self._actions = {}
-        self._popover = self._dialog = None
+        self._checks = self._popover = self._dialog = None
 
     def start(self, sidebar):
         try:
@@ -89,6 +92,7 @@ class SidebarCustomization:
             for key in (HIDDEN_KEY, BOOKMARK_ICONS_KEY):
                 self._settings_handlers.append(self._settings.connect_changed(key, self._queue))
             self._add_menu()
+            self._settings_handlers.append(self._settings.connect_changed(QUICK_SHARE_ENABLED_KEY, self._sync_checks))
         except Exception as error:
             self._failed(error)
 
@@ -153,9 +157,9 @@ class SidebarCustomization:
 
     def _add_menu(self):
         menu = Gio.Menu()
-        checks = Gio.Menu()
+        self._checks = Gio.Menu()
         group = Gio.SimpleActionGroup()
-        for uri, name, label in LOCATIONS:
+        for uri, name, _label in LOCATIONS:
             if uri == APPS_TOGGLE_URI and not self._apps_available:
                 continue
             action = Gio.SimpleAction.new_stateful(name, None, GLib.Variant('b', True))
@@ -163,12 +167,11 @@ class SidebarCustomization:
             action.connect('change-state', self._change_state, uri)
             group.add_action(action)
             self._actions[uri] = action
-            checks.append(label, f'{ACTION_GROUP}.{name}')
         show_system = self._settings.create_action(SHOW_SYSTEM_KEY)
         if show_system is not None:
             group.add_action(show_system)
-            checks.append('Show System Drives', f'{ACTION_GROUP}.{SHOW_SYSTEM_KEY}')
-        menu.append_section(None, checks)
+        self._sync_checks()
+        menu.append_section(None, self._checks)
         action = Gio.SimpleAction.new('bookmark-icons', None)
         action.set_enabled(self._settings.has_key(BOOKMARK_ICONS_KEY))
         action.connect('activate', self._show_bookmark_icons)
@@ -188,6 +191,16 @@ class SidebarCustomization:
         for controller in (secondary, touch, keys):
             self._row.add_controller(controller)
             self._controllers.append(controller)
+
+    @guarded
+    def _sync_checks(self, *_args):
+        quick_share_enabled = self._settings.get(QUICK_SHARE_ENABLED_KEY, False)
+        self._checks.remove_all()
+        for uri, name, label in LOCATIONS:
+            if uri in self._actions and (uri != SWOOP_SHARE_TOGGLE_URI or quick_share_enabled):
+                self._checks.append(label, f'{ACTION_GROUP}.{name}')
+        if self._settings.has_key(SHOW_SYSTEM_KEY):
+            self._checks.append('Show System Drives', f'{ACTION_GROUP}.{SHOW_SYSTEM_KEY}')
 
     def _sync_actions(self):
         hidden = self._settings.get(HIDDEN_KEY, [])
@@ -264,3 +277,4 @@ class SidebarCustomization:
         self._controllers.clear()
         self._row.insert_action_group(ACTION_GROUP, None)
         self._actions.clear()
+        self._checks = None

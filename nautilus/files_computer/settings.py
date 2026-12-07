@@ -11,6 +11,7 @@ COLUMNS_PREVIEW_WIDTH_KEY = 'files-preview-width-chars'
 COLUMNS_AUTO_FIT_KEY = 'files-column-auto-fit'
 COLUMNS_WIDTH_KEY = 'files-column-width-chars'
 OPEN_FOLDERS_DOUBLE_CLICK_KEY = 'files-open-folders-double-click'
+QUICK_SHARE_ENABLED_KEY = 'quick-share-enabled'
 QUICK_SHARE_SEEN_KEY = 'files-quick-share-seen'
 
 

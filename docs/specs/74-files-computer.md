@@ -922,6 +922,8 @@ page's Apps tile opens this page. Andromeda decisions, no Googlebook source; Fin
 
 ### Rev 5 commits and checks
 - Heavy-job rule: every `tools/files-nested.sh` run goes under `flock /run/user/1000/andromeda-heavy.lock`.
+  That path is probe slot 1. Targeted lanes can also use the `.2` slot with at least 8 GiB available,
+  and sweeps hold both slots for each probe.
 - **5a** `apps_page.py` widget (model, sort, filter, collision captions, activation, toast) in the standalone harness.
   Unit tests (sort, collisions, filter); headless screenshot.
 - **5b** Embed: folder creation, stack child, sidebar row, Show Apps toggle, Columns exclusion, tile switch. Real Files:
@@ -1606,3 +1608,43 @@ archive; otherwise a folder named after the archive is created.
 The Swoop Share shortcut tile in My Computer shows the full-color `icons/andromeda-quick-share.svg` (spec 59 Rev
 2026-12-01) at the tiles' 48 px, like the Apps tile's `andromeda-apps.svg`, instead of the symbolic mark. The
 fallback when the file is missing stays `send-to-symbolic`. Caption, visibility and activation don't change.
+
+## Rev 2026-12-06 — Swoop Share always on the Computer page, and in the sidebar below Apps (user request)
+User: "I dont see Swoop share in nautilus's computer menu. Add it there. Additionally, add Swoop share below "Apps"".
+The tile was hidden until the daemon's record file (`quick-share-received.json`) existed, so a machine that never
+received anything showed no Swoop Share at all.
+
+- **Computer page tile:** the Swoop Share shortcut tile shows whenever the extension key `quick-share-enabled` is true,
+  whether or not the record file exists, and hides when it is false (follows changes to the key while the page is
+  shown). With no file or no records the caption is "Nothing received yet" and activating the tile still opens the
+  "Received with Swoop Share" dialog, which then shows its empty description. Caption, icon and the dialog are
+  otherwise unchanged.
+- **Sidebar row:** Andromeda's own sidebar list gets a **Swoop Share** row right below **Apps** (below **Computer**
+  when the Apps row is absent), built with the same `_sidebar_row` structure. Its icon is the symbolic
+  `icons/andromeda-quick-share-symbolic.svg` (loaded by path like `apps_icon()`, fallback `send-to-symbolic`) so it
+  matches the stock symbolic sidebar rows. It shows when `quick-share-enabled` is true and the user hasn't hidden it.
+- **Activating the row** opens the same "Received with Swoop Share" dialog over the Files window (records loaded
+  through `InboxStore`, same empty state, sets `files-quick-share-seen` like the tile, only one dialog at a time per
+  window). "Show in Files" in that dialog opens the folder in the selected slot, as the Apps row navigates. The row
+  is not a location: it never stays selected, and the sidebar selection goes back to whatever matches the current
+  location. It is insensitive when the selected slot isn't attached, like the Apps row.
+- **Hide toggle:** the sidebar menu gets a **Show Swoop Share** check after **Show Apps**, stored in
+  `files-sidebar-hidden` as the pseudo-URI `swoop-share:///` (like `apps:///`), listed only when
+  `quick-share-enabled` is true.
+- **Tests:** `tools/files-computer-test.py` covers tile visibility with no record file and with the key off, the row's
+  position (with and without Apps), activation opening the dialog without changing the selection, and the toggle.
+
+### Rev 2026-12-06 b — the sidebar row opens the Swoop Share folder (user decision)
+With received files now saved to `<XDG Download dir>/Swoop Share` (spec 59 Rev 2026-12-06), the user chose that the
+sidebar row open that folder instead of the received list. This replaces the "Activating the row" bullet above;
+the tile still opens the "Received with Swoop Share" dialog.
+
+- The row is a location like Apps: activating it opens the folder in the selected slot (`_open`), collapses the
+  split sidebar like the other rows, and the row is selected whenever the slot's location is that folder (compare
+  with `Gio.File.equal`). Elsewhere it is unselected.
+- The folder path is `GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD)` (fallback
+  `~/Downloads`) joined with `Swoop Share`, computed in one helper in `quick_share.py`.
+- Before opening, the row creates the folder if it is missing (`make_directory_with_parents`, `EXISTS` ignored, any
+  other error logged once and the folder opened anyway, so Files shows its own error). Deleting the folder and
+  clicking the row therefore recreates it empty.
+- The toggle, icon, position and visibility rules above stay.

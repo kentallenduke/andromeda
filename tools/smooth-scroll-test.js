@@ -12,17 +12,31 @@ const Clutter = {
     EVENT_PROPAGATE: false,
     AnimationMode: {CUBIC_BEZIER: 1},
     EventFlags: {FLAG_POINTER_EMULATED: 1},
+    EventType: {TOUCHPAD_HOLD: 0, BUTTON_PRESS: 1, TOUCH_BEGIN: 2, SCROLL: 3},
     ScrollDirection: {UP: 0, DOWN: 1, LEFT: 2, RIGHT: 3, SMOOTH: 4},
+    ScrollFinishFlags: {NONE: 0, VERTICAL: 1},
     ScrollSource: {UNKNOWN: 0, WHEEL: 1, FINGER: 2, CONTINUOUS: 3},
     ScrollFlags: {INVERTED: 1},
     ModifierType: {CONTROL_MASK: 1},
     InputDeviceType: {TOUCHPAD_DEVICE: 1},
+    TouchpadGesturePhase: {BEGIN: 0, END: 1},
+};
+const shellGlobal = {stage: {}};
+const themeContext = {scale_factor: 1};
+const settings = {enable_animations: true};
+const St = {
+    Settings: {get: () => settings},
+    ThemeContext: {get_for_stage: stage => {
+        assert.equal(stage, shellGlobal.stage);
+        return themeContext;
+    }},
 };
 const {easeAdjustment, STANDARD_DECELERATE} = new Function('Clutter', 'setTimelineBezier',
     `${read('lib/motion.js')}\nreturn {easeAdjustment, STANDARD_DECELERATE};`)(Clutter,
     (transition, ...curve) => { transition.curve = curve; });
-const smoothWheelScroll = new Function('Clutter', 'easeAdjustment', 'STANDARD_DECELERATE',
-    `${read('lib/smoothScroll.js')}\nreturn smoothWheelScroll;`)(Clutter, easeAdjustment, STANDARD_DECELERATE);
+const {smoothWheelScroll, flingParameters, splinePosition} = new Function('Clutter', 'St', 'global',
+    'easeAdjustment', 'STANDARD_DECELERATE', `${read('lib/smoothScroll.js')}\nreturn {smoothWheelScroll, flingParameters, splinePosition};`)(
+    Clutter, St, shellGlobal, easeAdjustment, STANDARD_DECELERATE);
 
 class Signals {
     signals = new Map();
@@ -51,6 +65,30 @@ class Signals {
         return this.signals.get(signal)?.callback(this, event) ?? Clutter.EVENT_PROPAGATE;
     }
 }
+
+let lastTimeline;
+Clutter.Timeline = class extends Signals {
+    constructor({actor, duration}) {
+        super();
+        this.actor = actor;
+        this.duration = duration;
+        lastTimeline = this;
+    }
+
+    set_actor(actor) { this.actor = actor; }
+    start() { this.playing = true; }
+    stop() { this.playing = false; }
+
+    frame(elapsed) {
+        if (!this.playing)
+            return;
+        this.emit('new-frame', Math.min(elapsed, this.duration));
+        if (elapsed >= this.duration && this.playing) {
+            this.playing = false;
+            this.emit('completed');
+        }
+    }
+};
 
 class Adjustment extends Signals {
     lower = 20;
@@ -93,27 +131,34 @@ class Adjustment extends Signals {
     }
 }
 
-const {ScrollDirection, ScrollSource, EventFlags, ModifierType, ScrollFlags, InputDeviceType} = Clutter;
+const {ScrollDirection, ScrollSource, EventFlags, ModifierType, ScrollFlags, ScrollFinishFlags, InputDeviceType,
+    EventType, TouchpadGesturePhase} = Clutter;
 const scrollView = new Signals();
 const adjustment = scrollView.vadjustment = new Adjustment();
 const horizontalAdjustment = scrollView.hadjustment = new Adjustment();
 const wheel = smoothWheelScroll(scrollView);
-const send = ({direction = ScrollDirection.SMOOTH, source = ScrollSource.WHEEL, delta = [0, 1], flags = 0,
-    modifiers = 0, scrollFlags = 0, deviceType = null} = {}) => scrollView.emit('scroll-event', {
+const send = ({signal = 'scroll-event', direction = ScrollDirection.SMOOTH, source = ScrollSource.WHEEL, delta = [0, 1],
+    flags = 0, modifiers = 0, scrollFlags = 0, deviceType = null, finishFlags = ScrollFinishFlags.NONE,
+    time = 0} = {}) => scrollView.emit(signal, {
+    type: () => EventType.SCROLL,
     get_scroll_direction: () => direction,
     get_scroll_source: () => source,
     get_scroll_delta: () => delta,
     get_flags: () => flags,
     get_state: () => modifiers,
     get_scroll_flags: () => scrollFlags,
+    get_scroll_finish_flags: () => finishFlags,
+    get_time: () => time,
     get_source_device: () => deviceType === null ? null : {get_device_type: () => deviceType},
 });
 const step = Math.pow(adjustment.page_size, 2 / 3);
 const down = {direction: ScrollDirection.DOWN, source: ScrollSource.UNKNOWN};
 const up = {direction: ScrollDirection.UP};
 const emulated = EventFlags.FLAG_POINTER_EMULATED;
+const fingerDuplicate = {...down, source: ScrollSource.FINGER, flags: emulated};
 const near = (actual, expected) => assert(Math.abs(actual - expected) < 1e-8, `${actual} ≠ ${expected}`);
 
+assert.deepEqual([...scrollView.signals.keys()], ['scroll-event']);
 assert.equal(send(), Clutter.EVENT_STOP);
 const first = adjustment.transition;
 near(first.target, 100 + step);
@@ -197,6 +242,7 @@ assert.equal(adjustment.signals.size, 0);
 assert.equal(send(down), Clutter.EVENT_PROPAGATE);
 
 const horizontalWheel = smoothWheelScroll(scrollView, {horizontal: true});
+assert.deepEqual([...scrollView.signals.keys()], ['scroll-event'], 'Quick Settings handles wheel scrolls in the bubble phase');
 horizontalAdjustment.value = horizontalAdjustment.lower;
 assert.equal(send(down), Clutter.EVENT_STOP);
 near(horizontalAdjustment.transition.target, horizontalAdjustment.lower + step);
@@ -208,6 +254,7 @@ assert.equal(send(up), Clutter.EVENT_STOP);
 near(horizontalAdjustment.transition.target, horizontalAdjustment.lower + 0.5 * step);
 assert.equal(send({source: ScrollSource.FINGER, delta: [1, 0]}), Clutter.EVENT_PROPAGATE);
 assert.equal(horizontalAdjustment.transition, null);
+assert.equal(send(fingerDuplicate), Clutter.EVENT_PROPAGATE);
 
 horizontalAdjustment.setBound('upper', horizontalAdjustment.lower + horizontalAdjustment.page_size);
 assert.equal(send(down), Clutter.EVENT_PROPAGATE, 'the horizontal wheel passes through when the strip fits');
@@ -223,3 +270,197 @@ assert.equal(horizontalAdjustment.transition, null);
 assert.equal(scrollView.signals.size, 0);
 assert.equal(horizontalAdjustment.signals.size, 0);
 console.log('smooth wheel scroll: vertical and horizontal distance, retargeting, event filtering, bounds and cleanup PASS');
+
+const fling2000 = flingParameters(2000);
+assert(Math.abs(fling2000.duration - 925) < 1);
+assert(Math.abs(fling2000.distance - 647) < 1);
+assert.deepEqual(flingParameters(-2000), {duration: fling2000.duration, distance: -fling2000.distance});
+assert.equal(splinePosition(0), 0);
+assert.equal(splinePosition(1), 1);
+for (let i = 0; i < 1000; i++)
+    assert(splinePosition(i / 1000) < splinePosition((i + 1) / 1000));
+near(splinePosition(0.005), splinePosition(0.01) / 2);
+assert(splinePosition(0.5) > 0.8, 'the spline travels farther in its first half');
+
+const touchpad = smoothWheelScroll(scrollView, {touchpad: true});
+const captureScroll = event => send({...event, signal: 'captured-event'});
+const finger = (time, dy, options = {}) => captureScroll({source: ScrollSource.FINGER, time, delta: [0, dy], ...options});
+const finish = time => finger(time, 0, {finishFlags: ScrollFinishFlags.VERTICAL});
+const capture = (type, phase) => scrollView.emit('captured-event', {
+    type: () => type,
+    get_gesture_phase: () => phase,
+});
+const swipe = (velocity = 2000, pause = 10) => {
+    lastTimeline = null;
+    assert.equal(finger(100, Math.sign(velocity)), Clutter.EVENT_STOP);
+    assert.equal(finger(120, velocity * 20 / 10000), Clutter.EVENT_STOP);
+    assert.equal(finish(120 + pause), Clutter.EVENT_STOP);
+    return lastTimeline;
+};
+const assertStopped = timeline => {
+    assert.equal(timeline.playing, false);
+    assert.equal(timeline.actor, null);
+    assert.equal(timeline.signals.size, 0);
+    const {value} = adjustment;
+    timeline.frame(timeline.duration);
+    assert.equal(adjustment.value, value);
+};
+
+assert.deepEqual([...scrollView.signals.keys()], ['captured-event'], 'drawer scrolls are handled only in capture');
+assert.equal(send(down), Clutter.EVENT_PROPAGATE);
+assert.equal(adjustment.transition, null);
+for (const event of [{modifiers: ModifierType.CONTROL_MASK}, {source: ScrollSource.CONTINUOUS},
+    {...down, source: ScrollSource.FINGER}]) {
+    assert.equal(captureScroll(down), Clutter.EVENT_STOP);
+    assert(adjustment.transition);
+    assert.equal(captureScroll(event), Clutter.EVENT_PROPAGATE);
+    assert.equal(adjustment.transition, null, 'propagated scroll cancels the wheel ease');
+}
+
+for (const scale of [1, 2]) {
+    themeContext.scale_factor = scale;
+    adjustment.value = 100;
+    assert.equal(captureScroll(down), Clutter.EVENT_STOP);
+    const wheelEase = adjustment.transition;
+    near(wheelEase.target, 100 + Math.pow(adjustment.page_size, 2 / 3));
+    assert.equal(wheelEase.duration, 200);
+    assert.equal(captureScroll(fingerDuplicate), Clutter.EVENT_STOP);
+    assert.equal(adjustment.transition, wheelEase, 'the emulated touchpad event leaves the wheel ease alone');
+    assert.equal(finger(100, 0.5, {delta: [8, 0.5], scrollFlags: ScrollFlags.INVERTED}), Clutter.EVENT_STOP);
+    assert.equal(adjustment.transition, null);
+    assert.equal(adjustment.value, 100 + 5 * scale);
+    assert.equal(finger(110, -1.5, {delta: [8, -1.5], source: ScrollSource.UNKNOWN,
+        deviceType: InputDeviceType.TOUCHPAD_DEVICE}), Clutter.EVENT_STOP);
+    assert.equal(adjustment.value, 100 - 10 * scale);
+    finger(120, 0, {delta: [8, 0]});
+    assert.equal(adjustment.value, 100 - 10 * scale, 'horizontal movement is ignored');
+    finger(130, 300);
+    assert.equal(adjustment.value, adjustment.upper - adjustment.page_size);
+    finger(140, -300);
+    assert.equal(adjustment.value, adjustment.lower);
+    touchpad.stop();
+
+    adjustment.value = 100;
+    adjustment.setBound('upper', 5000);
+    const timeline = swipe();
+    assert.equal(timeline.actor, scrollView);
+    assert.equal(timeline.duration, Math.round(fling2000.duration));
+    const start = 100 + 50 * scale;
+    assert.equal(adjustment.value, start);
+    timeline.frame(200);
+    assert.equal(adjustment.value, Math.round(start + fling2000.distance * scale * splinePosition(200 / timeline.duration)));
+    timeline.frame(timeline.duration);
+    assert.equal(adjustment.value, Math.round(start + fling2000.distance * scale));
+    assertStopped(timeline);
+    adjustment.setBound('upper', 1500);
+}
+themeContext.scale_factor = 1;
+adjustment.value = 100;
+for (let i = 0; i < 4; i++)
+    finger(100 + 10 * i, 0.04);
+assert.equal(adjustment.value, 102, 'subpixel deltas accumulate while positions stay whole');
+touchpad.stop();
+
+adjustment.value = 100;
+adjustment.setBound('upper', 20000);
+{
+    lastTimeline = null;
+    finger(100, 1);
+    finger(120, 4);
+    const start = adjustment.value;
+    assert.equal(captureScroll({...fingerDuplicate, time: 120}), Clutter.EVENT_STOP);
+    assert.equal(adjustment.value, start);
+    assert.equal(finish(130), Clutter.EVENT_STOP);
+    const timeline = lastTimeline;
+    assert(timeline, 'an emulated event before lift preserves the fling');
+    assert.equal(timeline.duration, Math.round(fling2000.duration));
+
+    timeline.frame(200);
+    const duringFling = adjustment.value;
+    assert.equal(captureScroll({...fingerDuplicate, source: ScrollSource.UNKNOWN, time: 330,
+        deviceType: InputDeviceType.TOUCHPAD_DEVICE}), Clutter.EVENT_STOP);
+    assert.equal(adjustment.value, duringFling);
+    assert(timeline.playing, 'an emulated event from a touchpad device leaves the fling running');
+    timeline.frame(timeline.duration);
+    assert.equal(adjustment.value, Math.round(start + fling2000.distance));
+    assertStopped(timeline);
+}
+
+adjustment.value = 100;
+finger(100, 500);
+finger(130, -300);
+finger(160, 1);
+finger(180, 4);
+finger(205, 5);
+finger(220, 3);
+assert.equal(finger(245, 0), Clutter.EVENT_STOP, 'zero delta ends the gesture without finish flags');
+assert.equal(lastTimeline.duration, Math.round(fling2000.duration), 'only the last 100 ms of motion count');
+touchpad.stop();
+
+for (const pause of [41, 60])
+    assert.equal(swipe(2000, pause), null, `no fling after a ${pause} ms pause`);
+assert(swipe(2000, 40), '40 ms pause is allowed');
+touchpad.stop();
+assert.equal(swipe(45), null, 'no fling below 50 logical px/s');
+assert(swipe(50), '50 logical px/s is allowed');
+touchpad.stop();
+const capped = swipe(12000);
+const maxFling = flingParameters(8000);
+assert.equal(capped.duration, Math.round(maxFling.duration));
+const beforeFling = adjustment.value;
+capped.frame(capped.duration);
+assert.equal(adjustment.value, Math.round(beforeFling + maxFling.distance), 'fling speed is capped at 8000 logical px/s');
+assertStopped(capped);
+
+lastTimeline = null;
+finger(100, 1);
+finger(120, 4);
+settings.enable_animations = false;
+const beforeLift = adjustment.value;
+finish(130);
+assert.equal(lastTimeline, null);
+assert.equal(adjustment.value, beforeLift, 'animations are checked at lift and tracking stays enabled');
+settings.enable_animations = true;
+
+for (const [sign, bound] of [[1, adjustment.upper - adjustment.page_size], [-1, adjustment.lower]]) {
+    adjustment.value = bound - sign * 5;
+    finger(100, sign);
+    finger(120, sign * 4);
+    assert.equal(adjustment.value, bound);
+    finger(130, -sign);
+    finish(140);
+    assert.equal(lastTimeline.duration, Math.round(flingParameters(1000).duration), 'clamping does not reduce finger velocity');
+    lastTimeline.frame(50);
+    assert.equal(adjustment.value, bound);
+    assertStopped(lastTimeline);
+}
+
+for (const [label, cancel] of [
+    ['new touchpad scroll', () => assert.equal(finger(150, 1), Clutter.EVENT_STOP)],
+    ['wheel notch', () => assert.equal(captureScroll(down), Clutter.EVENT_STOP)],
+    ['propagated scroll', () => assert.equal(captureScroll({source: ScrollSource.CONTINUOUS}), Clutter.EVENT_PROPAGATE)],
+    ['hold begin', () => assert.equal(capture(EventType.TOUCHPAD_HOLD, TouchpadGesturePhase.BEGIN), Clutter.EVENT_PROPAGATE)],
+    ['button press', () => assert.equal(capture(EventType.BUTTON_PRESS), Clutter.EVENT_PROPAGATE)],
+    ['touch begin', () => assert.equal(capture(EventType.TOUCH_BEGIN), Clutter.EVENT_PROPAGATE)],
+    ['stop', () => touchpad.stop()],
+    ['upper change', () => adjustment.setBound('upper', adjustment.upper - 1)],
+    ['page size change', () => adjustment.setBound('page_size', adjustment.page_size + 1)],
+]) {
+    touchpad.stop();
+    adjustment.value = 1000;
+    const timeline = swipe();
+    timeline.frame(100);
+    assert.equal(capture(EventType.TOUCHPAD_HOLD, TouchpadGesturePhase.END), Clutter.EVENT_PROPAGATE);
+    assert(timeline.playing, 'hold end leaves the fling alone');
+    cancel();
+    assert.equal(timeline.playing, false, label);
+    assertStopped(timeline);
+}
+
+const destroyed = swipe();
+touchpad.destroy();
+assertStopped(destroyed);
+assert.equal(scrollView.signals.size, 0);
+assert.equal(adjustment.signals.size, 0);
+assert.equal(finger(150, 0.5), Clutter.EVENT_PROPAGATE);
+console.log('touchpad scroll: tracking, fling physics, lift timing, bounds, interruption and cleanup PASS');

@@ -14,6 +14,10 @@ def apps_icon():
     return Gio.Icon.new_for_string(bundled_icon('andromeda-files-apps-symbolic.svg', APPS_ICON))
 
 
+def swoop_share_icon():
+    return Gio.Icon.new_for_string(bundled_icon('andromeda-quick-share-symbolic.svg', 'send-to-symbolic'))
+
+
 def at_computer(location):
     return location is not None and location.get_uri() == COMPUTER_URI
 

@@ -87,6 +87,13 @@ const accessible = actor => {
     actor.add_accessible_state(Atk.StateType.HORIZONTAL);
     return actor;
 };
+function fadeHover(actor, visible) {
+    actor.ease({opacity: visible ? 255 : 0, duration: motionTime(visible ? 300 : 133)});
+    const transition = actor.get_transition('opacity');
+    if (transition)
+        setTimelineBezier(transition, 0.05, 0.7, 0.1, 1);
+}
+
 const disconnectSkipTaskbar = (workspace, window) => {
     const id = workspace._skipTaskbarSignals.get(window);
     if (id) {
@@ -157,6 +164,7 @@ export class DesksOverview {
         this._settings = settings;
         this._changedParents = new Set();
         this._adoptedWorkspaceSignals = new Set();
+        this._thumbnailDropTargets = new Map();
         this._half = null;
         this._snapAction = null;
         this._snapNotice = null;
@@ -383,6 +391,13 @@ export class DesksOverview {
                 if (!data)
                     continue;
                 const {x1, x2, y1, y2} = thumbnail.allocation;
+                const ring = data.drop.get_theme_node();
+                data.drop.allocate(new Clutter.ActorBox({
+                    x1: Math.round(x1 - ring.get_border_width(St.Side.LEFT)),
+                    y1: Math.round(y1 - ring.get_border_width(St.Side.TOP)),
+                    x2: Math.round(x2 + ring.get_border_width(St.Side.RIGHT)),
+                    y2: Math.round(y2 + ring.get_border_width(St.Side.BOTTOM)),
+                }));
                 const [, naturalWidth] = data.button.get_preferred_width(-1);
                 const width = Math.round(Math.min(naturalWidth, x2 - x1));
                 const height = Math.round(Math.max(NAME_HEIGHT * s, data.button.get_preferred_height(width)[1]));
@@ -415,6 +430,28 @@ export class DesksOverview {
             if (strip)
                 feature._clipStrip(this, strip);
         });
+        this._patch(ThumbnailsBox.prototype, 'handleDragOver', original => function (source, ...args) {
+            const result = original.call(this, source, ...args);
+            const accepted = result === DND.DragMotionResult.MOVE_DROP || result === DND.DragMotionResult.COPY_DROP;
+            // A queued hover can run during snap back, after _endDrag() cleared the ring.
+            // Stock offers cross-monitor moves for windows already on every desk.
+            const thumbnail = accepted && !this._dragCancelled && !feature._closing && this._dropWorkspace !== -1 &&
+                !source.metaWindow?.is_on_all_workspaces() ? this._thumbnails[this._dropWorkspace] : null;
+            feature._setThumbnailDrop(this, feature._names.get(thumbnail)?.drop);
+            return result;
+        });
+        this._patch(ThumbnailsBox.prototype, 'acceptDrop', original => function (...args) {
+            feature._setThumbnailDrop(this);
+            return original.apply(this, args);
+        });
+        this._patch(ThumbnailsBox.prototype, '_onLeave', original => function (...args) {
+            feature._setThumbnailDrop(this);
+            return original.apply(this, args);
+        });
+        this._patch(ThumbnailsBox.prototype, '_endDrag', original => function (...args) {
+            feature._setThumbnailDrop(this);
+            return original.apply(this, args);
+        });
         this._patch(ThumbnailsBox.prototype, '_activateThumbnailAtPoint', original => function (x, y, time) {
             if (feature._deskDrag?.started)
                 return;
@@ -425,6 +462,7 @@ export class DesksOverview {
             return original.call(this, x, y, time);
         });
         this._patch(ThumbnailsBox.prototype, 'removeThumbnails', original => function (start, count) {
+            feature._setThumbnailDrop(this);
             feature._cancelDeskDrag(true);
             feature._invalidateThumbnails(this);
             const capture = feature._removalCapture;
@@ -1132,6 +1170,8 @@ export class DesksOverview {
             this._cancelDeskDrag(true);
             this._stopClips();
             this._closing = true;
+            for (const box of this._thumbnailDropTargets.keys())
+                this._setThumbnailDrop(box);
             this._fadeExitFill = this._gesture || this._adjustment.gestureInProgress || !!this._half || this._instantHalfExit;
             this._stopRemovalGlides();
             this._stopDeskEntries();
@@ -3696,7 +3736,7 @@ export class DesksOverview {
         drag.children = box.get_children();
         drag.layer = new ThumbnailDragLayer();
         box.add_child(drag.layer);
-        const items = new Set([...this._stripItems(box), box._dropPlaceholder]);
+        const items = new Set([...this._stripItems(box, false), box._dropPlaceholder]);
         drag.bottom = Math.max(...drag.children.filter(child => items.has(child)).map(child => allocations.get(child).y2));
         for (const child of drag.children) {
             if (!items.has(child))
@@ -4173,11 +4213,14 @@ export class DesksOverview {
         return Math.round(x1 - left - strip.offset);
     }
 
-    _stripItems(actor) {
+    _stripItems(actor, includeDropRings = true) {
         const items = [...actor._thumbnails, actor._indicator];
         for (const data of this._names.values()) {
-            if (data.box === actor)
+            if (data.box === actor) {
                 items.push(data.button, data.close, data.merge);
+                if (includeDropRings)
+                    items.push(data.drop);
+            }
         }
         return items;
     }
@@ -4185,7 +4228,7 @@ export class DesksOverview {
     _clipStrip(actor, strip) {
         const s = unit();
         const viewport = strip.viewport;
-        // The current desk's ring sits outside its thumbnail; let it through at the edges.
+        // The current desk and drop rings sit outside the thumbnails; let them through at the edges.
         const ring = actor._indicator.get_theme_node();
         const outset = ring.get_border_width(St.Side.LEFT) + ring.get_padding(St.Side.LEFT);
         const [left, right] = viewport ? [viewport[0] - outset, viewport[1] + outset] : [0, 0];
@@ -4273,6 +4316,20 @@ export class DesksOverview {
             y >= button.allocation.y1 && y <= button.allocation.y2);
     }
 
+    _setThumbnailDrop(box, drop) {
+        const previous = this._thumbnailDropTargets.get(box);
+        if (previous === drop)
+            return;
+        if (previous)
+            fadeHover(previous, false);
+        if (drop) {
+            this._thumbnailDropTargets.set(box, drop);
+            fadeHover(drop, true);
+        } else {
+            this._thumbnailDropTargets.delete(box);
+        }
+    }
+
     _syncNames(box) {
         for (const thumbnail of box._thumbnails) {
             for (const clone of thumbnail._windows ?? [])
@@ -4291,12 +4348,15 @@ export class DesksOverview {
             const merge = accessible(new St.Button({style_class: `${PREFIX}-thumbnail-merge`, can_focus: false,
                 track_hover: true, reactive: false, opacity: 0, child: new DeskIcon({
                     gicon: Gio.icon_new_for_string(`${this._extension.path}/icons/desk-merge-symbolic.svg`), icon_size: 12})}));
-            const data = {box, thumbnail, button, close, merge, label, entry: null, workspace: thumbnail,
+            const drop = accessible(new St.Widget({style_class: `${PREFIX}-thumbnail-drop`, reactive: false, opacity: 0}));
+            Shell.util_set_hidden_from_pick(drop, true);
+            const data = {box, thumbnail, button, close, merge, drop, label, entry: null, workspace: thumbnail,
                 closeHover: false, closeShown: false, mergeShown: false};
             this._names.set(thumbnail, data);
             const binding = thumbnail.bind_property('translation-x', button, 'translation-x', GObject.BindingFlags.SYNC_CREATE);
             const closeBinding = thumbnail.bind_property('translation-x', close, 'translation-x', GObject.BindingFlags.SYNC_CREATE);
             const mergeBinding = thumbnail.bind_property('translation-x', merge, 'translation-x', GObject.BindingFlags.SYNC_CREATE);
+            const dropBinding = thumbnail.bind_property('translation-x', drop, 'translation-x', GObject.BindingFlags.SYNC_CREATE);
             const opacityBinding = thumbnail.bind_property('opacity', button, 'opacity', GObject.BindingFlags.SYNC_CREATE);
             thumbnail.connectObject('destroy', () => {
                 this._invalidateThumbnails(box);
@@ -4304,10 +4364,16 @@ export class DesksOverview {
                     this._editing = null;
                 destroyFromStockParent(close);
                 destroyFromStockParent(merge);
+                destroyFromStockParent(drop);
                 destroyFromStockParent(button);
             }, button);
             close.connect('destroy', () => closeBinding.unbind());
             merge.connect('destroy', () => mergeBinding.unbind());
+            drop.connect('destroy', () => {
+                dropBinding.unbind();
+                if (this._thumbnailDropTargets.get(box) === drop)
+                    this._thumbnailDropTargets.delete(box);
+            });
             for (const control of [close, merge]) {
                 control.connect('notify::hover', () => this._showTooltip(control));
                 control.connect('destroy', () => this._hideTooltip());
@@ -4334,6 +4400,7 @@ export class DesksOverview {
                     this._feature.combineDesk(index);
             });
             this._refreshName(data);
+            box.insert_child_above(drop, thumbnail);
             box.add_child(button);
             box.add_child(close);
             box.add_child(merge);
@@ -4855,10 +4922,7 @@ export class DesksOverview {
             if (data[key] === target)
                 return;
             data[key] = target;
-            actor.ease({opacity: target, duration: motionTime(visible ? 300 : 133)});
-            const transition = actor.get_transition('opacity');
-            if (transition)
-                setTimelineBezier(transition, 0.05, 0.7, 0.1, 1);
+            fadeHover(actor, visible);
         };
         fade(data.chrome.ring, 'ringTarget', valid && (dragHover || !!state && !data.windowHover));
         if (valid && this._feature.count > 1) {
@@ -5241,6 +5305,7 @@ export class DesksOverview {
         for (const data of this._names.values()) {
             destroyFromStockParent(data.close);
             destroyFromStockParent(data.merge);
+            destroyFromStockParent(data.drop);
             destroyFromStockParent(data.button);
         }
         this._names.clear();

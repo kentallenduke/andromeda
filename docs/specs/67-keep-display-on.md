@@ -20,7 +20,7 @@ Replaces the user's Caffeine extension (`caffeine@patapon.info`). The name is Ch
   files or Material icons.
 - Clicking the tile toggles it; turning on uses the last chosen duration.
 - Its menu (Andromeda turns it into a details page, dual-target like Internet): header "Keep
-  display on", subtitle "Your screen won't dim, lock or sleep while this is on". Radio rows:
+  display on", subtitle "Your screen won't dim, lock or sleep while this is on", 16 px above the first row. Radio rows:
   "Until you turn it off", "For 30 minutes", "For 1 hour", "For 2 hours", 56 dp tall (single-line list item; other details rows are 72). Choosing one turns it on
   for that time (restarting the timer) and stores the choice.
 - A top-bar status icon (same icon) shows while it is on, in the QS indicators box.

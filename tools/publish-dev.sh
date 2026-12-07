@@ -44,6 +44,11 @@ dev_origin() {
 origin=$(dev_origin)
 ref=$(git symbolic-ref --quiet HEAD) || die 'Check out a branch first.'
 branch=${ref#refs/heads/}
+blocked=''
+if [[ $branch == stable ]]; then
+    blocked='Stable is released to the public repository with tools/release-stable.sh.'
+    [[ $1 != publish ]] || die "$blocked"
+fi
 head=$(git rev-parse --verify HEAD)
 commit_id() { [[ $1 =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; }
 
@@ -63,12 +68,16 @@ require_clean() {
 
 case "$1" in
     status)
-        upstream=$(remote_head)
-        if [[ -n $upstream ]]; then
-            git -c http.followRedirects=false fetch --no-tags --no-recurse-submodules --no-write-fetch-head "$origin" "$upstream" >&2
-            range="$upstream..$head"
+        upstream=''
+        if [[ -n $blocked ]]; then
+            range="$head..$head"
         else
+            upstream=$(remote_head)
             range=$head
+            if [[ -n $upstream ]]; then
+                git -c http.followRedirects=false fetch --no-tags --no-recurse-submodules --no-write-fetch-head "$origin" "$upstream" >&2
+                range="$upstream..$head"
+            fi
         fi
         is_dirty=false
         changes=$(git status --porcelain)
@@ -78,11 +87,11 @@ case "$1" in
 import json
 import sys
 
-branch, head, origin, upstream, dirty = sys.argv[1:]
+branch, head, origin, upstream, dirty, blocked = sys.argv[1:]
 subjects = sys.stdin.buffer.read().decode("utf-8", errors="replace").split("\0")[:-1]
 print(json.dumps(dict(branch=branch, head=head, origin=origin, upstream=upstream or None,
-                      commits=subjects, dirty=dirty == "true")))
-' "$branch" "$head" "$origin" "$upstream" "$is_dirty"
+                      commits=subjects, dirty=dirty == "true", blocked=blocked or None)))
+' "$branch" "$head" "$origin" "$upstream" "$is_dirty" "$blocked"
         ;;
     publish)
         require_clean

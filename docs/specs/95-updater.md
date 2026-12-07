@@ -432,3 +432,76 @@ whatever the commit SHAs are.
   without `tree` → `available` as today. A packaging test (existing build-info test if there is one, else in
   `tools/package-test.sh` or a small check in `tools/update-worker-test.py`) that `build-info.py` on a git checkout writes
   `tree` == `git rev-parse HEAD^{tree}`, and null outside a checkout.
+
+## Rev 5 (2026-12-06): one stable branch, released from master (user)
+User: "kill off the Dev branch: the stable branch will be the only one, which pulls from master." Picked (of three
+options): **drop the private repo's `stable` branch.** `andromeda-dev` keeps `master` (full history, where sessions
+merge); no more cherry-picks to a second stable. Each release copies master's tree onto the public repo's `stable`
+as one squashed commit. Release 1.0 Beta 7.1 is the last push to `andromeda-dev` `stable`, so a PC still on the
+Dev channel updates once into this rev; the branch is deleted after that.
+
+**Channels.** `stable` (public repo, branch `stable`) and `branch` (private repo, branch from `update-branch`,
+Developer mode only). The `dev` channel is gone.
+- Worker (`helper/andromeda-update`): `CHANNELS = ('stable', 'branch')`. A `dev` channel, stored or from
+  `--channel dev`, is read as `stable` with no error and no `gh` check. Rev 3's fallback (stored `branch` with
+  Developer mode off) now gives `stable`, not `dev`. The state file records the effective channel. The `dev` URL
+  constant is renamed `private`, because only `branch` uses it now.
+- Schema: keep the `dev` nick in the `update-channel` enum so stored values stay valid, and say in the key's
+  description that it is obsolete and read as `stable`. Don't write the key to migrate it.
+- `lib/updateState.js` `CHANNELS = ['stable', 'branch']`; a state or setting with `dev` normalizes to `stable`.
+- `lib/updateView.js`: drop `dev` from `CHANNEL_NAMES` and from the R1 combo, which becomes Stable (+ Branch… with
+  Developer mode on). R6 (auth) shows only for Branch, with the copy "Branch needs this PC signed in to GitHub. Run
+  gh auth login in a terminal, then Check Now."
+- `lib/updatePreferences.js` `effectiveChannel`: `dev` → `stable`; `branch` with Developer mode off → `stable`.
+- `lib/settingsIndex.js`: drop the `dev` keyword from the update-channel entry.
+
+**Publish update (S1–S3)** stays: it pushes the checkout's current branch (normally `master`) to `andromeda-dev`,
+and a PC with Branch = that branch picks it up.
+- `tools/publish-dev.sh status|publish`: when the current branch is `stable`, `publish` refuses with "Stable is
+  released to the public repository with tools/release-stable.sh." and `status` returns it as a new JSON field
+  `blocked` (string or null). Prefs show it like the origin error (Publish insensitive).
+- S3 copy: "<short sha> · just now. PCs on Branch <branch> see it at their next check, or now with Check Now."
+  "Publish to" and the toast keep "Dev" (it names the private repo).
+
+**Release: `tools/release-stable.sh`** (terminal only, no UI). Usage:
+`tools/release-stable.sh [--dry-run] [--yes] "<version-name>: <summary>"`.
+1. Refuse unless the checkout is clean, on `master`, and `HEAD` equals `git ls-remote origin refs/heads/master`
+   (master must be pushed to `andromeda-dev` first, so the public tree has a private twin for Rev 4's tree match).
+2. Run `tools/check-public.sh`; stop on any hit.
+3. `git fetch --no-tags <public-url> stable`. Refuse if `HEAD^{tree}` equals `FETCH_HEAD^{tree}` ("Public stable
+   already has this tree.").
+4. `git commit-tree HEAD^{tree} -p FETCH_HEAD -m <message>` with author and committer `Kent Duke
+   <10662332+kentallenduke@users.noreply.github.com>`. Use commit-tree, not `add -A`: it keeps vendored files that
+   `.gitignore` matches. Print the new SHA and `git diff --stat FETCH_HEAD <new>`.
+5. Without `--yes`, ask "Push to public stable? [y/N]" on `/dev/tty`. `--dry-run` stops before asking.
+6. `git push --porcelain <public-url> <new>:refs/heads/stable`, a plain push and never a force push. Confirm the
+   porcelain line as `publish-dev.sh` does, then print the public SHA.
+The public URL is a constant (`https://github.com/kentallenduke/andromeda.git`). With `RELEASE_STABLE_TESTING=1`,
+`RELEASE_STABLE_TEST_PUBLIC` and `RELEASE_STABLE_TEST_ORIGIN` may name local bare repositories by absolute path.
+
+**Tests.**
+- `tools/update-worker-test.py`:
+  - a stored `dev` setting checks the public URL `refs/heads/stable` without `gh`, and the state channel is `stable`.
+  - `--channel dev` behaves the same.
+  - Rev 3's case (stored branch, Developer mode off) now checks the public stable.
+- `tools/update-state-test.js`, `tools/update-view-test.js`, `tools/update-prefs-test.js`: no Dev row, `dev` →
+  `stable`, R6 only for Branch, effective channel cases.
+- `tools/publish-dev-test.py`: branch `stable` → publish refused with the message; status `blocked` set; on
+  `master`, `blocked` is null.
+- New `tools/release-stable-test.py` (add it to `tools/unit_suite.py` beside `publish-dev-test.py`), with local
+  bare repos:
+  - Refusals: a dirty tree, not on master, HEAD ≠ origin master, a check-public hit (a planted file containing one of its scratch-path patterns), and
+    the same tree.
+  - `--dry-run` pushes nothing.
+  - `--yes` pushes one commit whose tree is master's, whose parent is the old public stable, and whose author is
+    the noreply address.
+
+**Review fixes**
+
+- Release passes the captured master commit to `tools/check-public.sh` so the scan sees every published file,
+  including files omitted from the checkout. Without a commit argument, the script scans the working tree as before.
+- Saved Dev offers in `available`, `ready-to-install`, or `failed` become idle Stable state with the target, changes
+  and error cleared. Running updates keep their progress, and stale Start and Install requests are refused.
+- Release fetches `refs/heads/stable` explicitly so a tag named `stable` cannot supply the release parent.
+- The fast-forward push leases `refs/heads/stable` against the fetched parent and keeps porcelain confirmation.
+  If public stable moves before the push, the release fails and preserves the remote tip.

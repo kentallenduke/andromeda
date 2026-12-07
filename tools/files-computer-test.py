@@ -34,7 +34,7 @@ sys.path.insert(0, str(ROOT / 'nautilus'))
 from files_computer import (
     about, about_app, app_overrides, app_sizes, apps, apps_location, apps_page, apps_proxy, bookmark_icons, callbacks,
     column_actions, column_controls, column_operations, columns, device, directory_model, embed, guard, helper_client,
-    item_menu, path_bar, selectors, sidebar, size_cache, storage_scan,
+    item_menu, path_bar, quick_share, selectors, sidebar, size_cache, storage_scan,
 )
 from files_computer.apps_fixture import REMOVABLE_ID, SYSTEM_ID, UNKNOWN_ID
 from files_computer.drives import (
@@ -48,7 +48,7 @@ from files_computer.quick_share import INBOX_FILE, InboxStore, Receipt, inbox_ca
 from files_computer.scan import ScanCancelled, scan_folder
 from files_computer.sentinel import CrashSentinel
 from files_computer.servers import Server, ServerStore, parse_servers, unmounted_servers
-from files_computer.settings import OPEN_FOLDERS_DOUBLE_CLICK_KEY, Settings
+from files_computer.settings import OPEN_FOLDERS_DOUBLE_CLICK_KEY, QUICK_SHARE_ENABLED_KEY, QUICK_SHARE_SEEN_KEY, Settings
 from files_computer.space_map import start_directory
 from files_computer.storage_scan import (
     clear_thumbnails, remove_unused_user_refs, storage_categories, thumbnails_size, unused_flatpak_refs,
@@ -188,6 +188,21 @@ def fake_window(tabs):
     window.get_focus = lambda: None
     window.get_visible_dialog = lambda: None
     return window
+
+
+class FakeInboxDialog(FakeWidget):
+    def __init__(self, records, navigate):
+        super().__init__(selectors.Selector('AndromedaQuickShareInbox'))
+        self.records = records
+        self.navigate = navigate
+
+    def present(self, parent):
+        self.parent = parent
+        parent.get_dialogs().append(self)
+
+    def close(self):
+        self.parent.get_dialogs().remove(self)
+        self.emit('closed')
 
 
 class CallbacksTest(unittest.TestCase):
@@ -4913,6 +4928,7 @@ class EmbedWindowTest(unittest.TestCase):
         self.tabs.get_selected_page = lambda: self.selected
         self.window = fake_window(self.tabs)
         self.owner = Mock(major=51, apps_file=None)
+        self.owner.settings.get.side_effect = {embed.ENABLED_KEY: True}.get
         self.owner.sentinel.patching.return_value = nullcontext()
         self.state = embed._WindowPatch(self.owner, self.window)
         self.addCleanup(self.state.stop)
@@ -5044,6 +5060,130 @@ class EmbedWindowTest(unittest.TestCase):
         self.drain()
         self.check_slot.assert_called_once_with(slot)
         self.assertIsNotNone(stack.get_child_by_name(embed.PAGE_NAME))
+
+    def test_swoop_share_row_follows_apps_visibility_and_quick_share_settings(self):
+        keys = {embed.ENABLED_KEY: True, QUICK_SHARE_ENABLED_KEY: True}
+        self.owner.settings.get.side_effect = keys.get
+        self.owner.apps_file = Gio.File.new_for_path('/tmp/andromeda/Apps')
+        self.select(self.add_tab(fake_slot(FakeStack())))
+        self.state.queue()
+        rows, apps, share = [], Mock(), Mock()
+        with (patch.object(self.state, '_sidebar_row', side_effect={'Apps': apps, 'Swoop Share': share}.get)
+              as make_row, patch.object(embed.Gtk.Image, 'new_from_gicon')):
+            add_sidebar = self.state._add_sidebar.side_effect
+
+            def attach_sidebar():
+                add_sidebar()
+                rows.append(self.state._row)
+                self.state._sidebar.insert.side_effect = lambda row, index: rows.insert(index, row)
+                self.state._sidebar.append.side_effect = rows.append
+                self.state._sidebar.remove.side_effect = rows.remove
+
+            self.state._add_sidebar.side_effect = attach_sidebar
+            self.drain()
+            computer = self.state._row
+            self.assertEqual(rows, [computer, apps, share])
+            self.assertEqual(make_row.call_args.args[0], 'Swoop Share')
+
+            for hidden, enabled, expected in (
+                ([sidebar.APPS_TOGGLE_URI], True, [computer, share]),
+                ([], True, [computer, apps, share]),
+                ([sidebar.SWOOP_SHARE_TOGGLE_URI], True, [computer, apps]),
+                ([], True, [computer, apps, share]),
+                ([], False, [computer, apps]),
+            ):
+                keys[sidebar.HIDDEN_KEY] = hidden
+                keys[QUICK_SHARE_ENABLED_KEY] = enabled
+                self.state.queue()
+                self.drain()
+                self.assertEqual(rows, expected)
+
+    def test_swoop_share_activation_opens_and_creates_the_folder_in_the_selected_slot(self):
+        self.owner.settings.get.side_effect = {embed.ENABLED_KEY: True, QUICK_SHARE_ENABLED_KEY: True}.get
+        background, slot = fake_slot(FakeStack()), fake_slot(FakeStack())
+        for candidate in (background, slot):
+            candidate.activate_action = Mock(return_value=True)
+        self.add_tab(background)
+        self.select(self.add_tab(slot))
+        split = self.window.get_first_child()
+        split.get_collapsed = lambda: True
+        split.set_show_sidebar = Mock()
+        downloads = Path(self.enterContext(TemporaryDirectory())) / 'My Downloads'
+        folder = downloads / 'Swoop Share'
+        share = Mock()
+        with (patch.object(self.state, '_sidebar_row', return_value=share),
+              patch.object(embed.Gtk.Image, 'new_from_gicon'),
+              patch.object(GLib, 'get_user_special_dir', return_value=str(downloads)),
+              patch.object(quick_share, 'log_once') as log):
+            self.state.queue()
+            self.drain()
+            self.assertFalse(folder.exists())
+            list_box = self.state._sidebar
+            self.state._sidebar_activated(list_box, share)
+            self.assertTrue(folder.is_dir())
+            opened = call(selectors.OPEN_LOCATION, GLib.Variant('s', folder.as_uri()))
+            self.assertEqual(slot.activate_action.call_args_list, [opened])
+            background.activate_action.assert_not_called()
+            split.set_show_sidebar.assert_called_once_with(False)
+
+            received = folder / 'received.txt'
+            received.touch()
+            self.state._sidebar_activated(list_box, share)
+            self.assertTrue(received.is_file())
+            log.assert_not_called()
+
+            received.unlink()
+            folder.rmdir()
+            self.state._sidebar_activated(list_box, share)
+            self.assertTrue(folder.is_dir())
+            self.assertEqual(list(folder.iterdir()), [])
+
+            folder.rmdir()
+            downloads.rmdir()
+            downloads.touch()
+            self.state._sidebar_activated(list_box, share)
+            log.assert_called_once()
+            self.assertEqual(slot.activate_action.call_args_list, [opened, opened, opened, opened])
+
+    def test_swoop_share_selection_tracks_the_selected_slot_location(self):
+        self.owner.settings.get.side_effect = {embed.ENABLED_KEY: True, QUICK_SHARE_ENABLED_KEY: True}.get
+        slot = fake_slot(FakeStack())
+        tab = self.add_tab(slot)
+        self.select(tab)
+        downloads = Path(self.enterContext(TemporaryDirectory()))
+        share = Mock()
+        with (patch.object(self.state, '_sidebar_row', return_value=share),
+              patch.object(embed.Gtk.Image, 'new_from_gicon'),
+              patch.object(GLib, 'get_user_special_dir', return_value=str(downloads))):
+            self.state.queue()
+            self.drain()
+            list_box = self.state._sidebar
+            list_box.select_row.assert_called_with(self.state._row)
+
+            folder = Gio.File.new_for_uri(f'{downloads.as_uri()}/%53woop%20Share')
+            slot._properties[selectors.LOCATION] = folder
+            slot.emit('notify::location')
+            self.drain()
+            list_box.select_row.assert_called_with(share)
+
+            pending = self.add_tab(fake_slot())
+            self.select(pending)
+            self.drain()
+            share.set_sensitive.assert_called_with(False)
+            list_box.unselect_all.assert_called_with()
+            list_box.select_row.reset_mock()
+            self.select(tab)
+            self.drain()
+            share.set_sensitive.assert_called_with(True)
+            list_box.select_row.assert_called_with(share)
+
+            list_box.select_row.reset_mock()
+            list_box.unselect_all.reset_mock()
+            slot._properties[selectors.LOCATION] = folder.get_child('Nested')
+            slot.emit('notify::location')
+            self.drain()
+            list_box.select_row.assert_not_called()
+            list_box.unselect_all.assert_called_with()
 
     def test_apps_child_is_lazy_and_yields_to_stock_search(self):
         self.owner.apps_file = Gio.File.new_for_path('/tmp/andromeda/Apps')
@@ -5944,7 +6084,7 @@ class PinTest(unittest.TestCase):
 
     def setUp(self):
         self.settings = Settings(self.schemas)
-        for key in (PINNED_KEY, SEEDED_KEY, SHOW_SYSTEM_KEY):
+        for key in (PINNED_KEY, SEEDED_KEY, SHOW_SYSTEM_KEY, QUICK_SHARE_ENABLED_KEY, sidebar.HIDDEN_KEY):
             self.settings._settings.reset(key)
         self.home = Path(self.enterContext(TemporaryDirectory()))
         self.downloads = self.home / 'Downloads'
@@ -5993,15 +6133,16 @@ class PinTest(unittest.TestCase):
         self.assertFalse(action.get_state().unpack())
         self.assertIsNone(self.settings.create_action('missing-key'))
 
-    def test_sidebar_menu_binds_show_system_drives_and_show_apps(self):
+    def test_sidebar_menu_binds_show_system_drives_apps_and_swoop_share(self):
         row = Mock()
         customization = sidebar.SidebarCustomization(row, self.settings, apps_available=True)
         self.addCleanup(customization.stop)
         gtk = sidebar.Gtk
         with (patch.object(gtk.PopoverMenu, 'new_from_model') as popover,
               patch.object(gtk, 'GestureClick'), patch.object(gtk, 'GestureLongPress'),
-              patch.object(gtk, 'EventControllerKey')):
-            customization._add_menu()
+              patch.object(gtk, 'EventControllerKey'), patch.object(sidebar.ui, 'find', return_value=Mock()),
+              patch.object(customization, '_sync_rows')):
+            customization.start(Mock())
         menu, = popover.call_args.args
         checks = menu.get_item_link(0, Gio.MENU_LINK_SECTION)
         index = checks.get_n_items() - 1
@@ -6014,7 +6155,9 @@ class PinTest(unittest.TestCase):
         self.assertTrue(self.settings.get(SHOW_SYSTEM_KEY))
         self.settings.set(SHOW_SYSTEM_KEY, False)
         self.assertFalse(group.get_action_state(SHOW_SYSTEM_KEY).unpack())
-        self.assertEqual(checks.get_item_attribute_value(index - 1, Gio.MENU_ATTRIBUTE_LABEL).unpack(), 'Show Apps')
+        self.assertEqual(checks.get_item_attribute_value(index - 2, Gio.MENU_ATTRIBUTE_LABEL).unpack(), 'Show Apps')
+        self.assertEqual(checks.get_item_attribute_value(index - 1, Gio.MENU_ATTRIBUTE_LABEL).unpack(),
+                         'Show Swoop Share')
         self.assertTrue(group.get_action_state('show-apps').unpack())
         group.activate_action('show-apps', None)
         self.assertEqual(self.settings.get(sidebar.HIDDEN_KEY), ['apps:///'])
@@ -6022,6 +6165,20 @@ class PinTest(unittest.TestCase):
         group.activate_action('show-apps', None)
         self.assertEqual(self.settings.get(sidebar.HIDDEN_KEY), [])
         self.assertTrue(group.get_action_state('show-apps').unpack())
+        group.activate_action('show-swoop-share', None)
+        self.assertEqual(self.settings.get(sidebar.HIDDEN_KEY), [sidebar.SWOOP_SHARE_TOGGLE_URI])
+        self.assertFalse(group.get_action_state('show-swoop-share').unpack())
+        self.settings.set(QUICK_SHARE_ENABLED_KEY, False)
+        self.assertEqual(checks.get_n_items(), index)
+        self.assertEqual(checks.get_item_attribute_value(index - 1, Gio.MENU_ATTRIBUTE_LABEL).unpack(),
+                         'Show System Drives')
+        self.settings.set(QUICK_SHARE_ENABLED_KEY, True)
+        self.assertEqual(checks.get_item_attribute_value(index - 1, Gio.MENU_ATTRIBUTE_LABEL).unpack(),
+                         'Show Swoop Share')
+        self.assertFalse(group.get_action_state('show-swoop-share').unpack())
+        group.activate_action('show-swoop-share', None)
+        self.assertEqual(self.settings.get(sidebar.HIDDEN_KEY), [])
+        self.assertTrue(group.get_action_state('show-swoop-share').unpack())
 
 
 class ComputerWindowTest(unittest.TestCase):
@@ -6474,7 +6631,7 @@ class ComputerPageTest(unittest.TestCase):
         self.enterContext(patch.object(page.Gtk.StyleContext, 'add_provider_for_display'))
         self.enterContext(patch.object(page.Gtk.StyleContext, 'remove_provider_for_display'))
         store = self.enterContext(patch.object(page, 'ServerStore')).return_value
-        inbox = self.enterContext(patch.object(page, 'InboxStore')).return_value
+        inbox = computer._inbox
         self.addCleanup(page.ComputerPage.stop, computer)
 
         page.ComputerPage._mapped(computer, computer)
@@ -6521,6 +6678,17 @@ class ComputerPageTest(unittest.TestCase):
         self.assertIsNone(drive_ref())
 
 
+class QuickShareFolderTest(unittest.TestCase):
+    def test_missing_xdg_download_dir_falls_back_to_home_downloads(self):
+        home = Path(self.enterContext(TemporaryDirectory()))
+        with (patch.object(GLib, 'get_user_special_dir', return_value=None) as special_dir,
+              patch.object(GLib, 'get_home_dir', return_value=str(home))):
+            folder = quick_share.swoop_share_folder()
+        special_dir.assert_called_once_with(GLib.UserDirectory.DIRECTORY_DOWNLOAD)
+        self.assertEqual(folder.get_path(), str(home / 'Downloads' / 'Swoop Share'))
+        self.assertFalse((home / 'Downloads').exists())
+
+
 class QuickShareInboxTest(unittest.TestCase):
     @staticmethod
     def contents(*records):
@@ -6555,6 +6723,63 @@ class QuickShareInboxTest(unittest.TestCase):
             self.record('/tmp/bad-time', 10**30), self.record('/tmp/\0', 4), self.record('/tmp/\ud800', 5),
             {'path': '/tmp/missing-name', 'from': 'Pixel 9', 'time': 5}, self.record('/tmp/valid', 6)))
         self.assertEqual(records, (Receipt('/tmp/valid', 'valid', 'Pixel 9', 6),))
+
+    def test_computer_tile_tracks_quick_share_and_opens_the_inbox_without_a_record_file(self):
+        from files_computer import page
+
+        root = Path(self.enterContext(TemporaryDirectory()))
+        subprocess.run(['glib-compile-schemas', '--strict', '--targetdir', str(root),
+                        str(ROOT / 'schemas')], check=True)
+        settings = Settings(root)
+        settings._settings.reset(QUICK_SHARE_ENABLED_KEY)
+        settings._settings.reset(QUICK_SHARE_SEEN_KEY)
+        self.addCleanup(settings._settings.reset, QUICK_SHARE_SEEN_KEY)
+        dialogs = []
+        window = Mock(spec=page.Adw.Window)
+        window.get_dialogs.return_value = dialogs
+        window.weak_ref.return_value = Mock(return_value=window)
+        computer = Mock(_settings=settings, _shared_hostname=True, _refresh_idle=0, _pins_idle=0,
+                        _refresh_cancel=None, _pins_cancel=None, _row_signals={})
+        computer.get_root.return_value = window
+        for name in ('_sync_inbox_tile', '_inbox_ready', '_update_inbox_caption', '_unmapped'):
+            setattr(computer, name, types.MethodType(getattr(page.ComputerPage, name), computer))
+        computer._inbox = quick_share.Inbox(settings, computer._navigate, computer._inbox_ready)
+        self.enterContext(patch.object(GLib, 'get_user_state_dir', return_value=str(root / 'state')))
+        self.enterContext(patch.object(page.Gtk.StyleContext, 'add_provider_for_display'))
+        self.enterContext(patch.object(page.Gtk.StyleContext, 'remove_provider_for_display'))
+        self.enterContext(patch.object(page, 'ServerStore'))
+        self.enterContext(patch.object(quick_share, 'InboxDialog', FakeInboxDialog))
+        self.addCleanup(page.ComputerPage.stop, computer)
+
+        page.ComputerPage._mapped(computer, computer)
+        wait_for(lambda: computer._inbox_caption.set_label.called)
+        computer._inbox_caption.set_label.assert_called_once_with('Nothing received yet')
+        computer._inbox_tile.set_visible.assert_called_once_with(True)
+
+        settings.set(QUICK_SHARE_ENABLED_KEY, False)
+        computer._inbox_tile.set_visible.assert_called_with(False)
+        computer._inbox.refresh()
+        wait_for(lambda: computer._inbox_caption.set_label.call_count == 2)
+        computer._inbox_tile.set_visible.assert_called_with(False)
+        settings.set(QUICK_SHARE_ENABLED_KEY, True)
+        computer._inbox_tile.set_visible.assert_called_with(True)
+
+        page.ComputerPage._activate_shortcut(computer, None, computer._inbox_tile)
+        wait_for(lambda: bool(dialogs))
+        dialog, = dialogs
+        self.assertEqual(dialog.records, ())
+        self.assertGreater(settings.get(QUICK_SHARE_SEEN_KEY), 0)
+
+        other_inbox = quick_share.Inbox(settings, Mock())
+        self.addCleanup(other_inbox.stop)
+        other_inbox.open(window)
+        wait_for(lambda: other_inbox._store is None)
+        self.assertEqual(dialogs, [dialog])
+
+        page.ComputerPage.stop(computer)
+        self.assertEqual(dialogs, [])
+        self.assertIsNone(computer._inbox._store)
+        computer._inbox_tile.set_visible.assert_called_with(False)
 
     def test_watches_creation_replacement_and_removal_and_filters_missing_files(self):
         root = Path(self.enterContext(TemporaryDirectory()))

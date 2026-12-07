@@ -23,7 +23,7 @@ time of day like ChromeOS; the schedule is the clock times in the XML (no sunris
 ## Definitions
 
 - **Current image** of a slideshow at time *t*: the static slide's file, or, during a transition, the
-  transition's `<to>` file. Every Andromeda consumer uses this one definition (fade-start rule), so
+  transition's `<to>` file. Every Andromeda consumer except painted copies of the wallpaper (Rev 2026-12-06 b) uses this one definition (fade-start rule), so
   accent, UI theme, lock clock colors and top bar hints all change together, at the moment the fade begins.
 - **Dark image**: the file name without its extension ends in `-dark`, `-d` or `-night`
   (`prism-dark.jxl`, GNOME's `adwaita-d.jxl`, Fedora's `f45-01-night.jxl`). Everything else is light.
@@ -239,3 +239,45 @@ User decision (2026-12-06): keep the fade-start rule and shorten the fades.
 - GNOME keeps the calendar it parsed at sign-in, so the new fades show after the package update and a log out.
 - Check: `gjs -m tools/wallpaper-slides-test.js` (fades end one minute after each start, across DST; a replay
   of GNOME's redraw timer from 28 points in the previous image reaches each fade within 1 s).
+
+## Rev (2026-12-06 b) — Painted wallpaper copies crossfade with the desktop
+
+Bug (user, 2026-12-06 21:05, laptop): at the 21:00 fade the overview showed Prism dark at once while the desktop
+still showed Ember dark. The laptop's wallpaper was an older user copy with 1-hour fades (repointed to the stock
+XML the same evening), but any slideshow with long fades (Fedora's, GNOME's own, a user's) shows the same split:
+the wallpaper blur paints the fade's `to` image from its first second while GNOME draws an hour-long crossfade.
+
+User decision (2026-12-06): painted copies of the wallpaper follow GNOME's crossfade; everything else keeps the
+fade-start rule.
+- **Changes:** the wallpaper blur (`lib/wallpaperBlur.js`: Overview desks backdrop, lock curtain, bouncer card
+  and prompt, login scrim). During a slideshow transition whose `from` and `to` images differ, it paints the
+  blurred `from` image with the blurred `to` image over it at the transition's `progress` (from `slideAt`, linear
+  like GnomeBG), i.e. `from × (1 − progress) + to × progress`, the blend GNOME's `set_blend_textures` draws.
+  Outside a transition, or when both files are the same, it paints the one image as now.
+- **Unchanged (fade-start rule):** dynamic color seed, dark theme, lock clock colors, top bar hints (spec 71),
+  and `resolveWallpaper()`. The Definitions' "every consumer" now reads "every consumer except painted copies".
+- **Cadence:** the blend follows GNOME's own redraw step, never a per-frame tick. While a blend is shown, one
+  GLib timeout per cache re-samples `progress` every `max(1 s, transitionDuration / 63.75)` (stock
+  `background.js` `_queueUpdateAnimation`, `ANIMATION_OPACITY_STEP_INCREMENT` 4) and redraws the clients; the
+  first sample after the transition's end drops the `from` layer and goes back to the boundary timer. No timer
+  runs outside a transition. Suspend/resume and settings changes re-sample as the boundary timer does.
+  A step only changes the mix and queues a redraw: both blurred textures are prepared once per transition
+  (two cache entries per monitor and strength, one per file), never re-blurred per step.
+- **Stock slideshow:** progress comes from the schedule paired with GNOME's loaded animation
+  (`loadSlideshow`, unchanged), so the 60 s stock fades blend too.
+- **With a client's own crossfade** (login scrim `setSources`/`mix`, greeter only): the device source draws as
+  the `from`/`to` pair in its place. Exact when the device is the opaque base; while a client fades to or from
+  the device, `from` draws at the role's mix and `to` at mix × progress (approximation accepted: the greeter's
+  wallpaper is an exported still, and the client fade lasts a fraction of a second).
+- **describe():** the device input gains `from` (Gio.File or null), `progress` and `transitionEnd` (unix s);
+  `identity` covers both files so a changed `from` file re-prepares. Cache keys stay per file, so the `to` entry
+  is the one reused when the blend ends (no re-blur at the fade's end).
+
+### Check
+- `gjs -m tools/wallpaper-blur-test.js`: a slideshow mid-transition yields two prepared entries per monitor and
+  a progress matching `slideAt`; a step re-samples without preparing again; the step interval follows the
+  formula (1 h fade → 56.47 s, 60 s fade → 1 s); after the transition's end a single entry remains and the step
+  timer is gone; no timer during a static slide; `disable()` removes every source.
+- Probe `wallpaperBlurProbe`: add a 120 s light→dark transition that is in progress at enable; the blur reports
+  both files and a progress within one step of `slideAt`, and a later step reports a larger progress with no new
+  preparation; no JS ERROR or CRITICAL. Scale 1 and 1.667.

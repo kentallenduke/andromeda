@@ -1217,6 +1217,7 @@ const colorRules = new Function('hexFromArgb', 'argbFromRgb', 'bubbleColors',
     dynamicSource.match(/function desksRules\([\s\S]*?\n\}/)[0] + '\nreturn desksRules;')(
     hexFromArgb, argbFromRgb, c => ({tile: c.surfaceContainerHigh}));
 const button = '.andromeda-desks-header-close', circle = '.andromeda-desks-header-close-circle';
+const dropRing = '.andromeda-desks-thumbnail-drop';
 for (const dark of [false, true]) {
     const ink = dark ? 0xffe5e2e1 : 0xff1b1c15;
     const primary = dark ? 0xffbdcf5a : 0xff596400;
@@ -1238,6 +1239,10 @@ for (const dark of [false, true]) {
     }
     assert(declarations(css, '.andromeda-desks-thumbnails.andromeda-desks-thumbnails .workspace-thumbnail-indicator')['border-color'] ===
         hexFromArgb(primary), 'current desk indicator uses primary in both themes');
+    const drop = declarations(css, `${dropRing}${dropRing}`);
+    assert(drop['border-color'] === hexFromArgb(primary) &&
+        drop['background-color'] === `rgba(${primary >> 16 & 255}, ${primary >> 8 & 255}, ${primary & 255}, 0.3)`,
+        'thumbnail drop ring uses primary and a 30% primary fill in both themes');
     const add = declarations(css, '.andromeda-desks-thumbnail-add.andromeda-desks-thumbnail-add');
     assert(add['background-color'] === hexFromArgb(primary) && add.color === hexFromArgb(roles.onPrimary),
         'strip New desk pill uses primary/onPrimary in both schemes');
@@ -1260,6 +1265,9 @@ for (const dark of [false, true]) {
 }
 assert(declarations(stylesheet, '.andromeda-desks-thumbnails .workspace-thumbnail-indicator').border === '3px solid #596400',
     'current desk indicator fallback uses a 3px solid #596400 border');
+const drop = declarations(stylesheet, dropRing);
+assert(drop.border === '3px solid #596400' && drop['border-radius'] === '11px' &&
+    drop['background-color'] === 'rgba(89, 100, 0, 0.3)', 'thumbnail drop ring fallback matches the indicator with a 30% fill');
 assert(declarations(stylesheet, '.andromeda-desks-thumbnail-add')['background-color'] === '#596400',
     'strip New desk pill has a static primary fallback');
 assert(declarations(stylesheet, '.andromeda-desks-backdrop-scrim')['background-color'] === '#212121' &&

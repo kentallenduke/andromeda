@@ -20,11 +20,16 @@ assert(!checkedBranch('stable', 'stable\n', false), 'a failing Git subprocess mu
 
 const head = 'a'.repeat(40);
 const old = 'b'.repeat(40);
-const status = {branch: 'test/updates', head, origin: '/tmp/test.git', upstream: old, commits: ['A "subject"'], dirty: false};
+const status = {branch: 'master', head, origin: '/tmp/test.git', upstream: old, commits: ['A "subject"'],
+    dirty: false, blocked: null};
 assert(JSON.stringify(parsePublishStatus(JSON.stringify(status))) === JSON.stringify(status), 'status JSON keeps raw subjects');
 assert(parsePublishStatus(JSON.stringify({...status, upstream: null})).upstream === null, 'new branch status');
+const blocked = 'Stable is released to the public repository with tools/release-stable.sh.';
+assert(parsePublishStatus(JSON.stringify({...status, branch: 'stable', blocked})).blocked === blocked,
+    'status JSON keeps the reason publishing is blocked');
 for (const invalid of ['bad JSON', JSON.stringify({...status, head: [head]}),
-    JSON.stringify({...status, commits: [35]}), JSON.stringify({...status, dirty: 'false'})]) {
+    JSON.stringify({...status, commits: [35]}), JSON.stringify({...status, dirty: 'false'}),
+    JSON.stringify({...status, blocked: true})]) {
     let rejected = false;
     try {
         parsePublishStatus(invalid);
@@ -39,10 +44,10 @@ assert(parsePublishLine('step\tlint\tfailed\t1 problem').status === 'failed', 'l
 assert(parsePublishLine('step\tpush\tactive').count === '', 'push starts without a count');
 assert(parsePublishLine('step\tunknown\tactive') === null && parsePublishLine('ordinary log text') === null,
     'ignore unknown status and human-readable logs');
-const published = parsePublishLine(`result\tpublished\t${old}\t${head}\tstable\t/tmp/test.git`);
-assert(published.old === old && published.head === head && published.branch === 'stable' &&
+const published = parsePublishLine(`result\tpublished\t${old}\t${head}\tmaster\t/tmp/test.git`);
+assert(published.old === old && published.head === head && published.branch === 'master' &&
     published.origin === '/tmp/test.git', 'successful push reports the exact Undo lease and destination');
-assert(parsePublishLine(`result\tpublished\tnew branch\t${head}\tstable\t/tmp/test.git`).old === null,
+assert(parsePublishLine(`result\tpublished\tnew branch\t${head}\tmaster\t/tmp/test.git`).old === null,
     'a new branch does not offer Undo');
 assert(parsePublishLine('result\tundone').type === 'undone', 'successful undo');
 
@@ -74,15 +79,20 @@ exit 1
         assert(prefs.rendered === head && prefs.pending === null && prefs.error, 'Refusal refreshes the target for review');
     }
 
-    const storedSettings = {'update-channel': 'branch', 'update-branch': 'release/new'};
-    for (const [developerMode, expected] of [[false, 'check\n--channel=dev\n'],
-        [true, 'check\n--channel=branch\n--branch=release/new\n']]) {
+    for (const [channel, developerMode, expected] of [
+        ['stable', false, 'check\n--channel=stable\n'],
+        ['dev', false, 'check\n--channel=stable\n'],
+        ['dev', true, 'check\n--channel=stable\n'],
+        ['branch', false, 'check\n--channel=stable\n'],
+        ['branch', true, 'check\n--channel=branch\n--branch=release/new\n'],
+    ]) {
+        const storedSettings = {'update-channel': channel, 'update-branch': 'release/new'};
         prefs.settings = {get_boolean: () => developerMode, get_string: key => storedSettings[key]};
         prefs.error = null;
         await UpdatesPreferences.prototype._activate.call(prefs, 'check');
-        assert(!prefs.error, `Check Now succeeds with Developer mode ${developerMode}`);
+        assert(!prefs.error, `Check Now succeeds for ${channel} with Developer mode ${developerMode}`);
         assert(new TextDecoder().decode(GLib.file_get_contents(argv)[1]) === expected,
-            `Check Now sends the effective channel with Developer mode ${developerMode}`);
+            `Check Now sends the effective channel for ${channel} with Developer mode ${developerMode}`);
     }
 
     GLib.file_set_contents(`${root}/build-info.json`, JSON.stringify({commit: head}));
@@ -139,6 +149,6 @@ exit 1
     GLib.rmdir(root);
 }
 print('PASS: preferences validate branches, parse publishing output, and dispatch the reviewed update');
-print('PASS: Check Now dispatches Dev or Branch according to Developer mode');
+print('PASS: Check Now dispatches Stable or Branch according to channel and Developer mode');
 print('PASS: preferences show the distinct running and installed versions on open');
 print('PASS: preferences refresh the installed version name when metadata arrives after the commit');

@@ -347,7 +347,8 @@ def check_live():
     if not daemon:
         print("SKIP: live sandbox host test (dbus-daemon is not on PATH)")
         return
-    with tempfile.TemporaryDirectory(prefix=".stash-bus-", dir=ROOT) as directory:
+    # Keep the Unix socket path short regardless of the checkout or TMPDIR.
+    with tempfile.TemporaryDirectory(prefix="stash-bus-", dir="/tmp") as directory:
         with subprocess.Popen([daemon, "--session", "--nofork", f"--address=unix:path={directory}/bus",
                                "--print-address=1"], stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
             try:

@@ -10,13 +10,9 @@ function assert(condition, message) {
         throw new Error(message);
 }
 
-const root = GLib.dir_make_tmp('andromeda-update-state-XXXXXX');
-const path = `${root}/state`;
-const worker = `${root}/worker`;
-const stateFile = `${path}/state.json`;
 const sha = 'b'.repeat(40);
 const valid = {schema: 1, phase: 'building', target: sha, installed: 'a'.repeat(64), percent: 62,
-    channel: 'dev', targetDate: '2026-11-29T10:00:00+00:00', changes: ['First change'], moreChanges: 3,
+    channel: 'branch', targetDate: '2026-11-29T10:00:00+00:00', changes: ['First change'], moreChanges: 3,
     ancestor: false, step: 'build', error: null, logTail: ['[5/8] Compiling'], checked: '2026-11-29T10:25:00Z',
     publisher: null, buildDuration: 303.2,
     steps: {download: {start: '2026-11-29T10:24:56Z', end: '2026-11-29T10:25:00Z'},
@@ -24,6 +20,17 @@ const valid = {schema: 1, phase: 'building', target: sha, installed: 'a'.repeat(
 
 for (const [key, value] of Object.entries(valid))
     assert(JSON.stringify(validateUpdateState(valid)[key]) === JSON.stringify(value), `Keeps valid field ${key}`);
+const legacy = validateUpdateState({...valid, channel: 'dev'});
+assert(legacy.channel === 'stable', 'A legacy Dev record becomes Stable');
+for (const [key, value] of Object.entries(valid)) {
+    if (key !== 'channel')
+        assert(JSON.stringify(legacy[key]) === JSON.stringify(value), `Keeps ${key} during a legacy Dev build`);
+}
+for (const phase of ['available', 'ready-to-install', 'failed']) {
+    const stale = validateUpdateState({...valid, channel: 'dev', phase, error: 'interrupted'});
+    assert(stale.channel === 'stable' && stale.phase === 'idle' && stale.target === null &&
+        stale.changes.length === 0 && stale.error === null, `Clears a legacy Dev ${phase} update`);
+}
 for (const bad of [null, [], {}, 'building', {...valid, schema: 2}, {...valid, phase: 'unknown'},
     {...valid, target: null}, {...valid, target: 'abcd'}, {...valid, percent: 101}, {...valid, percent: 8.5},
     {...valid, changes: [1]}, {...valid, moreChanges: -1}, {...valid, ancestor: 'false'},
@@ -45,17 +52,21 @@ assert(validateUpdateState({...failed, error: 'build-mismatch'}).error === 'buil
 assert(Object.keys(validateUpdateState({schema: 1, phase: 'building', target: sha}).steps).length === 0,
     'Existing states without timings remain readable');
 
-GLib.setenv('ANDROMEDA_UPDATE_STATE_DIR', path, true);
-GLib.setenv('ANDROMEDA_UPDATE_WORKER', worker, true);
-GLib.setenv('ANDROMEDA_UPDATE_SOURCE_DIR', `${root}/source-override`, true);
-GLib.setenv('XDG_DATA_HOME', `${root}/xdg-data`, true);
-GLib.setenv('HOME', root, true);
-GLib.unsetenv('ANDROMEDA_UPDATE_TESTING');
-GLib.setenv('ANDROMEDA_UPDATE_FORCE_RECEIVE', '1', true);
-
+const root = GLib.dir_make_tmp('andromeda-update-state-XXXXXX');
+const path = `${root}/state`;
+const worker = `${root}/worker`;
+const stateFile = `${path}/state.json`;
 let state;
 let source = 0;
 try {
+    GLib.setenv('ANDROMEDA_UPDATE_STATE_DIR', path, true);
+    GLib.setenv('ANDROMEDA_UPDATE_WORKER', worker, true);
+    GLib.setenv('ANDROMEDA_UPDATE_SOURCE_DIR', `${root}/source-override`, true);
+    GLib.setenv('XDG_DATA_HOME', `${root}/xdg-data`, true);
+    GLib.setenv('HOME', root, true);
+    GLib.unsetenv('ANDROMEDA_UPDATE_TESTING');
+    GLib.setenv('ANDROMEDA_UPDATE_FORCE_RECEIVE', '1', true);
+
     assert(updateStateDirectory() === path && readUpdateState().phase === 'idle', 'Honors state directory override');
     const heard = [];
     let onChanged;
@@ -140,6 +151,7 @@ while :; do sleep 0.05; done
     Gio.File.new_for_path(worker).set_attribute_uint32('unix::mode', 0o700, Gio.FileQueryInfoFlags.NONE, null);
     const cancel = new Gio.Cancellable();
     const checked = runUpdateWorker('check', {cancellable: cancel});
+    let checkSucceeded;
     try {
         for (let i = 0; i < 100 && !GLib.file_test(`${path}/running`, GLib.FileTest.EXISTS); i++) {
             await new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, 10, () => {
@@ -150,17 +162,14 @@ while :; do sleep 0.05; done
         assert(GLib.file_test(`${path}/running`, GLib.FileTest.EXISTS), 'Check subprocess started');
     } finally {
         cancel.cancel();
+        checkSucceeded = await checked;
     }
-    assert(!await checked && GLib.file_test(`${path}/terminated`, GLib.FileTest.EXISTS),
+    assert(!checkSucceeded && GLib.file_test(`${path}/terminated`, GLib.FileTest.EXISTS),
         'Cancelling Check sends SIGTERM and waits for the worker to exit');
 } finally {
     if (source)
         GLib.source_remove(source);
     state?.destroy();
-    for (const file of [stateFile, `${path}/next`, `${path}/argv`, `${path}/running`, `${path}/terminated`, worker,
-        `${root}/build-info.json`])
-        GLib.unlink(file);
-    GLib.rmdir(path);
-    GLib.rmdir(root);
+    Gio.Subprocess.new(['rm', '-rf', '--', root], Gio.SubprocessFlags.NONE).wait_check(null);
 }
 print('Update state checks passed');

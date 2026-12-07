@@ -21,7 +21,7 @@ import {QSDetails, launchSettingsPanel} from './qsDetails.js';
 import {QSEdit} from './qsEdit.js';
 import {QSQuickNote} from './qsQuickNote.js';
 
-import {holdStable, stable} from '../lib/a11y.js';
+import {destroyFromStockParent, holdStable, stable} from '../lib/a11y.js';
 import {audioDeviceName} from '../lib/audioDevice.js';
 import {acquireOutputIcons} from '../lib/audioIcons.js';
 import {wrapTileLabel, restoreTileLabel, tileLabelsBox} from '../lib/labelMarquee.js';
@@ -1410,6 +1410,8 @@ export class QuickSettingsFeature {
         }, this);
         const focus = item.constructor.name === 'FocusToggle';
         const contents = item instanceof QuickMenuToggle ? item._box.get_first_child() : item;
+        if (item.constructor.name === 'KeyboardBrightnessToggle')
+            saved.keyboard = this._installKeyboardGlyph(item, contents._icon);
         const [title, subtitle] = focus ? [item.titleLabel, item.subtitleLabel] : [contents._title, contents._subtitle];
         const wrapsTitle = item.constructor.name === 'DoNotDisturbToggle';
         for (const label of [title, subtitle]) {
@@ -1448,7 +1450,8 @@ export class QuickSettingsFeature {
         Object.assign(saved, {contents, forwardId});
         // Contents stay out of toggle mode; activate the item like a native click instead.
         contents.connectObject('clicked', (_contents, button) => {
-            if (item.menuEnabled && !item.has_style_class_name('andromeda-qs-small') && !this._onTileIcon(contents)) {
+            if (item.menuEnabled && !item.has_style_class_name('andromeda-qs-small') &&
+                !this._onTileIcon(saved.keyboard?.glyph ?? contents._icon)) {
                 item.menu.open();
                 return;
             }
@@ -1468,6 +1471,29 @@ export class QuickSettingsFeature {
             'notify::menu-enabled', sync,
             'notify::toggle-mode', sync, this);
         sync();
+    }
+
+    _installKeyboardGlyph(tile, stock) {
+        const slider = tile._sliderItem;
+        const glyph = new SliderGlyph({kind: 'keyboard', icon_size: 20,
+            style_class: stock.style_class});
+        const parent = stock.get_parent();
+        const visible = stock.visible;
+        stock.hide();
+        parent.insert_child_at_index(glyph, parent.get_children().indexOf(stock));
+        this._watchActors(stock, glyph);
+        // The compact tile layout still updates the stock icon's alignment.
+        const syncLayout = () => {
+            const {x_align, y_align, x_expand, y_expand} = stock;
+            Object.assign(glyph, {x_align, y_align, x_expand, y_expand});
+        };
+        stock.connectObject('notify::x-align', syncLayout, 'notify::y-align', syncLayout,
+            'notify::x-expand', syncLayout, 'notify::y-expand', syncLayout, glyph);
+        const sync = () => glyph.setLevel(slider.value / 100);
+        slider.connectObject('notify::value', sync, glyph);
+        syncLayout();
+        sync();
+        return {stock, glyph, visible};
     }
 
     // Large Text: the fixed 56dp tile body can't always hold both lines, so the
@@ -1565,14 +1591,14 @@ export class QuickSettingsFeature {
 
     // Whether the pointer or touch that clicked a dual-target tile is over its icon. Anything
     // else, like a key, toggles.
-    _onTileIcon(contents) {
+    _onTileIcon(icon) {
         const event = Clutter.get_current_event();
         if (!event || ![Clutter.EventType.BUTTON_PRESS, Clutter.EventType.BUTTON_RELEASE,
             Clutter.EventType.TOUCH_BEGIN, Clutter.EventType.TOUCH_END].includes(event.type()))
             return true;
         const [x, y] = event.get_coords();
-        const [iconX, iconY] = contents._icon.get_transformed_position();
-        const [width, height] = contents._icon.get_transformed_size();
+        const [iconX, iconY] = icon.get_transformed_position();
+        const [width, height] = icon.get_transformed_size();
         return x >= iconX && x < iconX + width && y >= iconY && y < iconY + height;
     }
 
@@ -1593,6 +1619,12 @@ export class QuickSettingsFeature {
         item.remove_style_class_name('chromeos-qs-dual');
         saved.restoreLabelFit?.();
         this._restorePendingLabels(saved.labelsToWrap);
+        if (saved.keyboard) {
+            const {stock, glyph, visible} = saved.keyboard;
+            destroyFromStockParent(glyph);
+            if (this._alive(stock))
+                stock.visible = visible;
+        }
         const titleStyle = saved.titleStyle;
         if (this._alive(titleStyle?.label))
             Object.assign(titleStyle.label.clutter_text, titleStyle.props);
@@ -1757,6 +1789,14 @@ export class QuickSettingsFeature {
             slider.connectObject('notify::value', syncLevel, 'notify::maximum-value', syncLevel, this);
             item.connectObject('stream-updated', syncIcon, 'notify::icon-name', syncIcon, this);
             syncLevel();
+            syncIcon();
+        } else if (item.constructor.name === 'InputStreamSlider') {
+            const glyph = installGlyph('microphone');
+            const syncIcon = () => {
+                if (this._alive(glyph))
+                    glyph.setIconName(item.getIcon() ?? item.iconName);
+            };
+            item.connectObject('stream-updated', syncIcon, 'notify::icon-name', syncIcon, this);
             syncIcon();
         } else if (item === Main.panel.statusArea.quickSettings._brightness?.quickSettingsItems[0] ||
             item === this._extension._features?.get('ddc-brightness')?._item) {

@@ -2,7 +2,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {DownloadRates, DownloadStore, downloadStatus, isDownloadPlaceholder, normalizeDownload, PARTIAL_DOWNLOAD_SOURCE,
-    PartialDownloadTracker, publishToteDownloads,
+    PartialDownloadTracker, partialDownloadSuffix, publishToteDownloads,
     setToteDownloadSink, unpackDownloadSnapshot} from '../lib/toteDownloads.js';
 
 const same = (actual, expected, message) => {
@@ -334,6 +334,87 @@ same(fallbackStore.setSource(PARTIAL_DOWNLOAD_SOURCE, items()), false, 'keep the
 fallbackStore.removeSource('eighth');
 same(fallbackStore.setSource(PARTIAL_DOWNLOAD_SOURCE, items()), true, 'fallback can use a free slot again');
 print('Stash partials: monitor events, throttling, expiry, dedupe and placeholders PASS');
+
+{
+    const featureFile = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent().resolve_relative_path('features/tote.js');
+    const source = new TextDecoder().decode(featureFile.load_contents(null)[1]);
+    const methods = ['_sourceDirectories', '_sourceChildrenChanged', '_watchSources', '_watchSource', '_sourceChanged', '_acceptable']
+        .map(name => source.match(new RegExp(`^    ${name}\\([^\\n]*\\n[\\s\\S]*?^    \\}`, 'mu'))[0]);
+    const home = Gio.File.new_for_path('/tmp/Stash Home');
+    const downloads = home.get_child('Custom Downloads');
+    const swoopShare = downloads.get_child('Swoop Share');
+    let configured = downloads.get_path();
+    const glib = {UserDirectory: GLib.UserDirectory, build_filenamev: GLib.build_filenamev,
+        get_home_dir: () => home.get_path(),
+        get_user_special_dir: directory => directory === GLib.UserDirectory.DIRECTORY_DOWNLOAD ? configured : null};
+    const directories = new Set([home.get_uri(), downloads.get_uri()]);
+    const scans = [];
+    const recent = [];
+    const feature = {
+        ...new Function('GLib', 'Gio', 'partialDownloadSuffix', `return {${methods.join(',\n')}};`)(glib, Gio, partialDownloadSuffix),
+        _monitors: new Map(), _pinRequests: new Map(), _metadataRequests: new Map(), _records: new Map(),
+        _pinned: [], _recent: [],
+        _query(file, done) {
+            done(directories.has(file.get_uri()) ? {get_file_type: () => Gio.FileType.DIRECTORY} : null);
+        },
+        _watch(file, changed) {
+            const uri = file.get_uri();
+            if (this._monitors.has(uri))
+                return false;
+            this._monitors.set(uri, {changed, monitor: {disconnect() {}, cancel() {}}, id: 1});
+            return true;
+        },
+        _scan: ({file}) => scans.push(file.get_path()),
+        _add(file, type) {
+            if (!directories.has(file.get_uri()))
+                recent.push([file.get_path(), type]);
+        },
+        _partialDownloadChanged() {}, _discardAdd() {}, _remove() {}, _validate() {}, _save() {},
+    };
+    const emit = (dir, file, event, other = null) => feature._monitors.get(dir.get_uri()).changed(file, other, event);
+    const {CREATED, DELETED, RENAMED, MOVED_IN, MOVED_OUT} = Gio.FileMonitorEvent;
+    feature._sources = feature._sourceDirectories();
+    same(feature._sources.map(({file, type}) => [file.get_path(), type]),
+        [[downloads.get_path(), 'download'], [swoopShare.get_path(), 'download']], 'use the configured download directory');
+    configured = null;
+    const fallback = home.get_child('Downloads').get_child('Swoop Share').get_path();
+    same(feature._sourceDirectories()[1].file.get_path(), fallback, 'use the default when no download directory is configured');
+    configured = home.get_path();
+    same(feature._sourceDirectories()[1].file.get_path(), fallback, 'use the default when XDG disables Downloads');
+
+    feature._watchSources();
+    same(scans, [downloads.get_path()], 'only Downloads is available on startup');
+    const browserFile = downloads.get_child('Browser.pdf');
+    emit(downloads, browserFile, CREATED);
+    directories.add(swoopShare.get_uri());
+    emit(downloads, swoopShare, CREATED);
+    same(scans, [downloads.get_path(), swoopShare.get_path()], 'attach and scan when Swoop Share appears');
+    const shareFile = swoopShare.get_child('Photo.jpg');
+    emit(swoopShare, swoopShare.get_child('.Photo.jpg.test.andromeda-part'), RENAMED, shareFile);
+    same(recent, [[browserFile.get_path(), 'download'], [shareFile.get_path(), 'download']],
+        'add finished files from both folders as recent downloads');
+    const nested = swoopShare.get_child('Nested');
+    directories.add(nested.get_uri());
+    emit(swoopShare, nested, CREATED);
+    same(feature._monitors.has(nested.get_uri()), false, 'do not watch received subfolders');
+
+    directories.delete(swoopShare.get_uri());
+    emit(downloads, swoopShare, MOVED_OUT);
+    same(feature._monitors.has(swoopShare.get_uri()), false, 'detach from the old Swoop Share folder');
+    directories.add(swoopShare.get_uri());
+    emit(downloads, swoopShare, MOVED_IN);
+    same(scans.slice(2), [swoopShare.get_path()], 'watch Swoop Share again when restored');
+
+    directories.delete(downloads.get_uri());
+    directories.delete(swoopShare.get_uri());
+    emit(home, downloads, DELETED);
+    same([...feature._monitors.keys()], [home.get_uri()], 'detach both monitors when Downloads is removed');
+    directories.add(downloads.get_uri());
+    directories.add(swoopShare.get_uri());
+    emit(home, downloads, CREATED);
+    same(scans.slice(3), [downloads.get_path(), swoopShare.get_path()], 'reattach both when Downloads is recreated');
+}
+print('Stash recent downloads watch the Swoop Share folder PASS');
 
 {
     const featureFile = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent().resolve_relative_path('features/tote.js');

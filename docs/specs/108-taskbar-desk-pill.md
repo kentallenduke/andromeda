@@ -363,3 +363,21 @@ kept spec 36 Rev 3's fixed 264 px width, fit to "Always show Taskbar" before Rev
   takes its longest row's natural width (label + icon + switch), at any text scale (the review measured "Always show virtual desks" at 428 dp at 3×, past a fixed cap). App icon and phone
   menus keep 216 px.
 - Probe `taskbarDeskPill` (`barMenu`): no visible row label's Pango layout is ellipsized, on every edge.
+
+## Rev 3 (2026-12-06): the desk menu fades out when the pill leaves
+
+User report: closing the last extra desk from the desk menu opened on the taskbar pill hides the pill (Disappear
+motion), but the menu vanishes at once. Cause: `_setShown(false)` leaves the menu open; when the pill's slot hides
+(~337 ms later), the menu's anchor unmaps, `DeskLabelFeature._update()` sees the unmapped taskbar anchor and calls
+`PopupAnchor.reset()`, which closes with `animate: false`.
+- When a pill starts leaving with `animate` true (`_setShown(false, true)`) and the desk menu is anchored to it, the
+  menu closes right away with its normal animated close (section E: `closeAnchoredPopup`, `POPUP_ANIMATION_TIME`,
+  fade + 0.96 scale), the same as Escape. It finishes (150 ms) before the slot hides (67 + 270 ms).
+- `DeskLabelFeature.closeMenuFrom(anchorActor, {animate})`: `animate` true and the menu open → `menu.close()`;
+  otherwise `reset()` as today. A snap leave (`animate` false) closes the menu and releases its grab before the
+  slot hides. `stop()`, placement changes and disable keep closing at once.
+- If the pill unmaps during the fade, the menu keeps its stored placement and `PopupAnchor` releases the anchor
+  after the BoxPointer hides.
+- The closing sheet cancels pending layout updates and keeps its last layout through the fade when a desk is removed.
+- The pill's own Disappear motion and its menu-closed glyph motion are unchanged (`_menuChanged(false)` already skips
+  the M1 close glyph while the pill is not shown).

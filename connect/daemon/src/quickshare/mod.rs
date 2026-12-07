@@ -888,6 +888,7 @@ pub async fn start(
     let (home, download) = tokio::task::spawn_blocking(move || -> Result<_> {
         let home = Home::open(home)?;
         let download = download::Destination::new(home.clone(), inbox);
+        download.ensure_directory();
         Ok((home, download))
     })
     .await??;

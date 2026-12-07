@@ -382,6 +382,88 @@ class ProbeRunnerTest(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertIn('PASS s1667', output)
 
+    def test_slot_two_requires_available_memory(self):
+        lock = self.out / 'heavy.lock'
+        for available, expected in [(probe_lanes.SLOT2_MEMORY - 1, 1), (probe_lanes.SLOT2_MEMORY, 2)]:
+            with self.subTest(available=available), lock.open('a') as first:
+                fcntl.flock(first, fcntl.LOCK_EX)
+                output = StringIO()
+
+                def release_first(_delay):
+                    with Path(f'{lock}.2').open() as second:
+                        fcntl.flock(second, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(first, fcntl.LOCK_UN)
+
+                with (patch.object(probe_lanes, 'LOCK', lock),
+                      patch.object(probe_lanes, 'available_memory', return_value=available),
+                      patch.object(time, 'sleep', side_effect=release_first) as sleep,
+                      redirect_stdout(output), probe_lanes.probe_slot('s2')):
+                    lines = output.getvalue().splitlines()
+                    self.assertEqual(lines[-1], f's2 started in slot {expected}')
+                    self.assertEqual(lines[:-1], ['s2 waiting for a probe slot'] if expected == 1 else [])
+                    self.assertEqual(sleep.call_count, int(expected == 1))
+
+    def test_sweep_acquires_both_slots_in_order(self):
+        lock = self.out / 'heavy.lock'
+        paths = [lock, Path(f'{lock}.2')]
+        flock = fcntl.flock
+        acquisitions = []
+
+        def record_lock(file, flags):
+            acquisitions.append(Path(file.name))
+            flock(file, flags)
+
+        def run(*_args, **kwargs):
+            self.assertTrue(kwargs['sweep'])
+            self.assertEqual(acquisitions, paths)
+            for path in paths:
+                with path.open() as other, self.assertRaises(BlockingIOError):
+                    flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True, set(), set()
+
+        with (patch.object(probe_lanes, 'LOCK', lock), patch.object(fcntl, 'flock', side_effect=record_lock),
+              patch.object(probe_lanes, 'run_probe', side_effect=run)):
+            self.assertEqual(probe_lanes.run_sweep_probe('s1', '', [], self.out), (True, set(), set()))
+
+    def test_selected_lanes_overlap_in_separate_workers(self):
+        command = self.out / 'runprobe.sh'
+        command.write_text(f'#!{sys.executable}\n' + """
+import os, sys, time
+from pathlib import Path
+path = Path(sys.argv[1])
+lane = path.parent.name
+markers = path.parents[2]
+(markers / (lane + '.pid')).write_text(str(os.getppid()))
+deadline = time.monotonic() + 5
+while len(list(markers.glob('*.pid'))) < 2:
+    if time.monotonic() >= deadline:
+        sys.exit('other lane did not start')
+    time.sleep(0.02)
+path.mkdir()
+(path / 'log.txt').write_text('extension: state=1 error=\\nDONE\\n')
+""")
+        command.chmod(0o700)
+        outer = """
+import sys
+from pathlib import Path
+import probe_lanes
+probe_lanes.HERE = Path(sys.argv[1])
+probe_lanes.LOCK = probe_lanes.HERE / 'heavy.lock'
+probe_lanes.available_memory = lambda: probe_lanes.SLOT2_MEMORY
+root = probe_lanes.HERE / 'select'
+root.mkdir()
+runs = [('', [], 0)]
+sys.exit(probe_lanes.run_selected([('s2', runs, []), ('s1', runs, [])], root))
+"""
+        process = subprocess.run([sys.executable, '-B', '-c', outer, self.out], cwd=probe_lanes.HERE,
+                                 capture_output=True, text=True, timeout=10)
+        self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+        self.assertEqual(process.stdout.splitlines()[-2:], ['PASS s2', 'PASS s1'])
+        starts = [line.split()[-1] for line in process.stdout.splitlines() if 'started in slot' in line]
+        self.assertCountEqual(starts, ['1', '2'])
+        self.assertNotEqual((self.out / 's1.pid').read_text(), (self.out / 's2.pid').read_text())
+        self.assertFalse((self.out / 'select').exists())
+
     def test_sweep_stamps_only_after_every_lane_passes(self):
         stamp = self.out / 'last-sweep-sha'
         self.failure = self.flake = True
@@ -471,35 +553,44 @@ ready.write_text(f'{os.getpid()} {group.pid} {detached.pid}')
 time.sleep(60)
 '''
         outer = '''
-import fcntl, signal, sys
+from pathlib import Path
+import signal, sys
 import probe_lanes
 for sig in (signal.SIGINT, signal.SIGTERM):
     signal.signal(sig, probe_lanes.interrupt.handle)
+probe_lanes.LOCK = sys.argv[1]
+probe_lanes.available_memory = lambda: probe_lanes.SLOT2_MEMORY
+root = Path(sys.argv[3])
+root.mkdir()
+def fake_probe(lane, mode, steps, path):
+    probe_lanes.run_process([sys.executable, '-c', sys.argv[2], str(root / lane / 'pids')])
+probe_lanes.run_probe = fake_probe
 try:
-    with open(sys.argv[1], 'w') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        probe_lanes.run_process([sys.executable, '-c', sys.argv[2], sys.argv[3]])
+    runs = [('', [], 0)]
+    probe_lanes.run_selected([('s1', runs, []), ('s2', runs, [])], root)
 except probe_lanes.ProbeInterrupted as error:
     sys.exit(128 + error.args[0])
 '''
         for sig in (signal.SIGINT, signal.SIGTERM):
             with self.subTest(sig=sig):
                 lock = self.out / 'test.lock'
-                ready = self.out / f'pids-{sig}'
-                process = subprocess.Popen([sys.executable, '-B', '-c', outer, str(lock), child, str(ready)],
-                                           cwd=probe_lanes.HERE)
+                root = self.out / f'select-{sig}'
+                markers = [root / lane / 'pids' for lane in ('s1', 's2')]
+                process = subprocess.Popen([sys.executable, '-B', '-c', outer, str(lock), child, str(root)],
+                                           cwd=probe_lanes.HERE, stdout=subprocess.DEVNULL)
                 try:
                     deadline = time.monotonic() + 5
-                    while not (ready.exists() and ready.stat().st_size) and time.monotonic() < deadline:
+                    while not all(path.exists() and path.stat().st_size for path in markers) and time.monotonic() < deadline:
                         time.sleep(0.02)
-                    pids = ready.read_text().split()
-                    self.assertEqual(len(pids), 3)
+                    pids = [pid for path in markers for pid in path.read_text().split()]
+                    self.assertEqual(len(pids), 6)
                     process.send_signal(sig)
                     self.assertEqual(process.wait(timeout=5), 128 + sig)
-                    with lock.open() as acquired:
-                        fcntl.flock(acquired, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        self.assertTrue(ready.with_suffix('.cleaned').exists())
-                        self.assertFalse(any(Path(f'/proc/{pid}').exists() for pid in pids))
+                    for path in (lock, Path(f'{lock}.2')):
+                        with path.open() as acquired:
+                            fcntl.flock(acquired, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    self.assertTrue(all(path.with_suffix('.cleaned').exists() for path in markers))
+                    self.assertFalse(any(Path(f'/proc/{pid}').exists() for pid in pids))
                 finally:
                     if process.poll() is None:
                         process.terminate()

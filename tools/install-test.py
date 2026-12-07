@@ -1,11 +1,19 @@
 """Run the one-line installer against a fake system install and user session."""
 
+import errno
+import fcntl
 import json
 import os
 from pathlib import Path
+import pty
+import re
+import select
 import shutil
+import struct
 import subprocess
 from tempfile import TemporaryDirectory
+import termios
+import time
 import unittest
 
 
@@ -24,6 +32,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 
 name = Path(sys.argv[0]).name
 args = sys.argv[1:]
@@ -47,6 +56,16 @@ elif name == 'meson':
             slideshow.write_text('<background/>')
     else:
         assert args in (['setup', 'build', '--prefix=/usr'], ['compile', '-C', 'build']), args
+        if args[0] == 'compile' and 'TEST_COMPILE_STATUS' in os.environ:
+            print(r'  [1/3] Generating \cursors', end='', flush=True)
+            time.sleep(0.25)
+            print('  ', flush=True)
+            time.sleep(0.15)
+            print('[2/3] Compiling Andromeda Connect', file=sys.stderr, flush=True)
+            time.sleep(0.15)
+            print('[3/3] Finished linking', end='', flush=True)
+            time.sleep(0.15)
+            sys.exit(int(os.environ['TEST_COMPILE_STATUS']))
 elif name == 'gsettings':
     assert metadata.is_file(), 'Wallpaper settings must follow a successful install'
     if args[0] == 'writable':
@@ -95,16 +114,58 @@ class InstallWallpaperTest(unittest.TestCase):
         for name in ('bash', 'python3', 'mkdir', 'touch'):
             (self.bin / name).symlink_to(shutil.which(name))
 
+    def install_environment(self, **environment):
+        return {'HOME': str(self.home), 'XDG_STATE_HOME': str(self.state),
+                'PATH': str(self.bin), 'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/stub',
+                'TEST_CALLS': str(self.calls), 'TEST_SYSTEM_METADATA': str(self.metadata),
+                'TEST_SLIDESHOW': str(self.slideshow), **environment}
+
     def install(self, *args, status=0, **environment):
         self.calls.unlink(missing_ok=True)
         result = subprocess.run(['bash', self.installer, '--skip-deps', *args], cwd=self.root,
-                                env={'HOME': str(self.home), 'XDG_STATE_HOME': str(self.state),
-                                     'PATH': str(self.bin), 'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/stub',
-                                     'TEST_CALLS': str(self.calls), 'TEST_SYSTEM_METADATA': str(self.metadata),
-                                     'TEST_SLIDESHOW': str(self.slideshow),
-                                     **environment}, capture_output=True, text=True)
+                                env=self.install_environment(**environment), capture_output=True, text=True)
         self.assertEqual(result.returncode, status, result.stdout + result.stderr)
         return result
+
+    def install_pty(self, *args, columns=80, status=0, lastpipe=False, **environment):
+        self.calls.unlink(missing_ok=True)
+        shell = ['bash', '-O', 'lastpipe'] if lastpipe else ['bash']
+        master, slave = pty.openpty()
+        try:
+            try:
+                fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, columns, 0, 0))
+                with self.installer.open() as script:
+                    process = subprocess.Popen([*shell, '-s', '--', '--skip-deps', *args],
+                                               stdin=script, stdout=slave, stderr=slave, cwd=self.root,
+                                               env=self.install_environment(**environment))
+            finally:
+                os.close(slave)
+
+            with process:
+                try:
+                    output = bytearray()
+                    deadline = time.monotonic() + 10
+                    while True:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0 or not select.select([master], [], [], remaining)[0]:
+                            self.fail('Installer did not close the PTY')
+                        try:
+                            chunk = os.read(master, 4096)
+                        except OSError as error:
+                            if error.errno != errno.EIO:
+                                raise
+                            break  # Linux PTYs report EIO when the slave closes.
+                        if not chunk:
+                            break
+                        output.extend(chunk)
+                    output = output.decode().replace('\r\n', '\n')
+                    self.assertEqual(process.wait(timeout=5), status, output)
+                    return output
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+        finally:
+            os.close(master)
 
     def commands(self):
         return [json.loads(line) for line in self.calls.read_text().splitlines()]
@@ -144,6 +205,13 @@ class InstallWallpaperTest(unittest.TestCase):
         self.assertFalse(self.metadata.exists())
         self.assertFalse(self.state.exists())
 
+    def test_install_creates_swoop_share_folder(self):
+        downloads = self.home / 'Downloads'
+        self.install('--dry-run')
+        self.assertFalse(downloads.exists())
+        self.install()
+        self.assertTrue((downloads / 'Swoop Share').is_dir())
+
     def test_missing_settings_or_session_bus_skips_wallpaper(self):
         for environment in ({'TEST_BUS_STATUS': '1'}, {}):
             with self.subTest(environment=environment):
@@ -171,6 +239,40 @@ class InstallWallpaperTest(unittest.TestCase):
         self.install(status=7, TEST_INSTALL_FAIL='1')
         self.assertEqual(self.settings_calls(), [])
         self.assertFalse(self.state.exists())
+
+    def assert_compile_output(self, output):
+        self.assertEqual(re.findall(r'\r\x1b\[K([^\x1b\r\n]*)\n', output), [
+            r'  [1/3] Generating \cursors  ',
+            '[2/3] Compiling Andromeda Connect',
+            '[3/3] Finished linking',
+        ])
+        self.assertEqual(output.count('\x1b[?25l'), 3, output)
+        self.assertTrue(output.endswith('\r\x1b[K\x1b[?25h'), output)
+
+    def test_compile_progress_without_stty(self):
+        output = self.install_pty('--build-only', TEST_COMPILE_STATUS='0', LC_ALL='C', LANG='C.UTF-8')
+        self.assert_compile_output(output)
+        self.assertRegex(output, r'\r\x1b\[K\| Vendoring Andromeda Connect dependencies \d+:\d{2}')
+        self.assertRegex(output, r'\r\x1b\[K/ Building Andromeda \d+:\d{2}')
+
+    def test_lastpipe_cleans_up_before_installing(self):
+        output = self.install_pty(lastpipe=True, TEST_COMPILE_STATUS='0')
+        self.assertIn('[3/3] Finished linking\n\r\x1b[K\x1b[?25hInstalling Andromeda\n', output)
+
+    def test_failed_compile_keeps_last_lines_and_status(self):
+        output = self.install_pty('--build-only', status=7, TEST_COMPILE_STATUS='7')
+        self.assert_compile_output(output)
+
+    def test_compile_progress_fits_narrow_terminal(self):
+        stty = shutil.which('stty')
+        if not stty:
+            self.skipTest('stty is unavailable')
+        (self.bin / 'stty').symlink_to(stty)
+        output = self.install_pty('--build-only', columns=20, TEST_COMPILE_STATUS='0', LC_ALL='C.UTF-8')
+        self.assert_compile_output(output)
+        self.assertRegex(output, r'\r\x1b\[K⠋ Building And \d+:\d{2}')
+        statuses = re.findall(r'\r\x1b\[K([^\x1b\r\n]* \d+:\d{2})(?=\r)', output)
+        self.assertTrue(all(len(line) <= 19 for line in statuses), statuses)
 
 
 if __name__ == '__main__':

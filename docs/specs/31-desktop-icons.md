@@ -1751,7 +1751,8 @@ this. Andromeda's own app shortcuts are layout items (`type: 'app'`), not files,
   Allow, which adds `u+x` and the mark; the
   attribute list includes `metadata::trusted`. One targeted nested-shell check (`tools/nested.sh`, under
   `flock /run/user/1000/andromeda-heavy.lock`) with screenshots of the untrusted icon, the dialog and the menu at scales 1
-  and 1.667.
+  and 1.667. This lock is probe slot 1. Targeted probe lanes can also use the `.2` slot with at least
+  8 GiB available, and sweep probes hold both slots.
 
 ## Rev 38 — File shortcuts open in their app; Properties on shortcuts and drives (user, 2026-11-21)
 

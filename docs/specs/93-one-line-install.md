@@ -304,3 +304,33 @@ added. Target: 1.0 Beta 4.1.2.
 User request: a successful install ends with `Log out and log back in to enable Andromeda.`, printed after the
 `Restart now? [y/N]` prompt (Rev 2) returns, so someone who answers no still sees what turns the extension on.
 The restart line and prompt stay as they are. A failed install never reaches it (`set -e`).
+
+## Rev 9 (2026-12-06): a progress throbber while long steps run
+
+User request (screenshot): after `[2/3] Generating andromeda-cursors` the install sat silent for minutes (step 3
+builds `andromeda-connectd` with cargo), so it looked stuck. Long silent steps now show a live status line.
+
+- **Which steps:** `tools/vendor-connect.sh` (label `Vendoring Andromeda Connect dependencies`), `meson setup` and
+  `meson compile` (label `Building Andromeda`). Not `sudo dnf install` or `git clone`/`fetch` (they show their own
+  progress) and not `sudo meson install`: sudo's password prompt goes to the terminal and a redrawn line would cover it.
+- **When:** only when stdout is a terminal and not `--dry-run`. Under `curl … | bash` stdout is still the terminal, so
+  it shows there. A pipe or file (the in-extension updater, tests, `install.sh > log`) runs the command exactly as
+  before; `--dry-run` prints the same commands as before.
+- **How:** `"$@" 2>&1 | <filter> "$label"`. cargo and meson write progress to stderr, so both streams go through the
+  filter; `pipefail` (already set in `main`) keeps the command's exit status, and `set -e` still stops on failure. The
+  filter is plain bash (`read -r -t 0.1`, `printf`), no new tools. Every output line prints in order, above a single
+  bottom status line `<frame> <label> <m:ss>` (elapsed since the step started) that is redrawn at least every 0.1 s
+  and after every line (`\r\e[K` clears it before a line is printed, then it is drawn again). A partial line that
+  times out is kept and printed once its newline arrives; a final line without a newline is printed at EOF.
+- **Frames:** braille `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏` when `LC_ALL`/`LC_CTYPE`/`LANG` (first one set) names UTF-8, else `|/-\`.
+- **Width:** the status line never wraps: it is cut to the terminal width minus one column (width read from the
+  terminal on stdout at start and again on `SIGWINCH`; 80 if it can't be read). The label is what gets cut; the frame
+  and time stay.
+- **Cursor and cleanup:** the cursor is hidden while the status line shows. On EOF, error, `INT` or `TERM` the filter
+  clears the status line and shows the cursor again, so a failed build's last lines stay readable and the terminal
+  is left as it was. A finished step leaves no status line behind.
+- **Tests (`tools/install-test.py`):** under a pty (Python `pty`), a stub `meson compile` that prints lines over time,
+  one to stderr, and a last line with no newline: every line appears once, in order; a status line with the label
+  and a time appears; the output ends with the status line cleared and the cursor shown. The same stub exiting 7
+  makes `install.sh` fail with the same status, and its last lines are visible. A narrow terminal (e.g. 20 columns)
+  never gets a status line longer than 19 columns. The existing pipe-based tests and `--dry-run` output are unchanged.

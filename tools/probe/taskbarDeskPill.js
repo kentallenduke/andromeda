@@ -665,6 +665,21 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
         });
         await away();
         await collapsed(bar, 'after Escape on a pointer-opened menu');
+
+        // Rev 3: closing the last extra desk from the menu fades the menu out while the pill leaves.
+        await setDesks(2, 0);
+        await collapsed(bar, 'two desks before closing the last extra one');
+        await expand(bar, 'menu before the last extra desk closes');
+        await menuMotion('bottom', true, click);
+        await menuMotion('bottom', false, async () => {
+            expect('closing the last extra desk from the menu removes it',
+                await extension._features.get('desks').removeDesk(1));
+        });
+        await until('one desk: the pill has left and the menu is closed', () => manager.n_workspaces === 1 &&
+            !pill.shown && !bar.deskSlot.visible && !label().menuOpen && Main.modalCount === 0 && settled(bar));
+        await away();
+        await setDesks(4, 1);
+        await collapsed(bar, 'four desks again after the pill left');
         settings.set_string('desk-switcher-placement', 'top-bar');
         await until('top-bar label returns after the taskbar menu closes', () => label()?._panel.mapped && !bar.deskSlot.visible);
         await topBarReveal();

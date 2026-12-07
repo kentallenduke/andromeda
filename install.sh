@@ -29,6 +29,65 @@ run() {
     fi
 }
 
+# Keep traps local and clean up the terminal when the throbber ends, even with lastpipe.
+throbber() (
+    local label=$1 locale=${LC_ALL:-${LC_CTYPE:-${LANG:-}}}
+    local frames=('|' / - '\')
+    case ${locale,,} in
+        *utf-8*|*utf8*) frames=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏) ;;
+    esac
+
+    local started=$SECONDS frame=0 resized=true pending=''
+    local size width elapsed time label_width line status
+    trap 'resized=true' WINCH
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'printf "\r\e[K\e[?25h"' EXIT
+    printf '\e[?25l'
+
+    while true; do
+        if [[ $resized == true ]]; then
+            resized=false
+            # Read the terminal on stdout without taking input from the command's pipe.
+            { size=$(stty size 2>/dev/null); } <&1 || size=
+            width=${size##* }
+            [[ $width =~ ^[1-9][0-9]*$ ]] || width=80
+        fi
+
+        elapsed=$((SECONDS - started))
+        printf -v time '%d:%02d' "$((elapsed / 60))" "$((elapsed % 60))"
+        # Leave one column free, plus room for the frame and two spaces.
+        label_width=$((width - ${#time} - 4))
+        printf '\r\e[K'
+        if (( label_width >= 0 )); then
+            printf '%s %s %s' "${frames[frame]}" "${label:0:label_width}" "$time"
+        fi
+        frame=$(((frame + 1) % ${#frames[@]}))
+
+        if IFS= read -r -t 0.1 line; then
+            printf '\r\e[K%s%s\n' "$pending" "$line"
+            pending=''
+        else
+            status=$?
+            pending+=$line
+            (( status > 128 )) || break
+        fi
+    done
+    if [[ -n $pending ]]; then
+        printf '\r\e[K%s\n' "$pending"
+    fi
+)
+
+run_with_throbber() {
+    local label=$1
+    shift
+    if [[ $dry_run == true || ! -t 1 ]]; then
+        run "$@"
+    else
+        "$@" 2>&1 | throbber "$label"
+    fi
+}
+
 install_dependencies() {
     local packages=(meson glib2-devel python3 gjs cargo rust gcc
         python3-cairo python3-gobject librsvg2 python3-numpy python3-pillow
@@ -195,10 +254,10 @@ main() {
     fi
     run cd -- "$source"
     echo 'Vendoring Andromeda Connect dependencies'
-    run tools/vendor-connect.sh
+    run_with_throbber 'Vendoring Andromeda Connect dependencies' tools/vendor-connect.sh
     echo 'Building Andromeda'
-    run "${setup[@]}"
-    run meson compile -C build
+    run_with_throbber 'Building Andromeda' "${setup[@]}"
+    run_with_throbber 'Building Andromeda' meson compile -C build
     if [[ $build_only == true ]]; then
         return 0
     fi
@@ -216,6 +275,14 @@ main() {
         return "$install_status"
     fi
     finish_wallpaper_install "$marker" "$first_install"
+    # Swoop Share saves received files here (spec 59); the daemon recreates it if it goes missing.
+    local downloads
+    downloads=$(xdg-user-dir DOWNLOAD 2>/dev/null) || downloads=
+    downloads=${downloads%/}
+    [[ $downloads == /* && $downloads != "${HOME%/}" ]] || downloads=$HOME/Downloads
+    if ! run mkdir -p -- "$downloads/Swoop Share"; then
+        echo 'Could not create the Swoop Share folder; Swoop Share creates it when files arrive.' >&2
+    fi
     run sudo udevadm control --reload || echo 'Could not reload udev rules; replug the Logi Bolt receiver' >&2
     run sudo udevadm trigger --subsystem-match=hidraw --action=change || echo 'Could not reload udev rules; replug the Logi Bolt receiver' >&2
 

@@ -134,7 +134,7 @@ class UpdateWorkerTest(unittest.TestCase):
         self.calls_file = self.root / 'calls.jsonl'
         self.build_info = self.root / 'build-info.json'
         self.stable = self.root / 'stable.git'
-        self.dev = self.root / 'dev.git'
+        self.private = self.root / 'private.git'
         self.env = {
             'PATH': os.defpath, 'HOME': str(self.root), 'LANG': 'C.UTF-8',
             'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_ALLOW_PROTOCOL': 'file',
@@ -142,11 +142,12 @@ class UpdateWorkerTest(unittest.TestCase):
             'GIT_COMMITTER_NAME': 'Test', 'GIT_COMMITTER_EMAIL': 'test@example.invalid',
             'ANDROMEDA_UPDATE_TESTING': '1', 'ANDROMEDA_UPDATE_SOURCE_DIR': str(self.source),
             'ANDROMEDA_UPDATE_STATE_DIR': str(self.state_dir), 'ANDROMEDA_UPDATE_BUILD_INFO': str(self.build_info),
-            'ANDROMEDA_UPDATE_TEST_REMOTES': json.dumps({'stable': self.stable.as_uri(), 'dev': self.dev.as_uri()}),
+            'ANDROMEDA_UPDATE_TEST_REMOTES': json.dumps({'stable': self.stable.as_uri(),
+                                                       'private': self.private.as_uri()}),
             'TEST_CALLS': str(self.calls_file), 'TEST_GIT': GIT,
         }
         self.git('init', '-qb', 'stable', self.seed, cwd=self.root)
-        for bare in (self.stable, self.dev):
+        for bare in (self.stable, self.private):
             self.git('init', '-q', '--bare', '--initial-branch=stable', bare, cwd=self.root)
         shutil.copy2(REPO / 'install.sh', self.seed / 'install.sh')
         vendor = self.seed / 'tools/vendor-connect.sh'
@@ -156,8 +157,8 @@ class UpdateWorkerTest(unittest.TestCase):
         (self.seed / 'tracked').write_text('installed content')
         self.git('add', '.')
         self.base = self.commit('Initial release')
-        for bare in (self.stable, self.dev):
-            self.git('push', '-q', bare, 'stable')
+        self.publish()
+        self.publish(self.private, 'master')
         self.git('clone', '-q', self.stable, self.source, cwd=self.root)
         self.build_info.write_text(json.dumps({'commit': self.base}))
 
@@ -399,29 +400,57 @@ class UpdateWorkerTest(unittest.TestCase):
                 continue
             self.assertEqual(status, 'Z', f'Git process {pid} survived cancellation')
 
-    def test_private_channels_branch_validation_and_auth_errors(self):
+    def test_dev_setting_and_argument_check_stable_without_gh(self):
+        target = self.commit('Public release')
+        self.publish()
+        (self.bin / 'gh').unlink()
+        for args, stored in (((), 'dev'), (('--channel', 'dev', '--branch', 'ignored'), 'branch')):
+            with self.subTest(args=args):
+                self.calls_file.unlink(missing_ok=True)
+                self.worker('check', *args, ANDROMEDA_UPDATE_CHANNEL=stored,
+                            ANDROMEDA_UPDATE_EXTENSION_GUARD_DEVELOPER_MODE='true')
+                self.assertEqual(self.state()['channel'], 'stable')
+                self.assertEqual(self.state()['target'], target)
+                self.assertEqual(self.state()['phase'], 'available')
+                calls = self.calls()
+                self.assertNotIn('gh', {call[0] for call in calls})
+                listings = [argv[2:] for name, argv, _, _ in calls if name == 'git' and 'ls-remote' in argv]
+                self.assertEqual(listings, [['-c', 'credential.helper=', 'ls-remote', self.stable.as_uri(),
+                                             'refs/heads/stable']])
+
+    def test_dev_state_refuses_stale_start_and_install(self):
+        target = self.commit('Legacy offer')
+        self.state_dir.mkdir()
+        for command, phase in (('start', 'available'), ('start', 'failed'), ('install', 'ready-to-install')):
+            with self.subTest(phase=phase):
+                self.state_file.write_text(json.dumps({'schema': 1, 'channel': 'dev', 'phase': phase, 'target': target}))
+                self.assertIn('Review the current update', self.worker(command, target, code=1).stderr)
+                self.assertFalse(self.calls_file.exists())
+
+    def test_private_branch_validation_and_auth_errors(self):
         target = self.commit('private change')
-        self.publish(self.dev, 'stable')
-        self.worker('check', ANDROMEDA_UPDATE_CHANNEL='dev')
+        self.publish(self.private, 'master')
+        self.worker('check', '--channel', 'branch', '--branch', 'master')
         self.assertEqual(self.state()['target'], target)
-        self.assertEqual(self.state()['channel'], 'dev')
+        self.assertEqual(self.state()['channel'], 'branch')
         for _, argv, _, _ in (call for call in self.calls() if 'fetch' in call[1] or 'ls-remote' in call[1]):
             self.assertEqual(argv[2:6], ['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential'])
-            self.assertIn(self.dev.as_uri(), argv)
+            self.assertIn(self.private.as_uri(), argv)
         self.calls_file.unlink()
-        self.worker('check', '--channel', 'dev', TEST_AUTH_EXIT='1', code=1)
-        self.assertEqual(set(call[0] for call in self.calls()), {'gh'})
+        self.worker('check', '--channel', 'branch', '--branch', 'master', TEST_AUTH_EXIT='1', code=1)
+        self.assertFalse(any('ls-remote' in call[1] for call in self.calls()))
+        self.assertIn('gh', {call[0] for call in self.calls()})
         self.assertEqual(self.state()['phase'], 'available')
         self.assertEqual(self.state()['target'], target)
         self.assertEqual(self.state()['error'], 'github-auth')
         (self.bin / 'gh').unlink()
-        self.worker('check', '--channel', 'dev', code=1)
+        self.worker('check', '--channel', 'branch', '--branch', 'master', code=1)
         self.assertEqual(self.state()['error'], 'github-auth')
         (self.bin / 'gh').symlink_to('stub')
 
         self.git('switch', '-q', '--orphan', 'release/new')
         target = self.commit('Snapshot release', '-m', 'Publisher notes\n\nA second detail')
-        self.publish(self.dev, 'release/new')
+        self.publish(self.private, 'release/new')
         self.worker('check', '--channel', 'branch', '--branch', 'release/new')
         self.assertEqual(self.state()['target'], target)
         self.assertFalse(self.state()['ancestor'])
@@ -433,25 +462,28 @@ class UpdateWorkerTest(unittest.TestCase):
             self.worker('check', '--channel', 'branch', f'--branch={branch}', code=1)
             self.assertEqual(self.state()['error'], 'check-failed')
         self.worker('check', '--channel', 'stable', code=1, ANDROMEDA_UPDATE_TEST_REMOTES=json.dumps({
-            'stable': (self.root / 'missing.git').as_uri(), 'dev': self.dev.as_uri()}))
+            'stable': (self.root / 'missing.git').as_uri(), 'private': self.private.as_uri()}))
         self.assertEqual(self.state()['error'], 'network')
 
-    def test_stored_branch_falls_back_to_dev_with_developer_mode_off(self):
-        dev_target = self.commit('Dev release')
-        self.publish(self.dev)
+    def test_stored_branch_falls_back_to_stable_with_developer_mode_off(self):
+        stable_target = self.commit('Public release')
+        self.publish()
         branch = 'release/new'
         branch_target = self.commit('Branch release')
-        self.publish(self.dev, branch)
+        self.publish(self.private, branch)
         for mode, args, channel, ref, target in (
-                ('false', (), 'dev', 'stable', dev_target),
+                ('false', (), 'stable', 'stable', stable_target),
                 ('true', (), 'branch', branch, branch_target),
                 ('false', ('--channel', 'branch', '--branch', branch), 'branch', branch, branch_target)):
             with self.subTest(mode=mode, args=args):
                 self.calls_file.unlink(missing_ok=True)
                 self.worker('check', *args, ANDROMEDA_UPDATE_CHANNEL='branch', ANDROMEDA_UPDATE_BRANCH=branch,
                             ANDROMEDA_UPDATE_EXTENSION_GUARD_DEVELOPER_MODE=mode)
-                listings = [argv[-3:] for name, argv, _, _ in self.calls() if name == 'git' and 'ls-remote' in argv]
-                self.assertEqual(listings, [['ls-remote', self.dev.as_uri(), f'refs/heads/{ref}']])
+                calls = self.calls()
+                self.assertEqual(any(call[0] == 'gh' for call in calls), channel == 'branch')
+                listings = [argv[-3:] for name, argv, _, _ in calls if name == 'git' and 'ls-remote' in argv]
+                remote = self.private if channel == 'branch' else self.stable
+                self.assertEqual(listings, [['ls-remote', remote.as_uri(), f'refs/heads/{ref}']])
                 self.assertEqual(self.state()['channel'], channel)
                 self.assertEqual(self.state()['target'], target)
 
@@ -606,7 +638,7 @@ class UpdateWorkerTest(unittest.TestCase):
         self.worker('run', target, TEST_BUILD_EXIT='10', code=10)
         failed_at = self.state()['failedAt']
         self.assertIsNotNone(datetime.fromisoformat(failed_at).tzinfo)
-        self.worker('check', '--channel', 'dev', TEST_AUTH_EXIT='1', code=1)
+        self.worker('check', '--channel', 'branch', '--branch', 'master', TEST_AUTH_EXIT='1', code=1)
         self.assertEqual((self.state()['phase'], self.state()['failedAt'], self.state()['error'], self.state()['checkError']),
                          ('failed', failed_at, 'build-failed', 'github-auth'))
         self.worker('check')

@@ -24,6 +24,7 @@ import * as FingerprintManager from 'resource:///org/gnome/shell/gdm/fingerprint
 import {adjustAnimationTime, ensureActorVisibleInScrollView} from 'resource:///org/gnome/shell/misc/animationUtils.js';
 import * as ParentalControlsManager from 'resource:///org/gnome/shell/misc/parentalControlsManager.js';
 import * as Dialog from 'resource:///org/gnome/shell/ui/dialog.js';
+import {DragMotionResult} from 'resource:///org/gnome/shell/ui/dnd.js';
 import {Component as NetworkAgent} from 'resource:///org/gnome/shell/ui/components/networkAgent.js';
 import {Keyboard} from 'resource:///org/gnome/shell/ui/keyboard.js';
 import {QuickMenuToggle, QuickSettingsMenu, QuickToggle, QuickSlider, SystemIndicator} from 'resource:///org/gnome/shell/ui/quickSettings.js';
@@ -430,16 +431,20 @@ async function cardScrollbar(name, check, scroll, card, content, inset, clearanc
         const troughColor = trough?.get_theme_node().get_background_color();
         const track = trough && rect(trough);
         const wide = bar.has_style_pseudo_class('wide');
-        check(`${name}: onSurface track and fully rounded 52px pill thumb`, !!troughColor && !!trackInk &&
+        const adj = scroll.vadjustment;
+        const expected = track && Math.min(track.height,
+            Math.max(52 * scale, track.height * adj.page_size / (adj.upper - adj.lower)));
+        check(`${name}: onSurface track and fully rounded pill thumb sized to the view (52px min)`, !!troughColor && !!trackInk &&
             ['red', 'green', 'blue'].every(channel => Math.abs(troughColor[channel] - trackInk[channel]) <= 1) &&
             Math.abs(troughColor.alpha - 30) <= 1 &&
             Math.abs(track.width - (wide ? 8 : 6) * scale) <= 1 &&
             Math.abs(track.x + track.width / 2 - handle.x - handle.width / 2) <= 1 &&
-            Math.abs(handle.width - (wide ? 10 : 8) * scale) <= 1 && Math.abs(handle.height - 52 * scale) <= 1 &&
+            Math.abs(handle.width - (wide ? 10 : 8) * scale) <= 1 && Math.abs(handle.height - expected) <= 2 &&
             [St.Corner.TOPLEFT, St.Corner.TOPRIGHT, St.Corner.BOTTOMRIGHT, St.Corner.BOTTOMLEFT]
                 .every(corner => Math.abs(thumb.get_theme_node().get_border_radius(corner) - (wide ? 5 : 4) * scale) <= 1),
         JSON.stringify({trough: troughColor && [troughColor.red, troughColor.green, troughColor.blue, troughColor.alpha],
-            track, handle, wide, radius: thumb.get_theme_node().get_border_radius(St.Corner.TOPLEFT)}));
+            track, handle, wide, radius: thumb.get_theme_node().get_border_radius(St.Corner.TOPLEFT),
+            expected, lower: adj.lower, upper: adj.upper, pageSize: adj.page_size}));
         // The sheet supplies 6px of the outer inset; corner clearance belongs to the viewport.
         check(`${name}: thumb inset 8px (7 wide), clear of corners and of the rows when hovered`,
             Math.abs(surface.right - handle.right - (wide ? 7 : 8) * scale) <= 1 &&
@@ -449,6 +454,18 @@ async function cardScrollbar(name, check, scroll, card, content, inset, clearanc
         check(`${name}: content keeps its original inset and width when scrollbar appears`,
             Math.abs(beforeInset - inset * scale) <= 1 && Math.abs(after.x - before.x) <= 1 &&
             Math.abs(after.width - before.width) <= 1, JSON.stringify({beforeInset, inset, before, after}));
+
+        scroll.height = Math.round((adj.upper - adj.lower) * 0.75);
+        await paintFrame();
+        const expandedTrack = trough ? rect(trough) : null;
+        const expandedHandle = rect(thumb);
+        const expandedExpected = expandedTrack && Math.min(expandedTrack.height,
+            Math.max(52 * scale, expandedTrack.height * adj.page_size / (adj.upper - adj.lower)));
+        check(`${name}: thumb grows when little is left to scroll`,
+            scroll.vscrollbar_visible && expandedExpected > 52 * scale + 2 &&
+            Math.abs(expandedHandle.height - expandedExpected) <= 2,
+        JSON.stringify({track: expandedTrack, handle: expandedHandle, expected: expandedExpected,
+            lower: adj.lower, upper: adj.upper, pageSize: adj.page_size, scrollHeight: scroll.height}));
     } finally {
         scroll.vscrollbar_policy = policy;
         scroll.height = height;
@@ -12206,6 +12223,7 @@ async function timeOfDayWallpaperProbe(ext, check) {
 async function wallpaperBlurProbe(ext, check) {
     const {addWallpaperBlur} = await import(`file://${ext.path}/lib/wallpaperBlur.js`);
     const cache = ext.stateObj._wallpaperBlur;
+    const offset = shellLogOffset();
     const restoreScale = Number(GLib.getenv('PROBE_SCALE') || 1) !== 1 ? await probeScale(check) : null;
     let root;
     let destroyed = false;
@@ -12320,6 +12338,10 @@ async function wallpaperBlurProbe(ext, check) {
             const keys = ['picture-uri', 'picture-uri-dark', 'picture-options'];
             const saved = keys.map(key => [key, settings.get_user_value(key)]);
             const path = `${out}/wallpaper-blur-fixture.ppm`;
+            const prefix = `${out}/wallpaper-blur-${GLib.uuid_string_random()}`;
+            const light = Gio.File.new_for_path(`${prefix}-light.png`);
+            const dark = Gio.File.new_for_path(`${prefix}-dark.png`);
+            const slideshow = Gio.File.new_for_path(`${prefix}.xml`);
             const ready = previous => effects.every(effect => effect._samples.length === 1 &&
                 effect._samples[0].entry !== previous && !!effect._samples[0].entry.texture);
             try {
@@ -12377,6 +12399,47 @@ async function wallpaperBlurProbe(ext, check) {
                 const placement = effects[0]._samples[0].entry;
                 settings.set_string('picture-options', 'scaled');
                 check('wallpaper-blur: picture-options invalidates', await poll(() => ready(placement), 6000), cache.stats);
+
+                const {loadSlideshow, slideAt} = await import(`file://${ext.path}/lib/wallpaperSlides.js`);
+                for (const [file, rgba] of [[light, 0xe4d5b8ff], [dark, 0x202c49ff]]) {
+                    const image = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, false, 8, 8, 8);
+                    image.fill(rgba);
+                    image.savev(file.get_path(), 'png', [], []);
+                }
+                const start = GLib.DateTime.new_now_local().add_seconds(-40);
+                const starttime = start.format('<year>%Y</year><month>%m</month><day>%d</day>' +
+                    '<hour>%H</hour><minute>%M</minute><second>%S</second>');
+                const a = GLib.markup_escape_text(light.get_path(), -1), b = GLib.markup_escape_text(dark.get_path(), -1);
+                GLib.file_set_contents(slideshow.get_path(), `<background><starttime>${starttime}</starttime>
+                    <static><duration>10</duration><file>${a}</file></static>
+                    <transition type="overlay"><duration>120</duration><from>${a}</from><to>${b}</to></transition>
+                    <static><duration>120</duration><file>${b}</file></static></background>`);
+                for (const key of keys.slice(0, 2))
+                    settings.set_string(key, slideshow.get_uri());
+                const client = new St.Widget({visible: false});
+                client.add_accessible_state(Atk.StateType.HORIZONTAL);
+                root.add_child(client);
+                try {
+                    const effect = addWallpaperBlur(client, {monitorIndex: index});
+                    const show = await loadSlideshow(slideshow);
+                    const prepared = await poll(() => [...cache._clients].every(client =>
+                        !client._refreshing && client._samples.length > 0 && client._samples.every(({entry}) => !!entry.texture)) &&
+                        effect._samples.length === 2 &&
+                        effect._samples.every(({entry, overlay}) => entry.key.includes((overlay ? dark : light).get_uri())), 6000);
+                    const progress = effect._device?.progress;
+                    const {progress: expected, duration: transitionDuration} =
+                        slideAt(show, GLib.get_real_time() / 1000000);
+                    const tolerance = (transitionDuration / 63.75 + 1) / transitionDuration;
+                    check('wallpaper-blur: mid-fade consumer has both files and progress within one step (+1 s)',
+                        prepared && progress > 0 && expected - progress <= tolerance && progress <= expected + 1e-3,
+                        {progress, expected, ...cache.stats});
+                    const preparations = cache.stats.preparations;
+                    check('wallpaper-blur: fade step advances without new preparations',
+                        prepared && await poll(() => effect._device.progress > progress, 4000, 25) &&
+                        cache.stats.preparations === preparations, cache.stats);
+                } finally {
+                    client.destroy();
+                }
             } finally {
                 const previous = effects[0]._samples[0]?.entry;
                 for (const [key, value] of saved) {
@@ -12386,6 +12449,10 @@ async function wallpaperBlurProbe(ext, check) {
                         settings.reset(key);
                 }
                 check('wallpaper-blur: original wallpaper restored', await poll(() => ready(previous), 6000), cache.stats);
+                for (const file of [slideshow, light, dark]) {
+                    if (file.query_exists(null))
+                        file.delete(null);
+                }
             }
         }
         root.destroy();
@@ -12398,6 +12465,8 @@ async function wallpaperBlurProbe(ext, check) {
         if (restoreScale)
             await restoreScale();
     }
+    const errors = shellErrorLines(readShellLogSince(offset), /JS ERROR|CRITICAL/);
+    check('wallpaper-blur: shell log clean of JS errors and criticals', errors.length === 0, errors);
 }
 
 async function notificationCopyCode(ext, check) {
@@ -19613,35 +19682,49 @@ async function blurProbe(ext, check) {
     }
 }
 
+function fakeKeyboardBacklight(steps) {
+    const xml = `<node><interface name="org.gnome.SettingsDaemon.Power.Keyboard">
+        <property name="Brightness" type="i" access="readwrite"/>
+        <property name="Steps" type="i" access="read"/></interface></node>`;
+    const writes = [];
+    let brightness = 0;
+    const service = {
+        get Brightness() { return brightness; },
+        set Brightness(value) {
+            writes.push(value);
+            brightness = value;
+            exported.emit_property_changed('Brightness', new GLib.Variant('i', value));
+        },
+        get Steps() { return steps; },
+    };
+    const exported = Gio.DBusExportedObject.wrapJSObject(xml, service);
+    exported.export(Gio.DBus.session, '/org/gnome/SettingsDaemon/Power');
+    const ownerId = Gio.bus_own_name_on_connection(Gio.DBus.session, 'org.gnome.SettingsDaemon.Power',
+        Gio.BusNameOwnerFlags.NONE, null, null);
+    return {
+        writes,
+        setBrightness: value => (service.Brightness = value),
+        setSteps(value) {
+            steps = value;
+            exported.emit_property_changed('Steps', new GLib.Variant('i', value));
+        },
+        destroy() {
+            Gio.bus_unown_name(ownerId);
+            exported.unexport();
+        },
+    };
+}
+
 // PROBE_MODE=keyboard: OSD and QS tile against a fake gsd-power Keyboard service.
 async function keyboardOsd(ext, check) {
     const logOffset = shellLogOffset();
     await probeScale(check);
     const osdFeature = () => ext.stateObj._features.get('osd');
-    const xml = `<node><interface name="org.gnome.SettingsDaemon.Power.Keyboard">
-        <property name="Brightness" type="i" access="readwrite"/>
-        <property name="Steps" type="i" access="read"/></interface></node>`;
-    const state = {Brightness: 0, Steps: 3};
-    const writes = [];
-    let exported = null;
-    let ownerId = 0;
+    const keyboard = fakeKeyboardBacklight(3);
+    const {writes} = keyboard;
     try {
-        const service = {
-            get Brightness() { return state.Brightness; },
-            set Brightness(v) {
-                writes.push(v);
-                state.Brightness = v;
-                exported.emit_property_changed('Brightness', new GLib.Variant('i', v));
-            },
-            get Steps() { return state.Steps; },
-        };
-        exported = Gio.DBusExportedObject.wrapJSObject(xml, service);
-        exported.export(Gio.DBus.session, '/org/gnome/SettingsDaemon/Power');
-        ownerId = Gio.bus_own_name_on_connection(Gio.DBus.session, 'org.gnome.SettingsDaemon.Power',
-            Gio.BusNameOwnerFlags.NONE, null, null);
         const setSteps = async steps => {
-            state.Steps = steps;
-            exported.emit_property_changed('Steps', new GLib.Variant('i', steps));
+            keyboard.setSteps(steps);
             return poll(() => osdFeature().keyboard?.Steps === steps, 3000);
         };
         let live = await poll(() => osdFeature().keyboard?.Steps === 3, 3000);
@@ -19862,9 +19945,7 @@ async function keyboardOsd(ext, check) {
         qs.menu.close();
         await wait(600);
     } finally {
-        if (ownerId)
-            Gio.bus_unown_name(ownerId);
-        exported?.unexport();
+        keyboard.destroy();
     }
 
     const errors = shellErrorsSince(logOffset, /CRITICAL|JS ERROR/);
@@ -19883,6 +19964,8 @@ async function sliderIconMotion(ext, check) {
     const brightness = panel._brightness.quickSettingsItems[0];
     const output = panel._volumeOutput;
     const volume = output.quickSettingsItems[0];
+    const input = [...feature._sliders.keys()].find(item => item.constructor.name === 'InputStreamSlider');
+    const keyboardTile = panel._backlight?.quickSettingsItems[0];
     const monitor = Main.layoutManager.primaryIndex;
     const requestedScale = Number(GLib.getenv('PROBE_SCALE') || 1);
     const layoutMode = Number.isInteger(requestedScale) && requestedScale > 1 ? 2 : null;
@@ -19890,6 +19973,7 @@ async function sliderIconMotion(ext, check) {
     const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     const savedScheme = desktop.get_user_value('color-scheme');
     const speakers = ['muted', 'low', 'medium', 'high'].map(state => `audio-volume-${state}-symbolic`);
+    const microphones = ['muted', 'high'].map(state => `microphone-sensitivity-${state}-symbolic`);
     const levels = [0, 0.25, 0.5, 0.9];
     const setBrightness = value => {
         const slider = brightness.slider;
@@ -19995,15 +20079,137 @@ async function sliderIconMotion(ext, check) {
         }
     };
 
-    const savedSliders = [brightness, volume].map(item => ({item, visible: item.visible,
+    const showOsd = (name, level) => Main.osdWindowManager.show(new Gio.ThemedIcon({name}), null,
+        {[monitor]: {level, maxLevel: 1}});
+    const checkMicOsd = async (scheme, direction, animations) => {
+        const tag = `slider motion ${scheme} OSD microphone`;
+        const osd = osds._windows[monitor];
+        showOsd(microphones[0], 0);
+        const glyph = osd.glyph;
+        glyph.get_parent().set_text_direction(direction);
+        check(`${tag}: muted first frame snaps in the generic OSD`, osd.kind === 'generic' &&
+            osd.label.text === '0%' && glyph._target === 0 && !glyph._timeline);
+        await paintFrame();
+        showOsd(microphones[1], 0.9);
+        check(`${tag}: unmute reuses the mapped glyph`, osd.glyph === glyph &&
+            osd.label.text === '90%' && glyph._target === 3 && !!glyph._timeline === animations);
+        if (animations) {
+            check(`${tag}: unmute nods upward`, await poll(() => glyph._motion._nod?.x < -0.4, 800));
+            if (mode === 'shots') {
+                await paintFrame();
+                await shot(`slider-mic-osd-nod-${scheme}`, osd.actor, 16);
+            }
+        }
+        showOsd('audio-input-microphone-symbolic', 0.9);
+        check(`${tag}: other generic requests rebuild with a stock icon`, osd.glyph instanceof St.Icon);
+        osd.hide(true);
+    };
+    const checkKeyboardOsd = async (scheme, direction, animations) => {
+        const tag = `slider motion ${scheme} OSD keyboard`;
+        const osd = osds._windows[monitor];
+        const levels = [0, 1 / 3, 2 / 3, 1, 0];
+        let glyph;
+        for (const [index, level] of levels.entries()) {
+            showOsd('keyboard-brightness-symbolic', level);
+            if (index === 0) {
+                glyph = osd.glyph;
+                glyph.get_parent().set_text_direction(direction);
+            }
+            check(`${tag}: step ${index} targets its level`, osd.kind === 'keyboard' &&
+                osd.glyph === glyph && glyph._target === level &&
+                !!glyph._timeline === (index > 0 && animations) &&
+                osd.segments.filter(button => button.checked).length === Math.round(level * osd.segments.length));
+            check(`${tag}: step ${index} settles`, await poll(() => !glyph._timeline, 1400));
+            await paintFrame();
+            if (mode === 'shots')
+                await shot(`slider-keyboard-osd-${scheme}-${index}`, osd.actor, 16);
+        }
+        checkInk(tag, glyph, 24, direction);
+        osd.hide(true);
+    };
+    const checkKeyboardTile = async (scheme, animations, keyboard) => {
+        const tag = `slider motion ${scheme} QS keyboard`;
+        const replacement = feature._tiles.get(keyboardTile)?.keyboard;
+        check(`${tag}: tile shows its replacement`, !!replacement &&
+            await poll(() => replacement.glyph.mapped, 1500));
+        if (!replacement?.glyph.mapped)
+            return;
+        const {glyph, stock} = replacement;
+        const contents = keyboardTile._box.get_first_child();
+        const slider = keyboardTile._sliderItem;
+        const oldValue = slider.value;
+        const steps = scheme === 'prefer-dark' ? 3 : 5;
+        const level = steps === 3 ? 50 : 75;
+        const editor = feature._edit;
+        const record = editor?._records.get(keyboardTile);
+        const wasSmall = !!record?.small;
+        const sameColor = (a, b) => ['red', 'green', 'blue', 'alpha'].every(key => a[key] === b[key]);
+        const setLevel = value => {
+            if (keyboard)
+                keyboard.setBrightness(value);
+            else
+                slider.value = value;
+            return poll(() => slider.value === value && glyph._target === value / 100);
+        };
+        const style = (small, checked) => {
+            const node = glyph.get_theme_node();
+            const stockNode = stock.get_theme_node();
+            const color = node.get_foreground_color();
+            const ink = glyph._area.get_theme_node().get_foreground_color();
+            const {scale_factor: scale} = theme;
+            check(`${tag}: ${small ? 'small' : 'wide'} tile keeps its icon style`,
+                !stock.visible && stock === contents._icon && glyph.get_parent() === stock.get_parent() &&
+                glyph.has_style_class_name('quick-toggle-icon') &&
+                node.get_padding(St.Side.LEFT) === (small ? 0 : 12 * scale) &&
+                node.get_border_radius(St.Corner.TOPLEFT) === (small ? 0 : (checked ? 12 : 22) * scale) &&
+                sameColor(node.get_background_color(), stockNode.get_background_color()) &&
+                sameColor(color, stockNode.get_foreground_color()) && sameColor(color, ink) &&
+                glyph.x_align === stock.x_align && glyph.y_align === stock.y_align);
+        };
+        try {
+            if (keyboard) {
+                keyboard.setSteps(steps);
+                check(`${tag}: stock has the ${steps === 3 ? 'discrete' : 'slider'} control`,
+                    await poll(() => keyboardTile._sliderItem.visible === (steps === 5) &&
+                        keyboardTile._discreteItem.visible === (steps === 3)));
+            }
+            if (record)
+                editor._small(record, false);
+            check(`${tag}: off level follows stock`, await setLevel(0));
+            await paintFrame();
+            style(false, false);
+            check(`${tag}: level ${level} follows stock`, await setLevel(level));
+            check(`${tag}: mapped level change animates`, !!glyph._timeline === animations);
+            await paintFrame();
+            style(false, keyboard ? true : keyboardTile.checked);
+            if (record) {
+                editor._small(record, true);
+                await paintFrame();
+                style(true, keyboardTile.checked);
+            }
+            check(`${tag}: spring settles`, await poll(() => !glyph._timeline, 1400));
+        } finally {
+            if (record)
+                editor._small(record, wasSmall);
+            await setLevel(oldValue);
+            keyboard?.setSteps(4);
+        }
+    };
+
+    const savedSliders = [brightness, volume, input].map(item => ({item, visible: item.visible,
         value: item.slider.value, overlay: feature._sliders.get(item).overlay}));
     const directions = savedSliders.map(({overlay}) => overlay.get_text_direction());
     const savedGetIcon = Object.getOwnPropertyDescriptor(volume, 'getIcon');
+    const savedMicIcon = Object.getOwnPropertyDescriptor(input, 'getIcon');
     const muteId = GObject.signal_handler_find(volume, {signalId: 'icon-clicked'});
+    const micMuteId = GObject.signal_handler_find(input, {signalId: 'icon-clicked'});
     check('slider motion: stock volume controls are available', !!muteId && !!volume._sliderChangedId);
     let muted = false;
+    let micMuted = false;
     let restoreScale;
     let muteProbeId;
+    let micMuteProbeId;
+    let keyboard;
     try {
         if (requestedScale !== 1) {
             restoreScale = await probeScale(check, requestedScale, false, layoutMode);
@@ -20020,6 +20226,18 @@ async function sliderIconMotion(ext, check) {
             muted = !muted;
             volume.emit('stream-updated');
         });
+        if (micMuteId)
+            input.block_signal_handler(micMuteId);
+        input.getIcon = () => microphones[Number(!micMuted)];
+        micMuteProbeId = input.connect('icon-clicked', () => {
+            micMuted = !micMuted;
+            input.notify('icon-name');
+        });
+        if (keyboardTile && !osds.keyboard?.g_name_owner) {
+            keyboard = fakeKeyboardBacklight(4);
+            check('slider motion: fake backlight makes the keyboard tile available',
+                await poll(() => keyboardTile.visible, 3000));
+        }
         for (const [scheme, direction] of [['prefer-dark', Clutter.TextDirection.LTR],
             ['default', Clutter.TextDirection.RTL]]) {
             qs.close({animate: false});
@@ -20060,19 +20278,26 @@ async function sliderIconMotion(ext, check) {
             }
             await checkHeadphones(scheme, direction, animations);
             panel._volumeOutput = output;
+            await checkMicOsd(scheme, direction, animations);
+            await checkKeyboardOsd(scheme, direction, animations);
 
             muted = false;
             for (const {item, overlay} of savedSliders) {
                 item.show();
                 overlay.set_text_direction(direction);
             }
-            const [sun, speaker] = [brightness, volume].map(item => item._iconButton.child);
+            const [sun, speaker, mic] = [brightness, volume, input].map(item => item._iconButton.child);
             setBrightness(0);
             setVolume(0);
+            micMuted = false;
+            input.emit('stream-updated');
             check('slider motion: closed Quick Settings snaps both glyphs',
                 [sun, speaker].every(glyph => glyph._target === 0 && !glyph._timeline));
+            check('slider motion: closed Quick Settings snaps the microphone to high',
+                mic._target === 3 && !mic._timeline);
             qs.open({animate: false});
             check('slider motion: Quick Settings glyphs are mapped', await poll(() => sun.mapped && speaker.mapped, 1500));
+            check('slider motion: Quick Settings microphone is mapped', await poll(() => mic.mapped, 1500));
             for (const value of levels.slice(1)) {
                 setBrightness(value);
                 setVolume(value);
@@ -20086,6 +20311,16 @@ async function sliderIconMotion(ext, check) {
             check('slider motion: Quick Settings glyphs settle', await poll(() => !sun._timeline && !speaker._timeline, 1400));
             checkInk(`slider motion ${scheme} QS brightness`, sun, 20, direction);
             checkInk(`slider motion ${scheme} QS volume`, speaker, 20, direction);
+            input._iconButton.emit('clicked', 1);
+            check('slider motion: Quick Settings mic mute draws the cross', mic._target === 0 &&
+                mic.icon_name === microphones[0] && !!mic._timeline === animations);
+            check('slider motion: Quick Settings mic mute settles', await poll(() => !mic._timeline, 1400));
+            if (mode === 'shots') {
+                await paintFrame();
+                await shot(`slider-mic-qs-muted-${scheme}`, input, 16);
+            }
+            if (keyboardTile?.visible)
+                await checkKeyboardTile(scheme, animations, keyboard);
         }
     } finally {
         qs.close({animate: false});
@@ -20103,6 +20338,17 @@ async function sliderIconMotion(ext, check) {
         else
             delete volume.getIcon;
         volume.emit('stream-updated');
+        if (micMuteProbeId) {
+            input.disconnect(micMuteProbeId);
+            if (micMuteId)
+                input.unblock_signal_handler(micMuteId);
+            if (savedMicIcon)
+                Object.defineProperty(input, 'getIcon', savedMicIcon);
+            else
+                delete input.getIcon;
+            input.emit('stream-updated');
+        }
+        keyboard?.destroy();
         savedSliders.forEach(({item, visible, overlay}, i) => {
             item.visible = visible;
             overlay.set_text_direction(directions[i]);
@@ -31889,7 +32135,29 @@ async function desksRev3(ext, check, film = false) {
         await until('drawer disabled after typing check', () => !ext.stateObj._features.has('app-drawer'));
         await open();
         const preview = [...feature._windows._previews.keys()].find(actor => actor.metaWindow === window && actor._workspace.metaWorkspace === window.get_workspace());
-        check('desks rev3: stock thumbnail accepts preview drop', controls._thumbnailsBox._thumbnails[1].acceptDropInternal(preview, null, global.get_current_time()));
+        const strip = controls._thumbnailsBox;
+        const [ownThumbnail, dropThumbnail] = strip._thumbnails;
+        const ownRing = ui._names.get(ownThumbnail).drop, dropRing = ui._names.get(dropThumbnail).drop;
+        const dragOver = thumbnail => {
+            const {x1, y1, x2, y2} = thumbnail.allocation;
+            return strip.handleDragOver(preview, null, (x1 + x2) / 2, (y1 + y2) / 2, global.get_current_time());
+        };
+        const opacityTarget = ring => ring.get_transition('opacity')?.get_interval().peek_final_value() ?? ring.opacity;
+        await paintFrame();
+        check('desks rev66: own preview does not show a ring',
+            dragOver(ownThumbnail) === DragMotionResult.CONTINUE && opacityTarget(ownRing) === 0 && opacityTarget(dropRing) === 0);
+        check('desks rev66: accepted preview targets ring opacity 255',
+            dragOver(dropThumbnail) === DragMotionResult.MOVE_DROP && opacityTarget(dropRing) === 255 && opacityTarget(ownRing) === 0);
+        const thumbBox = dropThumbnail.allocation, ringBox = dropRing.allocation;
+        const outsets = [thumbBox.x1 - ringBox.x1, thumbBox.y1 - ringBox.y1, ringBox.x2 - thumbBox.x2, ringBox.y2 - thumbBox.y2];
+        check('desks rev66: ring extends 3 scaled pixels outside all four edges', outsets.every(gap => gap === 3 * s), {outsets, scale: s});
+        await until('drop ring fades in', () => dropRing.opacity === 255 && !dropRing.get_transition('opacity'));
+        if (mode === 'shots')
+            await shot('desks-thumbnail-drop', strip, 12 * s);
+        strip._onLeave();
+        check('desks rev66: leaving the strip targets ring opacity 0', opacityTarget(dropRing) === 0);
+        await until('drop ring fades out on leave', () => dropRing.opacity === 0 && !dropRing.get_transition('opacity'));
+        check('desks rev3: stock thumbnail accepts preview drop', dropThumbnail.acceptDropInternal(preview, null, global.get_current_time()));
         await until('stock drop moves without leaving overview or switching desk', () => window.get_workspace().index() === 1 &&
             manager.get_active_workspace_index() === 0 && Main.overview.visible && synced());
         check('desks rev5: moved previews all have headers', attached());
@@ -39058,6 +39326,7 @@ async function drawerWheelScroll(ext, check) {
     const restoreScale = await probeScale(check, requested);
     const fixtures = [];
     let drawer, pointer;
+    let scrollId = 0;
     try {
         check('drawer wheel: requested scale available', !!restoreScale && Math.abs(restoreScale.scale - requested) < 0.01);
         Main.overview.hide();
@@ -39069,7 +39338,7 @@ async function drawerWheelScroll(ext, check) {
         const directory = Gio.File.new_for_path(`${GLib.get_user_data_dir()}/applications`);
         GLib.mkdir_with_parents(directory.get_path(), 0o755);
         const prefix = `andromeda-drawer-wheel-${GLib.uuid_string_random()}`;
-        for (let i = 0; i < 60; i++) {
+        for (let i = 0; i < 120; i++) {
             const file = directory.get_child(`${prefix}-${i}.desktop`);
             GLib.file_set_contents(file.get_path(), `[Desktop Entry]\nType=Application\nName=Drawer wheel fixture ${i}\n` +
                 'Exec=true\nIcon=utilities-terminal\n');
@@ -39135,7 +39404,104 @@ async function drawerWheelScroll(ext, check) {
             check(`drawer wheel: ${count === 1 ? 'one notch travels the stock distance' : 'two notches add to the target'}`,
                 settled && Math.abs(adjustment.value - target) <= 1, detail);
         }
+
+        const {flingParameters} = await import(`file://${ext.path}/lib/smoothScroll.js`);
+        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const natural = new Gio.Settings({schema_id: 'org.gnome.desktop.peripherals.touchpad'}).get_boolean('natural-scroll');
+        // Mutter divides the virtual delta by 10. Measure the delivered movement and its sign.
+        let scrollTime = null;
+        // The stage captures before the scroller, whose helper stops the scrolls it handles.
+        scrollId = global.stage.connect('captured-event', (_actor, event) => {
+            if (event.type() === Clutter.EventType.SCROLL && event.get_scroll_source() === Clutter.ScrollSource.FINGER &&
+                event.get_scroll_direction() === Clutter.ScrollDirection.SMOOTH)
+                scrollTime = event.get_time();
+            return Clutter.EVENT_PROPAGATE;
+        });
+        const fingerScroll = (dy, finish = false) => {
+            scrollTime = null;
+            pointer.notify_scroll_continuous(GLib.get_monotonic_time(), 0, natural ? dy : -dy, Clutter.ScrollSource.FINGER,
+                finish ? Clutter.ScrollFinishFlags.VERTICAL : Clutter.ScrollFinishFlags.NONE);
+        };
+        const moveFinger = async (dy, interval = 16) => {
+            const start = adjustment.value;
+            fingerScroll(dy);
+            await wait(interval);
+            await poll(() => scrollTime !== null, 150);
+            const value = adjustment.value;
+            return {time: scrollTime, value, move: value - start};
+        };
+        const liftFinger = async () => {
+            fingerScroll(0, true);
+            await poll(() => scrollTime !== null, 150);
+            return scrollTime;
+        };
+        const centerScroll = async () => {
+            drawer._wheelScroll.stop();
+            adjustment.value = Math.round((adjustment.lower + adjustment.upper - adjustment.page_size) / 2);
+            await paintFrame();
+        };
+        const fastSwipe = async () => {
+            await centerScroll();
+            const samples = [];
+            for (let i = 0; i < 6; i++)
+                samples.push(await moveFinger(20));
+            const start = adjustment.value;
+            const finish = await liftFinger();
+            const first = samples.find(({time}) => time !== null && finish !== null && finish - time <= 100);
+            const last = samples.at(-1);
+            const velocity = first && last.time > first.time
+                ? (last.value - first.value) * 1000 / ((last.time - first.time) * scale) : 0;
+            return {samples, start, velocity};
+        };
+
+        const swipe = await fastSwipe();
+        check('drawer touchpad: each event tracks finger travel',
+            swipe.samples.every(({time, move}) => time !== null && Math.abs(Math.abs(move) - 20 * scale) <= 1),
+            {scale, natural, samples: swipe.samples});
+        const fling = flingParameters(swipe.velocity);
+        const expected = swipe.start + (fling ? fling.distance * scale : 0);
+        check('drawer touchpad: fast swipe has room for an unbounded fling',
+            fling && expected > adjustment.lower && expected < adjustment.upper - adjustment.page_size,
+            {velocity: swipe.velocity, fling, expected, lower: adjustment.lower, upper: adjustment.upper - adjustment.page_size});
+        if (fling) {
+            await wait(100);
+            const early = adjustment.value;
+            await wait(200);
+            const at300 = adjustment.value;
+            await wait(100);
+            const at400 = adjustment.value;
+            const direction = Math.sign(swipe.velocity);
+            const earlyTravel = direction * (early - swipe.start);
+            const lateTravel = direction * (at400 - at300);
+            check('drawer touchpad: fling keeps moving past 300 ms and decelerates',
+                lateTravel > 0 && lateTravel < earlyTravel, {earlyTravel, lateTravel, velocity: swipe.velocity});
+            await wait(Math.max(0, Math.ceil(fling.duration) - 400) + 100);
+            const end = adjustment.value;
+            await wait(100);
+            check('drawer touchpad: fling stops at the expected spline distance',
+                adjustment.value === end && Math.abs(end - expected) <= Math.abs(fling.distance * scale) * 0.1,
+                {start: swipe.start, end, expected, velocity: swipe.velocity});
+        }
+
+        await centerScroll();
+        await moveFinger(5);
+        const slow = await moveFinger(5, 60);
+        const slowFinish = await liftFinger();
+        await wait(250);
+        check('drawer touchpad: a 60 ms pause before lift leaves the grid still',
+            slowFinish !== null && Math.abs(Math.abs(slow.move) - 5 * scale) <= 1 && adjustment.value === slow.value,
+            {beforeLift: slow.value, afterLift: adjustment.value});
+
+        const interrupted = await fastSwipe();
+        check('drawer touchpad: second fling starts', await poll(() => adjustment.value !== interrupted.start, 200));
+        const interruption = await moveFinger(5);
+        const interruptFinish = await liftFinger();
+        await wait(300);
+        check('drawer touchpad: new scroll stops the fling', interruption.time !== null && interruptFinish !== null &&
+            adjustment.value === interruption.value, {interruption, end: adjustment.value});
     } finally {
+        if (scrollId)
+            global.stage.disconnect(scrollId);
         drawer?.close(false);
         pointer?.run_dispose();
         for (const file of fixtures)

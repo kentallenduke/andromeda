@@ -549,7 +549,11 @@ Replaces the "no network suggestions" line in Rev 13. New key `drawer-web-sugges
 When on, query `https://suggestqueries.google.com/complete/search?client=firefox&q=<encoded>` through Soup 3 for queries of 2+ characters, on the existing search debounce, with a 3 s timeout. At most 5 rows after the typed-query row, deduplicated against it and case-insensitively. Each row is the search glyph, the suggestion and a trailing 20 px fill-in arrow button (accessible name "Fill in search"): the row searches, the arrow puts the suggestion in the entry. Stale replies are dropped, requests are canceled on new input, close and disable, and failures show nothing. Nothing is sent when the key is off, and turning it off cancels at once. No cookies, cache or logging of queries.
 
 ## *Rev 17* Scroller (user report 2026-11-06)
-Track and thumb are centered on one line (x = 30: track 6 wide, thumb 8; pressed 8 and 10). The same scroller replaces the stock one on every St scroll view through global `StScrollBar` rules: 6 px neutral line (`rgba(128,128,128,.24)`), fixed 52 px accent thumb, painted 8 wide by a no-blur 1 px spread because St gives trough and handle the same content box; 10 wide on hover and press. `.andromeda-card-scroll` bars end 8 px inside the card.
+Track and thumb are centered on one line (x = 30: track 6 wide, thumb 8; pressed 8 and 10). The global `StScrollBar`
+rules give every St scroll view a 6 px neutral track (`rgba(128,128,128,.24)`) and an accent thumb sized to the visible
+fraction of the content, with a 52 px minimum. A no-blur 1 px spread paints the thumb 8 px wide because St gives the
+trough and handle the same content box. The thumb is 10 px wide on hover and press. The drawer's letter fast scroller
+keeps its fixed 52 px thumb. `.andromeda-card-scroll` bars end 8 px inside the card.
 
 ## *Rev 18* Tab and app menu (user report 2026-11-06)
 Tab was moving focus all along: St doesn't paint an inset shadow on a transparent, borderless cell, so nothing showed. `:focus` also gets a 12% tint, and the focused cell scrolls fully into view. The right-click menu is anchored to the icon plate with a 4 px gap (taskbar menus keep 8).
@@ -1389,3 +1393,66 @@ backs it up), so the row was correctly insensitive, but it looked like every oth
   probe's own settings): with nothing stored and the layout sorted, the row is insensitive, the hint is visible with
   that exact text, the label's color alpha is 0.38 (±0.01); after an own order is stored, the hint is hidden and the row
   sensitive. Holds at s1, s1667, s2, lt.
+
+## Rev — scrollbar thumb sized to the view (user, 2026-12-06)
+> fix the scrollbar if there's only a little left to scroll. Currently the scrollbar size is fixed, so the scroll bar
+> moves really fast.
+
+Since Rev 17, `max-size: 52px` pinned every St scrollbar thumb to 52 px. Remove `max-size` and keep `min-size: 52px`
+so the thumb follows the visible fraction of the content, capped at the track length. The drawer's letter fast scroller
+keeps its fixed 52 px thumb.
+- `cardScrollbar()` checks the proportional height within 2 px, including in a slightly overflowing view where the thumb must exceed 52 px, and reports the expected height and adjustment values.
+
+## Rev — Touchpad scrolling follows the fingers and flings (user, 2026-12-06)
+User: "We need to tune the app drawer on the touchpad. It's currently too sensitive, and when letting go, there is no
+inertia." Two-finger scrolls reach St.ScrollView unchanged, so St moves the list `delta × page_size^(2/3)` per Clutter
+unit (about 86 px for 10 px of finger travel on a 800 px page, so ~8× too fast) and stops dead on lift.
+
+**Googlebook reference** (launcher dump, `com/android/launcher3/allapps/AllAppsRecyclerView.java`):
+`onInterceptTouchEvent`/`onTouchEvent` hand trackpad events (`MotionEventsUtils.isTrackpadMotionEvent`, classification
+3 two-finger swipe or 4 multi-finger) to RecyclerView as a finger drag; only mouse drags are cancelled. So the list
+tracks the fingers 1:1 and flings on lift with Android's stock `OverScroller` spline. The launcher sets no friction of
+its own; framework-res has the stock `config_scrollFriction` 0.015, `config_viewMinFlingVelocity` 50 dp and
+`config_viewMaxFlingVelocity` 8000 dp. Android also stops a fling when fingers touch the touchpad (inputflinger
+`GestureConverter`, fling tap-down).
+
+Applies to the drawer grid / search results scroller and to every folder's scroller. Not to Quick Settings (its
+horizontal `smoothWheelScroll` stays wheel-only) or any other scroller.
+
+- **Input:** the scroller handles wheel and touchpad scrolls in `captured-event`, before its scrollbar can consume
+  them. The stage's `handleScroll` gets first chance to accept events for the open/close gesture. Finger tracking
+  uses SMOOTH scrolls with source FINGER or a touchpad device. Pointer-emulated touchpad events are consumed before
+  any scroll state changes.
+- **Tracking (1:1):** each event moves the adjustment by `dy × 10 × scale_factor` px (Clutter unit = 10 libinput px,
+  as Shell's ScrollGesture `SCROLL_MULTIPLIER` and the drawer's own close gesture use). Same sign St uses (the
+  delivered `dy`; natural scrolling already arrives in it). Clamp to `[lower, upper − page_size]`. Stop any wheel ease
+  or fling first. Return `EVENT_STOP`. Horizontal `dx` is ignored.
+- **Velocity on lift:** the sequence ends on an event with `get_scroll_finish_flags()` set or `dx = dy = 0`. Velocity
+  = finger travel (unclamped, in stage px) over the samples in the last **100 ms** before that event, by event time.
+  If the newest motion sample is more than **40 ms** older than the finish event, the fingers had stopped: velocity 0.
+- **Fling:** in logical px/s (`v / scale_factor`), none below **50**, clamped to **8000**. Android's OverScroller spline
+  with density 1 (1 dp = 1 logical px, ppi 160):
+  - `coeff = 9.80665 × 39.37 × 160 × 0.84`, `friction = 0.015`, `INFLEXION = 0.35`,
+    `DECEL = ln(0.78) / ln(0.9)`
+  - `l = ln(INFLEXION × |v| / (friction × coeff))`
+  - duration ms = `1000 × exp(l / (DECEL − 1))`; distance = `friction × coeff × exp(DECEL / (DECEL − 1) × l)`
+    (2000 px/s ≈ 925 ms and 647 px)
+  - position at time t is `distance × splinePosition(t / duration)`, from OverScroller's 100-sample `SPLINE_POSITION`
+    table (START_TENSION 0.5, END_TENSION 1.0, P1 = 0.175, P2 = 0.35) with linear interpolation between samples.
+  - Distance and the result are multiplied by `scale_factor` to stage px. Driven per frame by a `Clutter.Timeline`
+    on the scroll view (frame clock, not a GLib timer). Positions are rounded to whole px.
+  - The fling stops at `lower` or `upper − page_size` (no bounce, no stretch).
+  - Physics, not a UI animation: the Animation speed pref and spec 33's motion scale don't change it. With
+    animations off (`St.Settings.get().enable_animations` false) there is no fling: the list stays where the fingers
+    left it.
+- **Stopping a fling:** a new scroll event on the scroller after the emulated touchpad event check, a `TOUCHPAD_HOLD`
+  begin over it (fingers rest on the touchpad), a button press or touch begin inside it, the existing `stop()`
+  callers (fast scroller, drag auto-scroll, search, close), a change of `upper` or `page-size`, and `destroy()`.
+- **Mouse wheel** is unchanged (the 200 ms STANDARD_DECELERATE ease per notch).
+- Folders: the folder scroller gets the same helper (so its wheel ease matches the grid's too); it's destroyed with the
+  folder panel, and every place that stops `_wheelScroll` during a drag also stops the folder's.
+- Probe: extend `drawerWheelScroll` with a touchpad part on the grid (enough apps to scroll; start mid-list so no
+  close gesture begins): continuous FINGER events of known `dy` move the adjustment `dy × 10 × scale` each (±1 px);
+  a fast sequence then finish keeps moving for at least 300 ms after the finish, decelerates, stops, and travels
+  within 10% of the spline distance for the measured velocity; a slow drag that pauses 60 ms before finish doesn't
+  fling; a new scroll event during a fling stops it. Holds at s1, s1667, s2.

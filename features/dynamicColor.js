@@ -1314,6 +1314,8 @@ function desksRules(c, scheme) {
     css += rule(`${prefix}-thumbnails${prefix}-thumbnails .workspace-thumbnail`,
         {'background-color': rgba(argbOf(tile), 0.7)});
     css += rule(`${prefix}-thumbnails${prefix}-thumbnails .workspace-thumbnail-indicator`, {'border-color': hex(c.primary)});
+    css += rule(`${prefix}-thumbnail-drop${prefix}-thumbnail-drop`,
+        {'border-color': hex(c.primary), 'background-color': rgba(c.primary, 0.3)});
     css += rule(`${prefix}-header${prefix}-header`, {
         'background-color': scheme.isDark ? hex(c.surfaceContainerHigh) : layer('#ffffff', c.primaryContainer, 0.6),
         'color': hex(c.onSurface),

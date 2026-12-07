@@ -213,7 +213,7 @@ for (const [kind, contentType, received, failed, icon] of [
     `progress: ${kind}/${contentType}`);
     same(progress.actions, [['cancel', 'Cancel']], 'receiving Cancel is tonal');
     const done = quickShareNotification(transfer, 'done', contentType);
-    assert(done.title === `${received} received` && done.body === `From <Phone>${kind === 'files' ? ' · in Downloads' : ''}` &&
+    assert(done.title === `${received} received` && done.body === `From <Phone>${kind === 'files' ? ' · in Swoop Share' : ''}` &&
         done.content.tile.gicon === icon && !done.content.tile.thumbnail && !done.content.bodyParts, `completion: ${kind}/${contentType}`);
     const failure = quickShareNotification(transfer, 'failed', contentType);
     assert(failure.title === `Couldn't receive ${failed}` && failure.content.badge === 'error' &&
@@ -233,7 +233,7 @@ for (const [state, info, context, body] of [
     ['failed', {error: 'unsupported'}, {}, "<Phone> sent something that can't be received on a computer."],
     ['timed-out', {}, {}, 'No answer within a minute.'],
     ['timed-out', {}, {accepted: true}, 'The transfer from <Phone> stalled.'],
-    ['no-space', {}, {}, 'Not enough space in Downloads.'],
+    ['no-space', {}, {}, 'Not enough space for Swoop Share files.'],
     ['canceled', {}, {}, '<Phone> canceled.'],
 ]) {
     const failure = quickShareNotification({...offer, ...info}, state, '', context);
@@ -1885,11 +1885,11 @@ assert(firstBlock.title.text === 'Receiving from <Phone>' && firstBlock.content.
     assert(scroll.vadjustment.value === 80, 'focus scrolls using the stored allocations after paint');
 }
 for (const [state, extra, body] of [
-    ['done', {paths: ['/tmp/a.txt']}, 'From <Phone> · in Downloads'],
+    ['done', {paths: ['/tmp/a.txt']}, 'From <Phone> · in Swoop Share'],
     ['failed', {}, 'The connection to <Phone> was lost.'],
     ['failed', {error: 'unsupported'}, "<Phone> sent something that can't be received on a computer."],
     ['timed-out', {}, 'The transfer from <Phone> stalled.'],
-    ['no-space', {}, 'Not enough space in Downloads.'],
+    ['no-space', {}, 'Not enough space for Swoop Share files.'],
     ['canceled', {}, '<Phone> canceled.'],
 ]) {
     const id = `accepted-${state}-${body}`;

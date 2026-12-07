@@ -5,7 +5,7 @@ import GLib from 'gi://GLib';
 import GdkPixbuf from 'gi://GdkPixbuf';
 import {loadWallpaper as decodeWallpaper, wallpaperIdentity as fileIdentity,
     clearWallpaperCache, resolveWallpaper, wallpaperSlideTimeout} from '../lib/wallpaper.js';
-import {watchStockSlideshow, unwatchStockSlideshow} from '../lib/wallpaperSlides.js';
+import {loadSlideshow, nextChange, slideAt, watchStockSlideshow, unwatchStockSlideshow} from '../lib/wallpaperSlides.js';
 
 import {coverDimensions} from '../lib/widgets/imageSizing.js';
 import {pixbufFromImage} from '../lib/widgets/imagePixbuf.js';
@@ -185,7 +185,7 @@ const dependencies = {
     global: {stage: {}, display: {get_monitor_scale() { return 1; }}},
     LOCK_SIGMA: 30, DESKS_SIGMA: 17.8205, REDUCTION: 4, MAX_ENTRIES: 16, MAX_BYTES: 64 * 1024 * 1024,
     loadWallpaper: () => new Promise(resolve => (completeDecode = resolve)),
-    wallpaperSize: () => Promise.resolve(null), wallpaperIdentity: fileIdentity, resolveWallpaper, wallpaperSlideTimeout,
+    wallpaperSize: () => Promise.resolve(null), wallpaperIdentity: fileIdentity, resolveWallpaperBlend: null, wallpaperSlideTimeout,
     watchStockSlideshow, unwatchStockSlideshow,
     decodeImage: () => { throw new Error('Unexpected direct greeter decode'); }, pixbufFromImage,
     prepare() { draws++; return {}; }, snippets: new Map(), filterTemplates: new Map(),
@@ -409,10 +409,30 @@ await tick();
 assert(draws === 2 && !!next.entry.texture, 'reenable must prepare normally after canceled old work');
 cache.disable();
 
-// Run the real consumer refresh/release code too. Paint methods are not invoked here.
 const effectSource = module.slice(module.indexOf('const WallpaperBlurEffect'), module.indexOf('export function addWallpaperBlur'));
-const Effect = new Function('GObject', 'Clutter', 'wallpaperBlur', 'LOCK_SIGMA', `${effectSource}\nreturn WallpaperBlurEffect;`)(
-    {registerClass: klass => klass}, {Effect: class { get_actor() { return {queue_redraw() {}}; } }}, cache, 30);
+const effectDependencies = {
+    GObject: {registerClass: klass => klass},
+    Clutter: {
+        Effect: class {
+            redraws = 0;
+            get_actor() {
+                const size = () => [1920, 1080];
+                return {queue_redraw: () => this.redraws++, get_size: size, get_transformed_size: size,
+                    get_transformed_position: () => [0, 0], get_paint_opacity: () => 255};
+            }
+        },
+        ActorBox: class {},
+        ActorNode: class {},
+        PipelineNode: {new: pipeline => ({pipeline, add_texture_rectangle() {}})},
+    },
+    Cogl: {Color: class { init_from_4f(_r, _g, _b, alpha) { this.alpha = alpha; } }},
+    St: {Corner: {TOPLEFT: 0, TOPRIGHT: 1, BOTTOMRIGHT: 2, BOTTOMLEFT: 3}},
+    texturePipeline: texture => ({texture, get_uniform_location: name => name, set_uniform_float() {}, add_snippet() {},
+        set_color(color) { this.alpha = color.alpha; }}),
+    sharedSnippet: () => ({}), MASK_SOURCE: '', MASK_DECLARATIONS: '', wallpaperBlur: cache, LOCK_SIGMA: 30,
+};
+const loadEffect = new Function(...Object.keys(effectDependencies), `${effectSource}\nreturn WallpaperBlurEffect;`);
+const Effect = loadEffect(...Object.values(effectDependencies));
 cache.enable();
 cache.describe = async () => solid;
 const effect = new Effect();
@@ -497,24 +517,159 @@ try {
         '<year>%Y</year><month>%m</month><day>%d</day><hour>%H</hour><minute>%M</minute><second>%S</second>'
     )}</starttime>
     <static><duration>20</duration><file>${image.get_path()}</file></static>
-    <transition><duration>120</duration><from>${image.get_path()}</from><to>${dark.get_path()}</to></transition>
+    <transition><duration>3600</duration><from>${image.get_path()}</from><to>${dark.get_path()}</to></transition>
     <static><duration>60</duration><file>${dark.get_path()}</file></static>
+    <transition><duration>20</duration><from>${dark.get_path()}</from><to>${dark.get_path()}</to></transition>
+    <transition><duration>60</duration><from>${dark.get_path()}</from><to>${image.get_path()}</to></transition>
+    <static><duration>60</duration><file>${image.get_path()}</file></static>
     </background>`);
-    const slideCache = new Cache();
+    assert((await resolveWallpaper(slideshow)).equal(dark), 'the single-image resolver uses the fade target');
+
+    const show = await loadSlideshow(slideshow);
+    let now = show.start + 20 + 900;
+    let identityDelay = 30;
+    let lastTimer = 0;
+    const timers = new Map();
+    const slideGLib = Object.create(GLib);
+    slideGLib.get_real_time = () => Math.round(now * 1000000);
+    slideGLib.timeout_add = slideGLib.timeout_add_seconds = (_priority, delay, callback) => {
+        timers.set(--lastTimer, {delay, callback});
+        return lastTimer;
+    };
+    slideGLib.source_remove = id => id < 0 ? timers.delete(id) : GLib.source_remove(id);
+    const helpers = wallpaperSource.slice(wallpaperSource.indexOf('export async function resolveWallpaperBlend('),
+        wallpaperSource.indexOf('// Include mtime')).replaceAll('export ', '');
+    const resolvers = new Function('Gio', 'GLib', 'loadSlideshow', 'slideAt', 'nextChange',
+        `${helpers}\nreturn {resolveWallpaperBlend, wallpaperSlideTimeout};`)(Gio, slideGLib, loadSlideshow, slideAt, nextChange);
+    const SlideCache = loadCache(...Object.values({...dependencies, ...resolvers, GLib: slideGLib,
+        wallpaperIdentity: async (file, cancellable) => {
+            const identity = await fileIdentity(file, cancellable);
+            now += identityDelay;
+            return identity;
+        },
+        loadWallpaper: async () => ({}), prepare: (_entry, {file}) => file.get_uri()}));
+    const slideCache = new SlideCache();
+    const SlideEffect = loadEffect(...Object.values({...effectDependencies, wallpaperBlur: slideCache}));
+    const blur = new SlideEffect();
+    const otherMonitor = {x: 1920, y: 0, width: 1280, height: 720};
+    layout.monitors.push(otherMonitor);
     slideCache.enable();
     try {
         slideCache._settings.get_string = key => ({'picture-options': 'zoom', 'picture-uri': slideshow.get_uri()})[key] ?? '';
-        const watched = [];
-        slideCache._watch = file => watched.push(file.get_uri());
-        const client = consumer(slideCache);
+        const watched = new Set();
+        slideCache._watch = file => watched.add(file.get_uri());
+        slideCache._clients.add(blur);
+        const sampledProgress = slideAt(show, now).progress;
+        blur.refresh();
+        assert(await blur.whenSourceReady(null) && blur.sourceReady(null), 'both device layers report ready');
+        identityDelay = 0;
         const description = await slideCache.describe();
-        assert(description.file.equal(dark) && watched.join() === [slideshow.get_uri(), dark.get_uri()].join() &&
-            slideCache._slideSource, 'the blur freezes on the fade target, watches its identity and arms one timeout');
-        slideCache.removeClient(client);
-        assert(!slideCache._slideSource, 'detaching the last blur consumer disarms the slideshow timeout');
+        const progress = () => blur._device.progress;
+        const matchesSlide = () => Math.abs(progress() - slideAt(show, now).progress) < 1e-8;
+        assert(progress() > sampledProgress && matchesSlide(),
+            'arming the step timer refreshes progress after the identity queries');
+        assert(description.file.equal(dark) && description.from.equal(image) &&
+            watched.size === 3 && [slideshow, image, dark].every(file => watched.has(file.get_uri())) &&
+            slideCache.stats.entries === 4 && slideCache.stats.preparations === 4 && timers.size === 2,
+        'a transition watches both files and prepares two entries per monitor');
+        const step = () => {
+            const id = slideCache._stepSource;
+            const result = timers.get(id).callback();
+            if (result === GLib.SOURCE_REMOVE)
+                timers.delete(id);
+            return result;
+        };
+        const delay = timers.get(slideCache._stepSource).delay;
+        assert(Math.abs(delay / 1000 - 56.47) < 0.002, 'a 3600 s fade uses a 56.47 s step');
+        const beforeStep = slideCache.stats;
+        const redraws = blur.redraws;
+        now += delay / 1000;
+        assert(step() === GLib.SOURCE_CONTINUE && matchesSlide() && blur.redraws === redraws + 1 &&
+            slideCache.stats.preparations === beforeStep.preparations && slideCache.stats.invalidations === beforeStep.invalidations,
+        'a step updates the progress and queues a redraw without invalidating the cache');
+
+        now = description.transitionEnd - description.transitionDuration / 2;
+        assert(step() === GLib.SOURCE_CONTINUE && progress() === 0.5, 'the midpoint uses half progress');
+        const layers = () => {
+            const samples = [];
+            blur.vfunc_paint_node({add_child({pipeline}) {
+                if (pipeline)
+                    samples.push([pipeline.texture, pipeline.alpha]);
+            }});
+            return samples;
+        };
+        const assertLayers = (expected, message) => assert(JSON.stringify(layers()) === JSON.stringify(expected), message);
+        assertLayers([[image.get_uri(), 1], [dark.get_uri(), 0.5]], 'the target draws over the opaque device base');
+        const cover = userSource;
+        assert(await blur.setSources(null, cover), 'the user source is ready for the client fade');
+        blur.mix = 0.5;
+        assertLayers([[image.get_uri(), 1], [dark.get_uri(), progress()], [cover.file.get_uri(), 0.5]],
+            'the incoming user layer draws over both device layers');
+        assert(await blur.setSources(cover, null, [null]), 'the device pair is ready for the client fade');
+        blur.mix = 0.5;
+        assertLayers([[cover.file.get_uri(), 1], [image.get_uri(), 1 / 3], [dark.get_uri(), 1 / 4]],
+            'the incoming device layers use premultiplied over at half opacity and half progress');
+        const [, [, fromAlpha], [, toAlpha]] = layers();
+        assert(fromAlpha * (1 - toAlpha) + toAlpha === 0.5, 'the incoming device layers cover half the background');
+        await blur.setSources(null);
+
+        const entries = blur._samples.map(({entry}) => entry);
+        const beforeEdit = slideCache.stats.preparations;
+        GLib.file_set_contents(image.get_path(), 'P3\n1 1\n255\n200 120 40\n');
+        slideCache.invalidate();
+        assert(timers.size === 0, 'invalidation disarms both timers before refreshing');
+        await tick();
+        assert(await blur.whenSourceReady(null) && slideCache.stats.preparations === beforeEdit + 2 &&
+            blur._samples.every(({entry, overlay}, i) => overlay === (entry === entries[i])),
+        'changing the from file replaces only its two monitor entries');
+        const target = blur._samples.filter(({overlay}) => overlay).map(({entry}) => entry);
+        const beforeEnd = slideCache.stats.preparations;
+        now = blur._device.transitionEnd;
+        assert(step() === GLib.SOURCE_REMOVE && !slideCache._stepSource, 'the step at the end drops the step timer');
+        await tick();
+        assert(await blur.whenSourceReady(null) && slideCache.stats.entries === 2 && slideCache._slideSource &&
+            blur._samples.every(({entry, overlay}, i) => !overlay && entry === target[i]) &&
+            slideCache.stats.preparations === beforeEnd && !slideCache._stepSource,
+        'the static slide retains one texture per monitor and only the boundary timer');
+
+        now += 70;
+        slideCache.invalidate();
+        await tick();
+        assert(await blur.whenSourceReady(null) && !blur._device.from && slideCache.stats.entries === 2 &&
+            !slideCache._stepSource, 'same-file transition pieces use the single-image path');
+
+        now += 20;
+        slideCache._settings.emit('changed');
+        assert(timers.size === 0, 'settings changes remove active slideshow sources');
+        await tick();
+        assert(await blur.whenSourceReady(null) && timers.get(slideCache._stepSource).delay === 1000,
+            'a 60 s fade uses the one-second minimum');
+        slideGLib.source_remove(slideCache._slideSource);
+        slideCache._slideSource = 0;
+        loginManager.emit('prepare-for-sleep', false);
+        assert(!slideCache._stepSource && slideCache._idle, 'resume re-samples when only the step timer is armed');
+        await tick();
+        assert(await blur.whenSourceReady(null) && timers.size === 2, 'resume re-arms both timers during a fade');
+
+        blur.release();
+        slideCache.removeClient(blur);
+        assert(timers.size === 0, 'detaching the last client disarms both slideshow timers');
+        await tick();
+        slideCache._clients.add(blur);
+        blur.refresh();
+        assert(await blur.whenSourceReady(null) && timers.size === 2, 'the timers re-arm when a client returns');
+
+        const ended = blur._device;
+        now = ended.transitionEnd;
+        slideCache._clearSlideSources();
+        slideCache._startTransition(ended);
+        assert(slideCache._idle && timers.size === 0, 'a fade that ends before arming invalidates without scheduling a step');
     } finally {
         slideCache.disable();
+        layout.monitors.pop();
     }
+    assert(timers.size === 0 && slideCache.stats.sources === 0 && slideCache.stats.entries === 0,
+        'disable removes every source and entry while blending');
 } finally {
     clearWallpaperCache();
     for (const file of [image, dark, slideshow]) {
@@ -524,4 +679,4 @@ try {
     directory.delete(null);
 }
 assert(loginManager.owners.size === 0, 'disable disconnects the login manager');
-print('Wallpaper blur: resume, sharing, last unref, cancellation, bounds, invalidation, reenable and file identity PASS');
+print('Wallpaper blur: sharing, cancellation, bounds, invalidation, file identity and slideshow crossfades PASS');

@@ -45,8 +45,9 @@ const installed = runningBuild || 'a'.repeat(40);
 const target = 'b'.repeat(40);
 const write = (path, value) => GLib.file_set_contents(path, JSON.stringify(value));
 const state = (phase, more = {}) => write(`${stateDirectory}/state.json`, {schema: 1, phase,
-    channel: 'dev', installed, target, changes: ['A <raw> subject'], logTail: ['Last line'], ...more});
+    channel: 'stable', installed, target, changes: ['A <raw> subject'], logTail: ['Last line'], ...more});
 write(`${working}/build-info.json`, {commit: installed});
+settings.set_string('update-channel', 'dev');
 state('idle');
 const updates = new UpdatesPreferences(working, settings, {'version-name': '1.0 Beta'});
 const publisher = new PublishPreferences(working, settings);
@@ -75,18 +76,18 @@ try {
     auto.active = false;
     assert(!settings.get_boolean('update-auto-check'), 'R1 auto-check setting binds both ways');
     let channel = updateRow('update-channel');
-    assert(channel.model.get_n_items() === 2, 'R1 hides Branch without Developer mode');
+    assert(channel.model.get_n_items() === 1 && channel.selected === 0, 'R1 selects Stable for a legacy Dev setting');
+    assert(settings.get_string('update-channel') === 'dev', 'R1 preserves the stored Dev setting');
     settings.set_boolean(DEVELOPER_MODE_KEY, true);
     channel = updateRow('update-channel');
-    assert(channel.model.get_n_items() === 3, 'R1 exposes Branch in Developer mode');
-    channel.selected = 2;
+    assert(channel.model.get_n_items() === 2, 'R1 exposes Branch in Developer mode');
+    channel.selected = 1;
     const branch = updateRow('update-branch');
     branch.text = 'topic/test-updates';
     branch.emit('entry-activated');
     await waitFor(() => settings.get_string('update-channel') === 'branch', 'Branch did not apply');
     assert(settings.get_string('update-branch') === 'topic/test-updates', 'branch is saved after Git validation');
-    settings.set_string('update-channel', 'dev');
-    state('idle', {error: 'github-auth'});
+    state('idle', {channel: 'branch', error: 'github-auth'});
     await waitFor(() => updateRow('github-auth'), 'R6 auth banner');
     state('available');
     await waitFor(() => title() === 'Update available' && updateRow('changes'), 'R2 available and changes');
@@ -121,7 +122,7 @@ try {
         return output.trim();
     };
     await git('init', '--bare', remote);
-    await git('init', '-b', 'stable', checkout);
+    await git('init', '-b', 'master', checkout);
     const localGit = (...args) => git('-C', checkout, ...args);
     await localGit('remote', 'add', 'origin', remote);
     GLib.mkdir_with_parents(`${checkout}/tools`, 0o700);
@@ -129,7 +130,7 @@ try {
     script.copy(Gio.File.new_for_path(`${checkout}/tools/publish-dev.sh`), Gio.FileCopyFlags.NONE, null, null);
     await localGit('add', 'tools/publish-dev.sh');
     await localGit('commit', '-m', 'First');
-    await localGit('push', 'origin', 'HEAD:refs/heads/stable');
+    await localGit('push', 'origin', 'HEAD:refs/heads/master');
     const old = await localGit('rev-parse', 'HEAD');
     await localGit('commit', '--allow-empty', '-m', 'Second');
     settings.set_boolean(DEVELOPER_MODE_KEY, false);
@@ -141,6 +142,13 @@ try {
         !publisher.rows[2].activatable_widget.sensitive, 'S1 refuses a checkout with the wrong origin');
     settings.set_boolean(DEVELOPER_MODE_KEY, false);
     GLib.setenv('PUBLISH_DEV_TEST_REMOTE', remote, true);
+    await localGit('switch', '-c', 'stable');
+    settings.set_boolean(DEVELOPER_MODE_KEY, true);
+    await publisher.ready;
+    assert(publisher.rows[2]?.subtitle === 'Stable is released to the public repository with tools/release-stable.sh.' &&
+        !publisher.rows[2].activatable_widget.sensitive, 'S1 blocks Dev publishing on stable');
+    settings.set_boolean(DEVELOPER_MODE_KEY, false);
+    await localGit('switch', 'master');
     settings.set_boolean(DEVELOPER_MODE_KEY, true);
     await publisher.ready;
     assert(publisher.group.visible && publisher.rows[2]?.subtitle === '1 commit', 'S1 shows the checkout and its change');
@@ -152,7 +160,7 @@ try {
         'S3 shows the published commit and offers a ten-second Undo');
     toast.emit('button-clicked');
     await waitFor(() => publisher.toast?.title === 'Publish undone', 'undo did not complete');
-    assert(await git('--git-dir', remote, 'rev-parse', 'refs/heads/stable') === old, 'undo restores the previous remote commit');
+    assert(await git('--git-dir', remote, 'rev-parse', 'refs/heads/master') === old, 'undo restores the previous remote commit');
     print('updater preferences: receive and publish flows passed');
 } finally {
     window.close();

@@ -31,6 +31,7 @@ import {coverRangeCrop, imageByteLimit, orientationSwapsAxes, sampleDimensions} 
 import {writeArtFixture, writeMediaArtFixtures} from './probe/probe-ext/mediaArtFixture.js';
 import {singleLineText} from '../lib/widgets/text.js';
 const {motionTime} = globalThis;
+const noteStores = Gio.File.new_for_path(GLib.dir_make_tmp('andromeda-widget-note-stores-XXXXXX'));
 const registryStub = {definitions: [], users: [], connectObject(name, callback, owner) { this.users.push({name, callback, owner}); },
     disconnectObject(owner) { this.users = this.users.filter(user => user.owner !== owner); },
     emit(name) { for (const user of this.users.filter(user => user.name === name)) user.callback(); },
@@ -1579,7 +1580,7 @@ assert(reduced.destroyed && feature.added.at(-1).kind === 'note', 'reduced motio
     quick.destroy();
     desktop.destroy();
     assert(!observers.size && !stage.signals.length, 'shared editors disconnect store and stage observers on destruction');
-    const actual = new DesktopStore(Gio.File.new_for_path('/tmp/andromeda-actor-notes-unused.json'));
+    const actual = new DesktopStore(noteStores.get_child('actor-notes.json'));
     const item = {type: 'widget', kind: 'note', config: {text: 'aaa'}};
     actual.items.push(item); actual.changed();
     const revision = actual._revision;
@@ -1645,7 +1646,7 @@ assert(reduced.destroyed && feature.added.at(-1).kind === 'note', 'reduced motio
         const rowHeight = length('andromeda-widget-checklist-row', 'min-height');
         const textX = length('andromeda-widget-checklist-item', 'width') + length('andromeda-widget-checklist-row', 'spacing');
         const expands = actor => actor.y_expand ?? actor.children.some(expands);
-        const store = new DesktopStore(Gio.File.new_for_path('/tmp/andromeda-packed-checklist-unused.json'));
+        const store = new DesktopStore(noteStores.get_child('packed-checklist.json'));
         store._save = () => {};
         for (const count of [1, 2, 8]) {
             const note = store.createNote(true);
@@ -1692,7 +1693,7 @@ assert(reduced.destroyed && feature.added.at(-1).kind === 'note', 'reduced motio
         }
         store.flush();
     }
-    const lists = new DesktopStore(Gio.File.new_for_path('/tmp/andromeda-checklist-actor-unused.json'));
+    const lists = new DesktopStore(noteStores.get_child('checklist-actor.json'));
     const list = lists.createNote(true);
     const listItem = {type: 'widget', kind: 'note', config: {noteId: list.id}};
     lists.items.push(listItem); lists.changed();
@@ -1813,7 +1814,7 @@ assert(reduced.destroyed && feature.added.at(-1).kind === 'note', 'reduced motio
             open() { this.opened = true; }
             close() { this.destroy(); }
         }
-        const store = new DesktopStore(Gio.File.new_for_path('/tmp/andromeda-rev20-notes-unused.json'));
+        const store = new DesktopStore(noteStores.get_child('rev20-notes.json'));
         const host = {_actors: new Map(), pending: null, addWidget(definition, config, _origin, _cell, _drag, editing) {
             const item = {type: 'widget', kind: definition.kind, config};
             store.items.push(item); store.changed();
@@ -3439,7 +3440,7 @@ for (const file of root.resolve_relative_path('icons/weather').enumerate_childre
         Gio, GLib, {StateType: {HORIZONTAL: 0}}, Pango, {sessionMode: new Signals(), getStyleVariant: () => 'light', layoutManager: {primaryMonitor: {width: 2560, height: 1600}}},
         {ModalDialog: Dialog}, Body, followInk, fadeNoteScroll, {stage: titleStage}, noteSurface, noteAttributes,
         notesFormatting.checklistItemState, notesFormatting.checklistPatch, () => host, () => ({kind: 'note'}));
-    const store = new DesktopStore(Gio.File.new_for_path('/tmp/andromeda-notes-view-not-written.json'));
+    const store = new DesktopStore(noteStores.get_child('notes-view.json'));
     const note = store.createNote(true);
     const noteTitle = 'A\r\n list';
     store.updateNote(note.id, {title: noteTitle, text: 'First\nSecond'});
@@ -6511,4 +6512,5 @@ output.write_all(pixels, null);`, null, false, Gio.FileCreateFlags.NONE, null);
     }
 }
 
+await deleteTree(noteStores, null);
 print(`widgets: ${checks} checks passed`);

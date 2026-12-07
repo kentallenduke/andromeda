@@ -12,10 +12,11 @@ from .column_controls import ColumnControls
 from .device import computer_symbolic_icon, hostname_property, read_hostname
 from .item_menu import StockMenuPlacement
 from .loader import loader
-from .path_bar import COMPUTER_URI, apps_icon, PathBarCustomization, at_computer
+from .path_bar import COMPUTER_URI, apps_icon, PathBarCustomization, at_computer, swoop_share_icon
+from .quick_share import prepare_swoop_share_folder, swoop_share_folder
 from .sentinel import CrashSentinel
-from .settings import ENABLED_KEY
-from .sidebar import APPS_TOGGLE_URI, HIDDEN_KEY, SidebarCustomization, location_hidden
+from .settings import ENABLED_KEY, QUICK_SHARE_ENABLED_KEY
+from .sidebar import APPS_TOGGLE_URI, HIDDEN_KEY, SWOOP_SHARE_TOGGLE_URI, SidebarCustomization, location_hidden
 
 ON_LAUNCH_KEY = 'files-computer-on-launch'
 PAGE_NAME = 'andromeda-computer'
@@ -239,7 +240,7 @@ class _WindowPatch:
         self._signals = _Signals()
         self._signals.connect(window, 'destroy', self._destroyed)
         self._model = self._tabs = self._toolbar = self._split = None
-        self._sidebar = self._row = self._apps_row = None
+        self._sidebar = self._row = self._apps_row = self._swoop_share_row = None
         self._computer_image = self._path_bar = None
         self._sidebar_customization = None
         self._column_controls = None
@@ -435,22 +436,46 @@ class _WindowPatch:
             APPS_TOGGLE_URI, self.owner.settings.get(HIDDEN_KEY, []))
         if show and self._apps_row is None:
             self._apps_row = self._sidebar_row('Apps', Gtk.Image.new_from_gicon(apps_icon()))
-            self._sidebar.append(self._apps_row)
+            self._sidebar.insert(self._apps_row, 1)
         elif not show and self._apps_row is not None:
             self._sidebar.remove(self._apps_row)
             self._apps_row = None
+
+    def _sync_swoop_share_row(self):
+        settings = self.owner.settings
+        show = settings.get(QUICK_SHARE_ENABLED_KEY, False) and not location_hidden(
+            SWOOP_SHARE_TOGGLE_URI, settings.get(HIDDEN_KEY, []))
+        if show and self._swoop_share_row is None:
+            self._swoop_share_row = self._sidebar_row('Swoop Share', Gtk.Image.new_from_gicon(swoop_share_icon()))
+            self._sidebar.append(self._swoop_share_row)
+        elif not show and self._swoop_share_row is not None:
+            self._sidebar.remove(self._swoop_share_row)
+            self._swoop_share_row = None
+
+    def _sync_sidebar_selection(self, location):
+        if at_computer(location):
+            self._sidebar.select_row(self._row)
+        elif self._apps_row is not None and is_apps_location(location, self.owner.apps_file):
+            self._sidebar.select_row(self._apps_row)
+        elif self._swoop_share_row is not None and location is not None and location.equal(swoop_share_folder()):
+            self._sidebar.select_row(self._swoop_share_row)
+        else:
+            self._sidebar.unselect_all()
 
     @guarded
     def _sidebar_activated(self, _list, row):
         if not self.has_page():
             return
+        selected = self._selected_slot()
         if row == self._row:
             uri = COMPUTER_URI
         elif row == self._apps_row and self.owner.apps_file is not None:
             uri = self.owner.apps_file.get_uri()
+        elif row == self._swoop_share_row:
+            uri = prepare_swoop_share_folder().get_uri()
         else:
             return
-        _open(self._selected_slot(), uri)
+        _open(selected, uri)
         split = self._split()
         if split is not None and split.get_collapsed():
             split.set_show_sidebar(False)
@@ -513,16 +538,11 @@ class _WindowPatch:
             attached = state is not None and state.attached
             if self._sidebar is not None:
                 self._sync_apps_row()
-                location = selected.get_property(ui.LOCATION) if attached else None
-                self._row.set_sensitive(attached)
-                if self._apps_row is not None:
-                    self._apps_row.set_sensitive(attached)
-                if at_computer(location):
-                    self._sidebar.select_row(self._row)
-                elif self._apps_row is not None and is_apps_location(location, self.owner.apps_file):
-                    self._sidebar.select_row(self._apps_row)
-                else:
-                    self._sidebar.unselect_all()
+                self._sync_swoop_share_row()
+                for row in (self._row, self._apps_row, self._swoop_share_row):
+                    if row is not None:
+                        row.set_sensitive(attached)
+                self._sync_sidebar_selection(selected.get_property(ui.LOCATION) if attached else None)
             if self._computer_image is not None and self._computer_image.get_gicon() != self.owner.computer_icon:
                 self._computer_image.set_from_gicon(self.owner.computer_icon)
             if self._path_bar is not None:
@@ -564,7 +584,7 @@ class _WindowPatch:
             toolbar = self._toolbar()
             if toolbar is not None and self._sidebar.get_parent() is not None:
                 toolbar.remove(self._sidebar)
-        self._sidebar = self._row = self._apps_row = self._computer_image = None
+        self._sidebar = self._row = self._apps_row = self._swoop_share_row = self._computer_image = None
         self.window = self._tabs = self._model = self._toolbar = self._split = None
 
 
@@ -604,7 +624,8 @@ class Embedding:
                                    settings.connect_changed(columns.ENABLED_KEY, self._columns_enabled_changed)]
         self._settings_handlers.extend(settings.connect_changed(key, self._queue_windows)
                                        for key in (columns.ACTIVE_KEY, columns.PREVIEW_KEY,
-                                                   columns.PREVIEW_WIDTH_KEY, columns.AUTO_FIT_KEY, HIDDEN_KEY))
+                                                   columns.PREVIEW_WIDTH_KEY, columns.AUTO_FIT_KEY, HIDDEN_KEY,
+                                                   QUICK_SHARE_ENABLED_KEY))
         self._add_existing(app)
 
     def _prepare_apps(self):

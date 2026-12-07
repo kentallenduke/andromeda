@@ -8,7 +8,7 @@ function assert(condition, message) {
 const running = 'e'.repeat(40);
 const target = 'e34283c' + '0'.repeat(33);
 const state = {phase: 'available', percent: 0, target, installed: running, changes: ['Smooth wheel scrolling'],
-    moreChanges: 6, ancestor: true, channel: 'dev', step: null, error: null, checked: '2026-11-29T10:00:00Z',
+    moreChanges: 6, ancestor: true, channel: 'stable', step: null, error: null, checked: '2026-11-29T10:00:00Z',
     targetDate: '2026-11-29T08:00:00Z', logTail: [], buildDuration: null, failedAt: null};
 const settings = {versionName: '1.0 Beta', now: Date.parse('2026-11-29T10:05:00Z'), logPath: '/state/update.log'};
 const chip = (overrides = {}, options = {}, build = running) => updateChipView({...state, ...overrides}, running, build, options);
@@ -101,12 +101,13 @@ assert(!chip({...failed, checked: '2026-11-29T10:06:00Z', checkError: 'github-au
 assert(chip({...failed, failedAt: '2026-11-29T10:07:00Z'}, dismissed).chip.visible,
     'Another failure for the same target gets a chip');
 assert(about({phase: 'idle'}, {checking: true})[0].busy, 'Check Now can show a spinner');
-assert(about({phase: 'idle'})[0].subtitle === '1.0 Beta · Dev · checked 5 minutes ago', 'R1 checked time');
-assert(about({phase: 'idle'})[1].options.length === 2, 'R1 hides Branch without developer mode');
-assert(about({phase: 'idle'}, {channel: 'branch', branch: 'next', developerMode: true})[2].value === 'next',
-    'R1 exposes developer branch entry');
-assert(about()[0].subtitle === '7 changes · Dev · published 2 hours ago' && about()[1].more === 'and 6 more' &&
-    about()[1].monospace.endsWith(' · Dev channel'), 'R2 publication time and folded list');
+assert(about({phase: 'idle'})[0].subtitle === '1.0 Beta · Stable · checked 5 minutes ago', 'R1 checked time');
+assert(about({phase: 'idle'})[1].options.map(({label}) => label).join('|') === 'Stable', 'R1 offers only Stable');
+const developerRows = about({phase: 'idle'}, {channel: 'branch', branch: 'next', developerMode: true});
+assert(developerRows[1].options.map(({label}) => label).join('|') === 'Stable|Branch…' && developerRows[2].value === 'next',
+    'R1 exposes the Branch option and entry in Developer mode');
+assert(about()[0].subtitle === '7 changes · Stable · published 2 hours ago' && about()[1].more === 'and 6 more' &&
+    about()[1].monospace.endsWith(' · Stable channel'), 'R2 publication time and folded list');
 const ready = about({phase: 'ready-to-install'});
 assert(ready[0].subtitle === about()[0].subtitle && ready[0].actions[0].id === 'install' && ready[1].id === 'changes',
     'Ready to install preserves the R2 publication and change details');
@@ -140,12 +141,14 @@ assert(about({phase: 'failed', step: 'download'})[0].title === 'The download fai
     about({phase: 'failed', step: 'install'}).at(-1).value === settings.logPath, 'R5 step copy and full log path');
 assert(about({phase: 'failed', step: 'install', error: 'install-mismatch'})[0].subtitle ===
     "The installed version doesn't match the update.", 'R5 describes a build-info mismatch');
-assert(about({...failed, checkError: 'github-auth'})[0].id === 'github-auth', 'Failed jobs retain the latest auth warning');
-assert(about({phase: 'idle', channel: 'stable', error: 'github-auth'}, {channel: 'dev'})[0].value === 'gh auth login',
-    'R6 follows the selected channel if the worker left a previous channel in state');
-assert(about({phase: 'idle', error: 'github-auth'}, {channel: 'branch'})[0].title ===
-    'Dev needs this PC signed in to GitHub.', 'Branch uses the Dev repository sign-in instructions');
-assert(about({phase: 'idle', error: 'github-auth'}, {channel: 'stable'})[0].id === 'update-status', 'No auth row for Stable');
+assert(about({...failed, channel: 'branch', checkError: 'github-auth'})[0].id === 'github-auth',
+    'Failed Branch jobs retain the latest auth warning');
+const auth = about({phase: 'idle', error: 'github-auth'}, {channel: 'branch'})[0];
+assert(auth.title === 'Branch needs this PC signed in to GitHub.' &&
+    auth.subtitle === 'Run gh auth login in a terminal, then Check Now.' && auth.value === 'gh auth login',
+    'R6 follows the selected Branch channel and offers the sign-in instructions');
+assert(about({phase: 'idle', channel: 'branch', error: 'github-auth'}, {channel: 'stable'})[0].id === 'update-status',
+    'R6 stays hidden when Stable is selected');
 for (const reason of ['checkout', 'atomic', 'installer'])
     assert(about({}, {reason}).length === 1 && about({}, {reason})[0].id === 'updates-unavailable', `Gate row for ${reason}`);
 print('Update view checks passed');

@@ -47,13 +47,48 @@ pub(super) struct Destination {
 
 impl Destination {
     pub fn new(home: Home, inbox: Inbox) -> Self {
+        let config = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| home.path().join(".config"));
         Self {
-            path: home.resolved_path(directory(home.path())),
+            path: home.resolved_path(directory(home.path(), &config)),
             home: Some(home),
             inbox: Some(inbox),
             #[cfg(test)]
             mkdir_error: None,
         }
+    }
+
+    pub fn ensure_directory(&self) {
+        if let Err(error) = self.open_directory() {
+            tracing::warn!(%error, "could not create the Swoop Share folder");
+        }
+    }
+
+    fn open_directory(&self) -> Result<File> {
+        let (mut dir, relative) = Home::walk_start(self.home.as_ref(), &self.path)?;
+        for component in relative.components() {
+            let Component::Normal(name) = component else {
+                return Err("invalid download directory".into());
+            };
+            dir = match open_directory(&dir, name) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    #[cfg(test)]
+                    if let Some(errno) = self.mkdir_error {
+                        return Err(io::Error::from_raw_os_error(errno).into());
+                    }
+                    match mkdir(&dir, name) {
+                        Ok(()) => {}
+                        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                        Err(error) => return Err(error.into()),
+                    }
+                    open_directory(&dir, name)?
+                }
+                result => result?,
+            };
+        }
+        Ok(dir)
     }
 
     pub fn record_received(&self, paths: &[String], from: &str) {
@@ -370,17 +405,13 @@ impl Worker {
     }
 }
 
-fn directory(home: &Path) -> PathBuf {
-    let config = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| home.join(".config"));
-    if let Ok(text) = fs::read_to_string(config.join("user-dirs.dirs")) {
-        if let Some(path) = configured_directory(home, &text) {
-            return path;
-        }
-    }
-    home.join("Downloads")
+fn directory(home: &Path, config: &Path) -> PathBuf {
+    fs::read_to_string(config.join("user-dirs.dirs"))
+        .ok()
+        .and_then(|text| configured_directory(home, &text))
+        .filter(|path| path != home)
+        .unwrap_or_else(|| home.join("Downloads"))
+        .join("Swoop Share")
 }
 fn configured_directory(home: &Path, text: &str) -> Option<PathBuf> {
     for line in text.lines().take(1024) {
@@ -633,31 +664,9 @@ impl Download {
         {
             return Err("invalid transfer id".into());
         }
-        let path = &destination.path;
-        let (mut dir, relative) = Home::walk_start(destination.home.as_ref(), path)?;
-        for component in relative.components() {
-            let Component::Normal(name) = component else {
-                return Err("invalid download directory".into());
-            };
-            dir = match open_directory(&dir, name) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    #[cfg(test)]
-                    if let Some(errno) = destination.mkdir_error {
-                        return Err(io::Error::from_raw_os_error(errno).into());
-                    }
-                    match mkdir(&dir, name) {
-                        Ok(()) => {}
-                        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                        Err(error) => return Err(error.into()),
-                    }
-                    open_directory(&dir, name)?
-                }
-                result => result?,
-            };
-        }
         Ok(Self {
-            dir,
-            path: path.clone(),
+            dir: destination.open_directory()?,
+            path: destination.path.clone(),
             files: Vec::new(),
             reserved: HashSet::new(),
             folders: Folder::default(),
@@ -727,7 +736,7 @@ impl Download {
                 (count <= MAX_RECEIVED_FOLDERS && fits_path(&path)).then_some((components, count))
             });
         if parent.is_none() && parent_folder.is_some() {
-            tracing::warn!("invalid Quick Share parent folder; saving file in Downloads");
+            tracing::warn!("invalid Quick Share parent folder; saving file in Swoop Share");
         }
         let nested = parent.is_some();
         let (name, temporary) = if let Some((components, count)) = parent {
@@ -880,7 +889,7 @@ impl Download {
             .iter_mut()
             .filter(|part| part.published.is_none())
         {
-            tracing::warn!("invalid Quick Share parent folder; saving file in Downloads");
+            tracing::warn!("invalid Quick Share parent folder; saving file in Swoop Share");
             part.nested = false;
             part.name = Self::reserve(&self.dir, &mut self.reserved, &part.base)?;
             Self::publish_flat(&self.dir, &self.path, &mut self.reserved, part)?;
@@ -952,6 +961,55 @@ mod tests {
         }
     }
     #[test]
+    fn swoop_share_uses_default_or_configured_downloads() {
+        let f = Fixture::new();
+        let config = f.0.join(".config");
+        assert_eq!(directory(&f.0, &config), f.0.join("Downloads/Swoop Share"));
+        fs::create_dir(&config).unwrap();
+        let user_dirs = config.join("user-dirs.dirs");
+        fs::write(&user_dirs, "XDG_DOWNLOAD_DIR=\"$HOME/My Downloads\"\n").unwrap();
+        assert_eq!(
+            directory(&f.0, &config),
+            f.0.join("My Downloads/Swoop Share")
+        );
+        fs::write(&user_dirs, "XDG_DOWNLOAD_DIR=\"$HOME/\"\n").unwrap();
+        assert_eq!(directory(&f.0, &config), f.0.join("Downloads/Swoop Share"));
+    }
+    #[test]
+    fn swoop_share_is_created_at_startup_and_recreated_for_transfers() {
+        let f = Fixture::new();
+        let path = directory(&f.0, &f.0.join(".config"));
+        let destination = Destination {
+            path: path.clone(),
+            home: Some(Home::open(f.0.clone()).unwrap()),
+            inbox: None,
+            mkdir_error: None,
+        };
+        destination.ensure_directory();
+        assert!(path.is_dir());
+        let downloads = path.parent().unwrap();
+        fs::write(downloads.join("old.txt"), "previous transfer").unwrap();
+
+        for removed in [&*path, downloads] {
+            fs::remove_dir_all(removed).unwrap();
+            let mut download = Download::open(&destination, "test").unwrap();
+            download.add(offered(1, "new.txt", 3)).unwrap();
+            download.start().unwrap();
+            assert!(download
+                .write_part(1, b"new", |progress| progress.advance_bytes(0, 3, true))
+                .unwrap());
+            assert_eq!(
+                download.finish().unwrap(),
+                [path.join("new.txt").to_str().unwrap()]
+            );
+            assert_eq!(fs::read(path.join("new.txt")).unwrap(), b"new");
+            assert!(!downloads.join("new.txt").exists());
+            if removed == path {
+                assert!(downloads.join("old.txt").is_file());
+            }
+        }
+    }
+    #[test]
     fn downloads_and_outgoing_folders_use_the_pinned_home_below_a_symlink() {
         use crate::send_files::Files;
         let f = Fixture::new();
@@ -966,7 +1024,7 @@ mod tests {
         symlink(&outside, real_home.join("redirect")).unwrap();
 
         let destination = Destination {
-            path: home.resolved_path(alias.join("alex/Downloads")),
+            path: home.resolved_path(alias.join("alex/Downloads/Swoop Share")),
             home: Some(home.clone()),
             inbox: None,
             mkdir_error: None,
@@ -980,7 +1038,7 @@ mod tests {
         symlink(&outside, &alias).unwrap();
 
         let mut download = Download::open(&destination, "test").unwrap();
-        assert!(real_home.join("Downloads").is_dir());
+        assert!(real_home.join("Downloads/Swoop Share").is_dir());
         assert!(download.finish().unwrap().is_empty());
         let redirected = Destination {
             path: alias.join("alex/redirect/new"),
@@ -988,6 +1046,7 @@ mod tests {
             inbox: None,
             mkdir_error: None,
         };
+        redirected.ensure_directory();
         assert!(Download::open(&redirected, "test").is_err());
         assert!(!outside.join("new").exists());
         let files = Files::open_share(

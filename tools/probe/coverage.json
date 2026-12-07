@@ -306,7 +306,7 @@
       "needs": [],
       "scaled": true,
       "secs": {"appDrawer": 65, "drawerDictionary": 18, "drawerSortByName": 14, "drawerRecentRow": 15, "drawerDragReorder": 28,
-        "drawerFolder": 45, "drawerOpenTrace": 14, "drawerWheelScroll": 35, "drawerFilletsUndimmed": 22}
+        "drawerFolder": 45, "drawerOpenTrace": 14, "drawerWheelScroll": 42, "drawerFilletsUndimmed": 22}
     },
     "settings-drawer": {
       "globs": ["lib/settingsIndex.js", "features/appDrawer.js", "features/dynamicColor.js", "lib/adwaitaTint.js",
@@ -612,7 +612,7 @@
     },
     "wallpaper": {
       "globs": ["features/wallpaperParallax.js", "features/workspaceWall.js", "features/statusBar.js", "lib/wallpaper.js",
-        "lib/wallpaperBlur.js",
+        "lib/wallpaperBlur.js", "tools/wallpaper-blur-test.js",
         "lib/widgets/imageDecode.js", "lib/widgets/imageData.js", "lib/widgets/imagePixbuf.js",
         "lib/widgets/imageSizing.js", "tools/probe/probe-ext/wallpaperDecodeGap.js"],
       "css": ["andromeda-wallpaper", "andromeda-workspace-wall"],
@@ -620,7 +620,7 @@
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"wallpaperBlurProbe": 7}
+      "secs": {"wallpaperBlurProbe": 10}
     },
     "wallpaper-schedule": {
       "globs": ["data/backgrounds/andromeda/andromeda-prism-ember.xml",
@@ -870,12 +870,13 @@
     "slider-icon-motion": {
       "globs": ["features/osd.js", "features/quickSettings.js", "lib/slider.js", "lib/sliderIconMotion.js",
         "lib/sliderGlyph.js", "lib/audioIcons.js", "lib/svgPath.js", "tools/slider-icon-motion-test.js"],
-      "css": ["chromeos-osd-slider-icon", "chromeos-qs-slider-icon-rest"],
+      "css": ["chromeos-osd-slider-icon", "chromeos-osd-generic-icon", "chromeos-qs-slider-icon-rest",
+        "quick-toggle-icon"],
       "steps": ["sliderIconMotion"],
       "modes": [],
       "needs": [],
       "scaled": true,
-      "secs": {"sliderIconMotion": 12}
+      "secs": {"sliderIconMotion": 25}
     },
     "screen-keyboard": {
       "globs": ["features/screenKeyboard.js", "features/dynamicColor.js", "lib/unifiedMenus.js"],

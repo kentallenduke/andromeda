@@ -3887,7 +3887,7 @@
     background-color: transparent; box-shadow: none;
 }
 .andromeda-runtime StScrollView StScrollBar {
-    min-width: 6px; min-height: 6px; min-size: 52px; max-size: 52px;
+    min-width: 6px; min-height: 6px; min-size: 52px;
 }
 .andromeda-runtime StScrollBar StBin#trough {
     background-color: rgba(128, 128, 128, 0.24); border-radius: 3px;
@@ -4149,6 +4149,8 @@
 .chromeos-details-generic .chromeos-details-entry.chromeos-details-connected { margin: 0; }
 /* Keep awake's one-line list items grow with their labels. */
 .chromeos-details.andromeda-keep-awake-menu .chromeos-details-entry { min-height: 56px; }
+/* Gap between the subtitle and the first row, as on the Active apps page. */
+.chromeos-details.andromeda-keep-awake-menu .chromeos-details-subtitle { margin-bottom: 16px; }
 
 /* Wi-Fi credentials live only in the Internet page's temporary sub-view. */
 .chromeos-details-qr { color: #1F1F1F; background-color: white; border-radius: 20px; margin-top: 16px; }
@@ -4900,6 +4902,7 @@
     border-radius: 8px; background-color: rgba(232, 233, 214, 0.7);
 }
 .andromeda-desks-thumbnails .workspace-thumbnail-indicator { border: 3px solid #596400; border-radius: 11px; }
+.andromeda-desks-thumbnail-drop { border: 3px solid #596400; border-radius: 11px; background-color: rgba(89, 100, 0, 0.3); }
 /* Layout adds equal (16px + pill width) reserves to stock's 6px end padding. */
 .andromeda-desks-thumbnails.andromeda-desks-thumbnails { spacing: 16px; padding-left: 6px; padding-right: 6px; }
 .andromeda-desks-thumbnail-close,

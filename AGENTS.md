@@ -159,6 +159,8 @@ Check with `glib-compile-schemas --strict --dry-run schemas/`.
 - Quick check after a change, before anything slower: `tools/run-unit-tests.sh && tools/lint.sh`
   (plus `glib-compile-schemas --strict --dry-run schemas/` when schemas change). Read the pass/fail,
   not the whole log.
+- `/tmp` is RAM. Never create per-run npm or ESLint caches there. `tools/lint.sh` uses a shared
+  on-disk cache. Tests must delete their temporary directories even on failure.
 - `tools/probe/runprobe.sh <outdir>` runs the extension in a headless shell (needs D-Bus, so
   it can't run inside a Codex sandbox). `PROBE_MODE=shots` saves screenshots;
   `SESSION_MODE=gdm` runs it as the login screen.

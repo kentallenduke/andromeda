@@ -130,7 +130,8 @@ class Osd {
             : 'generic';
         const steps = this.feature.keyboard?.Steps;
         const count = Number.isInteger(steps) && steps > 1 && steps <= 10 ? steps - 1 : 3;
-        const variant = `${kind}:${kind === 'keyboard' ? count : ''}`;
+        const mic = kind === 'generic' && names.some(name => /^microphone-sensitivity-.+-symbolic$/.test(name));
+        const variant = `${kind}:${kind === 'keyboard' ? count : mic ? 'mic' : ''}`;
         const visible = this.actor.visible;
         this.actor.remove_all_transitions();
         if (this.variant !== variant || !this.contentActive) {
@@ -141,7 +142,7 @@ class Osd {
             removeSoftShadow(this.actor);
             addSoftShadow(this.actor, {radius: ['brightness', 'keyboard'].includes(kind) ? 24 : 28});
             if (kind === 'generic') {
-                this.glyph = new St.Icon({icon_size: 20});
+                this.glyph = mic ? new SliderGlyph({kind: 'microphone', icon_size: 20}) : new St.Icon({icon_size: 20});
                 this.actor.add_child(new St.Bin({style_class: 'chromeos-osd-generic-icon', y_align: Clutter.ActorAlign.CENTER, child: this.glyph}));
                 this.label = new St.Label({y_align: Clutter.ActorAlign.CENTER});
                 this.actor.add_child(this.label);
@@ -153,7 +154,7 @@ class Osd {
                     y_align: Clutter.ActorAlign.CENTER});
                 const overlay = new St.Widget({style_class: 'chromeos-osd-segments', x_expand: true,
                     y_align: Clutter.ActorAlign.CENTER, layout_manager: new Clutter.BinLayout()});
-                this.glyph = new St.Icon({icon_size: 24, style_class: 'chromeos-osd-slider-icon',
+                this.glyph = new SliderGlyph({kind, icon_size: 24, style_class: 'chromeos-osd-slider-icon',
                     x_expand: true, x_align: Clutter.ActorAlign.START, y_align: Clutter.ActorAlign.CENTER});
                 overlay.add_child(track);
                 overlay.add_child(this.glyph);
@@ -193,9 +194,11 @@ class Osd {
                 : level <= 1 / 3 ? 'low' : level <= 2 / 3 ? 'medium' : 'high';
             this._requestIcon = Gio.ThemedIcon.new_with_default_fallbacks(`audio-volume-${name}-symbolic`);
         }
-        if (kind !== 'volume' && kind !== 'brightness')
-            this.glyph.gicon = this._requestIcon;
         if (kind === 'generic') {
+            if (mic)
+                this.glyph.setGicon(this._requestIcon);
+            else
+                this.glyph.gicon = this._requestIcon;
             this.label.text = label ?? (hasLevel ? `${Math.round(100 * level / maxLevel)}%` : '');
             this.label.visible = !!this.label.text;
             this.actor.set_style(this.label.visible ? null : 'padding: 0 8px; spacing: 0;');
@@ -234,6 +237,7 @@ class Osd {
     _segments(value) {
         const active = Math.round(value * this.segments.length);
         this.segments.forEach((b, i) => (b.checked = i < active));
+        this.glyph.setLevel(value);
         if (active > 0)
             this.glyph.remove_style_class_name('chromeos-qs-slider-icon-rest');
         else

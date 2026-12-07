@@ -1184,7 +1184,7 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
     install(p, "Main.overview._swipeTracker, '_endGesture'", {...deps, GObject: bindings.GObject, SCROLLING: 1});
     const retainedEnd = overviewTracker._endGesture;
     assert(overviewTracker._endGesture !== stockEnd);
-    const disableName = {button: new Actor(), close: new Actor(), merge: new Actor()};
+    const disableName = {button: new Actor(), close: new Actor(), merge: new Actor(), drop: new Actor()};
     p._names.set({}, disableName);
     const metaWorkspace = new Signals();
     const disconnects = [];
@@ -1223,7 +1223,7 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
         'disable disconnects the adopted hooks and preserves stock handlers');
     assert.equal(background.opacity, 180, 'disable restores the stock background opacity from before the half session');
     assert.equal(background._backgroundGroup.opacity, 255, 'disable restores wallpaper inside the background');
-    assert(Object.values(disableName).every(actor => actor.destroyed), 'disable destroys name, close and merge controls');
+    assert(Object.values(disableName).every(actor => actor.destroyed), 'disable destroys name, close, merge and drop ring');
     assert(!disableCard.windowHover, 'disable clears window hover on surviving cards');
     assert.equal(overviewTracker._endGesture, stockEnd, 'disable restores stock tracker end');
     assert(!Object.hasOwn(overviewTracker, '_endGesture'), 'disable restores inherited method ownership');
@@ -1495,6 +1495,10 @@ print('desks-overview: PASS (reorder FLIP at scales 1/2, carried preview slots, 
         grab_key_focus() { this.focused = true; }
         get_parent() { return this.parent ?? null; }
         add_child(child) { this.children.push(child); child.parent = this; }
+        insert_child_above(child, sibling) {
+            child.parent = this;
+            this.children.splice(this.children.indexOf(sibling) + 1, 0, child);
+        }
         remove_child(child) {
             this.children.splice(this.children.indexOf(child), 1);
             child.parent = null;
@@ -1551,6 +1555,7 @@ print('desks-overview: PASS (reorder FLIP at scales 1/2, carried preview slots, 
             transition.emit('stopped', true);
         }
     }
+    const Shell = {util_set_hidden_from_pick(actor, hidden) { actor.hiddenFromPick = hidden; }};
     // Create the actual strip controls, allocate them, exercise hover/click routing,
     // and destroy their thumbnail. Both integer St scales and Large Text are covered.
     for (const scale of [1, 2]) {
@@ -1563,8 +1568,9 @@ print('desks-overview: PASS (reorder FLIP at scales 1/2, carried preview slots, 
                     _deskWindows: workspace => workspace === workspaces[2] ? [] : [{}],
                     combineDesk: index => merged.push(index), removeDesk: index => removed.push(index)};
                 const manager = {get n_workspaces() { return count; }, get_workspace_by_index: index => workspaces[index]};
-                const dependencies = {...bindings, global: {stage: {}, workspace_manager: manager}, DeskIcon: Actor,
+                const dependencies = {...bindings, global: {stage: {}, workspace_manager: manager}, DeskIcon: Actor, Shell,
                     St: {...St, Widget: Actor, Button: Actor, Label: Actor, Icon: Actor, BoxLayout: Actor,
+                        Side: {LEFT: 0, TOP: 1, RIGHT: 2, BOTTOM: 3},
                         ThemeContext: {get_for_stage: () => ({scale_factor: scale})}},
                     Clutter: {...Clutter, ActorAlign: {CENTER: 0}, TextDirection: {RTL: 1},
                         get_default_text_direction: () => rtl ? 1 : 0,
@@ -1585,13 +1591,15 @@ print('desks-overview: PASS (reorder FLIP at scales 1/2, carried preview slots, 
                     _activateThumbnailAtPoint() { switches++; }
                 }
                 const thumbnails = workspaces.map(metaWorkspace => new Actor({metaWorkspace, slide_position: 0}));
-                const box = new Box({_thumbnails: thumbnails, _monitorIndex: 0});
+                const indicator = new Actor();
+                const box = new Box({_thumbnails: thumbnails, _monitorIndex: 0, _indicator: indicator});
                 const add = new Actor();
                 ui._thumbnailAdds.set(box, add);
                 for (const [i, thumbnail] of thumbnails.entries()) {
                     thumbnail.allocation = {x1: i * 200 * scale, x2: (i * 200 + 160) * scale, y1: 0, y2: 90 * scale};
                     box.add_child(thumbnail);
                 }
+                box.add_child(indicator);
                 ui._syncNames(box);
                 ui._syncNames(box);
                 assert.equal(ui._names.size, 3, 'one set of controls per thumbnail');
@@ -1600,6 +1608,15 @@ print('desks-overview: PASS (reorder FLIP at scales 1/2, carried preview slots, 
                         control.visible = true;
                     data.button.get_preferred_width = () => [0, 100 * scale];
                     data.button.get_preferred_height = () => [0, 20 * scale * textScale];
+                    data.drop.get_theme_node = () => ({get_border_width: () => 3 * scale});
+                    assert(!data.drop.reactive && data.drop.hiddenFromPick && data.drop.opacity === 0,
+                        'drop ring starts transparent and does not affect drag picking');
+                    const ringIndex = box.children.indexOf(data.drop);
+                    assert(box.children.indexOf(data.thumbnail) < ringIndex &&
+                        [box._indicator, data.button, data.close, data.merge].every(actor => ringIndex < box.children.indexOf(actor)),
+                        'drop ring stacks between the thumbnail and its controls and indicator');
+                    assert(ui._stripItems(box).includes(data.drop) && !ui._stripItems(box, false).includes(data.drop),
+                        'scroll clipping includes the ring and the reorder drag layer leaves it in the strip');
                     assert(data.close.track_hover && data.merge.track_hover, 'hover tooltip signals have St tracking');
                     assert.equal(data.merge.child.icon_size, 12);
                     assert.equal(data.merge.child.gicon, '/test/icons/desk-merge-symbolic.svg');
@@ -1614,6 +1631,9 @@ print('desks-overview: PASS (reorder FLIP at scales 1/2, carried preview slots, 
                 assert.equal(add.allocation.x2 - add.allocation.x1, Math.round(90 * scale * 0.47), 'New desk width follows its height');
                 for (const data of ui._names.values()) {
                     const a = data.thumbnail.allocation, close = data.close.allocation, merge = data.merge.allocation;
+                    const ring = data.drop.allocation;
+                    assert([a.x1 - ring.x1, a.y1 - ring.y1, ring.x2 - a.x2, ring.y2 - a.y2].every(gap => gap === 3 * scale),
+                        'drop ring grows the thumbnail by its scaled border width on every edge');
                     assert.equal(close.x2 - close.x1, 20 * scale);
                     assert.equal(rtl ? close.x1 - a.x1 : a.x2 - close.x2, 4 * scale);
                     assert.equal(rtl ? merge.x1 - close.x2 : close.x1 - merge.x2, 4 * scale);
@@ -1649,6 +1669,7 @@ print('desks-overview: PASS (reorder FLIP at scales 1/2, carried preview slots, 
                         data.thumbnail.translation_x = 37 * scale;
                         assert.equal(data.merge.translation_x, 37 * scale);
                         assert.equal(data.close.translation_x, 37 * scale);
+                        assert.equal(data.drop.translation_x, 37 * scale);
                     }
                     count = 1;
                     ui._syncThumbnailClose(data);
@@ -1657,16 +1678,114 @@ print('desks-overview: PASS (reorder FLIP at scales 1/2, carried preview slots, 
                     count = 3;
                 }
                 const controls = [...ui._names.values()];
+                ui._setThumbnailDrop(box, controls[1].drop);
                 for (const thumbnail of thumbnails)
                     thumbnail.destroy();
                 assert.equal(ui._names.size, 0, 'thumbnail destruction removes the name data');
+                assert.equal(ui._thumbnailDropTargets.size, 0, 'destroying the target also clears the box');
                 assert(thumbnails.every(thumbnail => thumbnail.bindings.length === 0), 'all control bindings are released');
-                assert(controls.every(data => [data.button, data.close, data.merge].every(control => control.get_parent() === null)),
-                    'thumbnail destruction removes name, close and merge together');
+                assert(controls.every(data => [data.button, data.close, data.merge, data.drop].every(control => control.get_parent() === null)),
+                    'thumbnail destruction removes name, close, merge and drop ring together');
             }
         }
     }
     print('desks-overview: PASS (merge creation/lifetime, default neighbor, hover gates, window membership, hit testing, RTL allocation, Large Text)');
+    {
+        const CONTINUE = 0, NO_DROP = 1, MOVE_DROP = 2, COPY_DROP = 3;
+        const DND = {DragMotionResult: {CONTINUE, NO_DROP, MOVE_DROP, COPY_DROP}};
+        class Box {
+            constructor(monitor) {
+                this.monitor = monitor;
+                this._thumbnails = [{}, {}, {}];
+                this._dragCancelled = false;
+            }
+            handleDragOver(source, _actor, index) {
+                this._dropWorkspace = index;
+                if (source.app)
+                    return COPY_DROP;
+                if (!source.metaWindow)
+                    return NO_DROP;
+                if (source.monitor === this.monitor &&
+                    (source.workspace === index || source.metaWindow.is_on_all_workspaces()))
+                    return CONTINUE;
+                return MOVE_DROP;
+            }
+            acceptDrop() { return true; }
+            _onLeave() { this.left = true; }
+            _endDrag() { this.ended = true; }
+            removeThumbnails(start) { this.removed = this._thumbnails[start]; }
+        }
+        const primary = new Box(0), secondary = new Box(1);
+        const ui = Object.assign(new DesksOverview({}, {}, {}), {
+            _enabled: true, _closing: false, _names: new Map(),
+            _invalidateThumbnails() {},
+            _patches: [], _injections: {overrideMethod(target, name, wrap) { target[name] = wrap(target[name]); }},
+        });
+        for (const box of [primary, secondary]) {
+            for (const thumbnail of box._thumbnails)
+                ui._names.set(thumbnail, {drop: new Actor({opacity: 0, animate: true})});
+        }
+        for (const name of ['handleDragOver', 'acceptDrop', '_onLeave', '_endDrag', 'removeThumbnails'])
+            install(ui, `ThumbnailsBox.prototype, '${name}'`, {DND, ThumbnailsBox: Box});
+        const target = box => ui._thumbnailDropTargets.get(box);
+        const drag = (box, source, index) => box.handleDragOver(source, null, index, 0, 42);
+        const window = {workspace: 0, monitor: 0, metaWindow: {is_on_all_workspaces: () => false}};
+        const sticky = {...window, metaWindow: {is_on_all_workspaces: () => true}};
+        const app = {app: {}};
+        const [own, first, second] = primary._thumbnails.map(thumbnail => ui._names.get(thumbnail).drop);
+        const opacity = actor => actor.get_transition('opacity');
+        assert.equal(drag(primary, window, 1), MOVE_DROP);
+        assert(target(primary) === first && opacity(first).target === 255 && opacity(first).get_duration() === 300);
+        assert.equal(JSON.stringify(curves.at(-1)), '[0.05,0.7,0.1,1]');
+        const fadeIn = opacity(first);
+        drag(primary, window, 1);
+        assert.equal(opacity(first), fadeIn, 'staying over the same desk keeps its fade running');
+        first.finish('opacity');
+        assert.equal(drag(primary, app, 2), COPY_DROP);
+        assert(target(primary) === second && opacity(second).target === 255, 'an accepted app targets its preview');
+        assert(opacity(first).target === 0 && opacity(first).get_duration() === 133, 'changing desks fades out the previous ring');
+        assert.equal(JSON.stringify(curves.at(-2)), '[0.05,0.7,0.1,1]');
+        assert.equal(drag(primary, window, 0), CONTINUE);
+        assert(!target(primary) && !opacity(own) && own.opacity === 0, 'the window’s own desk has no ring');
+        drag(primary, window, 1);
+        assert.equal(drag(primary, sticky, 1), CONTINUE);
+        assert(!target(primary), 'a sticky window has no ring on other desks');
+        assert.equal(drag(secondary, sticky, 1), MOVE_DROP);
+        assert(!target(secondary), 'a sticky window also has no ring on another monitor');
+        drag(primary, window, 1);
+        assert.equal(drag(primary, {}, 1), NO_DROP);
+        assert(!target(primary), 'a refused drop clears the target');
+        assert.equal(drag(primary, window, -1), MOVE_DROP);
+        assert(!target(primary), 'a move offered by the stock placeholder has no ring');
+        drag(primary, window, 1);
+        drag(secondary, window, 1);
+        assert(target(primary) === first && target(secondary) && target(secondary) !== first, 'each box has its own ring target');
+        primary._onLeave();
+        assert(primary.left && !target(primary) && target(secondary), 'leave clears only that strip and runs stock cleanup');
+        secondary._endDrag();
+        assert(secondary.ended && !target(secondary), 'drag end clears the target and runs stock cleanup');
+        drag(secondary, window, 1);
+        secondary._dragCancelled = true;
+        secondary._endDrag();
+        assert.equal(drag(secondary, window, 1), MOVE_DROP);
+        assert(!target(secondary), 'late motion after cancellation cannot restore the ring');
+        drag(primary, window, 1);
+        assert(primary.acceptDrop() && !target(primary), 'drop clears the ring before any drag restore animation');
+        drag(primary, window, 1);
+        assert.equal(target(primary), first);
+        first.finish('opacity');
+        primary.removeThumbnails(1, 1);
+        assert(primary.removed === primary._thumbnails[1] && !target(primary) && opacity(first)?.target === 0,
+            'removing the target desk fades out its ring and runs stock removal');
+        ui._closing = true;
+        assert.equal(drag(primary, window, 1), MOVE_DROP);
+        assert(!target(primary), 'motion cannot start a new ring while the overview closes');
+        ui._closing = false;
+        ui._enabled = false;
+        assert.equal(drag(primary, window, 1), MOVE_DROP);
+        assert(!target(primary), 'a bound override falls back to stock after disable');
+    }
+    print('desks-overview: PASS (Rev 66 drop ring geometry, lifetime, fade and stock drag results)');
     for (const monitorScale of [1, 1.6666667, 2]) {
         for (const animations of [true, false, 'reduced']) {
             for (const input of ['drop', 'mid-glide drop', 'Right', 'Left', 'RTL Right', 'RTL Left']) {
@@ -1703,7 +1822,7 @@ print('desks-overview: PASS (reorder FLIP at scales 1/2, carried preview slots, 
                     const clutter = {...Clutter, ActorAlign: {CENTER: 0}, ModifierType: {CONTROL_MASK: 4},
                         KEY_Left: 1, KEY_Right: 2, TextDirection: {RTL: 1},
                         get_default_text_direction: () => input.startsWith('RTL') ? 1 : 0};
-                    const dependencies = {...bindings, St: st, Clutter: clutter, global: world, DeskIcon: Actor,
+                    const dependencies = {...bindings, St: st, Clutter: clutter, global: world, DeskIcon: Actor, Shell,
                         GObject: {...bindings.GObject, BindingFlags: {SYNC_CREATE: 1}},
                         Atk: {StateType: {HORIZONTAL: 0}}, Pango: {EllipsizeMode: {END: 0}},
                         Gio: {icon_new_for_string: path => path}, GLib: {SOURCE_REMOVE: false}, Meta: {LaterType: {BEFORE_REDRAW: 0}}, ThumbnailState: {NORMAL: 1},
@@ -1749,10 +1868,13 @@ print('desks-overview: PASS (reorder FLIP at scales 1/2, carried preview slots, 
                         const children = [...box.children];
                         const layer = actor();
                         // Simulate the already allocated drag layer at the end of preview.
-                        box.children = [layer];
-                        layer.parent = box;
-                        for (const child of children)
-                            layer.add_child(child);
+                        const items = new Set(ui._stripItems(box, false));
+                        box.children = children.filter(child => !items.has(child));
+                        box.add_child(layer);
+                        for (const child of children) {
+                            if (items.has(child))
+                                layer.add_child(child);
+                        }
                         moved.translation_x = pitch + 30 * scale;
                         moved.set_scale(1.08, 1.08);
                         const neighborTranslation = input === 'mid-glide drop' && animations === true ? -Math.round(pitch * 0.75) : -pitch;

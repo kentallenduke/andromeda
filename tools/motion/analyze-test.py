@@ -237,7 +237,7 @@ class ProbeReporting(unittest.TestCase):
         cleanup = source[source.index('stop_shell() {'):source.index('# Keep Shell caches')]
         reporting = source[source.index('ANALYSIS_STATUS=0\n'):]
         for status, trace in [(0, True), (7, True), (7, False)]:
-            with self.subTest(status=status, trace=trace), tempfile.TemporaryDirectory(dir=runner.parent) as directory:
+            with self.subTest(status=status, trace=trace), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 out, home, runtime = [root / name for name in ('out', 'home', 'runtime')]
                 here = root / 'tools' / 'probe'

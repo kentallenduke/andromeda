@@ -230,3 +230,27 @@ the 11-28 rule that the mark must read as file sharing at a glance: the user cho
    "My Computer" Swoop Share tile at 48 px (spec 74). The Shell keeps the symbolic mark everywhere. The icon is
    not re-tinted from the wallpaper (user: "don't worry about color tinting"), unlike the Settings icon (spec 19).
 3. **Tile motion.** Spec 90 Rev 3.
+
+## Rev 2026-12-06: received files go to a Swoop Share folder (user request)
+User: "Make sure that files transferred from phone to PC goes to a Swoop share folder, which should be added when
+andromeda installs". User picked `~/Downloads/Swoop Share` (inside the XDG Download folder, as Android's Quick
+Share and ChromeOS Nearby Share keep received files in Downloads).
+
+- **Daemon** (`connect/daemon`): the receive destination for Quick Share and LocalSend files is
+  `<XDG Download dir>/Swoop Share` (`quickshare/download.rs` `directory()` result joined with `Swoop Share`). The
+  existing per-transfer walk already creates missing components through `Home`, so a deleted folder (or a deleted
+  Downloads) is recreated by the next transfer; files never fall back to the Downloads root. The daemon also
+  creates the folder at startup, best effort (same `Home`-safe path, mode 0755, a failure logged once and never
+  fatal), so it exists before the first transfer. Text and link transfers are unchanged. Files received before this
+  rev stay where they are (no migration). Rust unit tests: destination path with default and configured
+  `XDG_DOWNLOAD_DIR`, startup creation, recreation after the folder is removed.
+- **Install:** `install.sh` creates the folder for the installing user after the build installs
+  (`xdg-user-dir DOWNLOAD`, falling back to `$HOME/Downloads`, then `mkdir -p "…/Swoop Share"`; a failure warns and
+  doesn't stop the install). Updates through the in-app updater rely on the daemon's startup creation.
+- **Shell text** (`lib/quickShare.js`): the files notification body reads "From <device> · in Swoop Share", and
+  `no-space` reads "Not enough space for Swoop Share files." Actions that open the received folder use the path the
+  daemon reports, so they follow the new folder unchanged.
+- **Stash** (recent downloads, spec 87 / line 186 above): finished Swoop Share files still show in Stash's recent
+  downloads from the new folder (watch `Swoop Share` inside the Download dir as well as the Download dir itself,
+  non-recursive, created lazily if it appears later).
+- **Files** (spec 74 Rev 2026-12-06): the sidebar's Swoop Share row opens this folder.

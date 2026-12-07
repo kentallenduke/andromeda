@@ -925,7 +925,7 @@ mod tests {
             }
         }
         fn downloads(&self) -> PathBuf {
-            self.path.join("Downloads")
+            self.path.join("Downloads/Swoop Share")
         }
         async fn open(&self, ip: Ipv4Addr, request: Vec<u8>, cert: Option<String>) -> DuplexStream {
             let (server, mut client) = tokio::io::duplex(2 * JSON_BYTES);

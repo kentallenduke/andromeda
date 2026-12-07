@@ -2485,6 +2485,8 @@ class TaskbarDeskPill extends St.Widget {
             // and the gap closes behind it (the slot's length is the sum of the two).
             for (const name of ['_dwellId', '_collapseId', '_touchId', '_menuId'])
                 this._cancel(name);
+            if (this._menuOpen)
+                this._bar.feature._extension._features.get('desk-label')?.closeMenuFrom?.(this, {animate});
             this._setExpanded(false, animate);
             this._menuPending = null;
             this._releasePress();

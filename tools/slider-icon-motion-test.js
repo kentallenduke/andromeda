@@ -1,9 +1,10 @@
-// Display-free checks for spec 101's approved B2, V1 and H5 motion.
+// Display-free checks for spec 101's approved B2, V1, H5, M4 and K1 motion.
 import Cairo from 'cairo';
 import GLib from 'gi://GLib';
 import Rsvg from 'gi://Rsvg?version=2.0';
 
-import {HeadphoneMotion, SunMotion, VolumeMotion, isHeadphoneIcon, volumeState} from '../lib/sliderIconMotion.js';
+import {HeadphoneMotion, KeyboardMotion, MicMotion, SunMotion, VolumeMotion,
+    isHeadphoneIcon, microphoneState, volumeState} from '../lib/sliderIconMotion.js';
 import {pngPixels} from './probe/probe-ext/lottiePixels.js';
 
 const SIZE = 24;
@@ -289,10 +290,129 @@ function checkSun() {
     print('PASS: sun rest symmetry, spring convergence, snap and RTL rotation');
 }
 
+function checkMicrophone() {
+    const mic = new MicMotion();
+    const tolerance = {mean: 0.5, peak: 20};
+    const rests = STATES.map((name, state) => {
+        const iconName = `microphone-sensitivity-${name}-symbolic`;
+        assert(microphoneState(iconName) === state, `${iconName} maps to state ${state}`);
+        mic.snap(state);
+        const drawn = frame(mic);
+        const svg = Rsvg.Handle.new_from_file(`${STATUS}/${iconName}.svg`);
+        // Adwaita cuts the notch by hand. M4 clears a 4.2-unit stroke around the cross.
+        compare(drawn, raster(cr => renderSvg(cr, svg, iconName)), `${iconName} matches Adwaita`,
+            state === 0 ? {mean: 4, peak: 150} : tolerance);
+        compare(frame(mic, true), drawn, `${iconName} mirrors in RTL`, {...tolerance, mirror: true});
+        return drawn;
+    });
+    for (const name of ['audio-input-microphone-symbolic', 'audio-headset-symbolic', null])
+        assert(microphoneState(name) === -1, `${name} passes through the microphone glyph`);
+
+    for (let from = 0; from < rests.length; from++) {
+        for (let to = 0; to < rests.length; to++) {
+            if (from === to)
+                continue;
+            const label = `mic ${STATES[from]} to ${STATES[to]}`;
+            mic.snap(from);
+            mic.setTarget(to);
+            assert(mic.advance(0), `${label} starts motion`);
+            compare(frame(mic), rests[from], `${label} starts on its rest frame`);
+            mic.advance(24);
+            assert(Math.sign(mic._nod.x) === (from === 0 ? -1 : to === 0 ? 1 : 0),
+                `${label} nods only when mute flips, in the direction of the kick`);
+            assert(!mic.advance(976), `${label} settles within 1 s`);
+            compare(frame(mic), rests[to], `${label} ends on its rest frame`);
+
+            mic.snap(from);
+            mic.setTarget(to);
+            assert(mic.advance(91), `${label} is still in flight`);
+            const before = frame(mic);
+            mic.setTarget(from);
+            assert(mic.advance(0), `${label} retarget stays active`);
+            compare(frame(mic), before, `${label} retargets continuously`);
+            assert(!mic.advance(1000), `${label} retarget settles within 1 s`);
+            compare(frame(mic), rests[from], `${label} retarget ends on its rest frame`);
+        }
+    }
+
+    mic.snap(3);
+    mic.setTarget(0, ms => 2 * ms);
+    assert(mic.advance(200) && mic._fill.v === 9.75 && mic._cross.v < 0.875,
+        'mic fill and cross use separate, adjusted cubic tweens');
+    assert(mic.advance(280) && mic._fill.v === 11 && mic._cross.v === 1,
+        'adjusted cross finishes at 480 ms while the nod settles');
+    mic.setTarget(3, () => 0);
+    assert(!mic.advance(0), 'mic snaps with animations off');
+    compare(frame(mic), rests[3], 'mic snap paints the exact rest frame');
+    print('PASS: Adwaita microphone rests, mute nod, all transitions and retargets');
+}
+
+function checkKeyboard() {
+    const keyboard = new KeyboardMotion();
+    const iconName = 'keyboard-brightness-symbolic';
+    const svg = Rsvg.Handle.new_from_file(`${STATUS}/${iconName}.svg`);
+    const tolerance = {mean: 0.5, peak: 20};
+    keyboard.snap(1);
+    const full = frame(keyboard);
+    compare(full, raster(cr => renderSvg(cr, svg, iconName)), 'keyboard at full light matches Adwaita', tolerance);
+
+    keyboard.snap(0);
+    const off = frame(keyboard);
+    const faintDots = raster(cr => {
+        cr.save();
+        cr.rectangle(4.8 * SIZE / 16, 9 * SIZE / 16, 6.4 * SIZE / 16, 3 * SIZE / 16);
+        cr.clip();
+        renderSvg(cr, svg, iconName);
+        cr.restore();
+        cr.scale(SIZE / 16, SIZE / 16);
+        cr.setSourceRGBA(1, 1, 1, 0.35);
+        for (const angle of [Math.PI, 1.25 * Math.PI, 1.5 * Math.PI, 1.75 * Math.PI, 0]) {
+            cr.newSubPath();
+            cr.arc(8 + 6.5 * Math.cos(angle), 11 + 6.5 * Math.sin(angle), 1, 0, 2 * Math.PI);
+        }
+        cr.fill();
+    });
+    compare(off, faintDots, 'keyboard at zero has the key and five faint round dots', tolerance);
+    keyboard.snap(1 / 3);
+    const third = frame(keyboard);
+    for (let y = 0; y < SIZE; y++) {
+        for (let x = 0; x < SIZE; x++) {
+            const side = y >= 14 && (x < 6 || x >= 18);
+            assert(third.pixel(x, y)[3] === (side ? full : off).pixel(x, y)[3],
+                `only the side rays grow at one-third (${x}, ${y})`);
+        }
+    }
+
+    keyboard.snap(0);
+    keyboard.setTarget(1);
+    assert(keyboard.advance(0), 'keyboard begins moving without jumping');
+    compare(frame(keyboard), off, 'keyboard starts from its rest frame');
+    assert(keyboard.advance(75), 'keyboard spring passes through a partial frame');
+    const before = frame(keyboard);
+    const {x, vel} = keyboard._level;
+    compare(frame(keyboard, true), before, 'keyboard mirrors in RTL', {...tolerance, mirror: true});
+    keyboard.setTarget(0);
+    assert(keyboard.advance(0) && keyboard._level.x === x && keyboard._level.vel === vel,
+        'keyboard retarget preserves position and velocity');
+    compare(frame(keyboard), before, 'keyboard retarget does not jump');
+    assert(!keyboard.advance(1000), 'keyboard retarget settles within 1 s');
+    compare(frame(keyboard), off, 'keyboard returns to its exact zero-level frame');
+
+    keyboard.setTarget(1, ms => ms / 2);
+    assert(keyboard.advance(37.5) && Math.abs(keyboard._level.x - x) < 1e-9,
+        'keyboard spring honors adjusted time and substeps');
+    keyboard.setTarget(1, () => 0);
+    assert(!keyboard.advance(0), 'keyboard snaps with animations off');
+    compare(frame(keyboard), full, 'keyboard snap paints the exact full-level frame');
+    print('PASS: Adwaita keyboard light, ray order, spring retarget, snap and RTL');
+}
+
 try {
     checkVolume();
     checkSun();
     checkHeadphones();
+    checkMicrophone();
+    checkKeyboard();
 } finally {
     GLib.rmdir(directory);
 }

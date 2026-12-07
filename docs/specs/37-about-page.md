@@ -518,3 +518,28 @@ Controllers are owned by the widget. No GLib sources. The fullscreen window hold
 - Git tag `v1.0-beta7.0.2` on the stable commit that carries this change; GitHub release "Andromeda 1.0 Beta 7.0.2".
 - **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 7.0.2`; `tools/tips-model-test.js`
   expects the newest short release name `Beta 7.0.2`.
+
+## *Rev 27* 1.0 Beta 7.1 (user request 2026-12-06)
+
+- **metadata.json:** `"version": 24`, `"version-name": "1.0 Beta 7.1"`. It covers:
+  - 74 Rev + 59 Rev: the Swoop Share folder in Downloads, with a Files tile and sidebar row.
+  - 10 Revs: the drawer touchpad fling, and the scrollbar thumb sized to the view.
+  - 12 Rev 66: the desk preview drop ring.
+  - 108 Rev 3: the desk menu fades out with the pill.
+  - 81 Rev: the overview blur crossfades with slideshow fades.
+  - 95 Rev 5: one Stable update channel; `tools/release-stable.sh`.
+  - 93 Rev 9: the installer progress throbber.
+  - 101 Rev 5: microphone (M4) and keyboard-light (K1) icon motion.
+  - 28 Rev 5: uninstall drops the Andromeda OS sound theme.
+  - 67: the gap under the Keep display on subtitle.
+- **lib/whatsNew.js:** a `1.0 Beta 7.1` release dated `December 6, 2026`.
+  - Items: "Swoop Share has its own folder" (`andromeda-quick-share-symbolic`), "Touchpad scrolling follows your
+    fingers" (`apps-grid-symbolic`) and "Desk previews light up when you drag a window over them"
+    (`desk-switcher-symbolic`), and "The microphone and keyboard-light icons move" (`andromeda-microphone-symbolic`).
+  - One-liners: Keep display on gap (`andromeda-settings-symbolic`), scroll bars (`bell-symbolic`), desk menu fade (`desk-switcher-symbolic`), overview blur
+    (`andromeda-palette-symbolic`) and one Stable channel (`andromeda-refresh-symbolic`).
+- This is the first release cut straight from master (spec 95 Rev 5). It gets the git tag `v1.0-beta7.1` on dev master
+  and on the public stable commit, and the GitHub release "Andromeda 1.0 Beta 7.1" on the public repo. It is also the
+  last push to andromeda-dev `stable`.
+- **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 7.1`; `tools/tips-model-test.js`
+  expects the newest short release name `Beta 7.1`.

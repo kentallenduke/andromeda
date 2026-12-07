@@ -363,3 +363,38 @@ On "Reset": `resetAndromedaSettings(settings)` (C), then, if `get_root()?.add_to
   row deep link and index expectations move from `lock-login` to `about`; the About page ends with the
   "Reset and uninstall" group and the Lock & Login page no longer has it.
 - Probe: prefs page steps through `select.sh`; screenshot of About bottom at s1667 and s2.
+
+## Rev 5: uninstall always drops the Andromeda OS sound theme (user report 2026-12-06)
+User: "when uninstalling andromeda, the login sound still played. The sounds should be removed".
+
+Cause: GNOME's own `/usr/share/gnome/autostart/libcanberra-login-sound.desktop` plays `desktop-login` from the
+selected sound theme. Stock `freedesktop` has no `desktop-login`, so a stock session is silent. Setup selects
+`andromeda-os`. Uninstall's `Bundled sound theme` step (`removeBundledTheme` in `lib/uninstall.js`, spec 29 Rev 5) resets
+`theme-name` only when no copy of `andromeda-os` is left on the search path. But `install.sh`'s system install
+puts an unmarked copy in `/usr/share/sounds/andromeda-os`, and that copy is still there while Uninstall runs. Any unmarked
+user copy in `~/.local/share/sounds/andromeda-os` also blocks the reset. So `andromeda-os` stays selected and the
+Andromeda sign-in sound keeps playing.
+
+Change:
+- `removeBundledSoundTheme` resets `org.gnome.desktop.sound theme-name` whenever it is `andromeda-os`, whether or
+  not a user or system copy exists. `reset()` goes back to the schema default, so a distribution that makes
+  `andromeda-os` its default keeps it. If the key is locked, the step fails ("Sound theme is locked") as today.
+- File removal is unchanged: only a marked user copy (`.andromeda-managed`) is deleted. Unmarked user copies and
+  every system copy stay on disk. They are harmless once the theme isn't selected.
+- `removeBundledOcean` is unchanged. Ocean isn't Andromeda's theme, and the user may have chosen it.
+- This also resets a user who picked `andromeda-os` on purpose while Andromeda was installed. That's intended:
+  uninstall removes Andromeda's sounds, and only setup offers that theme anyway (GNOME Settings has no theme picker).
+- When `theme-name` is `andromeda-os` only as a system value (a schema override or a dconf system database, no user
+  value), `reset()` changes nothing and the system value stays. That's intended too: the user never chose it, and
+  removing a system-wide choice is the administrator's job. So the step compares the saved user value
+  (`get_user_value`), not the effective one: a system value or lock with no Andromeda user value never fails the
+  step, and a saved `andromeda-os` under a lock fails it ("Sound theme is locked") instead of passing silently.
+- The `systemInstalled` option of `removeBundledSoundTheme` has no use any more; drop it.
+
+### Testing
+- `tools/uninstall-test.js`: the Andromeda OS matrix now expects `theme-name` reset for every row with `andromeda-os`
+  selected: unmanaged, managed, packaged and marked system copies, and missing. `oxygen` stays untouched. File
+  expectations are unchanged. The PASS line says the theme is reset whenever it is selected.
+- Same file, system default: a `Gio.Settings` built from a temporary compiled schema whose `theme-name` default is
+  `andromeda-os` (memory backend). With a user value of `andromeda-os`, the user value is gone afterwards and
+  `get_string` still returns `andromeda-os`. With no user value, nothing changes and nothing throws.

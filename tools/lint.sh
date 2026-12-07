@@ -31,6 +31,14 @@ while IFS= read -r line; do
             ;;
     esac
 done <<< "$decoders"
+if [[ ! -v npm_config_cache ]]; then
+    npm_config_cache="$HOME/.npm"
+    if [[ ! -d $npm_config_cache || ! -w $npm_config_cache ]]; then
+        npm_config_cache="${ANDROMEDA_SCRATCH:-$HOME/ct}/npm-cache"
+        mkdir -p "$npm_config_cache"
+    fi
+fi
+export npm_config_cache npm_config_update_notifier=false npm_config_fund=false
 npx -y eslint@9.17.0 -c tools/eslint.config.mjs --no-config-lookup "${paths[@]}"
 # Connect checks need the vendored crates (gitignored; tools/vendor-connect.sh fetches them),
 # so fresh worktrees skip them like meson does.

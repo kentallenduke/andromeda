@@ -398,9 +398,13 @@ export class DeskLabelFeature {
         this._taskbarAnchor.openOn(this._panel, anchorActor, monitorIndex, {arrowSide});
     }
 
-    // Close the menu if `anchorActor` (a taskbar pill that is about to go) holds it.
-    closeMenuFrom(anchorActor) {
-        if (this._taskbarAnchor?.anchor === anchorActor)
+    // Close the menu held by this pill, optionally animating while the anchor is still mapped.
+    closeMenuFrom(anchorActor, {animate = false} = {}) {
+        if (this._taskbarAnchor?.anchor !== anchorActor)
+            return;
+        if (animate && this.menuOpen)
+            this._panel.menu.close();
+        else
             this._taskbarAnchor.reset();
     }
 
@@ -536,7 +540,8 @@ export class DeskLabelFeature {
         if (anchor && !anchor.mapped)
             this._secondaryAnchor.reset();
         const taskbarAnchor = this._taskbarAnchor?.anchor;
-        if (taskbarAnchor && (isDisposed(taskbarAnchor) || !taskbarAnchor.mapped ||
+        // Let a closing menu fade at its stored position until PopupAnchor releases the anchor.
+        if (this.menuOpen && taskbarAnchor && (isDisposed(taskbarAnchor) || !taskbarAnchor.mapped ||
             Main.layoutManager.monitors[this._taskbarPlacement.monitor.index] !== this._taskbarPlacement.monitor))
             this._taskbarAnchor.reset();
         const active = global.workspace_manager.get_active_workspace_index();
