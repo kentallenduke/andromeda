@@ -398,3 +398,18 @@ Change:
 - Same file, system default: a `Gio.Settings` built from a temporary compiled schema whose `theme-name` default is
   `andromeda-os` (memory backend). With a user value of `andromeda-os`, the user value is gone afterwards and
   `get_string` still returns `andromeda-os`. With no user value, nothing changes and nothing throws.
+
+### Rev 5 b: uninstall deletes an unmarked user copy too (user decision 2026-12-06)
+Asked whether Uninstall should also delete an unmarked `~/.local/share/sounds/andromeda-os`, the user said:
+"yes when uninstaller runs". The `andromeda-os` name belongs to Andromeda, so any user copy is ours, whoever made it.
+On the user's laptop, the AndromedaOS branding script had left one without the marker.
+- `removeBundledSoundTheme` removes `${XDG_DATA_HOME}/sounds/andromeda-os` whenever it exists, with or without
+  `.andromeda-managed`. It goes through `fixedFile`/`removeTree` as before, so a linked parent is still refused and a
+  symlink at that path is removed as a link, never followed.
+- Every system copy stays (packages and the admin helper own those). `removeBundledOcean` is unchanged:
+  Ocean is not Andromeda's, and an unmarked Ocean copy stays.
+
+#### Testing
+- `tools/uninstall-test.js` Andromeda OS matrix: the `unmanaged` row now expects the user copy gone. A new row (or
+  case) puts a symlink at `sounds/andromeda-os` pointing to a directory outside the data root. The link goes and its
+  target directory and contents survive. A user copy with files the user added goes whole. A system-only copy stays.

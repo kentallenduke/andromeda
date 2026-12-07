@@ -543,3 +543,14 @@ Controllers are owned by the widget. No GLib sources. The fullscreen window hold
   last push to andromeda-dev `stable`.
 - **Test:** `tools/settings-index-test.js` expects the Version row subtitle `1.0 Beta 7.1`; `tools/tips-model-test.js`
   expects the newest short release name `Beta 7.1`.
+
+## *Rev 28* 1.0 Beta 7.1.1 (user request 2026-12-06: "include it in a 7.1.1 patch")
+
+- **metadata.json:** `"version": 25`, `"version-name": "1.0 Beta 7.1.1"`. It covers 28 Rev 5 b (Uninstall removes
+  the user copy of the andromeda-os sound theme even without a marker), plus the probe-only 101 Rev 5 RTL keyboard
+  OSD check.
+- **lib/whatsNew.js:** a `1.0 Beta 7.1.1` release dated `December 6, 2026` with one one-liner, "Uninstall also
+  removes Andromeda's sound files from your home folder" (`andromeda-trash-symbolic`).
+- Released from master with `tools/release-stable.sh`. It gets the git tag `v1.0-beta7.1.1` on dev master and on public
+  stable, and the GitHub release "Andromeda 1.0 Beta 7.1.1".
+- **Test:** `tools/settings-index-test.js` expects `1.0 Beta 7.1.1`; `tools/tips-model-test.js` expects `Beta 7.1.1`.

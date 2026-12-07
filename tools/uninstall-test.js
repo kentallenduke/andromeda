@@ -834,30 +834,56 @@ for (const [state, systemCopy, selected, reset] of [
     ['managed', null, 'oxygen', false], ['missing', null, 'andromeda-os', true],
     ['missing', 'packaged', 'andromeda-os', true],
 ]) {
+    const soundData = state === 'missing' && systemCopy ? `${root}/empty-sound-data` : data;
     if (state !== 'missing')
-        write(`${userSound}/index.theme`, 'keep if unmanaged');
+        write(`${userSound}/index.theme`, 'Andromeda OS');
     if (state === 'managed')
         write(`${userSound}/.andromeda-managed`, 'Andromeda');
+    else if (state === 'unmanaged') {
+        write(`${userSound}/stereo/my-own.oga`, 'user sound');
+        // A user file whose name is not valid UTF-8 must not stop the removal.
+        Gio.Subprocess.new(['sh', '-c', 'touch "$1/$(printf \'bad\\377name.oga\')"', 'sh', `${userSound}/stereo`],
+            Gio.SubprocessFlags.NONE).wait_check(null);
+    }
     if (systemCopy)
         write(`${systemSound}/index.theme`, `${systemCopy} system copy`);
     if (systemCopy === 'marked')
         write(`${systemSound}/.andromeda-managed`, 'Andromeda');
     sound.set_string('theme-name', selected);
-    await removeBundledSoundTheme(sound);
-    assert(exists(userSound) === (state === 'unmanaged') &&
+    await removeBundledSoundTheme(sound, {data: soundData});
+    assert(!exists(userSound) &&
+        (soundData === data || !exists(`${soundData}/sounds`)) &&
         (sound.get_user_value('theme-name') === null) === reset &&
         exists(`${systemSound}/index.theme`) === Boolean(systemCopy),
     `Andromeda OS uninstall with user copy ${state}, system copy ${systemCopy}, selection ${selected}`);
-    if (state === 'unmanaged') {
-        removeFixture(`${userSound}/index.theme`);
-        removeFixture(userSound);
-    }
     if (systemCopy === 'marked')
         Gio.File.new_for_path(`${systemSound}/.andromeda-managed`).delete(null);
     if (systemCopy)
         Gio.File.new_for_path(`${systemSound}/index.theme`).delete(null);
 }
-print('PASS: bundled sound theme preserves unmanaged copies and always resets a selected Andromeda OS theme');
+print('PASS: bundled sound theme removes every user copy, keeps system copies and always resets a selected Andromeda OS theme');
+
+{
+    const outside = `${root}/outside-sound`;
+    const index = `${outside}/index.theme`;
+    const audio = `${outside}/stereo/x.oga`;
+    try {
+        write(index, 'outside theme');
+        write(audio, 'outside sound');
+        link(userSound, outside);
+        sound.set_string('theme-name', 'andromeda-os');
+        await removeBundledSoundTheme(sound);
+        assert(!exists(userSound) && exists(outside) && exists(index) && exists(audio) &&
+            sound.get_user_value('theme-name') === null,
+        'Andromeda OS uninstall must remove the symlink, preserve its target and reset the user selection');
+    } finally {
+        for (const path of [audio, `${outside}/stereo`, index, outside]) {
+            if (exists(path))
+                removeFixture(path);
+        }
+    }
+    print('PASS: bundled sound theme removes a user symlink and preserves its target');
+}
 
 {
     assert(!exists(userSound), 'The system default test requires no user copy of Andromeda OS');

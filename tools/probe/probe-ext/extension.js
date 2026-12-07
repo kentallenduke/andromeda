@@ -20108,24 +20108,39 @@ async function sliderIconMotion(ext, check) {
         const tag = `slider motion ${scheme} OSD keyboard`;
         const osd = osds._windows[monitor];
         const levels = [0, 1 / 3, 2 / 3, 1, 0];
+        // The segment order is chosen when the OSD is built, so set the direction first.
+        const savedDirection = osd.actor.get_text_direction();
+        osd.actor.set_text_direction(direction);
         let glyph;
         for (const [index, level] of levels.entries()) {
             showOsd('keyboard-brightness-symbolic', level);
-            if (index === 0) {
+            if (index === 0)
                 glyph = osd.glyph;
-                glyph.get_parent().set_text_direction(direction);
-            }
             check(`${tag}: step ${index} targets its level`, osd.kind === 'keyboard' &&
                 osd.glyph === glyph && glyph._target === level &&
                 !!glyph._timeline === (index > 0 && animations) &&
                 osd.segments.filter(button => button.checked).length === Math.round(level * osd.segments.length));
             check(`${tag}: step ${index} settles`, await poll(() => !glyph._timeline, 1400));
             await paintFrame();
+            if (index === 1) {
+                // The first level fills the segment at the start side, under the glyph.
+                const [first, last] = [osd.segments[0], osd.segments.at(-1)].map(b => b.get_transformed_position()[0]);
+                const [segmentX] = osd.segments[0].get_transformed_position();
+                const [segmentWidth] = osd.segments[0].get_transformed_size();
+                const [glyphX] = glyph.get_transformed_position();
+                const [glyphWidth] = glyph.get_transformed_size();
+                const center = glyphX + glyphWidth / 2;
+                check(`${tag}: first segment is at the start side and holds the glyph`,
+                    (direction === Clutter.TextDirection.RTL ? first > last : first < last) &&
+                    osd.segments[0].checked && center > segmentX && center < segmentX + segmentWidth,
+                    {first, last, segmentX, segmentWidth, center});
+            }
             if (mode === 'shots')
                 await shot(`slider-keyboard-osd-${scheme}-${index}`, osd.actor, 16);
         }
         checkInk(tag, glyph, 24, direction);
         osd.hide(true);
+        osd.actor.set_text_direction(savedDirection);
     };
     const checkKeyboardTile = async (scheme, animations, keyboard) => {
         const tag = `slider motion ${scheme} QS keyboard`;
