@@ -554,3 +554,20 @@ Controllers are owned by the widget. No GLib sources. The fullscreen window hold
 - Released from master with `tools/release-stable.sh`. It gets the git tag `v1.0-beta7.1.1` on dev master and on public
   stable, and the GitHub release "Andromeda 1.0 Beta 7.1.1".
 - **Test:** `tools/settings-index-test.js` expects `1.0 Beta 7.1.1`; `tools/tips-model-test.js` expects `Beta 7.1.1`.
+
+## *Rev 29* 1.0 Beta 8 (user request 2026-12-07: "This should be Beta 8")
+
+- **metadata.json:** `"version": 26`, `"version-name": "1.0 Beta 8"`. It covers 95 Rev 6 (the "Andromeda was updated"
+  notification with What's New and Dismiss), 109 Rev 3 (top bar tooltips morph between items like the taskbar label) and
+  13 Rev AU (Glint's window and area outline fades out on Esc or close), two spec 23 Revs from the 2026-12-07 performance
+  scan (Alt+Tab builds its cards only when the popup shows, measured press 28 → 17 ms; the first enable reuses the startup
+  compatibility check), plus the probe's `PROBE_LANG` switch for RTL runs.
+- **lib/whatsNew.js:** a `1.0 Beta 8` release dated `December 7, 2026` with items "Andromeda tells you when it was updated"
+  (`andromeda-refresh-symbolic`) and "Top bar tooltips glide between items" (`andromeda-clock-symbolic`), and the one-liner
+  "Glint's outline fades out when you press Esc" (`magic-pointer-symbolic`) and "Alt+Tab switches windows faster"
+  (`andromeda-keyboard-symbolic`). The update notification's body reads "1.0 Beta 8 · Andromeda tells you when it was
+  updated, and 3 more".
+- Released from master with `tools/release-stable.sh` after the 2026-12-07 full sweep. It gets the git tag `v1.0-beta8`
+  on dev master and on public stable, and the GitHub release "Andromeda 1.0 Beta 8". The README screenshots and
+  animations are recaptured on this build first.
+- **Test:** `tools/settings-index-test.js` expects `1.0 Beta 8`; `tools/tips-model-test.js` expects `Beta 8`.

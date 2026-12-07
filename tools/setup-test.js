@@ -2190,6 +2190,7 @@ export async function setupTests() {
     const loadExtension = async ({stage = 'new', mode = 'user', legacy = false, blocked = false, noGdm = false, magic = true,
         missing = [], importFailure = null, startingUp = false, deferTray = false, inPlace = false, deferRuntime = false} = {}) => {
         const imports = [];
+        const checkModes = [];
         const soundCalls = [];
         const covers = [];
         const notifications = [];
@@ -2259,6 +2260,7 @@ export async function setupTests() {
             {DEACTIVATING: 2}, hardRequirementsMet, parsePretend,
             ({sessionMode}) => {
                 assert(sessionMode === main.sessionMode.currentMode, 'the extension must check the current session mode');
+                checkModes.push(sessionMode);
                 return {blocked: {gnome: blocked, packages: missing.length > 0, displayManager: noGdm && sessionMode !== 'gdm'},
                     missing, magicAvailable: magic};
             }, path => {
@@ -2285,7 +2287,7 @@ export async function setupTests() {
             extension._syncFeatures = () => {};
         else
             extension._enableFeatures = () => { extension.startedSynchronously = true; };
-        return {extension, imports, soundCalls, values, covers, listeners, startupListeners, notifications, errors,
+        return {extension, imports, checkModes, soundCalls, values, covers, listeners, startupListeners, notifications, errors,
             main, releaseRuntime, setMagicAvailable(available) { magic = available; }, setMode(mode) {
             main.sessionMode.currentMode = mode;
             return Promise.all([...listeners.values()].map(callback => callback()));
@@ -2305,6 +2307,7 @@ export async function setupTests() {
     };
     let fixture = await loadExtension({stage: 'finished', blocked: true});
     fixture.extension.enable();
+    assert(fixture.checkModes.join(',') === 'user', 'a blocked first enable must reuse the startup result');
     assert(!fixture.imports.length && !fixture.extension.startedSynchronously,
         'hard requirements must block runtime imports even after setup');
     await fixture.flushNotifications();
@@ -2542,11 +2545,17 @@ export async function setupTests() {
         assert(fixture.imports.includes('./lib/desktopStartup.js'), 'finished and migrated users must preload DesktopStartup');
         assert(fixture.extension.enable() === undefined && fixture.extension.startedSynchronously,
             'finished user enable must patch DesktopStartup without yielding');
+        assert(fixture.checkModes.join(',') === 'user', 'cold user enable must run compatibility checks once');
         assert(fixture.values['setup-stage'] === 'finished', 'existing feature state must migrate to finished');
         fixture.extension._runtimeEnabled = true;
         assert(!fixture.extension._wantsFeature('magic-pointer', ['user']) &&
             fixture.extension._wantsFeature('taskbar', ['user']), 'only Glint must obey its compatibility row');
         fixture.extension._runtimeEnabled = false;
+        fixture.extension.disable();
+        fixture.setMagicAvailable(true);
+        fixture.extension.enable();
+        assert(fixture.checkModes.join(',') === 'user,user' && fixture.extension._compatibility.magicAvailable,
+            're-enable must use a fresh compatibility result');
         fixture.extension.disable();
     }
     fixture = await loadExtension({stage: 'finished'});
@@ -2576,8 +2585,20 @@ export async function setupTests() {
     assert(fixture.covers.length === 1 && fixture.covers[0] === 1,
         'GDM must raise its cover in enable before yielding or importing runtime');
     await greeterEnabling;
+    assert(fixture.checkModes.join(',') === 'gdm', 'cold GDM enable must run compatibility checks once');
     assert(fixture.imports[0] === './lib/greeterCover.js' && fixture.extension.startedSynchronously &&
         !fixture.imports.includes('./setup/setupGate.js'), 'GDM must ignore setup state and retain the cover-first path');
+    fixture.extension.disable();
+    fixture = await loadExtension({stage: 'finished', mode: 'gdm', noGdm: true});
+    await fixture.setMode('user');
+    await fixture.extension.enable();
+    assert(fixture.checkModes.join(',') === 'gdm,user' && fixture.extension._turnedOffReason === gdmReason,
+        'a mode change before the first enable must check the new mode and apply its requirements');
+    fixture.extension.disable();
+    await fixture.setMode('gdm');
+    await fixture.extension.enable();
+    assert(fixture.checkModes.join(',') === 'gdm,user,gdm' && fixture.extension.startedSynchronously,
+        'returning to the original mode must use a fresh result');
     fixture.extension.disable();
     print('Setup gate: import boundary, migration, lock/GDM modes, synchronous user startup and teardown PASS');
     print('Setup: compatibility, choices, helper protocol, failure and asynchronous cancellation PASS');

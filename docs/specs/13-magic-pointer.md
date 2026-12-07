@@ -1611,3 +1611,26 @@ alpha is strictly between 0 and 1.
   dark, scale 1 and 1.667. Checks: lengths 216 / 140, timeline running on screens 1, 3 and 4 and stopped after close,
   rest frames with animations off, max paint under 8 ms, the chip shows then hides after 1500 ms, no JS ERROR or
   CRITICAL. Codex doesn't run the probe.
+
+## *Rev AU* The window and area outline fades out on close (user report 2026-12-07)
+Closing Glint fades the desktop rim's energy out over `ENERGY_EXIT_MS`. But when the pointer is over a window, a
+quadrant or another area (or a drag rectangle is showing), the rim is hidden and the outline is `_hover`'s energy
+(`_hoverEnergy` on `_hoverLight`). `close()`'s fade branch hides every root child except `_edges` and the prompt, so
+Escape (or any animated close) drops that outline at once with no exit.
+
+### Change (`features/magicPointerOverlay.js`, `close()` fade branch)
+- Keep `_hover` too when it is visible: don't hide it with the other children. Hide its `_cutout` child (the frozen
+  capture would sit over the live window once `_background` hides), so only `_hoverLight` stays. `_hover` keeps its
+  current opacity, position and size.
+- Its effect is already in `_exitEffects`, so it gets `state.exit()` and is sampled each frame like the rim, and
+  `_finishExit()` destroys it with the root. No new timer, timeline or field.
+- A hidden `_hover` stays hidden. Animations off, a failed cleanup step, or `disable()` still close at once, as now.
+- Selections are unchanged: their rings have no light, so they hide at once as now.
+
+### Tests
+Probe (`mp-energy` steps in `tools/probe/probe-ext/extension.js`): with no selection, hover a window or area AOI so
+`_hover` and `_hoverLight` are visible and `_edges` are hidden, then close with Escape (a real `KEY_PRESS` through
+the overlay's `captured-event` path, or `overlay._event` with an Escape key event). Check right after: `_exitRoot` is
+set, `_hover` is still a visible child of it with `_hoverLight` visible and `_cutout` hidden,
+`_hoverEnergy.state.exitStart !== null`, and the hover level drops over the following frames; after
+`ENERGY_EXIT_MS` + margin, `_exitRoot` is null and the timeline stopped. No JS ERROR or CRITICAL.

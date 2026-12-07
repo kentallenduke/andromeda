@@ -612,7 +612,7 @@ assert(vertical.call({_context: {direction: -1, pullDown: true}, _x: 100, _y: 20
 console.log('taskbar touch swipe: left/right inward recognition, cross-axis rejection and bottom pull PASS');
 
 const cardMethod = read('features/desksOverview.js').match(/^    _computeCardGeometry\([\s\S]*?^    }/m)[0];
-const switchMethod = read('features/quickSwitch.js').match(/^    _place\([\s\S]*?^    }/m)[0];
+const switchMethods = read('features/quickSwitch.js').match(/^    (?:_place|_select|_move|_syncScroll)\([\s\S]*?^    }/gm);
 const aoiMethod = read('features/magicPointerOverlay.js').match(/^    _desktopAoi\([\s\S]*?^    }/m)[0];
 let currentBar, currentMonitor;
 const main = {layoutManager: {primaryIndex: 0, get primaryMonitor() { return currentMonitor; },
@@ -622,7 +622,7 @@ const card = new Function('Main', 'unit', 'subtractBar', 'taskbarEdge', 'boxAt',
     main, () => 1, subtractBar, taskbarEdge, (x, y, width, height) => ({x, y, width, height}));
 const switcher = new Function('Main', 'subtractBar', 'taskbarEdge', `
     const CARD_WIDTH = 168, SPACING = 16, INSET = 17, CARD_HEIGHT = 276, BUTTON_WIDTH = 36, RING = 8;
-    return {${switchMethod}};`)(main, subtractBar, taskbarEdge);
+    return {${switchMethods.join(',\n')}};`)(main, subtractBar, taskbarEdge);
 const aoi = new Function('Main', 'subtractBar', 'taskbarEdge', 'topBarRect', `return {${aoiMethod}};`)(
     main, subtractBar, taskbarEdge, index => index === 0 ? {y: 100, height: 32} : null);
 const actor = () => ({set_size(width, height) { Object.assign(this, {width, height}); },
@@ -649,6 +649,20 @@ for (const edge of ['bottom', 'left', 'right']) {
         switcher._place.call(s);
         assert.equal(s._panel.y + s._panel.height, available.y + available.height - 24);
         assert.equal(s._panel.x + s._panel.width / 2, available.x + available.width / 2);
+
+        const pending = {...feature, ...switcher, _scale: 1, _windows: Array(12).fill({}),
+            _cards: [], _row: null, _scrollOffset: 0};
+        pending._place();
+        pending._select(1);
+        pending._move(-1, true);
+        pending._move(-1);
+        assert.equal(pending._selectedIndex, 0, 'arrow navigation clamps before the row exists');
+        pending._move(-1, true);
+        assert.equal(pending._selectedIndex, 11, 'reverse Tab wraps before the row exists');
+        assert.equal(pending._scrollOffset, pending._totalWidth - pending._viewWidth);
+        pending._move(1, true);
+        assert.equal(pending._selectedIndex, 0, 'forward Tab wraps before the row exists');
+        assert.equal(pending._scrollOffset, 0);
     }
 }
 console.log('taskbar consumers: overview card, Glint AOI and Quick Switch exclude all edges with/without struts PASS');

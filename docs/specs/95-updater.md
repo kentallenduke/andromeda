@@ -505,3 +505,54 @@ The public URL is a constant (`https://github.com/kentallenduke/andromeda.git`).
 - Release fetches `refs/heads/stable` explicitly so a tag named `stable` cannot supply the release parent.
 - The fast-forward push leases `refs/heads/stable` against the fetched parent and keeps porcelain confirmation.
   If public stable moves before the push, the release fails and preserves the remote tip.
+
+## Rev 6 (2026-12-07): "Andromeda was updated" notification (user request)
+User: "when updating to a new build, add a notification saying andromeda was just updated, with \"whats new\" and
+dismiss button". The first sign-in on a new version posts one notification; it never repeats for that version.
+
+**When.** The running version is the in-memory `metadata['version-name']`, else `metadata.version`, as a string
+(the same value `GetRunningBuild` reports). A new key remembers the last version that ran:
+- `last-run-version` (`s`, default `''`): "Last Andromeda version that ran in this account". Shell-only state, no
+  prefs row, no settings-index entry (like `tips-seen-version`).
+
+Pure rule in `lib/updateNotice.js`: `updateNotice(lastVersion, runningVersion, setupStage)` returns
+`{notify, remember}`:
+- running version `''`: nothing (`notify: false, remember: false`).
+- same as `lastVersion`: nothing.
+- `lastVersion === ''` and `setupStage !== 'finished'`: a fresh install; remember silently (first-run setup is the
+  welcome).
+- `lastVersion === ''` and setup finished: an existing user's first update onto this rev; notify.
+- otherwise (any other change, including a downgrade or a dev checkout's version bump): notify.
+`remember` is true whenever the version differs. The Shell writes `last-run-version` when it posts (or skips) the
+notice, not when the user dismisses it, so ignoring it never brings it back at the next sign-in.
+
+Works on every install type (packaged, dev checkout, the receive side off): it doesn't depend on
+`updateReceiveGate`. It doesn't run on the login screen (gdm mode) and doesn't fire again across a lock or unlock.
+
+**Feature.** New always-on feature `update-notice` (`features/updateNotice.js`, `UpdateNoticeFeature`), modes
+`['user', 'unlock-dialog']` so a lock doesn't take the notice down, no toggle key (add it to `_featureKey`'s
+always-on list in `extension.js`). `enable()` decides with the rule; if it notifies, it posts after Shell startup:
+if `Main.layoutManager._startingUp`, wait for `startup-complete`, then a 3 s `GLib.timeout_add_seconds`, so the
+banner doesn't land during the login animation. `disable()` removes the source/timer and destroys the
+notification source.
+
+**Notification** (`MessageTray`, like `features/sessionRestore.js` `_notify`):
+- Source title "Andromeda", icon `icons/andromeda-app-about.svg` (the About art) as a `Gio.FileIcon`.
+- Title "Andromeda was updated". Body from `lib/whatsNew.js` `RELEASES`, the entry whose `version` equals the
+  running version: "<version> · <first item title>" plus ", and N more" when it has N > 0 further items, e.g.
+  "1.0 Beta 7.1 · Swoop Share has its own folder, and 8 more". No matching entry: "Now on <version>".
+  The body string comes from a pure `updateNoticeBody(runningVersion, releases)` in `lib/updateNotice.js`.
+- Urgency NORMAL, not transient, not resident: the banner shows once, then the notification stays in the tray
+  until the user dismisses it or acts.
+- Actions, in order: **What's New** opens Explore › What's new exactly like the updater card's What's New (Tips
+  launcher `--whats-new`, Settings › About if Explore fails to launch within 5 s), then the notification is
+  destroyed. **Dismiss** destroys the notification. Clicking the notification body does the same as What's New.
+- Share the updater's launch-and-fallback code instead of copying it: move `UpdaterFeature._openWhatsNew`
+  (`features/updater.js`) into a helper both features call, keeping its 5 s wait and its cleanup in `disable()`.
+  The updater card's behavior doesn't change.
+
+**Tests.** Unit test for `updateNotice` (each row above) and `updateNoticeBody` (match with 0 / several extra items,
+no match). Probe step (`tools/probe/updater.js` or a new `tools/probe/updateNotice.js`, listed in
+`tools/probe/coverage.json`): with `last-run-version` set to an older value, re-run the feature's check and assert
+one notification titled "Andromeda was updated" with actions What's New and Dismiss and that the key now holds the
+running version; then destroy it and restore the key.

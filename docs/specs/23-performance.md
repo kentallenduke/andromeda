@@ -312,3 +312,17 @@ or 1.5 s have passed since the decode started. The cover still leaves by 4 s. A
 late wallpaper can appear after the fade, and the helper is canceled at 5 s. On a
 spawn error, rejection or timeout, the login wallpaper logs one warning and the
 dialog shows the same empty backdrop as rejected artwork.
+
+## Rev — Run startup compatibility checks once (2026-12-07)
+
+The first enable reuses the module's compatibility result if the session mode still
+matches. This saves a second synchronous GDM query in the user session and a second
+scan of package and browser files. A mode change before enable triggers a fresh check.
+Every later enable and each setup or package refresh checks again.
+
+## Rev — Alt+Tab cards wait for the popup (2026-12-07)
+
+Alt+Tab takes the grab and tracks selection in the MRU list during the 150 ms show delay.
+A quick tap activates the selected window without creating any thumbnails, icons, or labels.
+A hold builds the cards at the current scale and applies the current selection and scroll position.
+Closing the switcher or a listed window, or disabling the feature, cancels the pending show.

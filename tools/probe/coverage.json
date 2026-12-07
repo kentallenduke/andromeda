@@ -142,7 +142,7 @@
       "secs": {"secondaryTopBar": 28}
     },
     "topbar-tooltips": {
-      "globs": ["lib/hoverTooltip.js", "lib/topBarTooltips.js", "lib/clockFormat.js", "lib/batteryModel.js",
+      "globs": ["lib/hoverTooltip.js", "lib/tooltipTextLayout.js", "lib/topBarTooltips.js", "lib/clockFormat.js", "lib/batteryModel.js",
         "features/clockPosition.js", "features/battery.js", "features/systemTray.js", "features/panelOverflow.js",
         "features/secondaryTopBar.js", "features/tote.js", "features/media.js", "features/deskLabel.js",
         "features/quickSharePanelBase.js", "features/quickShareNearbyChip.js", "features/updater.js"],
@@ -154,7 +154,7 @@
       "secs": {"topbarTooltips": 16}
     },
     "topbar-tooltips-gdm": {
-      "globs": ["lib/hoverTooltip.js", "lib/topBarTooltips.js", "lib/clockFormat.js",
+      "globs": ["lib/hoverTooltip.js", "lib/tooltipTextLayout.js", "lib/topBarTooltips.js", "lib/clockFormat.js",
         "features/clockPosition.js", "features/loginScreen.js"],
       "css": ["andromeda-tray-tooltip"],
       "steps": ["topbarTooltipsGdm"],
@@ -221,7 +221,7 @@
       "secs": {"taskbarWindowTitlesMotion": 12}
     },
     "taskbar-tooltip": {
-      "globs": ["features/taskbar.js"],
+      "globs": ["features/taskbar.js", "lib/tooltipTextLayout.js"],
       "css": ["andromeda-taskbar-tooltip"],
       "steps": ["taskbarTooltip"],
       "modes": ["tooltip"],
@@ -727,6 +727,16 @@
       "needs": [],
       "scaled": true,
       "secs": {"updateChip": 18}
+    },
+    "update-notice": {
+      "globs": ["features/updateNotice.js", "lib/updateNotice.js", "lib/tipsLauncher.js", "lib/whatsNew.js",
+        "icons/andromeda-app-about.svg", "tools/update-notice-test.js", "tools/probe/updateNotice.js"],
+      "css": [],
+      "steps": ["updateNotice"],
+      "modes": [],
+      "needs": [],
+      "scaled": false,
+      "secs": {"updateNotice": 5}
     },
     "updater-preferences": {
       "globs": ["prefs.js", "prefsPages.js", "features/updater.js", "lib/updateView.js", "lib/updatePreferences.js",

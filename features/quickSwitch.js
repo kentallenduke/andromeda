@@ -101,7 +101,7 @@ export class QuickSwitchFeature {
     enable() {
         this._enabled = true;
         this.isOpen = false;
-        this._root = null;
+        this._root = this._row = null;
         this._delayId = this._modifierLater = 0;
         this._timeline = null;
         this._cards = [];
@@ -152,10 +152,11 @@ export class QuickSwitchFeature {
         this._root.add_child(this._panel);
         this._content = this._panel.inner;
         Main.uiGroup.add_child(this._root);
-        this._buildCards();
         this._place();
-        this._syncStyle();
         this._select(this._selectedIndex);
+        const onUnmanaged = () => this.close(false);
+        for (const window of this._windows)
+            window.connectObject('unmanaged', onUnmanaged, this);
         this._keyController = new Clutter.KeyController();
         this._keyController.connectObject('key-press', controller => this._keyPress(controller),
             'modifier-change', () => {
@@ -190,7 +191,7 @@ export class QuickSwitchFeature {
         }
         this._grab.connectObject('notify::revoked', () => this.close(false), this);
         this._root.grab_key_focus();
-        // Alt may already have been released while we were building the popup.
+        // Alt may already have been released before we took the grab.
         if (this._modifierReleased()) {
             this._finish();
             return;
@@ -206,6 +207,11 @@ export class QuickSwitchFeature {
             if (this._modifierReleased()) {
                 this._finish();
             } else {
+                this._scale = this._themeContext.scale_factor;
+                this._buildCards();
+                this._place();
+                this._syncStyle();
+                this._select(this._selectedIndex);
                 Main.osdWindowManager.hideAll();
                 this._panel.show();
                 this._animate(true);
@@ -266,7 +272,7 @@ export class QuickSwitchFeature {
             window.connectObject('notify::title', () => {
                 title.text = window.get_title() ?? 'Window';
                 button.accessible_name = title.text;
-            }, 'size-changed', () => preview.queue_relayout(), 'unmanaged', () => this.close(false), this);
+            }, 'size-changed', () => preview.queue_relayout(), this);
             this._cards.push({window, button, ring, preview});
         }
         if (!this._windows.length) {
@@ -303,10 +309,13 @@ export class QuickSwitchFeature {
         const available = side ? subtractBar(area, bar, edge) : area;
         this._totalWidth = Math.max(1, this._windows.length) * (CARD_WIDTH + SPACING) - SPACING;
         const width = Math.min(this._totalWidth + 2 * INSET, (side ? available.width : monitor.width) / scale - 32);
-        const height = CARD_HEIGHT + 2 * INSET;
         const overflow = width < this._totalWidth + 2 * INSET;
         const buttons = overflow ? 2 * (BUTTON_WIDTH + SPACING) : 0;
+        // Keep the scroll position up to date through key repeats before the row exists.
         this._viewWidth = width - 2 * INSET - buttons;
+        if (!this._row)
+            return;
+        const height = CARD_HEIGHT + 2 * INSET;
         this._panel.set_size(width * scale, height * scale);
         // The auto-hidden shelf reserves no work area. Use its shown 56px height.
         const barTop = side ? available.y + available.height
@@ -327,7 +336,7 @@ export class QuickSwitchFeature {
     }
 
     _syncStyle() {
-        if (!this._panel)
+        if (!this._row)
             return;
         const light = isLightShell();
         if (light)
@@ -355,7 +364,7 @@ export class QuickSwitchFeature {
 
     _move(direction, wrap = false) {
         this._mouseActive = false;
-        const count = this._cards.length;
+        const count = this._windows.length;
         if (!count)
             return;
         const next = this._selectedIndex + direction;
@@ -371,6 +380,8 @@ export class QuickSwitchFeature {
     _syncScroll() {
         const max = Math.max(0, this._totalWidth - this._viewWidth);
         this._scrollOffset = Math.max(0, Math.min(max, this._scrollOffset));
+        if (!this._row)
+            return;
         this._row.x = -this._scrollOffset * this._scale;
         this._back.reactive = this._back.can_focus = this._scrollOffset > 0;
         this._forward.reactive = this._forward.can_focus = this._scrollOffset < max;
@@ -490,10 +501,10 @@ export class QuickSwitchFeature {
 
     _destroyPopup() {
         this._stopAnimation();
-        for (const {window, button} of this._cards) {
+        for (const window of this._windows)
             window.disconnectObject(this);
+        for (const {button} of this._cards)
             button.disconnectObject(this);
-        }
         this._cards = [];
         this._keyController?.disconnectObject(this);
         this._root?.disconnectObject(this);

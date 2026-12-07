@@ -21320,6 +21320,7 @@ async function quickSwitch(ext, check) {
         };
         invoke(name);
         check('quick-switch: waits 150ms before showing', feature.isOpen && !feature._panel.visible && !!feature._delayId);
+        check('quick-switch: card row is absent during show delay', !feature._row && !feature._cards.length);
         try {
             await until('popup shown and motion settled', () => feature._panel?.visible && !feature._timeline && !feature._delayId);
         } catch (e) {
@@ -21421,6 +21422,7 @@ async function quickSwitch(ext, check) {
 
         await hold();
         invoke();
+        const tapCards = feature._cards;
         let flashed = false;
         feature._panel.connect('notify::visible', panel => { flashed ||= panel.visible; });
         const previous = feature._windows[1];
@@ -21429,11 +21431,14 @@ async function quickSwitch(ext, check) {
         await until('quick tap switches and removes delayed popup', () => !feature._root && global.display.focus_window === previous);
         await wait(200);
         check('quick-switch: quick tap never flashes popup', !flashed && !feature._delayId && !feature._modifierLater);
+        check('quick-switch: quick tap never builds cards', !tapCards.length);
         const raceTarget = global.display.get_tab_list(Meta.TabList.NORMAL,
             global.workspace_manager.get_active_workspace())[1];
+        const raceCards = feature._cards;
         invoke(); // Alt was released before the grab, as in a very fast tap.
         await until('modifier released before grab switches without popup', () => !feature._root &&
             global.display.focus_window === raceTarget);
+        check('quick-switch: release before grab never builds cards', !raceCards.length);
 
         await open('switch-applications-backward');
         check('quick-switch: backward binding selects oldest window', feature._selectedIndex === feature._cards.length - 1);
@@ -25075,10 +25080,24 @@ async function topbarTooltips(ext, check) {
     const settings = ext.stateObj._settings;
     const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     const motion = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.interface'});
+    const {holdReducedMotion, releaseReducedMotion} = await import(`file://${ext.path}/lib/reducedMotionHold.js`);
     const saved = [];
+    const update = (object, key, value) => {
+        if (object === motion)
+            holdReducedMotion();
+        try {
+            if (value)
+                object.set_value(key, value);
+            else
+                object.reset(key);
+        } finally {
+            if (object === motion)
+                releaseReducedMotion();
+        }
+    };
     const set = (object, key, type, value) => {
         saved.push([object, key, object.get_user_value(key)]);
-        object.set_value(key, new GLib.Variant(type, value));
+        update(object, key, new GLib.Variant(type, value));
     };
     const runtime = ext.stateObj._topBarTooltips;
     let tooltip = runtime._tooltip;
@@ -25097,6 +25116,24 @@ async function topbarTooltips(ext, check) {
         await paintFrame();
     };
     const visible = () => paintsActor(tooltip._container);
+    const layers = () => [tooltip._textA, tooltip._textB];
+    const transitions = ['x', 'y', 'width', 'height', 'opacity', 'scale-x', 'scale-y', 'translation-x', 'translation-y'];
+    const inMotion = () => [tooltip._container, ...layers()].some(actor =>
+        transitions.some(name => actor.get_transition(name)));
+    const matchesText = (actual, expected) => expected === 'Quick Settings'
+        ? actual.split('\n')[0] === expected : actual === expected;
+    const morphRunning = text => (tooltip._container.get_transition('x') || tooltip._container.get_transition('width')) &&
+        tooltip._label.clutter_text.opacity === 0 && tooltip._textBox.visible &&
+        layers().some(layer => matchesText(layer.text, text));
+    const settled = text => {
+        if (!visible() || inMotion() || tooltip._textBox.visible || tooltip._label.clutter_text.opacity !== 255 ||
+            !matchesText(tooltip._label.text, text))
+            return false;
+        const box = tooltip._measure();
+        const bounds = allocatedBounds(tooltip._container);
+        return box && Object.entries(box).every(([edge, value]) =>
+            Number.isInteger(bounds[edge]) && bounds[edge] === value);
+    };
     const dateText = () => {
         const date = GLib.DateTime.new_now(clock._clock.timezone ?? GLib.TimeZone.new_local());
         return new Intl.DateTimeFormat('en-US', {dateStyle: 'full', timeZone: 'UTC'})
@@ -25104,9 +25141,10 @@ async function topbarTooltips(ext, check) {
     };
     const show = async (actor, text) => {
         move(...point(actor));
-        const matches = () => (text === 'Quick Settings' ? tooltip._label.text.split('\n')[0] : tooltip._label.text) === text;
-        verify(`${text} appears`, await poll(() => visible() && matches(), 700),
+        verify(`${text} appears`, await poll(() => visible() && tooltip._shownTarget.actor === actor &&
+            matchesText(tooltip._label.text, text), 700),
             {actual: tooltip._label.text});
+        await poll(() => !inMotion(), 400);
         await paintFrame();
     };
     const checkGeometry = (actor, bar, monitor, label) => {
@@ -25170,6 +25208,7 @@ async function topbarTooltips(ext, check) {
             clockShown && tooltip._label.text === dateText(), {actual: tooltip._label.text, elapsed: now() - start});
         if (!clockShown)
             return;
+        await poll(() => !inMotion(), 400);
         await paintFrame();
         const clockBounds = checkGeometry(clockTarget, Main.panel, primary, 'clock tooltip');
         const theme = St.ThemeContext.get_for_stage(global.stage);
@@ -25188,12 +25227,32 @@ async function topbarTooltips(ext, check) {
             (dateLines === 1 || clockBounds.width >= widthCap),
             {textWidth, textHeight, width, height, lines: dateLines, boxWidth: clockBounds.width, widthCap});
 
+        const isQuickSettings = () => visible() && matchesText(tooltip._label.text, 'Quick Settings');
         const warmStart = now();
-        move(...point(qs));
-        const isQuickSettings = () => visible() && tooltip._label.text.split('\n')[0] === 'Quick Settings';
-        verify('moving to Quick Settings shows its warm tooltip in under 150 ms',
-            await poll(isQuickSettings, 150) && now() - warmStart < 150, {elapsed: now() - warmStart});
+        let switchFrames = 0, hiddenFrames = 0;
+        const switchPaint = global.stage.connect('after-paint', () => {
+            switchFrames++;
+            if (!visible())
+                hiddenFrames++;
+        });
+        try {
+            move(...point(qs));
+            verify('moving to Quick Settings shows its warm tooltip in under 150 ms',
+                await poll(isQuickSettings, 150) && now() - warmStart < 150, {elapsed: now() - warmStart});
+            await paintFrame();
+            if (!greeter) {
+                verify('morph running', morphRunning('Quick Settings'));
+                await wait(Math.max(1, 150 - (now() - warmStart)));
+                verify('the tooltip stays painted during the warm switch', switchFrames > 0 && hiddenFrames === 0,
+                    {frames: switchFrames, hidden: hiddenFrames});
+            }
+        } finally {
+            global.stage.disconnect(switchPaint);
+        }
+        await wait(Math.max(1, 400 - (now() - warmStart)));
         await paintFrame();
+        if (!greeter)
+            verify('morph settled', settled('Quick Settings'));
         const qsBounds = checkGeometry(qs, Main.panel, primary, 'Quick Settings tooltip');
         if (!greeter) {
             const uiScale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
@@ -25226,6 +25285,99 @@ async function topbarTooltips(ext, check) {
             await park();
 
             const features = ext.stateObj._features;
+            const panelBounds = allocatedBounds(Main.panel);
+            let empty;
+            for (let x = Math.round(panelBounds.x + 32 * uiScale);
+                x < panelBounds.right - 32 * uiScale; x += 8 * uiScale) {
+                const y = Math.round(panelBounds.y + panelBounds.height / 2);
+                if (global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y) === Main.panel) {
+                    empty = [x, y];
+                    break;
+                }
+            }
+            verify('the primary bar has empty space to leave into', !!empty);
+            if (empty) {
+                await show(qs, 'Quick Settings');
+                const leaveStart = now();
+                move(...empty);
+                await paintFrame();
+                verify('leaving to empty bar space keeps the tooltip painted one frame later', visible());
+                verify('the leave fade hides the tooltip by 250 ms',
+                    await poll(() => !visible() && !tooltip._container.visible,
+                        Math.max(1, 250 - (now() - leaveStart))) && now() - leaveStart <= 250);
+            }
+
+            const keyboard = Main.panel.statusArea.keyboard;
+            const next = [
+                [keyboard, keyboard?._getCurrentSource()?.displayName || 'Keyboard'],
+                [features.get('notifications')?._panel, 'Notifications'],
+                [features.get('magic-pointer')?._panel, 'Glint'],
+            ].find(([actor]) => actor?.mapped && actor.reactive && actor.has_allocation() && tooltip._targets.has(actor));
+            verify('a third bar item is available for retargeting', !!next);
+            if (next) {
+                const [actor, text] = next;
+                await show(clock, dateText());
+                let frames = 0, blankFrames = 0;
+                const sample = global.stage.connect('after-paint', () => {
+                    frames++;
+                    const opacity = tooltip._textBox.visible ? Math.max(...layers().map(layer => layer.opacity))
+                        : tooltip._label.clutter_text.opacity;
+                    if (!visible() || opacity === 0)
+                        blankFrames++;
+                });
+                try {
+                    move(...point(qs));
+                    const started = await poll(() => morphRunning('Quick Settings'), 150);
+                    await wait(50);
+                    verify('the rapid switch retargets a running morph', started && morphRunning('Quick Settings'));
+                    // Sample around the retarget's own _show(), so frames ticked while waiting don't count.
+                    let leading = null, before = null, previousText = null, after = null;
+                    const show = tooltip._show;
+                    tooltip._show = function (...args) {
+                        const [a, b] = layers();
+                        leading = a.opacity >= b.opacity ? a : b;
+                        before = leading.opacity;
+                        previousText = leading.text;
+                        const result = show.apply(this, args);
+                        after = leading.opacity;
+                        return result;
+                    };
+                    let retargeted;
+                    try {
+                        move(...point(actor));
+                        retargeted = await poll(() => morphRunning(text) && tooltip._shownTarget.actor === actor, 150);
+                    } finally {
+                        delete tooltip._show;
+                    }
+                    verify('retarget keeps the most visible outgoing text', retargeted &&
+                        tooltip._morphIncoming !== leading && leading.text === previousText && before - after <= 40,
+                    {before, after});
+                    await wait(400);
+                    await paintFrame();
+                    verify('retarget settles on the third item', settled(text) && tooltip._shownTarget.actor === actor);
+                } finally {
+                    global.stage.disconnect(sample);
+                }
+                verify('the rapid switch never blanks the pill', frames > 0 && blankFrames === 0,
+                    {frames, blankFrames});
+            }
+
+            await motionPreferenceSettled(ext);
+            const normalMotion = motion.get_value('reduced-motion');
+            set(motion, 'reduced-motion', 's', 'reduce');
+            try {
+                verify('Shell applies reduced motion', await poll(() => St.Settings.get().reducedMotion === St.ReducedMotion.REDUCE));
+                await park();
+                await show(clock, dateText());
+                move(...point(qs));
+                const jumped = await poll(isQuickSettings, 150);
+                await paintFrame();
+                verify('reduced motion jumps to Quick Settings without transitions', jumped && settled('Quick Settings'));
+            } finally {
+                update(motion, 'reduced-motion', normalMotion);
+                await poll(() => St.Settings.get().reducedMotion !== St.ReducedMotion.REDUCE);
+            }
+
             for (const [feature, text] of [['notifications', 'Notifications'], ['tote', 'Stash'],
                 ['clipboard', 'Clipboard'], ['magic-pointer', 'Glint']]) {
                 const actor = features.get(feature)?._panel;
@@ -25330,8 +25482,15 @@ async function topbarTooltips(ext, check) {
                 const mapped = await poll(() => bar?.clockButton.mapped && bar?.statusPill.mapped);
                 verify('secondary clock and status pill are mapped', mapped);
                 if (mapped) {
+                    await show(clock, dateText());
                     // Cross between the outputs below the top-edge pointer barrier.
                     await park(secondary);
+                    const primaryStillShown = visible() && tooltip._shownTarget.actor === clock;
+                    move(...point(bar.clockButton));
+                    const jumped = await poll(() => visible() && tooltip._shownTarget.actor === bar.clockButton, 150);
+                    await paintFrame();
+                    verify('the primary tooltip jumps directly to the secondary clock without a morph',
+                        primaryStillShown && jumped && settled(dateText()));
                     await show(bar.clockButton, dateText());
                     checkGeometry(bar.clockButton, bar.surface, secondary, 'secondary clock tooltip');
                     await show(bar.statusPill, 'Quick Settings');
@@ -25383,12 +25542,8 @@ async function topbarTooltips(ext, check) {
             }
         } finally {
             try {
-                for (const [object, key, value] of saved.reverse()) {
-                    if (value)
-                        object.set_value(key, value);
-                    else
-                        object.reset(key);
-                }
+                for (const [object, key, value] of saved.reverse())
+                    update(object, key, value);
             } finally {
                 try {
                     await restoreScale?.();
@@ -42303,9 +42458,11 @@ async function magicPointerEnergy(ext, check) {
         'magic-pointer-vision-device', 'magic-pointer-wiggle'].map(key => [key, settings.get_value(key)]));
     const animations = desktop.get_value('enable-animations');
     const {ASSISTANTS} = await import(`file://${ext.path}/lib/assistants.js`);
+    const {ENERGY_EXIT_MS} = await import(`file://${ext.path}/lib/energyState.js`);
     const {stable, destroyFromStockParent} = await import(`file://${ext.path}/lib/a11y.js`);
     const seat = global.stage.context.get_backend().get_default_seat();
     const pointer = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+    const keyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
     const startLog = shellLogOffset();
     const walk = actor => [actor, ...actor.get_children().flatMap(walk)];
     const capture = async rect => {
@@ -42657,6 +42814,32 @@ async function magicPointerEnergy(ext, check) {
             check(`mp-energy ${provider.id}: zero idle light paints after close`,
                 feature._buttonEnergy.paintCount === count && !overlay._exitRoot && !timeline.is_playing() &&
                 !overlay._energyTimeline);
+            if (index === 0) {
+                feature.toggle();
+                await magicPointerUntil(check, `mp-energy ${provider.id}: hover exit overlay mapped`,
+                    () => !!overlay._root?.mapped);
+                overlay._stopHelper();
+                overlay._cancelHoverDelay();
+                overlay._hoverItem = {frame: rect};
+                overlay._showHover(rect, false);
+                const {_hover: hoverActor, _hoverLight: hoverLight, _cutout: cutout,
+                    _energyTimeline: hoverTimeline} = overlay;
+                const {state} = overlay._hoverEnergy;
+                await magicPointerUntil(check, `mp-energy ${provider.id}: unselected AOI lit before Escape`, () =>
+                    overlay._selections.length === 0 && hoverActor.visible && hoverLight.visible && cutout.visible &&
+                    overlay._edges.every(actor => !actor.visible) && state.level === 1);
+                const {level} = state;
+                tapKey(keyboard, Clutter.KEY_Escape);
+                await poll(() => !overlay._root);
+                check(`mp-energy ${provider.id}: Escape keeps the hover light and hides the cut-out during exit`,
+                    !!overlay._exitRoot && hoverActor.get_parent() === overlay._exitRoot && hoverActor.visible &&
+                    hoverLight.visible && !cutout.visible && state.exitStart !== null);
+                check(`mp-energy ${provider.id}: hover light dims during exit`, await poll(() =>
+                    overlay._exitRoot && state.level > 0 && state.level < level, ENERGY_EXIT_MS));
+                await wait(ENERGY_EXIT_MS + 150);
+                check(`mp-energy ${provider.id}: hover exit removes the root and stops the timeline`,
+                    !overlay._exitRoot && !overlay._energyTimeline && !hoverTimeline.is_playing());
+            }
             if (mode === 'magic-pointer-energy') {
                 // Screenshot readback stays outside the responsiveness and frame-cost measurements.
                 feature.toggle();
@@ -42756,6 +42939,7 @@ async function magicPointerEnergy(ext, check) {
         if (backdrop)
             destroyFromStockParent(backdrop);
         pointer.run_dispose();
+        keyboard.run_dispose();
         desktop.set_value('enable-animations', animations);
         for (const [key, value] of saved)
             settings.set_value(key, value);
@@ -50574,6 +50758,10 @@ async function run() {
         } finally {
             await restore?.();
         }
+    });
+    await step('updateNotice', async () => {
+        const {updateNotice} = await import(`file://${ext.path}/tools/probe/updateNotice.js`);
+        await updateNotice(ext, check, {featureReady, poll});
     });
     await step('updatePreferences', async () => {
         const requested = Number(GLib.getenv('PROBE_SCALE') || 1);

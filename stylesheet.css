@@ -1309,6 +1309,8 @@
     color: #E3E3E3;
 }
 .andromeda-menus-light .andromeda-tray-tooltip { background-color: #f0f0f4; color: #1F1F1F; }
+.andromeda-tray-tooltip.andromeda-tray-tooltip-text,
+.andromeda-menus-light .andromeda-tray-tooltip.andromeda-tray-tooltip-text { background-color: transparent; }
 .andromeda-system-tray.andromeda-tray-showing-menu.andromeda-system-tray { min-width: 248px; padding: 6px; }
 .andromeda-system-tray .popup-menu-section,
 .andromeda-system-tray .popup-sub-menu {

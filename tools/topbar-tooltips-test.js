@@ -63,11 +63,18 @@ equal(tooltipPosition({x: -125, y: -799, width: 26, height: 33}, size, {x: -800,
         findMonitorForPoint: () => ({index: 0}),
         getWorkAreaForMonitor: () => workArea,
     };
+    const curves = load('motion.js',
+        '{EMPHASIZED_ACCELERATE, EMPHASIZED_DECELERATE, STANDARD_ACCELERATE, STANDARD_DECELERATE}');
     const Tooltip = load('hoverTooltip.js', 'HoverTooltip', {
+        ...curves,
+        easeActor() { throw new Error('The tooltip eased with animations disabled'); },
         Main: {layoutManager},
         Pango: {EllipsizeMode: {NONE: 0}},
         St: {Settings: {get: () => ({enable_animations: false})}},
     });
+    const set = function (properties) {
+        Object.assign(this, properties);
+    };
     const actor = {
         hover: true, mapped: true, reactive: true, has_style_pseudo_class: () => false,
         get_transformed_extents: () => ({
@@ -89,7 +96,7 @@ equal(tooltipPosition({x: -125, y: -799, width: 26, height: 33}, size, {x: -800,
         const tooltip = new Tooltip();
         tooltip._theme = {scale_factor: scale};
         tooltip._label = {
-            clutter_text: {},
+            clutter_text: {set},
             ensure_style() {},
             get_preferred_width: () => [0, naturalWidth],
             get_preferred_height(width) {
@@ -98,7 +105,9 @@ equal(tooltipPosition({x: -125, y: -799, width: 26, height: 33}, size, {x: -800,
             },
         };
         tooltip._container = {
+            set,
             show() {},
+            remove_all_transitions() {},
             set_position(x, y) { position = [x, y]; },
             set_size(width, height) { dimensions = [width, height]; },
         };
@@ -117,16 +126,18 @@ equal(tooltipPosition({x: -125, y: -799, width: 26, height: 33}, size, {x: -800,
     const tooltip = new Tooltip();
     tooltip._theme = {scale_factor: 2};
     tooltip._label = {
-        clutter_text: {},
+        clutter_text: {set},
         ensure_style() {},
         get_preferred_width: () => [0, natural[0]],
         get_preferred_height: () => [0, natural[1]],
     };
     tooltip._container = {
+        set,
         visible: false,
         show() { this.visible = true; },
         hide() { this.visible = false; },
         remove_transition() {},
+        remove_all_transitions() {},
         set_position(x, y) { position = [x, y]; },
         set_size(width, height) { dimensions = [width, height]; },
     };

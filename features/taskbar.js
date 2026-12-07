@@ -62,6 +62,7 @@ import {easeActor, motionTime, scaleStiffness, STANDARD, STANDARD_DECELERATE, ST
     EMPHASIZED_DECELERATE, EMPHASIZED_ACCELERATE, TASKBAR_STASH_DURATION} from '../lib/motion.js';
 import {motionTimeline, stopMotionTimeline} from '../lib/motionTimeline.js';
 import {topBarActor} from '../lib/topBars.js';
+import {TooltipTextLayout} from '../lib/tooltipTextLayout.js';
 
 // Shell 51 dash.js: DASH_ITEM_HOVER_TIMEOUT (not exported).
 const LABEL_DELAY = 300;
@@ -134,29 +135,6 @@ class OverflowTint extends Clutter.ShaderEffect {
             `);
         }
         return overflowTintSnippet;
-    }
-});
-
-const TooltipTextLayout = GObject.registerClass(
-class TooltipTextLayout extends Clutter.LayoutManager {
-    vfunc_get_preferred_width() {
-        return [0, 0];
-    }
-
-    vfunc_get_preferred_height() {
-        return [0, 0];
-    }
-
-    vfunc_allocate(container, box) {
-        for (const child of container.get_children()) {
-            if (!child.visible)
-                continue;
-            const width = Math.round(child.get_preferred_width(-1)[1]);
-            const height = Math.round(child.get_preferred_height(width)[1]);
-            const x = Math.round((box.x1 + box.x2 - width) / 2);
-            const y = Math.round((box.y1 + box.y2 - height) / 2);
-            child.allocate(new Clutter.ActorBox({x1: x, y1: y, x2: x + width, y2: y + height}));
-        }
     }
 });
 

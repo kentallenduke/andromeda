@@ -2694,6 +2694,8 @@ export class MagicPointerOverlay {
                             child.set_pivot_point(0.5, 0.5);
                             pointerEase(child, {opacity: 0, duration: 100, delay: 100});
                             pointerEase(child, {scale_x: 0.9, scale_y: 0.9, duration: 200});
+                        } else if (child === this._hover && child.visible) {
+                            this._cutout.hide();
                         } else if (!this._edges?.includes(child)) {
                             child.hide();
                         }

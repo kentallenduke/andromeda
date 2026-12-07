@@ -26,7 +26,6 @@ import {animateChipLeave, box, canAnimateChip, easeChipWidth, label, prepareChip
 
 const ROLE = 'andromeda-updater';
 const CHECK_INTERVAL = 60 * 60;
-const TIPS_STARTUP_MS = 5000;
 const vertical = Clutter.Orientation.VERTICAL;
 const center = Clutter.ActorAlign.CENTER;
 const unixTime = () => Math.floor(GLib.get_real_time() / 1e6);
@@ -38,7 +37,7 @@ export class UpdaterFeature {
     constructor(extension, settings) {
         this._extension = extension;
         this._settings = settings;
-        this._tipsWaits = new Map();
+        this._whatsNew = launchTips.whatsNew(extension, settings, {GLib, io, logError});
     }
 
     enable() {
@@ -519,7 +518,7 @@ export class UpdaterFeature {
             if (id === 'whats-new')
                 this._openWhatsNew();
             else
-                this._openAbout();
+                this._whatsNew.openAbout();
         } else if (id === 'logout') {
             this._closeCard();
             const actions = SystemActions.getDefault();
@@ -542,39 +541,8 @@ export class UpdaterFeature {
         }
     }
 
-    _openAbout() {
-        this._settings.set_string('prefs-initial-page', 'about');
-        this._extension.openPreferences();
-    }
-
-    async _openWhatsNew() {
-        let process;
-        try {
-            process = launchTips(this._extension.path, '--whats-new');
-        } catch (error) {
-            logError(error, 'Andromeda Explore could not launch');
-            return;
-        }
-
-        const deadline = GLib.get_monotonic_time() + TIPS_STARTUP_MS * 1000;
-        const cancellable = new Gio.Cancellable();
-        const source = GLib.timeout_add(GLib.PRIORITY_DEFAULT, TIPS_STARTUP_MS, () => {
-            this._tipsWaits.delete(cancellable);
-            cancellable.cancel();
-            return GLib.SOURCE_REMOVE;
-        });
-        this._tipsWaits.set(cancellable, source);
-        try {
-            await io(process, 'wait_check_async', 'wait_check_finish', cancellable);
-        } catch (error) {
-            if (!cancellable.is_cancelled() && GLib.get_monotonic_time() < deadline) {
-                logError(error, 'Andromeda Explore could not launch');
-                this._openAbout();
-            }
-        } finally {
-            if (this._tipsWaits.delete(cancellable))
-                GLib.source_remove(source);
-        }
+    _openWhatsNew() {
+        return this._whatsNew.open();
     }
 
     disable() {
@@ -582,11 +550,7 @@ export class UpdaterFeature {
         this._runningBuild = null;
         this._cancellable?.cancel();
         this._clearCheck();
-        for (const [cancellable, source] of this._tipsWaits) {
-            GLib.source_remove(source);
-            cancellable.cancel();
-        }
-        this._tipsWaits.clear();
+        this._whatsNew.cancel();
         this._settings.disconnectObject(this);
         this._theme?.disconnectObject(this);
         global.display.disconnectObject(this);

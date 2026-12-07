@@ -57,8 +57,8 @@ function pendingSetupChoices(saved) {
     }
 }
 
-function checks() {
-    return runChecks({shellVersion: Config.PACKAGE_VERSION, sessionMode: Main.sessionMode.currentMode,
+function checks(sessionMode = Main.sessionMode.currentMode) {
+    return runChecks({shellVersion: Config.PACKAGE_VERSION, sessionMode,
         pretend: parsePretend(GLib.getenv('ANDROMEDA_PRETEND') ?? '')});
 }
 
@@ -68,9 +68,12 @@ let runtime = null;
 let greeterCoverModule = null;
 let runtimeError = null;
 let notifiedThisRun = false;
+let startupCompatibility = null;
 try {
-    if (hardRequirementsMet(checks())) {
-        if (Main.sessionMode.currentMode === 'gdm') {
+    const mode = Main.sessionMode.currentMode;
+    startupCompatibility = {mode, result: checks(mode)};
+    if (hardRequirementsMet(startupCompatibility.result)) {
+        if (mode === 'gdm') {
             greeterCoverModule = await import('./lib/greeterCover.js');
         } else {
             const directory = Gio.File.new_for_uri(import.meta.url).get_parent();
@@ -120,6 +123,7 @@ const FEATURES = [
     ['ddc-brightness', ['ddcBrightness.js', 'DdcBrightnessFeature'], ['user']],
     ['quick-share', ['quickShare.js', 'QuickShareFeature'], ['user']],
     ['updater', ['updater.js', 'UpdaterFeature'], ['user']],
+    ['update-notice', ['updateNotice.js', 'UpdateNoticeFeature'], ['user', 'unlock-dialog']],
     ['phone', ['phone.js', 'PhoneFeature'], ['user', 'unlock-dialog']],
     ['calendar', ['calendar.js', 'CalendarFeature'], ['user']],
     ['desktop-menu', ['desktopMenu.js', 'DesktopMenuFeature'], ['user']],
@@ -173,6 +177,8 @@ const featureModules = new Map();
 
 export default class Andromeda extends Extension {
     enable() {
+        const startup = startupCompatibility;
+        startupCompatibility = null;
         enableReducedMotionHold();
         this._settings = this.getSettings();
         this._soundSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.sound'});
@@ -185,7 +191,8 @@ export default class Andromeda extends Extension {
         this._loadedFeatureModules = new Set();
         this._loadingFeatures = new Map();
         this._featureErrors = new Set();
-        this._compatibility = checks();
+        const mode = Main.sessionMode.currentMode;
+        this._compatibility = startup && startup.mode === mode ? startup.result : checks(mode);
         if (!hardRequirementsMet(this._compatibility) || runtimeError) {
             this._showTurnedOff(runtimeError ? "Andromeda couldn't start. See the system log for details."
                 : [this._compatibility.blocked.gnome ? 'Andromeda needs GNOME 50 or 51.' : '',
@@ -197,7 +204,6 @@ export default class Andromeda extends Extension {
             return;
         }
         const generation = this._loadGeneration;
-        const mode = Main.sessionMode.currentMode;
         if (mode === 'user' && shouldDisableCursorShake(this._settings))
             this._settings.set_boolean('cursor-shake-enabled', false);
         if (mode === 'gdm') {
@@ -581,7 +587,7 @@ export default class Andromeda extends Extension {
 
     _featureKey(name) {
         return ['login-screen', 'desktop', 'window-menu', 'focus', 'alert-sounds', 'sound-theme', 'dark-theme',
-            'keep-display-on', 'session-restore', 'eject-help', 'app-uninstall', 'redundant-apps', 'updater',
+            'keep-display-on', 'session-restore', 'eject-help', 'app-uninstall', 'redundant-apps', 'updater', 'update-notice',
             'screen-keyboard', 'hot-corners', 'desk-label', 'settings-app', 'tips', 'nudges'].includes(name) ? null
             : name === 'screen-capture' ? 'screen-capture-redesign'
             : name === 'window-tiling' ? 'window-tiling-quarters'

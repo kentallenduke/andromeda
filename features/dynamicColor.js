@@ -2336,6 +2336,10 @@ function extensionRoleRules(c, scheme, light, dark) {
     // Same surface as the taskbar tooltip, so top bar and taskbar tooltips match.
     css += rule('.andromeda-tray-tooltip.andromeda-tray-tooltip',
         {'background-color': hex(c.surfaceContainer), 'color': ink.text});
+    css += rule('.andromeda-tray-tooltip.andromeda-tray-tooltip-text, ' +
+        '.andromeda-menus-light .andromeda-tray-tooltip.andromeda-tray-tooltip-text', {
+        'background-color': 'transparent',
+    });
     // The chips look the same in both modes, so they use fixed primary tones. The charging
     // chip keeps its stylesheet's neutral pill instead of a wallpaper tone. The clipboard and
     // notification chips use the bright active tones, a tone 80 pill behind a tone 20 icon,

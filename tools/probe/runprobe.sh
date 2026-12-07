@@ -13,6 +13,8 @@
 # ANDROMEDA_PROBE_LOCK_GEOMETRY=<user-out>/lock-clock-geometry.json compares GDM's clock
 # against a user-mode probe at the same monitor size and scale.
 # PROBE_TEXT_SCALE=<factor> sets isolated text-scaling-factor (0.5–3, default 1).
+# PROBE_LANG=<locale> (default en_US.UTF-8) runs the shell in that locale, e.g. he_IL.UTF-8 for RTL;
+# CLUTTER_TEXT_DIRECTION=rtl forces RTL in English. LTR geometry checks fail there: add PROBE_CONTINUE=1.
 # PROBE_STEPS=largeText checks QS, date, desktop menu and hover preview text when factor != 1.
 # PROBE_STEPS=largeTextSurfaces checks mapped labels and text scaling across user surfaces when factor != 1.
 # PROBE_STEPS=widgetLargeText PROBE_TEXT_SCALE=1.5 MONITOR=2560x1600 checks widgets at default/minimum spans.
@@ -398,6 +400,10 @@ if [ "${PROBE_MODE:-}" = setup ]; then
   SETUP_ENV+=(ANDROMEDA_SETUP_DRY_RUN=1)
 else
   echo "setup-stage='finished'" >> "$H/.config/glib-2.0/settings/keyfile"
+  # A finished setup with no saved version reads as an update: keep the startup update notice
+  # (spec 95 Rev 6) out of every run. The updateNotice step sets its own version.
+  version_name=$(sed -n 's/^ *"version-name": *"\([^"]*\)".*/\1/p' "$EXT/metadata.json")
+  echo "last-run-version='$version_name'" >> "$H/.config/glib-2.0/settings/keyfile"
 fi
 for name in ANDROMEDA_PRETEND ANDROMEDA_SETUP_DRY_RUN_FAIL; do
   if [ -n "${!name:-}" ]; then
@@ -490,7 +496,7 @@ env -i HOME="$H" TMPDIR="$H/tmp" XDG_CONFIG_HOME="$H/.config" XDG_DATA_HOME="$H/
   "${PROBE_DATA_ENV[@]}" \
   XDG_RUNTIME_DIR="$RT" GSETTINGS_BACKEND=keyfile PATH=/usr/bin:/bin PROBE_OUT="$OUT" PROBE_MODE="$PROBE_MODE" \
   PROBE_SOFTWARE_RENDERER="${PROBE_SOFTWARE_RENDERER:-}" PROBE_COGL_DEBUG="${PROBE_COGL_DEBUG:-}" \
-  USER="$USER" LANG=en_US.UTF-8 PROBE_SESSION="${SESSION_MODE:-user}" PROBE_GREETER_THEME="${PROBE_GREETER_THEME:-}" PROBE_LATE_ENABLE="${PROBE_LATE_ENABLE:-}" PROBE_APPS="${PROBE_APPS:-}" PROBE_SCALE="${PROBE_SCALE:-1}" PROBE_CONTINUE="${PROBE_CONTINUE:-}" PROBE_STEPS="${PROBE_STEPS:-}" PROBE_SKIP="${PROBE_SKIP:-}" \
+  USER="$USER" LANG="${PROBE_LANG:-en_US.UTF-8}" ${CLUTTER_TEXT_DIRECTION:+CLUTTER_TEXT_DIRECTION="$CLUTTER_TEXT_DIRECTION"} PROBE_SESSION="${SESSION_MODE:-user}" PROBE_GREETER_THEME="${PROBE_GREETER_THEME:-}" PROBE_LATE_ENABLE="${PROBE_LATE_ENABLE:-}" PROBE_APPS="${PROBE_APPS:-}" PROBE_SCALE="${PROBE_SCALE:-1}" PROBE_CONTINUE="${PROBE_CONTINUE:-}" PROBE_STEPS="${PROBE_STEPS:-}" PROBE_SKIP="${PROBE_SKIP:-}" \
   PROBE_TEXT_SCALE="$PROBE_TEXT_SCALE" \
   ANDROMEDA_RAMBLER_FAKE="${ANDROMEDA_RAMBLER_FAKE-$RAMBLER_FAKE_DEFAULT}" \
   ANDROMEDA_UNINSTALL_FAKE=1 \

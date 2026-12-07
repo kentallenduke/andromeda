@@ -91,7 +91,7 @@ const loaderSource = extensionSource.replace(/^import[\s\S]*?;\n/gmu, '')
         'const checks = () => ({blocked: {gnome: false, packages: false, displayManager: false}, magicAvailable: true});\n' +
         'const hardRequirementsMet = () => true;\nconst existingInstall = () => false;\n' +
         `${extensionSource.match(/^function pendingSetupChoices\([\s\S]*?\n\}\n/mu)[0]}` +
-        'let runtimeError = null;\nlet greeterCoverModule = {createGreeterCover};\n' +
+        'let runtimeError = null;\nlet startupCompatibility = null;\nlet greeterCoverModule = {createGreeterCover};\n' +
         'let runtime = {DesktopStartup, wallpaperBlur, SessionCleanup, sessionExit, ' +
         'PowerSaverWatch, PowerSaverAnimations, WindowMenuAnchor, UnifiedMenus, batteryModel, clearBlurSurfaces, clearWallpaperCache, ' +
         'PanelEdges: DesktopStartup, TopBarTooltips: DesktopStartup, ' +
