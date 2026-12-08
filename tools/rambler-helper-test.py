@@ -210,12 +210,16 @@ run() {
         cd) cd -- "$FIXTURE_CHECKOUT" ;;
         test) "$@" ;;
         meson) [[ -f meson.build ]] ;;
-        sudo) if [[ $2 == meson ]]; then echo 'meson install reached'; fi ;;
+        sudo)
+            if [[ $* == 'sudo flock /run/andromeda-install.lock meson install -C build' ]]; then
+                echo 'meson install reached'
+            fi ;;
     esac
 }
 findmnt() { echo rw; }
 command() { if [[ $* == '-v rpm-ostree' ]]; then return 1; fi; builtin command "$@"; }
-offer_restart() { :; }
+gsettings() { if [[ $1 == get ]]; then echo '@as []'; fi; }
+gnome-extensions() { :; }
 main --skip-deps
 '''
             result = subprocess.run(['bash', '-c', script, 'installer-test', str(ROOT / 'install.sh')],

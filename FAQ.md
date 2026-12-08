@@ -1,0 +1,163 @@
+# Andromeda FAQ
+
+## Was this made with AI?
+
+Yep. AI coding agents wrote nearly all of the code. My part was choosing the features, setting the
+designs, reading the code to make sure it made sense, deciding what ships and testing it. The README's
+[How this was built](README.md#how-this-was-built) section explains who did what.
+
+## On a scale of 1 to 10, how much AI slop is this?
+
+Billions.
+
+OK, a bit more seriously: judge for yourself. Here are the numbers, including the ones that don't
+flatter it:
+
+- **It's big.** The extension is well over 100,000 lines of JavaScript. That's far more than most GNOME
+  extensions, and a person writing it by hand would have written less code. Agents don't get tired
+  of typing.
+- **A lot was thrown away.** Hundreds of thousands of lines were written and then deleted along
+  the way. Some features were built in full and then dropped because they didn't feel right.
+- **I don't read every line.** I read a lot of the code, but with this much of it, I also judge
+  changes by using and testing them.
+
+What keeps it from going off the rails:
+
+- Every feature has a written spec, and every change runs through unit tests, ESLint and a headless
+  GNOME Shell that loads the extension, uses the feature and takes screenshots.
+- [`AGENTS.md`](AGENTS.md) and [`docs/st-gjs-gotchas.md`](docs/st-gjs-gotchas.md) list every GNOME
+  Shell pitfall the project has hit, so the agents don't walk into the same one twice.
+
+## Who should I thank?
+
+GNOME. Not me, and not the robots. Andromeda is an AI-assisted project, but everything it stands on
+was made by real people: GNOME Shell, Mutter, GTK, GLib and the rest of the GNOME platform. The real
+work is theirs. Andromeda doesn't take donations. If you enjoy it, please
+[donate to the GNOME Foundation](https://donate.gnome.org/).
+
+## Is Andromeda made by Google?
+
+No. It's an independent project that recreates some Android and ChromeOS ideas on GNOME. It isn't
+affiliated with or endorsed by Google, the GNOME Foundation or any AI company.
+
+## Why is it called Andromeda?
+
+I wanted a name that sounds like "Android-style desktop" without borrowing any of Google's
+trademarks. Andromeda was also the reported codename for Google's plan to bring ChromeOS and Android
+together, which is roughly what this project does on GNOME. Also, it's a galaxy. Who doesn't like
+space and exploring the final frontier?
+
+## Why isn't it on extensions.gnome.org?
+
+The extensions.gnome.org
+[review guidelines](https://gjs.guide/extensions/review-guidelines/review-guidelines.html) don't
+accept AI-generated code, and this is very much that. So Andromeda won't be submitted there. Install
+it from this repository instead.
+
+## Where do I report bugs?
+
+Right here, in GitHub issues. Please don't report Andromeda bugs to the GNOME Shell developers or
+the extension reviewers. Andromeda patches GNOME Shell internals, so a bug you see with it turned on
+may not exist in stock GNOME. My mess goes to me, not to them.
+
+## Which systems does it run on?
+
+It's tested only on Fedora 45 with GNOME 51. That's the whole list. GNOME 50 loads, but it's
+untested, so no promises there. Each new GNOME release will likely need a new Andromeda version.
+
+## Does it work in my language?
+
+Andromeda has been tested only with the system language set to English (US). Its own menus and
+settings are in English only, whatever your language. GNOME's own text still shows in your language.
+
+Right-to-left languages such as Arabic, Hebrew and Persian mostly work: the top bar, Quick Settings,
+notifications, taskbar and menus mirror. A few spots still keep the left-to-right order: the app
+drawer grid, the widget gallery and the Up next widget's task list. Other languages may have small
+problems too. If something breaks for you, please open an issue and say which language you
+use.
+
+## Does it send my data anywhere?
+
+No analytics, no telemetry, and no Andromeda server collecting anything. Some features do go online,
+like update checks, weather and Glint. The README's [Privacy](README.md#privacy) section lists every
+one, and what each sends.
+
+## Can I remove it cleanly?
+
+Yes. **Uninstall** in Andromeda Settings > About restores your GNOME settings, the login screen and
+the boot animation, then removes Andromeda. The README's [Uninstall](README.md#uninstall) section
+has the details.
+
+## Troubleshooting
+
+### I installed it, but nothing changed
+
+Log out and back in. GNOME on Wayland can't load a new extension in place, and the
+same goes for updates. If it still doesn't show up, open the Extensions app and check that the main
+switch at the top is on and that **Andromeda** is turned on. You can also turn it on in a terminal:
+
+```sh
+gnome-extensions enable andromeda@kent
+```
+
+### The Extensions app shows an error, or says Andromeda isn't compatible
+
+Check your GNOME version with `gnome-shell --version`. Andromeda supports GNOME 51, and GNOME 50 loads
+but is untested. A newer GNOME release needs a new Andromeda version. Andromeda also turns itself off
+under a login manager other than GDM.
+
+### Something looks broken or stopped working
+
+Sorry about that. Run this in a terminal to see Andromeda's errors since you last started your
+computer:
+
+```sh
+journalctl -b -o cat /usr/bin/gnome-shell | grep -i andromeda
+```
+
+Then [open an issue](https://github.com/kentallenduke/andromeda/issues) with those lines and what
+you were doing. Add your system info too: in Andromeda Settings > About, click the copy button on
+the **System info** row and paste it in. Logging out and back in clears most problems in the
+meantime.
+
+### My desktop is unusable and I need to turn Andromeda off
+
+Deep breath. If you can open a terminal, run `gnome-extensions disable andromeda@kent`.
+
+If you can't:
+
+1. Press `Ctrl` + `Alt` + `F3` to reach a text console.
+2. Sign in with your username and password.
+3. Run the same command.
+4. Press `Ctrl` + `Alt` + `F2` (or `F1`) to go back to your desktop.
+
+This works while your GNOME session is still running. To turn Andromeda back on later, use the
+Extensions app.
+
+### How do I update?
+
+Run the install command from the README again, then log out and back in.
+
+### Glint can't open my assistant, or opens a basic window
+
+Glint needs a Chromium-based browser installed as a normal system package, such as Chromium, Google
+Chrome, Brave, Microsoft Edge or Vivaldi. Flatpak and Snap browsers can't be used, and neither can
+Firefox. Without one, Glint uses a basic WebKit window, where some assistant sites may not work
+well.
+
+### On-device vision isn't available
+
+It needs OpenVINO. The installer tries to install it for you. If that failed, run
+`sudo dnf install python3-openvino`, then log out and back in. Its models download the first time you
+use it.
+
+### The login screen, boot animation or sound options are missing
+
+On atomic systems such as Silverblue and Bazzite, `/usr` is read-only, so Andromeda can't change the
+login screen, boot animation or sound theme. The rest of Andromeda works.
+
+### I want my old GNOME back
+
+Fair enough, no hard feelings. Use **Uninstall** in Andromeda Settings > About, or the uninstall
+command in the README. Both restore your GNOME settings, the login screen and the boot animation.
+Turning Andromeda off in the Extensions app also stops it, but keeps the GNOME settings it changed.

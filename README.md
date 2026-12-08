@@ -26,15 +26,15 @@ preferences.
 
 **Contents:** [How this was built](#how-this-was-built) · [Features](#features) ·
 [Requirements](#requirements) · [Install](#install) · [Uninstall](#uninstall) · [Privacy](#privacy) ·
-[Development](#development) · [License](#license)
+[Development](#development) · [License](#license) · [FAQ](FAQ.md)
 
 ## How this was built
 
 Andromeda was built with AI coding agents, and I want that to be clear before you install it.
 
 - **What I did:** I chose every feature, wrote or approved the spec for each one, set its design, and
-  tested it on my own laptop. I decided what ships and when. I read some of the code, but I judge
-  most changes by testing them.
+  tested it on my own laptop. I decided what ships and when. I read a lot of the code, and I also
+  judge changes by testing them.
 - **What the AI did:** Anthropic's Claude Code turned my requests into specs, planned the work and
   checked each change. OpenAI's Codex wrote most of the code and reviewed changes. Together they
   wrote nearly all of the code and most of the documentation.
@@ -43,10 +43,17 @@ Andromeda was built with AI coding agents, and I want that to be clear before yo
   [`AGENTS.md`](AGENTS.md) holds the rules the agents follow, including every GNOME Shell pitfall the
   project has run into, and [`docs/specs/`](docs/specs/README.md) has the spec for each feature.
 
+**The real work is GNOME's.** Andromeda is an AI-assisted project, but everything it stands on was
+made by real people: GNOME Shell, Mutter, GTK, GLib and the rest of the GNOME platform are built and
+maintained by GNOME's developers, designers, translators and volunteers. Andromeda only restyles and
+extends what they made. If you enjoy it, please send your donations and thanks to GNOME, not to this
+project: [donate to the GNOME Foundation](https://donate.gnome.org/).
+
 Andromeda isn't on extensions.gnome.org and won't be submitted there: its
 [review guidelines](https://gjs.guide/extensions/review-guidelines/review-guidelines.html) don't
 accept AI-generated code. Please report bugs here on GitHub, not to the GNOME extension reviewers or
-the GNOME Shell developers.
+the GNOME Shell developers. The bug report form asks for your system info, which you can copy from
+the **System info** row in Andromeda Settings > About.
 
 ## Features
 
@@ -182,6 +189,7 @@ You can also install widgets from a file or folder, or make your own from JSON, 
 | **GNOME Shell** | 51. Version 50 loads, but it's untested and some things may not work. |
 | **Login manager** | GDM. Andromeda turns itself off under another login manager. |
 | **Distribution** | Fedora 45 is what it's tested on. Others may work, and setup tells you what isn't available. |
+| **Language** | Tested only in English (US). Right-to-left languages such as Arabic, Hebrew and Persian mostly work, with a few spots still left-to-right. See the [FAQ](FAQ.md#does-it-work-in-my-language). |
 | **Runtime packages** | `gjs`, `gtk4`, `libadwaita`, `python3`, `polkit`, `dconf`, and `webkitgtk6.0` for Glint's fallback window |
 | **To build** | `meson` 1.3 or later, `glib2-devel`, `python3`, `gjs`, `cargo`, `rust`, `gcc`, `python3-cairo`, `python3-gobject`, `librsvg2`, `python3-numpy`, `python3-pillow` |
 
@@ -202,7 +210,10 @@ curl -fsSL https://raw.githubusercontent.com/kentallenduke/andromeda/stable/inst
 The installer uses `dnf` to install the build packages and tries to install OpenVINO for on-device
 vision. It checks out the `stable` branch in `~/.local/share/andromeda-source`, builds Andromeda
 and installs it to `/usr` with `sudo`.
-Run the same command again to update. It stops on atomic systems, where `/usr` is read-only.
+The installer ends by asking you to log out and back in. After a first install, Andromeda's
+setup walks you through the rest and offers a restart at the end.
+Run the same command again to update. To undo it, see [Uninstall](#uninstall).
+It stops on atomic systems, where `/usr` is read-only.
 
 ### From a checkout
 
@@ -232,18 +243,22 @@ An RPM spec is in `packaging/andromeda.spec`.
 
 ## Uninstall
 
-Open **About** in Andromeda Settings and choose **Uninstall**. It restores your GNOME settings and
-deletes your Andromeda data, including clipboard history, Stash pins, Glint sign-ins and downloaded
-models, and desk names. It keeps the files you pinned.
+```sh
+curl -fsSL https://raw.githubusercontent.com/kentallenduke/andromeda/stable/install.sh | bash -s -- --uninstall
+```
+
+Run it in a terminal in your GNOME session. It does the same as **Uninstall** in Andromeda Settings > About: it
+restores your GNOME settings, the login screen and the boot animation, deletes your Andromeda data and removes the
+installed files. It asks for your password once. From a checkout, run `./install.sh --uninstall`.
 
 If other accounts use Andromeda, choose **Keep for Them** to clean up just your account, or
 **Remove for Everyone** to restore the login screen and boot animation and remove a direct install.
 Use **Uninstall** in each account that wants its data and settings restored before removing the
-system files. On a direct install with a manifest, the button also removes the system files,
+system files. On a direct install with a manifest, **Uninstall** also removes the system files,
 including the Andromeda OS sound theme. Setup packages stay installed, and the finish dialog
 lists any packages setup recorded.
 
-For the RPM package, run `sudo dnf remove andromeda` after using the button. For other packages,
+For the RPM package, run `sudo dnf remove andromeda` after using **Uninstall**. For other packages,
 use the package manager that installed them. If a Meson install has no manifest or automatic
 cleanup fails, run `sudo ninja -C build uninstall` in the folder you installed from. The one-line install uses
 `~/.local/share/andromeda-source/build` as its Meson build folder. After Ninja removes the
@@ -260,12 +275,38 @@ Andromeda brings back the **Uninstall** button.
 
 ## Privacy
 
+Andromeda has no accounts, analytics or telemetry, and there's no Andromeda server collecting
+anything about you. It goes online or talks to other devices only for the things below.
+
+- **Update checks** ask GitHub, at `github.com/kentallenduke/andromeda`, for a newer Andromeda
+  every hour and when you sign in, on installs made with the one-line installer. The check doesn't
+  include anything about you, though GitHub sees your IP address, as with any website you visit.
+  You can turn it off with **Check for updates automatically** in
+  Andromeda Settings > About.
+- **Weather** comes from GNOME's own weather service, the same one GNOME's clock uses. GNOME asks
+  MET Norway (the Norwegian Meteorological Institute), OpenWeatherMap and aviation weather reports
+  (METAR) for the weather at your weather location. Andromeda adds no weather sources of its own.
+- **Album art** for what's playing is downloaded from the address your music app provides.
 - **Glint** sends what you select to the assistant you chose, on that assistant's website and under
   your account there. You sign in to it in a separate window.
-- **Glint's on-device vision** downloads its models on first use, from the addresses and hashes
-  pinned in `magic-pointer-vision.py`. No model weights ship with Andromeda.
+- **Glint's on-device vision** downloads its models from Hugging Face on first use, and checks each
+  one against a pinned hash. After that, it runs on your computer. No model weights ship with
+  Andromeda.
 - **Web suggestions** in the app drawer send what you type to your search engine. They're off by
   default.
+- **Phone Link** talks to your phone over your local network, with an encrypted connection, after
+  you pair them and compare a verification key on both screens. Your phone's notifications and
+  battery level come to this computer. Its files show up in Files only while **Show my phone's files
+  in Files** is on.
+- **Swoop Share** sends and receives files directly with nearby devices over your local network.
+  When Bluetooth is on, it also scans for nearby devices that are sharing, so it can tell you about
+  them. You can turn that scan off in Andromeda's Devices preferences. You're hidden by default, and
+  you compare a PIN before accepting a file, unless it comes from a paired phone you've marked as
+  trusted. Its logs never record device names or addresses, PINs or file names.
+- **Dictation** is off by default. Turning it on downloads a speech engine from the Python Package
+  Index and a speech model from Hugging Face. After that, your speech is turned into text on your
+  computer and never leaves it. The microphone is on only while you dictate, and
+  transcripts are never written to logs.
 - **Clipboard history and Stash** are kept on your computer.
 
 ## Development

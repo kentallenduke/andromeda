@@ -97,6 +97,7 @@ class SwitchRow extends Row {}
 class ExpanderRow extends Row { constructor(props) { super(props); this.enable_expansion = true; } }
 class EntryRow extends Row {}
 class ComboRow extends Row {}
+class Button extends Node {}
 class ToggleButton extends Node {
     update_property() {}
     set_group() {}
@@ -164,7 +165,7 @@ class ListBox extends Node {
 const Adw = {PreferencesPage: Node, PreferencesGroup: Node, PreferencesRow: Row,
     ActionRow: Row, ButtonRow: Row, ShortcutLabel, Dialog, AlertDialog: Dialog, ResponseAppearance: {DESTRUCTIVE: 0},
     SwitchRow, ExpanderRow, EntryRow, ComboRow, Banner: Node, HeaderBar, ToolbarView, NavigationPage};
-const gtk = {Button: Node, Switch: Node, Label: Node, Image: Node, Box: Node, LinkButton: Node, Viewport,
+const gtk = {Button, Switch: Node, Label: Node, Image: Node, Box: Node, LinkButton: Node, Viewport,
     Scale, Adjustment: Node, GestureClick: Node, ToggleButton, SearchEntry, MenuButton: Node,
     ListBox, ListBoxRow: Node, SelectionMode: {NONE: 0}, PropagationPhase: Gtk.PropagationPhase,
     EventControllerKey: class extends Node { get_current_event() { return this.event; } },
@@ -379,6 +380,15 @@ try {
     assert(aboutPage.children.map(group => group.title).join('|') ===
         '|Updates|Details|Developer|Publish update|Reset and uninstall' && !aboutPage.children.at(-2).visible,
     'updates follow the header, publishing is hidden below Developer mode and Reset and uninstall comes last');
+    const details = aboutPage.children.find(group => group.title === 'Details');
+    assert(details.children.map(row => row.title).join('|') === 'Version|Author|GNOME Shell|Extension ID|System info',
+        'System info follows Extension ID in the About Details group');
+    const systemInfo = details.children.at(-1);
+    assert(systemInfo.activatable_widget instanceof Button && systemInfo.children.includes(systemInfo.activatable_widget),
+        'the System info row activates its suffix button');
+    const systemInfoEntry = SETTINGS_INDEX[SETTINGS_INDEX.findIndex(entry => entry.id === 'extension-id') + 1];
+    assert(systemInfoEntry.id === 'system-info' && systemInfoEntry.page === 'about' && systemInfoEntry.kind === 'action',
+        'the System info action is indexed after Extension ID');
     assert(aboutPage.children.at(-1).children.map(row => row.title).join('|') ===
         'Run setup again|Reset all settings|Uninstall Andromeda', 'Uninstall is the last About row, after Reset');
     const updates = aboutPage.children[1];
@@ -594,7 +604,7 @@ try {
     customSettings.reset('name');
     windowBindings.reset('switch-windows');
     shellBindings.reset('switch-to-application-9');
-    assert(rows.find(({row}) => row.title === 'Version').row.subtitle === '1.0 Beta 8.0.3',
+    assert(rows.find(({row}) => row.title === 'Version').row.subtitle === '1.0 Beta 8.0.4',
         'the About Version row shows the beta version name from metadata');
     nautilusPython = false;
     const withoutPython = build();
@@ -764,6 +774,7 @@ try {
         ['wiggle-to-start', 'Off while Shake to find cursor is on'],
         ['desktop-folder', '/fixture/Desktop'], ['version', metadata['version-name'] ?? String(metadata.version)],
         ['gnome-shell-version', '51'], ['extension-id', metadata.uuid],
+        ['system-info', 'Copy your device, system and displays for a bug report'],
     ]);
     for (const entry of SETTINGS_INDEX) {
         if (entry === cornerEntry)

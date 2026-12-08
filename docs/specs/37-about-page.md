@@ -610,3 +610,127 @@ Controllers are owned by the widget. No GLib sources. The fullscreen window hold
 - Released from master with `tools/release-stable.sh`. It gets the git tag `v1.0-beta8.0.3` on dev master and on public
   stable, and the GitHub release "Andromeda 1.0 Beta 8.0.3".
 - **Test:** `tools/settings-index-test.js` expects `1.0 Beta 8.0.3`; `tools/tips-model-test.js` expects `Beta 8.0.3`.
+
+## *Rev 33* 1.0 Beta 8.0.4 (user request 2026-12-08: release the terminal uninstall after watching a real install and uninstall)
+
+- **metadata.json:** `"version": 30`, `"version-name": "1.0 Beta 8.0.4"`. It covers uninstalling from a terminal
+  (spec 93 Rev 11), the uninstaller removing the leftovers a real uninstall left (spec 28 Rev 7), the installer no
+  longer stopping at `chown` before it turns Andromeda on (hot-fixed on public stable as 7eb03b44), and the installer
+  turning Andromeda on for the next log-in without a restart prompt, with the uninstall's throbber (spec 93 Rev 12).
+  Also the uninstall's restart offer, the firewall zone override it now removes, and restarting at once through
+  logind (spec 28 Rev 8), and Copy system info (Rev 34).
+- **lib/whatsNew.js:** a `1.0 Beta 8.0.4` release dated `December 8, 2026` with one item per change above.
+- The README's testing-hours line stays out of the public release, as in Rev 32: master reverts it before
+  `tools/release-stable.sh` runs and re-applies it right after.
+- Released from master with `tools/release-stable.sh` after the observed install/uninstall run on the laptop. Tag
+  `v1.0-beta8.0.4` on dev master and public stable; GitHub release "Andromeda 1.0 Beta 8.0.4".
+- **Test:** `tools/settings-index-test.js` expects `1.0 Beta 8.0.4`; `tools/tips-model-test.js` expects `Beta 8.0.4`.
+
+## *Rev 34* Copy system info (user request 2026-12-08: "figure out what system and OS my users are using")
+
+The user wants to know what hardware and OS people run Andromeda on, without telemetry (README Privacy says
+"no accounts, analytics or telemetry"). About gets a row that copies a short plain-text block for bug reports and
+for a GitHub discussion; people paste it by choice. Ships in 1.0 Beta 8.0.4 (no version bump; Rev 33 stays the
+release rev).
+
+### Row
+- **Details group**, after **Extension ID** and before **Source code**: `Adw.ActionRow({title: 'System info',
+  subtitle: 'Copy your device, system and displays for a bug report'})`.
+- Suffix: a flat `Gtk.Button` with `icon_name: 'edit-copy-symbolic'`, `valign: CENTER`, `tooltip_text: 'Copy system
+  info'`. The row's `activatable_widget` is the button, so clicking the row, Enter or Space also copies.
+- On activation: collect the facts, format them, put the text on the clipboard with `row.get_clipboard().set(text)`
+  (the call `magic-pointer-web.js` already uses), and show `new Adw.Toast({title: 'System info copied', timeout: 2})`
+  through `row.get_root().add_toast` (guarded with `typeof ... === 'function'` like the Version row). Each click
+  collects fresh, so a new monitor or scale shows up without reopening Settings.
+- If a single fact can't be read, its line says `unknown` (or is left out, as listed below); the copy never fails.
+
+### Text
+Plain text, one fact per line, `Label: value`, English only. Example (made-up machine):
+
+```
+Andromeda: 1.0 Beta 8.0.4 (system install)
+GNOME Shell: 51.1 (Wayland)
+OS: Fedora Linux 45 (Workstation Edition)
+Kernel: 7.3.8-300.fc45.x86_64
+Device: Framework Laptop 13 (AMD Ryzen 7040Series)
+CPU: AMD Ryzen 7 7840U w/ Radeon 780M Graphics (16 threads)
+Memory: 32 GB
+Graphics: Advanced Micro Devices, Inc. [AMD/ATI] Phoenix1 (amdgpu)
+Display 1: 2560x1600, scale 1.67, 60 Hz, built-in
+Display 2: 3840x2160, scale 1.5, 240 Hz, Dell AW2725Q
+Text size: 1.25x
+```
+
+| Line | Source |
+|---|---|
+| Andromeda | `metadata['version-name'] ?? String(metadata.version)`; `(system install)` when the extension path starts with `/usr/`, `(user install)` under the user's data dir, `(git checkout)` when the path is a symlink or has a `.git` |
+| GNOME Shell | `Config.PACKAGE_VERSION`, plus `XDG_SESSION_TYPE` capitalized (`Wayland`, `X11`) in parentheses; leave the parentheses out when unset |
+| OS | `GLib.get_os_info('PRETTY_NAME')`, else `NAME` + `VERSION_ID` |
+| Kernel | `/proc/sys/kernel/osrelease`, trimmed |
+| Device | `/sys/class/dmi/id/product_name`, then `(product_version)` when that file exists and isn't empty or a placeholder (`To be filled by O.E.M.`, `Default string`, `System Product Name`, `None`, `Not Applicable`, `0`, `1.0`); the line is left out when `product_name` is missing or a placeholder. If `sys_vendor` is set and `product_name` doesn't already start with it, put it first (`LENOVO 21K5...`). |
+| CPU | first `model name` in `/proc/cpuinfo` (on ARM, `Model` or `Hardware`), plus `(N threads)` from `GLib.get_num_processors()` |
+| Memory | `MemTotal` in `/proc/meminfo`, rounded up to a whole GB (`ceil(kB / 1024 / 1024)`, at least 1), because the kernel reports a little less than the installed memory (a 16 GB laptop has about 15.4) |
+| Graphics | one line per `/sys/class/drm/card<N>` (digits only, not connector entries like `card1-eDP-1`): PCI vendor and device ids from `device/vendor` and `device/device`, named from `pci.ids` (`/usr/share/hwdata/pci.ids`, else `/usr/share/misc/pci.ids`) as `<vendor name> <device name>`, with the kernel driver (basename of the `device/driver` link) in parentheses. Without `pci.ids` or a match, `<vendor id>:<device id>` (`8086:7d55`). Two or more GPUs are `Graphics 1:`, `Graphics 2:`; none is `Graphics: unknown`. |
+| Display N | `Gdk.Display.get_default().get_monitors()`, in list order: physical size `round(width * scale)` x `round(height * scale)` from `get_geometry()` and `get_scale()` (fall back to `get_scale_factor()` when `get_scale` is missing), scale with at most 2 decimals and no trailing zeros, refresh `round(get_refresh_rate() / 1000)` Hz (left out when 0), then `built-in` when the connector starts with `eDP`, `LVDS` or `DSI`, else `<manufacturer> <model>` when either is set |
+| Text size | `org.gnome.desktop.interface text-scaling-factor`, only when it isn't 1, with at most 2 decimals and an `x` |
+
+**Never included:** hostname, user or real name, home path, machine-id, product or board serials, UUIDs, MAC or IP
+addresses, the EDID serial. The module reads none of the files that hold them (`/etc/machine-id`,
+`/sys/class/dmi/id/*serial*`, `product_uuid`).
+
+### Code
+- New pure module `lib/systemInfo.js` (GLib/Gio only; Gdk and Config values are passed in, so the unit test runs
+  without a display):
+  - `formatSystemInfo(facts)` builds the text from a plain object (`andromeda`, `install`, `shell`, `session`, `os`,
+    `kernel`, `device`, `cpu`, `threads`, `memoryKb`, `gpus: [{vendorId, deviceId, name, driver}]`,
+    `displays: [{width, height, scale, refreshMhz, connector, manufacturer, model}]`, `textScale`).
+  - Pure parsers: `parseCpuModel(cpuinfoText)`, `parseMemTotalKb(meminfoText)`, `pciName(pciIdsText, vendorId,
+    deviceId)` (scans the text for the vendor line and its tab-indented device line without splitting the whole
+    file), `deviceName(vendor, product, version)` with the placeholder list.
+  - `collectSystemInfo({metadata, path, shellVersion, display, interfaceSettings})` reads the files with
+    `GLib.file_get_contents` in try/catch and returns the facts object. It is called only on click.
+- `prefsPages.js` builds the row in the Details rows array and imports from `./lib/systemInfo.js`. Don't touch the
+  Uninstall finish dialog (~lines 1560-1600); the coordinator session edits around it.
+- `lib/settingsIndex.js`: an entry after `extension-id`: `{id: 'system-info', page: 'about', pageTitle: 'About',
+  title: 'System info', subtitle: '', keywords: ['system', 'info', 'bug', 'report', 'copy', 'device', 'hardware',
+  'graphics'], key: null, kind: 'action'}`.
+- `lib/whatsNew.js`: add to the existing `1.0 Beta 8.0.4` entry, last: `{title: 'Copy your system info from About',
+  subtitle: 'Paste it into a bug report so it shows your device, system and displays', icon: 'andromeda-copy-symbolic'}`.
+
+### Tests
+- New `tools/system-info-test.js` (auto-discovered by `tools/unit_suite.py`): `formatSystemInfo` produces the
+  example block above from a matching facts object; lines are left out or say `unknown` as listed; two GPUs number
+  their lines; one GPU doesn't; scale `1.6666667` prints `1.67` and `2` prints `2`; text size 1 adds no line;
+  `pciName` finds a device under its vendor and not under the next vendor, and returns null when missing;
+  `parseCpuModel` handles x86 and an ARM `Model:` line; `parseMemTotalKb` of `MemTotal: 32594484 kB` formats as
+  `32 GB`, and so does 33554432 kB; `deviceName` drops placeholders and doesn't repeat the vendor; the formatted
+  text of a facts object that has stray `hostname`/`user` fields contains neither.
+- `tools/settings-index-test.js`: the Details group's row titles are `Version|Author|GNOME Shell|Extension ID|System
+  info` (no `url` in metadata), the System info row's activatable widget is a button, and the `system-info` index
+  entry exists. No `display` keyword: a "display" search in the drawer keeps its Settings rows (Pixel shift test in
+  `tools/web-suggestions-test.js`).
+
+### *Rev 34 b* Displays from Mutter, form field optional (Codex review 2026-12-08)
+- **Rotated monitors:** GTK's Wayland `Gdk.Monitor.get_scale()` divides the unrotated mode by the rotated logical
+  size, so a 1920x1080 monitor turned to portrait at 100% reported `1920x3413, scale 1.78`. Display lines now come
+  from Mutter: `org.gnome.Mutter.DisplayConfig.GetCurrentState()` on the session bus
+  (`/org/gnome/Mutter/DisplayConfig`), called synchronously with a 1000 ms timeout when the row is clicked.
+  - One line per physical monitor, in logical-monitor order (primary first, then the reply's order), each
+    monitor matched by connector to its entry in the `monitors` array.
+  - Size and refresh come from the mode whose properties have `is-current` true: `width`x`height` (physical,
+    unrotated) and `round(refresh)` Hz. Scale comes from its logical monitor, formatted as before.
+  - Add `rotated` after the refresh when the logical monitor's transform is 1, 3, 5 or 7 (90 and 270 degrees,
+    flipped or not).
+  - Name: `built-in` when the monitor's `is-builtin` property is true, else its `display-name` property, else
+    `vendor product` from the monitor spec.
+  - Never the serial from the monitor spec (the fourth string).
+  - Fallback: when the call fails (another compositor, no session bus), use the Gdk monitors as in Rev 34.
+- `lib/systemInfo.js` gets a pure `mutterDisplays(stateUnpacked)` that turns the `deepUnpack()`ed reply into the
+  `displays` facts, with `rotated` and `builtin` booleans and a `name`. `formatSystemInfo` prints them. The GDK path
+  maps `connector` to `builtin` the same way as before.
+- Test: `mutterDisplays` on a fake reply with a built-in 2560x1600 eDP at 1.6666666 and 120.0 Hz, plus a portrait
+  external at scale 1 with transform 1, gives `2560x1600, scale 1.67, 120 Hz, built-in` and
+  `1920x1080, scale 1, 60 Hz, rotated, Dell AW2725Q`. A non-current mode is ignored. The serial never appears
+  in the text.
+- **Bug form:** System info is optional (no `required`), so people who'd rather not share it, or whose Settings
+  won't open, can still file a bug.

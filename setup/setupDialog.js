@@ -1516,9 +1516,9 @@ class SetupDialog extends ModalDialog.ModalDialog {
         const {startFailed, items, filesNote} = this._result;
         this._heading(this._body, startFailed ? "Andromeda couldn't turn on" : 'Andromeda is on');
         const body = this._rerun ? 'Your changes are saved.' : startFailed ? 'Restart to finish setting up.'
-            : 'Everything is set up. Restart your computer to finish, so the login screen, ' +
-                'boot animation and open apps all use Andromeda.';
-        this._body.add_child(label(body, 'andromeda-setup-body'));
+            : 'Everything is set up. Restart your computer to finish, so the login screen, boot animation and open apps all use Andromeda.';
+        this._body.add_child(label(this._rerun ? body : `${body} Save your work in open apps first.`,
+            'andromeda-setup-body'));
         if (items.length) {
             const group = column({style_class: 'andromeda-setup-rows'});
             items.forEach((item, index) =>
@@ -1534,9 +1534,6 @@ class SetupDialog extends ModalDialog.ModalDialog {
         }
         if (filesNote)
             this._body.add_child(label(filesNote, 'andromeda-setup-note'));
-        if (this._rebootFailed)
-            this._body.add_child(label("Your computer couldn't restart. Restart it from the power menu.",
-                'andromeda-setup-note andromeda-setup-note-bad'));
         if (this._rerun) {
             this._actions(null, ['Done', () => this.close()]);
         } else {
@@ -1550,8 +1547,7 @@ class SetupDialog extends ModalDialog.ModalDialog {
         }
     }
 
-    // A restart request can't be taken back from the card, so Later and Esc wait for the gate's answer:
-    // the card closes, or Done comes back with the failure note.
+    // Hold Later and Escape while the gate waits for logind and closes the card.
     _lockRestart() {
         this._restarting = true;
         for (const button of this._footer.get_children())

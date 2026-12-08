@@ -1,6 +1,7 @@
 """Check the admin update contract without privileges or a user session."""
 
-from contextlib import redirect_stderr
+from contextlib import nullcontext, redirect_stderr
+import fcntl
 import importlib.machinery
 import importlib.util
 import io
@@ -34,6 +35,10 @@ class InstallUpdateTest(unittest.TestCase):
         self.project.write_text(json.dumps({'descriptive_name': 'andromeda'}))
         self.options.write_text(json.dumps([{'name': 'prefix', 'value': '/usr'}]))
         self.uid = os.getuid()
+        self.user = SimpleNamespace(pw_uid=self.uid, pw_gid=os.getgid(), pw_dir=str(self.home))
+        self.destination = self.home / 'extension'
+        self.destination.mkdir()
+        self.lock = self.home / 'install.lock'
 
     def validate(self):
         return admin.validate_update_build(self.uid, self.home, self.build)
@@ -79,7 +84,7 @@ class InstallUpdateTest(unittest.TestCase):
             self.validate()
 
     def test_install_uses_pkexec_identity_and_scrubbed_env(self):
-        user = SimpleNamespace(pw_uid=self.uid, pw_gid=os.getgid(), pw_dir=str(self.home))
+        (self.destination / 'metadata.json').write_text('{}')
         old_signals = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGHUP)}
         validate_build = admin.validate_update_build
         env = {'PKEXEC_UID': '1000', 'HOME': '/wrong/home', 'SUDO_UID': '7', 'XDG_DATA_HOME': '/wrong/data',
@@ -101,15 +106,46 @@ class InstallUpdateTest(unittest.TestCase):
                     return subprocess.CompletedProcess(argv, status if argv[0] == 'meson' else 0)
 
                 with patch.dict(os.environ, env, clear=True), patch.object(admin.os, 'geteuid', return_value=0), \
-                        patch.object(admin.pwd, 'getpwuid', return_value=user) as lookup, \
+                        patch.object(admin.pwd, 'getpwuid', return_value=self.user) as lookup, \
                         patch.object(admin, 'validate_update_build', side_effect=validate) as validation, \
+                        patch.object(admin, 'operation_lock', return_value=nullcontext()), \
+                        patch.object(admin, 'DEST', self.destination), \
                         patch.object(admin.subprocess, 'run', side_effect=run):
                     self.assertEqual(admin.main(['install-update']), status)
                     lookup.assert_called_once_with(1000)
                     validation.assert_called_once_with(self.uid, self.home, self.build)
                 self.assertEqual(commands, [['meson', 'install', '-C', self.build, '--no-rebuild'],
-                                            ['chown', '-hR', '--', f'{user.pw_uid}:{user.pw_gid}', self.build]])
+                                            ['chown', '-hR', '--', f'{self.uid}:{self.user.pw_gid}', self.build]])
                 self.assertEqual({sig: signal.getsignal(sig) for sig in old_signals}, old_signals)
+
+    def assert_update_refused(self, message):
+        operation_lock = admin.operation_lock
+
+        def lock(path, test_mode, *, blocking):
+            # Fail before trying a blocking flock against the held test lock.
+            self.assertEqual((path, test_mode, blocking), (self.lock, False, False))
+            return operation_lock(path, True, blocking=blocking)
+
+        with patch.dict(os.environ, {'PKEXEC_UID': '1000'}, clear=True), \
+                patch.object(admin.os, 'geteuid', side_effect=[0, self.uid]), \
+                patch.object(admin.pwd, 'getpwuid', return_value=self.user), \
+                patch.object(admin, 'INSTALL_OPERATION_LOCK', self.lock), \
+                patch.object(admin, 'DEST', self.destination), \
+                patch.object(admin, 'operation_lock', side_effect=lock) as acquire, \
+                patch.object(admin.subprocess, 'run') as command, redirect_stderr(io.StringIO()) as stderr:
+            self.assertEqual(admin.run_cli(['install-update']), 1)
+        acquire.assert_called_once()
+        command.assert_not_called()
+        self.assertEqual(stderr.getvalue(), f'{message}\n')
+
+    def test_update_refuses_held_lock(self):
+        (self.destination / 'metadata.json').write_text('{}')
+        with self.lock.open('wb') as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            self.assert_update_refused('Andromeda is being installed or removed. Try the update again when it finishes.')
+
+    def test_update_refuses_missing_install(self):
+        self.assert_update_refused('Andromeda was uninstalled, so the update was not installed.')
 
     def test_requires_pkexec_and_rejects_arguments(self):
         with patch.object(admin.os, 'geteuid', return_value=0), patch.dict(os.environ, {'SUDO_UID': '1000'}, clear=True), \

@@ -444,3 +444,163 @@ every caller: `setupSoundTheme`, `tools/probe/probe-ext/soundToggles.js`, `tools
   `audio-volume-change` loaded from `/usr/share/sounds/andromeda-os`, no `~/.local/share/sounds/andromeda-os` exists, and
   Backspace in an empty GTK field plays Andromeda's bell. Then run a nested shell, make it ring a bell, and check the
   session's `bell-window-system` sample still comes from `andromeda-os`.
+
+## Rev 11 (2026-12-08): uninstall from the command line
+
+User request: the README gives one command that cleanly undoes an install at any time, for someone who changes their mind
+after running the install command. Today the only way is the **Uninstall** button in Andromeda Settings > About (spec 28).
+The command runs exactly the same code as the button (`lib/uninstall.js` `run()`); nothing about what gets removed changes.
+
+### A. `install.sh --uninstall`
+- New option `--uninstall`, listed in `usage()` ("Restore stock GNOME and remove Andromeda."). It can't be combined
+  with `--build-only` or `--skip-deps` (message + `usage >&2`, return 2, like an unknown option). `--dry-run --uninstall`
+  prints the commands it would run and changes nothing.
+- It runs right after the existing root check and before everything else (no dependency install, no rpm-ostree check, no
+  source checkout, no build). It never uses `sudo`: the helper's administrator steps go through `pkexec` as they do from
+  the button, so the session's polkit dialog asks for the password.
+- It needs the GNOME session: `DBUS_SESSION_BUS_ADDRESS` set and `org.gnome.Shell` owned on the session bus (check with
+  `gdbus call --session ... org.freedesktop.DBus.NameHasOwner`). Otherwise print
+  "Run the uninstall from a terminal in your GNOME session." to stderr and return 1.
+- It finds the installed copy the way GNOME Shell does: `${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions/andromeda@kent`
+  first, then `/usr/share/gnome-shell/extensions/andromeda@kent` (each counts only when its `metadata.json` exists).
+  - None: print "Andromeda isn't installed." and return 0.
+  - Found without `uninstall-cli.js` (Beta 8.0.3 and older): print, as one string,
+    "This version of Andromeda can't be uninstalled from the command line. Run the install command to update it, then run this command again, or use Uninstall in Andromeda Settings > About."
+    and return 1.
+- It asks once, on `/dev/tty` exactly like `offer_restart` (under `curl | bash` stdin is the script; drain queued input
+  first): print the button dialog's warning sentence (copy the body text from `prefsPages.js`), then
+  `Uninstall Andromeda? [y/N] `. Anything but y/yes prints "Uninstall canceled." and returns 1. No terminal: print
+  "The uninstall needs a terminal to ask before it starts." and return 1.
+- Then `gjs -m "<dir>/uninstall-cli.js" </dev/tty` (stdin from the terminal so the account question can be answered, and
+  so gjs never reads the rest of the piped script). `install.sh` returns its exit status. No restart offer, no
+  log-out line from `install.sh` itself; the CLI prints the finish text.
+
+### B. `uninstall-cli.js` (extension root, installed with every other extension file)
+- Plain `gjs -m`, no GTK and no Shell modules. It imports `lib/uninstall.js` (which today only needs Gio, GLib, GObject
+  and Pango) and whatever small helpers it needs. Keep `lib/uninstall.js` usable outside the Shell.
+- Refuses to run as root, and checks the `org.gnome.Shell` owner itself too (same messages as A), so it also works when
+  run directly: `gjs -m /usr/share/gnome-shell/extensions/andromeda@kent/uninstall-cli.js`.
+- `path` is its own directory (from `import.meta.url`), the same value prefs passes as `this.path`. Settings: the
+  schema id from `metadata.json` `settings-schema`; schema source from `<path>/schemas` when `gschemas.compiled` is there
+  (parent: the default source), else the default source; same as the extension loader.
+- Calls `run({settings, path, onProgress, chooseAccounts})` inside a `GLib.MainLoop`, quitting when it settles.
+- `onProgress`: print each label on its own line when it changes (the restore label repeats per step; print it once).
+- `chooseAccounts(names)`: print
+  `` `${names.join(', ')} still use Andromeda on this computer.` `` and then
+  "Keep it installed for them (k), remove it for everyone (r), or cancel (c)? [K/r/c] "; read one line from stdin:
+  empty or k → `'account'` (the dialog's default), r → `'machine'`, c or end of input → `'cancel'`; ask again on anything else.
+- Result, mirroring the dialogs in `prefsPages.js`:
+  - `canceled`: "Uninstall canceled." exit 1.
+  - `failures`: "Uninstall could not finish. These steps failed:", one failure per line, then "You can run the uninstall again." exit 1.
+  - otherwise a heading line ("Andromeda is uninstalled", or "Uninstall could not finish" when `eraseError` is set), a
+    blank line, then `uninstallFinishBody(result)`. Exit 0, or 1 with `eraseError`.
+- Export the pieces a host test needs (for example a `main()` that takes `run`, an input reader and an output writer) so
+  the test can fake `run()`; running the file as a script calls it with the real ones.
+
+### C. README
+- In **Install**, after "Run the same command again to update.": "To undo it, see [Uninstall](#uninstall)."
+- **Uninstall** starts with the command, then keeps the button text:
+
+  ```sh
+  curl -fsSL https://raw.githubusercontent.com/kentallenduke/andromeda/stable/install.sh | bash -s -- --uninstall
+  ```
+
+  "Run it in a terminal in your GNOME session. It does the same as **Uninstall** in Andromeda Settings > About: it
+  restores your GNOME settings, the login screen and the boot animation, deletes your Andromeda data and removes the
+  installed files. It asks for your password once. From a checkout, run `./install.sh --uninstall`."
+  Keep the existing paragraphs (other accounts, RPM, Meson fallback, deleting files by hand) after it, rewording only
+  "the button" where it now also means the command.
+
+### Not in scope: install and uninstall started at the same moment
+`/run/andromeda-install.lock` keeps an uninstall off a running `meson install` (terminal installer or Settings update)
+and stops a queued update from reinstalling after "Remove for Everyone". The third review (2026-12-08) found deeper
+races that need an install and an uninstall started at once, or two accounts installing at once: the terminal installer
+resetting the shared checkout during a Settings update (older than this Rev), a stale first-install wallpaper decision,
+post-install wallpaper keys written after an uninstall's reset, and `directInstall` read before the helper takes the
+lock. Each needs the whole install (checkout, build, Meson, post-install) under one lock shared with the updater.
+Deferred: not a supported way to use either command.
+
+### D. Window buttons (user question 2026-12-08, no code change)
+Uninstall returns the title bar buttons to stock (close only) unless the user chose a layout. This already holds:
+since Rev 6 Andromeda never writes `button-layout`; its default is `20_andromeda.gschema.override`, which is in the
+install manifest, so erase deletes it and recompiles the system schemas. A user value always wins and is never touched.
+Exception: the Rev 1 installer (2026-11-28 to 11-30) wrote a user value with no marker. It can't be told apart from a
+user's choice, so it stays; resetting every `appmenu:minimize,maximize,close` would undo real choices. Such an account
+runs `gsettings reset org.gnome.desktop.wm.preferences button-layout` itself if it never chose the buttons.
+
+### Testing
+- `tools/install-test.py`: `--uninstall` with `--build-only` returns 2; `--dry-run --uninstall` prints the `gjs -m` line
+  and changes nothing; no extension → "isn't installed", 0; an extension dir without `uninstall-cli.js` → the update
+  message, 1; no Shell on the bus → the session message, 1. Use the test's existing stubs/overrides for paths, `gdbus` and
+  `gjs`; add an override for the extension roots only if none exists.
+- New host test for `uninstall-cli.js` with a fake `run()`: progress labels printed once each; account answers
+  (empty, k, r, c, EOF, junk then r); finish text for success, failures, `eraseError`, canceled; exit codes. Register it in
+  `tools/run-unit-tests.sh`.
+- Checks: `tools/run-unit-tests.sh && tools/lint.sh`, `python3 -I tools/install-test.py`, `tools/package-test.sh`
+  (the new file is installed and in the install manifest).
+- Manager, on the laptop after release: install with the one-line command, log out and in, then run the README's
+  uninstall command; check the spec 28 Rev 7 leftovers are gone (`/etc/dconf/db/gdm.d/95-andromeda-*`,
+  `/etc/firefox/policies/policies.json`, empty `/usr/share` folders) and the greeter journal has no cursor warning. After the user resets `button-layout` (the laptop has a Rev 1 user
+  value) and logs out, title bars show close only.
+
+## Rev 12 (2026-12-08): no restart prompt; Andromeda is on after the log-out and setup asks to restart
+
+User request, during the observed 8.0.4 test: the terminal installer only installs Andromeda; Andromeda's own setup
+sets up the login screen, boot animation and packages, and the restart is offered once, when setup finishes (its done
+page already offers it). After the log-out Andromeda must already be on, so setup's "Finish setting up Andromeda"
+notification shows (`setup/setupGate.js` shows it at startup while `setup-stage` isn't `finished`). Replaces Rev 2 and
+Rev 8's ending.
+
+- **Remove the restart prompt** (`offer_restart` and its call, and the "Restart your computer to finish installing
+  Andromeda." line). Keep `ask_terminal` (the uninstall uses it).
+- **Turn Andromeda on for the next log-in.** On Wayland the running Shell doesn't know a newly installed extension, so
+  `gnome-extensions enable` fails before the log-out, and an earlier Uninstall leaves the uuid in `disabled-extensions`
+  (spec 28 `disableSelf`). Replace the enable step: read `org.gnome.shell enabled-extensions` and `disabled-extensions`
+  with `gsettings get`, add `andromeda@kent` to the first and remove it from the second with `gsettings set`, keeping
+  every other entry and its order (do the list edit in `python3 -I -c` with `ast.literal_eval`, or a small gjs, not
+  sed; GVariant `@as []` for an empty list). Write only when a key changes. If a write fails (locked key, no session
+  bus), print "Could not turn on Andromeda. Turn it on in the Extensions app after you log back in." and go on.
+  Then still try `gnome-extensions enable andromeda@kent >/dev/null 2>&1 || true` so X11 and a running copy pick it up
+  at once. `--dry-run` prints the commands.
+- **Ending.** After the "Installed Andromeda <version>" and "Commit" lines, print one of:
+  - first install (no `/usr/share/gnome-shell/extensions/andromeda@kent/metadata.json` before `meson install`; the
+    script already computes this for the wallpaper as part of `first_install`, but use a separate flag for "the system
+    copy was absent", not the wallpaper marker): "Log out and log back in. Andromeda will ask you to finish setting it up."
+  - update: "Log out and log back in to finish updating Andromeda."
+- README **Install**: say the installer ends by asking you to log out and back in, and that setup then walks you
+  through the rest and offers a restart at the end; drop any mention of the installer restarting.
+- **Tests** (`tools/install-test.py`): no `Restart now?` prompt and no reboot `gdbus` call in any run; the enabled/disabled
+  edit for: both empty; uuid only in disabled; uuid already enabled (no write); other entries kept in order; a failing
+  `gsettings set` prints the message and the install still succeeds; first-install vs update ending lines; dry run.
+  Remove or rewrite the tests for the restart prompt.
+- **Manager check (laptop):** reinstall after the Rev 11 uninstall, log out and in: Andromeda is on, the "Finish
+  setting up Andromeda" notification shows, setup runs, and its done page offers the restart.
+
+### B. A throbber for the uninstall (user request 2026-12-08)
+`uninstall-cli.js` shows the same live status line as the installer's Rev 9 throbber while each step runs.
+- **When:** GJS has no isatty, so `install.sh` decides: it runs `gjs -m "$cli" --throbber </dev/tty` when
+  `[[ -t 1 ]]` (and not `--dry-run`), else without the flag. `uninstall-cli.js` accepts `--throbber` when run directly.
+  Otherwise (pipe, file, tests) print one plain line per label exactly as now.
+- **What:** one bottom status line `<frame> <label> <m:ss>` (time since that label started), redrawn every 100 ms by a
+  `GLib.timeout_add` and when the label changes. When the label changes, the finished label is printed as a normal
+  line above (so the scrollback lists every step), and the new one takes the status line. Frames, UTF-8 detection,
+  cutting the label to the terminal width minus one (width from `stty size </dev/tty` once at start, or `COLUMNS`,
+  else 80), hidden cursor and `\r\e[K` clearing: exactly as Rev 9.
+- **Prompts:** before `chooseAccounts` writes its question, stop the timer and clear the status line; restart it after
+  the answer. Nothing else in the uninstall prompts on the terminal (polkit uses GNOME's dialog).
+- **End:** clear the status line and show the cursor before the result text, also on failure and on `SIGINT`/`SIGTERM`
+  (`GLib.unix_signal_add`; exit 130/143 after restoring the terminal). All timers removed before exit.
+- **Tests:** `tools/uninstall-cli-test.js` with a fake terminal writer: labels print once each above the status line;
+  the status line is cleared before the account question and before the result; non-terminal mode output is
+  unchanged. Move the removed restart-prompt pty test (typeahead drained, fresh answer read) to the uninstall
+  confirmation in `install.sh` (`ask_terminal`) in `tools/install-test.py`.
+
+### C. Review fixes (2026-12-08)
+- `install.sh` hands the uninstall to GJS with `exec gjs -m ...` (both branches), so a signal sent to the installer
+  reaches the CLI, which restores the terminal.
+- When `org.gnome.shell disable-user-extensions` is `true`, GNOME ignores `enabled-extensions` at log-in. After the
+  enable step, if `gsettings get` returns `true`, print
+  "Extensions are turned off in GNOME. Turn on the main switch in the Extensions app after you log back in." (stderr)
+  instead of nothing; never change that key. The ending line stays.
+- Not fixed: a helper warning on stderr during the uninstall can print over the throbber line. Piping the helper's
+  stderr would need a reader to keep the helper from blocking; warnings are rare and still readable.

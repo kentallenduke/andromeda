@@ -54,6 +54,7 @@ GREETER_USERS = Path('/var/lib/andromeda/greeter-users')
 LOGIN_DEFS = Path('/etc/login.defs')
 GREETER_MONITORS = Path('/var/lib/andromeda/greeter-monitors')
 GREETER_OPERATION_LOCK = Path('/run/andromeda-greeter.lock')
+INSTALL_OPERATION_LOCK = Path('/run/andromeda-install.lock')
 GDM_STATE = Path('/var/lib/gdm')
 MONITORS = 'monitors.xml'
 MONITORS_BACKUP = MONITORS + '.andromeda-backup'
@@ -68,8 +69,10 @@ MAX_MONITORS_BYTES = 256 * 1024
 CURSOR_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._ +-]{0,63}')
 CURSOR_MARKER = '.andromeda-managed'
 CURSOR_MARKER_CONTENTS = b'Andromeda greeter cursor theme\n'
-CURSOR_DROP_IN = '95-andromeda-cursor'
-CURSOR_DROP_IN_MARKER = b'# Andromeda OS cursor theme for the login screen'
+BRANDING_DROP_INS = (
+    ('95-andromeda-cursor', b'# Andromeda OS cursor theme for the login screen'),
+    ('95-andromeda-os-sound', b'# Andromeda OS sound theme for the login screen'),
+)
 MAX_CURSOR_BYTES = 64 * 1024 * 1024
 MAX_CURSOR_MEMBERS = 2000
 PLYMOUTH_THEMES = Path('/usr/share/plymouth/themes')
@@ -102,6 +105,7 @@ WIFI_DIRECT_ACCESS = 'andromeda-wifi-direct-access'
 WIFI_DIRECT_RULE = '49-andromeda-wifi-direct.rules'
 WIFI_DIRECT_BUNDLE = {WIFI_DIRECT_HELPER: 0o755, WIFI_DIRECT_ACCESS: 0o755, WIFI_DIRECT_RULE: 0o644}
 WIFI_DIRECT_DROP_IN = Path('/etc/NetworkManager/conf.d/50-andromeda-quickshare.conf')
+QUICKSHARE_ZONE = Path('/etc/firewalld/zones/andromeda-quickshare.xml')
 WIFI_DIRECT_GRANT_VERSION = rb'// Andromeda Wi-Fi Direct grant version [0-9]+\n'
 WIFI_DIRECT_CLEANUP_PENDING = Path('/run/andromeda-wifi-direct-cleanup-pending')
 WIFI_DIRECT_GRANT_WARNING = 'Quick Share fast transfers need permission: allow them in Settings'
@@ -315,7 +319,7 @@ def open_regular_at(directory, name):
 
 
 @contextmanager
-def greeter_operation_lock(path, test_mode):
+def operation_lock(path, test_mode, *, blocking=True):
     # The lock file stays in place across install and removal.
     if test_mode:
         reject_linked_parents(path)
@@ -326,11 +330,15 @@ def greeter_operation_lock(path, test_mode):
         try:
             info = os.fstat(descriptor)
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
-                raise PermissionError('unexpected greeter operation lock ownership or permissions')
-            fcntl.flock(descriptor, fcntl.LOCK_EX)
-            yield
+                raise PermissionError(f'Unexpected lock ownership or permissions: {path}')
+            fcntl.flock(descriptor, fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield descriptor
         finally:
             os.close(descriptor)
+
+
+def greeter_operation_lock(path, test_mode):
+    return operation_lock(path, test_mode)
 
 
 def copy_sound_file(directory, name, target, test_mode):
@@ -1951,16 +1959,17 @@ def remove_greeter_cursor_themes(transaction, locks, system, test_mode):
         greeter_warning('Greeter cursor cleanup', error)
 
 
-def remove_cursor_drop_in(transaction, dconf, test_mode):
-    path = dconf.with_name(CURSOR_DROP_IN)
-    try:
-        with open_directory_path(path.parent, trusted=True, test_mode=test_mode) as directory, \
-                open_regular_at(directory, path.name) as (contents, info):
-            if ((test_mode or (info.st_uid == 0 and not info.st_mode & 0o022)) and
-                    contents.readline(len(CURSOR_DROP_IN_MARKER) + 2).rstrip(b'\n') == CURSOR_DROP_IN_MARKER):
-                transaction.delete(path)
-    except (OSError, ValueError):
-        pass
+def remove_branding_drop_ins(transaction, dconf, test_mode):
+    for name, marker in BRANDING_DROP_INS:
+        path = dconf.with_name(name)
+        try:
+            with open_directory_path(path.parent, trusted=True, test_mode=test_mode) as directory, \
+                    open_regular_at(directory, name) as (contents, info):
+                if (info.st_uid == (os.geteuid() if test_mode else 0) and not info.st_mode & 0o022 and
+                        contents.readline(len(marker) + 2).startswith(marker)):
+                    transaction.delete(path)
+        except (OSError, ValueError):
+            pass
 
 
 def installing_uid(live_directory=None, *, owner_fallback=False, test_mode=False):
@@ -2348,12 +2357,39 @@ def remove_entry_at(parent, name, *, tree=False):
         raise ValueError('Unexpected file type')
 
 
+def remove_quickshare_zone(destination, test_mode):
+    zone = QUICKSHARE_ZONE
+    if test_mode:
+        zone = destination.with_name(f'{destination.name}-system') / zone.relative_to('/')
+    for path in (zone, zone.with_suffix('.xml.old')):
+        try:
+            with open_directory_path(path.parent, trusted=True, test_mode=test_mode) as parent:
+                remove_entry_at(parent, path.name)
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as error:
+            greeter_warning(f'Warning: cannot remove {path}', error)
+
+
+def uninstall_reload(command):
+    try:
+        if command[0] == 'firewall-cmd' and command_output(['firewall-cmd', '--state']) != 'running':
+            return
+        if command[0] == 'nmcli' and not network_manager_active():
+            return
+        run_command(command, stdout=subprocess.DEVNULL)
+    except (OSError, RuntimeError) as error:
+        greeter_warning('Uninstall reload', error)
+
+
 def erase_install(destination, test_mode):
     manifest = direct_install_manifest(destination, test_mode)
     if manifest is None:
         return ['No trusted direct install manifest or the extension is owned by RPM']
 
     root = destination.with_name(f'{destination.name}-system') if test_mode else Path('/')
+    protected = {root / path for path in (
+        '', 'etc', 'etc/opt', 'opt', 'usr', 'usr/share', 'usr/lib', 'usr/lib64', 'usr/libexec', 'var', 'var/lib')}
     helper_dir = install_manifest_path(destination, test_mode).parent
     trees = [root / path for path in (
         'usr/share/gnome-shell/extensions/andromeda@kent', 'usr/share/sounds/andromeda-os',
@@ -2374,6 +2410,21 @@ def erase_install(destination, test_mode):
         except (OSError, ValueError) as error:
             failures.append(f'{path}: {error}')
 
+    def prune_parents(path):
+        for directory in path.parents:
+            if directory in protected or (not rpm and 'andromeda' not in str(directory.relative_to(root)).lower()) \
+                    or rpm_owns(rpm, directory):
+                break
+            try:
+                with open_directory_path(directory.parent, trusted=True, test_mode=test_mode) as parent:
+                    os.rmdir(directory.name, dir_fd=parent)
+            except FileNotFoundError:
+                continue
+            except OSError as error:
+                if error.errno not in (errno.ENOTEMPTY, errno.EEXIST, errno.EBUSY):
+                    raise
+                break
+
     for tree in trees:
         if tree not in retained_trees:
             erase_tree(tree)
@@ -2393,22 +2444,16 @@ def erase_install(destination, test_mode):
             if path in retry_entries:
                 deferred.append(path)
                 continue
-            with open_directory_path(path.parent, trusted=True, test_mode=test_mode) as parent:
-                if firefox:
-                    with open_regular_at(parent, path.name) as (contents, _):
-                        if hashlib.file_digest(contents, 'sha256').hexdigest() != manifest['firefoxPolicySha256']:
-                            raise ValueError('Firefox policy has changed')
-                remove_entry_at(parent, path.name)
-            if logical.parent != Path('/') and (rpm or 'andromeda' in str(logical.parent).lower()) and \
-                    not rpm_owns(rpm, path.parent):
-                with open_directory_path(path.parent.parent, trusted=True, test_mode=test_mode) as grandparent:
-                    try:
-                        os.rmdir(path.parent.name, dir_fd=grandparent)
-                    except OSError as error:
-                        if error.errno not in (errno.ENOTEMPTY, errno.EEXIST, errno.EBUSY):
-                            raise
-        except FileNotFoundError:
-            pass
+            try:
+                with open_directory_path(path.parent, trusted=True, test_mode=test_mode) as parent:
+                    if firefox:
+                        with open_regular_at(parent, path.name) as (contents, _):
+                            if hashlib.file_digest(contents, 'sha256').hexdigest() != manifest['firefoxPolicySha256']:
+                                raise ValueError('Firefox policy has changed')
+                    remove_entry_at(parent, path.name)
+            except FileNotFoundError:
+                pass
+            prune_parents(path)
         except (OSError, ValueError) as error:
             failures.append(f'{entry!r}: {error}')
 
@@ -2430,18 +2475,12 @@ def erase_install(destination, test_mode):
                 transaction.apply()
         except (OSError, ValueError) as error:
             failures.append(str(error))
+    remove_quickshare_zone(destination, test_mode)
     if not test_mode:
         for command in (['glib-compile-schemas', '/usr/share/glib-2.0/schemas'],
                         ['systemctl', 'daemon-reload'], ['udevadm', 'control', '--reload'],
                         ['firewall-cmd', '--reload'], ['nmcli', 'general', 'reload', 'conf']):
-            try:
-                if command[0] == 'firewall-cmd' and command_output(['firewall-cmd', '--state']) != 'running':
-                    continue
-                if command[0] == 'nmcli' and not network_manager_active():
-                    continue
-                run_command(command, stdout=sys.stderr)
-            except (OSError, RuntimeError) as error:
-                greeter_warning('Uninstall reload', error)
+            uninstall_reload(command)
     return failures
 
 
@@ -2477,7 +2516,7 @@ def other_andromeda_accounts(caller):
     return sorted(names)
 
 
-def uninstall_session(destination, test_mode):
+def uninstall_session(destination, test_mode, install_lock):
     def send(line):
         print(' '.join(line.splitlines()), flush=True)
 
@@ -2489,10 +2528,14 @@ def uninstall_session(destination, test_mode):
     if choice != 'machine':
         return 0
 
-    command = [sys.executable, '-I', str(HELPER), 'purge']
+    # Keep command output off the session protocol and share the held lock with purge.
+    purge = ('import runpy, sys\n'
+             'admin = runpy.run_path(sys.argv[1])\n'
+             'sys.exit(admin["run_cli"](sys.argv[2:], install_locked=True))')
+    command = [sys.executable, '-I', '-c', purge, str(HELPER), 'purge']
     if test_mode:
         command += ['--dest', str(destination), '--no-dconf', '--no-greeter']
-    result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, pass_fds=(install_lock,))
     if result.stderr:
         print(result.stderr, file=sys.stderr, end='')
     if result.returncode:
@@ -2696,18 +2739,27 @@ def install_update():
         user = pwd.getpwuid(int(caller))
         home = Path(user.pw_dir)
         build = home / '.local/share/andromeda-source/build'
-        validate_update_build(user.pw_uid, home, build)
 
-        env = {'PATH': '/usr/bin:/usr/sbin', 'LANG': 'C.UTF-8', 'HOME': '/root'}
-        try:
-            return subprocess.run(['meson', 'install', '-C', build, '--no-rebuild'], env=env, cwd='/').returncode
-        finally:
+        with ExitStack() as locks:
             try:
-                chown = subprocess.run(['chown', '-hR', '--', f'{user.pw_uid}:{user.pw_gid}', build], env=env, cwd='/')
-                if chown.returncode:
-                    print(f'Could not restore ownership of {build}', file=sys.stderr)
-            except OSError as error:
-                print(f'Could not restore ownership of {build}: {error}', file=sys.stderr)
+                locks.enter_context(operation_lock(INSTALL_OPERATION_LOCK, False, blocking=False))
+            except BlockingIOError:
+                print('Andromeda is being installed or removed. Try the update again when it finishes.', file=sys.stderr)
+                return 1
+            if not (DEST / 'metadata.json').is_file():
+                print('Andromeda was uninstalled, so the update was not installed.', file=sys.stderr)
+                return 1
+            validate_update_build(user.pw_uid, home, build)
+            env = {'PATH': '/usr/bin:/usr/sbin', 'LANG': 'C.UTF-8', 'HOME': '/root'}
+            try:
+                return subprocess.run(['meson', 'install', '-C', build, '--no-rebuild'], env=env, cwd='/').returncode
+            finally:
+                try:
+                    chown = subprocess.run(['chown', '-hR', '--', f'{user.pw_uid}:{user.pw_gid}', build], env=env, cwd='/')
+                    if chown.returncode:
+                        print(f'Could not restore ownership of {build}', file=sys.stderr)
+                except OSError as error:
+                    print(f'Could not restore ownership of {build}: {error}', file=sys.stderr)
     finally:
         for sig, handler in handlers.items():
             signal.signal(sig, handler)
@@ -2729,7 +2781,7 @@ def prepare_login_settings(transaction, cursor_locks, paths, prepared, user, tes
     elif hide_volume is None:
         hide_volume = 'true' if test_mode else current('status-icons-hide-volume')
     transaction.stage_file(paths.dconf, dconf_contents(hide_volume, cursor, test_mode=test_mode))
-    remove_cursor_drop_in(transaction, paths.dconf, test_mode)
+    remove_branding_drop_ins(transaction, paths.dconf, test_mode)
     if refreshing or not test_mode:
         transaction.stage_file(paths.locks, '/org/gnome/shell/enabled-extensions\n'
                                '/org/gnome/shell/disable-user-extensions\n'
@@ -2779,7 +2831,12 @@ def refresh_login(destination, test_mode):
     return 0
 
 
-def main(argv=None, *, login_result=None, bundle_ready=False, skip_wifi_migration=False):
+def main(argv=None, *, login_result=None, bundle_ready=False, skip_wifi_migration=False, install_locked=False):
+    with ExitStack() as locks:
+        return run_action(argv, locks, login_result, bundle_ready, skip_wifi_migration, install_locked)
+
+
+def run_action(argv, locks, login_result, bundle_ready, skip_wifi_migration, install_locked):
     argv = list(sys.argv[1:] if argv is None else argv)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', nargs='?', default='install',
@@ -2853,8 +2910,6 @@ def main(argv=None, *, login_result=None, bundle_ready=False, skip_wifi_migratio
         if len(args.settings) != 1 or args.settings[0] not in ('install', 'remove', 'status'):
             parser.error('browser requires install, remove or status')
         browser_action = args.settings.pop()
-    if args.action == 'remove':
-        args.action = 'uninstall'
     if args.settings and args.action in ('status', 'purge', 'uninstall-session', 'plymouth-enable', 'plymouth-disable',
                                          'packages-install', 'migrate-wifi-direct', 'wifi-direct-install'):
         parser.error(f'{args.action} does not accept settings')
@@ -2884,8 +2939,20 @@ def main(argv=None, *, login_result=None, bundle_ready=False, skip_wifi_migratio
         raise PermissionError('Administrator privileges are required (run as root through pkexec or sudo)')
     if has_test_flags and not test_mode:
         parser.error('Test mode requires --dest DIR --no-dconf --no-greeter together')
-    if args.action == 'uninstall-session':
-        return uninstall_session(destination, test_mode)
+    if not install_locked and args.action in ('uninstall-session', 'uninstall', 'remove', 'purge'):
+        lock = destination.with_name(f'{destination.name}-install.lock') if test_mode else INSTALL_OPERATION_LOCK
+        try:
+            install_lock = locks.enter_context(operation_lock(lock, test_mode, blocking=False))
+        except BlockingIOError as error:
+            message = 'An update is being installed. Run Uninstall again when it finishes.'
+            if args.action == 'uninstall-session':
+                print(f'FAILED {message}', flush=True)
+                return 1
+            raise RuntimeError(message) from error
+        if args.action == 'uninstall-session':
+            return uninstall_session(destination, test_mode, install_lock)
+    if args.action == 'remove':
+        args.action = 'uninstall'
     if browser_action:
         browser_command(browser_action, destination, args.source, test_mode)
         return 0
@@ -2927,6 +2994,9 @@ def main(argv=None, *, login_result=None, bundle_ready=False, skip_wifi_migratio
     paths = greeter_paths(destination, test_mode)
     purging = args.action == 'purge'
     if purging:
+        if args.package_erase:
+            # RPM falls back to remove if any later purge step fails, so clear the zone overrides first.
+            remove_quickshare_zone(destination, test_mode)
         purge_paths = [destination, paths.live, paths.users, previous.parent, themes / 'andromeda']
         if remove_wifi_direct:
             purge_paths.append(wifi_direct_rule)
@@ -3002,10 +3072,10 @@ def main(argv=None, *, login_result=None, bundle_ready=False, skip_wifi_migratio
                     reject_linked_parents(GREETER_ASSETS)
                     transaction.delete(GREETER_ASSETS)
                     assets_parent = GREETER_ASSETS.parent
-            if test_mode:
+            if test_mode or not args.no_dconf:
                 transaction.delete(dconf)
+                remove_branding_drop_ins(transaction, dconf, test_mode)
             if not args.no_dconf:
-                transaction.delete(DCONF)
                 transaction.delete(DCONF_LOCKS)
                 try:
                     with os.fdopen(os.open(DCONF_PROFILE_PATH, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK),
@@ -3112,20 +3182,27 @@ def main(argv=None, *, login_result=None, bundle_ready=False, skip_wifi_migratio
                             remove(child)
                 else:
                     remove(previous.parent)
+            if args.package_erase and not test_mode:
+                uninstall_reload(['firewall-cmd', '--reload'])
     print('Done. The login screen picks this up the next time GDM starts (log out to apply).')
     return 0
 
 
-if __name__ == '__main__':
+def run_cli(argv=None, *, install_locked=False):
+    argv = sys.argv[1:] if argv is None else argv
     try:
-        if len(sys.argv) == 4 and sys.argv[1] == '--copy-greeter-assets':
+        if len(argv) == 3 and argv[0] == '--copy-greeter-assets':
             if os.getuid() == 0 or os.geteuid() == 0:
                 raise PermissionError('Greeter exports must be copied as the installing user')
-            export, destination = map(Path, sys.argv[2:])
+            export, destination = map(Path, argv[1:])
             clear_greeter_assets(destination)
             write_greeter_assets(destination, *read_greeter_assets(export, pwd.getpwuid(os.getuid())))
-            sys.exit(0)
-        sys.exit(main())
+            return 0
+        return main(argv, install_locked=install_locked)
     except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
         print(f'andromeda-admin: {error}', file=sys.stderr)
-        sys.exit(1)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(run_cli())

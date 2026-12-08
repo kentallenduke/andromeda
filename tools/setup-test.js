@@ -2178,8 +2178,17 @@ export async function setupTests() {
             setInitialKeyFocus(actor) { this.initialFocus = actor; },
             _cancelAuthentication() { this._gate?.cancel(); },
             close() { this.closed = true; },
-            // The reboot checks end the close fade themselves by calling the 'closed' handler.
-            connectObject(signal, callback) { this[`on_${signal}`] = callback; },
+            open() { throw new Error('The Done card must not reopen'); },
+            connectObject(signal, callback, owner) {
+                assert(signal === 'closed' && owner === gate && !this.onClosed, 'the gate connects closed once');
+                this.onClosed = callback;
+            },
+            finishClose() {
+                this.onClosed?.();
+                delete this.onClosed;
+                this.destroyed = true;
+                this._cancelAuthentication();
+            },
             _showPage(page) {
                 this._restarting = false;
                 this._page = page;
@@ -2203,9 +2212,8 @@ export async function setupTests() {
     };
     const escape = {type: () => setupClutter.EventType.KEY_PRESS, get_key_symbol: () => setupClutter.KEY_Escape};
     for (const [state, body] of [
-        [{}, 'Everything is set up. Restart your computer to finish, so the login screen, ' +
-            'boot animation and open apps all use Andromeda.'],
-        [{startFailed: true}, 'Restart to finish setting up.'],
+        [{}, 'Everything is set up. Restart your computer to finish, so the login screen, boot animation and open apps all use Andromeda. Save your work in open apps first.'],
+        [{startFailed: true}, 'Restart to finish setting up. Save your work in open apps first.'],
         [{rerun: true}, 'Your changes are saved.'],
     ]) {
         const dialog = makeDoneDialog(null, state);
@@ -2227,35 +2235,26 @@ export async function setupTests() {
             'Escape dismisses the Done page');
     }
 
-    const serviceUnknown = 'org.freedesktop.DBus.Error.ServiceUnknown';
-    for (const {owned = false, probeError, logindError, teardown} of [
-        {owned: true},
-        {owned: true, teardown: 'fade'},
+    const denied = 'org.freedesktop.DBus.Error.AccessDenied';
+    for (const {logindError, teardown} of [
         {},
-        {probeError: 'org.freedesktop.DBus.Error.Disconnected'},
-        {logindError: serviceUnknown},
-        {logindError: 'org.freedesktop.DBus.Error.AccessDenied'},
-        {owned: true, teardown: 'request'},
-        {teardown: 'request'},
+        {logindError: denied},
+        {logindError: denied, teardown: 'fade'},
+        {logindError: denied, teardown: 'request'},
     ]) {
         const calls = [];
-        let rebootError = logindError;
-        const bus = name => ({
+        const bus = (name, error) => ({
             call(service, path, iface, method, params, replyType, flags, timeout, cancellable, callback) {
-                calls.push({name, service, path, iface, method, params, timeout, cancellable, callback});
-                callback?.(this, method);
+                calls.push({name, service, path, iface, method, params, replyType, flags, timeout, cancellable, callback});
+                callback?.(this, error);
             },
-            call_finish(method) {
-                const error = method === 'NameHasOwner' ? probeError : rebootError;
-                if (method === 'Reboot')
-                    rebootError = null;
+            call_finish(error) {
                 if (error)
                     throw Gio.DBusError.new_for_dbus_error(error, 'Simulated reboot error');
-                return new GLib.Variant('(b)', [owned]);
             },
         });
-        const RebootGate = gateClass({Gio: {DBus: {system: bus('system'), session: bus('session')},
-            DBusCallFlags: Gio.DBusCallFlags, DBusError: Gio.DBusError, Cancellable: Gio.Cancellable}});
+        const RebootGate = gateClass({Gio: {DBus: {system: bus('system', logindError), session: bus('session')},
+            DBusCallFlags: Gio.DBusCallFlags, Cancellable: Gio.Cancellable}});
         const gate = new RebootGate({}, {}, {});
         gate._enabled = true;
         let reboot;
@@ -2263,69 +2262,42 @@ export async function setupTests() {
         gate._reboot = operation => reboot = request(operation);
         const dialog = makeDoneDialog(gate);
         const {later, restart} = checkFirstInstallActions(dialog);
-        const failed = Boolean(logindError);
         restart.activate();
         assert(!restart.reactive && !restart.can_focus && !later.reactive && !later.can_focus &&
             dialog._onKey(escape) === setupClutter.EVENT_STOP && !dialog.closed && gate._operation,
         'Restart now, Later and Escape are all inert while the restart request is out');
-        const [probe] = calls;
-        assert(calls.length === 1 && probe.name === 'session' && probe.service === 'org.freedesktop.DBus' &&
-            probe.path === '/org/freedesktop/DBus' && probe.iface === probe.service && probe.method === 'NameHasOwner' &&
-            probe.params.deep_unpack()[0] === 'org.gnome.SessionManager' && probe.cancellable === gate._operation.cancellable,
-        'Restart now first asks the bus whether SessionManager is there, and sends no reboot yet');
+        const [logind] = calls;
+        assert(calls.length === 1 && logind.name === 'system' && logind.service === 'org.freedesktop.login1' &&
+            logind.path === '/org/freedesktop/login1' && logind.iface === 'org.freedesktop.login1.Manager' &&
+            logind.method === 'Reboot' && logind.params.deep_unpack()[0] === false && logind.replyType === null &&
+            logind.flags === Gio.DBusCallFlags.NONE && logind.cancellable === gate._operation.cancellable,
+        'Restart now sends non-interactive Reboot to logind while the card stays open');
         if (teardown === 'request') {
             // What destroy() does to a pending operation.
             gate._enabled = false;
             gate.cancel();
             await reboot;
-            dialog.on_closed?.();
-            assert(calls.length === 1 && probe.cancellable.is_cancelled() && !dialog.closed && !dialog._rebootFailed,
-                'teardown during the request sends no reboot and leaves the card alone');
+            assert(calls.length === 1 && logind.cancellable.is_cancelled() && !dialog.closed,
+                'teardown during the logind request skips the fallback and leaves the card alone');
             continue;
         }
         await reboot;
-        if (owned) {
-            assert(calls.length === 1 && dialog.closed && typeof dialog.on_closed === 'function',
-                'with SessionManager on the bus the card closes before anything is sent to GNOME');
-            if (teardown === 'fade')
-                gate.cancel();
-            dialog.on_closed();
-            const [, session] = calls;
-            if (teardown === 'fade') {
-                assert(calls.length === 1, 'teardown during the close fade sends no reboot');
-                continue;
-            }
-            assert(calls.length === 2 && session.name === 'session' && session.service === 'org.gnome.SessionManager' &&
-                session.path === '/org/gnome/SessionManager' && session.iface === session.service &&
-                session.method === 'Reboot' && session.params === null && session.cancellable === null &&
-                session.callback === null,
-            'SessionManager.Reboot leaves once the card has closed, with no reply expected and nothing to call back');
+        assert(dialog.closed && calls.length === 1, 'the card starts to close after the logind reply');
+        if (teardown === 'fade')
+            gate.cancel();
+        dialog.finishClose();
+        assert(dialog.closed && dialog.destroyed && !gate._operation, 'closing Done destroys it and ends the operation');
+        if (!logindError || teardown === 'fade') {
+            assert(calls.length === 1, 'logind success or teardown during the close fade skips the fallback');
             continue;
         }
-        const [, logind] = calls;
-        assert(calls.length === 2 && logind.name === 'system' && logind.service === 'org.freedesktop.login1' &&
-            logind.path === '/org/freedesktop/login1' && logind.iface === 'org.freedesktop.login1.Manager' &&
-            logind.method === 'Reboot' && logind.params.deep_unpack()[0] === false,
-        `without SessionManager on the bus the fallback requests logind Reboot(false) (${probeError ?? 'no owner'})`);
-        if (!failed) {
-            dialog.on_closed?.();
-            assert(dialog.closed && calls.length === 2, 'an accepted logind reboot closes Done and sends nothing else');
-            continue;
-        }
-        assert(dialog._page === 'done' && !dialog.closed && !gate._operation,
-            'a failed fallback clears the operation and shows Done again');
-        assert(dialog._body.children.some(({text, styleClass}) =>
-            text === "Your computer couldn't restart. Restart it from the power menu." &&
-            styleClass.includes('andromeda-setup-note-bad')), 'a failed fallback shows the red restart note');
-        const again = checkFirstInstallActions(dialog);
-        if (logindError === serviceUnknown) {
-            again.restart.activate();
-            await reboot;
-            assert(calls.length === 4 && dialog.closed, 'Restart now can be used again after a failed fallback');
-        } else {
-            assert(dialog._onKey(escape) === setupClutter.EVENT_STOP && dialog.closed && calls.length === 2,
-                'Escape dismisses Done again after a failed fallback');
-        }
+        const [, session] = calls;
+        assert(calls.length === 2 && session.name === 'session' && session.service === 'org.gnome.SessionManager' &&
+            session.path === '/org/gnome/SessionManager' && session.iface === session.service &&
+            session.method === 'Reboot' && session.params === null && session.replyType === null &&
+            session.flags === Gio.DBusCallFlags.NONE && session.timeout === -1 &&
+            session.cancellable === null && session.callback === null,
+        'closed sends SessionManager.Reboot once without waiting for a reply');
     }
     print('Setup: atomic settings writes, Done actions, and reboot fallback PASS (memory settings and fake buses)');
     const extensionSource = source('extension.js');

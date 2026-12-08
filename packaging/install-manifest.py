@@ -45,16 +45,14 @@ def installed_paths(build, extras, trees):
     return files
 
 
-def remaining_paths(entries, policy):
+def remaining_paths(entries):
     for entry in entries:
         if not isinstance(entry, str) or not entry.startswith('/') or '\0' in entry or \
                 entry != '/' + os.path.normpath(entry).lstrip('/'):
             continue
         path = Path(entry)
-        if not (entry == POLICY or 'andromeda' in entry.lower() or path.name == STASH_ID_FILE):
+        if not ('andromeda' in entry.lower() or path.name == STASH_ID_FILE):
             continue
-        if entry == POLICY:
-            path = policy
         with suppress(OSError, ValueError):
             with FIREFOX['open_directory'](path.parent, create=False) as parent:
                 mode = os.stat(path.name, dir_fd=parent, follow_symlinks=False).st_mode
@@ -73,7 +71,7 @@ def write_manifest(build, directory, extras, trees, firefox_source, *, policy=Pa
                     isinstance(previous['files'], list) and \
                     (digest is None or (isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{64}', digest))):
                 previous_hash = digest
-                files.update(remaining_paths(previous['files'], policy))
+                files.update(remaining_paths(previous['files']))
 
         policy_hash = None
         if firefox_source:

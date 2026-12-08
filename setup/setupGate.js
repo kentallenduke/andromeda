@@ -759,57 +759,33 @@ export class SetupGate {
     }
 
     async _reboot(operation) {
-        const call = (bus, name, path, iface, method, params) => new Promise((resolve, reject) => {
-            bus.call(name, path, iface, method, params, null, Gio.DBusCallFlags.NONE, -1,
-                operation.cancellable, (connection, result) => {
-                    try {
-                        resolve(connection.call_finish(result));
-                    } catch (error) {
-                        reject(error);
-                    }
-                });
-        });
         const {dialog} = operation;
-        // Ask the bus first: nothing has been sent yet, so the card is still open for the logind result.
-        let owned;
         try {
-            [owned] = (await call(Gio.DBus.session, 'org.freedesktop.DBus', '/org/freedesktop/DBus',
-                'org.freedesktop.DBus', 'NameHasOwner',
-                new GLib.Variant('(s)', ['org.gnome.SessionManager']))).deep_unpack();
+            await new Promise((resolve, reject) => {
+                Gio.DBus.system.call('org.freedesktop.login1', '/org/freedesktop/login1',
+                    'org.freedesktop.login1.Manager', 'Reboot', new GLib.Variant('(b)', [false]), null,
+                    Gio.DBusCallFlags.NONE, -1, operation.cancellable, (connection, result) => {
+                        try {
+                            resolve(connection.call_finish(result));
+                        } catch (error) {
+                            reject(error);
+                        }
+                    });
+            });
         } catch {
-            owned = false;
-        }
-        if (!this._active(operation))
-            return;
-        if (owned) {
-            // GNOME's restart dialog owns confirm and cancel from here. The card was created after it and
-            // would paint above it, so the request leaves once the card has closed, with no reply
-            // expected: a cancel or refusal ends like Later, and nothing is left to call back.
+            if (!this._active(operation))
+                return;
+            // The card would paint above GNOME's restart dialog. Close it before asking GNOME,
+            // which owns confirm and cancel from here. A cancel ends like Later.
             dialog.connectObject('closed', () => {
                 if (!this._active(operation))
                     return;
                 Gio.DBus.session.call('org.gnome.SessionManager', '/org/gnome/SessionManager',
                     'org.gnome.SessionManager', 'Reboot', null, null, Gio.DBusCallFlags.NONE, -1, null, null);
             }, this);
+        }
+        if (this._active(operation))
             dialog.close();
-            return;
-        }
-        let failed = false;
-        try {
-            await call(Gio.DBus.system, 'org.freedesktop.login1', '/org/freedesktop/login1',
-                'org.freedesktop.login1.Manager', 'Reboot', new GLib.Variant('(b)', [false]));
-        } catch {
-            failed = true;
-        }
-        if (!this._active(operation))
-            return;
-        if (failed) {
-            this.cancel();
-            dialog._rebootFailed = true;
-            dialog._showPage('done');
-        } else {
-            dialog.close();
-        }
     }
 
     _removeNotification() {

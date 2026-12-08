@@ -15,7 +15,7 @@ import {snapAnimationScale} from './lib/animationScale.js';
 import {ICON_SHAPES, iconShapeOutline} from './lib/iconShapeGeometry.js';
 import {readDisplayEdids} from './lib/oledDetect.js';
 import {visionCommand, visionRowSubtitle, visionStatusFile} from './lib/magicPointerVision.js';
-import {packageRemovalCommand, run as uninstall, uninstallFinishBody} from './lib/uninstall.js';
+import {packageRemovalCommand, requestRestart, run as uninstall, uninstallFinishBody} from './lib/uninstall.js';
 import {createUninstallProgress} from './lib/uninstallProgress.js';
 import {CONNECT_BUS_NAME, CONNECT_OBJECT_PATH, CONNECT_INTERFACE, PhoneDevices} from './lib/phoneDevices.js';
 import {quickShareWifiOnlyNotice} from './lib/quickShare.js';
@@ -34,6 +34,7 @@ import {RAMBLER_BUS_NAME, RAMBLER_OBJECT_PATH, RamblerStatusProxy} from './lib/r
 import {deskSwitcherPlacement} from './lib/desksSettings.js';
 import {createClockPicker} from './lib/prefsClockPicker.js';
 import {resetAndromedaSettings} from './lib/settingsReset.js';
+import {collectSystemInfo, formatSystemInfo} from './lib/systemInfo.js';
 import {Hct} from './lib/material-color-utilities/hct/hct.js';
 import {hexFromArgb} from './lib/material-color-utilities/utils/string_utils.js';
 
@@ -1237,11 +1238,30 @@ export class PreferencesPages {
                 countActivation();
         });
         version.add_controller(clicks);
+        const systemInfo = new Adw.ActionRow({title: 'System info', activatable: true,
+            subtitle: 'Copy your device, system and displays for a bug report'});
+        const copyInfo = new Gtk.Button({icon_name: 'edit-copy-symbolic', valign: Gtk.Align.CENTER,
+            tooltip_text: 'Copy system info'});
+        copyInfo.add_css_class('flat');
+        copyInfo.connect('clicked', () => {
+            const facts = collectSystemInfo({
+                metadata: this.metadata, path: this.path, shellVersion: Config.PACKAGE_VERSION,
+                display: Gdk.Display.get_default(),
+                interfaceSettings: new Gio.Settings({schema_id: 'org.gnome.desktop.interface'}),
+            });
+            systemInfo.get_clipboard().set(formatSystemInfo(facts));
+            const root = systemInfo.get_root();
+            if (typeof root?.add_toast === 'function')
+                root.add_toast(new Adw.Toast({title: 'System info copied', timeout: 2}));
+        });
+        systemInfo.add_suffix(copyInfo);
+        systemInfo.activatable_widget = copyInfo;
         const rows = [
             version,
             new Adw.ActionRow({title: 'Author', subtitle: AUTHOR}),
             new Adw.ActionRow({title: 'GNOME Shell', subtitle: Config.PACKAGE_VERSION}),
             new Adw.ActionRow({title: 'Extension ID', subtitle: this.uuid, subtitle_selectable: true}),
+            systemInfo,
         ];
         if (this.metadata.url) {
             const source = new Adw.ActionRow({title: 'Source code', activatable: true});
@@ -1564,8 +1584,9 @@ export class PreferencesPages {
                     failed.present(window);
                     return;
                 }
+                const body = uninstallFinishBody(result);
                 const done = new Adw.AlertDialog({heading: result.eraseError ? 'Uninstall could not finish' : 'Andromeda is uninstalled',
-                    body: uninstallFinishBody(result)});
+                    body: result.restart ? `${body}\n\nSave your work in open apps first.` : body});
                 if (result.packages.length) {
                     const copy = new Gtk.Button({label: 'Copy package removal command', halign: Gtk.Align.CENTER});
                     copy.connect('clicked', () => {
@@ -1575,10 +1596,19 @@ export class PreferencesPages {
                     done.set_extra_child(copy);
                 }
                 done.add_response('later', 'Later');
-                done.add_response('logout', 'Log Out');
+                if (result.restart) {
+                    done.add_response('restart', 'Restart');
+                    done.set_response_appearance('restart', Adw.ResponseAppearance.SUGGESTED);
+                } else {
+                    done.add_response('logout', 'Log Out');
+                }
                 done.default_response = done.close_response = 'later';
-                done.connect('response', (_done, answer) => {
-                    if (answer === 'logout') {
+                done.connect('response', async (_done, answer) => {
+                    if (answer === 'restart') {
+                        if (await requestRestart() === false)
+                            console.error('Unable to restart');
+                        window.close();
+                    } else if (answer === 'logout') {
                         Gio.DBus.session.call('org.gnome.SessionManager', '/org/gnome/SessionManager',
                             'org.gnome.SessionManager', 'Logout', new GLib.Variant('(u)', [0]), null,
                             Gio.DBusCallFlags.NONE, -1, null, (bus, reply) => {

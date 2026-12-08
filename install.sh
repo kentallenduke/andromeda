@@ -2,11 +2,12 @@
 
 usage() {
     cat <<'EOF'
-Usage: bash install.sh [--dry-run] [--skip-deps] [--build-only] [--help]
+Usage: bash install.sh [--dry-run] [--skip-deps] [--build-only] [--uninstall] [--help]
 
   --dry-run     Print the commands without running them.
   --skip-deps   Use build dependencies you installed yourself.
   --build-only  Build an existing checkout without installing it.
+  --uninstall   Restore stock GNOME and remove Andromeda.
   --help        Show this message.
 
 ANDROMEDA_REF selects a branch or tag (default: stable).
@@ -194,57 +195,156 @@ finish_wallpaper_install() {
     fi
 }
 
-offer_restart() {
-    local reboot=(gdbus call --session --timeout 600 --dest org.gnome.SessionManager
-        --object-path /org/gnome/SessionManager --method org.gnome.SessionManager.Reboot)
-    if [[ $dry_run == true ]]; then
-        run "${reboot[@]}"
-        return 0
-    fi
-    if [[ -z ${DBUS_SESSION_BUS_ADDRESS:-} ||
-        ( ${XDG_SESSION_TYPE:-} != wayland && ${XDG_SESSION_TYPE:-} != x11 ) ]] ||
-        ! command -v gdbus >/dev/null; then
-        return 0
-    fi
-
+# Sets the caller's answer and returns 2 if there is no foreground terminal.
+ask_terminal() {
     local groups pgid tpgid
-    groups=$(ps -o pgid= -o tpgid= -p "$$" 2>/dev/null) || return 0
+    groups=$(ps -o pgid= -o tpgid= -p "$$" 2>/dev/null) || return 2
     IFS=' ' read -r pgid tpgid <<< "$groups"
-    [[ $pgid == "$tpgid" && $pgid =~ ^[1-9][0-9]*$ ]] || return 0
+    [[ $pgid == "$tpgid" && $pgid =~ ^[1-9][0-9]*$ ]] || return 2
 
     # Under curl | bash, stdin is the installer.
-    local answer i
+    local prompt=$1 warning=${2:-} queued i status=2
     {
+        status=1
         # A timed character read also drains input without a trailing newline.
         for ((i = 0; i < 100; i++)); do
-            IFS= read -r -s -n 1000 -t 0.05 -u 3 answer || break
+            IFS= read -r -s -n 1000 -t 0.05 -u 3 queued || break
         done
         # If the drain limit was reached, input may still be queued.
-        (( i < 100 )) || return 0
-        printf 'Restart now? [y/N] ' >&3 && IFS= TMOUT=0 read -r answer <&3
-    } 2>/dev/null 3<>/dev/tty || return 0
-    if [[ ${answer,,} == y || ${answer,,} == yes ]] && ! run "${reboot[@]}" >/dev/null; then
-        echo "Restart canceled or unavailable; restart from the system menu when you're ready." >&2
+        (( i < 100 )) || return 1
+        if [[ -n $warning ]]; then
+            printf '%s\n' "$warning" >&3 || return 1
+        fi
+        printf '%s' "$prompt" >&3 && IFS= TMOUT=0 read -r answer <&3
+    } 2>/dev/null 3<>/dev/tty || return "$status"
+}
+
+enable_andromeda() {
+    local key current updated output failed=false
+    for key in enabled-extensions disabled-extensions; do
+        if [[ $dry_run == true ]]; then
+            run gsettings get org.gnome.shell "$key"
+            printf 'gsettings set org.gnome.shell %s "$updated" # Only if the list changes.\n' "$key"
+            continue
+        fi
+
+        if ! current=$(gsettings get org.gnome.shell "$key" 2>/dev/null) ||
+            ! updated=$(python3 -I -c '
+import ast
+import json
+import sys
+
+key, value = sys.argv[1:]
+uuids = ast.literal_eval(value.removeprefix("@as "))
+andromeda = "andromeda@kent"
+if key == "enabled-extensions":
+    updated = uuids if andromeda in uuids else [*uuids, andromeda]
+else:
+    updated = [uuid for uuid in uuids if uuid != andromeda]
+if updated != uuids:
+    print(json.dumps(updated, ensure_ascii=False) if updated else "@as []")
+' "$key" "$current" 2>/dev/null); then
+            failed=true
+            continue
+        fi
+
+        # dconf can report a failed write on stderr even when gsettings exits successfully.
+        if [[ -n $updated ]] &&
+            { ! output=$(gsettings set org.gnome.shell "$key" "$updated" 2>&1) || [[ -n $output ]]; }; then
+            failed=true
+        fi
+    done
+
+    if [[ $failed == true ]]; then
+        echo 'Could not turn on Andromeda. Turn it on in the Extensions app after you log back in.' >&2
+    fi
+    if [[ $dry_run == true ]]; then
+        run gnome-extensions enable andromeda@kent
+        run gsettings get org.gnome.shell disable-user-extensions
+    else
+        gnome-extensions enable andromeda@kent >/dev/null 2>&1 || true
+        if current=$(gsettings get org.gnome.shell disable-user-extensions 2>/dev/null) &&
+            [[ $current == true ]]; then
+            echo 'Extensions are turned off in GNOME. Turn on the main switch in the Extensions app after you log back in.' >&2
+        fi
+    fi
+}
+
+uninstall() {
+    local system_metadata=$1 owner
+    if [[ -z ${DBUS_SESSION_BUS_ADDRESS:-} ]] ||
+        ! owner=$(gdbus call --session --timeout 5 --dest org.freedesktop.DBus \
+            --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.NameHasOwner org.gnome.Shell 2>/dev/null) ||
+        [[ $owner != '(true,)' ]]; then
+        echo 'Run the uninstall from a terminal in your GNOME session.' >&2
+        return 1
+    fi
+
+    local data=${XDG_DATA_HOME:-$HOME/.local/share}
+    local metadata=${data%/}/gnome-shell/extensions/andromeda@kent/metadata.json
+    if [[ ! -f $metadata ]]; then
+        metadata=$system_metadata
+    fi
+    if [[ ! -f $metadata ]]; then
+        echo "Andromeda isn't installed."
+        return 0
+    fi
+    local cli=${metadata%/*}/uninstall-cli.js
+    if [[ ! -f $cli ]]; then
+        echo "This version of Andromeda can't be uninstalled from the command line. Run the install command to update it, then run this command again, or use Uninstall in Andromeda Settings > About." >&2
+        return 1
+    fi
+    if [[ $dry_run == true ]]; then
+        printf 'gjs -m %q </dev/tty\n' "$cli"
+        return 0
+    fi
+
+    local answer status=0
+    ask_terminal 'Uninstall Andromeda? [y/N] ' "This restores stock GNOME, including the login screen and boot animation, and removes this extension. It also deletes your clipboard history, Stash pins, Glint sign-ins and downloaded models, and desk names. The files you pinned are not touched. This can't be undone." || status=$?
+    if (( status == 2 )); then
+        echo 'The uninstall needs a terminal to ask before it starts.' >&2
+        return 1
+    fi
+    if (( status != 0 )) || [[ ${answer,,} != y && ${answer,,} != yes ]]; then
+        echo 'Uninstall canceled.'
+        return 1
+    fi
+    if [[ -t 1 ]]; then
+        exec gjs -m "$cli" --throbber </dev/tty
+    else
+        exec gjs -m "$cli" </dev/tty
     fi
 }
 
 main() {
     set -euo pipefail
-    local dry_run=false skip_deps=false build_only=false
+    local dry_run=false skip_deps=false build_only=false uninstall_requested=false
     local option
     for option in "$@"; do
         case $option in
             --dry-run) dry_run=true ;;
             --skip-deps) skip_deps=true ;;
             --build-only) build_only=true ;;
+            --uninstall) uninstall_requested=true ;;
             --help) usage; return 0 ;;
             *) echo "Unknown option $option" >&2; usage >&2; return 2 ;;
         esac
     done
+    if [[ $uninstall_requested == true && ( $build_only == true || $skip_deps == true ) ]]; then
+        echo 'The --uninstall option cannot be combined with --build-only or --skip-deps.' >&2
+        usage >&2
+        return 2
+    fi
 
     if (( EUID == 0 )); then
         echo 'Run the installer as your regular desktop user.' >&2
         return 1
+    fi
+
+    local system_metadata=/usr/share/gnome-shell/extensions/andromeda@kent/metadata.json
+    if [[ $uninstall_requested == true ]]; then
+        uninstall "$system_metadata"
+        return
     fi
 
     local source=$HOME/.local/share/andromeda-source
@@ -287,12 +387,15 @@ main() {
 
     echo 'Installing Andromeda'
     local marker=${XDG_STATE_HOME:-$HOME/.local/state}/andromeda/stock-wallpaper-set
-    local first_install=false
-    if [[ ! -e /usr/share/gnome-shell/extensions/andromeda@kent/metadata.json && ! -e $marker ]]; then
+    local system_copy_absent=false first_install=false
+    if [[ ! -e $system_metadata ]]; then
+        system_copy_absent=true
+    fi
+    if [[ $system_copy_absent == true && ! -e $marker ]]; then
         first_install=true
     fi
     local install_status=0
-    run sudo meson install -C build || install_status=$?
+    run sudo flock /run/andromeda-install.lock meson install -C build || install_status=$?
     if (( install_status == 0 )); then
         remove_old_user_sounds
     fi
@@ -320,14 +423,14 @@ main() {
     fi
 
     echo 'Enabling Andromeda'
-    if ! run gnome-extensions enable andromeda@kent; then
-        echo 'Restart, then enable Andromeda in the Extensions app.'
-    fi
-    run python3 -c 'import json; print("Installed Andromeda " + json.load(open("metadata.json"))["version-name"])'
+    enable_andromeda
+    run python3 -c 'import json; version = json.load(open("metadata.json"))["version-name"]; print(f"Installed Andromeda {version}")'
     run git log -1 --format='Commit %H'
-    echo 'Restart your computer to finish installing Andromeda.'
-    offer_restart
-    echo 'Log out and log back in to enable Andromeda.'
+    if [[ $system_copy_absent == true ]]; then
+        echo 'Log out and log back in. Andromeda will ask you to finish setting it up.'
+    else
+        echo 'Log out and log back in to finish updating Andromeda.'
+    fi
 }
 
 # Braces: a download cut off after "main" must not run it.

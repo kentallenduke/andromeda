@@ -559,3 +559,139 @@ line, the manual fallback).
   `python3 -I tools/install-test.py`, `glib-compile-schemas --strict --dry-run schemas/` if a key is added.
 - Owed, manager with the user: one real uninstall on a spare account or VM (nothing in B/C was run live), then
   `ls /usr/share/sounds /usr/share/gnome-shell/extensions` and `pactl list samples`.
+
+## Rev 7: leftovers found after a real uninstall (user report 2026-12-08)
+The user uninstalled Beta 8.0.3 on their laptop (installed 12-06 with `install.sh`, updated twice through Andromeda's
+updater, then "Remove for Everyone"). Every manifest file and every tree in C went. These stayed:
+- `/etc/firefox/policies/policies.json` (the Stash policy, pointing at the deleted XPI). The 12-06 install wrote it
+  before the manifest existed; the two later updates found an identical policy, so `install()` returned nothing and
+  A recorded `firefoxPolicySha256: null`. Every Beta tester who installed before Rev 6 and updated since has this.
+- `/etc/dconf/db/gdm.d/95-andromeda-cursor` (and `95-andromeda-os-sound`) from the OS branding `install_theme.py`.
+  Their first line is the marker plus ` (branding/cursors/source/install_theme.py)`, so spec 07's exact-line test never
+  matched, and nothing removes the drop-in on uninstall anyway. Uninstall deleted `/usr/share/icons/Andromeda`, so the
+  login screen now asks for a missing theme: journal `Could not load cursor 'default': No file found` at every greeter.
+- Empty `/etc/opt/chrome/policies`, `/etc/opt/edge` and `/usr/share/microsoft-edge`: C removes only a file's own parent.
+- `~/.local/share/nautilus-python/extensions/__pycache__/andromeda-*.cpython-*.pyc` for the providers uninstall removed.
+- `AndromedaFilesComputer::folder_size` in `org.gnome.nautilus.list-view default-column-order`.
+
+Not ours, unchanged: `/etc/plymouth/plymouthd.confe` comes from a `sed -ie` typo in Fedora's
+`plymouth-set-default-theme` (line 143), not from the helper.
+
+### A. Firefox policy hash (`packaging/firefox-policy.py`, `packaging/install-manifest.py`)
+- When the existing policy already matches ours (`existing_policy_matches` true), the install records it as ours:
+  `firefoxPolicySha256` is the sha256 of the bytes on disk (not of our source bytes: erase compares the file on disk).
+  A different policy is still never recorded or touched (spec 87 Rev 4). This heals pre-Rev 6 installs on their next update.
+- A `DESTDIR` build is unchanged.
+
+### B. Branding drop-ins on the login screen (`helper/andromeda-admin`; spec 07 Rev 33 item 2 changes with it)
+- A drop-in counts as the branding one when it is a regular, root-owned file not writable by group or others, and its
+  first line *starts with* the marker: `# Andromeda OS cursor theme for the login screen` for `95-andromeda-cursor`,
+  `# Andromeda OS sound theme for the login screen` for `95-andromeda-os-sound`. Read at most one short line; any other
+  file is left alone, as today.
+- `configure`/`install` delete both (our `90-andromeda` sets the same keys), and so do `uninstall` and `purge`, in the
+  same transaction as `90-andromeda`, followed by the dconf update that already runs.
+
+### C. Empty parent folders (erase, `helper/andromeda-admin`)
+After a manifest file goes, walk up from its parent: remove each directory while it is empty, `rpm -qf` owns no file in
+it (no `rpm`: its path contains `andromeda`), and it is not one of `/`, `/etc`, `/etc/opt`, `/opt`, `/usr`,
+`/usr/share`, `/usr/lib`, `/usr/lib64`, `/usr/libexec`, `/var`, `/var/lib` (under the test root in test mode). Stop at
+the first one that stays. A non-empty directory is never an error.
+A manifest file that is already gone (a retry after a failed `rmdir`) still gets this walk from its parent.
+
+### D. User side (`lib/toteScripts.js`, `lib/uninstall.js`)
+- Removing an owned Nautilus provider also removes its byte-code: regular, non-symlink files in the sibling `__pycache__`
+  named `<module>.<tag>.pyc` (and `.opt-*.pyc`), where `<module>` is the provider file name without `.py`. Then `rmdir`
+  `__pycache__` only if empty (GSConnect keeps its own there).
+- The full uninstall also removes that byte-code for each known provider name whose `.py` is already gone (an older
+  version removed the provider when the user turned it off). A `.py` that is present but not ours keeps its byte-code.
+- "Files size column" also removes exactly `AndromedaFilesComputer::folder_size` from `default-column-order`.
+
+### Testing
+- `tools/install-test.py`: a pre-existing identical policy is recorded with the on-disk hash; a different one is not;
+  a later manifest keeps it.
+- `tools/helper-test.sh` (test mode): both branding drop-ins (with the suffix line) go on configure and on uninstall/purge;
+  a drop-in with a different first line, a group-writable one and a symlink stay; erase removes a chain of empty parents
+  and stops at a non-empty one, an rpm-owned one (stub) and the protected roots.
+- `tools/uninstall-test.js` / the toteScripts tests: provider removal deletes its `.pyc` files only, keeps another
+  module's, and leaves a non-empty `__pycache__`; the column-order entry goes and the rest keep their order.
+- Review note (declined): Preferences does not start the administrator step for branding drop-ins alone. They exist
+  only where the OS branding script ran; with a system install the step runs anyway.
+- Owed, manager: the user's laptop already lost the installed copy, so leftovers there are cleaned by hand (the command
+  in the 2026-12-08 report); the next real uninstall checks the greeter log for the cursor line.
+
+## Rev 8: uninstall offers a restart (user request 2026-12-08)
+
+User request after the observed 8.0.4 uninstall: an uninstall that removed Andromeda's system files ends by asking for
+a restart, like setup does after an install (spec 93 Rev 12). The uninstall already reloads firewalld, NetworkManager,
+udev and systemd; the restart is the clean finish, never forced.
+
+- **When (`lib/uninstall.js` `run()`):** add `result.restart`, true only when this run changed system state for the
+  whole machine and nothing is left for the user to remove by hand: the helper ran the machine-wide path (`machine`
+  chosen, or the `purge` fallback), `keptFor` is unset, `eraseError` is unset and `removeCommand` is unset. Otherwise
+  false (Keep for Them, RPM/Meson installs that still need a command, failures).
+- **Text (`uninstallFinishBody`):** when `restart` is true the first sentence is
+  "Restart your computer to finish returning to stock GNOME." instead of the log-out sentence. Every other case keeps
+  its text.
+- **Shared call:** export `requestRestart()` from `lib/uninstall.js`: `org.gnome.SessionManager.Reboot` on the session
+  bus with no timeout (GNOME shows its restart dialog, which lists unsaved work and can be canceled); resolves true on
+  success, false on any error.
+- **Settings (`prefsPages.js` finish dialog):** when `result.restart`, the responses are Later / Restart (`restart`,
+  suggested appearance) instead of Later / Log Out; Restart calls `requestRestart()` and closes the window when it
+  returns; on false log "Unable to restart" with `console.error` and close. Log Out stays for every other case.
+- **Terminal (`uninstall-cli.js`):** after the finish text, when `result.restart` and stdin is a terminal, discard input
+  typed during the uninstall (non-blocking reads until empty, like `install.sh`'s `ask_terminal`), then ask
+  `Restart now? [y/N] `; only y or yes (any case) calls `requestRestart()`; on false print
+  "Restart canceled or unavailable; restart from the system menu when you're ready." Exit status is unchanged by the
+  answer. Make the prompt injectable in `main()` for tests.
+- **Tests:** `tools/uninstall-test.js`: `restart` for machine + direct install erase (true), purge fallback without
+  removeCommand (true), Keep for Them, `removeCommand` dnf/meson and `eraseError` (false); `uninstallFinishBody`
+  wording for both. `tools/uninstall-cli-test.js`: prompt shown only with `restart`, y/yes/YES restart, Enter/n/EOF
+  don't, failure message, exit codes.
+- **Manager check (laptop):** the next real uninstall shows the restart question and GNOME's restart dialog on y.
+
+### B. Every copy of the Swoop Share firewall zone goes (user request 2026-12-08)
+The zone is installed as `/usr/lib/firewalld/zones/andromeda-quickshare.xml` (manifest; erase already removes it). A
+permanent copy in `/etc/firewalld/zones/` survives the uninstall: firewalld writes one when the zone is changed with
+`--permanent`, and `tools/install-connect.sh` once created one with `--new-zone-from-file`. The zone name is
+Andromeda's, so a machine-wide removal deletes it too; the installer keeps adding the `/usr/lib` copy as today.
+- **Helper (`helper/andromeda-admin`):** in the machine-wide paths, `erase_install` (direct install) and `purge` with
+  `--package-erase` (RPM `%preun`), remove `/etc/firewalld/zones/andromeda-quickshare.xml` and
+  `/etc/firewalld/zones/andromeda-quickshare.xml.old` if present, as regular files only (no symlink following; reuse the
+  helper's safe removal for `/etc` files), before the existing `firewall-cmd --reload`. In `purge --package-erase` add
+  that reload too if it doesn't run there (skip when firewalld isn't running, same check as erase). Test mode maps
+  `/etc` under the destination like the other `/etc` paths. A failure is a warning (`greeter_warning` style), never
+  a failed uninstall. Not for "Keep for Them".
+- **Tests (`tools/helper-test.sh`):** staged `.xml` and `.xml.old` are removed by erase and by `purge --package-erase`;
+  a symlink at that path is not followed (the link goes, its target stays) or is refused, matching how the helper
+  treats other `/etc` files; absent files are fine; Keep for Them leaves them.
+
+### C. Restart means restart now (user request 2026-12-08)
+Choosing to restart (setup's done page after an install, the uninstall question in the terminal, the uninstall
+finish dialog in Settings) already is the confirmation, so it must not open GNOME's restart dialog on top.
+- **One call, `lib/uninstall.js` `requestRestart()` (rename the module export only if it reads better; keep one
+  shared function, Gio and GLib only):** first `org.freedesktop.login1.Manager.Reboot(false)` on the system bus
+  (non-interactive: no polkit prompt; logind reboots at once and GNOME's session ends like at any shutdown). If that
+  call fails (for example polkit wants a password because another user is logged in, or an inhibitor blocks it),
+  fall back to `org.gnome.SessionManager.Reboot` (GNOME's dialog), so a restart never silently fails. Resolve
+  `'rebooting'`, `'dialog'` or `false`.
+- **Setup (`setup/setupGate.js` `_reboot`):** same order: logind first, and only when it fails the existing path that
+  closes the card and then calls `org.gnome.SessionManager.Reboot` (keep that ordering and the
+  "card would paint above GNOME's dialog" handling for the fallback); when neither works, the existing
+  `_rebootFailed` page. Use the shared function only if it fits the card's cancel/active handling; otherwise mirror
+  its order here.
+- **Wording, because unsaved work in open apps is not protected by GNOME's dialog any more:**
+  - terminal: `Restart now? Unsaved work in open apps will be lost. [y/N] `
+  - Settings finish dialog and setup's done page: add the sentence "Save your work in open apps first." to the text
+    shown with the Restart button (setup: the done page body when a restart is offered; Settings: append to the
+    body when `result.restart`). One string per sentence.
+- **Tests:** `requestRestart()` with injected bus calls: logind success (no SessionManager call), logind failure →
+  SessionManager, both fail → false. `tools/uninstall-cli-test.js` prompt text. Setup's reboot order in whatever host
+  test covers `setupGate` today (add a small one if none; keep it display-free).
+
+### Review decisions (2026-12-08)
+- Setup's fallback stays fire-and-forget: once logind refuses, the card closes and GNOME's restart dialog owns confirm
+  and cancel; no failure page. GNOME Session answers a Cancel with an error, so waiting for its reply would report a
+  cancel as a failure, and logind and GNOME Session both failing can't happen while setup runs in a GNOME session.
+  This replaces the "`_rebootFailed` page when neither works" line in C.
+- `purge --package-erase` removes the zone overrides first, before any purge path check or the Plymouth step, because
+  RPM falls back to `remove` when anything later in purge fails.

@@ -886,8 +886,9 @@ install. Root never follows a symlink into the user's home or into a directory a
   `[org/gnome/desktop/interface]`. Keep spec 80's fallback: when nothing came from the user (no installing user, or
   the read failed) and `/usr/share/icons/Andromeda/cursor.theme` exists, still write `cursor-theme='Andromeda'`.
 - `/etc/dconf/db/gdm.d/95-andromeda-cursor`, the drop-in from the OS branding `install_theme.py --system`, outranks
-  our 90 file. Delete it in the same transaction when its first line is
-  `# Andromeda OS cursor theme for the login screen`; leave any other file alone.
+  our 90 file. Delete it in the same transaction when its first line starts with
+  `# Andromeda OS cursor theme for the login screen` (the branding file adds a source note after it); leave any other
+  file alone. Uninstall and purge delete it too (spec 28 Rev 7 B), with the matching `95-andromeda-os-sound`.
 
 **3. Uninstall and purge.** Remove the greeter `monitors.xml` when it is ours (marked or recorded) and put the backup
 back if there is one, then delete the record; remove a

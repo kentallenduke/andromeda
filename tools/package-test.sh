@@ -287,6 +287,11 @@ destinations = json.loads(original_list)
 build_info_destination = str(Path(paths['extension']) / 'build-info.json')
 assert build_info_destination in destinations.values()
 assert str(override_destination) in destinations.values()
+cli_destination = Path(paths['extension']) / 'uninstall-cli.js'
+assert staged(cli_destination).read_bytes() == (source / cli_destination.name).read_bytes()
+installed_paths = runpy.run_path(str(source / 'packaging/install-manifest.py'))['installed_paths']
+assert str(cli_destination) in installed_paths(build, [], []), cli_destination
+print('PASS: the uninstall CLI is staged and included in the direct install manifest paths')
 stale_file = extension / 'stale-test.js'
 stale_file.write_text('stale file')
 try:

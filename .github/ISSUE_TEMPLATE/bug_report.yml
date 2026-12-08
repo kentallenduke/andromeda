@@ -1,0 +1,31 @@
+name: Bug report
+description: Something in Andromeda looks broken or stopped working.
+labels: [bug]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead. Screenshots help.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can I make it happen?
+      description: The steps, if you know them.
+      placeholder: |
+        1. Open the app drawer
+        2. ...
+  - type: textarea
+    id: system-info
+    attributes:
+      label: System info
+      description: In Andromeda Settings, open the main menu, choose About Andromeda, and click the copy button on the System info row. Then paste it here.
+      render: text
+  - type: textarea
+    id: logs
+    attributes:
+      label: Errors
+      description: "Run `journalctl -b -o cat /usr/bin/gnome-shell | grep -i andromeda` in a terminal and paste what it prints."
+      render: text

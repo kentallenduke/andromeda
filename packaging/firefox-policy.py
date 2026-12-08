@@ -32,14 +32,17 @@ def open_directory(path, *, owner=None, create=True):
         yield directory
 
 
-def existing_policy_matches(directory, name, policy):
-    """Return whether the existing policy matches, or None if it is missing."""
+def matching_policy_contents(directory, name, policy):
+    """Return matching bytes, False for a conflict, or None if missing."""
     try:
         if not stat.S_ISREG(os.lstat(name, dir_fd=directory).st_mode):
             return False
         flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
         with os.fdopen(os.open(name, flags, dir_fd=directory), 'rb') as current:
-            return stat.S_ISREG(os.fstat(current.fileno()).st_mode) and json.load(current) == policy
+            if not stat.S_ISREG(os.fstat(current.fileno()).st_mode):
+                return False
+            contents = current.read()
+            return contents if json.loads(contents) == policy else False
     except FileNotFoundError:
         return None
     except (OSError, ValueError, RecursionError):
@@ -89,8 +92,8 @@ def install(source, target, destdir):
             return
 
         policy = json.loads(contents)
-        matches = existing_policy_matches(directory, name, policy)
-        if matches is None:
+        existing = matching_policy_contents(directory, name, policy)
+        if existing is None:
             try:
                 if publish(directory, name, contents, replace=False):
                     return contents
@@ -99,9 +102,9 @@ def install(source, target, destdir):
                 print(f'Warning: could not install {target} ({error}); '
                       'Firefox will not install Andromeda Stash automatically.', file=sys.stderr)
                 return
-            matches = existing_policy_matches(directory, name, policy)
-        if matches:
-            return
+            existing = matching_policy_contents(directory, name, policy)
+        if existing:
+            return existing
     print(f'Warning: {target} already exists; Firefox will not install Andromeda Stash automatically.',
           file=sys.stderr)
 

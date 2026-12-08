@@ -6,7 +6,7 @@ import GLib from 'gi://GLib';
 import {ASSISTANTS} from '../lib/assistants.js';
 
 import {AdminHelperError} from '../lib/adminHelper.js';
-import {run, restoreUser, removeExtension, removeBundledOcean, removeBundledSoundTheme,
+import {run, restoreUser, removeExtension, removeBundledOcean, removeBundledSoundTheme, requestRestart,
     startUninstallSession, uninstallFinishBody, USER_STEPS} from '../lib/uninstall.js';
 import {recordInstalledPackages} from '../lib/setupPackages.js';
 import {RELOAD_ICON_THEME, syncAppReach, writeReloadIconTheme} from '../lib/appColors.js';
@@ -110,7 +110,7 @@ function makeSource(path) {
 function stubs({system = false, active = false, cancel = false, invalid = false,
     helperOwned = false, states = [2], onState = null, onStop = null, resetApps = null, rpmError = null,
     dconfError = null, disableError = null, directInstall = false, others = [], eraseError = null,
-    legacyReply = null, gitOutput = '', gitError = null} = {}) {
+    initialReply = null, gitOutput = '', gitError = null} = {}) {
     const calls = [];
     const sessionCalls = [];
     let elapsed = 0;
@@ -125,7 +125,7 @@ function stubs({system = false, active = false, cancel = false, invalid = false,
         startSession(argv) {
             calls.push(argv);
             assert(argv[0] === 'pkexec' && argv[2] === 'uninstall-session', 'Unexpected administrator action');
-            let reply = legacyReply ?? `OTHERS ${others.join(',')}`;
+            let reply = initialReply ?? `OTHERS ${others.join(',')}`;
             return {
                 async read() {
                     if (cancel)
@@ -158,8 +158,10 @@ function stubs({system = false, active = false, cancel = false, invalid = false,
         async command(argv, env) {
             calls.push(argv);
             if (argv[0] === 'pkexec') {
-                assert(legacyReply !== null && argv[1].endsWith('/gdm-install.sh') && argv[2] === 'purge' &&
+                assert(initialReply !== null && argv[1].endsWith('/gdm-install.sh') && argv[2] === 'purge' &&
                     argv.length === 3 && sessionCalls.join() === 'close', 'Expected standalone purge after closing the old helper');
+                if (helperOwned)
+                    Gio.File.new_for_path(systemMetadata).delete(null);
                 return '';
             }
             if (argv[0] === 'systemctl') {
@@ -327,10 +329,31 @@ assert(!refreshStash(worktree, true) && !exists(scriptPath('Add to Desktop')),
     'A home screen script is cleaned up without opting into Stash');
 assert(installStash(worktree, true) && syncDesktop(worktree, true, true) && syncQuickShare(worktree, true, true),
     'Python providers install independently of unrelated scripts using the same names');
+const providerCache = pythonPath('__pycache__');
+const stashBytecode = `${providerCache}/andromeda-stash.cpython-314.pyc`;
+const optimizedBytecode = `${providerCache}/andromeda-stash.cpython-314.opt-1.pyc`;
+const otherBytecode = `${providerCache}/gsconnect.cpython-314.pyc`;
+const linkedBytecode = `${providerCache}/andromeda-stash.cpython-313.pyc`;
+const homeBytecode = `${providerCache}/andromeda-home-screen.cpython-314.pyc`;
+for (const path of [stashBytecode, optimizedBytecode, otherBytecode])
+    write(path, 'bytecode');
+link(linkedBytecode, otherBytecode);
 uninstallStash();
 assert(exists(homeProvider) && exists(shareProvider), 'Stash opt-out preserves the other providers');
+assert(!exists(stashBytecode) && !exists(optimizedBytecode) && read(otherBytecode) === 'bytecode' &&
+    exists(linkedBytecode) && exists(providerCache), 'Stash opt-out removes only regular Stash bytecode');
+removeFixture(linkedBytecode);
+removeFixture(otherBytecode);
+write(homeBytecode, 'bytecode');
 syncDesktop(worktree, false, true);
+assert(!exists(providerCache), 'Removing the last provider bytecode deletes the empty cache');
+const linkedCache = `${root}/linked-provider-cache`;
+const shareBytecode = `${linkedCache}/andromeda-quick-share.cpython-314.pyc`;
+write(shareBytecode, 'bytecode');
+link(providerCache, linkedCache);
 syncQuickShare(worktree, false, true);
+assert(exists(providerCache) && read(shareBytecode) === 'bytecode', 'Provider removal preserves a linked cache');
+removeFixture(providerCache);
 assert(providersGone(), 'Turning off desktop icons and Quick Share removes their owned providers');
 for (const [name, contents] of oldScripts) {
     if (name === 'Add to Desktop')
@@ -523,13 +546,17 @@ device.set_string('name', 'Old phone name');
 device.set_string('type', 'tablet');
 device.set_boolean('paired', true);
 unsafeDevice.set_string('name', 'Unrelated nested setting');
+write(homeBytecode, 'stale bytecode');
+assert(syncDesktop(worktree, false, true) && !exists(homeProvider) && exists(homeBytecode),
+    'Turning Desktop icons off preserves bytecode when its provider is already gone');
 write(`${data}/nautilus/scripts/Pin to Stash`, '#!/bin/sh\necho user script\n');
 write(`${data}/nautilus/scripts/Unpin from Stash`, oldScripts.get('Unpin from Stash'));
 write(scriptPath('Add to Desktop'), legacyHome);
 write(shareScript, '# Andromeda managed: nautilus-quick-share.sh\n# previous version\n');
+const foreignBytecode = `${providerCache}/andromeda-quick-share.cpython-314.pyc`;
 write(shareProvider, '# unrelated provider\n');
+write(foreignBytecode, 'foreign bytecode');
 write(stashProvider, marked('andromeda-stash.py'));
-write(homeProvider, marked('andromeda-home-screen.py'));
 assert(syncFilesComputer(worktree, true, true), 'Installs the Computer provider for the full uninstall');
 write(scriptPath('Pin to Tote'), unrelatedScript);
 write(scriptPath('Unpin from Tote'), oldScripts.get('Unpin from Tote'));
@@ -637,6 +664,9 @@ assert(!exists(scriptPath('Add to Desktop')), 'Add to Desktop script survived un
 assert(!exists(shareScript) && !exists(stashProvider) && !exists(homeProvider) && !exists(computerProvider) &&
     read(shareProvider) === '# unrelated provider\n',
     'Full uninstall removes owned Files integrations and preserves unrelated providers');
+assert(!exists(homeBytecode), 'Full uninstall removes bytecode for the missing Desktop icons provider');
+assert(exists(foreignBytecode) && read(foreignBytecode) === 'foreign bytecode',
+    'Full uninstall preserves bytecode for an unrelated provider');
 assert(read(scriptPath('Pin to Tote')) === unrelatedScript && !exists(scriptPath('Unpin from Tote')),
     'Legacy script ownership check failed');
 assert(read(`${config}/autostart/libcanberra-login-sound.desktop`) === '[Desktop Entry]\nHidden=true\n', 'Unmanaged autostart entry was touched');
@@ -688,7 +718,8 @@ print('PASS: symlinked worktree and nested targets survive; saved settings, GTK/
 print('PASS: best-effort daemon stop precedes deletion; state, window shapes, reload theme and legacy phone settings are cleaned up');
 
 const second = await run({settings, path: worktree}, stubs());
-assert(!second.failures.length && !second.packageOwned, `Second run failed: ${second.failures}`);
+assert(!second.failures.length && !second.packageOwned && second.restart === false,
+    `Second run must not ask for a restart after account cleanup alone: ${second.failures}`);
 const neighboringIcon = `${appIconsDir}/other.svg`;
 seedAppIconTints();
 write(neighboringIcon, userSvg);
@@ -1012,6 +1043,23 @@ for (const options of [{system: true, cancel: true}, {invalid: true}, {disableEr
 print('PASS: canceled purge, invalid system status and 15 s timeouts in states 1, 7 and 8 run no user or extension cleanup');
 
 {
+    const blocked = stubs({states: [undefined]});
+    const failed = await run({settings, path: extension}, blocked);
+    assert(failed.failures.join() === 'Disable extension: GNOME Shell did not report the extension state' &&
+        exists(extension) && read(`${data}/andromeda/clipboard/keep`) === 'state before disable',
+    'A nonempty reply without state must stop before user cleanup');
+}
+
+{
+    const message = 'An update is being installed. Run Uninstall again when it finishes.';
+    const blocked = stubs({system: true, initialReply: `FAILED ${message}`});
+    const failed = await run({settings, path: extension}, blocked);
+    assert(failed.failures.join() === `System: ${message}` && blocked.calls.length === 2 &&
+        blocked.sessionCalls.join() === 'close' && exists(extension),
+    'An early session failure must stop before fallback purge or disable');
+}
+
+{
     const blocked = stubs({system: true});
     const repair = new AdminHelperError();
     blocked.adminArgv = () => { throw repair; };
@@ -1078,12 +1126,12 @@ print('PASS: unrelated/package directories stay; linked parents are rejected; da
 assert((await removeExtension(worktree, extensionOptions)).packageOwned, 'A remaining system copy must request package removal');
 for (const [rpmError, expected] of [[null, 'dnf'], ['File is not owned by any package', 'meson'],
     ['Failed to execute child process rpm', 'meson']]) {
-    const operations = stubs({rpmError});
+    const operations = stubs({system: true, rpmError});
     const removed = await run({settings, path: worktree}, operations);
-    assert(!removed.failures.length && removed.packageOwned && removed.removeCommand === expected &&
+    assert(!removed.failures.length && removed.packageOwned && removed.removeCommand === expected && removed.restart === false &&
         operations.calls.filter(call => call[0] === 'rpm').map(call => call.join(' ')).join() ===
             `rpm -qf --quiet ${systemMetadata}`,
-    `System copy with RPM result ${rpmError} must report ${expected}`);
+    `System copy with RPM result ${rpmError} must report ${expected} without asking for a restart`);
 }
 print('PASS: system copy reports dnf for RPM ownership and Meson for rejected or missing RPM');
 
@@ -1141,6 +1189,21 @@ assert(!exists(extension) && !exists(`${data}/andromeda`) && settings.get_user_v
     'User cleanup did not finish after state 2');
 print('PASS: states 1, 8 and 7 preserve user files and settings until state 2, then cleanup completes');
 
+makeSource(extension);
+shell.set_strv('enabled-extensions', [UUID]);
+shell.set_strv('disabled-extensions', []);
+settings.set_int('magic-pointer-sensitivity', 3);
+const unknownExtension = stubs({system: true, states: [null], onState() {
+    assert(!shell.get_strv('enabled-extensions').includes(UUID) && shell.get_strv('disabled-extensions').includes(UUID),
+        'Disable keys must be set even before Shell knows the extension');
+}});
+const unknownResult = await run({settings, path: extension}, unknownExtension);
+assert(!unknownResult.failures.length && !exists(extension) && settings.get_user_value('magic-pointer-sensitivity') === null,
+    'An empty Shell reply must continue to user restore and extension removal');
+assert(unknownExtension.calls[2][0] === 'disableSelf' && unknownExtension.calls[3] === 'GetExtensionInfo' &&
+    !unknownExtension.calls.includes(100), 'An empty Shell reply must finish the poll after disabling');
+print('PASS: an empty Shell reply allows uninstall before the first login');
+
 const fullProgress = [];
 const fullOps = stubs({system: true});
 const fullResult = await run({settings, path: worktree,
@@ -1181,6 +1244,7 @@ const columnsSchema = Gio.SettingsSchemaSource.get_default().lookup('org.gnome.n
 const columns = columnsSchema ? new Gio.Settings({settings_schema: columnsSchema}) : null;
 const column = 'AndromedaFilesComputer::folder_size';
 const visibility = ['name', column, `${column}Custom`, 'size'];
+const order = ['type', column, 'name', `${column}Custom`, 'size'];
 
 write(systemMetadata, '{}');
 link(extension, worktree);
@@ -1207,13 +1271,14 @@ settings.set_boolean('focus-dnd-owned', true);
 notifications.set_boolean('show-banners', false);
 background.set_string('picture-uri', 'file:///usr/share/backgrounds/andromeda/ember-light.jxl');
 columns?.set_strv('default-visible-columns', visibility);
+columns?.set_strv('default-column-order', order);
 
 const cancelChoice = stubs({directInstall: true, others: ['alice', 'bob']});
 const canceled = await run({settings, path: worktree, chooseAccounts: names => {
     assert(names.join() === 'alice,bob', 'The dialog must receive the names from the helper');
     return 'cancel';
 }}, cancelChoice);
-assert(canceled.canceled && cancelChoice.sessionCalls.join() === 'close' && exists(extension) &&
+assert(canceled.canceled && canceled.restart === false && cancelChoice.sessionCalls.join() === 'close' && exists(extension) &&
     exists(`${desktop}/owned.desktop`) && notifications.get_boolean('show-banners') === false,
 'Cancel must close the session without touching system or user state');
 
@@ -1230,7 +1295,7 @@ try {
 } finally {
     Object.defineProperty(Gio.File.prototype, 'load_contents_async', loadAsync);
 }
-assert(!kept.failures.length && accountOnly.sessionCalls.join() === 'account,close' &&
+assert(!kept.failures.length && kept.restart === false && accountOnly.sessionCalls.join() === 'account,close' &&
     kept.keptFor.join() === 'alice,bob' && !exists(extension) && exists(systemMetadata) &&
     kept.sourceKept === installerSource && !accountOnly.calls.some(call => call[0] === 'git'),
 'Account cleanup must preserve the installed files and installer source for other users');
@@ -1260,6 +1325,8 @@ assert(iface.get_user_value('cursor-theme') === null && iface.get_user_value('co
     notifications.get_boolean('show-banners') && background.get_user_value('picture-uri') === null &&
     (!columns || columns.get_strv('default-visible-columns').join() === visibility.filter(name => name !== column).join()),
 'Restore the cursor default, Power Saver color scheme, owned Do Not Disturb, wallpaper and visible columns');
+assert(!columns || columns.get_strv('default-column-order').join() === order.filter(name => name !== column).join(),
+    'Remove the Files size column and preserve the order of the remaining columns');
 assert(kept.packages.join() === 'chromium,fuse-sshfs,tesseract' && !exists(`${stateDir}/andromeda`) &&
     uninstallFinishBody(kept).includes('sudo dnf remove chromium fuse-sshfs tesseract') &&
     uninstallFinishBody(kept).includes('Andromeda is still installed for alice, bob.') &&
@@ -1270,7 +1337,7 @@ link(extension, worktree);
 link(`${config}/gtk-4.0`, `${root}/user-files`);
 const failedRestore = stubs({directInstall: true});
 const partial = await run({settings, path: worktree}, failedRestore);
-assert(partial.failures.some(failure => failure.includes('symlink')) && exists(extension) &&
+assert(partial.failures.some(failure => failure.includes('symlink')) && partial.restart === false && exists(extension) &&
     failedRestore.sessionCalls.join() === 'machine,close' &&
     !failedRestore.calls.some(call => call.join?.() === oldSettingsReset.join()),
 'A partial restore must retain the extension and skip erase and old settings cleanup');
@@ -1293,31 +1360,63 @@ try {
 }
 const failedErase = stubs({directInstall: true, eraseError: 'Linked system parent'});
 const manual = await run({settings, path: worktree}, failedErase);
-assert(!manual.failures.length && manual.removeCommand === 'meson' &&
+assert(!manual.failures.length && manual.removeCommand === 'meson' && manual.restart === false &&
     uninstallFinishBody(manual).includes('sudo ninja -C build uninstall') &&
     uninstallFinishBody(manual).includes('Linked system parent') &&
     uninstallFinishBody(manual).includes('You can run Uninstall again.') && read(packageRecord) === 'tesseract\n',
 'An erase failure keeps the package record and offers a retry and manual fallback');
 const direct = stubs({directInstall: true});
 const erased = await run({settings, path: worktree}, direct);
-assert(!erased.failures.length && direct.sessionCalls.join() === 'machine,erase,close' &&
+assert(!erased.failures.length && erased.restart === true && direct.sessionCalls.join() === 'machine,erase,close' &&
     direct.calls.some(call => call.join?.(' ') === 'systemctl --user daemon-reload') &&
     !exists(systemMetadata) && !exists(installerSource) && read(`${share}/received.txt`) === 'user file' &&
     erased.packages.join() === 'tesseract' && !exists(`${stateDir}/andromeda`) &&
     uninstallFinishBody(erased).includes('sudo dnf remove tesseract'),
 'A successful retry erases the system files and checkout, preserves received files, and reports and clears the package record');
-assert(uninstallFinishBody({}) === 'Log out to finish returning to stock GNOME.', 'Direct erase finish without extra details');
+assert(uninstallFinishBody(erased).startsWith('Restart your computer to finish returning to stock GNOME.'),
+    'A successful direct erase must open with the restart sentence');
+assert(uninstallFinishBody({restart: false}) === 'Log out to finish returning to stock GNOME.',
+    'Account cleanup must keep the log out sentence');
+for (const [logindFails, sessionFails, expected] of [
+    [false, false, 'rebooting'], [true, false, 'dialog'], [true, true, false],
+]) {
+    const calls = [];
+    const fakeBus = (bus, fails) => ({
+        call(name, path, iface, method, params, replyType, flags, timeout, cancellable, callback) {
+            calls.push([bus, name, path, iface, method, params?.deep_unpack() ?? null, replyType, flags, timeout, cancellable]);
+            callback(this, null);
+        },
+        call_finish() {
+            if (fails)
+                throw new Error(`${bus} reboot failed`);
+        },
+    });
+    const result = await requestRestart({system: fakeBus('system', logindFails), session: fakeBus('session', sessionFails)});
+    assert(result === expected, `Expected ${expected} from the restart request, got ${result}`);
+    const flags = Gio.DBusCallFlags.NONE;
+    const expectedCalls = [['system', 'org.freedesktop.login1', '/org/freedesktop/login1',
+        'org.freedesktop.login1.Manager', 'Reboot', [false], null, flags, -1, null]];
+    if (logindFails) {
+        expectedCalls.push(['session', 'org.gnome.SessionManager', '/org/gnome/SessionManager',
+            'org.gnome.SessionManager', 'Reboot', null, null, flags, GLib.MAXINT32, null]);
+    }
+    assert(JSON.stringify(calls) === JSON.stringify(expectedCalls), 'Try non-interactive logind first, then GNOME on error');
+}
 assert(uninstallFinishBody({removeCommand: 'dnf'}).includes('sudo dnf remove andromeda'), 'RPM finish command');
 write(systemMetadata, '{}');
-for (const legacyReply of ['Unknown action', '']) {
-    const legacy = stubs({directInstall: true, legacyReply});
+for (const initialReply of ['Unknown action', '']) {
+    const legacy = stubs({directInstall: true, initialReply});
     const result = await run({settings, path: worktree}, legacy);
-    assert(!result.failures.length && result.removeCommand === 'meson' && exists(systemMetadata) &&
+    assert(!result.failures.length && result.removeCommand === 'meson' && result.restart === false && exists(systemMetadata) &&
         legacy.sessionCalls.join() === 'close' && legacy.calls.filter(call => call[2] === 'purge').length === 1 &&
         uninstallFinishBody(result).includes('sudo ninja -C build uninstall'),
     'An older helper falls back to a separate purge and manual file removal');
 }
-removeFixture(systemMetadata);
+const legacyPurge = stubs({initialReply: '', helperOwned: true});
+const purged = await run({settings, path: worktree}, legacyPurge);
+assert(!purged.failures.length && !exists(systemMetadata) && purged.removeCommand === undefined && purged.restart === true &&
+    legacyPurge.sessionCalls.join() === 'close' && legacyPurge.calls.filter(call => call[2] === 'purge').length === 1,
+'A fallback purge that leaves no system copy must offer a restart');
 for (const options of [{gitOutput: ' M README.md\n'}, {gitError: 'Git unavailable'}]) {
     write(`${installerSource}/.git/config`, 'fixture');
     const dirty = await run({settings, path: worktree}, stubs(options));

@@ -21,10 +21,14 @@ from unittest.mock import patch
 
 
 INSTALLER = Path(__file__).resolve().parents[1] / 'install.sh'
+INSTALL_COMMAND = ['flock', '/run/andromeda-install.lock', 'meson', 'install', '-C', 'build']
 SYSTEM_METADATA = '/usr/share/gnome-shell/extensions/andromeda@kent/metadata.json'
 SLIDESHOW_LINE = 'local slideshow=/usr/share/backgrounds/andromeda/andromeda-prism-ember.xml'
 SOUND_INDEX = '/usr/share/sounds/andromeda-os/index.theme'
 WALLPAPER = "'file:///usr/share/backgrounds/andromeda/andromeda-prism-ember.xml'"
+FIRST_INSTALL_ENDING = 'Log out and log back in. Andromeda will ask you to finish setting it up.'
+UPDATE_ENDING = 'Log out and log back in to finish updating Andromeda.'
+ENABLE_WARNING = 'Could not turn on Andromeda. Turn it on in the Extensions app after you log back in.'
 SETTINGS = [
     ['gsettings', 'set', 'org.gnome.desktop.background', 'picture-uri', WALLPAPER],
     ['gsettings', 'set', 'org.gnome.desktop.background', 'picture-uri-dark', WALLPAPER],
@@ -63,16 +67,30 @@ class InstallManifestTest(unittest.TestCase):
             manifest = helper / 'install-manifest.json'
             wallpaper = '/usr/share/backgrounds/andromeda/andromeda-prism-ember.xml'
 
-            def write():
+            def write(firefox_source=policy_source):
                 # /tmp is shared. Keep the production ownership check on the manifest file itself.
                 with patch.dict(firefox, {'open_directory': lambda path, **opts:
                                          open_directory(path, create=opts.get('create', True))}):
-                    write_manifest(root, helper, [wallpaper, wallpaper], [extension, icon.parent], policy_source,
+                    write_manifest(root, helper, [wallpaper, wallpaper], [extension, icon.parent], firefox_source,
                                    policy=policy_target, owner=os.geteuid())
                 return json.loads(manifest.read_text())
 
-            policy_target.write_bytes(policy_source.read_bytes())
-            self.assertIsNone(write()['firefoxPolicySha256'], 'An identical pre-existing policy is not owned')
+            policy_entry = '/etc/firefox/policies/policies.json'
+            different_policy = b'{"policies": {"DisableTelemetry": true}}\n'
+            policy_target.write_bytes(different_policy)
+            fresh = write()
+            self.assertIsNone(fresh['firefoxPolicySha256'])
+            self.assertNotIn(policy_entry, fresh['files'])
+            self.assertEqual(policy_target.read_bytes(), different_policy)
+            manifest.unlink()
+
+            existing_policy = b'{\n    "policies": { "ExtensionSettings": {} }\n}\n'
+            policy_target.write_bytes(existing_policy)
+            adopted = write()
+            self.assertEqual(adopted['firefoxPolicySha256'], hashlib.sha256(existing_policy).hexdigest())
+            self.assertIn(policy_entry, adopted['files'])
+            self.assertEqual(policy_target.read_bytes(), existing_policy)
+            self.assertEqual(write(None), adopted, 'A later manifest retains the hash of an unchanged policy')
             policy_target.unlink()
             installed = write()
             self.assertEqual(manifest.stat().st_mode & 0o777, 0o644)
@@ -81,14 +99,14 @@ class InstallManifestTest(unittest.TestCase):
             self.assertEqual(installed['files'], sorted({
                 '/usr/share/gnome-shell/extensions/andromeda@kent/metadata.json',
                 '/usr/custom-libexec/andromeda/andromeda-admin', str(generated_schema),
-                str(icon), wallpaper, '/etc/firefox/policies/policies.json',
+                str(icon), wallpaper, policy_entry,
             }))
             self.assertEqual(installed['firefoxPolicySha256'], hashlib.sha256(policy_source.read_bytes()).hexdigest())
             self.assertEqual(write(), installed, 'A reinstall retains the hash of an unchanged owned policy')
-            policy_target.write_text('{"policies": {"DisableTelemetry": true}}\n')
+            policy_target.write_bytes(different_policy)
             edited = write()
             self.assertIsNone(edited['firefoxPolicySha256'])
-            self.assertIn('/etc/firefox/policies/policies.json', edited['files'])
+            self.assertNotIn(policy_entry, edited['files'])
             self.assertIn('DisableTelemetry', policy_target.read_text())
 
     def test_reinstall_retains_only_existing_allowed_leftovers(self):
@@ -143,9 +161,12 @@ with open(os.environ['TEST_CALLS'], 'a') as log:
     print(json.dumps([name, *args]), file=log)
 
 if name == 'sudo':
-    if args[0] == 'meson':
+    if args[0] == 'flock':
         os.execvp(args[0], args)
     assert args[0] in ('chown', 'udevadm'), args
+elif name == 'flock':
+    assert args == ['/run/andromeda-install.lock', 'meson', 'install', '-C', 'build'], args
+    os.execvp(args[1], args[1:])
 elif name == 'meson':
     if args == ['install', '-C', 'build']:
         if os.environ.get('TEST_INSTALL_FAIL'):
@@ -173,16 +194,41 @@ elif name == 'meson':
             time.sleep(0.15)
             sys.exit(int(os.environ['TEST_COMPILE_STATUS']))
 elif name == 'gsettings':
-    assert metadata.is_file(), 'Wallpaper settings must follow a successful install'
-    if args[0] == 'writable':
+    assert metadata.is_file(), 'Settings changes must follow a successful install'
+    if args[1] == 'org.gnome.shell':
+        verb, _, key, *values = args
+        assert key in ('enabled-extensions', 'disabled-extensions', 'disable-user-extensions'), args
+        if verb == 'get':
+            assert not values, args
+            default = 'false' if key == 'disable-user-extensions' else '@as []'
+            print(os.environ.get('TEST_' + key.replace('-', '_').upper(), default))
+        else:
+            assert verb == 'set' and key != 'disable-user-extensions' and len(values) == 1, args
+            if os.environ.get('TEST_BUS_STATUS') == '1':
+                print('dconf-WARNING: failed to commit changes to dconf', file=sys.stderr)
+            sys.exit(int(key == os.environ.get('TEST_SHELL_SET_FAIL')))
+    elif args[0] == 'writable':
         print('false' if args[1:] == os.environ.get('TEST_LOCKED', '').split() else 'true')
 elif name == 'gdbus':
-    assert args[-1] == 'org.freedesktop.DBus.GetId', args
+    if args[-2:] == ['org.freedesktop.DBus.NameHasOwner', 'org.gnome.Shell']:
+        print(f"({os.environ.get('TEST_SHELL_OWNER', 'true')},)")
+    else:
+        assert args[-1] == 'org.freedesktop.DBus.GetId', args
     sys.exit(int(os.environ.get('TEST_BUS_STATUS', '0')))
 elif name == 'findmnt':
     print('rw')
+elif name == 'git' and args == ['log', '-1', '--format=Commit %H']:
+    print('Commit test')
+elif name == 'gnome-extensions':
+    assert args == ['enable', 'andromeda@kent'], args
+    if os.environ.get('TEST_EXTENSION_NOT_LOADED'):
+        print('Extension does not exist', file=sys.stderr)
+        sys.exit(1)
+elif name == 'gjs':
+    assert os.isatty(0), 'The CLI must read account answers from the terminal'
+    assert os.getpid() == os.getsid(0), 'The CLI must replace the installer as session leader'
 else:
-    assert name in ('git', 'systemctl', 'gnome-extensions'), name
+    assert name in ('git', 'systemctl'), name
 '''
 
 
@@ -218,35 +264,47 @@ class InstallWallpaperTest(unittest.TestCase):
         stub = self.bin / 'stub'
         stub.write_text(STUB)
         stub.chmod(0o755)
-        for name in ('sudo', 'meson', 'gsettings', 'gdbus', 'findmnt', 'git', 'systemctl', 'gnome-extensions'):
+        for name in ('sudo', 'flock', 'meson', 'gsettings', 'gdbus', 'findmnt', 'git', 'gjs',
+                     'systemctl', 'gnome-extensions'):
             (self.bin / name).symlink_to(stub.name)
-        for name in ('bash', 'python3', 'mkdir', 'touch', 'rm'):
+        for name in ('bash', 'python3', 'mkdir', 'touch', 'rm', 'cat', 'id', 'ps'):
             (self.bin / name).symlink_to(shutil.which(name))
 
     def install_environment(self, **environment):
         return {'HOME': str(self.home), 'XDG_STATE_HOME': str(self.state),
                 'PATH': str(self.bin), 'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/stub',
-                'TEST_CALLS': str(self.calls), 'TEST_SYSTEM_METADATA': str(self.metadata),
+                'XDG_SESSION_TYPE': 'wayland', 'TEST_CALLS': str(self.calls), 'TEST_SYSTEM_METADATA': str(self.metadata),
                 'TEST_SLIDESHOW': str(self.slideshow), 'TEST_SOUND_INDEX': str(self.sound_index), **environment}
 
-    def install(self, *args, status=0, **environment):
+    def run_installer(self, *args, status=0, **environment):
         self.calls.unlink(missing_ok=True)
-        result = subprocess.run(['bash', self.installer, '--skip-deps', *args], cwd=self.root,
-                                env=self.install_environment(**environment), capture_output=True, text=True)
+        result = subprocess.run(['bash', self.installer, *args], cwd=self.root,
+                                env=self.install_environment(**environment), capture_output=True, text=True,
+                                start_new_session=True)
         self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+        self.assert_no_restart(result.stdout + result.stderr)
         return result
 
-    def install_pty(self, *args, columns=80, status=0, lastpipe=False, **environment):
+    def install(self, *args, status=0, **environment):
+        return self.run_installer('--skip-deps', *args, status=status, **environment)
+
+    def run_installer_pty(self, *args, columns=80, status=0, lastpipe=False, queued_input=b'',
+                          uninstall_answer=None, redirect_stdout=False, **environment):
         self.calls.unlink(missing_ok=True)
         shell = ['bash', '-O', 'lastpipe'] if lastpipe else ['bash']
         master, slave = pty.openpty()
         try:
             try:
                 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, columns, 0, 0))
+                if queued_input:
+                    os.write(master, queued_input)
                 with self.installer.open() as script:
-                    process = subprocess.Popen([*shell, '-s', '--', '--skip-deps', *args],
-                                               stdin=script, stdout=slave, stderr=slave, cwd=self.root,
-                                               env=self.install_environment(**environment))
+                    process = subprocess.Popen([*shell, '-s', '--', *args], stdin=script,
+                                               stdout=subprocess.DEVNULL if redirect_stdout else slave,
+                                               stderr=slave, cwd=self.root,
+                                               env=self.install_environment(**environment),
+                                               start_new_session=True,
+                                               preexec_fn=lambda: fcntl.ioctl(2, termios.TIOCSCTTY))
             finally:
                 os.close(slave)
 
@@ -267,8 +325,13 @@ class InstallWallpaperTest(unittest.TestCase):
                         if not chunk:
                             break
                         output.extend(chunk)
+                        if uninstall_answer is not None and b'Uninstall Andromeda? [y/N] ' in output:
+                            os.write(master, uninstall_answer)
+                            uninstall_answer = None
                     output = output.decode().replace('\r\n', '\n')
                     self.assertEqual(process.wait(timeout=5), status, output)
+                    self.assertIsNone(uninstall_answer, output)
+                    self.assert_no_restart(output)
                     return output
                 finally:
                     if process.poll() is None:
@@ -279,15 +342,103 @@ class InstallWallpaperTest(unittest.TestCase):
     def commands(self):
         return [json.loads(line) for line in self.calls.read_text().splitlines()]
 
+    def assert_no_restart(self, output):
+        self.assertNotIn('Restart now?', output)
+        self.assertNotIn('Restart your computer to finish installing Andromeda.', output)
+        self.assertNotIn('org.gnome.SessionManager.Reboot', output)
+        if self.calls.exists():
+            self.assertFalse(any(call[0] == 'gdbus' and 'org.gnome.SessionManager.Reboot' in call
+                                 for call in self.commands()))
+
     def settings_calls(self):
-        return [call for call in self.commands() if call[:2] == ['gsettings', 'set']]
+        return [call for call in self.commands() if call[:2] == ['gsettings', 'set'] and
+                call[2].startswith('org.gnome.desktop.')]
+
+    def shell_settings_calls(self):
+        return [call for call in self.commands() if call[0] == 'gsettings' and call[2] == 'org.gnome.shell']
+
+    def test_uninstall_rejects_install_options(self):
+        for option in ('--build-only', '--skip-deps'):
+            with self.subTest(option=option):
+                result = self.run_installer('--uninstall', option, status=2)
+                self.assertIn('cannot be combined', result.stderr)
+                self.assertIn('Usage:', result.stderr)
+                self.assertFalse(self.calls.exists())
+
+    def test_uninstall_dry_run_uses_the_installed_cli_without_changes(self):
+        self.metadata.parent.mkdir()
+        self.metadata.write_text('{}')
+        cli = self.metadata.with_name('uninstall-cli.js')
+        cli.write_text('system CLI')
+        data = self.root / 'xdg-data'
+        user = data / 'gnome-shell/extensions/andromeda@kent'
+        user.mkdir(parents=True)
+        user_cli = user / cli.name
+        user_cli.write_text('user CLI')
+
+        # A folder without metadata does not shadow a system installation.
+        result = self.run_installer('--dry-run', '--uninstall', XDG_DATA_HOME=str(data))
+        self.assertEqual(result.stdout, f'gjs -m {cli} </dev/tty\n')
+        (user / 'metadata.json').write_text('{}')
+        result = self.run_installer('--dry-run', '--uninstall', XDG_DATA_HOME=str(data))
+        self.assertEqual(result.stdout, f'gjs -m {user_cli} </dev/tty\n')
+        output = self.run_installer_pty('--dry-run', '--uninstall', XDG_DATA_HOME=str(data))
+        self.assertEqual(output, f'gjs -m {user_cli} </dev/tty\n')
+        self.assertEqual([call[0] for call in self.commands()], ['gdbus'])
+        self.assertEqual(cli.read_text(), 'system CLI')
+        self.assertEqual(user_cli.read_text(), 'user CLI')
+        self.assertFalse(self.state.exists())
+
+    def test_uninstall_without_an_install(self):
+        result = self.run_installer('--uninstall')
+        self.assertEqual(result.stdout, "Andromeda isn't installed.\n")
+        self.assertEqual([call[0] for call in self.commands()], ['gdbus'])
+
+    def test_uninstall_without_a_cli(self):
+        self.metadata.parent.mkdir()
+        self.metadata.write_text('{}')
+        result = self.run_installer('--uninstall', status=1)
+        self.assertEqual(result.stderr, "This version of Andromeda can't be uninstalled from the command line. "
+                         "Run the install command to update it, then run this command again, "
+                         "or use Uninstall in Andromeda Settings > About.\n")
+        self.assertEqual([call[0] for call in self.commands()], ['gdbus'])
+
+    def test_uninstall_requires_a_shell_owner(self):
+        for environment in ({'TEST_SHELL_OWNER': 'false'}, {'TEST_BUS_STATUS': '1'},
+                            {'DBUS_SESSION_BUS_ADDRESS': ''}):
+            with self.subTest(environment=environment):
+                result = self.run_installer('--uninstall', status=1, **environment)
+                self.assertEqual(result.stderr, 'Run the uninstall from a terminal in your GNOME session.\n')
+
+    def test_uninstall_requires_a_terminal_to_confirm(self):
+        self.metadata.parent.mkdir()
+        self.metadata.write_text('{}')
+        self.metadata.with_name('uninstall-cli.js').touch()
+        result = self.run_installer('--uninstall', status=1)
+        self.assertEqual(result.stderr, 'The uninstall needs a terminal to ask before it starts.\n')
+        self.assertEqual([call[0] for call in self.commands()], ['gdbus'])
+
+    def test_uninstall_confirmation_drains_typeahead(self):
+        self.metadata.parent.mkdir()
+        self.metadata.write_text('{}')
+        cli = self.metadata.with_name('uninstall-cli.js')
+        cli.touch()
+        for redirect_stdout, flags in ((False, ['--throbber']), (True, [])):
+            with self.subTest(redirect_stdout=redirect_stdout):
+                self.run_installer_pty('--uninstall', queued_input=b'n\nstale', uninstall_answer=b'yEs\n',
+                                       redirect_stdout=redirect_stdout)
+                self.assertEqual(self.commands()[-1], ['gjs', '-m', str(cli), *flags])
 
     def test_first_install_and_repeat(self):
-        self.install()
+        result = self.install()
+        self.assertIn(['sudo', *INSTALL_COMMAND], self.commands())
         self.assertEqual(self.settings_calls(), SETTINGS)
         self.assertTrue(self.marker.is_file())
-        self.install()
+        self.assertEqual(result.stdout.splitlines()[-3:], ['Installed Andromeda test', 'Commit test',
+                                                          FIRST_INSTALL_ENDING])
+        result = self.install()
         self.assertEqual(self.settings_calls(), [])
+        self.assertEqual(result.stdout.splitlines()[-3:], ['Installed Andromeda test', 'Commit test', UPDATE_ENDING])
 
     def test_existing_system_install_records_marker(self):
         self.metadata.parent.mkdir()
@@ -300,15 +451,66 @@ class InstallWallpaperTest(unittest.TestCase):
         marker = self.home / '.local/state/andromeda/stock-wallpaper-set'
         marker.parent.mkdir(parents=True)
         marker.write_text('existing marker')
-        self.install(XDG_STATE_HOME='')
+        result = self.install(XDG_STATE_HOME='')
         self.assertEqual(self.settings_calls(), [])
         self.assertEqual(marker.read_text(), 'existing marker')
         self.assertFalse(self.state.exists())
+        self.assertEqual(result.stdout.splitlines()[-1], FIRST_INSTALL_ENDING)
+
+    def test_install_enables_andromeda_for_the_next_login(self):
+        for enabled, disabled, expected in (
+            ('@as []', '@as []', {'enabled-extensions': '["andromeda@kent"]'}),
+            ('@as []', "['andromeda@kent']", {'enabled-extensions': '["andromeda@kent"]',
+                                              'disabled-extensions': '@as []'}),
+            ("['andromeda@kent']", '@as []', {}),
+            ("['second@example', 'first@example']", "['z@example', 'andromeda@kent', 'a@example']", {
+                'enabled-extensions': '["second@example", "first@example", "andromeda@kent"]',
+                'disabled-extensions': '["z@example", "a@example"]',
+            }),
+        ):
+            with self.subTest(enabled=enabled, disabled=disabled):
+                result = self.install(TEST_ENABLED_EXTENSIONS=enabled, TEST_DISABLED_EXTENSIONS=disabled,
+                                      TEST_EXTENSION_NOT_LOADED='1')
+                calls = self.shell_settings_calls()
+                self.assertEqual([call[3:] for call in calls if call[1] == 'get'],
+                                 [['enabled-extensions'], ['disabled-extensions'], ['disable-user-extensions']])
+                self.assertEqual([call[3:] for call in calls if call[1] == 'set'],
+                                 [list(change) for change in expected.items()])
+                self.assertEqual(result.stderr, '')
+                commands = self.commands()
+                enable_index = commands.index(['gnome-extensions', 'enable', 'andromeda@kent'])
+                self.assertLess(commands.index(calls[-2]), enable_index)
+                self.assertLess(enable_index, commands.index(calls[-1]))
+
+    def test_install_warns_when_gnome_extensions_are_turned_off(self):
+        result = self.install(TEST_DISABLE_USER_EXTENSIONS='true')
+        self.assertEqual(result.stderr, 'Extensions are turned off in GNOME. '
+                         'Turn on the main switch in the Extensions app after you log back in.\n')
+        self.assertEqual(result.stdout.splitlines()[-1], FIRST_INSTALL_ENDING)
+        self.assertEqual([call for call in self.shell_settings_calls() if call[3] == 'disable-user-extensions'],
+                         [['gsettings', 'get', 'org.gnome.shell', 'disable-user-extensions']])
+
+    def test_failed_enable_write_warns_and_install_succeeds(self):
+        for key in ('enabled-extensions', 'disabled-extensions'):
+            with self.subTest(key=key):
+                result = self.install(TEST_SHELL_SET_FAIL=key, TEST_DISABLED_EXTENSIONS="['andromeda@kent']")
+                self.assertEqual(result.stderr, ENABLE_WARNING + '\n')
+                self.assertEqual([call[3] for call in self.shell_settings_calls() if call[1] == 'set'],
+                                 ['enabled-extensions', 'disabled-extensions'])
+                self.assertIn(['gnome-extensions', 'enable', 'andromeda@kent'], self.commands())
 
     def test_dry_run_prints_changes_without_writing(self):
         result = self.install('--dry-run')
-        self.assertEqual([line.split()[:4] for line in result.stdout.splitlines() if line.startswith('gsettings ')],
+        lines = result.stdout.splitlines()
+        self.assertIn(' '.join(['sudo', *INSTALL_COMMAND]), lines)
+        self.assertEqual([line.split()[:4] for line in lines if line.startswith('gsettings set org.gnome.desktop.')],
                          [call[:4] for call in SETTINGS])
+        for key in ('enabled-extensions', 'disabled-extensions'):
+            self.assertIn(f'gsettings get org.gnome.shell {key}', lines)
+            self.assertIn(f'gsettings set org.gnome.shell {key} "$updated" # Only if the list changes.', lines)
+        self.assertIn('gnome-extensions enable andromeda@kent', lines)
+        self.assertIn('gsettings get org.gnome.shell disable-user-extensions', lines)
+        self.assertEqual(lines[-1], FIRST_INSTALL_ENDING)
         self.assertIn(f'touch -- {self.marker}', result.stdout)
         self.assertEqual(self.commands(), [['findmnt', '-n', '-o', 'OPTIONS', '-T', '/usr']])
         self.assertFalse(self.metadata.exists())
@@ -320,6 +522,13 @@ class InstallWallpaperTest(unittest.TestCase):
         self.assertFalse(downloads.exists())
         self.install()
         self.assertTrue((downloads / 'Swoop Share').is_dir())
+
+    def test_reinstall_keeps_received_swoop_share_files(self):
+        share = self.home / 'Downloads/Swoop Share'
+        self.install()
+        (share / 'received.txt').write_text('user file')
+        self.install()
+        self.assertEqual((share / 'received.txt').read_text(), 'user file')
 
     def test_install_removes_old_user_sounds(self):
         data = self.root / 'xdg-data'
@@ -382,8 +591,10 @@ class InstallWallpaperTest(unittest.TestCase):
                 result = self.install(**environment)
                 self.assertEqual(self.settings_calls(), [])
                 self.assertFalse(self.state.exists())
-                self.assertEqual(len(result.stderr.splitlines()), 1)
-                self.assertIn('Skipping the stock wallpaper setting', result.stderr)
+                self.assertEqual(result.stderr.splitlines(), [
+                    'Skipping the stock wallpaper setting because gsettings or the session bus is unavailable.',
+                    ENABLE_WARNING,
+                ])
                 self.metadata.unlink()
 
     def test_locked_key_or_missing_slideshow_sets_nothing(self):
@@ -400,6 +611,7 @@ class InstallWallpaperTest(unittest.TestCase):
     def test_failed_meson_install_does_not_touch_wallpaper(self):
         self.install(status=7, TEST_INSTALL_FAIL='1')
         self.assertEqual(self.settings_calls(), [])
+        self.assertEqual(self.shell_settings_calls(), [])
         self.assertFalse(self.state.exists())
 
     def assert_compile_output(self, output):
@@ -412,17 +624,17 @@ class InstallWallpaperTest(unittest.TestCase):
         self.assertTrue(output.endswith('\r\x1b[K\x1b[?25h'), output)
 
     def test_compile_progress_without_stty(self):
-        output = self.install_pty('--build-only', TEST_COMPILE_STATUS='0', LC_ALL='C', LANG='C.UTF-8')
+        output = self.run_installer_pty('--skip-deps', '--build-only', TEST_COMPILE_STATUS='0', LC_ALL='C', LANG='C.UTF-8')
         self.assert_compile_output(output)
         self.assertRegex(output, r'\r\x1b\[K\| Vendoring Andromeda Connect dependencies \d+:\d{2}')
         self.assertRegex(output, r'\r\x1b\[K/ Building Andromeda \d+:\d{2}')
 
     def test_lastpipe_cleans_up_before_installing(self):
-        output = self.install_pty(lastpipe=True, TEST_COMPILE_STATUS='0')
+        output = self.run_installer_pty('--skip-deps', lastpipe=True, TEST_COMPILE_STATUS='0')
         self.assertIn('[3/3] Finished linking\n\r\x1b[K\x1b[?25hInstalling Andromeda\n', output)
 
     def test_failed_compile_keeps_last_lines_and_status(self):
-        output = self.install_pty('--build-only', status=7, TEST_COMPILE_STATUS='7')
+        output = self.run_installer_pty('--skip-deps', '--build-only', status=7, TEST_COMPILE_STATUS='7')
         self.assert_compile_output(output)
 
     def test_compile_progress_fits_narrow_terminal(self):
@@ -430,7 +642,7 @@ class InstallWallpaperTest(unittest.TestCase):
         if not stty:
             self.skipTest('stty is unavailable')
         (self.bin / 'stty').symlink_to(stty)
-        output = self.install_pty('--build-only', columns=20, TEST_COMPILE_STATUS='0', LC_ALL='C.UTF-8')
+        output = self.run_installer_pty('--skip-deps', '--build-only', columns=20, TEST_COMPILE_STATUS='0', LC_ALL='C.UTF-8')
         self.assert_compile_output(output)
         self.assertRegex(output, r'\r\x1b\[K⠋ Building And \d+:\d{2}')
         statuses = re.findall(r'\r\x1b\[K([^\x1b\r\n]* \d+:\d{2})(?=\r)', output)

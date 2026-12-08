@@ -1413,7 +1413,7 @@ else:
             assert result.stdout.splitlines()[:2] == ['STEP wifi-direct', 'OK wifi-direct']
             assert 'OK login' in result.stdout and grant.read_text() == template.replace('@INSTALL_UID@', str(os.getuid()))
         elif arguments[0] == 'install':
-            command(fresh_entrypoint, 'configure', *fresh_flags, env=pkexec_env)
+            command(fresh_entrypoint, 'configure', '--source', fresh, *fresh_flags, env=pkexec_env)
         blocked = command(fresh_entrypoint, 'wifi-direct-install', '--grant', *fresh_flags, env=pkexec_env, success=False)
         assert 'Quick Share permission prompt' in blocked.stderr
         assert grant.exists() == (arguments[0] == 'setup')
@@ -1772,7 +1772,7 @@ theme.add_search_path(`${this.path}/missing-icons`);
             patch.object(admin, 'greeter_data_dirs', side_effect=AssertionError('no greeter probe for /usr/share')), \
             patch.object(admin, 'wifi_direct_rule_path', return_value=temporary / admin.WIFI_DIRECT_RULE), \
             patch.object(admin, 'plymouth_purge'), \
-            patch.object(admin, 'greeter_operation_lock'), \
+            patch.object(admin, 'operation_lock'), \
             patch.object(admin.os, 'chown') as chown, \
             patch.object(admin.os, 'geteuid', return_value=0), \
             patch.object(admin, 'copy_extension_tree_as_user', side_effect=AssertionError('must not copy onto itself')), \
@@ -2013,18 +2013,30 @@ theme.add_search_path(`${this.path}/missing-icons`);
         write(packaged_assets / 'palette.json', 'palette')
         write(packaged_live / 'wallpaper', 'live wallpaper')
         write(admin.PLYMOUTH_PREVIOUS, 'previous boot theme\n')
-        with patch.object(admin, 'uninstall_wifi_direct', side_effect=AssertionError('Wi-Fi Direct is managed by RPM')), \
-                patch.object(admin, 'run_command') as run, patch.object(admin, 'plymouth_purge') as purge_boot:
-            assert admin.main(['purge', '--package-erase']) == 0
-            run.assert_called_once_with(['dconf', 'update'])
-            purge_boot.assert_called_once_with(admin.PLYMOUTH_THEMES, admin.PLYMOUTH_PREVIOUS)
+        def firewall_state(argv):
+            assert argv == ['firewall-cmd', '--state']
+            remove_zone.assert_called_once_with(destination, False)
+            return state
+
+        for state in ('running', 'not running'):
+            with patch.object(admin, 'uninstall_wifi_direct', side_effect=AssertionError('Wi-Fi Direct is managed by RPM')), \
+                    patch.object(admin, 'remove_quickshare_zone') as remove_zone, \
+                    patch.object(admin, 'command_output', side_effect=firewall_state) as output, \
+                    patch.object(admin, 'run_command') as run, patch.object(admin, 'plymouth_purge') as purge_boot:
+                assert admin.main(['purge', '--package-erase']) == 0
+                expected = [['dconf', 'update']]
+                if state == 'running':
+                    expected.append(['firewall-cmd', '--reload'])
+                assert [call.args[0] for call in run.call_args_list] == expected
+                output.assert_called_once_with(['firewall-cmd', '--state'])
+                purge_boot.assert_called_once_with(admin.PLYMOUTH_THEMES, admin.PLYMOUTH_PREVIOUS)
         assert all(path.read_text() == contents for path, contents in wifi_files.items())
         for path in wifi_files:
             path.unlink()
         assert not any(path.exists() for path in (packaged_dconf, packaged_locks, packaged_profile, packaged_assets,
                                                   packaged_live, admin.PLYMOUTH_PREVIOUS.parent))
         assert packaged_assets.parent.is_dir() and destination.stat().st_ino == inode
-        print('PASS: package erase purges GDM and boot state and leaves Wi-Fi Direct files and reload to RPM')
+        print('PASS: package erase purges GDM and boot state, reloads active firewalld and leaves Wi-Fi Direct to RPM')
 
         drop_in = admin.WIFI_DIRECT_DROP_IN
         bundle = admin.bundle_paths(destination, True)
@@ -2173,8 +2185,17 @@ theme.add_search_path(`${this.path}/missing-icons`);
     rev_icons = temporary / 'rev33-icons'
     rev_local_icons = temporary / 'rev33-local-icons'
     rev_dconf = temporary / 'rev33-greeter-dconf/90-andromeda'
-    drop_in = rev_dconf.with_name(admin.CURSOR_DROP_IN)
+    cursor_drop_in = rev_dconf.with_name('95-andromeda-cursor')
+    sound_drop_in = rev_dconf.with_name('95-andromeda-os-sound')
+    branding_drop_ins = {
+        cursor_drop_in: '# Andromeda OS cursor theme for the login screen (branding/cursors/source/install_theme.py)\n',
+        sound_drop_in: '# Andromeda OS sound theme for the login screen (branding/sounds/source/install_theme.py)\n',
+    }
     defaults = ("'Adwaita'", '24')
+
+    def write_branding_drop_ins(directory=rev_dconf.parent):
+        for drop_in, contents in branding_drop_ins.items():
+            write(directory / drop_in.name, contents)
 
     def rev_command(action, cursor=defaults, *, cursor_error=None):
         with patch.dict(os.environ, {'XDG_CONFIG_HOME': str(rev_forwarded_config)}), \
@@ -2499,11 +2520,7 @@ theme.add_search_path(`${this.path}/missing-icons`);
     assert not (rev_icons / 'Forged').exists()
     print('PASS: user cursor themes retain safe aliases and modes, and reject bad magic, escaping aliases and unmarked collisions')
 
-    unknown = '# Custom login cursor\n' + admin.CURSOR_DROP_IN_MARKER.decode() + '\n'
-    known = admin.CURSOR_DROP_IN_MARKER.decode() + "\n[org/gnome/desktop/interface]\ncursor-theme='Andromeda'\n"
-    write(drop_in, unknown)
-    assert rev_command('configure') == '' and drop_in.read_text() == unknown
-    write(drop_in, known)
+    write_branding_drop_ins()
     cursor_fixture('Rollback')
     before_dconf = rev_dconf.read_bytes()
     apply_transaction = admin.Transaction.apply
@@ -2519,10 +2536,13 @@ theme.add_search_path(`${this.path}/missing-icons`);
         assert str(error) == 'simulated failure after switching files'
     else:
         raise AssertionError('simulated failure was ignored')
-    assert drop_in.read_text() == known and rev_dconf.read_bytes() == before_dconf
+    assert all(path.read_text() == contents for path, contents in branding_drop_ins.items())
+    assert rev_dconf.read_bytes() == before_dconf
     assert not (rev_icons / 'Rollback').exists()
-    assert rev_command('configure') == '' and not drop_in.exists()
+    assert rev_command('configure') == '' and not any(path.exists() for path in branding_drop_ins)
+    write_branding_drop_ins()
     assert rev_command('uninstall') == ''
+    assert not any(path.exists() for path in branding_drop_ins)
     assert not personal.exists() and not (rev_icons / 'Legacy').exists() and not rev_dconf.exists()
     assert (rev_icons / 'Occupied/keep').is_file() and (rev_icons / 'Andromeda/cursor.theme').is_file()
     assert (system_theme / 'cursors').is_dir() and system_alias.is_symlink()
@@ -2530,23 +2550,43 @@ theme.add_search_path(`${this.path}/missing-icons`);
     assert rev_command('configure', ("'Personal'", '24')) == ''
     assert personal.is_dir() and (static / admin.MONITORS).is_file()
     (static / admin.MONITORS).write_bytes(updated_xml)
+    write_branding_drop_ins()
     assert rev_command('purge') == ''
+    assert not any(path.exists() for path in branding_drop_ins)
     assert not personal.exists() and not (static / admin.MONITORS).exists() and not rev_dconf.exists()
     assert not rev_monitors_record.exists()
-    print('PASS: rollback restores the known 95 drop-in, and uninstall and purge remove only managed assets')
+    write_branding_drop_ins()
+    assert rev_command('install') == '' and not any(path.exists() for path in branding_drop_ins)
+    unknown = '# Custom login cursor\n' + branding_drop_ins[cursor_drop_in]
+    write(cursor_drop_in, unknown)
+    write(sound_drop_in, branding_drop_ins[sound_drop_in])
+    sound_drop_in.chmod(0o664)
+    for action in ('configure', 'uninstall', 'purge'):
+        assert rev_command(action) == ''
+        assert cursor_drop_in.read_text() == unknown
+        assert sound_drop_in.read_text() == branding_drop_ins[sound_drop_in]
+        assert stat.S_IMODE(sound_drop_in.stat().st_mode) == 0o664
+    sound_drop_in.unlink()
+    linked_sound = temporary / 'linked-sound-drop-in'
+    write(linked_sound, branding_drop_ins[sound_drop_in])
+    sound_drop_in.symlink_to(linked_sound)
+    for action in ('configure', 'uninstall', 'purge'):
+        assert rev_command(action) == ''
+        assert sound_drop_in.is_symlink() and linked_sound.read_text() == branding_drop_ins[sound_drop_in]
+    print('PASS: login settings remove only trusted branding drop-ins and restore them on rollback')
 
     original_flock = fcntl.flock
     apply_transaction = admin.Transaction.apply
     update_monitors = admin.update_greeter_monitors
 
-    def check_operation_lock():
-        with rev_lock.open('rb') as contender:
+    def check_operation_lock(path):
+        with path.open('rb') as contender:
             try:
                 original_flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 pass
             else:
-                raise AssertionError('the greeter operation lock must exclude other helpers')
+                raise AssertionError(f'{path} must exclude other helpers')
 
     def track_flock(descriptor, flags):
         if os.path.samestat(os.fstat(descriptor), rev_lock.stat()):
@@ -2554,12 +2594,12 @@ theme.add_search_path(`${this.path}/missing-icons`);
         return original_flock(descriptor, flags)
 
     def apply_locked(transaction):
-        check_operation_lock()
+        check_operation_lock(rev_lock)
         lock_events.append('transaction')
         return apply_transaction(transaction)
 
     def update_locked(*args):
-        check_operation_lock()
+        check_operation_lock(rev_lock)
         lock_events.append('displays')
         return update_monitors(*args)
 
@@ -2573,6 +2613,60 @@ theme.add_search_path(`${this.path}/missing-icons`);
         with rev_lock.open('rb') as contender:
             original_flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
     print('PASS: install, configure, uninstall and purge each hold one operation lock through the display update')
+
+    lock_root = temporary / 'install-lock'
+    locked_dest = lock_root / 'extension'
+    install_lock = locked_dest.with_name(f'{locked_dest.name}-install.lock')
+    locked_flags = ['--dest', str(locked_dest), '--no-dconf', '--no-greeter']
+    install_files = {locked_dest / admin.COPY_MARKER: 'helper copy',
+                     lock_root / 'extension-greeter-live/wallpaper': 'live wallpaper',
+                     lock_root / 'extension-plymouth-state/plymouth-previous-theme': 'previous theme'}
+    for path, contents in install_files.items():
+        write(path, contents)
+    write(install_lock, '')
+    lock_message = 'An update is being installed. Run Uninstall again when it finishes.'
+    snapshot = set(lock_root.rglob('*'))
+    with install_lock.open('rb') as holder:
+        original_flock(holder, fcntl.LOCK_EX)
+        for action in ('uninstall-session', 'uninstall', 'purge'):
+            blocked = command(helper, action, *locked_flags, input='machine\nerase\n', timeout=10, success=False)
+            assert blocked.returncode == 1
+            if action == 'uninstall-session':
+                assert blocked.stdout.splitlines() == [f'FAILED {lock_message}']
+            else:
+                assert blocked.stderr.splitlines() == [f'andromeda-admin: {lock_message}'] and not blocked.stdout
+            assert set(lock_root.rglob('*')) == snapshot
+            assert all(path.read_text() == contents for path, contents in install_files.items())
+    with patch.object(admin, 'command_output', return_value='bgrt'):
+        assert admin.main(['purge', *locked_flags]) == 0
+    assert not any(path.exists() for path in install_files) and install_lock.is_file()
+    print('PASS: uninstall-session, uninstall and purge refuse the held install lock before changing anything')
+
+    update_user = SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid(), pw_dir=str(temporary))
+    write(locked_dest / 'metadata.json', '{}')
+
+    def update_flock(descriptor, flags):
+        assert os.path.samestat(os.fstat(descriptor), install_lock.stat()) and flags == (fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return original_flock(descriptor, flags)
+
+    def run_update(argv, **kwargs):
+        check_operation_lock(install_lock)
+        return subprocess.CompletedProcess(argv, 0)
+
+    with patch.object(admin, 'INSTALL_OPERATION_LOCK', install_lock), \
+            patch.object(admin, 'DEST', locked_dest), \
+            patch.object(admin, 'open_directory_path', side_effect=lambda path, **kwargs: open_directory_path(path)), \
+            patch.object(admin.os, 'geteuid', side_effect=[0, os.getuid()]), \
+            patch.dict(os.environ, {'PKEXEC_UID': '1000'}), \
+            patch.object(admin.pwd, 'getpwuid', return_value=update_user), \
+            patch.object(admin, 'validate_update_build'), \
+            patch.object(admin.fcntl, 'flock', side_effect=update_flock) as flock, \
+            patch.object(admin.subprocess, 'run', side_effect=run_update) as update:
+        assert admin.main(['install-update']) == 0
+    assert flock.call_count == 1 and [call.args[0][0] for call in update.call_args_list] == ['meson', 'chown']
+    with install_lock.open('rb') as contender:
+        original_flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    print('PASS: install-update acquires the install lock without waiting and holds it during Meson')
 
     assets = temporary / 'greeter'
     assets.mkdir()
@@ -3070,6 +3164,15 @@ print(os.environ['ANDROMEDA_TEST_PLYMOUTH_PLUGINS'])
     assert mutations()[-2:] == [['-R', 'bgrt'], ['andromeda']]
     print('PASS: purge Plymouth failure preserves the copy, live greeter, saved state and selected theme')
 
+    zone = boot.with_name(f'{boot.name}-system') / admin.QUICKSHARE_ZONE.relative_to('/')
+    backup = zone.with_suffix('.xml.old')
+    for entry in (zone, backup):
+        write(entry, 'Andromeda firewall zone')
+    result = boot_command('purge', '--package-erase', success=False, env=fail_env)
+    assert 'simulated initramfs rebuild failure' in result.stderr
+    assert not any(os.path.lexists(entry) for entry in (zone, backup))
+    print('PASS: package erase removes both firewall zone overrides even when Plymouth fails')
+
     protected = temporary / 'purge-protected'
     write(protected / 'keep', 'external user data')
     (boot_live / 'linked-data').symlink_to(protected, target_is_directory=True)
@@ -3455,6 +3558,17 @@ print(os.environ['ANDROMEDA_TEST_PLYMOUTH_PLUGINS'])
     stash = f'usr/share/chromium/extensions/{admin.CHROMIUM_ID}.json'
     exact = 'etc/andromeda-empty/andromeda.conf'
     firefox_path = 'etc/firefox/policies/policies.json'
+    vendor_zone = 'usr/lib/firewalld/zones/andromeda-quickshare.xml'
+    zone_override = 'etc/firewalld/zones/andromeda-quickshare.xml'
+    zone_backup = f'{zone_override}.old'
+    parent_entries = ('etc/opt/chrome/policies/managed/00-andromeda-stash.json',
+                      'etc/non-empty/child/andromeda.conf', 'etc/rpm-owned/child/andromeda.conf')
+    erase_install = admin.erase_install
+
+    def erase_locked(destination, test_mode):
+        check_operation_lock(destination.with_name(f'{destination.name}-install.lock'))
+        return erase_install(destination, test_mode)
+
     for case in ('account', 'eof', 'erase', 'unsafe', 'retry', 'rpm', 'missing', 'untrusted'):
         destination = temporary / f'session-{case}'
         system_root = destination.with_name(f'{destination.name}-system')
@@ -3466,7 +3580,9 @@ print(os.environ['ANDROMEDA_TEST_PLYMOUTH_PLUGINS'])
         write(system_root / stash, 'Stash add-on')
         write(system_root / 'usr/bin/bash', 'unrelated file')
         write(system_root / firefox_path, 'policy at install' if case != 'unsafe' else 'later Firefox policy')
-        entries = [f'/{exact}', f'/{stash}', f'/{firefox_path}']
+        for zone in (vendor_zone, zone_override, zone_backup):
+            write(system_root / zone, 'Andromeda firewall zone')
+        entries = [f'/{exact}', f'/{stash}', f'/{firefox_path}', f'/{vendor_zone}']
         _, entrypoint, policy = admin.bundle_paths(destination, True)
         write(manifest_path.parent / 'andromeda-admin', 'helper executable')
         entrypoint.symlink_to('andromeda/andromeda-admin')
@@ -3479,23 +3595,31 @@ print(os.environ['ANDROMEDA_TEST_PLYMOUTH_PLUGINS'])
         if case == 'retry':
             (system_root / 'etc/linked').symlink_to(outside, target_is_directory=True)
             entries.append('/etc/linked/andromeda-file')
+        if case == 'erase':
+            for entry in parent_entries:
+                write(system_root / entry, 'owned file')
+                entries.append(f'/{entry}')
+            write(system_root / 'etc/non-empty/keep', 'unrelated file')
         if case != 'missing':
             write(manifest_path, json.dumps({'version': 1, 'files': entries,
                                             'firefoxPolicySha256': hashlib.sha256(b'policy at install').hexdigest()}))
         if case == 'untrusted':
             manifest_path.chmod(0o666)
-        greeter = admin.greeter_paths(destination, True).state
+        greeter_paths = admin.greeter_paths(destination, True)
+        write_branding_drop_ins(greeter_paths.dconf.parent)
+        greeter = greeter_paths.state
         greeter_config = greeter / ('seat0/config' if case == 'erase' else '.config')
         if case == 'erase':
             write(greeter / '.migrated-dyn-users', '')
         write(greeter_config / 'andromeda/last-uid', '1000')
         write(greeter_config / 'other', 'keep')
         choice = {'account': 'account\n', 'eof': 'machine\n'}.get(case, 'machine\nerase\n')
-        env = {'PATH': str(fake_bin), 'PKEXEC_UID': '1000',
-               'FAKE_RPM_OWNED': str(destination / 'metadata.json') if case == 'rpm' else '/none'}
+        rpm_owned = {'erase': system_root / 'etc/rpm-owned', 'rpm': destination / 'metadata.json'}
+        env = {'PATH': str(fake_bin), 'PKEXEC_UID': '1000', 'FAKE_RPM_OWNED': str(rpm_owned.get(case, '/none'))}
         flags = ['--dest', str(destination), '--no-dconf', '--no-greeter']
         with patch.dict(os.environ, env), patch.object(admin.pwd, 'getpwall', return_value=accounts), \
                 patch.object(admin, 'read_session_dconf', side_effect=read_account), \
+                patch.object(admin, 'erase_install', side_effect=erase_locked), \
                 patch.object(admin, 'LOGIN_DEFS', uid_limits):
             info = command(helper, 'status', '--json', *flags, env=os.environ.copy())
             assert json.loads(info.stdout)['directInstall'] == (case not in ('rpm', 'missing', 'untrusted'))
@@ -3505,7 +3629,11 @@ print(os.environ['ANDROMEDA_TEST_PLYMOUTH_PLUGINS'])
         assert lines[0] == 'OTHERS data,enabled,unreadable'
         assert (greeter_config / 'other').read_text() == 'keep'
         assert (greeter_config / 'andromeda').exists() == (case == 'account')
+        for drop_in in branding_drop_ins:
+            assert (greeter_paths.dconf.parent / drop_in.name).exists() == (case == 'account')
         assert (outside / 'keep').exists() and (system_root / 'usr/bin/bash').exists()
+        for zone in (vendor_zone, zone_override, zone_backup):
+            assert (system_root / zone).exists() == (case not in ('erase', 'unsafe', 'retry')), (case, zone)
         if case in ('erase', 'unsafe', 'retry'):
             assert not (system_root / 'usr/share/sounds/andromeda-os').exists()
             assert not (system_root / exact).parent.exists() and not (system_root / stash).exists()
@@ -3513,6 +3641,11 @@ print(os.environ['ANDROMEDA_TEST_PLYMOUTH_PLUGINS'])
             if case == 'erase':
                 assert status == 0 and lines[2] == 'ERASED' and not (system_root / firefox_path).exists()
                 assert not any(os.path.lexists(path) for path in (destination, manifest_path.parent, entrypoint, policy))
+                assert not (system_root / 'etc/opt/chrome').exists() and (system_root / 'etc/opt').is_dir()
+                assert not (system_root / 'etc/non-empty/child').exists()
+                assert (system_root / 'etc/non-empty/keep').read_text() == 'unrelated file'
+                rpm_directory = system_root / 'etc/rpm-owned'
+                assert rpm_directory.is_dir() and not list(rpm_directory.iterdir())
             else:
                 assert status == 1 and lines[2].startswith('ERASE-FAILED ')
                 assert all(path.exists() for path in (destination / 'metadata.json', manifest_path, entrypoint, policy))
@@ -3545,6 +3678,73 @@ print(os.environ['ANDROMEDA_TEST_PLYMOUTH_PLUGINS'])
             else:
                 assert status == 1 and lines[1] == 'PURGED' and lines[2].startswith('ERASE-FAILED ')
     print('PASS: uninstall session covers EOF, guarded erase, retries, Firefox and GDM config')
+    print('PASS: direct erase removes the vendor zone and both overrides, and Keep for Them preserves all three')
+
+    destination = temporary / 'zone-package-erase'
+    root = destination.with_name(f'{destination.name}-system')
+    zone = root / zone_override
+    backup = root / zone_backup
+    neighbor = zone.with_name('public.xml')
+    write(neighbor, 'unrelated zone')
+    flags = ['--dest', destination, '--no-dconf', '--no-greeter']
+    package_erase = (helper, 'purge', '--package-erase', *flags)
+    environment = {**os.environ, 'PATH': str(fake_bin)}
+    for entry in (zone, backup):
+        write(entry, 'Andromeda firewall zone')
+    assert not command(*package_erase, env=environment).stderr
+    assert not any(os.path.lexists(entry) for entry in (zone, backup))
+    assert not command(*package_erase, env=environment).stderr
+    zone.symlink_to(outside / 'keep')
+    assert not command(*package_erase, env=environment).stderr
+    assert not os.path.lexists(zone) and (outside / 'keep').read_text() == 'outside the fake root'
+    zone.mkdir()
+    write(backup, 'Andromeda firewall zone backup')
+    result = command(*package_erase, env=environment)
+    assert f'Warning: cannot remove {zone}: Unexpected file type' in result.stderr
+    assert zone.is_dir() and not backup.exists() and neighbor.read_text() == 'unrelated zone'
+    print('PASS: package erase cleans both overrides, tolerates missing files and safely handles links and directories')
+
+    for index, protected in enumerate(('', 'etc', 'etc/opt', 'opt', 'usr', 'usr/share', 'usr/lib',
+                                       'usr/lib64', 'usr/libexec', 'var', 'var/lib')):
+        destination = temporary / f'erase-protected-{index}'
+        root = destination.with_name(f'{destination.name}-system')
+        directory = root / protected
+        entry = directory / 'andromeda.conf'
+        write(entry, 'owned file')
+        manifest = {'files': [f'/{entry.relative_to(root)}']}
+        with patch.dict(os.environ, {'PATH': str(fake_bin), 'FAKE_RPM_OWNED': '/none'}), \
+                patch.object(admin, 'direct_install_manifest', return_value=manifest):
+            assert admin.erase_install(destination, True) == []
+        assert directory.is_dir() and not list(directory.iterdir()), directory
+    print('PASS: erase prunes empty parents up to non-empty, RPM-owned or protected directories')
+
+    destination = temporary / 'erase-parent-retry'
+    root = destination.with_name(f'{destination.name}-system')
+    (root / 'etc/leftover/child').mkdir(parents=True)
+    (root / 'etc/partly-pruned').mkdir()
+    manifest = {'files': ['/etc/leftover/child/andromeda.conf', '/etc/partly-pruned/child/andromeda.conf']}
+    with patch.dict(os.environ, {'PATH': str(fake_bin), 'FAKE_RPM_OWNED': '/none'}), \
+            patch.object(admin, 'direct_install_manifest', return_value=manifest):
+        assert admin.erase_install(destination, True) == []
+    assert not (root / 'etc/leftover').exists(), 'Retry must prune the empty chain of an already removed file'
+    assert not (root / 'etc/partly-pruned').exists(), 'Retry must reach the remaining ancestor of a missing parent'
+    print('PASS: erase retries prune empty parents of files that are already gone')
+
+    destination = temporary / 'erase-no-rpm'
+    root = destination.with_name(f'{destination.name}-system')
+    no_rpm_bin = temporary / 'erase-no-rpm-bin'
+    no_rpm_bin.mkdir()
+    entries = ('etc/andromeda-empty/child/andromeda.conf', 'etc/foreign-empty/child/andromeda.conf')
+    for entry in entries:
+        write(root / entry, 'owned file')
+    manifest = {'files': [f'/{entry}' for entry in entries]}
+    with patch.dict(os.environ, {'PATH': str(no_rpm_bin)}), \
+            patch.object(admin, 'direct_install_manifest', return_value=manifest):
+        assert admin.erase_install(destination, True) == []
+    assert not (root / 'etc/andromeda-empty').exists(), 'Without RPM, prune the Andromeda parent chain'
+    directory = root / 'etc/foreign-empty/child'
+    assert directory.is_dir() and not list(directory.iterdir()), 'Without RPM, keep the other empty parent chain'
+    print('PASS: erase without RPM only prunes empty parents whose path contains andromeda')
 
 print('All helper tests passed (no system writes).')
 PY
