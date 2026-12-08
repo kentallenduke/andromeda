@@ -222,6 +222,9 @@ export async function widgetsMore(ext, check, {wait, paintFrame, poll, shot, pro
                 await click(actor.entry);
                 check('widgets: ordinary note click focuses input without dragging', actor.entry.clutter_text.has_key_focus() && !feature._drag);
                 actor.entry.clutter_text.set_selection(0, 1);
+                const hold = frame.get_action('andromeda-widget-hold');
+                const states = [];
+                const stateId = hold.connect('notify::state', () => states.push(hold.state));
                 try {
                     const pressTime = GLib.get_monotonic_time();
                     pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
@@ -230,8 +233,11 @@ export async function widgetsMore(ext, check, {wait, paintFrame, poll, shot, pro
                     check('widgets: long press lifts the note and ends IM editing', frame._lifted && feature._drag?.actor === frame &&
                         elapsed >= 400 - 34 &&
                         !actor.entry.clutter_text.editable && !actor.entry.clutter_text.has_key_focus() &&
-                        actor.entry.clutter_text.cursor_position === actor.entry.clutter_text.selection_bound, {elapsed});
+                        actor.entry.clutter_text.cursor_position === actor.entry.clutter_text.selection_bound,
+                    {elapsed, states, dragState: frame._draggable.startGesture.state, dialogs: feature._dialogs.size,
+                        grab: global.stage.get_grab_actor()?.name, focus: global.stage.key_focus?.constructor.name});
                 } finally {
+                    hold.disconnect(stateId);
                     pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
                 }
                 await poll(() => !feature._drag && !frame._draggable._animationInProgress, 3000, 20);

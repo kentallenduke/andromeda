@@ -8,6 +8,7 @@ import {FakePlayer, playerXml, ROOT_XML} from './fake-mpris.js';
 import {appVolumeStream} from '../lib/audioDevice.js';
 import {appIcon} from '../lib/appIconOverrides.js';
 import {setTimelineBezier} from '../lib/easing.js';
+import {syncTextAlignment} from '../lib/textDirection.js';
 import {environment, read, Signals, settle} from './widget-test-utils.js';
 
 Math.clamp ??= (value, lower, upper) => Math.max(lower, Math.min(upper, value));
@@ -57,6 +58,8 @@ function mediaEnvironment() {
         contains(actor) { return actor === this || this.children.some(child => child.contains(actor)); }
         add_effect() {}
         add_style_class_name(name) { this.style_class = `${this.style_class ?? ''} ${name}`; }
+        has_style_class_name(name) { return (this.style_class ?? '').split(/\s+/).includes(name); }
+        remove_style_class_name(name) { this.style_class = (this.style_class ?? '').split(/\s+/).filter(value => value !== name).join(' '); }
         get_text_direction() { return 0; }
         get_preferred_width() {
             return this.vfunc_get_preferred_width?.() ?? [0, this._preferredWidth ??
@@ -191,7 +194,7 @@ function mediaEnvironment() {
         return entry;
     };
     const releaseArt = entry => { if (entry && !--entry.users) artEntries.delete(entry.url); };
-    const args = {...e.bindings, ...bindings, Signals: {EventEmitter: Signals}, acquireArt, releaseArt,
+    const args = {...e.bindings, ...bindings, Signals: {EventEmitter: Signals}, acquireArt, releaseArt, syncTextAlignment,
         CHROMIUM: /chrom|brave|vivaldi|edge/i, MPRIS_PATH: '/org/mpris/MediaPlayer2', MPRIS_PLAYER: 'org.mpris.MediaPlayer2.Player',
         pipShortcut: () => null};
     const media = new Function(...Object.keys(args), `${excerpt.replaceAll('export ', '')};
@@ -200,7 +203,7 @@ function mediaEnvironment() {
     const state = e.load('lib/widgets/mediaState.js', 'ProgressTicker, watchPlayers', media);
     Object.assign(bindings, media, {acquireArt, releaseArt});
     const gate = e.load('lib/widgets/onScreen.js', 'watchOnScreen');
-    const playing = e.load('lib/widgets/nowPlaying.js', 'NowPlayingWidget', {...bindings, ...state, ...gate});
+    const playing = e.load('lib/widgets/nowPlaying.js', 'NowPlayingWidget', {...bindings, ...state, ...gate, syncTextAlignment});
     const mixer = e.load('lib/widgets/volumeMixer.js', 'VolumeMixerWidget, WidgetMixer, watchMixer', {...bindings, appIcon});
     function player(name, status = 'Paused') {
         const p = new Signals({status, canPlay: true, canGoNext: true, canGoPrevious: true, _busName: name,
@@ -768,7 +771,7 @@ for (const [_monitorScale, scale] of [[1, 1], [1.6666667, 1], [2, 2]]) {
                 'length is right-aligned and app icon is 14dp');
             assert(titles.children[0].maxLines === 2 && titles.children[0].clutter_text.line_wrap &&
                 titles.children[0].clutter_text.ellipsize === 1 &&
-                titles.children[1].style_class === 'andromeda-widget-media-artist', 'title wraps with ellipsis and artist has its 14sp style');
+                titles.children[1].has_style_class_name('andromeda-widget-media-artist'), 'title wraps with ellipsis and artist has its 14sp style');
             const controls = content.children.find(child => child._row);
             near(controls._row.box.x1 + controls._row.width * controls._row.scale_x / 2,
                 content.width / 2, 'transport buttons are centered under the progress');

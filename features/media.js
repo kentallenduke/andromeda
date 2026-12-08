@@ -27,6 +27,7 @@ import {cubicBezier, setTimelineBezier} from '../lib/easing.js';
 import {addSoftShadow, removeSoftShadow} from '../lib/softShadow.js';
 import {animationsEnabled as mediaAnimationsEnabled} from '../lib/titlePan.js';
 import {LabelMarquee} from '../lib/labelMarquee.js';
+import {syncTextAlignment, textIsRtl} from '../lib/textDirection.js';
 import {RevealBounds, RoundedBoxClip} from '../lib/roundedClip.js';
 import {stableTree} from '../lib/a11y.js';
 import {animationElapsed, scaleStiffness, motionTime, easeActor, STANDARD, STANDARD_ACCELERATE, STANDARD_DECELERATE} from '../lib/motion.js';
@@ -1664,9 +1665,10 @@ export class MediaCard {
         this.actor.connect('style-changed', () => this._queueColors());
         let fitIdle = 0;
         const fitArtist = () => {
+            if (this._destroyed || fitIdle || !this.actor.mapped)
+                return;
             const theme = St.ThemeContext.get_for_stage(global.stage);
-            if (fitIdle || !this.actor.mapped ||
-                (this._artist.visible && theme.get_resolution() <= 96 * theme.scale_factor))
+            if (this._artist.visible && theme.get_resolution() <= 96 * theme.scale_factor)
                 return;
             fitIdle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
                 fitIdle = 0;
@@ -1734,6 +1736,9 @@ export class MediaCard {
         this._appIcon.gicon = appIcon(player);
         this._title.text = player.trackTitle;
         this._artist.text = player.trackArtists.join(', ');
+        const rtl = this.actor.get_text_direction() === Clutter.TextDirection.RTL;
+        syncTextAlignment(this._title, rtl);
+        syncTextAlignment(this._artist, rtl);
         this._playPause.child.icon_name = this._control.playing
             ? 'media-playback-pause-symbolic' : 'media-playback-start-symbolic';
         this._syncPlayRadius();
@@ -2581,7 +2586,8 @@ export class MediaPill {
             this.button.menu.close();
             return;
         }
-        this._clip.text = player.trackTitle;
+        const rtl = this.button.get_text_direction() === Clutter.TextDirection.RTL;
+        this._clip.setText(player.trackTitle, textIsRtl(player.trackTitle, rtl));
         this.button.accessible_name = `Media controls: ${player.trackTitle}`;
         const artists = player.trackArtists.join(', ');
         this.button._tooltipName = artists ? `${player.trackTitle} · ${artists}` : player.trackTitle;

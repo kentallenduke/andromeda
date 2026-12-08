@@ -18,6 +18,7 @@ import {SchemeTonalSpot} from '../lib/material-color-utilities/scheme/scheme_ton
 import {fold, QuickInsertSources, rank, recentFiles} from '../lib/quickInsertSources.js';
 import {BOUNCER_DIM, curtainDim} from '../lib/lockCurtainDim.js';
 import {canPersistReconciledLayout, compareNames, entryId, isSorted, parseLayout, reconcile, renamedApps, resortAfterRename, serializeLayout} from '../lib/drawerLayout.js';
+import {gridColumn} from '../lib/gridSlots.js';
 import {indexItem, matchIndex} from '../lib/textMatch.js';
 import {mergePeripherals, upowerPeripheral} from '../lib/peripheralBattery.js';
 import {quickShareAvailable, setQuickShareEntry, shareWithQuickShare} from '../lib/quickShareEntry.js';
@@ -2513,10 +2514,10 @@ const compareApps = drawerSource.match(/^export (function compareApps[\s\S]*?^})
 // The grid geometry constants are plain numbers at the top of the module.
 const drawerSizes = drawerSource.match(/^const (?:CELL_SIZE|GUTTER|ROW_HEIGHT) = [^;]+;$/gmu).join('\n');
 const AppDrawerFeature = new Function('GLib', 'global', 'SETTINGS_ID', 'canPersistReconciledLayout', 'compareNames', 'entryId', 'isSorted', 'parseLayout',
-    'reconcile', 'renamedApps', 'resortAfterRename', 'serializeLayout', 'indexItem', 'matchIndex', `${drawerSizes}\n${compareApps}\n${
+    'reconcile', 'renamedApps', 'resortAfterRename', 'serializeLayout', 'indexItem', 'matchIndex', 'Clutter', 'gridColumn', `${drawerSizes}\n${compareApps}\n${
     drawerSource.slice(drawerSource.indexOf('export class AppDrawerFeature')).replace('export class', 'return class')}`)(
     idleGLib, {stage: {key_focus: null}}, 'org.gnome.Settings.desktop', canPersistReconciledLayout, compareNames, entryId, isSorted, parseLayout,
-    reconcile, renamedApps, resortAfterRename, serializeLayout, indexItem, matchIndex);
+    reconcile, renamedApps, resortAfterRename, serializeLayout, indexItem, matchIndex, {TextDirection: {RTL: 1}}, gridColumn);
 let storedDrawerLayout = '';
 const drawer = new AppDrawerFeature({}, {get_string: () => storedDrawerLayout,
     set_string(_key, value) { storedDrawerLayout = value; return true; }});
@@ -2536,7 +2537,7 @@ drawer._folderButtons = new Map();
 drawer._providerResults = new Map();
 drawer._panelKeywords = new Map();
 drawer._apps = [];
-drawer._grid = {layout_manager: {
+drawer._grid = {get_text_direction: () => 0, layout_manager: {
     attach(button, column, row) {
         button.meta = {left_attach: column, top_attach: row,
             set_property(name, value) { this[name.replace('-', '_')] = value; }};

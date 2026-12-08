@@ -772,6 +772,7 @@ const initialBody = 'Googlebook:\n\n\u034f\u200c\u00a0482913 is your code';
 const cards = new Feature({}, {});
 cards._messages = new Map();
 cards._syncDismissButton = () => {};
+cards._syncMessageText = () => {};
 let phone = true;
 cards._phoneSections = {device: () => phone ? pixel : null};
 const actor = () => ({visible: true, classes: new Set(),
@@ -784,7 +785,7 @@ const card = Object.assign(new Banner({gicon: remoteIcon, title: 'Reddit', phone
     _bodyBin: {layout_manager: {expansion: 0}},
     body: initialBody, useBodyMarkup: false, _bodyLabel: {clutter_text: {}, setMarkup(text, markup) { this.text = text; this.markup = markup; }}});
 const cardState = {row: false, targetExpanded: false, sourceIcon: actor(), sourceIconVisible: true, phoneIcon: actor(),
-    phoneFallbackIcon: fallbackIcon, phoneIconEffect: {}, circle: actor(), meta: {get_text_direction: () => 0},
+    phoneFallbackIcon: fallbackIcon, phoneIconEffect: {}, circle: actor(), meta: {}, titleRtl: false,
     expand: actor(), thumbnail: actor(), content: {}, pill: {count: {}}, line: {}, titleWrapMode: 0};
 cards._messages.set(card, cardState);
 cards._syncMessage(card, cardState);
@@ -792,12 +793,12 @@ assert(cardState.phoneIcon.gicon === remoteIcon && cardState.phoneIcon.visible &
     cardState.phoneIcon.classes.has('andromeda-notification-phone-icon') && cardState.phoneIconEffect.enabled &&
     !cardState.thumbnail.visible && !card._icon.visible && !card.classes.has('andromeda-notification-with-image') &&
     cardState.content.thumbnail === null, 'phone card fills its circle with the notification icon and reserves no thumbnail space');
-assert(cardState.meta.text === ' · Messages · now' && card._bodyLabel.text === 'Googlebook: 482913 is your code' &&
+assert(cardState.meta.text === '\u200e · Messages · now' && card._bodyLabel.text === 'Googlebook: 482913 is your code' &&
     card.body === initialBody, 'phone card meta names the app and the collapsed display shows folded text');
-cardState.meta.get_text_direction = () => 1;
+cardState.titleRtl = true;
 cards._syncTimestamp(card, cardState);
 assert(cardState.meta.text === '\u200f· Messages · now', 'inline RTL metadata starts with a directional separator');
-cardState.meta.get_text_direction = () => 0;
+cardState.titleRtl = false;
 const maskIcon = new Gio.FileIcon({file: Gio.File.new_for_path('/cache/white.andromeda-icon-v1.symbolic.png')});
 card.notification.gicon = Gio.Icon.deserialize(maskIcon.serialize());
 cards._syncMessage(card, cardState);
@@ -814,7 +815,7 @@ for (const icon of [remoteIcon, new Gio.FileIcon({file: Gio.File.new_for_path('/
 for (const app of ['', undefined, 'Reddit']) {
     card.notification.phoneApp = app;
     cards._syncTimestamp(card, cardState);
-    assert(cardState.meta.text === ' · now', 'unknown or duplicate app omitted');
+    assert(cardState.meta.text === '\u200e · now', 'unknown or duplicate app omitted');
 }
 cards._wrapMessage(card, true);
 assert(card._bodyLabel.text === 'Googlebook: 482913 is your code' && card._bodyLabel.clutter_text.line_wrap &&
@@ -892,7 +893,7 @@ phone = false;
 cards._syncMessage(card, cardState);
 assert(cardState.sourceIcon.visible && !cardState.phoneIcon.visible && cardState.thumbnail.visible && card._icon.visible &&
     cardState.content.thumbnail === cardState.thumbnail && card.classes.has('andromeda-notification-with-image') &&
-    card._bodyLabel.text === card.body.replace(/\n/g, ' ') && cardState.meta.text === ' · Phone Link · now',
+    card._bodyLabel.text === card.body.replace(/\n/g, ' ') && cardState.meta.text === '\u200e · Phone Link · now',
     'Phone Link off restores source icon, thumbnail, stock body and computer meta');
 const bitmapIcon = new Gio.FileIcon({file: Gio.File.new_for_path('/cache/photo.png')});
 for (const [icon, symbolic, image, label] of [

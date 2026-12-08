@@ -28,6 +28,7 @@ import {configureShadeReveal} from '../lib/shadeReveal.js';
 import {PopupHeightMotion, popupHeightDuration} from '../lib/popupResize.js';
 import {addSoftShadow, removeSoftShadow, BANNER_SHADOW} from '../lib/softShadow.js';
 import {NotificationTitleLayout} from '../lib/notificationTitle.js';
+import {clearTextAlignment, syncTextAlignment} from '../lib/textDirection.js';
 import {NotificationCompletion, NotificationHeightMotion, NotificationRemovalMotion, notificationDuration, notificationPill,
     syncNotificationPill, reserveNotificationPill, rotateNotificationChevron} from '../lib/notificationMotion.js';
 import {easeActor} from '../lib/motion.js';
@@ -874,11 +875,37 @@ export class NotificationsFeature {
             minutes < 1440 ? `${Math.floor(minutes / 60)}h` : `${Math.floor(minutes / 1440)}d`;
         const app = message.notification?.phoneApp;
         const sourceName = state.appName ?? message.notification?.source.title ?? '';
-        const separator = state.meta.get_text_direction() === Clutter.TextDirection.RTL ? '\u200f· ' : ' · ';
+        const separator = state.titleRtl ? '\u200f· ' : '\u200e · ';
         state.meta.text = state.card ? `${sourceName} · ${time}`
             : this._phoneSections?.device(message.notification)
             ? `${separator}${app && app !== message.notification.title ? `${app} · ` : ''}${time}`
             : `${separator}${sourceName} · ${time}`;
+    }
+
+    _syncMessageText(message, state) {
+        const title = message.titleLabel;
+        const body = message._bodyLabel;
+        const rtl = message.get_text_direction() === Clutter.TextDirection.RTL;
+        const titleText = title.clutter_text.text;
+        const bodyText = body.clutter_text.text;
+        if (state.titleText !== titleText || state.sessionRtl !== rtl) {
+            state.titleText = titleText;
+            const titleRtl = syncTextAlignment(title, rtl, titleText);
+            if (state.titleRtl !== titleRtl) {
+                // Mirror the inline layout without restyling its actor subtree
+                // while the tray is preparing its height transition.
+                const previousRtl = state.titleRtl ?? rtl;
+                state.titleRtl = titleRtl;
+                state.meta[titleRtl ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-notification-meta-rtl');
+                if (previousRtl !== titleRtl)
+                    state.line.queue_relayout();
+            }
+        }
+        if (state.bodyText !== bodyText || state.sessionRtl !== rtl) {
+            state.bodyText = bodyText;
+            syncTextAlignment(body, rtl, bodyText);
+        }
+        state.sessionRtl = rtl;
     }
 
     setPhoneFeature(phone) {
@@ -1245,6 +1272,7 @@ export class NotificationsFeature {
             contentAlign: content.y_align, contentExpand: [content.x_expand, content.y_expand],
             source: message.notification.source, notification: message.notification,
             titleExpand: message.titleLabel.x_expand, titleAlign: message.titleLabel.x_align,
+            bodyAlign: message._bodyLabel.x_align,
             titleWrap: message.titleLabel.clutter_text.line_wrap,
             titleWrapMode: message.titleLabel.clutter_text.line_wrap_mode,
             titleEllipsize: message.titleLabel.clutter_text.ellipsize,
@@ -1269,19 +1297,21 @@ export class NotificationsFeature {
         state.main = new St.Widget({style_class: 'andromeda-notification-main',
             layout_manager: new Clutter.BinLayout(), x_expand: true});
         state.line = stable(new St.Widget({style_class: 'andromeda-notification-title-line',
-            layout_manager: new NotificationTitleLayout(() => bodyLayout.expansion), x_expand: true}));
+            layout_manager: new NotificationTitleLayout(() => bodyLayout.expansion, () => state.titleRtl),
+            x_expand: true}));
         bodyLayout.connectObject('notify::expansion', () => {
-            if (!state.card && message.titleLabel.clutter_text.line_wrap) {
+            if (this._messages.has(message) && !state.card && message.titleLabel.clutter_text.line_wrap) {
                 state.line.clip_to_allocation = bodyLayout.expansion < 1;
                 state.line.queue_relayout();
             }
         }, state.line);
         state.meta = new St.Label({style_class: 'andromeda-notification-meta', y_align: Clutter.ActorAlign.END});
         watchAppIdentity(state.meta, sourceApp(state.source), ({name, icon}) => {
-            state.appName = name;
-            sourceIcon.gicon = icon;
-            if (message.datetime)
-                this._syncTimestamp(message, state);
+            if (!this._disabling) {
+                state.appName = name;
+                sourceIcon.gicon = icon;
+                this._queueSync(group ?? message);
+            }
         }, {initial: true});
         state.meta.clutter_text.ellipsize = Pango.EllipsizeMode.END;
         state.circle = notificationIconCircle();
@@ -1313,6 +1343,12 @@ export class NotificationsFeature {
         message.titleLabel.x_expand = false;
         message.titleLabel.x_align = Clutter.ActorAlign.FILL;
         message.titleLabel.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        message._bodyLabel.x_align = Clutter.ActorAlign.FILL;
+        // ClutterText can still emit during stock teardown. Limit each
+        // subscription to the lifetime of its label, and defer any restyle.
+        const queueText = () => this._queueSync(group ?? message);
+        for (const label of [message.titleLabel, message._bodyLabel])
+            label.clutter_text.connectObject('notify::text', queueText, label);
         const icons = state.icons = stable(new St.Widget({layout_manager: new NotificationIconLayout(),
             x_expand: true, y_expand: true}));
         state.circle.child = icons;
@@ -1398,12 +1434,18 @@ export class NotificationsFeature {
             },
             'resource-scale-changed', () => this._queueSync(group ?? message),
             'notify::translation-x', () => {
-                if (message.translation_x !== 0) {
+                if (!this._disabling && message.translation_x !== 0) {
                     this._groups.get(group)?.motion.finish();
                     this._finishMessage(message, state);
                 }
             },
             'destroy', () => {
+                this._messages.delete(message);
+                this._dirtyMessages.delete(message);
+                // St.Label clears its ClutterText before Clutter destroys the
+                // actor's children. Unmap the styled subtree while it is intact.
+                if (state.overlay.mapped)
+                    state.overlay.hide();
                 if (state.banner)
                     removeSoftShadow(message);
                 state.card?.releaseContent();
@@ -1412,8 +1454,6 @@ export class NotificationsFeature {
                 state.notification?.disconnectObject(state);
                 this._injections.restoreMethod(message, 'expand');
                 this._injections.restoreMethod(message, 'unexpand');
-                this._messages.delete(message);
-                this._dirtyMessages.delete(message);
             }, this);
         message._icon.connectObject('notify::is-symbolic', () => this._queueSync(group ?? message), this);
         message.notification.source.connectObject('notify::title', () => this._queueSync(group ?? message),
@@ -1430,7 +1470,7 @@ export class NotificationsFeature {
         const body = message._bodyLabel;
         const card = state.card = {releaseContent: holdStable(state.content),
             actionAlign: message._actionBin.x_align, titleYAlign: title.y_align, titleExpand: title.x_expand,
-            bodyXAlign: body.x_align, bodyYExpand: body.y_expand, bodyVisible: message._bodyBin.visible};
+            bodyYExpand: body.y_expand, bodyVisible: message._bodyBin.visible};
         state.meta.remove_clip();
         card.positions = [title, state.meta, message._bodyBin].map(actor => this._detach(actor));
         state.line.hide();
@@ -1441,7 +1481,6 @@ export class NotificationsFeature {
         title.y_align = Clutter.ActorAlign.START;
         title.clutter_text.set({line_wrap: true, line_wrap_mode: Pango.WrapMode.WORD_CHAR,
             ellipsize: Pango.EllipsizeMode.NONE});
-        body.x_align = Clutter.ActorAlign.FILL;
         body.y_expand = true;
         this._wrapMessage(message, state.targetExpanded);
         card.content = new NotificationCardContent(state.meta, title, message._bodyBin, state.icons,
@@ -1476,7 +1515,6 @@ export class NotificationsFeature {
         message.titleLabel.x_expand = card.titleExpand;
         message.titleLabel.clutter_text.set({line_wrap: false, line_wrap_mode: state.titleWrapMode,
             ellipsize: Pango.EllipsizeMode.END});
-        message._bodyLabel.x_align = card.bodyXAlign;
         message._bodyLabel.y_expand = card.bodyYExpand;
         message._bodyBin.visible = card.bodyVisible;
         message._actionBin.x_align = card.actionAlign;
@@ -1660,7 +1698,6 @@ export class NotificationsFeature {
             message.expanded ? 'Collapse notification' : 'Expand notification';
         this._syncDismissButton(message, state, row);
         syncNotificationPill(state.pill, state.expand, count);
-        this._syncTimestamp(message, state);
         if (message.translation_x !== 0 || !message.notification)
             this._finishMessage(message, state);
         const phone = !!this._phoneSections?.device(message.notification);
@@ -1679,6 +1716,8 @@ export class NotificationsFeature {
                 state.phoneIcon.remove_style_class_name('andromeda-notification-phone-icon');
         }
         this._syncPhoneBody(message);
+        this._syncMessageText(message, state);
+        this._syncTimestamp(message, state);
         const image = !state.card && !phone && !!message.icon && !this._isSymbolicIcon(message);
         message._icon.visible = image;
         state.thumbnail.visible = image;
@@ -2128,6 +2167,9 @@ export class NotificationsFeature {
             }
             message.titleLabel.x_expand = state.titleExpand;
             message.titleLabel.x_align = state.titleAlign;
+            clearTextAlignment(message.titleLabel);
+            clearTextAlignment(message._bodyLabel);
+            message._bodyLabel.x_align = state.bodyAlign;
             message.titleLabel.clutter_text.set({line_wrap: state.titleWrap, line_wrap_mode: state.titleWrapMode,
                 ellipsize: state.titleEllipsize});
             state.content.y_align = state.contentAlign;
@@ -2192,6 +2234,10 @@ export class NotificationsFeature {
         if (this._disabling)
             return;
         this._disabling = true;
+        for (const message of this._messages.keys()) {
+            for (const label of [message.titleLabel, message._bodyLabel])
+                label.clutter_text.disconnectObject(label);
+        }
         this._releaseTrayAnchor?.();
         this._extension._features.get('notification-swipe')?.resetTraySwipe();
         this._releaseHover();

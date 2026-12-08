@@ -8,6 +8,7 @@ import Shell from 'gi://Shell';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import {ensureActorVisibleInScrollView} from 'resource:///org/gnome/shell/misc/animationUtils.js';
 import {Switch} from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {isLightShell, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
@@ -24,6 +25,7 @@ import {deleteTree} from '../lib/desktopActions.js';
 import {addSoftShadow} from '../lib/softShadow.js';
 import {IconPlate} from '../lib/iconPlate.js';
 import {widgetLongPress} from '../lib/widgetDrag.js';
+import {adjacentSlot} from '../lib/gridSlots.js';
 import {setTimelineBezier} from '../lib/easing.js';
 import {motionTime, easeActor, STANDARD_DECELERATE} from '../lib/motion.js';
 
@@ -433,6 +435,8 @@ class WidgetPicker extends WidgetSurface {
         // Rows of boxes rather than a FlowLayout: St.Viewport scrolls to its child's minimum height,
         // and FlowLayout's minimum is a single row, so later previews could not be reached.
         this.grid = accessible(vertical({style_class: 'andromeda-widget-grid', x_expand: true}));
+        this.connect('captured-event', (_actor, event) => event.type() === Clutter.EventType.KEY_PRESS
+            ? this._previewKeyPress(event) : Clutter.EVENT_PROPAGATE);
         this.right.set_child(this.grid);
         this._body.add_child(this.left);
         // NEVER horizontal scrolling still requests the grid's width, which varies by category.
@@ -729,7 +733,11 @@ class WidgetPicker extends WidgetSurface {
             const rowIndex = Math.floor(index / this._columns);
             let row = this._previewRows[rowIndex];
             if (!row) {
-                row = accessible(new St.BoxLayout({style_class: 'andromeda-widget-grid-row', x_expand: true}));
+                // Anchor the natural-width RTL row when the scrollbar changes
+                // the viewport width. BoxLayout mirrors the previews within it.
+                const rtl = this.grid.get_text_direction() === Clutter.TextDirection.RTL;
+                row = accessible(new St.BoxLayout({style_class: 'andromeda-widget-grid-row', x_expand: true,
+                    x_align: rtl ? Clutter.ActorAlign.START : Clutter.ActorAlign.FILL}));
                 this._previewRows.push(row);
                 this.grid.add_child(row);
             }
@@ -768,6 +776,27 @@ class WidgetPicker extends WidgetSurface {
             this.grid.add_child(this._emptyPreview);
         }
         this.right.vadjustment.value = 0;
+    }
+
+    _previewKeyPress(event) {
+        const key = event.get_key_symbol();
+        const dx = key === Clutter.KEY_Left ? -1 : key === Clutter.KEY_Right ? 1 : 0;
+        const dy = key === Clutter.KEY_Up ? -1 : key === Clutter.KEY_Down ? 1 : 0;
+        const {CONTROL_MASK, SHIFT_MASK, MOD1_MASK, SUPER_MASK} = Clutter.ModifierType;
+        if ((!dx && !dy) || event.get_state() & (CONTROL_MASK | SHIFT_MASK | MOD1_MASK | SUPER_MASK))
+            return Clutter.EVENT_PROPAGATE;
+        const focus = global.stage.key_focus;
+        const from = this._previewOrder.findIndex(preview => preview === focus || preview.addButton === focus);
+        if (from < 0)
+            return Clutter.EVENT_PROPAGATE;
+        const rtl = this.grid.get_text_direction() === Clutter.TextDirection.RTL;
+        const to = adjacentSlot(from, this._previewOrder.length, this._columns, dx, dy, rtl);
+        const preview = this._previewOrder[to];
+        if (!preview?.can_focus)
+            return Clutter.EVENT_PROPAGATE;
+        preview.grab_key_focus();
+        ensureActorVisibleInScrollView(this.right, preview);
+        return Clutter.EVENT_STOP;
     }
 
     _inlineCard(title) {

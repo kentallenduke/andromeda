@@ -734,3 +734,15 @@ addresses, the EDID serial. The module reads none of the files that hold them (`
   in the text.
 - **Bug form:** System info is optional (no `required`), so people who'd rather not share it, or whose Settings
   won't open, can still file a bug.
+
+## *Rev 35* 1.0 Beta 8.0.5 (user request 2026-12-08: release right-to-left support after 8.0.4)
+
+- **metadata.json:** `"version": 31`, `"version-name": "1.0 Beta 8.0.5"`. It covers right-to-left support
+  (spec 117 Rev 2): the app drawer grid, recent row and folders, the widget picker gallery and the Up next rows mirror,
+  their arrow keys follow the visual neighbor, notification and media text align by their own direction, and the top
+  bar media pill scrolls in the title's direction. Left-to-right languages are unchanged.
+- **lib/whatsNew.js:** a `1.0 Beta 8.0.5` release dated `December 8, 2026`.
+- The README and FAQ testing-hours lines stay out of the public release, as in Rev 33.
+- Tag `v1.0-beta8.0.5` on dev master and public stable (public tag with the GitHub noreply tagger); GitHub release
+  "Andromeda 1.0 Beta 8.0.5".
+- **Test:** `tools/settings-index-test.js` expects `1.0 Beta 8.0.5`; `tools/tips-model-test.js` expects `Beta 8.0.5`.

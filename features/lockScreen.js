@@ -38,6 +38,7 @@ import {readSessionBouncerPalette} from '../lib/greeterTheme.js';
 import {NotificationCorners, updateNotificationStack} from './notifications.js';
 import {NotificationHeightMotion, notificationPill, syncNotificationPill, reserveNotificationPill} from '../lib/notificationMotion.js';
 import {NotificationTitleLayout} from '../lib/notificationTitle.js';
+import {syncTextAlignment} from '../lib/textDirection.js';
 import {batteryModel} from '../lib/batteryModel.js';
 import {stable, stableTree, holdStable} from '../lib/a11y.js';
 import {easeAdjustment, easeActor} from '../lib/motion.js';
@@ -633,6 +634,14 @@ class LockScreen {
                 body.clutter_text.set_markup(fixMarkup(clean(notification.body), true));
             text.add_child(line);
             text.add_child(body);
+            if (notification) {
+                const rtl = row.get_text_direction() === Clutter.TextDirection.RTL;
+                const titleRtl = syncTextAlignment(title, rtl);
+                line.set_text_direction(titleRtl ? Clutter.TextDirection.RTL : Clutter.TextDirection.LTR);
+                syncTextAlignment(body, rtl, body.clutter_text.text);
+            } else {
+                body.add_style_class_name('andromeda-notification-placeholder');
+            }
             // Clock rings are system notifications with safe local actions.
             // They must be stoppable without starting an unlock conversation.
             if (notification?._andromedaClockRing) {
@@ -736,7 +745,7 @@ class LockScreen {
             const minutes = Math.max(0, Math.floor(now.difference(notification.datetime) / GLib.TIME_SPAN_MINUTE));
             const time = minutes < 1 ? 'now' : minutes < 60 ? `${minutes}m` :
                 minutes < 1440 ? `${Math.floor(minutes / 60)}h` : `${Math.floor(minutes / 1440)}d`;
-            const separator = label.get_text_direction() === Clutter.TextDirection.RTL ? '\u200f· ' : ' · ';
+            const separator = label.get_text_direction() === Clutter.TextDirection.RTL ? '\u200f· ' : '\u200e · ';
             const text = `${separator}${prefix}${time}`;
             if (label.text !== text)
                 label.text = text;

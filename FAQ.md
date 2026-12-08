@@ -67,14 +67,14 @@ untested, so no promises there. Each new GNOME release will likely need a new An
 
 ## Does it work in my language?
 
-Andromeda has been tested only with the system language set to English (US). Its own menus and
-settings are in English only, whatever your language. GNOME's own text still shows in your language.
+Andromeda is mainly tested with the system language set to English (US). Its own menus and settings
+are in English only, whatever your language. GNOME's own text still shows in your language.
 
-Right-to-left languages such as Arabic, Hebrew and Persian mostly work: the top bar, Quick Settings,
-notifications, taskbar and menus mirror. A few spots still keep the left-to-right order: the app
-drawer grid, the widget gallery and the Up next widget's task list. Other languages may have small
-problems too. If something breaks for you, please open an issue and say which language you
-use.
+Right-to-left languages such as Arabic, Hebrew and Persian are supported. The top bar, Quick
+Settings, notifications, taskbar, menus, app drawer and widgets all mirror, and text from apps, like
+notification titles and song names, lines up by its own language. This was checked in Hebrew. Other
+languages may have small problems. If something breaks for you, please open an issue and say which
+language you use.
 
 ## Does it send my data anywhere?
 

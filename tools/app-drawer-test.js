@@ -6,6 +6,43 @@ const assert = require('assert/strict');
 const read = name => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
 Math.clamp ??= (value, min, max) => Math.max(min, Math.min(max, value));
 const source = read('features/appDrawer.js');
+const {gridColumn, adjacentSlot} = new Function(`${read('lib/gridSlots.js').replace(/^export /gm, '')}
+return {gridColumn, adjacentSlot};`)();
+{
+    const {slotAtPoint} = new Function(`${read('lib/drawerReorder.js').replace(/^export /gm, '')}
+return {slotAtPoint};`)();
+    const {folderPreview, FOLDER_ICON_SIZE} = new Function(`${read('lib/folderPreview.js').replace(/^export /gm, '')}
+return {folderPreview, FOLDER_ICON_SIZE};`)();
+    const columns = 3, count = 5;
+    const entries = ['a', 'b', 'c', 'd', 'e'];
+    for (const rtl of [false, true]) {
+        const physicalColumns = entries.map((_id, index) => gridColumn(index, columns, rtl));
+        assert.deepEqual(physicalColumns, rtl ? [2, 1, 0, 2, 1] : [0, 1, 2, 0, 1]);
+        const cells = physicalColumns.map((column, index) => {
+            const row = Math.floor(index / columns);
+            return {x1: column * 100, y1: row * 100, x2: (column + 1) * 100, y2: (row + 1) * 100};
+        });
+        cells.forEach(({x1, y1}, index) => assert.equal(slotAtPoint(cells, x1 + 50, y1 + 50, 0, 0), index));
+        assert.equal(slotAtPoint(cells, rtl ? 50 : 250, 150, 0, 0), -1, 'empty last-row slot has no target');
+        assert.equal(adjacentSlot(1, count, columns, 1, 0, rtl), rtl ? 0 : 2, 'Right goes to the physical right');
+        assert.equal(adjacentSlot(1, count, columns, -1, 0, rtl), rtl ? 2 : 0, 'Left goes to the physical left');
+        const forward = rtl ? -1 : 1;
+        assert.equal(adjacentSlot(2, count, columns, forward, 0, rtl), -1, 'grouping stops at the row end');
+        assert.equal(adjacentSlot(2, count, columns, forward, 0, rtl, true), 3, 'rearrange can wrap to the next row');
+        assert.equal(adjacentSlot(1, count, columns, 0, 1, rtl), 4, 'Down preserves the column');
+        assert.equal(adjacentSlot(2, count, columns, 0, 1, rtl), 4, 'Down clamps to the short row');
+        assert.equal(adjacentSlot(4, count, columns, 0, -1, rtl), 1, 'Up preserves the column');
+    }
+    for (let count = 1; count <= 4; count++) {
+        const mirrored = folderPreview(count, true);
+        folderPreview(count).forEach(({x, y, size}, index) => {
+            assert(Math.abs(mirrored[index].x - (FOLDER_ICON_SIZE - x - size)) < 1e-9);
+            assert.equal(mirrored[index].y, y);
+            assert.equal(mirrored[index].size, size);
+        });
+    }
+    console.log('app drawer: mirrored grid columns, drop slots and adjacent navigation PASS');
+}
 {
     const stage = {x1: 0, y1: 0, x2: 1600, y2: 1000};
     const sheet = {x1: 760, y1: 840, x2: 1030, y2: 990};
@@ -91,10 +128,10 @@ const source = read('features/appDrawer.js');
         source_remove(id) { idles.delete(id); }, get_monotonic_time: () => 0, SOURCE_REMOVE: false, SOURCE_CONTINUE: true};
     let providers = [];
     const layoutSource = read('lib/drawerLayout.js').replace(/^export /gm, '');
-    const clutter = {KEY_Right: 'Right', TextDirection: {RTL: 'rtl'}};
+    const clutter = {KEY_Left: 'Left', KEY_Right: 'Right', KEY_Up: 'Up', KEY_Down: 'Down', TextDirection: {RTL: 'rtl'}};
     const RefreshDrawer = new Function('GLib', 'global', 'Clutter', 'compareApps', 'ROW_HEIGHT', 'loadRemoteSearchProviders', 'SETTINGS_ID',
-        `${layoutSource}\nreturn class {${methods.join('\n')}};`)(glib, {stage: {}}, clutter,
-        (a, b) => a.get_name().localeCompare(b.get_name()), 108, () => providers);
+        'gridColumn', 'adjacentSlot', `${layoutSource}\nreturn class {${methods.join('\n')}};`)(glib, {stage: {}}, clutter,
+        (a, b) => a.get_name().localeCompare(b.get_name()), 108, () => providers, undefined, gridColumn, adjacentSlot);
     const app = (id, name, iconName) => {
         const icon = {name: iconName, equal(other) { return this.name === other.name; }};
         return {get_id: () => id, get_name: () => name, get_icon: () => icon, should_show: () => true};
@@ -126,7 +163,7 @@ const source = read('features/appDrawer.js');
         _appSystem: system, _parentalControls: {initialized: true, shouldShowApp: () => true},
         _themeContext: {scale_factor: 1}, _columns: 6,
         _providerResults: new Map(), _panelKeywords: new Map(), _indexApps() {},
-        _grid: {layout_manager: {attach() {}, get_child_meta: () => ({set_property() {}})}},
+        _grid: {get_text_direction: () => 'ltr', layout_manager: {attach() {}, get_child_meta: () => ({set_property() {}})}},
         _cellWidth: () => 96, _queueLayout() {}, _syncRecentRow() {}, _syncOpenFolder() {},
         _createAppButton(info) {
             const label = {text: info.get_name()};
@@ -486,7 +523,8 @@ stage.grab = () => ({connectObject() {}, disconnectObject() {}, is_revoked: () =
 const eventTypes = {MOTION: 1, BUTTON_RELEASE: 2, KEY_PRESS: 3, BUTTON_PRESS: 4, TOUCH_BEGIN: 5, SCROLL: 6,
     TOUCH_END: 7, TOUCH_CANCEL: 8};
 const cl = {Timeline, EventType: eventTypes, ModifierType: {BUTTON1_MASK: 1}, BUTTON_PRIMARY: 1,
-    KEY_Escape: 27, EVENT_STOP: true, EVENT_PROPAGATE: false};
+    KEY_Escape: 27, KEY_Left: 'Left', KEY_Right: 'Right', KEY_Up: 'Up', KEY_Down: 'Down',
+    TextDirection: {RTL: 1}, EVENT_STOP: true, EVENT_PROPAGATE: false};
 const grabs = [];
 const main = {uiGroup, sessionMode: {currentMode: 'user', disconnectObject}, overview: {hide() {}, disconnectObject},
     layoutManager: {primaryIndex: 0, findIndexForActor: () => 0, disconnectObject},
@@ -540,6 +578,35 @@ const Drawer = new Function('St', 'Clutter', 'Meta', 'GLib', 'global', 'Main', '
     ms => ms * settings.slow_down_factor, cubicBezier, tokens.STANDARD, tokens.EMPHASIZED_ACCELERATE,
     (timeline, ...curve) => { timeline.curve = curve; }, [0.05, 0.7, 0.1, 1], shell, topBarActor, () => {}, () => {},
     BoxPointer, {Button: PanelMenuButton}, gobject, () => {});
+{
+    const button = slot => ({slot, grab_key_focus() { stage.key_focus = this; }});
+    // A pending incremental build can leave a hole in the saved slots.
+    const grid = [0, 1, 2, 4, 5].map(button);
+    const recent = [button(0), button(1)];
+    for (const rtl of [false, true]) {
+        const drawer = Object.assign(new Drawer(), {
+            isOpen: true, _columns: 3, _terms: [], _gridButtons: grid, _recentButtons: recent,
+            _entry: {contains: () => false}, _clearIcon: {visible: false}, _recentSection: {visible: true},
+            _grid: {get_text_direction: () => Number(rtl)},
+        });
+        const forward = rtl ? cl.KEY_Left : cl.KEY_Right;
+        const backward = rtl ? cl.KEY_Right : cl.KEY_Left;
+        const move = (from, key, to, description) => {
+            from.grab_key_focus();
+            const event = {type: () => eventTypes.KEY_PRESS, get_key_symbol: () => key, get_state: () => 0};
+            assert.equal(drawer._capturedEvent(event), cl.EVENT_STOP);
+            assert.equal(stage.key_focus, to, description);
+        };
+        move(grid[0], forward, grid[1], 'focus moves to the physical neighbor');
+        move(grid[2], forward, grid[3], 'focus wraps forward at a row end');
+        move(grid[3], backward, grid[2], 'focus wraps backward at a row start');
+        move(recent[1], forward, grid[0], 'focus wraps from recent apps into the grid');
+        move(grid[0], backward, recent[1], 'focus wraps from the grid back to recent apps');
+        move(grid[3], forward, grid[4], 'focus advances through the compact button list during a rebuild');
+    }
+    stage.key_focus = null;
+    console.log('app drawer: horizontal focus wraps in LTR and RTL PASS');
+}
 const paint = () => { for (const call of [...paints.values()]) call(); };
 const redraw = () => { for (const [id, call] of [...laters]) { laters.delete(id); call(); } };
 function drawer(progress = 1) {

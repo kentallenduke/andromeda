@@ -7,6 +7,7 @@ const {taskbarEdge, barRestingRect, bottomDrawerX, sideDrawerGeometry} = new Fun
     fs.readFileSync(path.join(__dirname, '..', 'lib/taskbarGeometry.js'), 'utf8').replace(/^export /gm, '') +
     '\nreturn {taskbarEdge, barRestingRect, bottomDrawerX, sideDrawerGeometry};')();
 const source = fs.readFileSync(path.join(__dirname, '..', 'features/appDrawer.js'), 'utf8');
+const gridSlots = fs.readFileSync(path.join(__dirname, '..', 'lib/gridSlots.js'), 'utf8').replace(/^export /gm, '');
 const stylesheet = fs.readFileSync(path.join(__dirname, '..', 'stylesheet.css'), 'utf8');
 assert.match(stylesheet, /\.andromeda-drawer-app\s*\{[^}]*min-height:\s*108px/);
 Math.clamp ??= (value, low, high) => Math.min(high, Math.max(low, value));
@@ -22,6 +23,7 @@ class Margin {
     }
 }
 const geometry = new Function('Main', 'global', 'Clutter', 'taskbarEdge', 'bottomDrawerX', 'sideDrawerGeometry', 'entryId', `
+    ${gridSlots}
     ${source.match(/const CELL_SIZE =[^]*?const SCROLL_FADE_HEIGHT =[^;]+;/)[0]}
     return {${methods.join(',\n')}};`)(main, shell, {Margin, TextDirection: {RTL: 1}}, taskbarEdge, bottomDrawerX, sideDrawerGeometry,
     entry => entry.app);
@@ -39,7 +41,7 @@ const drawer = {...geometry, _columns: 6, _monitorIndex: 0, _openProgress: 1, _l
     _entry: actor(), _searchBox: actor(), _searchGap: actor(), _scroll: scrollView, _body: actor(),
     _panel: {...actor(), get_text_direction: () => Number(rtl)},
     _handleBand: actor(), _handle: actor(), _scrim: actor(), _actor: actor(), _sheetClip: actor(), _sheetMotion: actor(),
-    _grid: {layout_manager: {get_child_meta: (_grid, button) => button.meta}},
+    _grid: {get_text_direction: () => Number(rtl), layout_manager: {get_child_meta: (_grid, button) => button.meta}},
     _fastScroller: {configure(...args) { this.config = args; }},
     _taskbar: {getBarRect: () => bar, getBarActor: () => launcherBar, getSideRowStart: () => null},
     _settings: {get_string: () => edge, get_boolean: () => centered},
@@ -91,6 +93,8 @@ for (rtl of [false, true]) {
     drawer._position();
     assert.equal(drawer._panel.x, rtl ? 1880 : 8);
     assert.equal(drawer._panel.y, area.y + 8);
+    for (const [i, button] of [...appButtons.values()].entries())
+        assert.equal(button.meta.left_attach, rtl ? 5 - i % 6 : i % 6);
 }
 // Use the launcher bar's actual direction and alignment during a bar rebuild.
 rtl = false;

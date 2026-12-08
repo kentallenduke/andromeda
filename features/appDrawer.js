@@ -44,6 +44,7 @@ import {MAX_FOLDER_APPS, MAX_FOLDER_NAME, UNNAMED_FOLDER, addToFolder, canPersis
     entryId, isSorted, knownRecent, move, moveFolderApp, parseLayout, pushRecent, reconcile, removeFromFolder, renamedApps, resortAfterRename,
     renameFolder, serializeLayout, sortByName} from '../lib/drawerLayout.js';
 import {cascadeDuration, edgeScrollDirection, iconCenterAtPoint, slotAtPoint} from '../lib/drawerReorder.js';
+import {adjacentSlot, gridColumn} from '../lib/gridSlots.js';
 import {ItemSwitch} from '../lib/itemSwitch.js';
 import {RevealBounds, RoundedClip} from '../lib/roundedClip.js';
 import {SEARCH_ENGINES, WebSuggestions} from '../lib/webSuggestions.js';
@@ -821,6 +822,10 @@ export class AppDrawerFeature {
         this._recentSection.hide();
         this._recentRow = new St.Widget({layout_manager: new Clutter.GridLayout(),
             accessible_name: 'Recent apps'});
+        if (this._grid.get_text_direction() === Clutter.TextDirection.RTL) {
+            // GridLayout packs its occupied columns together even when a row is short.
+            this._grid.x_align = this._recentRow.x_align = Clutter.ActorAlign.START;
+        }
         this._recentRow.add_accessible_state(Atk.StateType.HORIZONTAL);
         this._recentDivider = new St.Widget({style_class: 'andromeda-drawer-recent-divider'});
         this._recentSection.add_child(this._recentRow);
@@ -1202,21 +1207,23 @@ export class AppDrawerFeature {
         if (!this._dragSource?.recent) {
             const layout = this._recentRow.layout_manager;
             const scale = this._themeContext.scale_factor;
+            const rtl = this._recentRow.get_text_direction() === Clutter.TextDirection.RTL;
             const buttons = new Map(this._recentButtons.map(button => [button.app.get_id(), button]));
             this._recentButtons = rowIds.map((id, index) => {
+                const column = gridColumn(index, rowIds.length, rtl);
                 const app = this._appsById.get(id);
                 const button = buttons.get(id);
                 if (!button) {
                     const created = this._createAppButton(app, scale, true);
-                    layout.attach(created, index, 0, 1, 1);
+                    layout.attach(created, column, 0, 1, 1);
                     return created;
                 }
                 buttons.delete(id);
                 this._syncAppButton(button, app);
                 button.width = this._cellWidth(scale);
                 const meta = layout.get_child_meta(this._recentRow, button);
-                if (meta.left_attach !== index)
-                    meta.set_property('left-attach', index);
+                if (meta.left_attach !== column)
+                    meta.set_property('left-attach', column);
                 return button;
             });
             for (const button of buttons.values())
@@ -1332,7 +1339,8 @@ export class AppDrawerFeature {
         const button = entry.folder ? this._createFolderButton(entry, scale) :
             this._createAppButton(this._appsById.get(entry.app), scale);
         (entry.folder ? this._folderButtons : this._appButtons).set(entryId(entry), button);
-        this._grid.layout_manager.attach(button, index % this._columns, Math.floor(index / this._columns), 1, 1);
+        const rtl = this._grid.get_text_direction() === Clutter.TextDirection.RTL;
+        this._grid.layout_manager.attach(button, gridColumn(index, this._columns, rtl), Math.floor(index / this._columns), 1, 1);
         if (entry.app && this._pendingFolderDissolve === entry.app) {
             this._pendingFolderDissolve = null;
             if (this.isOpen)
@@ -1438,8 +1446,9 @@ export class AppDrawerFeature {
 
     _updateFolderPreview(plate, apps) {
         const scale = this._themeContext.scale_factor;
+        const rtl = plate.get_text_direction() === Clutter.TextDirection.RTL;
         plate.destroy_all_children();
-        folderPreview(apps.length).forEach(({size, x, y}, i) => {
+        folderPreview(apps.length, rtl).forEach(({size, x, y}, i) => {
             const mini = new IconPlate(this._appsById.get(apps[i]), size, {themable: true});
             mini.set_position(Math.round(x * scale), Math.round(y * scale));
             plate.add_child(mini);
@@ -1478,7 +1487,8 @@ export class AppDrawerFeature {
     _animateFolderDissolve(button) {
         if (!St.Settings.get().enable_animations)
             return;
-        const {x, size} = folderPreview(2)[0];
+        const rtl = button.get_text_direction() === Clutter.TextDirection.RTL;
+        const {x, size} = folderPreview(2, rtl)[0];
         const plate = button._iconPlate;
         const scale = this._themeContext.scale_factor;
         const background = this._folderBackground();
@@ -1631,11 +1641,12 @@ export class AppDrawerFeature {
         const scale = this._themeContext.scale_factor;
         const columns = Math.min(FOLDER_COLUMNS, folder.apps.length);
         const layout = view.grid.layout_manager;
+        const rtl = view.grid.get_text_direction() === Clutter.TextDirection.RTL;
         const existing = new Map(view.buttons.map(button => [button.app.get_id(), button]));
         view.columns = columns;
         view.buttons = folder.apps.map((id, index) => {
             const app = this._appsById.get(id);
-            const column = index % columns, row = Math.floor(index / columns);
+            const column = gridColumn(index, columns, rtl), row = Math.floor(index / columns);
             let button = existing.get(id);
             if (button) {
                 existing.delete(id);
@@ -1786,7 +1797,8 @@ export class AppDrawerFeature {
 
     _attachGridButton(button, index) {
         const meta = this._grid.layout_manager.get_child_meta(this._grid, button);
-        const column = index % this._columns;
+        const rtl = this._grid.get_text_direction() === Clutter.TextDirection.RTL;
+        const column = gridColumn(index, this._columns, rtl);
         const row = Math.floor(index / this._columns);
         if (meta.left_attach !== column)
             meta.set_property('left-attach', column);
@@ -1857,9 +1869,10 @@ export class AppDrawerFeature {
             columns: view?.columns ?? this._columns, geometryId: 0, dwellId: 0,
             x: null, y: null, scrollClock: null, scrollUpdateId: 0, moved: new Map(), folderTarget: null, target: null};
         if (folderId && !view) {
-            const column = from % drag.columns;
+            const rtl = drag.grid.get_text_direction() === Clutter.TextDirection.RTL;
+            const column = gridColumn(from, drag.columns, rtl);
             const appendSlot = drag.appendSlot = new St.Widget({reactive: true});
-            if (column === 0) {
+            if (from % drag.columns === 0) {
                 const last = this._gridButtons.at(-1)?.allocation;
                 appendSlot.height = last && last.y2 > last.y1 ? Math.round(last.y2 - last.y1) :
                     ROW_HEIGHT * this._themeContext.scale_factor;
@@ -4329,15 +4342,10 @@ export class AppDrawerFeature {
     }
 
     _adjacentSlot(from, key, count, columns, grid, wrap = false) {
-        if (key === Clutter.KEY_Up || key === Clutter.KEY_Down) {
-            const row = Math.floor(from / columns) + (key === Clutter.KEY_Up ? -1 : 1);
-            if (row < 0 || row * columns >= count)
-                return -1;
-            return Math.min(row * columns + from % columns, count - 1);
-        }
+        const dx = key === Clutter.KEY_Left ? -1 : key === Clutter.KEY_Right ? 1 : 0;
+        const dy = key === Clutter.KEY_Up ? -1 : key === Clutter.KEY_Down ? 1 : 0;
         const rtl = grid.get_text_direction() === Clutter.TextDirection.RTL;
-        const to = from + ((key === Clutter.KEY_Right) !== rtl ? 1 : -1);
-        return to >= 0 && to < count && (wrap || Math.floor(to / columns) === Math.floor(from / columns)) ? to : -1;
+        return adjacentSlot(from, count, columns, dx, dy, rtl, wrap);
     }
 
     _syncKeyboardLayout() {

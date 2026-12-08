@@ -1213,6 +1213,7 @@ function pillMarquee() {
         get_preferred_height() { return this.vfunc_get_preferred_height(); }
         set_allocation(box) { this.allocation = box; }
         allocate(box) { this.vfunc_allocate(box); }
+        queue_relayout() {}
     }
     class BoxLayout extends Widget {
         get_children() { return [this.icon, this.title]; }
@@ -1242,8 +1243,9 @@ function pillMarquee() {
         for (const direction of [Clutter.TextDirection.LTR, Clutter.TextDirection.RTL]) {
             const label = new Actor({get_preferred_width: () => [0, 180 * scale],
                 get_preferred_height: () => [32 * scale, 32 * scale]});
+            const fade = {setGeometry(_width, _height, rtl) { this.rtl = rtl; }};
             const title = new LabelMarquee({direction, label, _copy: new Actor(), _repeatOnHover: true,
-                _themeContext: St.ThemeContext.get_for_stage(), _fadeWidth: 12, _fade: {setGeometry() {}},
+                _themeContext: St.ThemeContext.get_for_stage(), _fadeWidth: 12, _fade: fade,
                 mapped: true, _presented: true});
             const icon = new Actor({get_preferred_width: () => [18 * scale, 18 * scale]});
             const pill = new MediaPillBox({direction, title, icon,
@@ -1265,6 +1267,17 @@ function pillMarquee() {
             redraw();
             assert(title._timeline === timeline && timeline.running && label.translation_x === translation,
                 'relayout at the same box must preserve the running hover timeline and scroll position');
+            const titleRtl = direction === Clutter.TextDirection.LTR;
+            title.setText(titleRtl ? 'כותרת ארוכה' : 'A long English title', titleRtl);
+            pill.allocate(allocation);
+            redraw();
+            assert.equal(label.box.x1, titleRtl ? title.allocation.get_width() - 180 * scale : 0,
+                'the unscrolled title shows the start of the track name');
+            assert.equal(fade.rtl, titleRtl, 'the fade follows the track direction');
+            assert(!timeline.running && title._timeline.running, 'a direction change restarts the hover scroll');
+            title._timeline.progress = 0.25;
+            title._timeline.signals['new-frame'](title._timeline);
+            assert.equal(Math.sign(label.translation_x), titleRtl ? 1 : -1, 'the track direction sets the scroll direction');
         }
     }
 }

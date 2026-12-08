@@ -30,6 +30,7 @@ import {mergePeripherals, peripheralBatteryText, peripheralIcon, upowerPeriphera
 import {coverRangeCrop, imageByteLimit, orientationSwapsAxes, sampleDimensions} from '../lib/widgets/imageSizing.js';
 import {writeArtFixture, writeMediaArtFixtures} from './probe/probe-ext/mediaArtFixture.js';
 import {singleLineText} from '../lib/widgets/text.js';
+import {syncTextAlignment} from '../lib/textDirection.js';
 const {motionTime} = globalThis;
 const noteStores = Gio.File.new_for_path(GLib.dir_make_tmp('andromeda-widget-note-stores-XXXXXX'));
 const registryStub = {definitions: [], users: [], connectObject(name, callback, owner) { this.users.push({name, callback, owner}); },
@@ -340,6 +341,8 @@ class Actor {
     set_style(style) { this.style = style; }
     add_style_class_name() {}
     get_parent() { return this.parent ?? null; }
+    get_text_direction() { return this.text_direction ?? 0; }
+    set_text_direction(direction) { this.text_direction = direction; }
     has_style_class_name(name) { return String(this.style_class ?? '').split(/\s+/).includes(name); }
     remove_style_class_name() {}
     add_style_pseudo_class() {}
@@ -583,7 +586,7 @@ const pickerModule = new Function('registryStub', 'Gio', 'St', 'Clutter', 'GLib'
         ThemeContext: {get_for_stage: () => theme}, Settings: {get: () => widgetSettings}},
     {FixedLayout: Layout, BinLayout: Layout, FlowLayout: Layout, BindConstraint: Layout, BindCoordinate: {SIZE: 0},
         LongPressGesture: class extends Actor { get_point_event() { return this.event; } }, EventPhase: {CAPTURE: 1}, BUTTON_PRIMARY: 1,
-        Orientation: {HORIZONTAL: 0, VERTICAL: 1}, ActorAlign: {CENTER: 0, END: 1},
+        Orientation: {HORIZONTAL: 0, VERTICAL: 1}, ActorAlign: {CENTER: 0, END: 1, START: 2, FILL: 3}, TextDirection: {RTL: 1},
         AnimationMode: {EASE_OUT_CUBIC: 0}},
     {idle_add(_priority, callback) { idles.set(++nextIdle, callback); return nextIdle; },
         source_remove(id) { idles.delete(id); }},
@@ -2738,12 +2741,12 @@ assert(!pendingRoot.enumerate && pendingRoot.disposed, 'late initialization cann
     const method = lockCode.slice(lockCode.indexOf('    _buildRow(row, state) {'), lockCode.indexOf('    _layoutRow(state, expanded) {'));
     class LockActor extends Actor { get_children() { return this.children; } }
     const buildRow = new Function('St', 'Clutter', 'Pango', 'GObject', 'stable', 'stableTree', 'NotificationTitleLayout',
-        'notificationPill', 'syncNotificationPill', 'reserveNotificationPill',
+        'notificationPill', 'syncNotificationPill', 'reserveNotificationPill', 'syncTextAlignment',
         `return ({${method}})._buildRow;`)(
         {Widget: LockActor, BoxLayout: LockActor, Label: LockActor, Icon: LockActor, Button, Bin: LockActor, PolicyType: {AUTOMATIC: 1}},
-        {Orientation: {VERTICAL: 1}, ActorAlign: {START: 0, END: 1, CENTER: 2}, BinLayout: class {}}, Pango,
+        {Orientation: {VERTICAL: 1}, ActorAlign: {START: 0, END: 1, CENTER: 2}, BinLayout: class {}, TextDirection: {LTR: 0, RTL: 1}}, Pango,
         {BindingFlags: {SYNC_CREATE: 1}}, actor => actor, () => {}, class {},
-        () => ({box: new Actor(), chevron: new Actor(), count: new Actor()}), () => {}, () => {});
+        () => ({box: new Actor(), chevron: new Actor(), count: new Actor()}), () => {}, () => {}, syncTextAlignment);
     alarm = new Alarm({config: {alarm: {hour: 22, enabled: true}}, saveConfig: save});
     now = alarm.state.deadline; fire(alarm._deadline);
     const notification = notices.at(-1), source = notification.source;
@@ -3772,7 +3775,7 @@ for (const file of root.resolve_relative_path('icons/weather').enumerate_childre
         ThemeContext: {get_for_stage: () => ({scale_factor: scale})}, Settings: {get: () => ({enable_animations: true})},
         TextureCache: {get_default: () => ({load_file_async() { throw new Error('Widget images must not use the singleton texture cache'); },
             load_gicon() { throw new Error('Contacts must use circular avatar actors'); }})}};
-    const clutter = {Orientation: {VERTICAL: 1}, ActorAlign: {CENTER: 0, FILL: 1}, BinLayout: class {},
+    const clutter = {Orientation: {VERTICAL: 1}, ActorAlign: {CENTER: 0, FILL: 1}, TextDirection: {RTL: 1}, BinLayout: class {},
         ActorBox: class {constructor(props) {Object.assign(this, props);}}, AnimationMode: {EASE_IN_OUT_QUAD: 0}};
     const gobject = {registerClass: klass => klass}, atk = {StateType: {HORIZONTAL: 0}};
     const shell = {panel: {statusArea: {}}, layoutManager: {primaryMonitor: {x: 0, y: 0, width: 2560, height: 1600},
@@ -5324,7 +5327,7 @@ output.write_all(pixels, null);`, null, false, Gio.FileCreateFlags.NONE, null);
     const st = {Widget: ResizeActor, DrawingArea: ResizeActor, BoxLayout: ResizeActor, Label: ResizeActor,
         Icon: ResizeActor, Button: ResizeActor, Entry: ResizeActor, ScrollView: ResizeActor,
         PolicyType: {NEVER: 0, AUTOMATIC: 1}, ThemeContext: {get_for_stage: () => ({scale_factor: scale})}};
-    const bindings = {St: st, Clutter: {ActorBox: Box, BinLayout: class {}, ActorAlign: {CENTER: 0}, Orientation: {VERTICAL: 1}},
+    const bindings = {St: st, Clutter: {ActorBox: Box, BinLayout: class {}, ActorAlign: {CENTER: 0}, Orientation: {VERTICAL: 1}, TextDirection: {RTL: 1}},
         Atk: {StateType: {HORIZONTAL: 0}}, GObject: {registerClass: klass => klass}, GLib, Gio, Pango,
         global: {stage: {}}, ModalDialog: {ModalDialog: ResizeActor}, RevealBounds: Bounds, RoundedBoxClip: Clip,
         timeFormat: () => '%H:%M', filesSource};
@@ -6077,7 +6080,7 @@ output.write_all(pixels, null);`, null, false, Gio.FileCreateFlags.NONE, null);
         ThemeContext: {get_for_stage: () => ({scale_factor: scale})}, Settings: {get: () => new Signals()}};
     const roles = [], painted = [];
     const scope = {St: st, GObject: {registerClass: klass => klass}, Gio, GioUnix, GLib, Pango, Atk: {StateType: {HORIZONTAL: 0}},
-        Clutter: {ActorBox: Box, Orientation: {VERTICAL: 1}, ActorAlign: {START: 0, CENTER: 1, FILL: 2}, BinLayout: class {}},
+        Clutter: {ActorBox: Box, Orientation: {VERTICAL: 1}, ActorAlign: {START: 0, CENTER: 1, FILL: 2}, TextDirection: {RTL: 1}, BinLayout: class {}},
         Main: {sessionMode: new Signals(), getStyleVariant: () => 'light', layoutManager: {primaryMonitor: {height: 1600}}},
         global: {stage: new QAActor()}, ModalDialog: {ModalDialog: Dialog}, Shell: {util_get_week_start: () => 0},
         RoundedBoxClip: Clip, RevealBounds: class {}, localFolder, specialFolder: name => `/tmp/${name}`,

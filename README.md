@@ -189,7 +189,7 @@ You can also install widgets from a file or folder, or make your own from JSON, 
 | **GNOME Shell** | 51. Version 50 loads, but it's untested and some things may not work. |
 | **Login manager** | GDM. Andromeda turns itself off under another login manager. |
 | **Distribution** | Fedora 45 is what it's tested on. Others may work, and setup tells you what isn't available. |
-| **Language** | Tested only in English (US). Right-to-left languages such as Arabic, Hebrew and Persian mostly work, with a few spots still left-to-right. See the [FAQ](FAQ.md#does-it-work-in-my-language). |
+| **Language** | Tested in English (US). Andromeda's own text is English only. Right-to-left languages such as Arabic, Hebrew and Persian are supported and mirror the layout. See the [FAQ](FAQ.md#does-it-work-in-my-language). |
 | **Runtime packages** | `gjs`, `gtk4`, `libadwaita`, `python3`, `polkit`, `dconf`, and `webkitgtk6.0` for Glint's fallback window |
 | **To build** | `meson` 1.3 or later, `glib2-devel`, `python3`, `gjs`, `cargo`, `rust`, `gcc`, `python3-cairo`, `python3-gobject`, `librsvg2`, `python3-numpy`, `python3-pillow` |
 

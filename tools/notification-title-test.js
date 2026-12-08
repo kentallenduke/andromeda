@@ -3,6 +3,7 @@ import Gio from 'gi://Gio';
 import Pango from 'gi://Pango';
 import PangoCairo from 'gi://PangoCairo';
 import {cubicBezierEase} from '../lib/squiggle.js';
+import {syncTextAlignment, textAlignmentClass} from '../lib/textDirection.js';
 
 let checks = 0;
 const assert = (condition, message) => {
@@ -10,6 +11,23 @@ const assert = (condition, message) => {
         throw new Error(message);
     checks++;
 };
+for (const rtl of [false, true]) {
+    for (const [text, direction] of [['English שלום', 'left'], ['123 שלום English', 'right'],
+        ['😀 العربية English', 'right'], ['(12) English שלום', 'left'], ['123 😀', rtl ? 'right' : 'left'],
+        ['', rtl ? 'right' : 'left']]) {
+        assert(textAlignmentClass(text, rtl) === `andromeda-text-align-${direction}`,
+            `${JSON.stringify(text)} follows the first strong character or falls back to the session`);
+    }
+}
+const alignmentClasses = new Set(['message-body']);
+const directionLabel = {text: 'English', has_style_class_name: name => alignmentClasses.has(name),
+    add_style_class_name: name => alignmentClasses.add(name), remove_style_class_name: name => alignmentClasses.delete(name)};
+syncTextAlignment(directionLabel, true);
+assert(alignmentClasses.has('andromeda-text-align-left'), 'English overrides the RTL session');
+directionLabel.text = 'עברית';
+syncTextAlignment(directionLabel, true);
+assert(alignmentClasses.has('andromeda-text-align-right') && !alignmentClasses.has('andromeda-text-align-left') &&
+    alignmentClasses.has('message-body'), 'updating text replaces the previous alignment class');
 class Box {
     constructor(x1, x2) { Object.assign(this, {x1, x2, y1: 7, y2: 23}); }
     copy() { return Object.assign(new Box(), this); }
@@ -101,6 +119,21 @@ for (const scale of [1, 5 / 3, 2]) {
 }
 assert(ellipsized > 0, 'real Pango fixtures reproduce unused space after the ellipsis');
 
+for (const rtl of [false, true]) {
+    const label = width => ({visible: true, get_preferred_width: () => [1, width],
+        clutter_text: {get_layout: () => ({is_ellipsized: () => false})},
+        allocate(box) { this.allocation = box; }});
+    const title = label(80), meta = label(40);
+    const container = {get_children: () => [title, meta], get_text_direction: () => rtl ? 0 : 1};
+    const manager = new TitleLayout(() => 1, () => rtl);
+    manager.vfunc_allocate(container, new ActorBox({x1: 4, x2: 204, y1: 7, y2: 34}));
+    assert(rtl ? title.allocation.x2 === 204 && title.allocation.x1 === meta.allocation.x2
+        : title.allocation.x1 === 4 && title.allocation.x2 === meta.allocation.x1,
+    'inline metadata follows the title when it reads opposite to the container');
+    assert(title.allocation.get_width() === 80 && meta.allocation.get_width() === 40,
+        'mirroring mixed-direction labels preserves BoxLayout widths');
+}
+
 largeText = true;
 for (const rtl of [false, true]) {
     const label = width => ({
@@ -167,9 +200,10 @@ for (const [themeScale, scale] of [[1, 1], [1, 5 / 3], [2, 2]]) {
             };
             const short = makeLabel(rtl ? 'صورة' : 'Photo', 14);
             const long = makeLabel(rtl ? 'وصل إشعار جديد من التطبيق على هاتفك' : 'A new notification arrived from the app on your phone', 14);
-            const separator = rtl ? '\u200f· ' : ' · ';
+            const separator = rtl ? '\u200f· ' : '\u200e · ';
+            const dotIndex = rtl ? 3 : 4;
             const padding = rtl ? 3 * themeScale : 0;
-            const metaText = `${separator}${rtl ? 'تطبيق · الآن' : 'Calendar · now'}`;
+            const metaText = `${separator}${rtl ? 'تطبيق · الآن' : 'יומן · now'}`;
             const meta = makeLabel(metaText, 12, padding);
             const assertDropped = (label, width, x) => {
                 const {allocation, clip} = label;
@@ -184,10 +218,10 @@ for (const [themeScale, scale] of [[1, 1], [1, 5 / 3], [2, 2]]) {
                 const layout = label.measure(allocation.get_width() - padding);
                 layout.set_ellipsize(Pango.EllipsizeMode.END);
                 const prefixRtl = layout.get_direction(0) === Pango.Direction.RTL;
-                const dot = layout.index_to_pos(rtl ? 3 : 1);
+                const dot = layout.index_to_pos(dotIndex);
                 const dotEdge = allocation.x1 + (dot.x + dot.width) / units;
                 assert(prefixRtl ? dotEdge >= right : dotEdge <= left, 'the joining dot is outside the clip');
-                const space = layout.index_to_pos(rtl ? 5 : 3);
+                const space = layout.index_to_pos(dotIndex + 2);
                 const [, logical] = layout.get_extents();
                 const start = prefixRtl === rtl ? space.x + space.width : rtl ? logical.x + logical.width : logical.x;
                 assert(Math.abs(allocation.x1 + start / units - edge) < 1,
@@ -204,6 +238,13 @@ for (const [themeScale, scale] of [[1, 1], [1, 5 / 3], [2, 2]]) {
             const shortWidth = short.get_preferred_width(-1)[1] + metaWidth;
             const oneLine = manager.vfunc_get_preferred_height(container, shortWidth)[1];
             allocate(shortWidth, oneLine);
+            if (!rtl) {
+                const layout = meta.measure(metaWidth);
+                const space = layout.index_to_pos(dotIndex - 1);
+                const dot = layout.index_to_pos(dotIndex);
+                assert(meta.allocation.x1 === short.allocation.x2 && dot.x === space.width && dot.width > 0,
+                    'the separator stays next to the English title when the source name is Hebrew');
+            }
             const collapsed = JSON.stringify([short.allocation, meta.allocation]);
             short.clutter_text.line_wrap = true;
             expansion = 1;

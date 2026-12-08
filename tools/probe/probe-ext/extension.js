@@ -6585,6 +6585,19 @@ async function widgets(ext, check) {
             const expected = available.filter(widget => app === 'Featured'
                 ? ['clock-analog', 'battery', 'calendar', 'weather', 'note', 'up-next'].includes(widget.kind) : widget.app === app);
             await paintFrame();
+            const rtl = picker.grid.get_text_direction() === Clutter.TextDirection.RTL;
+            // Screenshots rebuilds its tiles from an idle after the first allocation.
+            // Compare edges from completed allocations, even during a queued relayout.
+            const start = actor => {
+                const bounds = allocatedBounds(actor);
+                return rtl ? -bounds.right : bounds.x;
+            };
+            const gridStart = start(picker.grid);
+            const rows = picker._previewRows.map(row => ({inset: start(row) - gridStart,
+                edges: row.get_children().map(preview => start(preview) - start(row))}));
+            check(`widgets: ${app} previews fill rows from the reading start`, rows.length > 0 &&
+                rows.every(({inset, edges}) => Math.abs(inset) <= 1 && Math.abs(edges[0]) <= 1 &&
+                    edges.every((edge, index) => !index || edge > edges[index - 1])), rows);
             for (const preview of picker.previews.values()) {
                 const frame = preview.viewport.allocation, details = preview.details.allocation;
                 const add = preview.addButton.allocation;
@@ -6594,6 +6607,17 @@ async function widgets(ext, check) {
             check(`widgets: ${app} builds its live previews`, picker.selectedApp === app &&
                 [...picker.previews.keys()].join() === expected.map(widget => widget.kind).join() &&
                 expected.every(widget => picker.previews.get(widget.kind)?.definition === widget), [...picker.previews.keys()]);
+            if (app === 'Featured') {
+                const upNext = picker.previews.get('up-next')?.viewport.first_child;
+                const alignment = rtl ? Pango.Alignment.RIGHT : Pango.Alignment.LEFT;
+                const pills = upNext ? [upNext._taskButton, ...upNext._fileButtons.filter(button => button.visible)] : [];
+                check('widgets: Up next rows align with the session and keep the icon on the left', pills.length > 1 &&
+                    pills.every(button => labelHasAlignment(button._rowTitle, alignment) &&
+                        readingStartX(button._circleIcon, false) < readingStartX(button._rowTitle, false)));
+                const eventAlignment = rtl ? Pango.Alignment.RIGHT : Pango.Alignment.CENTER;
+                check('widgets: Up next event follows the session',
+                    labelHasAlignment(upNext?._eventTitle, eventAlignment) && labelHasAlignment(upNext?._eventTime, eventAlignment));
+            }
         }
         await pickerDrag(picker);
         picker = await browse();
@@ -6604,6 +6628,17 @@ async function widgets(ext, check) {
         // Eight since the Alarm widget (32 Rev 19: "after Timer in the Clock group").
         check('widgets: Clock builds eight live previews', picker.previews.size === 8 &&
             picker.previews.has('clock-alarm'), [...picker.previews.keys()]);
+        const [first, second] = picker.previews.values();
+        if (first && second) {
+            const rtl = picker.grid.get_text_direction() === Clutter.TextDirection.RTL;
+            const horizontal = picker._columns > 1;
+            first.grab_key_focus();
+            await tapBouncerKey(horizontal ? (rtl ? Clutter.KEY_Left : Clutter.KEY_Right) : Clutter.KEY_Down);
+            check('widgets: arrow focuses the next displayed preview', await poll(() => global.stage.key_focus === second));
+            await tapBouncerKey(horizontal ? (rtl ? Clutter.KEY_Right : Clutter.KEY_Left) : Clutter.KEY_Up);
+            check('widgets: opposite arrow returns to the first preview', await poll(() => global.stage.key_focus === first));
+            picker.entry.grab_key_focus();
+        }
         if (mode === 'shots')
             await shot('widgets-picker', picker.card, 0);
         const analog = picker.previews.get('clock-analog');
@@ -11525,6 +11560,7 @@ async function popupResizeSamples(name, feature, box, change, report, minInterme
     // so the baseline isn't a pinned, clipped mid-animation box.
     for (let i = 0; i < 40 && (feature._popupMotion.running || feature._popupMotion._laterId); i++)
         await wait(50);
+    await prepareTimedWindow();
     const list = feature._list;
     const adjustment = list._scrollView.vadjustment;
     const heights = [box.allocation.get_height()];
@@ -11551,10 +11587,11 @@ async function popupResizeSamples(name, feature, box, change, report, minInterme
     try {
         change();
         await wait(Math.max(600, adjustAnimationTime(motionTime(500))));
+        await poll(() => !feature._popupMotion.running && !feature._popupMotion._laterId &&
+            box.has_allocation(), Math.max(2000, adjustAnimationTime(motionTime(1200))));
     } finally {
         global.stage.disconnect(paintId);
     }
-    await wait(Math.max(100, adjustAnimationTime(motionTime(400))));
     const end = box.allocation.get_height();
     const low = Math.min(heights[0], end);
     const high = Math.max(heights[0], end);
@@ -11564,7 +11601,7 @@ async function popupResizeSamples(name, feature, box, change, report, minInterme
     log(`${name}: heights=${heights.map(h => h.toFixed(1)).join(',')} end=${end.toFixed(1)}`);
     if (animate && high - low > 2)
         report(`${name} intermediate height`,
-            heights.slice(1).filter(h => h > low + 1 && h < high - 1).length >= minIntermediate);
+            heights.slice(1).filter(h => h > low + 1 && h < high - 1).length >= minIntermediate, {eases, frames});
     else
         log(`${name}: intermediate height SKIP ${animate ? 'unchanged or capped height' : 'animations disabled'}`);
     const width = box.allocation.get_width();
@@ -11596,6 +11633,15 @@ function notificationRect(actor) {
     const x = rect.get_x(), y = rect.get_y();
     const width = rect.get_width(), height = rect.get_height();
     return {x, y, width, height, right: x + width, bottom: y + height};
+}
+
+function readingStartX(actor, rtl) {
+    const [x] = actor.get_transformed_position();
+    return rtl ? -x - actor.get_transformed_size()[0] : x;
+}
+
+function labelHasAlignment(label, expected) {
+    return label?.mapped && label.clutter_text.line_alignment === expected;
 }
 
 async function notificationBanners(ext, check) {
@@ -12014,7 +12060,8 @@ async function notifications(ext) {
         return;
     }
     const report = (name, passed) => log(`notifications: ${name}: ${passed ? 'PASS' : 'ERROR'}`);
-    for (const requested of [1, 1.667]) {
+    const requestedScale = Number(GLib.getenv('PROBE_SCALE') || 1);
+    for (const requested of requestedScale === 1 ? [1, 1.667] : [requestedScale]) {
         const restore = await probeScale(report, requested);
         if (!restore)
             continue;
@@ -12024,7 +12071,7 @@ async function notifications(ext) {
                 continue;
             }
             await wait(500);
-            await notificationsAtScale(ext, requested === 1 ? '' : '-1.667');
+            await notificationsAtScale(ext, requested === 1 ? '' : `-${requested}`);
         } finally {
             await restore();
             await wait(500);
@@ -12054,6 +12101,7 @@ async function notificationsAtScale(ext, shotSuffix) {
         log('notifications: SKIP feature disabled');
         return;
     }
+    const urgentBefore = feature._view._nUrgent;
     const sources = new Set();
     const step = async (name, action) => {
         log(`notifications: ${name}`);
@@ -12076,8 +12124,36 @@ async function notificationsAtScale(ext, shotSuffix) {
         item.addNotification(notification);
         return notification;
     };
+    const expireSource = item => {
+        // Shell clears hasUrgent on the group before removing the source, without
+        // notifying the view. Demote fixtures while the view still tracks them.
+        for (const notification of item.notifications) {
+            if (notification.urgency === MessageTray.Urgency.CRITICAL)
+                notification.urgency = MessageTray.Urgency.LOW;
+        }
+        item.destroy(MessageTray.NotificationDestroyedReason.EXPIRED);
+    };
     const report = (name, passed, detail) => log(`notifications: ${name}: ${passed ? 'PASS' : 'ERROR'}` +
         (!passed && detail ? ` ${JSON.stringify(detail)}` : ''));
+    const reportInlineTime = (message, expectedTitleRtl) => {
+        const state = feature._messages.get(message);
+        const sessionRtl = state.line.get_text_direction() === Clutter.TextDirection.RTL;
+        if (!sessionRtl && !expectedTitleRtl)
+            return;
+        const session = sessionRtl ? 'RTL' : 'LTR';
+        const name = expectedTitleRtl ? `${session} session: time stays after an RTL title with an inline gap`
+            : 'RTL session: time follows an LTR title';
+        const titleRtl = state.titleRtl ?? sessionRtl;
+        const title = message.titleLabel;
+        const meta = state.meta;
+        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const rightPadding = meta.get_theme_node().get_padding(St.Side.RIGHT);
+        const inline = titleRtl ? meta.text.startsWith('\u200f· ') && rightPadding === 3 * scale &&
+            meta.allocation.x2 <= title.allocation.x1 + 1
+            : meta.text.startsWith('\u200e · ') && rightPadding === 0 && meta.allocation.x1 >= title.allocation.x2 - 1;
+        report(name, titleRtl === expectedTitleRtl && !state.card && !message.expanded &&
+            title.has_allocation() && meta.has_allocation() && inline);
+    };
     const removalSamples = async (name, below, close) => {
         // Local allocation + translation observes both actual slot collapse and
         // the surviving child's motion when a two-row group becomes one card.
@@ -12112,6 +12188,65 @@ async function notificationsAtScale(ext, shotSuffix) {
     };
     let plain, grouped, actions, image, groupActions;
     try {
+        await step('app text direction', async () => {
+            const tray = Main.messageTray;
+            const menu = feature._panel.menu;
+            const fixtures = [
+                ['English', 'Meeting reminder', '<b>Your meeting</b> starts soon.', Pango.Alignment.LEFT],
+                ['Hebrew', 'תזכורת לפגישה', '<b>הפגישה</b> מתחילה בקרוב.', Pango.Alignment.RIGHT],
+            ];
+            for (const [name, title, body, alignment] of fixtures) {
+                menu.close({animate: false});
+                await poll(() => feature._settled());
+                const item = source(`${name} alignment`, 'mail-unread-symbolic');
+                try {
+                    const notification = add(item, title, body, {acknowledged: false,
+                        urgency: MessageTray.Urgency.CRITICAL, useBodyMarkup: true});
+                    let banner;
+                    const shown = await poll(() => {
+                        banner = tray._banner;
+                        return banner?.notification === notification && banner.mapped && banner.has_allocation() &&
+                            tray._notificationState === MessageTray.State.SHOWN;
+                    }, 3000);
+                    const aligned = (message, direction) => labelHasAlignment(message?.titleLabel, direction) &&
+                        labelHasAlignment(message?._bodyLabel, direction);
+                    report(`${name} banner title and body align by their text`, shown &&
+                        await poll(() => aligned(banner, alignment)));
+                    if (mode === 'shots' && shown && name === 'Hebrew') {
+                        const suffix = Number(GLib.getenv('PROBE_SCALE') || 1) === 1 ? shotSuffix : '';
+                        await shot(`notif-banner${suffix}`, banner);
+                    }
+                    const neutral = (shown ? banner : menu.box).get_text_direction() === Clutter.TextDirection.RTL
+                        ? Pango.Alignment.RIGHT : Pango.Alignment.LEFT;
+                    notification.title = notification.body = '42 🙂';
+                    report(`${name} banner realigns neutral text to the session after an update`, shown &&
+                        await poll(() => tray._banner?.notification === notification &&
+                            tray._banner.titleLabel.clutter_text.text === notification.title &&
+                            tray._banner._bodyLabel.clutter_text.text === notification.body &&
+                            aligned(tray._banner, neutral)));
+                    notification.title = title;
+                    notification.body = body;
+                    menu.open({animate: false});
+                    let message;
+                    report(`${name} tray title and body align by their text`, await poll(() => {
+                        const group = feature._view._notificationSourceToGroup.get(item);
+                        message = group?._notificationToMessage.get(notification);
+                        return aligned(message, alignment);
+                    }));
+                    if (name === 'Hebrew') {
+                        await paintFrame();
+                        if (message?.has_allocation() && feature._messages.has(message))
+                            reportInlineTime(message, true);
+                        else
+                            report(`${name} fixture card is ready`, false);
+                    }
+                } finally {
+                    menu.close({animate: false});
+                    expireSource(item);
+                    await poll(() => tray._notificationState === MessageTray.State.HIDDEN);
+                }
+            }
+        });
         await step('create plain, group, actions and image', () => {
             plain = source('Calendar', 'x-office-calendar-symbolic');
             add(plain, 'Team catch-up', 'Your next meeting starts in ten minutes. '.repeat(8));
@@ -12239,12 +12374,7 @@ async function notificationsAtScale(ext, shotSuffix) {
                 return settled;
             };
             await paintFrame();
-            if (state.line.get_text_direction() === Clutter.TextDirection.RTL && !state.card) {
-                const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-                report('RTL time stays after the title with an inline gap', state.meta.text.startsWith('\u200f· ') &&
-                    state.meta.get_theme_node().get_padding(St.Side.RIGHT) === 3 * scale &&
-                    state.meta.allocation.x2 <= message.titleLabel.allocation.x1 + 1);
-            }
+            reportInlineTime(message, false);
             const collapsed = message.allocation.get_height();
             state.expand.emit('clicked', 1);
             const started = !!bodyTransition();
@@ -12397,9 +12527,11 @@ async function notificationsAtScale(ext, shotSuffix) {
         await step('destroy sources', async () => {
             feature._panel.menu.close({animate: false});
             for (const item of [...sources])
-                item.destroy(MessageTray.NotificationDestroyedReason.EXPIRED);
+                expireSource(item);
             await wait(600);
             report('sources cleaned', sources.size === 0);
+            const urgentAfter = feature._view._nUrgent;
+            report('urgent source count restored', urgentAfter === urgentBefore, {urgentBefore, urgentAfter});
         });
     }
 }
@@ -14656,7 +14788,7 @@ async function lockNotificationsAtScale(ext, shotSuffix) {
         const grouped = makeSource('Messages', true);
         const privateSource = makeSource('Private app', false);
         const reasons = [];
-        for (const notification of [add(grouped.source, 'Sam', 'An older message.'),
+        for (const notification of [add(grouped.source, 'הודעה', 'הודעה קודמת.'),
             add(grouped.source, 'Alex', 'The photos from our trip are ready.')])
             notification.connect('destroy', (_n, reason) => reasons.push(reason));
         const single = add(privateSource.source, 'Secret title', 'Secret body');
@@ -14769,6 +14901,11 @@ async function lockNotificationsAtScale(ext, shotSuffix) {
             find(row, 'andromeda-lock-notification-header').visible &&
             (started || !row.get_transition('height')),
             {collapsed, height: row.height, children: children().length, started, tapped: tapTarget});
+        const [english, hebrew] = children();
+        check('expanded lock card copy aligns by its text', english && hebrew &&
+            ['message-title', 'message-body'].every(name =>
+                labelHasAlignment(find(english, name), Pango.Alignment.LEFT) &&
+                labelHasAlignment(find(hebrew, name), Pango.Alignment.RIGHT)));
         check('pill keeps clock', promptRequests === 0 && verticalSwipes === 0 && dialog._adjustment.value === 0,
             {promptRequests, verticalSwipes, adjustment: dialog._adjustment.value});
         check('no locked actions', !find(row, 'message-action-bin') && !find(row, 'notification-button'));
@@ -38280,8 +38417,10 @@ async function drawerSearchDetails(ext, feature, check, key, sectionRows, sectio
     feature.open();
     await poll(() => !feature.isAnimating);
     await paintFrame();
-    const hintInset = feature._entry.get_hint_actor().get_transformed_position()[0] -
-        feature._entry.get_transformed_position()[0];
+    const rtl = feature._entry.get_text_direction() === Clutter.TextDirection.RTL;
+    const start = actor => readingStartX(actor, rtl);
+    const separator = rtl ? '\u200f• ' : ' • ';
+    const hintInset = start(feature._entry.get_hint_actor()) - start(feature._entry);
     feature._entry.set_text('Andromeda drawer');
     check('drawer rev13: providers and search transition settle', await poll(() =>
         feature._providerResults.size === 2 && !feature.isAnimating));
@@ -38294,33 +38433,33 @@ async function drawerSearchDetails(ext, feature, check, key, sectionRows, sectio
     const geometry = async scheme => {
         feature._scroll.vadjustment.value = 0;
         await paintFrame();
-        const [panelX] = position(feature._panel);
-        const [pillX, pillY] = position(feature._entry);
+        const panelStart = start(feature._panel);
+        const [, pillY] = position(feature._entry);
         const [, scrollY] = position(feature._scroll);
         const headers = feature._results.get_children().filter(actor => actor._drawerSectionTitle);
         check(`drawer rev13: ${scheme} pill 52px, 28px inset, scroll 12px below`,
-            near(feature._entry.height, 52) && near(pillX - panelX, 28) &&
+            near(feature._entry.height, 52) && near(start(feature._entry) - panelStart, 28) &&
             near(feature._panel.width - feature._entry.width, 56) &&
             near(scrollY - pillY - feature._entry.height, 12));
-        check(`drawer rev13: ${scheme} hint and typed text share x`,
-            Math.abs(position(feature._entry.clutter_text)[0] - pillX - hintInset) <= 1,
-        {text: position(feature._entry.clutter_text)[0], pillX, hintInset});
+        const typedInset = start(feature._entry.clutter_text) - start(feature._entry);
+        check(`drawer rev13: ${scheme} hint and typed text share a start edge`,
+            Math.abs(typedInset - hintInset) <= 1, {typedInset, hintInset});
         check(`drawer rev13: ${scheme} clear button is a plain 24px close in 48px slot`,
             feature._clearIcon.visible && near(feature._clearIcon.width, 48) && near(feature._clearIcon.height, 48) &&
             feature._clearIcon.child.icon_name === 'window-close-symbolic' && feature._clearIcon.child.icon_size === 24);
-        check(`drawer rev13: ${scheme} 48px headers, 16px margin (first 4, text 40 below the pill), text at x33`, headers.every((header, index) => {
+        check(`drawer rev13: ${scheme} 48px headers, 16px margin (first 4, text 40 below the pill), text inset33`, headers.every((header, index) => {
             const title = header.child instanceof St.Label ? header.child : header.child.first_child;
             return near(header.height, 48) && near(header.get_theme_node().get_margin(St.Side.TOP), index ? 16 : 4) &&
-                near(position(title)[0] - panelX, 33) && near(position(title)[1] + title.height / 2 - position(header)[1], 24) &&
+                near(start(title) - panelStart, 33) && near(position(title)[1] + title.height / 2 - position(header)[1], 24) &&
                 (index || near(position(title)[1] + title.height / 2 - pillY - feature._entry.height, 40));
         }), headers.map(header => {
             const title = header.child instanceof St.Label ? header.child : header.child.first_child;
-            return {height: header.height, margin: header.get_theme_node().get_margin(St.Side.TOP), x: position(title)[0] - panelX, y: position(title)[1] + title.height / 2 - position(header)[1], pill: position(title)[1] + title.height / 2 - pillY - feature._entry.height};
+            return {height: header.height, margin: header.get_theme_node().get_margin(St.Side.TOP), inset: start(title) - panelStart, y: position(title)[1] + title.height / 2 - position(header)[1], pill: position(title)[1] + title.height / 2 - pillY - feature._entry.height};
         }));
         const groups = feature._results.get_children().filter(actor => actor.has_style_class_name('andromeda-drawer-group'));
         check(`drawer rev13: ${scheme} groups inset18, rows64, gap2, outer28 and inner4`, groups.every(group => {
             const rows = group.get_children();
-            return near(position(group)[0] - panelX, 18) && near(feature._panel.width - group.width, 36) &&
+            return near(start(group) - panelStart, 18) && near(feature._panel.width - group.width, 36) &&
                 rows.every((row, i) => near(row.height, 64) &&
                     (!i || near(row.y - rows[i - 1].y - rows[i - 1].height, 2)) &&
                     corners(row, [i ? 4 : 28, i ? 4 : 28, i === rows.length - 1 ? 28 : 4,
@@ -38336,25 +38475,24 @@ async function drawerSearchDetails(ext, feature, check, key, sectionRows, sectio
                 Math.abs(icon.get_theme_node().get_background_color().alpha - 255 * 0.08) <= 1) &&
             groups.every(group => group.get_children().every(row => {
                 const [icon, text] = row.child.get_children();
-                return near(position(icon)[0] - position(row)[0], 16) &&
-                    near(position(text)[0] - position(icon)[0] - icon.width, 12);
+                return near(start(icon) - start(row), 16) && near(start(text) - start(icon) - icon.width, 12);
             })));
         const webHeader = feature._resultRows.get('web-header');
         const chevron = webHeader.child.last_child;
-        check(`drawer rev13: ${scheme} Web Search header chevron20 centred45 from right`,
-            chevron.icon_size === 20 && near(panelX + feature._panel.width - position(chevron)[0] - chevron.width / 2, 45) &&
+        check(`drawer rev13: ${scheme} Web Search header chevron20 centred45 from end`,
+            chevron.icon_size === 20 && near(readingStartX(chevron, !rtl) - readingStartX(feature._panel, !rtl) + chevron.width / 2, 45) &&
             webHeader.can_focus && webHeader.accessible_name === 'Web Search');
         // Compare with the grid's columns, not its first buttons: a non-app tile in the first row
         // shifts _gridButtons (apps only), so the fourth result has no fourth app to match.
-        const columns = [...new Set(feature._gridButtons.map(button => Math.round(position(button)[0])))];
-        check(`drawer rev13: ${scheme} app cells stay aligned to grid columns`, sectionRows('Apps').every((row, i) =>
-            columns.some(x => Math.abs(position(row)[0] - x) <= 1) &&
-            (!i || position(row)[0] > position(sectionRows('Apps')[i - 1])[0])),
-        {cells: sectionRows('Apps').map(row => position(row)[0]), columns});
+        const columns = [...new Set(feature._gridButtons.map(button => Math.round(start(button))))];
+        const appCells = sectionRows('Apps').map(start);
+        check(`drawer rev13: ${scheme} app cells stay aligned to grid columns`, appCells.every((edge, i) =>
+            columns.some(x => Math.abs(edge - x) <= 1) && (!i || edge > appCells[i - 1])), {cells: appCells, columns});
         const file = sectionRows('Files')[0];
         const texts = file.child.last_child.get_children();
         check(`drawer rev13: ${scheme} subtitle is inline after title with bullet`, texts.length === 2 &&
-            texts[1].text === ' • Documents' && Math.abs(position(texts[1])[0] - position(texts[0])[0] - texts[0].width) <= 1);
+            texts[1].text === `${separator}Documents` &&
+            Math.abs(start(texts[1]) - start(texts[0]) - texts[0].width) <= 1);
     };
     const desktop = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
     const scheme = desktop.get_value('color-scheme');
@@ -38398,7 +38536,7 @@ async function drawerSearchDetails(ext, feature, check, key, sectionRows, sectio
     check('drawer rev13: reused provider id updates icon and inline subtitle', destroyed &&
         replacement.accessible_name.endsWith(', Updated folder') &&
         replacement.child.first_child.child.icon_name === 'document-open-symbolic' &&
-        replacement.child.last_child.last_child.text === ' • Updated folder');
+        replacement.child.last_child.last_child.text === `${separator}Updated folder`);
     result.metas[0] = {...previous, createIcon: size => new St.Icon({icon_name: 'image-x-generic', icon_size: size})};
     feature._renderResults();
     await paintFrame();
@@ -39370,12 +39508,16 @@ async function appDrawer(ext, check, requestedScale = Number(GLib.getenv('PROBE_
                 drag.destroy();
             }
         }
-        const [cellX, cellY] = cells[0].get_transformed_position();
+        const [, cellY] = cells[0].get_transformed_position();
         const [panelX] = feature._panel.get_transformed_position();
         const [, searchY] = feature._entry.get_transformed_position();
-        check('app-drawer: grid side inset and search gap', cellX - panelX === 18 * scale &&
+        const gridRtl = feature._grid.get_text_direction() === Clutter.TextDirection.RTL;
+        const gridInset = readingStartX(cells[0], gridRtl) - readingStartX(feature._panel, gridRtl);
+        check('app-drawer: first app is in the start-most column', Math.abs(gridInset - 18 * scale) <= 1 &&
+            cells.slice(1, columns).every(cell => readingStartX(cell, gridRtl) > readingStartX(cells[0], gridRtl)));
+        check('app-drawer: grid side inset and search gap', Math.abs(gridInset - 18 * scale) <= 1 &&
             cellY - searchY - feature._entry.height === 16 * scale,
-        {inset: cellX - panelX, gap: cellY - searchY - feature._entry.height, scale,
+        {inset: gridInset, gap: cellY - searchY - feature._entry.height, scale,
             scroll: feature._scroll.vadjustment.value, animating: feature.isAnimating,
             layout: Object.fromEntries(Object.entries({panel: feature._panel, search: feature._searchBox,
                 entry: feature._entry, body: feature._body, scroll: feature._scroll, content: feature._content,
@@ -39534,8 +39676,26 @@ async function appDrawer(ext, check, requestedScale = Number(GLib.getenv('PROBE_
                 !feature._refreshId && !feature._gridBuildId && feature._gridButtons[0]?.mapped && feature._gridButtons[1]?.mapped;
         }, keyboardDetail);
         const [firstCell, secondCell] = feature._gridButtons;
+        const forward = gridRtl ? Clutter.KEY_Left : Clutter.KEY_Right;
+        const backward = gridRtl ? Clutter.KEY_Right : Clutter.KEY_Left;
         key(Clutter.KEY_Down);
         await until('arrow focuses first app', () => global.stage.key_focus === firstCell, () => keyboardDetail(firstCell));
+        key(forward);
+        await until('horizontal arrow moves to the visual neighbor', () => global.stage.key_focus === secondCell,
+            () => keyboardDetail(secondCell));
+        key(backward);
+        await until('opposite horizontal arrow returns to the first app', () => global.stage.key_focus === firstCell,
+            () => keyboardDetail(firstCell));
+        const rowEnd = feature._gridButtons[feature._columns - 1];
+        const nextRow = feature._gridButtons[feature._columns];
+        rowEnd.grab_key_focus();
+        key(forward);
+        await until('horizontal arrow wraps from the row end to the next row', () => global.stage.key_focus === nextRow,
+            () => keyboardDetail(nextRow));
+        key(backward);
+        await until('opposite horizontal arrow wraps back to the previous row', () => global.stage.key_focus === rowEnd,
+            () => keyboardDetail(rowEnd));
+        firstCell.grab_key_focus();
         key(Clutter.KEY_Tab);
         await until('Tab advances to second app', () => global.stage.key_focus === secondCell, () => keyboardDetail(firstCell));
         key(Clutter.KEY_Super_L);
