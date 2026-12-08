@@ -26,6 +26,7 @@ import {dressBouncerPrompt, undressBouncerPrompt, bouncerActions, allocateBounce
     bindBouncerActions, bouncerCardStyle, createBouncerCard, syncBouncerActions, syncBouncerCard, syncBouncerUser,
     bouncerInk, syncBouncerFieldInk, syncBouncerMessageInk} from '../lib/bouncer.js';
 import {destroyFromStockParent, holdStable, isDisposed, stable} from '../lib/a11y.js';
+import {deferIconScales} from '../lib/deskIcon.js';
 import {allocateGreeterWallpaper, greeterScenePixelSize, greeterWallpaperTexture, rememberGreeterUid,
     userGreeterAllowed} from '../lib/greeterCover.js';
 import {clearGreeterImageCache, loadGreeterImage, releaseGreeterImage} from '../lib/greeterImage.js';
@@ -193,6 +194,7 @@ export class LoginScreen {
         this._promptStyleWarmId = 0;
         this._gridStyleWarmId = 0;
         this._panelInkIdle = 0;
+        this._curtainResizeId = 0;
         this._warmedPanelStyle = null;
         this._warmedPromptStyles = null;
         this._primedPromptWidget = null;
@@ -218,16 +220,17 @@ export class LoginScreen {
         this._loginSettings.connectObject('changed::disable-user-list', () => this.queueSync(), this);
         St.Settings.get().connectObject('notify::high-contrast', () => this.queueSync(), this);
         this._restoreAccessible = [dialog, dialog._userSelectionBox, dialog._bottomButtonGroup,
-            dialog._userList._box].map(holdStable);
+            dialog._userList._box, dialog._logoBin].map(holdStable);
         dialog.add_style_class_name('andromeda-login');
         if (palette.light)
             dialog.add_style_class_name('andromeda-login-light');
         this._style = dialog.style;
         dialog.style = `color: ${palette.onSurface};`;
         this._setupUserGrid();
-        // The board has no distributor logo; stock places it where Other user now sits.
-        this._logoOpacity = dialog._logoBin.opacity;
-        dialog._logoBin.opacity = 0;
+        // Other user takes the logo's place. Unmap it so stock cannot replace its
+        // texture during a stage-view update.
+        this._logoVisible = dialog._logoBin.visible;
+        dialog._logoBin.hide();
 
         this._otherText = dialog._notListedButton.child.text;
         dialog._notListedButton.child.text = 'Other user';
@@ -456,6 +459,8 @@ export class LoginScreen {
             this._invalidatePromptStyles();
             this._queueGridStyleWarm();
         }, GObject.ConnectFlags.AFTER, this);
+        this._releaseScaleWatches = [dialog, session._menu.actor, this._a11y._menu.actor]
+            .map(actor => deferIconScales(actor, {includeText: true}));
         dialog._ensureUserListLoaded();
         this.showCurtain(false);
         this.sync();
@@ -915,14 +920,20 @@ export class LoginScreen {
         const menu = button._menu;
         const pointer = menu._boxPointer;
         const parent = button.get_parent();
+        const menuActors = [menu._overlay, menu._grid.layout_manager._overlay];
         this._a11y = button;
         this._a11ySaved = {parent, index: parent.get_children().indexOf(button),
             style: button.style, styleClass: button.style_class, iconClass: button.child.style_class,
             yAlign: button.y_align, yExpand: button.y_expand,
             menuClass: menu.actor.style_class, managerIndex: button._manager._menus.indexOf(menu),
             arrowSide: menu._arrowSide, pointerSide: pointer._arrowSide, userArrowSide: pointer._userArrowSide,
-            arrowAlignment: menu._arrowAlignment, sourceAlignment: pointer._sourceAlignment};
+            arrowAlignment: menu._arrowAlignment, sourceAlignment: pointer._sourceAlignment,
+            menuVisibility: menuActors.map(actor => [actor, actor.visible])};
         menu.close({animate: false});
+        // Every toggle is inline. The unused submenu overlay and its bound grid
+        // placeholder can dirty each other's allocations when the popup opens.
+        for (const actor of menuActors)
+            actor.hide();
         button._manager.removeMenu(menu);
         button.style = null;
         button.style_class = 'panel-button andromeda-login-a11y';
@@ -967,6 +978,8 @@ export class LoginScreen {
         menu._arrowAlignment = saved.arrowAlignment;
         menu.setSourceAlignment(saved.sourceAlignment);
         menu._boxPointer.setPosition(button, saved.arrowAlignment);
+        for (const [actor, visible] of saved.menuVisibility)
+            actor.visible = visible;
         button.get_parent().remove_child(button);
         saved.parent.insert_child_at_index(button, saved.index);
         if (saved.managerIndex >= 0)
@@ -1170,6 +1183,59 @@ export class LoginScreen {
         }
     }
 
+    _queueCurtainResize() {
+        if (!this._enabled || this._curtainResizeId)
+            return;
+        // Read the settled monitor and theme scale together before restyling.
+        this._curtainResizeId = GLib.idle_add(GLib.PRIORITY_HIGH_IDLE, () => {
+            this._curtainResizeId = 0;
+            this._resizeCurtain();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _resizeCurtain() {
+        this._finishUsersFade();
+        const {primaryMonitor, primaryIndex} = Main.layoutManager;
+        if (primaryMonitor) {
+            const monitorScale = global.display.get_monitor_scale(primaryIndex);
+            this._loadWallpaper(primaryMonitor, monitorScale);
+            const {width, height} = primaryMonitor;
+            const pixels = greeterScenePixelSize(primaryMonitor, monitorScale);
+            const logicalSizeChanged = width !== this._sceneSize?.width || height !== this._sceneSize?.height;
+            this._sceneSize = {width, height};
+            const decodeSizeChanged = this._scenes.resize(pixels.width, pixels.height);
+            if (logicalSizeChanged || decodeSizeChanged) {
+                this._sceneResolution = (this._sceneResolution ?? 0) + 1;
+                if (!this._signingIn)
+                    this._finishSceneChange();
+                this._clearPreparedScene();
+                this._sceneRequest = null;
+                this._sceneReload = true;
+            }
+        }
+        this._finishPageSlide();
+        const s = scale();
+        sizeCurtain(this._curtain, primaryMonitor, s);
+        syncBouncerCard(this._card, primaryMonitor, this._noBlur);
+        const wide = !!this._card._geometry && loginGridFitsWide(primaryMonitor, s);
+        if (this._wideGrid !== wide) {
+            this._wideGrid = wide;
+            setClass(this.dialog, 'andromeda-login-wide', wide);
+            this.dialog.queue_relayout();
+        }
+        this._syncSceneBlur();
+        syncCurtainVeil(this._veil, this._sceneChange?.outgoingPalette ?? this.theme.palette, this._card._geometry);
+        // Let a sheet-to-card resize hand the banner back at its current opacity.
+        this._syncPromptInk();
+        this._queuePromptStyleWarm();
+        this._clearUsernameFade();
+        this._gridWidth = primaryMonitor?.width;
+        if (this._dressed)
+            this._syncGrid();
+        this.queueSync();
+    }
+
     _setupCurtain() {
         const dialog = this.dialog;
         const login = this;
@@ -1185,55 +1251,10 @@ export class LoginScreen {
         this._clock.connectObject('notify::clock', syncClock, this);
         this._interface.connectObject('changed::clock-format', syncClock, this);
         syncClock();
-        const size = () => {
-            this._finishUsersFade();
-            this._finishPageSlide();
-            const {primaryMonitor} = Main.layoutManager;
-            const s = scale();
-            sizeCurtain(this._curtain, primaryMonitor, s);
-            syncBouncerCard(this._card, primaryMonitor, this._noBlur);
-            const wide = !!this._card._geometry && loginGridFitsWide(primaryMonitor, s);
-            if (this._wideGrid !== wide) {
-                this._wideGrid = wide;
-                setClass(dialog, 'andromeda-login-wide', wide);
-                dialog.queue_relayout();
-            }
-            this._syncSceneBlur();
-            syncCurtainVeil(this._veil, this._sceneChange?.outgoingPalette ?? this.theme.palette, this._card._geometry);
-            // Let a sheet-to-card resize hand the banner back at its current opacity.
-            this._syncPromptInk();
-            this._queuePromptStyleWarm();
-            this._clearUsernameFade();
-            this._gridWidth = primaryMonitor?.width;
-            if (this._dressed)
-                this._syncGrid();
-            this.queueSync();
-        };
-        const monitorsChanged = () => {
-            this._finishUsersFade();
-            const {primaryMonitor, primaryIndex} = Main.layoutManager;
-            if (primaryMonitor) {
-                const monitorScale = global.display.get_monitor_scale(primaryIndex);
-                this._loadWallpaper(primaryMonitor, monitorScale);
-                const {width, height} = primaryMonitor;
-                const pixels = greeterScenePixelSize(primaryMonitor, monitorScale);
-                const logicalSizeChanged = width !== this._sceneSize?.width || height !== this._sceneSize?.height;
-                this._sceneSize = {width, height};
-                const decodeSizeChanged = this._scenes.resize(pixels.width, pixels.height);
-                if (logicalSizeChanged || decodeSizeChanged) {
-                    this._sceneResolution = (this._sceneResolution ?? 0) + 1;
-                    if (!this._signingIn)
-                        this._finishSceneChange();
-                    this._clearPreparedScene();
-                    this._sceneRequest = null;
-                    this._sceneReload = true;
-                }
-            }
-            size();
-        };
-        Main.layoutManager.connectObject('monitors-changed', monitorsChanged, this);
-        St.ThemeContext.get_for_stage(global.stage).connectObject('notify::scale-factor', size, this);
-        monitorsChanged();
+        const queueResize = () => this._queueCurtainResize();
+        Main.layoutManager.connectObject('monitors-changed', queueResize, this);
+        St.ThemeContext.get_for_stage(global.stage).connectObject('notify::scale-factor', queueResize, this);
+        this._resizeCurtain();
         this._progress = new St.Adjustment({actor: dialog, lower: 0, upper: 2, page_size: 1});
         this._sheetTint = new St.Adjustment({actor: dialog, lower: 0, upper: 1, value: 1});
         this._sheetDim = new St.Adjustment({actor: dialog, lower: 0, upper: 1});
@@ -3237,8 +3258,6 @@ export class LoginScreen {
             allocate(dialog._bannerView, (width - bannerWidth) / 2, Main.layoutManager.panelBox.height + 16 * s,
                 bannerWidth, Math.min(bannerHeight, Math.max(0, height * 0.2 - 32 * s)));
         }
-        if (dialog._logoBin.visible)
-            dialog._logoBin.allocate(dialog._getLogoBinAllocation(box));
         this._allocated = true;
     }
 
@@ -3246,6 +3265,11 @@ export class LoginScreen {
         if (!this._enabled)
             return;
         this._enabled = false;
+        if (this._curtainResizeId)
+            GLib.source_remove(this._curtainResizeId);
+        this._curtainResizeId = 0;
+        for (const release of this._releaseScaleWatches)
+            release(!dying);
         this._cancelPromptStyleWarm();
         if (this._gridStyleWarmId)
             GLib.source_remove(this._gridStyleWarmId);
@@ -3336,7 +3360,7 @@ export class LoginScreen {
         this._restoreUserGrid();
         dialog._notListedButton.child.text = this._otherText;
         dialog._notListedButton.style = this._otherStyle;
-        dialog._logoBin.opacity = this._logoOpacity ?? 255;
+        dialog._logoBin.visible = this._logoVisible;
         prompt.remove_style_class_name('andromeda-login-prompt');
         prompt.remove_style_class_name('andromeda-bouncer-on-light');
         prompt.style = this._promptStyle;

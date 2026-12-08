@@ -984,7 +984,7 @@ class Actor {
         this.signals.clear();
     }
 }
-class Icon extends Actor {
+class ScaledActor extends Actor {
     emit(name, ...args) {
         super.emit(name, ...args);
         if (name === 'resource-scale-changed' && this._stoppedSignal !== name)
@@ -992,6 +992,9 @@ class Icon extends Actor {
     }
     vfunc_resource_scale_changed() { this.renderedScale = context.scale_factor; }
 }
+class Icon extends ScaledActor {}
+class Text extends ScaledActor {}
+class Label extends Actor {}
 const context = new Actor({scale_factor: 1}), textureCache = new Actor();
 const layoutManager = new Actor();
 const stSettings = new Actor({color_scheme: 0, notify() {}}), sessionMode = new Actor({colorScheme: 'prefer-dark'});
@@ -1117,11 +1120,11 @@ const {IconPlate, IconPlateBackground, setThemedIcons, setIconCircles, setIconSh
     'io', 'findChromiumMonochrome', 'isWebApp', 'shippedThemedIcon', 'themedIconNames', 'appIcon', 'currentApp', 'watchAppIdentity',
     'cancelImage', 'decodeImage', 'pixbufFromImage', 'streamPixbufFallback', 'withImageFallback', 'generateIconShapeMask', 'iconShapeRadii',
     `${shellStyleBindings}\nsetDynamicShell(true);\n${deskIconSource}\n${code}\nreturn {IconPlate, IconPlateBackground, setThemedIcons, setIconCircles, setIconShape, classifyIcon, deferIconScales};`)(
-    {StateType: {HORIZONTAL: 1}}, {BinLayout: class {}, FixedLayout: class {}, Actor, ActorAlign: {CENTER: 1},
+    {StateType: {HORIZONTAL: 1}}, {BinLayout: class {}, FixedLayout: class {}, Actor, Text, ActorAlign: {CENTER: 1},
         ContentGravity: {RESIZE_FILL}}, {PixelFormat: {RGBA_8888: 1, RGB_888: 2}}, Gio, GdkPixbuf, glib,
     {Object: GObject.Object, registerClass: klass => klass, BindingFlags: {SYNC_CREATE: 1},
         signal_stop_emission_by_name: (actor, signal) => { actor._stoppedSignal = signal; }},
-    {Widget: Actor, Icon, Label: class extends Actor {}, ThemeContext: {get_for_stage: () => context},
+    {Widget: Actor, Icon, Label, ThemeContext: {get_for_stage: () => context},
         Settings: {get: () => stSettings}, SystemColorScheme: {PREFER_DARK: 1}, TextureCache: {get_default: () => textureCache},
         IconTheme: {new: () => iconTheme}, IconLookupFlags: {FORCE_SIZE: 1},
         ImageContent: {new_with_preferred_size: () => ({
@@ -1715,6 +1718,33 @@ native.notify('icon');
     releaseEditor();
     assert(!idles.size && !menu.signals.size && !content.signals.size && !icon.signals.size,
         'disposing the editor with a pending refresh leaves no icon watchers or sources');
+    stage.destroy();
+}
+{
+    const stage = new Actor({isStage: true});
+    const dialog = new Actor();
+    const label = new Label();
+    const text = new Text({mapped: true});
+    stage.add_child(dialog);
+    dialog.add_child(label);
+    label.add_child(text);
+    const releaseIcons = deferIconScales(dialog);
+    text.emit('resource-scale-changed');
+    assert(!idles.size && text.renderedScale === 1, 'icon-only watches leave label layouts synchronous');
+    const releaseGreeter = deferIconScales(dialog, {includeText: true});
+    text.renderedScale = undefined;
+    text.emit('resource-scale-changed');
+    text.emit('resource-scale-changed');
+    assert(idles.size === 1 && text.renderedScale === undefined,
+        'the greeter defers the native text relayout and coalesces repeated scale changes');
+    await flush();
+    assert(text.renderedScale === 1, 'deferred greeter text runs its original scale handler');
+    text.renderedScale = undefined;
+    text.emit('resource-scale-changed');
+    releaseGreeter(false);
+    releaseIcons();
+    assert(!idles.size && !text.signals.size && text.renderedScale === undefined,
+        'a dying greeter cancels pending text work without replaying it');
     stage.destroy();
 }
 const edge = taskbarPlate._plateEdge;

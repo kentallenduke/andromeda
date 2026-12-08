@@ -7,6 +7,7 @@ import {GLINT_SHAKE_STEP, TIPS} from '../lib/tipsCatalog.js';
 import {FEATURE_KEYS, formatAccelerator, isNewTip, matchesSearch, NEWEST_RELEASE, pagerNeighbors,
     releaseShortName, shortcutSubtitle, shouldMarkReleaseSeen, STARTER_TIPS, tipDetail, visibleTips} from '../tips/model.js';
 import {createShortcutReader, loadSettings} from '../tips/session.js';
+import {removeTempTree} from './temp-dir-test-utils.js';
 
 const assert = (value, message) => { if (!value) throw new Error(message); };
 const enabled = new Set(FEATURE_KEYS);
@@ -28,7 +29,7 @@ assert(matchesSearch('top QUARTER', 'Maximize', 'From a half: its top quarter'),
 assert(!matchesSearch('top quarter', 'Maximize', ''), 'Search excludes subtitles that are hidden');
 
 const newest = NEWEST_RELEASE.version;
-assert(releaseShortName(newest) === 'Beta 8.0.1' && releaseShortName('1.2') === '1.2', 'Short release names');
+assert(releaseShortName(newest) === 'Beta 8.0.2' && releaseShortName('1.2') === '1.2', 'Short release names');
 assert(isNewTip({newIn: newest}, ''), 'A tip introduced in the latest release starts with a New badge');
 assert(isNewTip({newIn: newest}, '1.0 Beta 5.0.3'), 'An older seen release leaves the New badge visible');
 assert(!isNewTip(tip('dictation'), newest) && !isNewTip(tip('dictation'), '1.0 Beta 10'), 'Seen and newer release badges hide');
@@ -71,10 +72,13 @@ print('PASS: Tips visibility, search, New badges, pager, detail variants and sho
 
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const extension = Gio.File.new_for_path(GLib.dir_make_tmp('andromeda-tips-test-XXXXXX'));
-const schemas = extension.get_child('schemas');
-const compiled = schemas.get_child('gschemas.compiled');
 try {
+    const schemas = extension.get_child('schemas');
     schemas.make_directory(null);
+    // Exercise cleanup of incidental data even when GIO uses the local VFS.
+    const metadata = extension.get_child('gvfs-metadata');
+    metadata.make_directory(null);
+    GLib.file_set_contents(metadata.get_child('fixture.log').get_path(), 'metadata fixture');
     assert(Gio.Subprocess.new(['glib-compile-schemas', '--strict', '--targetdir', schemas.get_path(),
         root.get_child('schemas').get_path()], Gio.SubprocessFlags.NONE).wait_check(null), 'Compile the extension schemas');
     GLib.setenv('XDG_DATA_DIRS', extension.get_path(), true);
@@ -95,9 +99,5 @@ try {
     assert(readClipboard() === '<Ctrl>F12', 'Read the live accelerator from the loaded settings');
     print('PASS: Tips resolves all Andromeda shortcuts with only the extension schema available');
 } finally {
-    if (compiled.query_exists(null))
-        compiled.delete(null);
-    if (schemas.query_exists(null))
-        schemas.delete(null);
-    extension.delete(null);
+    removeTempTree(extension);
 }

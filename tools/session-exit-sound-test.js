@@ -4,6 +4,7 @@ import GLib from 'gi://GLib';
 
 import {DISABLED, disposeSoundTheme, themeSoundPath} from '../lib/soundTheme.js';
 import {logoutSoundFile, logoutSoundWait, playLogoutSound} from '../lib/sessionExitSound.js';
+import {removeTempTree} from './temp-dir-test-utils.js';
 
 let checks = 0;
 function assert(condition, message) {
@@ -12,21 +13,11 @@ function assert(condition, message) {
     checks++;
 }
 const root = GLib.dir_make_tmp('andromeda-logout-sound-XXXXXX');
-GLib.setenv('XDG_DATA_HOME', root, true);
-GLib.setenv('XDG_DATA_DIRS', `${root}/system`, true);
-assert(GLib.get_user_data_dir() === root, 'logout resolution is isolated from installed themes');
-const paths = [];
-const dirs = [];
 function write(relative, contents) {
     const path = `${root}/${relative}`;
     const parent = Gio.File.new_for_path(path).get_parent().get_path();
     GLib.mkdir_with_parents(parent, 0o700);
     GLib.file_set_contents(path, contents);
-    paths.push(path);
-    for (let dir = parent; dir.startsWith(root); dir = Gio.File.new_for_path(dir).get_parent().get_path()) {
-        if (!dirs.includes(dir))
-            dirs.push(dir);
-    }
     return path;
 }
 // A single Ogg page with a Vorbis identification packet and final granule.
@@ -42,6 +33,10 @@ function audio(milliseconds) {
     return bytes;
 }
 try {
+    GLib.setenv('XDG_DATA_HOME', root, true);
+    GLib.setenv('XDG_DATA_DIRS', `${root}/system`, true);
+    assert(GLib.get_user_data_dir() === root, 'logout resolution is isolated from installed themes');
+
     const andromeda = write('sounds/andromeda-os/stereo/desktop-logout.oga', audio(700));
     write('sounds/andromeda/index.theme', '[Sound Theme]\nDirectories=.\nInherits=andromeda-os\n');
     const meadow = write('sounds/meadow/tones/desktop-logout.ogg', audio(2300));
@@ -115,9 +110,6 @@ try {
     assert(logoutSoundWait(false, () => wavFile) === 2100, 'a selected WAV theme sound also supplies its duration');
 } finally {
     disposeSoundTheme();
-    for (const path of paths)
-        GLib.unlink(path);
-    for (const dir of dirs.sort((a, b) => b.length - a.length))
-        GLib.rmdir(dir);
+    removeTempTree(Gio.File.new_for_path(root));
 }
 print(`session-exit-sound: ${checks} checks passed`);

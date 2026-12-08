@@ -24,8 +24,29 @@ preferences.
 > Fedora 45 and GNOME 51. It patches GNOME Shell internals, so expect rough edges, and expect each
 > new GNOME release to need a new version.
 
-**Contents:** [Features](#features) · [Requirements](#requirements) · [Install](#install) ·
-[Uninstall](#uninstall) · [Privacy](#privacy) · [Development](#development) · [License](#license)
+**Contents:** [How this was built](#how-this-was-built) · [Features](#features) ·
+[Requirements](#requirements) · [Install](#install) · [Uninstall](#uninstall) · [Privacy](#privacy) ·
+[Development](#development) · [License](#license)
+
+## How this was built
+
+Andromeda was built with AI coding agents, and I want that to be clear before you install it.
+
+- **What I did:** I chose every feature, wrote or approved the spec for each one, set its design, and
+  tested it on my own laptop. I decided what ships and when. I read some of the code, but I judge
+  most changes by testing them.
+- **What the AI did:** Anthropic's Claude Code turned my requests into specs, planned the work and
+  checked each change. OpenAI's Codex wrote most of the code and reviewed changes. Together they
+  wrote nearly all of the code and most of the documentation.
+- **How it is checked:** before a change is merged, it runs through unit tests, ESLint and a headless
+  GNOME Shell probe that loads the extension, exercises the feature and takes screenshots.
+  [`AGENTS.md`](AGENTS.md) holds the rules the agents follow, including every GNOME Shell pitfall the
+  project has run into, and [`docs/specs/`](docs/specs/README.md) has the spec for each feature.
+
+Andromeda isn't on extensions.gnome.org and won't be submitted there: its
+[review guidelines](https://gjs.guide/extensions/review-guidelines/review-guidelines.html) don't
+accept AI-generated code. Please report bugs here on GitHub, not to the GNOME extension reviewers or
+the GNOME Shell developers.
 
 ## Features
 

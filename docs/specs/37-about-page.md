@@ -585,3 +585,14 @@ Controllers are owned by the widget. No GLib sources. The fullscreen window hold
 - Released from master with `tools/release-stable.sh`. It gets the git tag `v1.0-beta8.0.1` on dev master and on public
   stable, and the GitHub release "Andromeda 1.0 Beta 8.0.1".
 - **Test:** `tools/settings-index-test.js` expects `1.0 Beta 8.0.1`; `tools/tips-model-test.js` expects `Beta 8.0.1`.
+
+## *Rev 31* 1.0 Beta 8.0.2 (user request 2026-12-07: "Release this as Beta 8.0.2")
+
+- **metadata.json:** `"version": 28`, `"version-name": "1.0 Beta 8.0.2"`. It covers the login screen no longer
+  relayouting the greeter during the stage-view update after a scale change (spec 07), the Tips and logout sound tests
+  removing their whole temporary folder (spec 113), and the README's "How this was built" section.
+- **lib/whatsNew.js:** a `1.0 Beta 8.0.2` release dated `December 7, 2026` with one one-liner, "The login screen
+  adjusts cleanly when the display scale changes" (`andromeda-lock-symbolic`).
+- Released from master with `tools/release-stable.sh`. It gets the git tag `v1.0-beta8.0.2` on dev master and on public
+  stable, and the GitHub release "Andromeda 1.0 Beta 8.0.2".
+- **Test:** `tools/settings-index-test.js` expects `1.0 Beta 8.0.2`; `tools/tips-model-test.js` expects `Beta 8.0.2`.

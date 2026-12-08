@@ -1411,3 +1411,10 @@ A pending relayout could make the distant account probe read the viewport's zero
 The narrow login layout had already placed the destination items inside its 570 px clip.
 The probe now samples the stored clip and item bounds from the first painted frame until the viewport has a current
 allocation. A zero-width frame or a destination item outside the clip still fails the check.
+
+## Rev — Defer greeter relayout after display scale changes (2026-12-07)
+
+Clutter text and St icons could invalidate allocations while Clutter updated the login dialog's stage views.
+The greeter defers those scale notifications and refreshes its clock, prompt and wallpaper geometry in one idle.
+The unused distributor logo and accessibility submenu actors stay unmapped while Andromeda owns the greeter.
+Disabling the feature releases pending scale work and restores stock visibility.

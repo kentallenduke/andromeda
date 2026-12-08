@@ -171,6 +171,19 @@ const runIdle = () => {
     if (callback() !== idleApi.SOURCE_CONTINUE)
         idles.delete(id);
 };
+{
+    const login = new LoginScreen({}, {});
+    const sizes = [];
+    login._enabled = true;
+    login._resizeCurtain = () => sizes.push(units);
+    login._queueCurtainResize();
+    login._queueCurtainResize();
+    assert(!sizes.length && idles.size === 1, 'monitor and scale changes queue one resize outside the signal handlers');
+    units = 2;
+    runIdle();
+    assert(String(sizes) === '2' && !login._curtainResizeId, 'the idle reads the latest UI scale');
+    units = 1;
+}
 warming._afterPagePaint(() => starts++);
 assert(idles.size === 1 && !paints.size && !starts, 'warm-up must wait for queued user dressing');
 runIdle();
@@ -672,7 +685,10 @@ print('Login layout: zero-sized empty footer, primary wallpaper and stage-sized 
             const pointer = {_arrowSide: 3, _userArrowSide: 2, _sourceAlignment: 0.5,
                 updateArrowSide(side) { this._arrowSide = this._userArrowSide = side; },
                 setPosition(actor, alignment) { this.source = actor; this.alignment = alignment; }};
+            const overlay = {visible: true, hide() { this.visible = false; }};
+            const placeholder = {...overlay, visible: false};
             const menu = {_boxPointer: pointer, _arrowSide: 2, _arrowAlignment: 0.25, isOpen: true,
+                _overlay: overlay, _grid: {layout_manager: {_overlay: placeholder}},
                 close() { this.isOpen = false; },
                 setSourceAlignment(alignment) { pointer._sourceAlignment = alignment; },
                 actor: {style_class: 'stock-menu', add_style_class_name(name) { this.style_class += ` ${name}`; }}};
@@ -705,6 +721,7 @@ print('Login layout: zero-sized empty footer, primary wallpaper and stage-sized 
                     menu._arrowSide === 0 && pointer._arrowSide === 0 && pointer._userArrowSide === 0 &&
                     menu._arrowAlignment === 1 && pointer._sourceAlignment === (rtl ? 0 : 1),
                 'panel styling and downward end alignment must replace the stock footer appearance');
+                assert(!overlay.visible && !placeholder.visible, 'the unused submenu actors stay unmapped');
                 if (dying) {
                     bottom.disposed = true;
                     Object.defineProperty(dialog, '_a11yMenuButton', {get() {
@@ -727,6 +744,7 @@ print('Login layout: zero-sized empty footer, primary wallpaper and stage-sized 
                     menu._arrowSide === 2 && pointer._arrowSide === 3 && pointer._userArrowSide === 2 &&
                     menu._arrowAlignment === 0.25 && pointer._sourceAlignment === 0.5,
                 'disable must restore the stock parent, index, styles, alignment and original menu manager');
+                assert(overlay.visible && !placeholder.visible, 'disable restores the original submenu actor visibility');
             }
         }
     }
@@ -2877,8 +2895,10 @@ print('Other user: hidden-entry wait and immediate cleanup for button, choice li
             disconnectObject(owner) { if (owner === login) gestureDisconnects.push(id); },
         }});
         const timeline = {disconnectObject() {}, stop() { stopped++; }};
+        const scaleReleases = [];
         Object.assign(login, {_enabled: true, _powerSaver: actor(), _themeContext: actor(),
             _injections: {clear() { restored = true; }},
+            _releaseScaleWatches: [replay => scaleReleases.push(replay)], _logoVisible: true,
             _savedMethods: [[dialog, '_startSession', {value: stock, configurable: true, writable: true}]],
             _avatars: new Set(), _items: new Map(), _promptUsers: new Map(), _avatarSizes: new Map(),
             _sessionParent: sessionParent, _restoreA11y() {}, _entryStyles: [], _restoreAccessible: [],
@@ -2903,7 +2923,8 @@ print('Other user: hidden-entry wait and immediate cleanup for button, choice li
         const warmPaint = login._waitForScenePaint(login._preparedScene);
         login.startSession('gdm-password');
         login._promptStyleWarmId = idleApi.idle_add(idleApi.PRIORITY_LOW, () => idleApi.SOURCE_REMOVE);
-        assert(login._pendingSession && idles.size === 4 && paints.size === 3, 'A sign-in is queued behind the first paint');
+        login._queueCurtainResize();
+        assert(login._pendingSession && idles.size === 5 && paints.size === 3, 'A sign-in is queued behind the first paint');
         const errors = handoffErrors.length;
         login.destroy(dying);
         assert(themeRequests[0] === true, `${label} must cancel pending stylesheet preparation`);
@@ -2913,12 +2934,15 @@ print('Other user: hidden-entry wait and immediate cleanup for button, choice li
         assert(['curtain pan', 'grid pan', 1, 2].every(id => gestureDisconnects.includes(id)),
             `${label} must disconnect both pan guards and scroll handlers`);
         assert(bannerDisconnected, `${label} must disconnect the banner signals`);
+        assert(!login._curtainResizeId && scaleReleases.length === 1 && scaleReleases[0] === !dying,
+            `${label} must cancel resize work and only replay pending scale changes for a surviving dialog`);
         assert(attempts === Number(!dying) && handoffErrors.length === errors + Number(!dying),
             `${label} must skip or contain the handoff`);
         assert(backdropDestroys === Number(!dying), `${label} must leave the fallback layer to a dying dialog`);
         if (!dying)
             assert(dialog._bannerLabel.style === login._bannerStyle && dialog._bannerView.opacity === 109 &&
-                dialog._bannerView.visible && !dialog._bannerView.transition, 'disable must restore the stock banner');
+                dialog._bannerView.visible && !dialog._bannerView.transition && dialog._logoBin.visible,
+            'disable must restore the stock banner and logo');
     }
     motionSettings.disconnectObject = oldDisconnect;
 }

@@ -346,3 +346,10 @@ as they are. Icon picked from 14 concepts on the canvas "Explore: app icon conce
   layout is saved (or needs no change), so a rejected write retries. Later moves are never re-sorted. A layout equal to the saved custom order
   (`drawer-layout-custom`, both reconciled) is the user's own and is kept. Accepted risk: a per-key dconf lock on
   `drawer-renames-applied` alone (admin lockdown) would let the migration run again.
+
+## Rev — Remove temporary Tips test data (2026-12-07)
+
+The Tips model test uses its temporary directory as the XDG data directory, where GVfs can leave metadata.
+Cleanup now removes the entire directory on success or failure, including the metadata and compiled schemas.
+The test includes a stand-in metadata file so local-only GIO runs exercise the same cleanup.
+The logout sound test uses the same cleanup for its temporary XDG data directory.
