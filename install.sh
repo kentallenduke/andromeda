@@ -296,7 +296,7 @@ main() {
     if (( install_status == 0 )); then
         remove_old_user_sounds
     fi
-    run sudo chown -R -- "$EUID:" build
+    run sudo chown -R -- "$EUID:$(id -g)" build
     if (( install_status != 0 )); then
         return "$install_status"
     fi
