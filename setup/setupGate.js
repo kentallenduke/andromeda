@@ -243,6 +243,7 @@ export class SetupGate {
         if (this._operation)
             return;
         const choices = retry ? null : dialog._effectiveChoices();
+        const dryRun = this.dryRun;
         const packages = retry ? retry.flatMap(item => item.packages) : dialog._pendingPackages();
         const requested = retry ? retry.flatMap(item => item.steps) : [
             dialog._wifiDirectStep() && 'wifi-direct',
@@ -259,6 +260,8 @@ export class SetupGate {
         if (!retry && !dialog._rerun)
             steps.push({name: 'themes', text: 'Installing sounds and cursors', weight: 500},
                 {name: 'andromeda', text: 'Turning on Andromeda', weight: 1500});
+        if (choices?.quickShare && !dryRun)
+            steps.push({name: 'visibility', text: 'Setting Swoop Share visibility', weight: 1000, pace: 7000});
         const total = steps.reduce((sum, step) => sum + step.weight, 0);
         let start = 0;
         for (const step of steps) {
@@ -270,7 +273,7 @@ export class SetupGate {
         if (retry)
             result.items = result.items.filter(item => !retry.includes(item));
         const operation = {dialog, choices, steps, packages, requested, retry, result, reported: new Set(),
-            cancellable: new Gio.Cancellable(), waits: new Map(), dryRun: this.dryRun,
+            cancellable: new Gio.Cancellable(), waits: new Map(), dryRun,
             started: false, step: null, transition: null, process: null};
         dialog._cancellable = operation.cancellable;
         this._operation = operation;
@@ -298,7 +301,7 @@ export class SetupGate {
                 dialog._meter.progress = transition
                     ? transition.from + (transition.to - transition.from) * progressEase(elapsed / adjustAnimationTime(motionTime(300)))
                     : operation.step.start + operation.step.span * 0.9 *
-                        (1 - Math.exp(-elapsed / operation.step.weight));
+                        (1 - Math.exp(-elapsed / (operation.step.pace ?? operation.step.weight)));
             }, this);
         }
         operation.step = step;
@@ -378,11 +381,8 @@ export class SetupGate {
                 await this._turnOn(operation);
             }
         }
-        if (this._active(operation) && operation.choices?.quickShare && !result.startFailed && !operation.dryRun) {
-            if (!operation.started)
-                dialog._showPage('applying');
+        if (this._active(operation) && choices?.quickShare && !result.startFailed && !dryRun)
             await this._setQuickShareVisibility(operation);
-        }
         let devices = null;
         if (this._active(operation) && pairPhone && !result.startFailed && this.settings.get_boolean('phone-enabled')) {
             if (dialog._page !== 'applying')
@@ -514,16 +514,38 @@ export class SetupGate {
     }
 
     async _setQuickShareVisibility(operation) {
-        const {choices, cancellable, result} = operation;
+        const {choices, cancellable: operationCancellable, dialog, result} = operation;
+        this._startStep(operation, 'visibility');
+        const cancellable = new Gio.Cancellable();
+        const cancelId = operationCancellable.connect(() => cancellable.cancel());
+        const timeout = this._delay(operation, 20000).then(() => null);
+        let applied = false;
         try {
-            if (await this._extension.setSetupQuickShareVisibility(choices.quickShareVisibility, cancellable))
-                return;
+            applied = await Promise.race([
+                this._extension.setSetupQuickShareVisibility(choices.quickShareVisibility, cancellable), timeout,
+            ]);
         } catch (error) {
             if (this._active(operation))
                 logError(error);
+        } finally {
+            if (cancelId)
+                operationCancellable.disconnect(cancelId);
         }
-        if (this._active(operation))
-            result.items.push({title: "Swoop Share visibility wasn't set"});
+        if (!this._active(operation))
+            return;
+        if (applied === null)
+            cancellable.cancel();
+        if (!applied) {
+            console.warn(applied === null ? 'Andromeda setup: Swoop Share visibility timed out after 20 s'
+                : "Andromeda setup: Swoop Share visibility wasn't set");
+            const pending = normalizeChoices(this.settings.get_string('setup-choices')).quickShareVisibilityPending;
+            if (!pending)
+                result.items.push({title: "Swoop Share visibility wasn't set"});
+            else if (dialog._rerun)
+                result.items.push({title: "Swoop Share visibility isn't set yet",
+                    detail: 'Andromeda will set it the next time you sign in.'});
+        }
+        await this._completeStep(operation, 'visibility');
     }
 
     async _waitForPhoneDevices(operation) {
@@ -644,10 +666,8 @@ export class SetupGate {
                 if (!settings.is_writable(key) || !settings.set_boolean(key, value))
                     throw new Error(`Could not write ${key}`);
             }
-            // First-run visibility must survive closing Applying before the runtime starts.
-            const quickShareVisibilityPending = rerun
-                ? normalizeChoices(this.settings.get_string('setup-choices')).quickShareVisibilityPending
-                : choices.quickShare && !this.dryRun ? choices.quickShareVisibility : undefined;
+            // Keep the choice until the service acknowledges it.
+            const quickShareVisibilityPending = choices.quickShare && !this.dryRun ? choices.quickShareVisibility : undefined;
             if (!settings.set_string('setup-choices', JSON.stringify({...choices, quickShareVisibilityPending})))
                 throw new Error('Could not save setup choices');
             if (!rerun && (!settings.is_writable('setup-stage') || !settings.set_string('setup-stage', 'finished')))

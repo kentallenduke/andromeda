@@ -244,3 +244,172 @@ hover/focus/press fill, so a hard-edged rectangle appears in the middle of the r
 - The icon button keeps its own round state layers; hovering only the icon doesn't tint the tile.
 - Small tiles (label and arrow hidden) never show the tile layer.
 - Holds in static dark/light, menus-light, and with wallpaper colors (dynamicColor.js) on.
+
+## Rev 8 (2026-12-08, user): Googlebook look with a cookie dial, and a tomato for Pomodoro
+
+User, with a screenshot of the top-bar popup (`docs/specs/images/54-r8-before.png`, light): "Focus looks a
+little out of place compared to the other components, it looks more ChromeOS instead of Googlebook style."
+From three mockups the user picked **A, the cookie dial** (`images/54-r8-panel-light.png`,
+`images/54-r8-panel-dark.png`; canvas https://claude.ai/artifact/EWjeiLq9zJftpvyeJEnvni). Then: "Should the
+pomodoro be an icon of a tomato instead of a refresh". Yes: Pomodoro is Italian for tomato.
+
+What changes is the look of the Focus page (QS detail page and the top-bar popup while inactive) and of the
+compact bubble (the top-bar popup during a session, the ending moment and the Pomodoro transition). The
+session model, keys, DND rules, tick schedule, chip, tile and every string not named here stay as they are.
+Rev 5 (the popup never changes content while it closes) and Rev 6 (row labels centered) still hold.
+
+### What goes
+
+The joined toggle row + timer container, the "Timer" header, the outlined minutes box, the outlined chevron
+step buttons, the linear progress bar and the elapsed/total line. Nothing in the page uses
+`linearProgressGeometry` any more; delete it if nothing else does.
+
+### Page, top to bottom (8 px between blocks)
+
+1. **Heading** (only where the page has its own heading, the top-bar popup): "Focus" inactive, "Focus is on"
+   active, centered, the existing heading style. The QS detail page keeps the header it has.
+2. **Dial row.** Inactive: a 48 px round tonal **−** button, the dial, a 48 px round tonal **+** button, 16 px
+   apart, centered vertically on the dial. Same step rules and accessible names as now ("Reduce 5 minutes",
+   "Add 5 minutes", following the current step), disabled at the limits. Active: the dial alone, centered.
+3. **"Until 2:47 PM"** centered, secondary, 13 px: inactive the preview end (`focus.until(now + draft)`),
+   active the real end time. It replaces both the old toggle-row sub-label and the old preview label.
+4. **Buttons.** Inactive: one full-width filled pill **Start** with a play icon (48 px tall, radius 24, 18 px
+   icon, 8 px gap). Active: two pills of equal width, 8 px apart: **+10 min** tonal (accessible "Add 10
+   minutes", disabled at 300 as now) and **Finish** filled with a stop icon. Labels never ellipsize; under
+   Large Text the pills grow taller rather than clip.
+5. **Option rows**, 4 px apart: pill rows (min-height 56 px, radius 28, padding 8 px 14 px 8 px 8 px, 12 px
+   spacing) in the current row/tile color: a 40 px circle holding the 20 px icon (circle color: the QS tile
+   icon-container color for the current scheme), the labels column (title 14.5 px medium, optional summary
+   secondary 12.5 px, wrapping as Rev 6 requires) and the switch at the end.
+   - **Pomodoro**, icon `icons/andromeda-pomodoro-symbolic.svg` (new, below). Summary: inactive as now
+     ("25 min focus · 5 min break · 15 min every 4"); active, a new pure `pomodoroNextText(model)` in
+     `lib/focusModel.js`: in a focus round "Then a 5 min break" / "Then a 15 min break" (whichever comes next),
+     in a break "Then round 3 of 4". The row stays non-reactive while active, as now.
+   - **Short break / Long break** (only while Pomodoro is on, inactive): the same pill row, the labels column
+     with the value ("5 min"), and two 36 px round tonal −/+ buttons in place of the switch, with today's step
+     rules and accessible names.
+   - **Do Not Disturb while in Focus** (bell-off icon, hidden while active, as now).
+   - **Pin to the top bar**, icon changed from the lamp to `icons/andromeda-pin-symbolic.svg`.
+
+### The dial (`lib/focusDial.js`, `FocusDial`, also used by Rev 9's widget)
+
+One St actor: a `St.DrawingArea` painting the shapes, with a vertical box of labels centered over it.
+- **Geometry is pure and unit-tested in `lib/focusProgress.js`:** `cookiePoints(radius, lobes = 9, depth = 0.08)`
+  with exactly the formula of Up next's badge (`lib/widgets/dashboard.js` `_paintBadge`; make the badge
+  call the new helper so the two shapes can never drift), and `wavyArcPoints(radius, start, end, amplitude,
+  wavelength, taper)` (angles clockwise from 12 o'clock; the radius swings by `amplitude * sin(2π s /
+  wavelength)`, `s` measured along the arc, the swing easing from 0 to full over `taper` px at both ends).
+- **Size** grows from a base diameter `D` of 200 px on the page or 168 px in the bubble to fit the centered
+  labels with 36 px above and below, up to 1.5 × the base diameter or the width its parent gives it,
+  whichever is smaller, and the labels may extend past the inner cookie at either limit. While active,
+  measure the widest time the current phase can show (`0:00:00` style once the phase is an hour or longer),
+  so the dial doesn't change size as the countdown ticks past 1:00:00. Multiply by `scale_factor`; round to
+  whole px.
+- **Inactive:** a cookie of radius 0.42 D filled with the accent (`-st-accent-color`), the minutes number in
+  accent-fg (48 pt, semibold, tabular figures) with "min" under it (15 pt). The number **is the editable
+  minutes entry**: same rules as today's field (digits only, max 3 characters, Enter/Tab commits, Escape drops
+  focus, empty restores, `editable` only while it has key focus, accessible "Edit timer. 25 minutes."),
+  drawn without a box; key focus shows a 2 px accent-fg ring of radius 12 around the number. The word follows
+  the value ("min" for every value; it is a unit).
+- **Active:** a track ring and an active wavy arc at radius 0.47 D, stroke 5 px, round caps. The active arc
+  runs clockwise from 12 o'clock over `model.progress` of the circle in the accent color (in a break: the
+  tertiary color, replacing today's gray `andromeda-focus-break` rule); the track runs from 8 px after its end
+  to 8 px before 12 o'clock in the row/tile color (8 px between stroke centers, so about 3 px of visible
+  gap past the round caps, as in the mockup). Wave: amplitude 2.5 px, wavelength 22 px, taper 10 px.
+  Inside, a cookie of radius 0.37 D in the row/tile color holding: the phase line (secondary 10 pt: "Round 2
+  of 4" / "Short break" / "Long break", hidden without Pomodoro), the remaining time (33 pt, 28 pt in the bubble, semibold, tabular:
+  "10:35", "1:04:30") and "of 25:00" (secondary 10 pt, the phase's total). Accessible name as `_countdown` has
+  today.
+- **Ending:** the full wavy ring (no track), the inner cookie, a 48 px check icon in the accent color.
+- The wave is **static**: no phase animation (no-polling rule). The dial repaints only when the existing
+  tick schedule calls `sync()` or the style changes. All lengths above are logical px × `scale_factor`.
+
+### Bubble (top-bar popup during a session)
+
+16 px padding, 8 px between blocks, content as wide as the two pills need (about 232 px at scale 1):
+- **Countdown:** the 168 px dial, then **+10 min** (tonal) and **Finish** (filled) side by side.
+- **Ending moment:** the ending dial, the title (22 px semibold, centered), the body (secondary, wrapping,
+  centered), then **+10 min** (tonal) and **Done** (filled) side by side. Same actions as now.
+- **Pomodoro transition:** the dial in its new phase (break colors for a break), the title and body from
+  `transitionStrings()`, then **Skip** (tonal) and **Stop** (filled) side by side.
+The top-bar chip keeps its flat 2 px ring: at 24 px a wave is noise.
+
+### Tomato icon
+
+`icons/andromeda-pomodoro-symbolic.svg`, original (no NOTICE entry), 24 × 24 viewBox, one fill
+`#bebebe` like the other symbolic icons:
+
+```svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="#bebebe" fill-rule="evenodd" d="M12 7.6C10.6 6.7 8.9 6.5 7.3 6.9 4.6 7.6 2.6 10 2.6 13.3 2.6 17.8 6.8 21 12 21s9.4-3.2 9.4-7.7c0-3.3-2-5.7-4.7-6.4-1.6-.4-3.3-.2-4.7.7zM12.00 13.07 L11.06 10.40 L6.67 10.67 L10.48 9.29 L8.71 6.79 L12.00 8.61 L15.29 6.79 L13.52 9.29 L17.33 10.67 L12.94 10.40Z"/><path fill="#bebebe" d="M11.1 7.2V3.6a.9.9 0 0 1 1.8 0v3.6z"/></svg>
+```
+
+### Colors
+
+Static dark, static light / menus-light and wallpaper colors (`features/dynamicColor.js`): rows and tonal
+buttons use the existing Focus row colors, circles the QS tile icon-container color, fills the accent, the
+break arc `tertiary` where dynamic color has it (static: keep today's break grays). No new hard-coded hex
+beyond the static fallbacks next to the existing ones.
+
+### Tests and checks
+
+`tools/focus-test.js`: `pomodoroNextText` for every phase and round; `cookiePoints` stays within
+[r × (1 − depth), r] and touches both; `wavyArcPoints` stays within r ± amplitude, equals r at both ends,
+covers exactly the requested angle; the track gap; the dial diameter grows when the label height grows.
+Manager: probe the QS page, the popup, the bubble, ending and transition at scale 1, 1.667 and 2, Large
+Text, dark, light and wallpaper colors, and compare with the mockups.
+
+## Rev 9 (2026-12-08, user): a Focus desktop widget
+
+User: "let's create a new widget for Focus". Mockups: `images/54-r9-widget-light.png`,
+`images/54-r9-widget-dark.png` (same canvas as Rev 8). Build after Rev 8: it reuses `FocusDial`.
+
+### Registry (`lib/desktopWidgets.js`)
+
+`{kind: 'focus', app: 'Focus', icon: 'andromeda-focus-symbolic', fallbackIcon: 'andromeda-focus-symbolic',
+title: 'Focus', description: 'Start a focus session and see the time left', spans: [2, 2], minSpans: [2, 2],
+maxSpans: [4, 2], keepAspect: false}` with a preview size matching the 2 × 2 picker previews. Available
+whenever the Focus feature is enabled (`extension._features.get('focus')`, as `qsIconMotion.js` reads it);
+otherwise it is left out of the picker and an existing one shows the ready layout with its buttons
+insensitive. New file `lib/widgets/focus.js`, following spec 61's "Rules for every widget" (card, colors,
+`widgetScale()`, lifecycle, previews, accessibility, no GSettings writes of its own).
+
+### Layouts
+
+- **Square (narrower than 4 cells):** the dial fills the card (diameter = the shorter content side), with one
+  44 px round button in the bottom-right corner, 12 px in from the card's edges:
+  ready → filled **play** ("Start Focus"); running → tonal **stop** ("Finish Focus"); break → tonal **stop**
+  ("Stop Focus"); ending → tonal **+** ("Add 10 minutes"). A click on the dial opens the Focus page
+  (the top-bar popup if the chip is shown, else Quick Settings' Focus page); in the ending moment a click on
+  the dial is **Done**.
+- **Wide (4 cells):** the dial on the left (diameter = content height), then a column (12 px gaps): title 18 px
+  semibold + a secondary line, an optional tomato line (16 px tomato icon + secondary text), then the buttons:
+  - ready: "Focus" / "Until 2:47 PM"; round −/+ (44 px, tonal); **Start** (filled pill with play icon);
+  - running: "Focus is on" / "Until 2:47 PM"; with Pomodoro "Round 2 of 4 · break next"; **+10 min** (tonal)
+    and **Finish** (filled);
+  - break: "Short break" or "Long break" / "Back to focus at 2:52 PM"; "Round 3 of 4 next"; **Skip** (tonal)
+    and **Stop** (filled);
+  - ending: the ending title ("Great job! 🎉" etc., the same random title the popup shows) / "You can add more
+    time, or end your focus session"; **+10 min** (tonal) and **Done** (filled).
+  The secondary line wraps to two lines at most; the column never clips (Large Text grows the needed height:
+  if it can't fit, drop the tomato line first).
+- Text sizes scale with the dial diameter (as Up next's badge does) and `widgetScale()`.
+
+### Behavior and cost
+
+- Every button calls the feature (`start()`, `finish()`, `extend()`, `skip()`, `editDuration(stepDuration(…))`),
+  so the widget, chip, tile and popup always agree. Starting from the widget doesn't open anything.
+- The widget registers as a Focus view (`addView` / `removeView`) and gets `sync()` from `_changed()`. The
+  feature's per-second tick today runs while some view's `_countdown` is mapped; for the widget, "visible"
+  means `watchOnScreen()` says it is on screen. Give views a `countdownVisible()` the feature asks instead of
+  reading `_countdown.mapped`. Idle cost: nothing while inactive; one wake per minute during a session while
+  the widget is off screen; once a second only while a session runs **and** the widget is on screen.
+- Preview: the ready layout with "25" and no live state.
+- Accessible name: "Focus, 25 minutes" / "Focus is on, 10 minutes left" / "Short break, 3 minutes left" /
+  the ending title.
+
+### Tests and checks
+
+Host test for the layout choice (square vs wide by span), the button set and accessible names per state,
+and the visibility rule (no per-second tick while off screen). Manager: nested shell, add the widget at 2 × 2
+and 4 × 2, run a short session and a Pomodoro transition, compare with the mockups at scale 1, 1.667, 2 and
+Large Text, dark and light.

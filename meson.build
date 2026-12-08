@@ -191,6 +191,8 @@ meson.add_install_script(python, '-I', libexecdir / 'andromeda-admin', 'migrate-
   skip_if_destdir: true)
 meson.add_install_script(python, '-I', libexecdir / 'andromeda-admin', 'refresh-login',
   skip_if_destdir: true)
+meson.add_install_script(python, '-I', libexecdir / 'andromeda-admin', 'refresh-boot-animation',
+  skip_if_destdir: true)
 
 if not connect_option.disabled()
   if cargo.found() and have_vendor

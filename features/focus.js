@@ -16,6 +16,8 @@ import {motionTime} from '../lib/motion.js';
 import {placeInStatusArea} from '../lib/panelOrder.js';
 import {configureShadeReveal} from '../lib/shadeReveal.js';
 import {themeSound} from '../lib/soundTheme.js';
+import {focusAvailability} from '../lib/focusAvailability.js';
+import {cancelQuickSettingsOpen, openQuickSettings} from '../lib/quickSettingsOpen.js';
 
 const ENDING_TITLES = ['Great job! 🎉', 'You did it! 🌟', "You're on a roll! 🎉",
     'Way to go! ⚡', 'Keep it up! 🎈', 'Done and done! ☑️'];
@@ -47,12 +49,14 @@ export class FocusFeature {
         const icon = name => new Gio.FileIcon({file: Gio.File.new_for_path(`${this._extension.path}/icons/${name}-symbolic.svg`)});
         this.icon = icon('andromeda-focus');
         this.bellOffIcon = icon('bell-off');
+        this.pomodoroIcon = icon('andromeda-pomodoro');
+        this.pinIcon = icon('andromeda-pin');
         this._panel = new PanelMenu.Button(0.5, 'Focus');
         this._panel.add_style_class_name('chromeos-compact-button');
         this._panel.add_style_class_name('andromeda-focus-chip');
         const content = stable(new St.Widget({layout_manager: new Clutter.BinLayout(),
             style_class: 'andromeda-focus-chip-content', y_align: Clutter.ActorAlign.CENTER}));
-        this._ring = new FocusProgress(true);
+        this._ring = new FocusProgress();
         content.add_child(this._ring);
         this._icon = new St.Icon({gicon: this.icon, icon_size: 16,
             style_class: 'system-status-icon', x_align: Clutter.ActorAlign.CENTER,
@@ -139,8 +143,10 @@ export class FocusFeature {
         }
         this._syncSession();
         this._changed();
+        focusAvailability.emit('changed', this._extension);
     }
 
+    get enabled() { return this._enabled; }
     get pinned() { return this._settings.get_boolean('focus-pinned'); }
     get pomodoro() { return this._settings.get_boolean('focus-pomodoro'); }
     get shortBreak() { return this._settings.get_int('focus-short-break'); }
@@ -181,10 +187,26 @@ export class FocusFeature {
 
     setPinned(pinned) { this._settings.set_boolean('focus-pinned', pinned); }
 
-    until(time) {
+    clockTime(time) {
         const date = GLib.DateTime.new_from_unix_local(Math.floor(time / 1000000));
         const format = this._interface.get_string('clock-format') === '12h' ? '%l:%M %p' : '%H:%M';
-        return `Until ${date.format(format).trim()}`;
+        return date.format(format).trim();
+    }
+
+    until(time) { return `Until ${this.clockTime(time)}`; }
+
+    openSettings() {
+        if (!this._enabled || Main.sessionMode.currentMode !== 'user')
+            return;
+        if (this._panel.visible && this._panel.mapped) {
+            this._panel.menu.open();
+        } else if (this._tile) {
+            const tile = this._tile;
+            openQuickSettings(this, this._extension, () => {
+                if (this._tile === tile)
+                    tile.menu.open();
+            });
+        }
     }
 
     toggle(tile) {
@@ -315,12 +337,13 @@ export class FocusFeature {
 
     _schedule() {
         this._cancel('tick');
-        if (this.model.state === 'active' && this.model.remaining <= 0) {
+        const {state, remaining} = this.model;
+        if (state === 'active' && remaining <= 0) {
             this._once('tick', 1, () => this._tick());
             return;
         }
-        const visible = [...this._views].some(view => view._countdown.mapped);
-        const plan = timerSchedule(this.model.state, this.model.remaining, visible);
+        const visible = [...this._views].some(view => view.countdownVisible());
+        const plan = timerSchedule(state, remaining, visible);
         if (!plan)
             return;
         const callback = () => {
@@ -507,6 +530,8 @@ export class FocusFeature {
 
     disable() {
         this._enabled = false;
+        cancelQuickSettingsOpen(this);
+        focusAvailability.emit('changed', this._extension);
         for (const name of [...this._sources.keys()])
             this._cancel(name);
         this._cancelEnding();

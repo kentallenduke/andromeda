@@ -541,22 +541,26 @@ for artifacts in ((), (CRX_NAME,), (XPI_NAME,), (CRX_NAME, XPI_NAME)):
 print('PASS: RPM file lists cover each combination of signed browser artifacts')
 
 
-# Keep the migration on the stage and intercept the absolute reload command.
+# Keep the migration on the stage and simulate a failing boot refresh.
 post = scriptlet('post')
 rule = extension.with_name(f'{extension.name}-system') / 'etc/polkit-1/rules.d/49-andromeda-wifi-direct.rules'
 rule.parent.mkdir(parents=True)
 rule.write_text('legacy unversioned grant\n')
 admin_command = f'"{helper}/andromeda-admin" migrate-wifi-direct'
-assert admin_command in post
+refresh_command = f'"{helper}/andromeda-admin" refresh-boot-animation'
+assert f'\n{admin_command}\n{refresh_command} || :\n' in post, post
 post = post.replace(admin_command, f'{admin_command} --dest "{extension}" --no-dconf --no-greeter')
-reload_log = temporary / 'post-reloads'
-run_scriptlet(record_reloads(post, reload_log))
+post_log = temporary / 'post-calls'
+post = post.replace(refresh_command, f'{{ printf "%s\\n" "refresh-boot-animation" >> "{post_log}"; false; }}')
+run_scriptlet(record_reloads(post, post_log))
 assert len(ET.parse(staged(datadir / slideshow)).getroot()) > 9, 'RPM post renders the installed calendar'
-assert not rule.exists() and reload_log.read_text().splitlines() == ['general reload conf', 'firewalld reload']
+assert not rule.exists()
+assert post_log.read_text().splitlines() == ['refresh-boot-animation', 'general reload conf', 'firewalld reload']
 runtime = rule.parents[3] / 'run'
 assert stat.S_IMODE(runtime.stat().st_mode) == 0o700
 assert stat.S_IMODE((runtime / 'andromeda-wifi-direct-cleanup-pending').stat().st_mode) == 0o600
 assert not any(path.exists() for path in (marker, sound_marker, helper_marker)), 'RPM adoption must clear helper ownership'
+print('PASS: RPM post runs the boot refresh and continues after it fails')
 
 helper_log = temporary / 'preun-calls'
 helper_stub = temporary / 'record-admin'
@@ -797,7 +801,7 @@ with patch.multiple(admin, DEST=extension, DCONF=temporary / 'gdm-dconf',
         patch.object(admin, 'browser_paths', return_value=stage_browser_files), \
         patch.object(admin, 'browser_file', side_effect=lambda file, _test_mode: read_browser_file(file, True)), \
         patch.object(admin, 'greeter_data_dirs', return_value=[staged(datadir)]), \
-        patch.object(admin, 'greeter_operation_lock'), \
+        patch.object(admin, 'greeter_operation_lock'), patch.object(admin, 'operation_lock'), \
         patch.object(admin.pwd, 'getpwall', return_value=[SimpleNamespace(pw_uid=1500, pw_gid=1500)]), \
         patch.object(admin, 'open_directory_path',
                      side_effect=lambda path, **kw: open_directory_path(path, test_mode=True,
@@ -1007,7 +1011,10 @@ with patch.dict(os.environ, {'SUDO_UID': uid}), \
                 reload.assert_not_called()
             assert 'Warning: leaving NetworkManager drop-in in place' in output.getvalue()
             assert drop_in.exists() and not destination.exists() and target.read_text() == 'leave in place'
-            assert locks == [destination.with_name(f'{destination.name}-greeter.lock'), bundle.parent, grant.parent]
+            # Purge also holds the Plymouth lock on the tmpfiles directory's parent (spec 07 Rev 47).
+            plymouth_lock = [destination.parent] if action == 'purge' else []
+            assert locks == [destination.with_name(f'{destination.name}-install.lock'), *plymouth_lock,
+                             destination.with_name(f'{destination.name}-greeter.lock'), bundle.parent, grant.parent], locks
 print('PASS: Wi-Fi Direct stages the drop-in and the caller-only grant, rolls back a failed reload, and repeats safely')
 
 if connectd.is_file():

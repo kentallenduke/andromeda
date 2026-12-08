@@ -283,6 +283,7 @@ let fixtureId = 0;
 function serviceFixture() {
     const settings = new Settings(), proxies = [], calls = [], watches = new Map(), tokens = [];
     const transferMedia = new Map();
+    const logs = [];
     let serial = 0, activations = 0, installations = 0, owner = null, fail = null, activationReply = null;
     let deferActivation = false, deferEnable = false, enableReply = null, deferProxies = false;
     let deferDisable = false, disableReply = null;
@@ -375,7 +376,7 @@ function serviceFixture() {
         call_finish(result) { if (result.error) throw result.error; return result.variant ?? null; },
     };
     const fakeGio = {DBus: {session: bus}, DBusProxyFlags: Gio.DBusProxyFlags, DBusCallFlags: Gio.DBusCallFlags,
-        BusNameWatcherFlags: Gio.BusNameWatcherFlags, Cancellable: Gio.Cancellable, File: Gio.File,
+        BusNameWatcherFlags: Gio.BusNameWatcherFlags, Cancellable: Gio.Cancellable, File: Gio.File, IOErrorEnum: Gio.IOErrorEnum,
         bus_watch_name_on_connection(connection, name, flags, appeared, vanished) {
             assert(connection === bus && name === BUS && flags === Gio.BusNameWatcherFlags.NONE,
                 'watcher must never auto-start');
@@ -401,14 +402,14 @@ function serviceFixture() {
             new_finish(result) { return result; },
         },
     };
-    const Service = new Function('Gio', 'GLib', 'GObject', 'installPhoneService', 'updateQuickShareDevices',
+    const Service = new Function('Gio', 'GLib', 'GObject', 'installPhoneService', 'updateQuickShareDevices', 'console',
         `${strip(read('lib/quickShareService.js'))}\nreturn QuickShareService;`)(fakeGio, GLib,
         {Object: GObject.Object, TYPE_STRING: GObject.TYPE_STRING, TYPE_JSOBJECT: GObject.TYPE_JSOBJECT,
             registerClass: (metadata, klass) => GObject.registerClass({...metadata, GTypeName: `QuickShareTest${++fixtureId}`}, klass)},
-        () => installations++, updateQuickShareDevices);
+        () => installations++, updateQuickShareDevices, {warn: message => logs.push(message)});
     const service = new Service('/extension');
     service.enable(settings);
-    return {service, settings, proxies, calls, watches, tokens, transferMedia,
+    return {service, settings, proxies, calls, watches, tokens, transferMedia, logs,
         get activations() { return activations; }, get installations() { return installations; },
         get root() { return proxies.filter(proxy => proxy.iface === ROOT).at(-1); },
         get share() { return proxies.filter(proxy => proxy.iface === SHARE).at(-1); },
@@ -419,7 +420,7 @@ function serviceFixture() {
         set deferDiscovery(value) { deferDiscovery = value; }, set deferSend(value) { deferSend = value; },
         set deferStart(value) { deferStart = value; }, set cancelFailures(value) { cancelFailures = value; },
         set deferObjects(value) { deferObjects = value; }, set objects(value) { objects = value; },
-        replyDiscovery() { discoveryReply(); }, replySend(error) { sendReply(error); }, replyObjects() { objectsReply(); },
+        replyDiscovery() { discoveryReply(); }, replySend(error) { sendReply(error); }, replyObjects(error) { objectsReply(error); },
         replyStart(error) { startReply(error); },
         replyActivation() { activationReply(); }, replyEnable() { enableReply(); },
         replyDisable() { disableReply(); },
@@ -540,6 +541,53 @@ function serviceFixture() {
     assert(await f.service.setVisibility('hidden') && !f.service.state.error, 'property failure can retry');
     await f.service.disable();
     assert(!f.calls.some(call => call.method === 'DisableFeature'), 'lock/teardown preserves configured feature');
+}
+{
+    const {service, logs, settings} = serviceFixture();
+    const failure = new Error('Quick Share call failed');
+    const cancelled = new Gio.IOErrorEnum({code: Gio.IOErrorEnum.CANCELLED, message: 'Call canceled'});
+    assert(!await service._queue(() => { throw failure; }) && service.state.error &&
+        logs.length === 1 && logs[0].startsWith('Andromeda Quick Share: Quick Share call failed\n'),
+    'a current queued call logs its error once and marks the service unavailable');
+    assert(!await service._queue(() => { throw cancelled; }) && logs.length === 1,
+        'a canceled call does not log an error');
+    for (const reenable of [false, true]) {
+        if (reenable)
+            service.enable(settings);
+        let reject;
+        const work = service._queue(() => new Promise((_resolve, fail) => { reject = fail; }));
+        await flush();
+        const disabled = service.disable();
+        if (reenable)
+            service.enable(settings);
+        reject(failure);
+        assert(!await work && logs.length === 1, 'a disabled or stale call does not log an error');
+        await disabled;
+    }
+    await service.disable();
+}
+for (const outcome of ['failed', 'cancelled', 'stale']) {
+    const f = serviceFixture();
+    const failure = outcome === 'cancelled'
+        ? new Gio.IOErrorEnum({code: Gio.IOErrorEnum.CANCELLED, message: 'Call canceled'})
+        : new Error('GetManagedObjects failed');
+    f.deferObjects = true;
+    f.appear();
+    await flush();
+    if (outcome === 'stale') {
+        f.deferObjects = false;
+        f.appear(':1.replacement');
+        await flush();
+    }
+    f.replyObjects(failure);
+    await flush();
+    if (outcome === 'failed')
+        assert(f.logs.length === 1 && f.logs[0].startsWith('Andromeda Quick Share: GetManagedObjects failed\n'),
+            'a current attach failure logs once');
+    else
+        assert(!f.logs.length, `a ${outcome} attachment failure does not log`);
+    assert(f.service.attached === (outcome === 'stale'), 'attachment failure leaves a replacement connected');
+    await f.service.disable();
 }
 for (const queued of [true, false]) {
     const f = serviceFixture();

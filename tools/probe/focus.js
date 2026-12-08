@@ -2,17 +2,29 @@ import Gio from 'gi://Gio';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 // Uses only the probe's isolated settings profile; never the user's dconf.
-export async function focusProbe(ext, check, {paintFrame, poll, shot, mode}) {
+export async function focusProbe(ext, check, {paintFrame, poll, shot, mode, wait}) {
     if (Main.sessionMode.currentMode !== 'user')
         return;
     const focus = await ext.stateObj.featureReady('focus');
     const qs = await ext.stateObj.featureReady('quick-settings');
     const settings = ext.stateObj._settings;
     const notifications = new Gio.Settings({schema_id: 'org.gnome.desktop.notifications'});
-    const keys = ['focus-duration', 'focus-dnd', 'focus-pinned', 'focus-used', 'focus-end-time', 'focus-dnd-owned'];
+    const keys = ['focus-duration', 'focus-dnd', 'focus-pinned', 'focus-used', 'focus-end-time', 'focus-dnd-owned',
+        'focus-pomodoro', 'focus-phase', 'focus-round', 'focus-phase-duration'];
     const saved = keys.map(key => settings.get_value(key));
     const banners = notifications.get_boolean('show-banners');
     const clock = focus.now;
+    // Popups fade in: shoot only after the open transition settles, or the shot shows the desktop.
+    const settled = async (name, actor) => {
+        const painted = await poll(() => actor.mapped && actor.get_paint_opacity() === 255);
+        check(`Focus: ${name} popup painted before its shot`, painted);
+        if (!painted)
+            return;
+        await wait(600);
+        await paintFrame();
+        await paintFrame();
+        await shot(name, actor, 8);
+    };
     try {
         focus.finish();
         check('Focus: idle has no countdown source', !focus._sources.has('tick'));
@@ -33,7 +45,14 @@ export async function focusProbe(ext, check, {paintFrame, poll, shot, mode}) {
                 current: focus._tile.menu.box.contains(page), mapped: page.mapped,
                 pinAllocated: page._pinRow.has_allocation(), pinHeight: page._pinRow.height,
                 entryHeight: page._entry.height}))});
-        if (mode === 'shots') await shot('focus-quick-settings', Main.panel.statusArea.quickSettings.menu.actor, 8);
+        if (mode === 'shots') {
+            await settled('focus-quick-settings', [...focus._views].find(view => view._fromQS));
+            menu.close({animate: false});
+            focus.setPinned(true);
+            focus._panel.menu.open();
+            await settled('focus-popup', focus._panel.menu.actor);
+            focus._panel.menu.close({animate: false});
+        }
         focus.setPinned(false);
         check('Focus: pin hides inactive chip', !focus._panel.visible);
         notifications.set_boolean('show-banners', true);
@@ -45,24 +64,44 @@ export async function focusProbe(ext, check, {paintFrame, poll, shot, mode}) {
         focus._panel.menu.open();
         await paintFrame();
         check('Focus: running bubble text is allocated', focus._bubble._countdown.height > 0);
-        if (mode === 'shots') await shot('focus-running', focus._panel.menu.actor, 8);
+        if (mode === 'shots') await settled('focus-running', focus._panel.menu.actor);
         focus._panel.menu.close({animate: false});
         const ended = focus.model.endTime;
         focus.now = focus.model.clock = () => ended;
         focus._tick();
         check('Focus: ending popup opens', await poll(() => focus._panel.menu.isOpen));
         await paintFrame();
-        if (mode === 'shots') await shot('focus-ending', focus._panel.menu.actor, 8);
+        if (mode === 'shots') await settled('focus-ending', focus._panel.menu.actor);
         focus.extend();
         check('Focus: ending extension returns to active', focus.model.state === 'active');
         focus.finish();
         check('Focus: finish restores DND', notifications.get_boolean('show-banners') && !settings.get_boolean('focus-dnd-owned'));
+        if (mode === 'shots') {
+            focus._panel.menu.close({animate: false});
+            await poll(() => !focus._panel.menu.actor.visible);
+            focus.now = focus.model.clock = clock;
+            focus.setPomodoro(true);
+            focus.start();
+            const roundEnd = focus.model.endTime;
+            focus.now = focus.model.clock = () => roundEnd;
+            focus._tick();
+            if (await poll(() => focus._panel.menu.isOpen && focus.transition))
+                await settled('focus-transition', focus._panel.menu.actor);
+            else
+                log('shot: focus-transition SKIP popup did not open');
+            focus._panel.menu.close({animate: false});
+            focus.finish();
+        }
+        const {focusWidgetProbe} = await import(`file://${ext.path}/tools/probe/focusWidget.js`);
+        await focusWidgetProbe(ext, check, {paintFrame, poll, shot, mode, wait});
     } finally {
         focus.now = focus.model.clock = clock;
         focus.finish();
         keys.forEach((key, i) => settings.set_value(key, saved[i]));
         notifications.set_boolean('show-banners', banners);
-        focus.model.resume(settings.get_int64('focus-end-time'), settings.get_int('focus-duration'));
+        focus.model.resume(settings.get_int64('focus-end-time'), settings.get_int('focus-duration'), {
+            ...focus._cycleOptions(), phase: settings.get_string('focus-phase'),
+            round: settings.get_int('focus-round'), phaseDuration: settings.get_int('focus-phase-duration')});
         focus._tick();
         Main.panel.statusArea.quickSettings.menu.close({animate: false});
     }

@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Update screen in the boot style: options</title>
+<meta name="claude:search" content="Animated mockups of the Plymouth screen shown while offline updates install: today's title, flat bar and percent, against three versions in the Andromeda boot style with the firmware logo and the pill bar that follows the updater's percentage.">
+<style>
+/* Page chrome, same as the other Andromeda mockup pages. The mock screens are Plymouth's black. */
+:root {
+  --bg: #121316; --fg: #e4e6ea; --muted: #9aa0ad; --line: #2c2f36; --card: #1b1d22; --chip: #262a31;
+  --sans: "Adwaita Sans", "Inter", "Cantarell", system-ui, sans-serif;
+  --mono: "Adwaita Mono", "JetBrains Mono", ui-monospace, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 var(--sans); }
+.wrap { max-width: 1280px; margin: 0 auto; padding: 28px 16px 56px; }
+h1 { font-size: 26px; line-height: 1.15; margin: 0 0 8px; letter-spacing: -0.02em; }
+h3 { font-size: 16px; margin: 28px 0 8px; }
+.lede { margin: 0 0 14px; max-width: 84ch; color: var(--muted); }
+.lede b, .note b, .card p b { color: var(--fg); font-weight: 600; }
+.pick { margin: 0 0 18px; max-width: 96ch; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+.pick b { font-weight: 600; }
+.controls { display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center; margin-bottom: 16px; }
+.ctl { display: flex; align-items: center; gap: 8px; }
+.ctl > span { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); font-weight: 600; }
+.seg { display: inline-flex; flex-wrap: wrap; background: var(--chip); border-radius: 16px; padding: 3px; gap: 2px; }
+.seg button { border: 0; background: transparent; color: var(--fg); font: 500 13px var(--sans); padding: 5px 12px; border-radius: 999px; cursor: pointer; }
+.seg button[aria-pressed="true"] { background: #454b56; }
+.btn { border: 1px solid var(--line); background: var(--card); color: var(--fg); font: 500 13px var(--sans); padding: 6px 14px; border-radius: 999px; cursor: pointer; }
+button:focus-visible { outline: 2px solid #8ab4f8; outline-offset: 2px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(460px, 1fr)); gap: 18px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 14px; display: grid; gap: 10px; align-content: start; min-width: 0; }
+.card.rec { border-color: #4a6fa8; }
+.card h2 { margin: 0; font-size: 16px; }
+.card h2 .tag { font: 600 11px var(--sans); text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-left: 6px; white-space: nowrap; }
+.card.rec h2 .tag { color: #8ab4f8; }
+.card p { margin: 0; color: var(--muted); font-size: 13px; }
+.card .st { font: 12px/1.45 var(--mono); color: #b9c2d0; background: #121418; border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+canvas { display: block; width: 100%; background: #000; }
+canvas.screen { aspect-ratio: 16 / 10; border-radius: 10px; border: 1px solid #000; outline: 1px solid var(--line); }
+.loupe { display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: center; }
+.loupe span { font: 11px var(--mono); color: var(--muted); }
+.loupe canvas { aspect-ratio: 5 / 1; border-radius: 8px; outline: 1px solid var(--line); }
+.status { font: 12px var(--mono); color: var(--fg); }
+.note { margin-top: 6px; color: var(--muted); font-size: 13px; max-width: 96ch; }
+.note li { margin: 4px 0; }
+.note code, .lede code, .pick code { font: 12px var(--mono); color: #c9d2e0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Update screen in the boot style: options</h1>
+  <p class="lede">When updates install during a restart, the updater tells Plymouth two things: which screen to show and a
+    percentage. Everything drawn comes from Andromeda's theme. <b>A</b> is what the theme shows today, which is Plymouth's stock
+    layout. <b>B</b> to <b>D</b> use the boot screen's pill bar, driven by the updater's percentage. All four play the same
+    made-up update, sped up to about 14 seconds; a real one takes minutes and the bar stands still for long stretches.</p>
+  <p class="pick"><b>Picked 2026-12-08: B with one fixed sentence, then the standard restart screen</b> (spec 07 Rev 43 and
+    47). During the update: "Installing updates. Do not turn off your computer." When the machine starts going down, the
+    screen jumps to the standard restart or shutdown screen: the <b>looping bar</b> with "Restarting..." or "Shutting
+    down..." under it. That screen is below the options. <b>Esc</b> switches to Plymouth's text view with the updater's own
+    output, and Esc again comes back.</p>
+
+  <div class="controls">
+    <div class="ctl"><span>Kind</span><div class="seg" data-key="kind">
+      <button data-v="updates">Updates</button><button data-v="upgrade">System upgrade</button></div></div>
+    <div class="ctl"><span>Then</span><div class="seg" data-key="end">
+      <button data-v="restart">Restarts</button><button data-v="shutdown">Shuts down</button></div></div>
+    <div class="ctl"><span>Line under the bar (B)</span><div class="seg" data-key="line">
+      <button data-v="fixed">One fixed sentence (built)</button><button data-v="dnf">The updater's lines</button></div></div>
+    <button class="btn" id="replay">Replay</button>
+    <button class="btn" id="pause" aria-pressed="false">Pause</button>
+  </div>
+
+  <div class="grid" id="grid"></div>
+
+  <h3>The standard screens, for comparison</h3>
+  <p class="note">Starting up as it is since spec 07 Rev 39, and restarting with the looping bar of Rev 47. Each plays on its
+    own; Pause and Replay apply to them too. Shutting down is the same screen with "Shutting down..." under the bar.</p>
+  <div class="grid" id="extra"></div>
+
+  <h3>How it works</h3>
+  <ul class="note">
+    <li><b>The theme draws the screen; the updater is not touched.</b> The updater sends Plymouth a mode, a percentage and
+      messages. The pill bar follows the percentage in whole steps with no smoothing: one percent is 2.3 px.</li>
+    <li><b>On Fedora, GNOME Software's "Restart &amp; Install" runs dnf.</b> dnf never leaves the update screen, so the bar stays
+      full at the end, with no drain and no fade.</li>
+    <li><b>The sentence is the theme's own line.</b> dnf never says that it is done and leaves the update screen up, so
+      Andromeda adds one small system unit: when the machine starts going down and a boot-time Plymouth screen is still up
+      (which is the case after an update), it ends that screen, and the standard restart or shutdown screen takes over. On an
+      ordinary shutdown it finds nothing to end. If it fails, the update screen simply stays.</li>
+    <li><b>Esc shows the details.</b> Plymouth switches to its text view, where dnf's output scrolls by; Esc again returns to
+      the bar.</li>
+    <li><b>After a failed update</b> dnf restarts and the same restart screen shows.</li>
+    <li><b>Distributions whose GNOME Software uses PackageKit</b> switch to their own restart screen a moment before ours takes over.</li>
+    <li><b>Restart and shutdown loop</b> because Plymouth has no measure of shutdown progress; a timed fill would be a guess.
+      The loop lives in a second copy of the theme that only the restart and shutdown screens load, so starting up is not
+      slowed by it.</li>
+    <li><b>Testing</b> needs a real update installed with "Restart &amp; Install".</li>
+  </ul>
+</div>
+
+<script>
+'use strict';
+// Plymouth logical px on a 2560x1600 panel at scale 2.
+const W = 1280, H = 800, FPS = 30;
+const BAR = {w: 238, h: 9, r: 4.5, gap: Number(new URLSearchParams(location.search).get('gap')) || 2, x: 640 - 119, y: Math.trunc(.7 * 800 - 4.5)};
+const FLAT = {w: 400, h: 5, x: Math.trunc(.5 * (1280 - 400)), y: Math.trunc(.7 * (800 - 5))};
+const FONT = 'Cantarell, "Adwaita Sans", Inter, system-ui, sans-serif';
+const smooth = t => t * t * (3 - 2 * t);
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+
+// A made-up update: [seconds, percent]. The updater reports whole percents and stalls on big packages.
+const KNOTS = [[0, 0], [1, 4], [2.2, 11], [3.4, 12], [4.6, 27], [5.3, 34], [7, 35], [8.1, 52], [9, 61], [10.4, 78],
+    [11.4, 80], [12.4, 93], [13.2, 100]];
+const DONE = 13.2, HOLD = 1.0, END_AT = DONE + HOLD;
+function percentAt(s) {
+    if (s >= DONE)
+        return 100;
+    let i = 1;
+    while (KNOTS[i][0] < s)
+        i++;
+    const [t0, p0] = KNOTS[i - 1], [t1, p1] = KNOTS[i];
+    return Math.floor(p0 + (p1 - p0) * (s - t0) / (t1 - t0));
+}
+
+const TEXT = {
+    updates: {old: 'Installing Updates...', title: 'Installing updates', line: 'Installing updates. Do not turn off your computer.'},
+    upgrade: {old: 'Upgrading System...', title: 'Upgrading the system', line: 'Upgrading the system. Do not turn off your computer.'},
+    firmware: {old: 'Upgrading Firmware...', title: 'Upgrading firmware', line: 'Upgrading firmware. Do not turn off your computer.'},
+    reset: {old: 'Resetting System...', title: 'Resetting the system', line: 'Resetting the system. Do not turn off your computer.'},
+};
+const SUB = 'Do not turn off your computer';
+const SUB_Y = Math.trunc((800 - 38) * .78);      // where the theme's own line sits (TitleVerticalAlignment=.78)
+// dnf's lines: the packages take the first 95%, then the cleanup.
+const PACKAGES = ['glibc', 'systemd', 'kernel-core', 'linux-firmware', 'mesa-dri-drivers', 'gtk4', 'pipewire', 'gnome-shell',
+    'NetworkManager', 'firefox', 'libreoffice-core', 'qt6-qtbase'];
+function dnfLine(p) {
+    if (p >= 100)
+        return S.end === 'shutdown' ? 'Transaction complete! Cleaning up and powering off...'
+            : 'Transaction complete! Cleaning up and rebooting...';
+    const n = clamp(Math.floor(312 * p / 95) + 1, 1, 312);
+    return p >= 95 ? 'Running post-transaction scriptlet: kernel-core...'
+        : `[${n}/312] Upgrading ${PACKAGES[Math.floor(n / 26) % PACKAGES.length]}...`;
+}
+
+const params = new URLSearchParams(location.search);
+const S = {kind: params.get('kind') || 'updates', end: params.get('end') === 'shutdown' ? 'shutdown' : 'restart',
+    line: params.get('line') === 'dnf' ? 'dnf' : 'fixed'};
+
+const OPTIONS = [
+    {id: 'A', name: 'Today', tag: 'stock layout',
+        text: 'A title, a warning, Plymouth\'s own flat bar and a percent line. No logo, and nothing in common with the boot screen.',
+        st: '[updates]\nUseProgressBar=true\nProgressBarShowPercentComplete=true\nTitle=Installing Updates...\nSubTitle=Do not turn off your computer',
+        scene: p => ({title: TEXT[S.kind].old, sub: SUB, flat: p, percent: p})},
+    {id: 'B', name: 'Boot style', tag: 'picked', rec: true, stays: true,
+        text: 'The firmware logo and the <b>pill bar from boot</b>, filled by the updater\'s percentage, with one line under it.',
+        stFn: () => '[updates]\nUseAnimation=true            (progress-0001…0231 follow the percent)\nUseProgressBar=false\nUseEndAnimation=false\nUseFirmwareBackground=true\n' +
+            (S.line === 'fixed' ? 'SuppressMessages=true\nSubTitle=Installing updates. Do not turn off your computer.'
+                : 'The line is a Plymouth message from the updater.'),
+        scene: p => S.line === 'fixed' || S.kind === 'firmware' || S.kind === 'reset'
+            ? {logo: true, pill: p, line: TEXT[S.kind].line, lineY: Math.trunc((H - 38) * .78)}
+            : {logo: true, pill: p, line: dnfLine(p), lineY: BAR.y + BAR.h + 10}},
+    {id: 'C', name: 'Boot style with the percent', tag: 'needs a workaround',
+        text: 'As B, plus the <b>number</b> under the bar. Useful when a long step leaves the bar standing still.',
+        st: 'As B, plus:\nUseProgressBar=true          (kept, drawn in black so it can\'t be seen)\nProgressBarShowPercentComplete=true\n[two-step] TitleVerticalAlignment=.79',
+        scene: p => ({logo: true, pill: p, percent: p, percentY: BAR.y + BAR.h + 10, line: TEXT[S.kind].line, lineY: 610})},
+    {id: 'D', name: 'Title kept, pill bar', tag: 'no logo',
+        text: 'Today\'s layout with the big title, and only the bar swapped for the pill. The firmware logo stays off, since the title sits where it would be. The percent line needs the same workaround as C.',
+        st: '[updates]\nUseAnimation=true\nUseProgressBar=true          (kept invisible, for the percent line)\nTitle=Installing updates\nSubTitle=Do not turn off your computer',
+        scene: p => ({title: TEXT[S.kind].title, sub: SUB, pill: p, percent: p, percentY: BAR.y + BAR.h + 10})},
+];
+
+function label(ctx, s, y, px, weight, color) {
+    ctx.font = `${weight} ${px}px ${FONT}`;
+    ctx.fillStyle = color;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillText(s, W / 2, y);
+}
+
+function drawPill(ctx, f) {
+    ctx.save();
+    ctx.translate(BAR.x, BAR.y);
+    ctx.beginPath();
+    ctx.roundRect(0, 0, BAR.w, BAR.h, BAR.r);
+    ctx.clip();
+    // 231 frames: an empty track at 0%, then the fill's right edge on whole px from 9 (a dot) to 238.
+    const n = Math.floor(clamp(f, 0, 1) * 230 + 1e-9);
+    const xr = n ? BAR.h + n - 1 : 0;
+    const from = xr ? xr + BAR.gap : 0;
+    ctx.fillStyle = 'rgba(255,255,255,.22)';
+    // The rest of the track is a pill of its own (Rev 45), and a shrinking dot once it is shorter than it is high.
+    const rest = BAR.w - from;
+    ctx.beginPath();
+    if (rest >= BAR.h)
+        ctx.roundRect(from, 0, rest, BAR.h, BAR.r);
+    else if (rest >= 2)
+        ctx.arc(BAR.w - rest / 2, BAR.h / 2, rest / 2, 0, 2 * Math.PI);
+    ctx.fill();
+    if (xr) {
+        ctx.fillStyle = '#fff';
+        ctx.beginPath();
+        ctx.roundRect(0, 0, xr, BAR.h, BAR.r);
+        ctx.fill();
+    }
+    ctx.restore();
+    return n + 1;
+}
+
+// An indeterminate bar: a white pill from a to b (px) with the track on both sides, each part rounded, 2 px gaps.
+function drawSweep(ctx, a, b) {
+    const part = (from, to, color) => {
+        const w = to - from;
+        if (w < 2)
+            return;
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        if (w >= BAR.h)
+            ctx.roundRect(from, 0, w, BAR.h, BAR.r);
+        else
+            ctx.arc(from + w / 2, BAR.h / 2, w / 2, 0, 2 * Math.PI);
+        ctx.fill();
+    };
+    ctx.save();
+    ctx.translate(BAR.x, BAR.y);
+    ctx.beginPath();
+    ctx.roundRect(0, 0, BAR.w, BAR.h, BAR.r);
+    ctx.clip();
+    a = Math.round(a); b = Math.round(b);
+    const track = 'rgba(255,255,255,.22)';
+    if (b - a < 2) {
+        part(0, BAR.w, track);
+    } else {
+        part(0, a - BAR.gap, track);
+        part(b + BAR.gap, BAR.w, track);
+        part(a, b, '#fff');
+    }
+    ctx.restore();
+}
+
+function drawScene(ctx, st) {
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, W, H);
+    if (st.off)
+        return;
+    if (st.logo) {
+        // Placeholder for the firmware's logo, centered at 38.2%.
+        ctx.strokeStyle = '#e8e8e8'; ctx.lineWidth = 7;
+        ctx.beginPath(); ctx.arc(W / 2, 286, 30, 0, Math.PI * 2); ctx.stroke();
+        ctx.fillStyle = '#e8e8e8';
+        ctx.beginPath(); ctx.arc(W / 2, 286, 9, 0, Math.PI * 2); ctx.fill();
+        ctx.letterSpacing = '3px';
+        label(ctx, 'FIRMWARE LOGO', 338, 15, 600, '#e8e8e8');
+    }
+    // The distribution's watermark, at 96%, in every mode.
+    ctx.letterSpacing = '1px';
+    label(ctx, 'distribution logo', 742, 15, 500, '#8d8d8d');
+    ctx.letterSpacing = '0px';
+    if (st.title) {
+        // Cantarell Light 30 and Cantarell 12; the block starts at 38.2% of the free height.
+        label(ctx, st.title, 270, 40, 300, '#fff');
+        label(ctx, st.sub, 343, 16, 400, '#fff');
+    }
+    if (st.flat !== undefined) {
+        ctx.fillStyle = '#606060';
+        ctx.fillRect(FLAT.x, FLAT.y, FLAT.w, FLAT.h);
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(FLAT.x, FLAT.y, Math.round(FLAT.w * st.flat / 100), FLAT.h);
+    }
+    if (st.pill !== undefined)
+        st.frame = drawPill(ctx, st.pill / 100);
+    if (st.sweep)
+        drawSweep(ctx, st.sweep[0], st.sweep[1]);
+    if (st.percent !== undefined)
+        label(ctx, `${st.percent}% complete`, st.percentY || FLAT.y + FLAT.h + 10, 16, 400, '#fff');
+    if (st.line)
+        label(ctx, st.line, st.lineY, 16, 400, '#e8e8e8');
+    if (st.black) {
+        ctx.fillStyle = `rgba(0,0,0,${clamp(st.black, 0, 1)})`;
+        ctx.fillRect(0, 0, W, H);
+    }
+}
+
+// One state per option at wall time w.
+function stateAt(opt, w) {
+    if (w < END_AT) {
+        const p = percentAt(w);
+        return {...opt.scene(p), status: w < DONE ? `Updater reports ${p}%` : 'Updater reports 100%, restarting'};
+    }
+    const e = w - END_AT;
+    const down = S.end === 'shutdown';
+    // Every option ends on the standard restart or shutdown screen: the looping bar and its line (Rev 47).
+    if (e >= 3.4)
+        return {off: true, status: down ? 'Power off' : 'Restart'};
+    return {logo: true, sweep: loopSpan(e), line: down ? 'Shutting down...' : 'Restarting...', lineY: SUB_Y,
+        status: `${down ? 'Shutdown' : 'Restart'} screen: the bar loops`};
+}
+const total = () => END_AT + 3.4 + .8;
+
+const grid = document.getElementById('grid');
+const cards = OPTIONS.map(opt => {
+    const card = document.createElement('section');
+    card.className = opt.rec ? 'card rec' : 'card';
+    card.innerHTML = `<h2>${opt.id} · ${opt.name}<span class="tag">${opt.tag}</span></h2>
+      <canvas class="screen" role="img" aria-label="Option ${opt.id}: ${opt.name}"></canvas>
+      <div class="loupe"><span>close-up</span><canvas aria-hidden="true"></canvas></div>
+      <div class="status"></div><p>${opt.text}</p><div class="st"></div>`;
+    card.querySelector('.st').textContent = opt.stFn ? opt.stFn() : opt.st;
+    grid.append(card);
+    const [screen, loupe] = card.querySelectorAll('canvas');
+    return {opt, screen, loupe, status: card.querySelector('.status'), st: card.querySelector('.st')};
+});
+
+function size(canvas) {
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.round(canvas.clientWidth * dpr), h = Math.round(canvas.clientHeight * dpr);
+    if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+    }
+}
+
+// The looping bar of restart and shutdown (Rev 47): the head leads, the tail follows, both eased, every 2 s.
+function loopSpan(t) {
+    const u = (t % 2) / 2, ease = v => v < .5 ? 4 * v * v * v : 1 - (-2 * v + 2) ** 3 / 2;
+    return [BAR.w * ease(clamp((u - .3) / .7, 0, 1)), BAR.w * ease(clamp(u / .7, 0, 1))];
+}
+
+// The standard screens, each on its own loop of the shared clock.
+const BOOT_READY = 8.5;
+const EXTRA = [
+    {name: 'Starting up', tag: 'standard', period: 12,
+        text: 'The bar starts empty and follows boot progress. The moment the login screen is ready it completes and everything fades to black; the login screen then fades in.',
+        at(t) {
+            if (t < BOOT_READY) {
+                const f = .9 * (1 - Math.exp(-t / 3)) / (1 - Math.exp(-BOOT_READY / 3));
+                return {logo: true, pill: 100 * f / 1.03, status: `Boot progress ${Math.round(100 * f)}%`};
+            }
+            const i = Math.floor((t - BOOT_READY) * FPS + 1e-6) + 1;
+            if (i <= 3)
+                return {logo: true, pill: 100, status: 'Login screen is ready: the bar completes'};
+            return i <= 15 ? {logo: true, pill: 100, black: smooth((i - 3) / 12), status: 'Fade'}
+                : {black: 1, status: 'Black until the login screen fades in'};
+        }},
+    {name: 'Restarting', tag: 'standard', period: 8,
+        text: 'A loop with no promise about time: a white pill grows from the left, travels and leaves on the right, every 2 seconds, for as long as the machine takes, with "Restarting..." under it. Plymouth gets no progress while shutting down, and a stuck shutdown keeps moving.',
+        at(t) {
+            return {logo: true, sweep: loopSpan(t), line: 'Restarting...', lineY: SUB_Y, status: 'Loops until the machine restarts'};
+        }},
+];
+const extraGrid = document.getElementById('extra');
+const extras = EXTRA.map(opt => {
+    const card = document.createElement('section');
+    card.className = 'card';
+    card.innerHTML = `<h2>${opt.name}<span class="tag">${opt.tag}</span></h2>
+      <canvas class="screen" role="img" aria-label="${opt.name}"></canvas>
+      <div class="status"></div><p>${opt.text}</p>`;
+    extraGrid.append(card);
+    return {opt, screen: card.querySelector('canvas'), status: card.querySelector('.status')};
+});
+
+function paint(w) {
+    for (const {opt, screen, status} of extras) {
+        const st = opt.at(w % opt.period);
+        size(screen);
+        const ctx = screen.getContext('2d');
+        ctx.setTransform(screen.width / W, 0, 0, screen.height / H, 0, 0);
+        drawScene(ctx, st);
+        status.textContent = st.status;
+    }
+    for (const {opt, screen, loupe, status} of cards) {
+        const st = stateAt(opt, w);
+        size(screen);
+        let ctx = screen.getContext('2d');
+        ctx.setTransform(screen.width / W, 0, 0, screen.height / H, 0, 0);
+        drawScene(ctx, st);
+        // The close-up shows a 420x84 strip around the bar and the lines under it.
+        size(loupe);
+        ctx = loupe.getContext('2d');
+        const k = loupe.width / 420;
+        ctx.setTransform(k, 0, 0, k, -(W / 2 - 210) * k, -(BAR.y - 10) * k);
+        drawScene(ctx, st);
+        status.textContent = st.frame && w < END_AT ? `${st.status} · progress frame ${st.frame} of 231` : st.status;
+    }
+}
+
+let t0 = performance.now(), paused = false, pausedAt = 0;
+function restart() {
+    for (const seg of document.querySelectorAll('.seg')) {
+        for (const b of seg.querySelectorAll('button'))
+            b.setAttribute('aria-pressed', String(S[seg.dataset.key] === b.dataset.v));
+    }
+    for (const {opt, st} of cards) {
+        if (opt.stFn)
+            st.textContent = opt.stFn();
+    }
+    t0 = performance.now();
+    if (paused)
+        pausedAt = Math.min(pausedAt, total());
+}
+function tick(now) {
+    let w = paused ? pausedAt : (now - t0) / 1000;
+    if (w > total()) {
+        restart();
+        w = 0;
+    }
+    paint(w);
+    requestAnimationFrame(tick);
+}
+
+for (const seg of document.querySelectorAll('.seg')) {
+    seg.addEventListener('click', e => {
+        const b = e.target.closest('button');
+        if (!b)
+            return;
+        S[seg.dataset.key] = b.dataset.v;
+        const keep = paused ? pausedAt : null;
+        restart();
+        if (keep !== null)
+            pausedAt = keep;
+    });
+}
+document.getElementById('replay').addEventListener('click', () => {
+    restart();
+    pausedAt = 0;
+});
+const pauseBtn = document.getElementById('pause');
+function setPaused(on, at) {
+    if (on)
+        pausedAt = at === undefined ? (performance.now() - t0) / 1000 : at;
+    else
+        t0 = performance.now() - pausedAt * 1000;
+    paused = on;
+    pauseBtn.textContent = on ? 'Play' : 'Pause';
+    pauseBtn.setAttribute('aria-pressed', String(on));
+}
+pauseBtn.addEventListener('click', () => setPaused(!paused));
+
+restart();
+// Still frames for render-html.mjs: ?t=<seconds>. Reduced motion starts paused mid-update.
+if (params.has('t'))
+    setPaused(true, Number(params.get('t')));
+else if (matchMedia('(prefers-reduced-motion: reduce)').matches)
+    setPaused(true, 8.5);
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>

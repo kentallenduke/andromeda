@@ -8110,6 +8110,26 @@ async function clipboard(ext, check) {
     const popup = feature._popup;
     const until = (name, predicate, detail) => waitForCheck(`clipboard: ${name}`, predicate, check, detail);
     try {
+        // A one-icon top bar button paints a circle inside its borders, not a wide pill.
+        // Measured before probeDesktop, which leaves the panel's right box squeezed.
+        const button = feature._panel;
+        const node = button.get_theme_node();
+        const circle = {
+            w: button.width - node.get_border_width(St.Side.LEFT) - node.get_border_width(St.Side.RIGHT),
+            h: button.height - node.get_border_width(St.Side.TOP) - node.get_border_width(St.Side.BOTTOM),
+        };
+        // Large Text grows the icon, and the highlight widens with it.
+        const textScale = Number(GLib.getenv('PROBE_TEXT_SCALE') || 1);
+        const iconGrowth = Math.ceil(16 * (textScale - 1)) * St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        check('clipboard: button highlight is a 24px circle (wider by the icon growth under Large Text)',
+            circle.w - circle.h <= iconGrowth && circle.w >= circle.h &&
+            circle.h === 24 * St.ThemeContext.get_for_stage(global.stage).scale_factor, {...circle, iconGrowth});
+        if (mode === 'shots') {
+            button.add_style_pseudo_class('checked');
+            await wait(400); // Past the panel button's 150ms transition.
+            await shot('clipboard-button', button, 16);
+            button.remove_style_pseudo_class('checked');
+        }
         await probeDesktop(ext, check, 'clipboard');
         await feature._pinsLoaded;
         log('clipboard: three text items and keyboard popup');
@@ -15973,8 +15993,14 @@ async function greeterCoverProbe(ext, check) {
         }
         cover = createGreeterCover(ext.stateObj);
         cover._dialogReady = () => false;
-        await cover.ready;
         const timeoutStarted = GLib.get_monotonic_time();
+        // The probe loads after the startup cover's first frames, so the fade-in is checked on this cover.
+        const veilStart = cover._veil?.opacity;
+        await cover.ready;
+        const fadeMs = (GLib.get_monotonic_time() - timeoutStarted) / 1000;
+        check('gdm: cover fades in from black before it reports ready',
+            veilStart === 255 && cover._veil === null && (!St.Settings.get().enable_animations || fadeMs >= 250),
+            {veilStart, veil: cover._veil?.opacity ?? null, fadeMs});
         check('gdm: unavailable login feature retains the four-second cover failsafe',
             await poll(() => !cover.actor, 4500) &&
             GLib.get_monotonic_time() - timeoutStarted >= 3500000);
@@ -52193,7 +52219,7 @@ async function run() {
     await step('widgets', () => widgets(ext, check));
     await step('focus', async () => {
         const {focusProbe} = await import(`file://${ext.path}/tools/probe/focus.js`);
-        await focusProbe(ext, check, {paintFrame, poll, shot, mode});
+        await focusProbe(ext, check, {paintFrame, poll, shot, mode, wait});
     });
     await step('darkTheme', async () => {
         const {darkThemeProbe} = await import(`file://${ext.path}/tools/probe/darkTheme.js`);

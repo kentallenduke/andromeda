@@ -45,6 +45,11 @@ On failure, show an alert naming the steps that failed and saying it can be run 
 ## 1. System: helper action `purge`
 - Add `purge` to the helper's actions. It takes no settings and is root only outside test mode.
 - Boot animation first, since it can fail and takes the longest, so a failure there leaves everything else as it was. Set the theme to Fedora's stock `bgrt` with `plymouth-set-default-theme -R bgrt`, whatever is active now and whatever was saved at enable (user decision 2026-11-07): a custom theme such as `bgrt-pixel` doesn't survive. Skip the rebuild if `bgrt` is already the theme. If `bgrt` isn't installed, fall back to the existing `plymouth_disable`. Only `purge` does this: the Boot animation switch keeps restoring the saved theme. Other themes' files stay on disk, unused.
+- *Spec 07 Rev 47*: the boot animation also owns `/usr/share/andromeda/plymouth-shutdown/`, `/etc/tmpfiles.d/andromeda-plymouth.conf`,
+  `/etc/systemd/system/andromeda-update-done.service`, its four `{reboot,kexec,poweroff,halt}.target.wants/` links and the runtime copy
+  `/run/plymouth/themes/andromeda`. `purge` (and `plymouth-disable`) remove them, prune the parents that are left empty and unowned, and run
+  `systemctl daemon-reload`; `purge --package-erase` does so before it attempts the initramfs rebuild, so an RPM erase that falls back to
+  `remove` leaves none of them behind.
 - Then exactly what `uninstall` does inside its transaction, with `dconf update`.
 - Then delete `/var/lib/andromeda` (`plymouth-previous-theme`, `greeter`). In test mode that's the matching directories beside `--dest`. Reject a symlink at that path, as `plymouth_enable` does.
 - A package-owned copy stays, as `uninstall` already guarantees through `COPY_MARKER`.

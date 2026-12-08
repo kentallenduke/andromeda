@@ -1419,3 +1419,542 @@ Clutter text and St icons could invalidate allocations while Clutter updated the
 The greeter defers those scale notifications and refreshes its clock, prompt and wallpaper geometry in one idle.
 The unused distributor logo and accessibility submenu actors stay unmapped while Andromeda owns the greeter.
 Disabling the feature releases pending scale work and restores stock visibility.
+
+## *Rev 39* The boot bar fills with progress and the ending starts at once (user pick 2026-12-08)
+Mockups: `07-boot-progress-mockups.html`, option **B**. User: "do the Fill, complete, fade suggestion."
+
+Rev 16's sweeping loop made the bar end at one fixed spot and made the login screen wait up to 2 s: two-step starts
+`startup-animation-*` only after the `throbber-*` loop reaches its last frame, and the loop is fixed at 2.0 s. With no
+`throbber-*` files the end animation starts on the tick `plymouth deactivate` arrives. `progress-*` frames follow boot
+progress (frame `fraction * (N - 1)`, 30 updates a second, estimated from the last boot with a curve that slows near the
+end), and two-step shows them only while booting, never for shutdown or restart. 30 frames a second is compiled into
+Plymouth. Source: plymouth `src/plugins/splash/two-step/plugin.c` (`start_end_animation`, `view_start_progress_animation`,
+`on_boot_progress`), `src/libply-splash-graphics/ply-throbber.c`.
+
+This replaces Rev 16's bar frames, fade frames and `ShowAnimationPercent=2`. Alignment, colors, the 248x540 fade frame
+size and its offsets, the helper's enable/disable, the preference row and its text stay as they are.
+
+**Theme file** `plymouth/andromeda.plymouth`:
+- `ShowAnimationPercent=1.03`. It stays above 1 so the fade waits for the real end of boot, and two-step divides the
+  fill by it, so 2 would stop the bar near 85%. Update the comment above it to say both.
+- `[shutdown]` and `[reboot]`: `UseEndAnimation=true`. Everything else stays, including `[boot-up]`.
+
+**Frames**, all written by `tools/build-boot-frames.py`. There are no `throbber-*` files any more; the script deletes
+stale `throbber-*.png` and any numbered frame beyond the counts below from `plymouth/`.
+- `bar(n)` for `n` from 0 to 230, 238x9 logical px, white RGB with the shape in alpha, drawn at 4x and box-downsampled
+  as in Rev 16. The track is a pill (radius 4.5) at alpha 0.22. `n = 0` is the whole track and nothing else. For
+  `n >= 1` the fill is a pill from x = 0 to x = `8 + n` (radius 4.5, alpha 1.0) clipped by the track, the track is cut
+  away for x < `8 + n + 2` (the 2 px gap), and the rest of the track is dropped when it is narrower than 4.5 px, so
+  `bar(230)` is one full white pill.
+- `progress-0001.png` to `progress-0231.png` are `bar(0)` to `bar(230)`.
+- `startup-animation-0001.png` to `-0015.png`, 248x540 with the bar at `ox = 5`, `oy = 265` and Rev 16's one-layer
+  formula, all with `bar(230)`: `black = 0` for frames 1 to 3 (the bar completes), then
+  `black = smoothstep((i - 3) / 12)` for frames 4 to 15. Frame 15 is opaque black.
+- `shutdown-animation-0001.png` to `-0048.png`, same size and offsets. Frames 1 to 36 are
+  `bar(floor((1 - smoothstep(i / 36)) * 230))` with `black = 0` (the bar drains in 1.2 s). Frames 37 to 48 are `bar(0)`
+  under `black = smoothstep((i - 36) / 12)`. Frame 48 is opaque black and stays on screen until the power goes.
+- The script asserts the offsets `(5, 265)`, that `progress-0001` has no pixel above the track's alpha, that
+  `progress-0231` has no pixel at the track's alpha, and that the last startup and shutdown frames are opaque black.
+
+**Helper** (`helper/andromeda-admin`):
+- `PLYMOUTH_FILES` becomes the theme file plus the 231 progress, 15 startup and 48 shutdown frames.
+- New action `refresh-boot-animation`, root only, no arguments, with the same argument and test-mode rules as
+  `refresh-login`. It is how an update reaches a machine whose boot animation is already on. It does nothing when
+  Plymouth isn't available or the default theme isn't `andromeda`. Otherwise it reads the files `plymouth-enable` would
+  install; if `/usr/share/plymouth/themes/andromeda` holds exactly those names with the same bytes it does nothing. If
+  not, it prints `Updating the boot animation, this takes about a minute…` and runs the same steps as
+  `plymouth-enable`. Like `refresh-login` it always returns 0: a failure prints one warning line and leaves the theme as
+  `plymouth-enable`'s own rollback leaves it.
+- `meson.build` adds it as an install script right after `refresh-login`, with `skip_if_destdir: true`.
+- Review round 1 (2026-12-08): the RPM's `%post` runs it too, best-effort (`|| :`), because an RPM build stages with
+  `DESTDIR` and skips the Meson hook. The "Updating…" line is best-effort: a stdout that can't encode or take it
+  must not stop the refresh.
+
+**Tests**: `tools/helper-test.sh` uses the new names (a `progress-0232.png` in the source isn't copied, a missing or
+linked `progress-0231.png` is rejected, the spinner's own `throbber-*`, `progress-*`, `startup-animation-*` and
+`shutdown-animation-*` are never copied) and covers `refresh-boot-animation`: nothing happens when the theme isn't
+active or already matches (no `plymouth-set-default-theme -R` run), a changed file or a stale `throbber-0001.png`
+triggers the rebuild and removes the stale file, a failing rebuild returns 0 with the warning, arguments are rejected.
+Other tests that list the helper's actions gain the new one.
+
+**Checks owed on a real machine**: toggle "Boot animation" off and on (or update through the installer), restart, and
+watch a boot and a shutdown: the bar starts empty, the fade starts when the login screen is ready, shutdown drains and
+fades. Plymouth takes its progress from the last boot's recorded steps, so the fill's pace on real hardware, and after
+the disk password prompt, can't be seen in a test.
+
+## *Rev 40* The login screen fades in from black (user request 2026-12-08)
+"Are we able to fade from plymouth to gdm, or do we need to fade to black first" / "yes, add the login screen fade-in
+from black". Plymouth and the greeter are separate programs and only one owns the display at a time, so they can't
+crossfade; Rev 39 ends the boot on black, and the greeter cover's first frame is its wallpaper at full strength, a cut.
+Mockups: `07-boot-progress-mockups.html`, "Login screen: Fades in from black".
+
+`lib/greeterCover.js` only:
+- The cover gets a veil: an opaque black `St.Widget` (`this._veil`, `style: 'background-color: black;'`, the same
+  accessible state as the cover's other actors), added to `this.actor` after `_backdrop` so `_backdrop` stays the first
+  child, and filling the whole cover. The first frame is black, the same as before the greeter started.
+- In the idle after the cover's first painted frame (where `_presented` is set today): with
+  `St.Settings.get().enable_animations` on, ease the veil's opacity to 0 over 300 ms with `STANDARD_DECELERATE`
+  (`easeActor`), and call `_finishWait()` when the ease completes or stops instead of at once. With animations off,
+  destroy the veil and finish at once, as today. `_presented` is still set in that idle.
+- Why `ready` waits for the fade: `extension.js` imports and enables every feature right after `ready`, which would
+  stutter a fade running at the same time. The cost is 300 ms before the sign-in parts appear.
+- When the fade ends the veil is destroyed and the field cleared. `destroy()` clears the field too (the veil dies with
+  the cover) and still resolves `ready` through `_finishWait()`, so the 4 s timeout and `disable()` can't leave the
+  extension waiting.
+- Nothing else changes: the backdrop, the last user's cover, the take-over of the curtain's texture, the 150 ms reveal
+  (`_fadeOut`) and the stacking stay as they are. The veil is one flat layer above the backdrop, so the wallpaper and
+  its scrim fade as one image (fading `_backdrop` itself would fade the two separately and overshoot in brightness).
+
+**Probe** (`tools/probe/probe-ext/extension.js`): the probe extension loads after the startup cover's first frames, so
+`greeterCoverProbe` checks the fade on the cover it creates for the four-second failsafe test: "gdm: cover fades in
+from black before it reports ready" (the veil starts at 255, is gone when `ready` resolves, and with animations on
+`ready` takes at least 250 ms). The existing checks keep covering that features wait for `ready`.
+
+**Owed on a real machine**: `sudo ./gdm-install.sh configure`, restart, and watch the boot end: black, the wallpaper
+fades in, then the sign-in parts. Also sign out and watch the login screen come back the same way.
+
+## *Rev 41* The fade covers the firmware logo on every machine (user request 2026-12-08)
+"Yes everything should fade together" / "Get it in for this release". Mockups: `07-boot-progress-mockups.html`,
+"Fade size".
+
+The shipped fade frames are 248x540 (Rev 16: bigger frames draw too slowly on a 2x panel). A firmware logo wider than
+that, or one that starts above it, keeps its edges lit after the fade: for the handoff at boot and, since Rev 39, until
+the power goes at shutdown. Plymouth can't scale or stretch an end animation frame, and a frame for the largest
+possible screen would be far too slow, so the frames are sized per machine: when `plymouth-enable` or
+`refresh-boot-animation` builds the theme directory, the helper puts each shipped `startup-animation-*` and
+`shutdown-animation-*` frame on a canvas sized for this machine's logo. The shipped frames stay the source and the
+fallback. `plymouth/` and `tools/build-boot-frames.py` don't change.
+
+**Rule**: the canvas covers every place and size at which Plymouth's DRM renderer could draw the logo on this
+machine. What the helper can't determine (which reading of the monitor's size the driver reports, which output
+Plymouth treats as the panel) widens the canvas instead of being assumed. Not covered: Plymouth showing on the
+firmware framebuffer with a different scale before the graphics driver loads.
+
+**Inputs**, all read without following symlinks out of their roots; test mode reads them from the directory
+`<dest>-plymouth-sysfs` (beside `<dest>-plymouth-themes`) laid out like `/sys` (plus `cmdline`, `plymouthd.conf` and
+`plymouthd.defaults` files at its top), and a
+missing directory means "no firmware logo":
+- `firmware/acpi/bgrt/`: `image` (a BMP; width `w` and height `h` from its header, the height's absolute value),
+  `xoffset`, `yoffset`, `status`.
+- `class/drm/card*-*/`: connectors whose `status` is `connected`, the first line of `modes` (`WxH`), `edid`, and the
+  card's driver name (the basename of the `class/drm/cardN/device/driver` link).
+- `/proc/cmdline` (`plymouth.force-scale=N`), then `/etc/plymouth/plymouthd.conf`, then
+  `/usr/share/plymouth/plymouthd.defaults` (`DeviceScale=N` under `[Daemon]`): the first one that sets a scale.
+- The size of the spinner's `watermark.png`, if it was copied (PNG header).
+
+**Device scales** an output may get from Plymouth (`ply_get_device_scale`, libply `ply-utils.c`):
+- A forced scale (kernel command line first, then the two configuration files): only that one.
+- Card driver `simple-framebuffer`: Plymouth's guess, 2 when `W / H == 1.5 and W >= 1800 and H >= 1200` or
+  `W >= 2880 and H >= 1620`, else 1.
+- Otherwise from the EDID, with both readings of the physical size: the base block's centimeters times 10 (bytes 21
+  and 22) and, when the first detailed timing (18 bytes at offset 54) has a non-zero pixel clock, its millimeters
+  (`b[12] | (b[14] >> 4) << 8` by `b[13] | (b[14] & 15) << 8`). Plymouth's rule for a size: 1 when either side is 0
+  or the size is 160x90, 160x100, 16x9 or 16x10; else `dpi = hypot(W, H) / (hypot(mm_w, mm_h) / 25.4)`, target 110 when
+  the diagonal is at least 20 inches, else 135, and scale 2 when `dpi / target > 1.625`, else 1. The output's scales
+  are the set of results. No usable EDID (shorter than 128 bytes): both 1 and 2.
+
+**Logo rectangles** follow two-step's `view_set_bgrt_background`; all divisions are integer divisions except the
+`ceil`. Built-in outputs are connected `eDP-*`, `LVDS-*` and `DSI-*` connectors. The panel candidates are the built-in
+outputs if there are any; otherwise every connected output and also "no panel" (Plymouth takes the first external
+output as the panel, and older versions none). For every connected output with a mode and every scale `s` it may get
+(`sw = W // s`, `sh = H // s`):
+- for every panel candidate with mode `Pw x Ph` and every scale `t` it may get, the logo is `lw = ceil(w / t)` by
+  `lh = ceil(h / t)`. When `(Pw - w) // 2 == xoffset` Plymouth trusts the firmware's place:
+  `x = xoffset // t + (sw - Pw // t) // 2`, `y = yoffset // t + (sh - Ph // t) * 382 // 1000`. Otherwise it centers:
+  `x = (sw - lw) // 2`, `y = sh * 382 // 1000 - lh // 2`.
+- for "no panel" the logo is `w` by `h`. When `s == 1 and (sw - w) // 2 == xoffset and (sh - h) // 2 == yoffset`:
+  `x = xoffset`, `y = yoffset`. Otherwise centered as above.
+A rectangle with a negative `x` or `y` is skipped (Plymouth doesn't draw it).
+
+**The canvas.** Plymouth centers a frame on (`.5 * sw`, `.7 * sh`), so each logo rectangle needs a half width of
+`max(sw / 2 - x, x + lw - sw / 2)` and a half height of `max(.7 * sh - y, y + lh - .7 * sh)`. The watermark needs half
+its width and a half height of `.26 * sh + .04 * its height`, for every output and scale; the bar needs 119 and 4.5.
+Canvas width = `2 * ceil(largest half width) + 8`, at least 248; height = `2 * ceil(largest half height) + 8`.
+
+**The bar's place on the canvas** has to match where two-step draws the progress frames, for the first output (the
+panel if there is one, else the first connected connector in name order) at its smallest scale:
+`ox = trunc(.5 * sw - 119) - trunc(.5 * sw - width / 2)`, `oy = trunc(.7 * sh - 4.5) - trunc(.7 * sh - height / 2)`.
+
+**Fitting a frame**: decode the shipped frame (8-bit RGBA, not interlaced, all five PNG filters; standard library
+only), take its top-left pixel as the fill, take the 238x9 bar box at (5, 265), and write a new 8-bit RGBA PNG of the
+canvas size: the fill everywhere, the bar box at (`ox`, `oy`). The output is deterministic (same inputs, same bytes).
+The helper checks that every shipped pixel outside the bar box equals the fill, so a later change to the generator
+can't silently lose content.
+
+**Fallback to the shipped frames, unchanged**: no readable BGRT image or offsets, rotation bits set in the BGRT
+`status` (`status & 6`), no connected output with a mode, a canvas side above 4096, or any error while reading or
+fitting (one warning line on stderr, never a failed enable).
+
+**Refresh**: `refresh-boot-animation` compares the installed theme with the fitted contents, so a new monitor or a
+firmware update is picked up at the next update. `plymouth_files` keeps returning the shipped files; the fitting is a
+separate step both callers apply.
+
+**Tests** (`tools/helper-test.sh`, fake sysfs trees): this laptop (eDP-1 2560x1600, EDID 29x18 cm and 288x180 mm,
+logo 420x115 at 1070,742, watermark 149x43) gives 248x428 with the bar at (5, 209); a desktop without a built-in
+output (1920x1080, EDID 60x34 cm, logo 600x200 at 660,440, watermark 149x43) gives 608x640 with the bar at (185, 315);
+an EDID whose two readings disagree, and a missing EDID, cover scales 1 and 2; a forced scale and
+`simple-framebuffer` are honored; a logo the firmware didn't center is covered where Plymouth centers it; no BGRT,
+rotation bits, no connected output and an oversized canvas install the shipped bytes; a corrupt shipped PNG or BMP
+falls back with one warning; fitted frames decode back to the fill and the same bar box; fitting twice gives the same
+bytes; `refresh-boot-animation` does nothing when the fitted theme is installed and rebuilds when the fake logo
+changes.
+
+**Review round 1** (Codex, each finding verified against Plymouth's source):
+- Plymouth picks its panel per graphics card, so the panel candidates are chosen per card: an output's candidates
+  are the built-in outputs on its own card, or, when that card has none, every connected output on that card and
+  "no panel". (A laptop panel on one GPU and a monitor on the other draws the logo at the monitor's own scale.)
+- The bar's place uses Plymouth's floating-point expressions as written above, `math.trunc(.7 * sh - 4.5)` and
+  `math.trunc(.7 * sh - height / 2)` with Python floats, not exact integer arithmetic: `.7 * 720` is
+  503.99999999999994 in C too, and the bar would jump 1 px when the fade starts on 720 and 1440 px high screens.
+- A mode with the kernel's interlace suffix (`1920x1080i`) is read as its numbers.
+- A built-in output whose mode is taller than wide is a panel mounted sideways, which Plymouth rotates (sysfs
+  doesn't expose the orientation): the helper installs the shipped frames.
+- Known limit, not handled: the helper reads the first (preferred) mode in sysfs; a different mode forced with
+  `video=` can leave the canvas too small.
+
+**Owed on real machines**: this laptop's frames get smaller (248x428, a faster fade). A machine with a wide logo, and
+one with two monitors, need a look: the whole logo fades at boot and at shutdown, and nothing is drawn wrong on the
+smaller screen.
+
+## *Rev 42* The update screen looks like boot (user pick 2026-12-08)
+Mockups: `07-update-screen-mockups.html`, option **B**. User: "Lets do B, but instead of the exit animation, lets go
+as simple as changing the text to 'Restarting' or 'Shutting down.' Progress bar remains full", and, once it was
+clear which updater runs on Fedora, "dnf's lines, no shim".
+
+Offline updates run with Plymouth in its `updates` or `system-upgrade` mode. The updater sends the mode, a percentage
+and messages; the theme draws everything. Until now those modes used Plymouth's stock layout: a title, a warning, a
+flat bar and "N% complete".
+
+**What the updaters do** (read from their source, dnf5 `commands/offline/offline.cpp` and PackageKit
+`client/pk-offline-update.c`):
+- dnf5 runs GNOME Software's "Restart & Install" on Fedora 45 (GNOME Software's dnf5 plugin, then
+  `dnf5-offline-transaction.service`), and `dnf5 offline` and `system-upgrade`. It calls `/usr/bin/plymouth` by its
+  full path: `change-mode --updates` or `--system-upgrade`, `system-update --progress=N` (95% for the packages, then
+  100), and messages: "[12/300] Upgrading name...", "Running post-transaction scriptlet: name...", and last
+  "Transaction complete! Cleaning up and rebooting..." or "...powering off...". It never changes the mode again, so
+  the update screen stays until the machine goes down.
+- PackageKit's `pk-offline-update` (GNOME Software on distributions without the dnf5 plugin) sends "Installing
+  updates; this could take a while..." and "Installing Updates — 42%", and when it is done, also after a failed
+  update, switches Plymouth to `reboot` or `shutdown` mode itself.
+
+**Theme** (`plymouth/andromeda.plymouth`):
+- `[updates]` and `[system-upgrade]`: `UseAnimation=true`, `UseProgressBar=false`, `UseEndAnimation=false`,
+  `UseFirmwareBackground=true`, and no `Title`, `SubTitle`, `SuppressMessages` or `ProgressBarShowPercentComplete`.
+  The `progress-*` frames then follow the updater's percentage (two-step feeds `system-update` to the same frames
+  as boot progress, unscaled, so 100% is the full bar), the firmware logo shows, and the one line under the bar is
+  Plymouth's message label (10 px under the bar, centered, `Font`) with whatever the updater sends.
+- `[firmware-upgrade]` and `[system-reset]`: the same four keys, `SuppressMessages=true`, and a static line:
+  `SubTitle=Upgrading firmware. Do not turn off your computer.` / `SubTitle=Resetting the system. Do not turn off
+  your computer.`, no `Title`.
+- `[two-step]`: `TitleVerticalAlignment=.78` puts that static line under the bar. Plymouth places it at 78% of the
+  free height, not at a fixed gap, so the value has to clear the bar on short screens too: 9 px at 540, 30 px at 800.
+- `[shutdown]` and `[reboot]`: `SuppressMessages=true`. Plymouth puts a message 10 px under the animation's frame,
+  and since Rev 39 that frame is the tall fade canvas, so PackageKit's "Rebooting after installing updates…" landed
+  at the screen's bottom edge or beyond it.
+- Nothing else changes: `[boot-up]`, the frames, the helper.
+
+**What you see**
+- Fedora (dnf5): the logo, the bar filling with the percentage, dnf's line under it; when it is done the bar is
+  full and the line reads "Transaction complete! Cleaning up and rebooting..." until the machine goes down. No
+  drain and no fade. After a failed update dnf restarts without that line and the bar stays where it stopped.
+- PackageKit: the same screen with its lines, then the normal restart or shutdown screen (drain, fade), no text.
+- Firmware upgrade and system reset: the same screen with the static line.
+
+**Dropped: a wrapper for PackageKit.** A first build wrapped PackageKit's `plymouth` calls (a `PATH` drop-in for
+`packagekit-offline-update.service`) to keep the update screen up and print "Restarting..." / "Shutting down...".
+Fedora's GNOME Software doesn't use PackageKit, so it never ran on the machines we can test, and dnf's full-path
+calls can't be wrapped without getting between the package transaction and `/usr/bin/plymouth`. Our own wording
+under the bar is therefore not possible on dnf; the user chose dnf's lines.
+
+**Tests**: none new. The helper's existing tests install the theme byte for byte, and none of the update modes can
+be driven without a real update.
+
+**Owed on a real machine**: install an update with GNOME Software's "Restart & Install" and watch the whole screen:
+the bar follows the percentage, dnf's lines are readable under it, and the last line stays with a full bar.
+
+## *Rev 43* The update screen shows one fixed sentence (user pick 2026-12-08)
+User, after seeing both on the mockup board (`07-update-screen-mockups.html`, "Line under the bar"): "Fixed sentence.
+If the user wants to know DNFs line, they can hit the esc key". This replaces Rev 42's "the updater's own line".
+
+**Theme** (`plymouth/andromeda.plymouth`): `[updates]` and `[system-upgrade]` gain `SuppressMessages=true` and a
+`SubTitle`, as `[firmware-upgrade]` and `[system-reset]` already have:
+- `[updates]`: `SubTitle=Installing updates. Do not turn off your computer.`
+- `[system-upgrade]`: `SubTitle=Upgrading the system. Do not turn off your computer.`
+
+The line sits where Rev 42 put the firmware line (`TitleVerticalAlignment=.78`). Nothing else changes.
+
+**What you see**: the logo, the bar filling with the updater's percentage, and the sentence. The sentence is static:
+when the update is done the bar is full and the sentence stays until the machine goes down. After a failed update
+the bar stays where it stopped.
+
+**The updater's lines** are one Esc away. Esc switches Plymouth to its text view (plymouthd's own key, any theme),
+which prints the console output; dnf5's offline service writes its transaction output to the console
+(`StandardOutput=journal+console`). Esc again returns to the bar. `SuppressMessages` is a two-step key and does not
+affect the text view. Read from source, not yet seen on a real update.
+
+**Tests**: none new, for the reason given in Rev 42.
+
+**Owed on a real machine**: with the Rev 42 check, press Esc during the update and once more to come back.
+
+## *Rev 44* Restart and shutdown fill the bar, with no drain and no fade (user request 2026-12-08)
+User: "There should be no drain effect for restarting/shutting down. It should fill up just like starting up, and then
+just cut off". This replaces Rev 39's shutdown frames (drain in 1.2 s, then fade to black). Starting up is unchanged.
+
+Plymouth gives the theme no progress while shutting down (Rev 39), so the fill is timed: fast at first and slowing
+toward the end, the shape boot progress has. The last frame is the full bar and stays on screen, with the firmware
+logo, until the machine goes down; that is the cut. Nothing fades and nothing goes black first. The shutdown screen
+was up for 1.3, 2.7, 6.7 and 6.9 s on this laptop's last ordinary shutdowns, so a 3 s fill is nearly full on a quick
+one and holds full on a slow one.
+
+**Frames** (`tools/build-boot-frames.py`): `DRAIN_FRAMES` goes; `FILL_FRAMES = 90` (3.0 s at 30 frames a second).
+- `shutdown-animation-0001.png` to `-0090.png`, in the same 248x540 format and offsets as before (so the helper's
+  Rev 41 fitting applies unchanged), all with `black = 0`: frame `i` is
+  `bar(floor((1 - (1 - i / 90) ** 3) * 230))`. Frame 1 is `bar(7)`, frame 90 is `bar(230)`.
+- The script asserts that the fill never goes down from one frame to the next, and that frame 90 has the same pixels
+  as `startup-animation-0001.png` (the full bar, nothing black). It no longer asserts a black last shutdown frame.
+  `remove_stale_frames` uses the new count.
+- `startup-animation-*` and `progress-*` come out byte for byte as they are.
+
+**Helper** (`helper/andromeda-admin`): `PLYMOUTH_FILES` lists 90 shutdown frames. Nothing else: the frames are still
+fitted to the logo canvas like the startup ones, which costs nothing and keeps the bar on the same pixels as boot.
+
+**Theme file**: unchanged. `[shutdown]` and `[reboot]` keep `UseEndAnimation=true` and `SuppressMessages=true`.
+
+**Tests**: `tools/helper-test.sh` follows the new count wherever it depends on it; no new cases.
+
+**Owed on a real machine**: with Rev 39's check, restart and shut down: the bar starts near empty, fills in about
+3 s, and stays full until the screen goes off. No drain, no fade.
+
+## *Rev 45* The unfilled track has a rounded end too (user request 2026-12-08)
+User, with a close-up of the bar: "While the white pill (that grows) is correct, the gray should also be rounded,
+following Google Material You style in their specs". Rev 39 cut the track straight at the gap. In Material's linear
+progress indicator the active part and the track are two separate fully rounded shapes with a gap between them.
+
+**Frames** (`tools/build-boot-frames.py`, `bar_frame(n)` for `n >= 1`; `bar(0)`, the fill pill, the 2 px gap, the
+alphas and the 4x drawing stay):
+- The rest of the track starts at `x0 = 8 + n + 2` and is `w = 238 - x0` wide.
+- `w >= 9`: a pill of its own from `x0` to 238 (radius 4.5), so its left end is round like its right end.
+- `2 <= w < 9`: a circle of diameter `w`, centered at `(238 - w / 2, 4.5)`: the track shrinks to a dot at the bar's
+  end as the fill arrives. This replaces "dropped when narrower than 4.5 px".
+- `w < 2`: nothing. `bar(230)` is still one full white pill.
+- All frames are regenerated: `progress-*`, `startup-animation-*` (unchanged in content, they hold `bar(230)`) and
+  `shutdown-animation-*`. Counts and sizes stay, so the helper and its tests don't change.
+- The script's asserts stay. Add one: in `bar(100)`, the track's first column (x = 110) is fainter at the top row
+  than at the middle row, which a straight cut would not be.
+
+Material's gap equals the bar's thickness and its track ends in a stop dot; neither is added here. The gap stays
+at 2 px as picked in Rev 16.
+
+**Owed on a real machine**: seen with the Rev 39 and Rev 44 checks; the gray end next to the white pill is round.
+
+## *Rev 46* "Restarting..." and "Shutting down..." under the bar, also when an update is done (user request 2026-12-08)
+User: "What about skipping 'update complete' and then just switch to 'restarting...' or 'shutting down'? The
+restarting and shutting down screen would also have this text", "Yes make this in for beta 9", and "I'd like the
+progress bar to not refill after update is complete."
+
+**What you see**
+- Restart: the bar fills (Rev 44) with `Restarting...` under it. Shutdown: the same with `Shutting down...`.
+- Update: the bar follows the update with the fixed sentence (Rev 43). When the machine starts going down, the bar
+  stays as it is (full after a successful update) and the sentence changes in place to `Restarting...` or
+  `Shutting down...`. Nothing refills, drains or fades.
+
+**Why this needs two units of ours.** dnf5 never tells Plymouth that it is done (Rev 42), and the theme's line is
+fixed per Plymouth mode. Something has to switch the mode when the machine goes down after an update. Switching to
+`reboot` or `shutdown` would replay the timed fill from an empty bar. Two-step keeps the bar's last fraction across a
+mode switch as long as the new mode also shows the `progress-*` frames (the views and their progress animation
+survive `hide_splash_screen`; `ply_progress_animation_show` draws the stored fraction), and it sets the mode's own
+`SubTitle` again on every switch. So the switch goes to two modes nothing else uses on Fedora 45 (fwupd 2 has no
+offline Plymouth mode; only `plymouth`, `dnf5` and `pk-offline-update` call `change-mode` at all):
+`firmware-upgrade` becomes "restarting after an update" and `system-reset` becomes "shutting down after an update".
+A real caller of those two modes would get the bar and that line. `change-mode` to the mode already shown does
+nothing (`ply_boot_splash_show`).
+
+**Theme** (`plymouth/andromeda.plymouth`), all lines are `SubTitle`s, so they share one place on screen:
+- `[reboot]`: add `SubTitle=Restarting...`. `[shutdown]`: add `SubTitle=Shutting down...`. Both keep their keys.
+- `[firmware-upgrade]`: `SubTitle=Restarting...` (was "Upgrading firmware. ..."). `[system-reset]`:
+  `SubTitle=Shutting down...` (was "Resetting the system. ..."). Their other keys stay. One comment line above
+  `[firmware-upgrade]`: `# After an update, Andromeda's two systemd units switch to these screens: the bar stays, the line changes.`
+
+**Units**, written by the helper from text constants inside `helper/andromeda-admin` (never copied from the
+extension's directory or `--source`), mode 0644, root:root:
+- `/etc/systemd/system/andromeda-update-restart.service`:
+  ```
+  # Written by Andromeda's boot animation.
+  [Unit]
+  Description=Show "Restarting..." on the update screen
+  DefaultDependencies=no
+  After=plymouth-reboot.service plymouth-kexec.service
+  Before=systemd-reboot.service systemd-kexec.service
+  ConditionPathIsSymbolicLink=/run/systemd/generator.early/default.target
+
+  [Service]
+  Type=oneshot
+  ExecStart=-/usr/bin/plymouth change-mode --firmware-upgrade
+
+  [Install]
+  WantedBy=reboot.target kexec.target
+  ```
+- `/etc/systemd/system/andromeda-update-poweroff.service`: the same with
+  `Description=Show "Shutting down..." on the update screen`, `After=plymouth-poweroff.service plymouth-halt.service`,
+  `Before=systemd-poweroff.service systemd-halt.service`, `--system-reset`, `WantedBy=poweroff.target halt.target`.
+- Four relative symlinks enable them, as `systemctl enable` would write them:
+  `/etc/systemd/system/{reboot,kexec}.target.wants/andromeda-update-restart.service -> ../andromeda-update-restart.service`
+  and `/etc/systemd/system/{poweroff,halt}.target.wants/andromeda-update-poweroff.service -> ../andromeda-update-poweroff.service`.
+- The condition is how systemd marks an offline-update boot: `systemd-system-update-generator` links `default.target`
+  to `system-update.target` in the early generator directory. On every other boot the units are skipped.
+
+**Helper**
+- `plymouth-enable` writes the six entries after the theme's own transaction succeeded, then runs
+  `systemctl daemon-reload` (not in test mode). This part is best-effort: on any failure it removes what it wrote,
+  prints one warning line, and the boot animation stays on. A missing `*.wants` directory is created 0755 root:root;
+  an existing directory's mode and owner are left alone. Something else already at one of the six paths (a file where
+  a symlink belongs, a symlink with another target, a directory) is replaced only if it is one of ours from an older
+  version, which today means never: treat it as a failure.
+- `refresh-boot-animation`: when the theme is active and its files already match, it still checks the six entries
+  and rewrites them (same best-effort rules) if any is missing or different. When the theme is rebuilt, they are
+  written as in `plymouth-enable`. When the theme isn't active it writes nothing.
+- `plymouth-disable` and `purge` (also `purge --package-erase`, before the initramfs rebuild is attempted) remove
+  the six entries, then the `*.wants` directories that are empty and that no package owns (the same rule as
+  spec 28's empty parents), then `daemon-reload`. A removal that fails is reported the way these actions report their
+  other leftovers; it must not be silent. Spec 28's lists of what Andromeda owns gain the six paths.
+- Test mode maps `/etc/systemd/system` to `<dest>-plymouth-units` (a sibling of the test theme directory).
+
+**Tests** (`tools/helper-test.sh`): enable writes the two files byte for byte and the four links with exactly those
+targets; a blocked path gives one warning, leaves no partial entries and leaves the theme on; refresh repairs a
+missing link and an edited unit without rebuilding the theme, and writes nothing when the theme isn't active; disable
+and purge remove all six and only empty directories, keeping an unrelated file in a `*.wants` directory; existing
+directory modes are untouched; nothing is read from `--source`.
+
+**Known limits**: on a distribution whose updater is PackageKit, `pk-offline-update` switches to the `reboot` screen
+itself first (the fill starts), then our unit switches to the update screen's line; a short visible jump. None of this
+can be driven without a real update.
+
+**Owed on a real machine**: restart and shut down normally (text under the filling bar); install one update with
+"Restart & Install" and watch the end: full bar, the sentence changes to "Restarting...".
+
+## *Rev 47* Restart and shutdown show a looping bar; after an update the screen jumps to it (user request 2026-12-08)
+User, on learning that Plymouth has no shutdown progress: "let's do an indeterminate progress bar for shutting down
+and restarting. Putting an arbitrary number looks bad especially if someone's session is locked up by watchdog", and
+after seeing it on the mockup board: "that looks good, instead of doing a solid fill from update to reboot, we can jump
+to the standard plymouth shutting down/reboot, so it's less effort and less buggy".
+
+This replaces Rev 44's timed fill and the part of Rev 46 that kept the update bar full (the two units and the
+borrowed `firmware-upgrade` / `system-reset` screens). Rev 45's rounded track and Rev 46's lines under the bar stay.
+Rev 46 was never released, so nothing migrates.
+
+**What you see**
+- Restart and shutdown: the firmware logo, a bar that loops (a white pill grows from the left, travels and leaves on
+  the right, every 2 s) for as long as the machine takes, and `Restarting...` or `Shutting down...` under it.
+- Update: as Rev 43. When the machine starts going down, the update screen is replaced by that same restart or
+  shutdown screen.
+- Starting up: unchanged.
+
+**Why a second theme.** Two-step has one loop, `throbber-*`, and every mode with `UseAnimation` runs it. With those
+files in the theme, boot would run the loop under the fill and start its fade only when the loop reaches its last
+frame, up to 2 s late; Rev 39 removed the loop for that. But `plymouthd` looks for a theme named `andromeda` in
+`/run/plymouth/themes/` before the configured directory and `/usr/share/plymouth/themes/`
+(`plymouthd_resolve_theme_path`). Boot's `plymouthd` starts in the initramfs, before anything is in `/run`; the
+restart and shutdown screens are a new `plymouthd` started from the installed system. A variant placed in `/run` on
+every boot is therefore used by restart and shutdown only.
+
+**1. Main theme** (`plymouth/andromeda.plymouth`, `plymouth/*.png`)
+- `[shutdown]`, `[reboot]`: `UseEndAnimation=false`; keep `UseFirmwareBackground=true`, `SuppressMessages=true` and the
+  `SubTitle`. This is the fallback when the variant is missing: the logo and the line, no bar. Replace the comment
+  above `[shutdown]` with `# The looping bar comes from the variant in /run/plymouth/themes; without it, the logo and the line.`
+- `[firmware-upgrade]`, `[system-reset]`: back to Rev 43 (`SubTitle=Upgrading firmware. Do not turn off your computer.`
+  / `SubTitle=Resetting the system. Do not turn off your computer.`), and the Rev 46 comment above them goes.
+- `shutdown-animation-*.png` are deleted; `PLYMOUTH_FILES` and `tools/build-boot-frames.py` drop them (the script
+  removes stale ones). `FILL_FRAMES` goes.
+
+**2. The variant** (source `plymouth/loop/andromeda.plymouth` and `plymouth/loop/throbber-0001.png` to `-0060.png`)
+- `andromeda.plymouth`: `[Plymouth Theme]` with `Name=Andromeda (restart and shutdown)`, `ModuleName=two-step`;
+  `[two-step]` with the main theme's keys and values except `ImageDir=/run/plymouth/themes/andromeda`;
+  `[shutdown]` and `[reboot]` exactly as in the main theme; and `[boot-up]`, `[updates]`, `[system-upgrade]`,
+  `[firmware-upgrade]`, `[system-reset]` each with `UseEndAnimation=false`, `UseFirmwareBackground=true`,
+  `SuppressMessages=true` and nothing else. Those five are not expected to be shown; without
+  `UseEndAnimation=false` two-step would load the loop frames as an end animation and drop the loop.
+- Frames, written by `tools/build-boot-frames.py` into `plymouth/loop/`: 60 frames of 238x9, the same drawing as
+  `bar_frame` (4x, box downsample, white with the shape in alpha, track alpha 0.22, radius 4.5, gap 2). Plymouth plays
+  them as one 2.0 s loop. For frame `k` from 1 to 60: `u = (k - 1) / 60`, `ease(v) = 4v^3` for `v < .5`, else
+  `1 - (2 - 2v)^3 / 2`; `b = round(238 * ease(clamp(u / .7)))` is the pill's right edge and
+  `a = round(238 * ease(clamp((u - .3) / .7)))` its left edge. If `b - a < 2` the frame is the whole track
+  (`bar(0)`). Otherwise three parts: the track from 0 to `a - 2`, the pill from `a` to `b`, the track from `b + 2`
+  to 238. Each part of width `w` is drawn by Rev 45's rule on its own span: a pill when `w >= 9`, a circle of
+  diameter `w` centered in the span when `2 <= w < 9`, nothing below 2; all clipped to the whole-track pill.
+- The script asserts that frame 1 has the same pixels as `progress-0001.png` and that no frame has alpha outside the
+  whole-track pill, and removes stale `throbber-*` from `plymouth/loop/` beyond 60. It still removes any
+  `throbber-*` from `plymouth/` itself.
+
+**3. What the helper installs for it** (with the boot animation, all root:root, files 0644, directories 0755)
+- `/usr/share/andromeda/plymouth-shutdown/`: the 61 variant files, read from `--source` like the main theme's files
+  (exact names, regular files, no links), plus the same files from the distribution's `spinner` theme that the main
+  theme takes (`PLYMOUTH_SPINNER`: the watermark, `lock.png`, `entry.png`, `bullet.png` and the rest). Two-step
+  refuses a theme without the lock, entry and bullet images, even when no password is asked for, and the watermark
+  is the distribution logo at the bottom. Enable and refresh stop before changing anything when one of those three is
+  missing or not a regular file in the `spinner` theme (the main theme needs them just the same).
+- `/etc/tmpfiles.d/andromeda-plymouth.conf`, from a text constant:
+  ```
+  # Written by Andromeda's boot animation.
+  C /run/plymouth/themes/andromeda - - - - /usr/share/andromeda/plymouth-shutdown
+  ```
+  A copy and not a link, so `plymouthd` only reads files of its own runtime directory's SELinux type. No `d` lines:
+  `C` creates missing parents itself, and a `d` line would reset the mode of an existing `/run/plymouth`.
+- Right after writing those (not in test mode): remove `/run/plymouth/themes/andromeda` if present and run
+  `systemd-tmpfiles --create /etc/tmpfiles.d/andromeda-plymouth.conf`, so the next restart already loops and a
+  refresh replaces an older copy.
+- `/etc/systemd/system/andromeda-update-done.service`, from a text constant, enabled by four relative links
+  `{reboot,kexec,poweroff,halt}.target.wants/andromeda-update-done.service -> ../andromeda-update-done.service`:
+  ```
+  # Written by Andromeda's boot animation.
+  [Unit]
+  Description=End a boot-time Plymouth screen so the restart or shutdown screen can show
+  DefaultDependencies=no
+  After=plymouth-start.service dnf5-offline-transaction.service dnf-system-upgrade.service packagekit-offline-update.service
+  Before=plymouth-reboot.service plymouth-kexec.service plymouth-poweroff.service plymouth-halt.service
+
+  [Service]
+  Type=oneshot
+  TimeoutStartSec=5
+  ExecStart=-/usr/bin/plymouth quit --retain-splash
+  ExecStart=-/usr/bin/plymouth --wait
+
+  [Install]
+  WantedBy=reboot.target kexec.target poweroff.target halt.target
+  ```
+  dnf5 leaves the update screen's `plymouthd` running (Rev 42), and the stock `plymouth-reboot.service` then finds a
+  daemon already running and shows nothing new. This unit ends that daemon first, keeping its last picture on
+  screen, so the stock unit starts the restart screen as on any other restart. It has no condition: Rev 46's
+  generator link does not survive the `systemctl daemon-reload` that package scriptlets run during an update, and a
+  Plymouth daemon still running when shutdown starts is itself the sign (an update boot, or a shutdown during
+  boot). On an ordinary shutdown no daemon runs, both commands return at once and nothing changes. If it fails or times out, the update screen simply stays. `After=` the three updater services means its
+  start waits for a running update to finish, so a restart requested in the middle of an update can't take the
+  update screen away early; the unit never touches the update itself.
+- Rev 46's rules for its six entries apply to this whole set (the variant directory, the tmpfiles file, the unit and
+  its four links): written after the theme's own transaction, best-effort with one warning and nothing partial left;
+  `refresh-boot-animation` repairs them when the theme is active, also when the theme files already match; never
+  changes an existing directory's mode or owner; `plymouth-disable`, `purge` and `purge --package-erase` (before the
+  initramfs rebuild) remove them, plus `/run/plymouth/themes/andromeda`. Removal takes only what is ours: at a link
+  path only a symlink to `../andromeda-update-done.service` is removed, at a file path only a regular file or symlink; anything else stays and is reported.
+  The refresh check also compares the runtime copy with the installed variant and recreates it alone when only it is
+  missing or different (names, bytes, and outside test mode root ownership and mode 0644). After every
+  `systemd-tmpfiles --create` the helper compares the copy the same way and treats a difference as a failed install. Then prune `/usr/share/andromeda` and the
+  `*.wants` directories when empty and unowned, then `daemon-reload`; a failed removal is reported. Rev 46's two unit
+  names are not written any more and need no cleanup.
+- Test mode maps `/usr/share/andromeda/plymouth-shutdown` to `<dest>-plymouth-shutdown`, `/etc/tmpfiles.d` to
+  `<dest>-plymouth-tmpfiles`, `/run/plymouth/themes` to `<dest>-plymouth-run` and keeps `<dest>-plymouth-units`.
+
+**Tests** (`tools/helper-test.sh`): the Rev 46 cases follow the new set (one unit, four links, the variant directory
+byte for byte, the tmpfiles file); a `plymouth/loop/` with a missing, extra-numbered or linked frame is rejected like
+the main frames; disable and purge also remove the mapped run copy; the main theme no longer installs
+`shutdown-animation-*`, and a stale one in the installed theme triggers the refresh rebuild.
+
+**Known limits**
+- Whether SELinux lets `plymouthd` read the copy in `/run` is unverified (no policy tools here). If it can't, restart
+  and shutdown show the fallback: logo and line, no bar.
+- A system that starts Plymouth only after the root filesystem is up (no splash in the initramfs) could pick the
+  variant for boot: a looping bar and no fade.
+- With PackageKit as the updater, `pk-offline-update` switches the old daemon to its restart screen (the fallback
+  look) a moment before our unit ends it.
+
+**Owed on a real machine**: restart and shut down (logo, looping bar, the line); `ls /run/plymouth/themes/andromeda`
+after a boot; one "Restart & Install" update, watching the end.

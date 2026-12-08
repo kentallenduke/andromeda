@@ -1058,7 +1058,10 @@ export async function setupTests() {
 
     class Timeline {
         constructor() { this.running = false; }
-        connectObject() {}
+        connectObject(signal, callback) {
+            if (signal === 'new-frame')
+                this.frame = callback;
+        }
         disconnectObject() {}
         set_actor() {}
         start() { this.running = true; }
@@ -1631,7 +1634,7 @@ export async function setupTests() {
     const result = dialog._result;
     assert(dialog._page === 'done' && gate.events.join(',') === 'ready,finished,turn-on' &&
         result.installed.has('plymouth') && !result.installed.has('login') && result.filesNote === 'Files note' &&
-        dialog._stepCount.text === '5 of 5' && dialog._meter.progress === 1 &&
+        dialog._stepCount.text === '6 of 6' && dialog._meter.progress === 1 &&
         gate.captured.steps[1].text === 'Installing Tesseract, Chromium' &&
         gate.captured.cancellable.is_cancelled() && !gate.captured.timeline && !gate._operation,
     'helper failures advance through local setup and in-place startup, then release the runner');
@@ -1694,6 +1697,7 @@ export async function setupTests() {
         const partial = Boolean(error?.features);
         assert(dialog._page === 'done' && gate.events.join(',') ===
             `ready,idle,finished,idle,turn-on${partial ? '' : ',stop'}` &&
+            gate.captured.step.name === (partial ? 'visibility' : 'andromeda') &&
             (partial ? !dialog._result.startFailed && dialog._result.items[0].title === "Some parts didn't start: taskbar, phone" &&
                 !dialog._result.items[0].steps : dialog._result.startFailed),
         'startup failures keep Done open, feature failures are reported, and startup times out after 20 seconds');
@@ -1708,7 +1712,7 @@ export async function setupTests() {
         await run(gate, dialog);
         gate.reboot(dialog);
         assert(dialog._page === 'done' && gate.events.join(',') === 'save-rerun,refresh-glint' &&
-            gate.captured.steps.map(step => step.name).join() === 'packages' &&
+            gate.captured.steps.map(step => step.name).join() === 'packages,visibility' &&
             dialog._result.items.length === Number(failure), 'rerun saves on Done and refreshes Glint without rebooting');
         if (failure) {
             gate._helper = operation => helper.call(gate, operation, fake(['STEP packages', 'OK packages']));
@@ -1719,51 +1723,113 @@ export async function setupTests() {
         }
     }
 
-    const emptyRerun = makeGate();
-    const emptyDialog = makeDialog(true);
-    emptyDialog._loginScreen = emptyDialog._bootAnimation = () => false;
-    emptyDialog._pendingPackages = () => [];
-    await run(emptyRerun, emptyDialog);
-    assert(emptyDialog._page === 'done' && !emptyRerun.captured.steps.length &&
-        emptyRerun.events.join() === 'save-rerun', 'rerun without outstanding work goes straight to Done');
-
-    for (const [rerun, value, outcome] of [[false, 'everyone', true], [true, 'hidden', false],
-        [true, 'everyone', new Error('Quick Share unavailable')]]) {
-        const gate = makeGate();
+    const visibilityTitle = 'Setting Swoop Share visibility';
+    for (const [rerun, outcome] of [[false, 'success'], [true, 'success'], [false, 'timeout'], [true, 'timeout'],
+        [false, 'false'], [true, 'false'], [false, 'error'], [true, 'error'], [true, 'missing'], [true, 'cancel']]) {
+        const warnings = [];
+        const errors = [];
+        const timers = new Map();
+        let now = 0;
+        const timeoutAdd = (_priority, ms, callback) => {
+            assert(ms === 20000, 'visibility has a 20-second deadline');
+            const id = timers.size + 1;
+            timers.set(id, callback);
+            return id;
+        };
+        const fakeGLib = new Proxy(GLib, {get(target, key) {
+            return {get_monotonic_time: () => now, timeout_add: timeoutAdd,
+                source_remove: id => timers.delete(id)}[key] ?? target[key];
+        }});
+        const Gate = gateClass({GLib: fakeGLib, console: {warn: line => warnings.push(line)},
+            logError: error => errors.push(error)});
+        const gate = makeGate(Gate);
+        const value = rerun ? 'hidden' : 'everyone';
         const dialog = Object.assign(new Pages(), makeDialog(rerun), {
             _body: new CheckActor(), _gate: gate, dialogLayout: {}, _actions() {},
             _loginScreen: () => false, _bootAnimation: () => false, _pendingPackages: () => [],
             _effectiveChoices: () => ({...choices, quickShareVisibility: value}),
         });
+        const delay = gate._delay;
+        gate._delay = (operation, ms) => operation.step.name === 'visibility' && ms === 20000
+            ? Gate.prototype._delay.call(gate, operation, ms) : delay(operation, ms);
+        let saved;
+        const write = gate._writeChoices;
+        gate._writeChoices = (choices, rerun) => {
+            write(choices, rerun);
+            saved = JSON.stringify({...choices, quickShareVisibilityPending: value});
+        };
+        gate.settings.get_string = () => saved;
+        const failure = new Error('Quick Share unavailable');
         let complete;
+        let visibilityCancellable;
         let started;
         const writing = new Promise(resolve => { started = resolve; });
-        gate._extension.setSetupQuickShareVisibility = (visibility, cancellable) => {
-            assert(!cancellable.is_cancelled(), 'setup is active while saving visibility');
+        gate._extension.setSetupQuickShareVisibility = (visibility, token) => {
+            visibilityCancellable = token;
             gate.events.push(`visibility=${visibility}`);
             return new Promise((resolve, reject) => {
-                complete = () => outcome instanceof Error ? reject(outcome) : resolve(outcome);
+                complete = () => outcome === 'error' ? reject(failure) : resolve(outcome === 'success');
                 started();
             });
         };
         const running = run(gate, dialog);
         await writing;
-        assert(dialog._page === 'applying' && gate.events.join() ===
+        const {steps, timeline, cancellable} = gate.captured;
+        const visibility = steps.at(-1);
+        assert(steps.map(step => step.name).join() === (rerun ? 'visibility' : 'themes,andromeda,visibility') &&
+            visibility.text === visibilityTitle && visibility.weight === 1000 && visibility.pace === 7000,
+        'visibility is the final setup step on first install and on rerun');
+        assert(dialog._page === 'applying' && dialog._stepLabel.text === visibilityTitle &&
+            dialog._stepCount.text === (rerun ? '1 of 1' : '3 of 3') && timeline.running &&
+            visibilityCancellable !== cancellable && !visibilityCancellable.is_cancelled() && timers.size === 1 &&
+            gate.events.join() ===
             `${rerun ? 'save-rerun' : 'ready,finished,turn-on'},visibility=${value}`,
-        'visibility is saved on Applying, including a rerun with no helper steps, so Back is unavailable');
-        complete();
-        await running;
-        assert(dialog._page === 'done' && !dialog._result.startFailed, 'visibility cannot fail setup');
-        const [item] = dialog._result.items;
-        if (outcome === true) {
-            assert(!item, 'visibility success needs no report');
+        'Applying shows the active visibility step and its count while the service is pending');
+        now += 7000 * 1000;
+        timeline.frame();
+        const fraction = (dialog._meter.progress - visibility.start) / visibility.span;
+        assert(Math.abs(fraction - 0.9 * (1 - Math.exp(-1))) < 1e-9,
+            'the visibility meter uses a 7-second time constant');
+        if (outcome === 'timeout') {
+            const [[id, callback]] = timers;
+            timers.delete(id);
+            callback();
+        } else if (outcome === 'cancel') {
+            gate.cancel();
         } else {
-            assert(item.title === "Swoop Share visibility wasn't set" && !item.steps,
-                'visibility failures appear in Done without helper steps');
-            dialog._donePage();
-            assert(!dialog._body.children.some(child => child.label === 'Try again'),
-                'a visibility-only report does not offer Try again');
+            if (outcome === 'missing' || outcome === 'success')
+                saved = '{}';
+            complete();
         }
+        await running;
+        assert(!timers.size && !gate.captured.waits.size && !timeline.running &&
+            visibilityCancellable.is_cancelled() === ['timeout', 'cancel'].includes(outcome),
+        'the deadline and operation teardown release the wait and cancel the outstanding write');
+        if (outcome === 'cancel') {
+            assert(dialog._page === 'applying' && !warnings.length && !errors.length,
+                'canceling the operation leaves no visibility warning or page change');
+            continue;
+        }
+        assert(dialog._page === 'done' && !dialog._result.startFailed && dialog._meter.progress === 1,
+            'visibility finishes the meter and advances to Done');
+        const pending = !['missing', 'success'].includes(outcome);
+        assert(JSON.parse(saved).quickShareVisibilityPending === (pending ? value : undefined),
+            'the pending visibility survives failure and timeout');
+        const title = outcome === 'missing' ? "Swoop Share visibility wasn't set"
+            : pending && rerun ? "Swoop Share visibility isn't set yet" : undefined;
+        const detail = pending && rerun ? 'Andromeda will set it the next time you sign in.' : undefined;
+        const [item] = dialog._result.items;
+        dialog._donePage();
+        const labels = labelsIn(dialog._body);
+        assert(dialog._result.items.length === Number(Boolean(title)) && item?.title === title &&
+            item?.detail === detail && (!title || labels.includes(title)) && (!detail || labels.includes(detail)) &&
+            !dialog._body.children.some(child => child.label === 'Try again'),
+        'Done reports a deferred rerun or a missing choice without offering Try again');
+        const warning = outcome === 'timeout' ? 'Andromeda setup: Swoop Share visibility timed out after 20 s'
+            : "Andromeda setup: Swoop Share visibility wasn't set";
+        assert(warnings.length === Number(outcome !== 'success') && (!warnings.length || warnings[0] === warning) &&
+            errors.length === Number(outcome === 'error') && (!errors.length || errors[0] === failure),
+        'visibility logs one warning on failure and preserves thrown errors');
     }
     const optedOut = makeGate();
     const optedOutDialog = makeDialog(true);
@@ -1772,8 +1838,9 @@ export async function setupTests() {
     optedOutDialog._effectiveChoices = () => ({...choices, quickShare: false});
     optedOut._extension.setSetupQuickShareVisibility = () => optedOut.events.push('unexpected visibility write');
     await run(optedOut, optedOutDialog);
-    assert(optedOut.events.join() === 'save-rerun', 'opting out does not start Quick Share to write visibility');
-    print('Setup: Quick Share visibility ordering, rerun, opt-out, and report PASS');
+    assert(optedOutDialog._page === 'done' && !optedOut.captured.steps.length && optedOut.events.join() === 'save-rerun',
+        'opting out skips the visibility step and does not start Quick Share');
+    print('Setup: Quick Share visibility progress, timeout, cancellation, opt-out and reports PASS');
 
     const broken = makeGate(gateClass({adminArgv: makeAdminArgv(() => { throw new Error('Damaged helper'); })}));
     const brokenDialog = makeDialog();
@@ -1825,11 +1892,13 @@ export async function setupTests() {
     const dryLines = [];
     const dryGate = makeGate(gateClass({GLib: dryGLib,
         console: {log: line => dryLines.push(line), warn: line => dryLines.push(line)}}));
+    dryGate._extension.setSetupQuickShareVisibility = () => dryGate.events.push('unexpected visibility write');
     const dryDialog = makeDialog();
     dryDialog._wifiDirectStep = () => true;
     await run(dryGate, dryDialog);
     assert(dryDialog._page === 'done' && dryDialog._result.items[0].steps.join() === 'login' &&
         dryDialog._result.installed.has('plymouth') && dryGate.events.includes('turn-on') &&
+        !dryGate.captured.steps.some(step => step.name === 'visibility') && !dryGate.events.includes('unexpected visibility write') &&
         dryLines[0].includes('--wifi-direct'), 'dry run simulates a helper failure and turns on in place');
     dryDialog.close = () => { dryDialog.closed = true; };
     dryGate.reboot(dryDialog);
@@ -2079,8 +2148,11 @@ export async function setupTests() {
             'rerun saves choices and refreshes Files integrations without reinstalling themes');
         assert(!stored.get_boolean('drawer-web-suggestions') && stored.get_boolean('drawer-web-suggestions-asked'),
             'rerun records the Web suggestions opt-out and suppresses the drawer prompt');
-        assert(JSON.parse(stored.get_string('setup-choices')).quickShareVisibilityPending === 'everyone',
-            'saving a rerun keeps the first-run write pending until the daemon acknowledges a visibility write');
+        assert(JSON.parse(stored.get_string('setup-choices')).quickShareVisibilityPending === 'hidden',
+            'saving a rerun replaces the pending visibility with the new choice');
+        await writer._writeChoices({...choices, quickShare: false}, true, items);
+        assert(!Object.hasOwn(JSON.parse(stored.get_string('setup-choices')), 'quickShareVisibilityPending'),
+            'turning off Quick Share on rerun clears the pending visibility');
 
         writer._enabled = true;
         writer._turnOn = async () => {};
@@ -2681,6 +2753,95 @@ export async function setupTests() {
         extension.disable();
     }
     print('Setup gate: pending Quick Share visibility survives a lock before startup and clears after acknowledgment PASS');
+    for (const rerun of [false, true]) {
+        fixture = await loadExtension({stage: rerun ? 'finished' : 'new', inPlace: true});
+        const {extension, values} = fixture;
+        await extension.enable();
+        dispatch(extension._soundThemeIdle);
+        const writes = [];
+        extension.featureReady = async name => {
+            if (name === undefined)
+                return;
+            assert(name === 'quick-share', 'setup visibility waits for Quick Share');
+            return {_service: {setVisibility(visibility, cancellable) {
+                return new Promise(resolve => writes.push({visibility, cancellable, acknowledge: resolve}));
+            }}};
+        };
+        let previousRetry;
+        let previousWrite;
+        if (rerun) {
+            values['setup-choices'] = JSON.stringify({quickShareVisibility: 'hidden', quickShareVisibilityPending: 'hidden'});
+            previousRetry = extension._resumeSetupQuickShareVisibility();
+            await Promise.resolve();
+            previousWrite = writes.shift();
+            assert(previousWrite.visibility === 'hidden' && extension._setupVisibilityCancellable === previousWrite.cancellable,
+                'a retry of the earlier choice is in flight when the rerun opens');
+            values['setup-rerun-requested'] = true;
+            extension._syncSetupRerun();
+            await extension._setupRerunPending;
+        }
+        const gate = rerun ? extension._setupRerunGate : extension._setupGate;
+        if (!rerun)
+            gate._queueDialog();
+        dispatch(gate._openTimeout);
+        const dialog = gate._dialog;
+        const saved = JSON.stringify({quickShareVisibility: 'everyone', quickShareVisibilityPending: 'everyone'});
+        values['setup-stage'] = 'finished';
+        values['setup-choices'] = saved;
+        gate._syncStage();
+        if (!rerun)
+            await extension.startSetupRuntime(gate, new Gio.Cancellable());
+        const token = new Gio.Cancellable();
+        const late = extension.setSetupQuickShareVisibility('everyone', token);
+        await Promise.resolve();
+        assert(writes.length === 1 && writes[0].cancellable === token, 'the original visibility write is pending');
+        token.cancel();
+        writes[0].acknowledge(true);
+        assert(!await late && values['setup-choices'] === saved, 'a canceled write cannot clear the pending choice');
+        dialog._page = 'done';
+        dialog.destroy();
+        await Promise.resolve();
+        assert(!extension._setupGate && !extension._setupRerunGate && gate._enabled === false && writes.length === 2 &&
+            writes[1].visibility === 'everyone' && !writes[1].cancellable.is_cancelled() && writes[1].cancellable !== token,
+        'closing Done clears the gate and immediately retries visibility with a fresh cancellable');
+        if (previousWrite) {
+            assert(previousWrite.cancellable.is_cancelled(), 'closing Done cancels the in-flight retry of the earlier choice');
+            previousWrite.acknowledge(true);
+            await previousRetry;
+            assert(values['setup-choices'] === saved && extension._setupVisibilityCancellable === writes[1].cancellable,
+                'the earlier retry cannot clear the latest pending choice or its cancellable');
+        }
+        writes[1].acknowledge(true);
+        await fixture.setMode('user');
+        assert(!Object.hasOwn(JSON.parse(values['setup-choices']), 'quickShareVisibilityPending') && writes.length === 2,
+            'the successful retry clears pending visibility without another write on session update');
+        extension.disable();
+    }
+    print('Setup gate: Done immediately retries the latest Quick Share visibility on first install and rerun PASS');
+    {
+        fixture = await loadExtension({stage: 'finished', inPlace: true});
+        const {extension, values} = fixture;
+        await extension.enable();
+        dispatch(extension._soundThemeIdle);
+        let acknowledge;
+        const reply = new Promise(resolve => { acknowledge = resolve; });
+        extension.featureReady = async () => ({_service: {setVisibility: () => reply}});
+        values['setup-choices'] = JSON.stringify({quickShareVisibility: 'hidden', quickShareVisibilityPending: 'hidden'});
+        const retry = extension._resumeSetupQuickShareVisibility();
+        const cancellable = extension._setupVisibilityCancellable;
+        assert(cancellable, 'the existing visibility retry is in flight before setup reruns');
+        values['setup-rerun-requested'] = true;
+        extension._syncSetupRerun();
+        await extension._setupRerunPending;
+        dispatch(extension._setupRerunGate._openTimeout);
+        await fixture.setMode('unlock-dialog');
+        assert(!extension._setupRerunGate && extension._setupVisibilityCancellable === cancellable && !cancellable.is_cancelled(),
+            'locking finishes the rerun and preserves the in-flight visibility retry');
+        acknowledge(true);
+        await retry;
+        extension.disable();
+    }
+    print('Setup gate: locking preserves an in-flight Quick Share visibility retry PASS');
     for (const [failure, page] of [[null, 'done'], [null, 'applying'], ['./lib/desktopStartup.js', 'done']]) {
         fixture = await loadExtension({importFailure: failure, inPlace: !failure});
         const extension = fixture.extension;
@@ -2716,6 +2877,7 @@ export async function setupTests() {
         assert(failed === Boolean(failure) && !gate.destroyed && !fixture.errors.length,
             'core load failure rejects to setup without running the normal runtime failure teardown');
         if (failure) {
+            extension._resumeSetupQuickShareVisibility = () => { throw new Error('Runtime was not enabled'); };
             extension.finishSetup(gate);
             assert(gate.destroyed && !extension._setupGate, 'closing Done after a failed start retires the setup gate');
         } else {

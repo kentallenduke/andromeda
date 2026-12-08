@@ -300,3 +300,29 @@ removed. Stock's own Activities ripple is not touched. When it plays is unchange
   and a ring with their classes, hidden when idle. After a play, both are visible and centered on the corner (actor
   center within 1 px of `corner.x`, `corner.y`), and both are hidden again within 1.2 s of the play. The existing play-count checks
   and the destroy checks cover the two new actors.
+
+## *Rev 8* A light bloom in light style (user bug report 2026-12-08)
+
+User: "on the default andromeda wallpaper, the hot corner effect is too hard to see, as if it was in dark mode." Their
+screencast on Prism Light (saturated blue-violet) shows Rev 7's half-alpha accent bloom nearly vanishing and the accent
+ring reading as a thin dark line: the blue accent is close to the wallpaper's hue and darker than it.
+
+- **Light style only** (`.andromeda-menus-light`, which `lib/unifiedMenus.js` keeps on `Main.layoutManager.uiGroup`, the
+  ripple's parent, whenever the Shell is light). The bloom and ring turn into light accent-tinted versions that brighten
+  the wallpaper instead of darkening it:
+  - Bloom: radial gradient from `st-transparentize(st-mix(#ffffff, -st-accent-color, 80%), 0.4)` to
+    `st-transparentize(st-mix(#ffffff, -st-accent-color, 80%), 1)` (`st-mix(a, b, p)` gives p of a; the end is the same
+    tint at zero alpha, for the reason in Rev 7).
+  - Ring: `border-color: st-transparentize(#ffffff, 0.1)`.
+- Dark style keeps Rev 7's colors. Shape, size, motion, reduced motion and the probe checks are unchanged.
+
+## *Rev 9* A lighter bloom in dark style too (user request 2026-12-08)
+
+After Rev 8 the user asked for a lighter bloom in dark style as well. The dark style is a softer version of Rev 8's
+light bloom, so it shows without glaring on the dark Prism/Ember wallpapers. Rev 7's base rules change to:
+- Bloom: radial gradient from `st-transparentize(st-mix(#ffffff, -st-accent-color, 65%), 0.55)` to
+  `st-transparentize(st-mix(#ffffff, -st-accent-color, 65%), 1)`.
+- Ring: `border: 2px solid st-transparentize(#ffffff, 0.2)`.
+
+Rev 8's `.andromeda-menus-light` rules still override both in light style. Shape, size, motion, reduced motion and the
+probe checks are unchanged.

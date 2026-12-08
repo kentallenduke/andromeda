@@ -80,18 +80,26 @@
     margin: 0;
 }
 
-/* Spec 26 Rev 7 uses an accent bloom and ring. */
+/* Spec 26 Rev 7 + 9: a light, accent-tinted bloom and ring. */
 .andromeda-hot-corner-bloom {
     border-radius: 84px;
     background-gradient-direction: radial;
-    background-gradient-start: st-transparentize(-st-accent-color, 0.5);
-    background-gradient-end: st-transparentize(-st-accent-color, 1);
+    background-gradient-start: st-transparentize(st-mix(#ffffff, -st-accent-color, 65%), 0.55);
+    background-gradient-end: st-transparentize(st-mix(#ffffff, -st-accent-color, 65%), 1);
 }
 
 .andromeda-hot-corner-ring {
     border-radius: 84px;
-    border: 2px solid st-transparentize(-st-accent-color, 0.15);
+    border: 2px solid st-transparentize(#ffffff, 0.2);
 }
+
+/* Spec 26 Rev 8: in light style the bloom and ring are light, so they show on saturated wallpapers. */
+.andromeda-menus-light .andromeda-hot-corner-bloom {
+    background-gradient-start: st-transparentize(st-mix(#ffffff, -st-accent-color, 80%), 0.4);
+    background-gradient-end: st-transparentize(st-mix(#ffffff, -st-accent-color, 80%), 1);
+}
+
+.andromeda-menus-light .andromeda-hot-corner-ring { border-color: st-transparentize(#ffffff, 0.1); }
 
 /* Clipboard and Stash share a fixed toolbar above their content. */
 .popup-menu-content.chromeos-clipboard-card,
@@ -1963,6 +1971,20 @@
 #panel #panelRight .panel-button {
     -natural-hpadding: 12px;
     -minimum-hpadding: 6px;
+}
+
+/* A one-icon button paints a 24px circle instead of that pill: 8px side borders inset it
+   while the 12px padding keeps the 24px gaps. Buttons that can show text or a wider ring
+   keep the pill. */
+#panel #panelRight .panel-button.chromeos-compact-button {
+    border-left-width: 8px;
+    border-right-width: 8px;
+}
+
+#panel #panelRight .panel-button.chromeos-compact-button.axb35-power-indicator,
+#panel #panelRight .panel-button.chromeos-compact-button.andromeda-focus-chip {
+    border-left-width: 3px;
+    border-right-width: 3px;
 }
 
 /* Match GNOME's PanelMenu button. St.Button includes its side borders in its size. */
@@ -6560,7 +6582,8 @@
 }
 .andromeda-widget-surface { background-color: #211f26; border-radius: 28px; padding: 12px; }
 .andromeda-widget-battery { spacing: 8px; }
-.andromeda-widget-weekday { font-size: 10.5pt; /* 14px at 96 dpi, following the text scale. */ color: #d0bcff; }
+.andromeda-widget-weekday { font-size: 10.5pt; /* 14px at 96 dpi, following the text scale. */ }
+.andromeda-widget-weekday, .andromeda-widget-focus .andromeda-focus-check { color: #d0bcff; }
 .andromeda-widget-day { font-size: 36pt; /* 48px at 96 dpi, following the text scale. */ font-weight: 400; }
 .andromeda-widget-events { spacing: 6px; }
 .andromeda-widget-event-time { font-size: 9pt; /* 12px at 96 dpi, following the text scale. */ color: #cac4d0; }
@@ -6671,7 +6694,9 @@
 .andromeda-widget-light .andromeda-widget-create { background-color: #e8def8; color: #1d192b; }
 .andromeda-widget-light .andromeda-widget-featured-icon { background-color: white; color: #6750a4; }
 .andromeda-desktop-light .andromeda-widget-weekday,
-.andromeda-widget-light .andromeda-widget-weekday { color: #6750a4; }
+.andromeda-widget-light .andromeda-widget-weekday,
+.andromeda-desktop-light .andromeda-widget-focus .andromeda-focus-check,
+.andromeda-widget-light .andromeda-widget-focus .andromeda-focus-check { color: #6750a4; }
 .andromeda-desktop-light .andromeda-widget-detail,
 .andromeda-desktop-light .andromeda-widget-event-time,
 .andromeda-widget-light .andromeda-widget-detail,
@@ -6941,13 +6966,41 @@
 .andromeda-widget-clipboard-item.andromeda-widget-local-button { padding: 4px 8px; text-align: left; }
 .andromeda-widget-local-title { font-size: 12pt; /* 16px at 96 dpi, following the text scale. */ font-weight: 500; }
 .andromeda-widget-local-text { font-size: 10.5pt; /* 14px at 96 dpi, following the text scale. */ }
-.andromeda-widget-local-detail { font-size: 9pt; /* 12px at 96 dpi, following the text scale. */ color: #cac4d0; }
+.andromeda-widget-local-detail { font-size: 9pt; /* 12px at 96 dpi, following the text scale. */ }
+.andromeda-widget-local-detail, .andromeda-widget-focus .andromeda-focus-dial-caption { color: #cac4d0; }
 .andromeda-widget-toy-chip { padding: 4px 12px; border-radius: 8px; font-size: 9pt; /* 12px at 96 dpi, following the text scale. */ font-weight: 500; background-color: #4a4458; color: #e8def8; }
 .andromeda-widget-local-body { spacing: 4px; padding-bottom: 12px; }
 .andromeda-widget-local-button { padding: 0; border-radius: 16px; text-align: left; }
 .andromeda-widget-local-button:hover, .andromeda-widget-local-button:focus { background-color: rgba(230,224,233,0.12); }
-.andromeda-widget-local-action { padding: 0; width: 40px; height: 40px; min-width: 32px; min-height: 32px; border-radius: 24px; background-color: #49454f; color: #e6e0e9; }
-.andromeda-widget-local-action.primary { background-color: #d0bcff; color: #381e72; }
+.andromeda-widget-local-action { padding: 0; width: 40px; height: 40px; min-width: 32px; min-height: 32px; border-radius: 24px; }
+.andromeda-widget-local-action, .andromeda-widget-focus-tonal { background-color: #49454f; color: #e6e0e9; }
+.andromeda-widget-local-action.primary, .andromeda-widget-focus-filled { background-color: #d0bcff; }
+.andromeda-widget-local-action.primary, .andromeda-widget-focus-filled,
+.andromeda-widget-focus .andromeda-focus-minutes, .andromeda-widget-focus .andromeda-focus-unit { color: #381e72; }
+.andromeda-widget-focus-dial-button { padding: 0; border-width: 0; border-radius: 999px; }
+.andromeda-widget-focus-dial-button:focus { box-shadow: inset 0 0 0 2px -st-accent-color; }
+.andromeda-widget-focus-title { font-size: 13.5pt; font-weight: 600; }
+.andromeda-widget-focus-detail.andromeda-widget-local-detail { font-size: 9.75pt; }
+.andromeda-widget-focus-tomato, .andromeda-widget-focus-button-content { spacing: 6px; }
+.andromeda-widget-focus-buttons { spacing: 8px; }
+.andromeda-widget-focus-action {
+    padding: 4px 10px; min-height: 36px; border-radius: 22px;
+    font-size: 10.5pt; font-weight: 600;
+}
+.andromeda-widget-focus-action.andromeda-widget-focus-round {
+    width: 44px; height: 44px; min-height: 0; padding: 0;
+}
+.andromeda-widget-focus-action:hover, .andromeda-widget-focus-action:focus {
+    box-shadow: inset 0 0 0 2px -st-accent-color;
+}
+.andromeda-widget-focus-filled:hover, .andromeda-widget-focus-filled:focus { box-shadow: inset 0 0 0 2px -st-accent-fg-color; }
+.andromeda-widget-focus-tonal:active { background-color: st-mix(#49454f, #e6e0e9, 88%); }
+.andromeda-widget-focus-filled:active { background-color: st-mix(#d0bcff, #381e72, 88%); }
+.andromeda-widget-focus .andromeda-focus-minutes { font-size: 37.5pt; }
+.andromeda-widget-focus .andromeda-focus-unit { font-size: 12pt; }
+.andromeda-widget-focus .andromeda-focus-digital { font-size: 25.5pt; }
+.andromeda-widget-focus .andromeda-focus-dial-caption { font-size: 8.25pt; }
+.andromeda-widget-focus .andromeda-focus-check { icon-size: 40px; }
 .andromeda-widget-file-row { min-height: 56px; spacing: 8px; }
 .andromeda-widget-file-thumbnail { background-color: #49454f; border-radius: 16px; }
 .andromeda-widget-collection-row { spacing: 8px; }
@@ -6960,13 +7013,27 @@
 .andromeda-widget-glance-weather { spacing: 4px; }
 .andromeda-widget-glance-date { font-size: 9.75pt; /* 13px at 96 dpi, following the text scale. */ }
 .andromeda-desktop-light .andromeda-widget-local, .andromeda-widget-light .andromeda-widget-local { background-color: #f3edf7; color: #1d1b20; }
-.andromeda-desktop-light .andromeda-widget-local-detail, .andromeda-widget-light .andromeda-widget-local-detail { color: #49454f; }
+.andromeda-desktop-light .andromeda-widget-local-detail, .andromeda-widget-light .andromeda-widget-local-detail,
+.andromeda-desktop-light .andromeda-widget-focus .andromeda-focus-dial-caption,
+.andromeda-widget-light .andromeda-widget-focus .andromeda-focus-dial-caption { color: #49454f; }
 .andromeda-desktop-light .andromeda-widget-local-action, .andromeda-widget-light .andromeda-widget-local-action,
+.andromeda-desktop-light .andromeda-widget-focus-tonal, .andromeda-widget-light .andromeda-widget-focus-tonal,
 .andromeda-desktop-light .andromeda-widget-file-thumbnail, .andromeda-widget-light .andromeda-widget-file-thumbnail,
 .andromeda-desktop-light .andromeda-widget-contact-avatar, .andromeda-widget-light .andromeda-widget-contact-avatar { background-color: #e7e0ec; color: #1d1b20; }
-.andromeda-desktop-light .andromeda-widget-local-action.primary, .andromeda-widget-light .andromeda-widget-local-action.primary { background-color: #6750a4; color: #ffffff; }
+.andromeda-desktop-light .andromeda-widget-local-action.primary, .andromeda-widget-light .andromeda-widget-local-action.primary,
+.andromeda-desktop-light .andromeda-widget-focus-filled, .andromeda-widget-light .andromeda-widget-focus-filled { background-color: #6750a4; }
+.andromeda-desktop-light .andromeda-widget-local-action.primary, .andromeda-widget-light .andromeda-widget-local-action.primary,
+.andromeda-desktop-light .andromeda-widget-focus-filled, .andromeda-widget-light .andromeda-widget-focus-filled,
+.andromeda-desktop-light .andromeda-widget-focus .andromeda-focus-minutes,
+.andromeda-desktop-light .andromeda-widget-focus .andromeda-focus-unit,
+.andromeda-widget-light .andromeda-widget-focus .andromeda-focus-minutes,
+.andromeda-widget-light .andromeda-widget-focus .andromeda-focus-unit,
 .andromeda-desktop-light .andromeda-widget-photo-caption .andromeda-widget-local-detail,
 .andromeda-widget-light .andromeda-widget-photo-caption .andromeda-widget-local-detail { color: #ffffff; }
+.andromeda-desktop-light .andromeda-widget-focus-tonal:active,
+.andromeda-widget-light .andromeda-widget-focus-tonal:active { background-color: st-mix(#e7e0ec, #1d1b20, 88%); }
+.andromeda-desktop-light .andromeda-widget-focus-filled:active,
+.andromeda-widget-light .andromeda-widget-focus-filled:active { background-color: st-mix(#6750a4, #ffffff, 88%); }
 .andromeda-widget-note-entry .hint-text, .andromeda-widget-note-title-entry .hint-text { color: #cac4d0; }
 .andromeda-desktop-light .andromeda-widget-note-entry .hint-text,
 .andromeda-widget-light .andromeda-widget-note-entry .hint-text,
@@ -7283,80 +7350,74 @@
 .andromeda-static-light .andromeda-share-close { color: #1F1F1F; }
 
 /* Focus (spec 54): shared QS page, top-bar popup and 24 dp chip. */
-.popup-menu-content.andromeda-focus-popup { width: 344px; padding: 16px; spacing: 0; border-radius: 36px; box-shadow: none; }
+.popup-menu-content.andromeda-focus-popup { padding: 16px; spacing: 0; border-radius: 36px; box-shadow: none; }
 .andromeda-focus-popup-item { padding: 0; margin: 0; }
 .andromeda-focus-popup .andromeda-focus-popup-item,
 .chromeos-details-focus .andromeda-focus-popup-item { padding: 0; margin: 0; spacing: 0; }
-.andromeda-focus-page { spacing: 12px; color: #e2e2e2; }
-.andromeda-focus-heading { padding: 12px 24px; text-align: center; }
-.andromeda-focus-content { spacing: 2px; }
-.andromeda-focus-toggle {
-    min-height: 64px; padding: 0 24px; spacing: 12px;
-    border-radius: 20px 20px 0 0; background-color: #202020;
+.andromeda-focus-page, .andromeda-focus-bubble { spacing: 8px; color: #e2e2e2; }
+.andromeda-focus-popup-page { min-width: 344px; }
+.andromeda-focus-qs { margin-top: 20px; }
+.andromeda-focus-heading { text-align: center; }
+.andromeda-focus-content, .andromeda-focus-button-pair, .andromeda-focus-ending { spacing: 8px; }
+.andromeda-focus-options { spacing: 4px; }
+.andromeda-focus-dial-row { spacing: 16px; }
+.andromeda-focus-dial { color: -st-accent-color; -focus-accent: -st-accent-color; -focus-track: #202020; }
+.andromeda-focus-dial.andromeda-focus-break { color: #c7c7c7; }
+.andromeda-focus-entry, .andromeda-focus-minutes {
+    font-size: 48pt; font-weight: 600; font-feature-settings: "tnum"; text-align: center;
+    color: -st-accent-fg-color;
 }
-.andromeda-focus-row-labels { spacing: 4px; }
-.andromeda-focus-toggle .andromeda-focus-row-labels { padding: 12px 0; }
-.andromeda-focus-secondary { color: #c6c6c6; font-size: 9pt; /* 12px at 96 dpi, following the text scale. */ }
-.andromeda-focus-timer {
-    border-radius: 0 0 20px 20px; padding: 16px 24px;
-    spacing: 8px; background-color: #202020;
-}
-.andromeda-focus-timer-row { spacing: 12px; }
-.andromeda-focus-editor { spacing: 8px; }
-.andromeda-focus-field { spacing: 8px; }
 .andromeda-focus-entry {
-    /* CSS sizes exclude borders: retain the field's 72x32 outer size. */
-    width: 62px; min-height: 30px; border-radius: 8px;
-    padding: 0 4px; font-size: 19.5pt; /* 26px at 96 dpi, following the text scale. */ text-align: center;
-    background-color: transparent; color: #e2e2e2;
-    border: 1px solid #919191; box-shadow: none;
+    padding: 0 6px; border: 2px solid transparent; border-radius: 12px;
+    background-color: transparent; box-shadow: none;
+    caret-color: -st-accent-fg-color;
+    selection-background-color: -st-accent-fg-color; selected-color: -st-accent-color;
 }
-.andromeda-focus-entry:focus { border-color: -st-accent-color; box-shadow: inset 0 0 0 1px -st-accent-color; }
-.andromeda-focus-steps { spacing: 8px; }
-.andromeda-focus-step {
-    /* The 1px border brings the outer size to 63x36. */
-    width: 61px; height: 34px; min-width: 0; min-height: 0; padding: 0; border-radius: 18px;
-    border: 1px solid #919191; background-color: transparent; color: #c6c6c6; box-shadow: none;
-}
-.andromeda-focus-step:hover, .andromeda-focus-step:focus { background-color: rgba(226,226,226,0.12); }
-.andromeda-focus-step:active { background-color: rgba(226,226,226,0.16); }
-.andromeda-focus-step:focus { border-color: -st-accent-color; box-shadow: inset 0 0 0 1px -st-accent-color; }
-.andromeda-focus-break-row { padding: 12px 24px; spacing: 8px; border-radius: 20px; background-color: #202020; }
-.andromeda-focus-step.andromeda-focus-break-step { width: 34px; }
+.andromeda-focus-entry:focus { border-color: -st-accent-fg-color; }
+.andromeda-focus-unit { font-size: 15pt; color: -st-accent-fg-color; text-align: center; }
+.andromeda-focus-digital { font-size: 33pt; font-weight: 600; font-feature-settings: "tnum"; text-align: center; }
+.andromeda-focus-bubble .andromeda-focus-digital { font-size: 28pt; }
+.andromeda-focus-check { icon-size: 48px; color: -st-accent-color; }
+.andromeda-focus-secondary, .andromeda-focus-dial-caption { color: #c6c6c6; }
+.andromeda-focus-secondary { font-size: 9.375pt; }
+.andromeda-focus-dial-caption { font-size: 10pt; text-align: center; }
+.andromeda-focus-until { font-size: 9.75pt; text-align: center; }
+.andromeda-focus-ending-title { font-size: 16.5pt; font-weight: 600; text-align: center; }
+.andromeda-focus-message { text-align: center; }
 .andromeda-focus-button {
-    min-height: 36px; padding: 0 16px; border-radius: 18px;
-    font-size: 10.5pt; /* 14px at 96 dpi, following the text scale. */ font-weight: 600;
+    min-height: 32px; padding: 8px 16px; border-radius: 24px;
+    font-size: 10.5pt; font-weight: 600;
 }
+.andromeda-focus-button-content { spacing: 8px; }
+.andromeda-focus-button-content StIcon { icon-size: 18px; }
 .andromeda-focus-filled { background-color: -st-accent-color; color: -st-accent-fg-color; }
 .andromeda-focus-filled:hover, .andromeda-focus-filled:focus { background-color: st-mix(-st-accent-color, -st-accent-fg-color, 92%); }
 .andromeda-focus-filled:active { background-color: st-mix(-st-accent-color, -st-accent-fg-color, 88%); }
-.andromeda-focus-tonal { background-color: #474747; color: #e2e2e2; }
-.andromeda-focus-tonal:hover, .andromeda-focus-tonal:focus { background-color: st-mix(#474747, #e2e2e2, 88%); }
-.andromeda-focus-tonal:active { background-color: st-mix(#474747, #e2e2e2, 84%); }
+.andromeda-focus-tonal { background-color: #202020; color: #e2e2e2; }
+.andromeda-focus-tonal:hover, .andromeda-focus-tonal:focus { background-color: #373737; }
+.andromeda-focus-tonal:active { background-color: #3f3f3f; }
+.andromeda-focus-step {
+    width: 48px; height: 48px; padding: 0; border-radius: 24px; font-size: 15pt;
+}
+.andromeda-focus-step.andromeda-focus-break-step { width: 36px; height: 36px; border-radius: 18px; }
+.andromeda-focus-step:focus { box-shadow: inset 0 0 0 2px -st-accent-color; }
 .andromeda-focus-button:insensitive, .andromeda-focus-step:insensitive { opacity: 0.38; }
-.andromeda-focus-countdown { spacing: 8px; }
-.andromeda-focus-digital { font-size: 21pt; /* 28px at 96 dpi, following the text scale. */ font-weight: 500; font-feature-settings: "tnum"; }
-.andromeda-focus-progress { height: 8px; color: -st-accent-color; -focus-track: #474747; }
-.andromeda-focus-switch-row {
-    /* St adds padding to min-height: 40 + 12 + 12 = 64, growing for wrapped text. */
-    min-height: 40px; padding: 12px 24px; margin-top: 12px;
-    border-radius: 20px; background-color: #202020; text-align: left;
+.andromeda-focus-row {
+    /* St adds padding to the content minimum. */
+    min-height: 40px; padding: 8px 14px 8px 8px;
+    border-radius: 28px; background-color: #202020; text-align: left;
 }
 .andromeda-focus-switch-row:hover, .andromeda-focus-switch-row:focus { background-color: #373737; }
-.andromeda-static-dark .andromeda-focus-switch-row:active { background-color: #3f3f3f; }
-.andromeda-focus-switch-contents { spacing: 16px; }
-.andromeda-focus-switch-label { font-size: 10.5pt; /* 14px at 96 dpi, following the text scale. */ text-align: left; }
+.andromeda-focus-switch-row:active { background-color: #3f3f3f; }
+.andromeda-focus-switch-contents, .andromeda-focus-break-row { spacing: 12px; }
+.andromeda-focus-break-controls { spacing: 4px; }
+.andromeda-focus-row-labels { spacing: 0; }
+.andromeda-focus-switch-label { font-size: 10.875pt; font-weight: 500; text-align: left; }
+.andromeda-focus-option-icon { width: 40px; height: 40px; border-radius: 20px; background-color: #3d3d3d; }
+.andromeda-focus-option-icon StIcon { icon-size: 20px; }
 .andromeda-focus-switch-contents .toggle-switch { width: 40px; height: 25px; }
-.andromeda-focus-bubble { padding: 0; color: #e2e2e2; }
-.andromeda-focus-bubble .andromeda-focus-content { spacing: 8px; }
-.andromeda-focus-bubble .andromeda-focus-digital { text-align: center; padding-bottom: 8px; }
-.andromeda-focus-ending { padding: 16px; spacing: 8px; }
-.andromeda-focus-bubble .andromeda-focus-ending { padding: 0; }
-.andromeda-focus-ending-title { font-size: 16.5pt; /* 22px at 96 dpi, following the text scale. */ font-weight: 600; }
-.andromeda-focus-ending .andromeda-focus-secondary { padding-bottom: 8px; }
 .andromeda-focus-chip-content { width: 24px; height: 24px; }
 .andromeda-focus-ring { width: 24px; height: 24px; color: -st-accent-color; -focus-track: #474747; -focus-stroke: 2px; }
-.andromeda-focus-progress.andromeda-focus-break,
 .andromeda-focus-ring.andromeda-focus-break { color: #c7c7c7; }
 #panel.chromeos-status-bar-light .andromeda-focus-ring.andromeda-focus-break { color: #5e5e5e; }
 #panel .panel-button.andromeda-focus-chip:active,
@@ -7407,34 +7468,41 @@
 }
 .andromeda-menus-light .andromeda-focus-page,
 .andromeda-menus-light .andromeda-focus-bubble,
+.andromeda-static-light .andromeda-focus-page,
+.andromeda-static-light .andromeda-focus-bubble,
 .andromeda-menus-light .quick-settings-grid .andromeda-focus-tile { color: #1f1f1f; }
-.andromeda-menus-light .andromeda-focus-toggle,
-.andromeda-menus-light .andromeda-focus-timer,
-.andromeda-menus-light .andromeda-focus-switch-row,
-.andromeda-menus-light .andromeda-focus-break-row,
+.andromeda-menus-light .andromeda-focus-row,
+.andromeda-static-light .andromeda-focus-row,
 .andromeda-menus-light .quick-settings-grid .andromeda-focus-tile { background-color: #e2e2e2; }
+.andromeda-menus-light .andromeda-focus-tonal,
+.andromeda-static-light .andromeda-focus-tonal { background-color: #e2e2e2; color: #1f1f1f; }
 .andromeda-menus-light .andromeda-focus-switch-row:hover,
-.andromeda-menus-light .andromeda-focus-switch-row:focus { background-color: #d2d2d2; }
-.andromeda-static-light .andromeda-focus-switch-row:active { background-color: #cbcbcb; }
-.andromeda-menus-light .quick-settings-grid .andromeda-focus-tile-icon { background-color: #ebebeb; color: #1F1F1F; }
-.andromeda-menus-light .andromeda-focus-secondary { color: #474747; }
-.andromeda-menus-light .andromeda-focus-entry { border-color: #777777; background-color: transparent; color: #1f1f1f; }
-.andromeda-menus-light .andromeda-focus-entry:focus { border-color: -st-accent-color; box-shadow: inset 0 0 0 1px -st-accent-color; }
-.andromeda-menus-light .andromeda-focus-step { border-color: #777777; background-color: transparent; color: #474747; }
-.andromeda-menus-light .andromeda-focus-step:hover,
-.andromeda-menus-light .andromeda-focus-step:focus { background-color: rgba(31,31,31,0.08); }
-.andromeda-menus-light .andromeda-focus-step:active { background-color: rgba(31,31,31,0.12); }
-.andromeda-menus-light .andromeda-focus-step:focus { border-color: -st-accent-color; box-shadow: inset 0 0 0 1px -st-accent-color; }
-.andromeda-menus-light .andromeda-focus-tonal { background-color: #e3e3e3; color: #484848; }
+.andromeda-menus-light .andromeda-focus-switch-row:focus,
+.andromeda-static-light .andromeda-focus-switch-row:hover,
+.andromeda-static-light .andromeda-focus-switch-row:focus,
 .andromeda-menus-light .andromeda-focus-tonal:hover,
-.andromeda-menus-light .andromeda-focus-tonal:focus { background-color: st-mix(#e3e3e3, #484848, 92%); }
-.andromeda-menus-light .andromeda-focus-tonal:active { background-color: st-mix(#e3e3e3, #484848, 88%); }
+.andromeda-menus-light .andromeda-focus-tonal:focus,
+.andromeda-static-light .andromeda-focus-tonal:hover,
+.andromeda-static-light .andromeda-focus-tonal:focus { background-color: #d2d2d2; }
+.andromeda-menus-light .andromeda-focus-switch-row:active,
+.andromeda-static-light .andromeda-focus-switch-row:active,
+.andromeda-menus-light .andromeda-focus-tonal:active,
+.andromeda-static-light .andromeda-focus-tonal:active { background-color: #cbcbcb; }
+.andromeda-menus-light .andromeda-focus-option-icon,
+.andromeda-static-light .andromeda-focus-option-icon,
+.andromeda-menus-light .quick-settings-grid .andromeda-focus-tile-icon { background-color: #ebebeb; color: #1f1f1f; }
+.andromeda-menus-light .andromeda-focus-secondary,
+.andromeda-static-light .andromeda-focus-secondary,
+.andromeda-menus-light .andromeda-focus-dial-caption,
+.andromeda-static-light .andromeda-focus-dial-caption { color: #474747; }
+.andromeda-menus-light .andromeda-focus-dial,
+.andromeda-static-light .andromeda-focus-dial { -focus-track: #e2e2e2; }
+.andromeda-menus-light .andromeda-focus-dial.andromeda-focus-break,
+.andromeda-static-light .andromeda-focus-dial.andromeda-focus-break { color: #5e5e5e; }
 .andromeda-menus-light .quick-settings-grid .andromeda-focus-tile:checked .andromeda-focus-tile-icon {
     background-color: -st-accent-color; color: -st-accent-fg-color;
 }
-.andromeda-menus-light .andromeda-focus-progress,
 .andromeda-menus-light .andromeda-focus-ring { -focus-track: #e3e3e3; }
-.andromeda-menus-light .andromeda-focus-progress.andromeda-focus-break,
 .andromeda-menus-light .andromeda-focus-ring.andromeda-focus-break { color: #5e5e5e; }
 .andromeda-static-dark .andromeda-focus-tile .andromeda-focus-tile-icon:hover { background-color: st-mix(#3d3d3d, #e3e3e3, 88%); }
 .andromeda-static-dark .andromeda-focus-tile .andromeda-focus-tile-icon:active { background-color: st-mix(#3d3d3d, #e3e3e3, 84%); }

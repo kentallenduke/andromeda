@@ -428,8 +428,9 @@ def snapshot(directory):
 
 result = run('refresh-login', *flags)
 assert result.returncode == 0 and not result.stderr and not list(temporary.iterdir()), result
-assert run('refresh-login').returncode == 1
-assert run('refresh-login', 'hide-volume=false').returncode == 2
+for action in ('refresh-login', 'refresh-boot-animation'):
+    assert run(action).returncode == 1
+    assert run(action, 'hide-volume=false').returncode == 2
 
 write(paths.dconf, 'old dconf')
 write(paths.locks, 'old locks')

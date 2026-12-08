@@ -10,42 +10,13 @@ import * as Progress from '../lib/focusProgress.js';
 import {buildScheme as createScheme, GOOGLE_BLUE, MIN_CHROMA, ROLES} from '../lib/greeterScheme.js';
 
 const {SECOND, MINUTE, ENDING_TIME, TRANSITION_TIME, clampDuration, stepDuration, clampBreak, stepBreak, FocusModel, FocusDnd,
-    timerSchedule, focusStrings, focusAction, focusVisible, digitalTime, durationText, focusAllowsSource} = Model;
+    timerSchedule, focusStrings, focusAction, focusVisible, digitalTime, durationText, focusAllowsSource, pomodoroNextText} = Model;
 let checks = 0;
 const assert = (value, message) => { if (!value) throw new Error(message); checks++; };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const near = (a, b) => Math.abs(a - b) < 1e-9;
 const fractions = [0, 0.01, 0.5, 0.97, 1];
 for (const scale of [1, 1.5, 2]) {
-    const width = 200 * scale, thickness = 8 * scale;
-    for (const [fraction, length, start] of [[0, 0, 0], [0.01, 8, 12], [0.5, 100, 104],
-        [0.97, 194, null], [1, 200, null]]) {
-        const {active, track, stop} = Progress.linearProgressGeometry(width, thickness, fraction, scale);
-        assert(Boolean(active) === (fraction > 0), `linear ${fraction}: active visibility at scale ${scale}`);
-        if (active) {
-            assert(near(active.width, length * scale) && active.x === 0 && active.y === 0,
-                `linear ${fraction}: exact fill endpoint and minimum dot length`);
-            assert(active.height === thickness && active.radius === thickness / 2 && active.width >= thickness,
-                `linear ${fraction}: fully rounded active shape at CSS thickness`);
-        }
-        assert(Boolean(track) === (start !== null) && Boolean(stop) === Boolean(track),
-            `linear ${fraction}: short remaining track hides both track and stop`);
-        if (track) {
-            assert(near(track.x, start * scale) && near(track.x + track.width, width) && track.y === 0,
-                `linear ${fraction}: remaining track reaches the exact end`);
-            assert(track.height === thickness && track.radius === thickness / 2 && track.width >= thickness,
-                `linear ${fraction}: fully rounded remaining track`);
-            assert(near(track.x - (active?.width ?? 0), (fraction > 0 ? 4 : 0) * scale),
-                `linear ${fraction}: 4dp gap follows the visible fill, no gap at zero`);
-            assert(stop.x === width - thickness / 2 && stop.y === thickness / 2 && stop.radius === 2 * scale,
-                `linear ${fraction}: 4dp stop is centered in the track's end cap`);
-        }
-    }
-    const lastTrack = Progress.linearProgressGeometry(width, thickness, 0.94, scale);
-    assert(near(lastTrack.track.width, thickness) && lastTrack.stop &&
-        !Progress.linearProgressGeometry(width, thickness, 0.94001, scale).stop,
-    'linear: drop the stop as soon as the remaining track is shorter than its thickness');
-
     const diameter = 24 * scale, stroke = 2 * scale, radius = 11 * scale;
     const noon = -Math.PI / 2, fullEnd = 3 * Math.PI / 2;
     // Independent cap geometry: intersect the endpoint's cap circle with the ring.
@@ -73,12 +44,57 @@ for (const scale of [1, 1.5, 2]) {
         }
     }
 }
-for (const geometry of [Progress.linearProgressGeometry, Progress.circularProgressGeometry]) {
-    const thickness = geometry === Progress.linearProgressGeometry ? 8 : 2;
-    assert(same(geometry(200, thickness, -1, 1), geometry(200, thickness, 0, 1)) &&
-        same(geometry(200, thickness, 2, 1), geometry(200, thickness, 1, 1)), 'progress clamps elapsed fractions');
-    assert(same(geometry(0, thickness, 0.5, 1), {active: null, track: null, stop: null}),
-        'empty progress allocation has no shapes');
+{
+    const geometry = Progress.circularProgressGeometry;
+    assert(same(geometry(200, 2, -1, 1), geometry(200, 2, 0, 1)) &&
+        same(geometry(200, 2, 2, 1), geometry(200, 2, 1, 1)), 'chip ring clamps elapsed fractions');
+    assert(same(geometry(0, 2, 0.5, 1), {active: null, track: null, stop: null}),
+        'empty chip ring allocation has no shapes');
+}
+for (const [radius, lobes, depth] of [[84, 9, 0.08], [65.5, 7, 0.12]]) {
+    const points = Progress.cookiePoints(radius, lobes, depth);
+    const inner = radius * (1 - depth);
+    const radii = points.map(([x, y]) => Math.hypot(x, y));
+    assert(radii.every(r => r >= inner - 1e-9 && r <= radius + 1e-9) &&
+        near(Math.min(...radii), inner) && near(Math.max(...radii), radius),
+    'cookie reaches both radial limits and stays between them');
+}
+assert(Progress.cookiePoints(72.5).every(([x, y], i) => {
+    const angle = i * Math.PI / 180;
+    const r = 72.5 * (1 - 0.08 * (1 - Math.cos(9 * angle)) / 2);
+    return x === r * Math.sin(angle) && y === -r * Math.cos(angle);
+}), 'shared cookie preserves every original Up next sample');
+for (const scale of [1, 2]) {
+    const radius = 168 * 0.47 * scale, amplitude = 2.5 * scale, wavelength = 22 * scale, taper = 10 * scale;
+    for (const [start, end] of [[0, 0.01], [0.35, 4.25], [0, 2 * Math.PI]]) {
+        const points = Progress.wavyArcPoints(radius, start, end, amplitude, wavelength, taper);
+        assert(points.every(([x, y], i) => {
+            const angle = start + (end - start) * i / (points.length - 1);
+            const r = Math.hypot(x, y);
+            return near(x, r * Math.sin(angle)) && near(y, -r * Math.cos(angle)) &&
+                r >= radius - amplitude - 1e-9 && r <= radius + amplitude + 1e-9;
+        }), 'wave covers precisely the requested angle and stays within its amplitude');
+        assert(near(Math.hypot(...points[0]), radius) && near(Math.hypot(...points.at(-1)), radius),
+            'wave starts and ends exactly at the ring radius');
+        const arcLength = (end - start) * radius;
+        if (arcLength > 2 * taper) {
+            const samples = points.map((point, i) => [Math.hypot(...point) - radius, arcLength * i / (points.length - 1)]);
+            assert(samples.some(([offset]) => offset > amplitude * 0.95) && samples.some(([offset]) => offset < -amplitude * 0.95),
+                'long wave arcs reach both sides of the amplitude');
+            assert(samples.every(([offset, s]) => {
+                const fullOffset = amplitude * Math.sin(2 * Math.PI * s / wavelength);
+                return Math.min(s, arcLength - s) >= taper ? near(offset, fullOffset)
+                    : Math.abs(offset) <= Math.abs(fullOffset) + 1e-9;
+            }), 'wave reaches full amplitude after a taper at each end');
+        }
+    }
+    for (const fraction of [0, 0.5, 0.95]) {
+        const track = Progress.dialTrackAngles(radius, fraction, 8 * scale);
+        assert(near((track.start - fraction * 2 * Math.PI) * radius, 8 * scale) &&
+            near((2 * Math.PI - track.end) * radius, 8 * scale), 'dial track keeps two 8dp gaps');
+    }
+    assert(!Progress.dialTrackAngles(radius, 0.99, 8 * scale) && !Progress.dialTrackAngles(radius, 1, 8 * scale),
+        'dial hides the track when no arc remains between the gaps');
 }
 for (const [value, expected] of [[-100, 1], [0, 1], [1, 1], [25, 25], [300, 300], [999, 300], [NaN, 25]])
     assert(clampDuration(value) === expected, `clamp ${value}`);
@@ -126,6 +142,21 @@ for (let value = 1; value <= 60; value++)
         (value === 1 || stepBreak(value, false) < value) &&
         (value === 60 || stepBreak(value, true) > value), `break steps bounded and advance ${value}`);
 const cycle = {pomodoro: true, shortBreak: 5, longBreak: 15, rounds: 4};
+for (const rounds of [1, cycle.rounds]) {
+    const roundsAfterBreak = rounds === 1 ? [1] : [2, 3, 4, 1];
+    for (const [i, next] of roundsAfterBreak.entries()) {
+        const round = i + 1;
+        assert(pomodoroNextText({...cycle, phase: 'focus', round, rounds}) ===
+            (round === rounds ? 'Then a 15 min break' : 'Then a 5 min break'), `next break after round ${round} of ${rounds}`);
+        for (const phase of ['short', 'long']) {
+            assert(pomodoroNextText({...cycle, phase, round, rounds}) === `Then round ${next} of ${rounds}`,
+                `next round after ${phase} break in round ${round} of ${rounds}`);
+        }
+    }
+}
+assert(pomodoroNextText({phase: 'focus', round: 2, rounds: 3, shortBreak: 8, longBreak: 20}) === 'Then a 8 min break',
+    'next break follows the configured duration');
+
 {
     const pomo = new FocusModel(() => now);
     pomo.start(25, cycle);
@@ -183,7 +214,8 @@ for (const state of ['inactive', 'ending'])
     assert(timerSchedule(state, MINUTE, true) === null, `${state} has no countdown timer`);
 for (const visible of [false, true]) {
     for (const remaining of [1, SECOND, MINUTE - 1, MINUTE])
-        assert(same(timerSchedule('active', remaining, visible), {seconds: 1}), 'last minute runs at 1s');
+        assert(same(timerSchedule('active', remaining, visible), {seconds: 1}),
+            'the last minute ticks every second with or without a visible countdown');
 }
 assert(same(timerSchedule('active', 25 * MINUTE, false), {milliseconds: 60000}), 'closed countdown wakes next minute');
 assert(same(timerSchedule('active', 24 * MINUTE + 35 * SECOND, false), {milliseconds: 35000}), 'partial minute boundary');
@@ -294,7 +326,7 @@ class Actor extends Signals {
     constructor(props = {}) {
         super();
         assert(!('vertical' in props) && !('margin_top' in props), 'no removed St properties');
-        Object.assign(this, {children: [], visible: true, mapped: false, classes: new Set()}, props);
+        Object.assign(this, {children: [], visible: true, mapped: false, classes: new Set(), layout_manager: {}}, props);
         this.accessible = {emit: (signal, ...args) => {
             assert(signal === 'announcement' && args.length === 1 && typeof args[0] === 'string',
                 'GNOME 51 announcement takes exactly one string argument');
@@ -467,13 +499,19 @@ const gio = {Settings: class { constructor({schema_id}) { return schema_id.inclu
     }}};
 const clutter = {Orientation: {HORIZONTAL: 0, VERTICAL: 1}, ActorAlign: {FILL: 0, CENTER: 1, START: 2, END: 3}, InputContentPurpose: {DIGITS: 2},
     RequestMode: {HEIGHT_FOR_WIDTH: 0, WIDTH_FOR_HEIGHT: 1},
+    TextDirection: {LTR: 0, RTL: 1}, LayoutManager: class {},
+    ActorBox: class {
+        constructor(box) { Object.assign(this, box); }
+        get_width() { return this.x2 - this.x1; }
+        get_height() { return this.y2 - this.y1; }
+    },
     KEY_Return: 13, KEY_KP_Enter: 14, KEY_Tab: 9, KEY_ISO_Left_Tab: 10, KEY_Escape: 27,
     BinLayout: class {}, Timeline, EVENT_STOP: true, EVENT_PROPAGATE: false};
 let themeScale = 1;
-const st = {BoxLayout: Actor, Widget: Actor, Label, Button: Actor, Icon: Actor, Entry, DrawingArea: Actor,
+const st = {BoxLayout: Actor, Widget: Actor, Bin: Actor, Label, Button: Actor, Icon: Actor, Entry, DrawingArea: Actor,
     Settings: {get: () => animation}, ReducedMotion: {REDUCE: 1},
     ThemeContext: {get_for_stage: () => ({scale_factor: themeScale})}};
-const pango = {EllipsizeMode: {NONE: 0, END: 1}, WrapMode: {WORD_CHAR: 1}, Alignment: {CENTER: 1}};
+const pango = {SCALE: Pango.SCALE, EllipsizeMode: {NONE: 0, END: 1}, WrapMode: {WORD_CHAR: 1}, Alignment: {CENTER: 1}};
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const read = path => new TextDecoder().decode(root.resolve_relative_path(path).load_contents(null)[1]);
 const strip = source => source.replace(/^import[\s\S]*?;\n/gm, '').replace(/^export /gm, '');
@@ -506,8 +544,8 @@ assert(focusIconStyle['background-color'] === '#3d3d3d' &&
         for (const name of names.split(',').map(value => value.trim()))
             deps[name] = module[name];
     }
-    const {buildScheme, extensionRoleRules, rgba, hex} = new Function(...Object.keys(deps),
-        `${strip(source.slice(0, source.indexOf('export class DynamicColorFeature')))}\nreturn {buildScheme, extensionRoleRules, rgba, hex};`)(...Object.values(deps));
+    const {buildScheme, extensionRoleRules, rgba, hex, bubbleColors, tileLayer} = new Function(...Object.keys(deps),
+        `${strip(source.slice(0, source.indexOf('export class DynamicColorFeature')))}\nreturn {buildScheme, extensionRoleRules, rgba, hex, bubbleColors, tileLayer};`)(...Object.values(deps));
     const light = buildScheme(0xff408b40, false, 'standard', 'standard');
     const dark = buildScheme(0xff408b40, true, 'standard', 'standard');
     const cssActor = (classes, parent = null, states = [], type = '') =>
@@ -581,27 +619,26 @@ assert(focusIconStyle['background-color'] === '#3d3d3d' &&
         'the wide Focus press fill wins over hover on the rounded tile and leaves its buttons transparent');
     }
     const page = cssActor('andromeda-focus-page');
-    const switchRow = cssActor('andromeda-focus-switch-row', page);
-    const switchRowStyle = computedStyle(fallbackRules, switchRow);
-    const [rowPaddingY, rowPaddingX] = switchRowStyle.padding.split(' ').map(parseFloat);
-    assert(!switchRowStyle.height && !switchRowStyle['max-height'] &&
-        parseFloat(switchRowStyle['min-height']) + 2 * rowPaddingY === 64 && rowPaddingY === 12 && rowPaddingX === 24,
-    'switch rows keep a 64px minimum outer height and symmetric padding, with room to grow for the Pomodoro summary');
-    const switchLabelStyle = computedStyle(fallbackRules, cssActor('andromeda-focus-switch-label', switchRow));
-    assert(!switchLabelStyle['max-height'] && switchLabelStyle['font-size'] === '10.5pt',
-        'the switch labels use text-scaled typography and let the rows grow');
-    const entryStyle = computedStyle(fallbackRules, cssActor('andromeda-focus-entry', page));
-    const stepStyle = computedStyle(fallbackRules, cssActor('andromeda-focus-step', page));
-    const breakStyle = computedStyle(fallbackRules, cssActor('andromeda-focus-step andromeda-focus-break-step', page));
-    const entryBorder = parseFloat(entryStyle.border), stepBorder = parseFloat(stepStyle.border);
-    assert(entryBorder === 1 && entryStyle.border.includes('solid') && entryStyle['border-radius'] === '8px' &&
-        parseFloat(entryStyle['min-height']) + 2 * entryBorder === 32 &&
-        parseFloat(entryStyle.width) + 2 * (parseFloat(entryStyle.padding.split(' ')[1]) + entryBorder) === 72,
-    'outlined minutes field preserves its 72x32 outer size, including St padding and borders');
-    assert(stepBorder === 1 && stepStyle.border.includes('solid') && stepStyle.padding === '0' &&
-        parseFloat(stepStyle.width) + 2 * stepBorder === 63 && parseFloat(stepStyle.height) + 2 * stepBorder === 36 &&
-        parseFloat(breakStyle.width) + 2 * stepBorder === 36,
-    'outlined chevrons and break steppers preserve their 63x36 and 36x36 outer sizes');
+    const switchRow = cssActor('andromeda-focus-row andromeda-focus-switch-row', page);
+    const styleFor = (classes, parent = page) => computedStyle(fallbackRules, cssActor(classes, parent));
+    assert(styleFor('andromeda-focus-digital')['font-size'] === '33pt' &&
+        styleFor('andromeda-focus-digital', cssActor('andromeda-focus-bubble'))['font-size'] === '28pt',
+    'countdown text is smaller in the bubble');
+    const rowStyle = computedStyle(fallbackRules, switchRow);
+    assert(!rowStyle.height && !rowStyle['max-height'] && rowStyle['min-height'] === '40px' &&
+        rowStyle.padding === '8px 14px 8px 8px' && rowStyle['border-radius'] === '28px',
+    'option rows start at 56px including padding and grow with the text');
+    const title = styleFor('andromeda-focus-switch-label', switchRow);
+    assert(title['font-size'] === '10.875pt' && styleFor('andromeda-focus-secondary')['font-size'] === '9.375pt',
+        'row titles and summaries use the specified text-scaled sizes');
+    const step = styleFor('andromeda-focus-tonal andromeda-focus-step');
+    const breakStep = styleFor('andromeda-focus-tonal andromeda-focus-step andromeda-focus-break-step');
+    assert(step.width === '48px' && step.height === '48px' && step['border-radius'] === '24px' &&
+        breakStep.width === '36px' && breakStep.height === '36px' && breakStep['border-radius'] === '18px',
+    'step buttons are round and size to 48px by the dial and 36px on break rows');
+    const pill = styleFor('andromeda-focus-button andromeda-focus-filled');
+    assert(!pill.height && pill['min-height'] === '32px' && pill.padding === '8px 16px' &&
+        pill['border-radius'] === '24px', 'action pills start at 48px including padding and grow with the text');
     const sheets = [{css: fallback}];
     for (const {scheme, roles} of [light, dark]) {
         const generated = extensionRoleRules(roles, scheme, light.roles, dark.roles);
@@ -613,10 +650,10 @@ assert(focusIconStyle['background-color'] === '#3d3d3d' &&
             const staticClass = roles ? '' : menuLight ? 'andromeda-static-light' : 'andromeda-static-dark';
             const runtime = cssActor(`andromeda-runtime ${menuLight ? 'andromeda-menus-light' : ''} ${staticClass}`);
             const page = cssActor('andromeda-focus-page', runtime);
-            const row = cssActor('andromeda-focus-switch-row', page);
+            const row = cssActor('andromeda-focus-row andromeda-focus-switch-row', page);
             const contents = cssActor('andromeda-focus-switch-contents', row);
             const labels = cssActor('andromeda-focus-row-labels', contents);
-            const breakRow = cssActor('andromeda-focus-break-row', page);
+            const breakRow = cssActor('andromeda-focus-row andromeda-focus-break-row', page);
             rowThemes.push({
                 row: computedStyle(rules, row), contents: computedStyle(rules, contents),
                 labels: computedStyle(rules, labels),
@@ -624,7 +661,9 @@ assert(focusIconStyle['background-color'] === '#3d3d3d' &&
                 summary: computedStyle(rules, cssActor('andromeda-focus-secondary', labels)),
                 toggle: computedStyle(rules, cssActor('toggle-switch', contents)),
                 breakRow: computedStyle(rules, breakRow),
-                step: computedStyle(rules, cssActor('andromeda-focus-step andromeda-focus-break-step', breakRow)),
+                step: computedStyle(rules, cssActor('andromeda-focus-tonal andromeda-focus-step andromeda-focus-break-step', breakRow)),
+                breakControls: computedStyle(rules, cssActor('andromeda-focus-break-controls', breakRow)),
+                icon: computedStyle(rules, cssActor('andromeda-focus-option-icon', contents)),
             });
             const grid = cssActor('quick-settings-grid', runtime);
             for (const direction of ['ltr', 'rtl']) {
@@ -676,68 +715,55 @@ assert(focusIconStyle['background-color'] === '#3d3d3d' &&
             }
         }
     }
-    const assertControls = (rules, parent, colors, stateLayer) => {
-        for (const states of [[], ['hover'], ['focus'], ['active'], ['active', 'focus'], ['insensitive']]) {
-            const focused = states.includes('focus');
-            const field = computedStyle(rules, cssActor('andromeda-focus-entry', parent, states));
-            assert(field['background-color'] === 'transparent' && field.color === colors.text &&
-                (field['border-color'] ?? field.border.split(' ').at(-1)) === (focused ? colors.primary : colors.outline),
-            'minutes field stays transparent with onSurface ink and an outline in every interaction state');
-            assert(field['box-shadow'] === (focused ? `inset 0 0 0 1px ${colors.primary}` : 'none') &&
-                !field['border-width'] && field.padding === entryStyle.padding,
-            'minutes focus totals 2px with its 1px border and 1px inset, without changing border width or padding');
-            for (const extra of ['', ' andromeda-focus-break-step']) {
-                const step = computedStyle(rules, cssActor(`andromeda-focus-step${extra}`, parent, states));
-                const opacity = states.includes('active') ? 0.12 : focused || states.includes('hover') ? 0.08 : 0;
-                assert(step['background-color'] === (opacity ? stateLayer(opacity) : 'transparent') &&
-                    step.color === colors.variant &&
-                    (step['border-color'] ?? step.border.split(' ').at(-1)) === (focused ? colors.primary : colors.outline),
-                'both stepper kinds use outlined onSurfaceVariant icons and onSurface state layers');
-                assert(step['box-shadow'] === (focused ? `inset 0 0 0 1px ${colors.primary}` : 'none') &&
-                    (!states.includes('insensitive') || step.opacity === '0.38'),
-                'both stepper kinds total a 2px primary focus ring and retain 0.38 disabled opacity');
-            }
+    const assertControls = (rules, parent, {row, circle, primary, onPrimary, stateColors, tertiary}) => {
+        const style = (classes, states) => computedStyle(rules, cssActor(classes, parent, states));
+        const area = style('andromeda-focus-dial');
+        assert(area.color === primary && area['-focus-accent'] === primary && area['-focus-track'] === row &&
+            style('andromeda-focus-dial andromeda-focus-break').color === tertiary,
+        'dial shares the option-fill color for the track and keeps separate accent and break inks');
+        assert(style('andromeda-focus-option-icon')['background-color'] === circle, 'option circle matches the QS icon container');
+        for (const [i, states] of [[], ['hover'], ['focus'], ['active'], ['active', 'focus'], ['insensitive']].entries()) {
+            const field = style('andromeda-focus-entry', states);
+            const focus = states.includes('focus');
+            assert(field['background-color'] === 'transparent' && field.color === onPrimary &&
+                field.border === '2px solid transparent' && field['border-radius'] === '12px' &&
+                field['border-color'] === (focus ? onPrimary : undefined),
+            'entry has accent foreground and shows its 2px ring on key focus');
+            const tonal = style('andromeda-focus-tonal andromeda-focus-step', states);
+            const option = style('andromeda-focus-row andromeda-focus-switch-row', states);
+            const expected = stateColors[i] ?? row;
+            assert(tonal['background-color'] === expected && option['background-color'] === expected &&
+                tonal['box-shadow'] === (focus ? `inset 0 0 0 2px ${primary}` : undefined) &&
+                tonal.opacity === (i === 5 ? '0.38' : undefined), 'round step buttons share option fills and keep focus and disabled states');
         }
+        assert(style('andromeda-focus-button andromeda-focus-tonal')['background-color'] === row &&
+            style('andromeda-focus-button andromeda-focus-filled')['background-color'] === primary,
+        'tonal actions share the row fill and primary actions use the accent');
     };
-    for (const menuLight of [false, true]) {
-        const parent = cssActor(menuLight ? 'andromeda-menus-light andromeda-static-light' : 'andromeda-static-dark');
-        assertControls(fallbackRules, parent, menuLight
-            ? {text: '#1f1f1f', variant: '#474747', outline: '#777777', primary: '-st-accent-color'}
-            : {text: '#e2e2e2', variant: '#c6c6c6', outline: '#919191', primary: '-st-accent-color'},
-        opacity => menuLight ? `rgba(31,31,31,${opacity})` : `rgba(226,226,226,${opacity === 0.12 ? 0.16 : 0.12})`);
+    for (const theme of ['', 'andromeda-static-dark', 'andromeda-menus-light', 'andromeda-static-light']) {
+        const lightTheme = theme.endsWith('-light');
+        const [row, circle, hover, active, tertiary] = lightTheme
+            ? ['#e2e2e2', '#ebebeb', '#d2d2d2', '#cbcbcb', '#5e5e5e']
+            : ['#202020', '#3d3d3d', '#373737', '#3f3f3f', '#c7c7c7'];
+        assertControls(fallbackRules, cssActor(theme), {row, circle, primary: '-st-accent-color',
+            onPrimary: '-st-accent-fg-color', stateColors: [row, hover, hover, active, active], tertiary});
     }
     for (const seed of [0xffce4938, 0xff408b40, 0xff6750a4]) {
         for (const contrast of ['standard', 'high']) {
             const schemes = [false, true].map(isDark => buildScheme(seed, isDark, 'standard', contrast));
             for (const {scheme, roles} of schemes) {
                 const generated = extensionRoleRules(roles, scheme, schemes[0].roles, schemes[1].roles);
-                const colors = Object.fromEntries(Object.entries({text: 'onSurface', variant: 'onSurfaceVariant',
-                    outline: 'outline', primary: 'primary'}).map(([name, role]) => [name, hex(roles[role])]));
+                const {tile: row, iconContainer: circle} = bubbleColors(roles, scheme);
+                const hover = tileLayer(row, roles.onSurface, scheme, 0.08);
+                const active = tileLayer(row, roles.onSurface, scheme, 0.12);
                 for (const menuLight of [false, true]) {
                     const parent = cssActor(menuLight ? 'andromeda-menus-light' : '');
                     for (const css of [fallback + generated, generated + fallback]) {
-                        const rules = parseCss(css);
-                        assertControls(rules, parent, colors, opacity => rgba(roles.onSurface, opacity));
-                        const tonal = computedStyle(rules, cssActor('andromeda-focus-button andromeda-focus-tonal', parent));
-                        const filled = computedStyle(rules, cssActor('andromeda-focus-button andromeda-focus-filled', parent));
-                        assert(tonal['background-color'] === hex(roles.secondaryContainer) &&
-                            filled['background-color'] === colors.primary, '+10 min and Start/Finish keep their filled color roles');
+                        assertControls(parseCss(css), parent, {row, circle, primary: hex(roles.primary),
+                            onPrimary: hex(roles.onPrimary), stateColors: [row, hover, hover, active, active],
+                            tertiary: hex(roles.tertiary)});
                     }
                 }
-            }
-        }
-    }
-    for (const menuLight of [false, true]) {
-        const ancestor = new Set(menuLight ? ['.andromeda-menus-light'] : []);
-        for (const part of ['progress', 'ring']) {
-            const classes = new Set([`.andromeda-focus-${part}`, '.andromeda-focus-break']);
-            assert(computedColor(fallback, classes, ancestor) === (menuLight ? '#5e5e5e' : '#c7c7c7'),
-                `static ${part} uses neutral break ink in both menu themes`);
-            for (const {scheme, roles} of [light, dark]) {
-                const generated = extensionRoleRules(roles, scheme, light.roles, dark.roles);
-                for (const css of [fallback + generated, generated + fallback])
-                    assert(computedColor(css, classes, ancestor) === deps.hexFromArgb(roles.tertiary),
-                        `dynamic ${part} uses tertiary for breaks across schemes and stylesheet order`);
             }
         }
     }
@@ -827,32 +853,124 @@ const common = {...Model, ...Progress, Cairo, global: {stage: {}, compositor},
     Atk: {StateType: {}, Role: {SWITCH: 1}}, Clutter: clutter, GLib: glib, Meta,
     GObject: {registerClass: klass => klass, BindingFlags: {SYNC_CREATE: 1}}, St: st,
     stable: actor => actor, stableTree: actor => actor};
-const {FocusPanel, FocusProgress, FocusToggle} = new Function(...Object.keys(common), 'Main', 'Pango', 'QuickMenuToggle', 'Switch',
+const {allocateMeter, widgetScale} = new Function('Clutter', 'St', 'global',
+    `${strip(read('lib/widgets/systemDrawing.js'))}\nreturn {allocateMeter, widgetScale};`)(clutter, st, common.global);
+const {FocusDial, WIDGET_DIAL_DIAMETER} = new Function(...Object.keys(common), 'Pango', 'allocateMeter', 'widgetScale',
+    `${strip(read('lib/focusDial.js'))}\nreturn {FocusDial, WIDGET_DIAL_DIAMETER};`)(...Object.values(common), pango, allocateMeter, widgetScale);
+const {FocusPanel, FocusProgress, FocusToggle} = new Function(...Object.keys(common), 'FocusDial', 'Main', 'Pango', 'QuickMenuToggle', 'Switch',
     `${strip(read('features/focus/panel.js'))}\nreturn {FocusPanel, FocusProgress, FocusToggle};`)(
-    ...Object.values(common), main, pango, QuickMenuToggle, Switch);
-// Exercise the real painter with Cairo, including minimum dots and full circles.
+    ...Object.values(common), FocusDial, main, pango, QuickMenuToggle, Switch);
 for (const scale of [1, 2]) {
     themeScale = scale;
-    for (const ring of [false, true]) {
-        const width = (ring ? 24 : 200) * scale, height = (ring ? 24 : 8) * scale;
-        for (const fraction of fractions) {
-            const surface = new Cairo.ImageSurface(Cairo.Format.ARGB32, width, height);
-            const context = new Cairo.Context(surface);
-            const ink = {red: 208, green: 188, blue: 255, alpha: 255};
-            const track = {red: 74, green: 68, blue: 88, alpha: 255};
-            FocusProgress.prototype._paint.call({_ring: ring, fraction,
-                get_context: () => context, get_surface_size: () => [width, height],
-                get_theme_node: () => ({get_foreground_color: () => ink, get_color: () => track,
-                    get_length: () => 2 * scale})});
-            assert(true, `Cairo paints ${ring ? 'ring' : 'linear'} at ${fraction}, scale ${scale}`);
+    const measureCountdown = (dial, measure) => {
+        const text = dial.countdown.clutter_text;
+        text.get_resource_scale = () => scale;
+        text.get_layout = () => ({copy() {
+            let sample = dial.countdown.text;
+            return {
+                set_width: width => assert(width === -1, 'measure the countdown at its natural width'),
+                set_text: value => { sample = value; },
+                get_size: () => [measure(sample) * scale * Pango.SCALE, 0],
+            };
+        }});
+    };
+    const ink = {red: 208, green: 188, blue: 255, alpha: 255};
+    const track = {red: 74, green: 68, blue: 88, alpha: 255};
+    const drawing = size => ({
+        get_context: () => new Cairo.Context(new Cairo.ImageSurface(Cairo.Format.ARGB32, size, size)),
+        get_surface_size: () => [size, size],
+        get_theme_node: () => ({get_foreground_color: () => ink,
+            get_color: property => property === '-focus-accent' ? ink : track, get_length: () => 2 * scale}),
+    });
+    for (const fraction of fractions)
+        FocusProgress.prototype._paint.call({fraction, ...drawing(24 * scale)});
+    for (const [diameter, mode, fraction] of [[200, 'ready', 0], [200, 'active', 0], [168, 'active', 0.65], [168, 'ending', 1]]) {
+        const dial = new FocusDial({diameter, entry: mode === 'ready' ? new Entry() : null});
+        assert(dial._labels.get_children().every(actor => actor.x_align === clutter.ActorAlign.CENTER),
+            'every dial label, entry and icon is centered');
+        if (mode === 'active') {
+            dial.setActive({remaining: 3870 * SECOND, duration: 65, progress: fraction});
+            assert(dial.countdown.text === '1:04:30', 'active dial displays an hour-format countdown');
+        } else if (mode === 'ending') {
+            dial.setEnding();
         }
+        dial._labels.get_preferred_height = () => [0, 65 * scale];
+        let labelWidth = 85 * scale;
+        dial._labels.get_preferred_width = () => [0, labelWidth];
+        dial._total.get_preferred_width = () => [0, 50 * scale];
+        measureCountdown(dial, () => labelWidth);
+        assert(same(dial.vfunc_get_preferred_width(), [diameter * scale, diameter * scale]) &&
+            same(dial.vfunc_get_preferred_height(-1), dial.vfunc_get_preferred_width()), 'dial stays square at its base size when labels fit');
+        dial._labels.get_preferred_height = () => [0, 151.25 * scale];
+        const grown = Math.ceil((151.25 + 72) * scale);
+        assert(same(dial.vfunc_get_preferred_height(-1), [grown, grown]) &&
+            same(dial.vfunc_get_preferred_width(), [grown, grown]), 'dial grows both dimensions with Large Text');
+        labelWidth = 140 * scale;
+        const cookieRadius = mode === 'ready' ? 0.42 : 0.37;
+        const wide = Math.ceil(labelWidth / (2 * cookieRadius * 0.8));
+        dial._labels.get_preferred_height = () => [0, 65 * scale];
+        assert(same(dial.vfunc_get_preferred_width(), [wide, wide]) &&
+            same(dial.vfunc_get_preferred_height(wide + 1), [wide, wide]), 'wide text grows the dial with clearance inside the cookie');
+        labelWidth = 210 * scale;
+        const cap = diameter * 1.5 * scale;
+        assert(same(dial.vfunc_get_preferred_width(), [cap, cap]) &&
+            same(dial.vfunc_get_preferred_height(-1), [cap, cap]), 'wide labels cap the dial at 1.5 times its base diameter');
+        const width = 220 * scale;
+        assert(dial.request_mode === clutter.RequestMode.HEIGHT_FOR_WIDTH &&
+            same(dial.vfunc_get_preferred_height(width), [width, width]), 'dial diameter is capped at the available width');
+        labelWidth = 85 * scale;
+        dial._labels.get_preferred_height = () => [0, 300 * scale];
+        assert(same(dial.vfunc_get_preferred_height(-1), [cap, cap]), 'tall labels respect the same diameter cap');
+        Object.assign(dial._drawing, drawing(diameter * scale));
+        dial._paint();
+        dial.destroy();
     }
+
+    const bubble = new FocusDial({diameter: 168});
+    const measure = text => text.length * 20 * scale;
+    bubble._labels.get_preferred_height = () => [0, 65 * scale];
+    bubble._labels.get_preferred_width = () => [0, measure(bubble.countdown.text)];
+    bubble._total.get_preferred_width = () => [0, 50 * scale];
+    measureCountdown(bubble, measure);
+    for (const [duration, seconds, countdown, template] of [[60, 3600, '1:00:00', '0:00:00'],
+        [60, 3599, '59:59', '0:00:00'], [9, 540, '9:00', '00:00']]) {
+        bubble.setActive({duration, remaining: seconds * SECOND, progress: 0});
+        const expected = Math.ceil(measure(template) / (2 * 0.37 * 0.8));
+        assert(bubble.countdown.text === countdown &&
+            same(bubble.vfunc_get_preferred_width(), [expected, expected]) &&
+            same(bubble.vfunc_get_preferred_height(-1), [expected, expected]),
+        'bubble diameter uses the widest countdown for the phase, including below one hour');
+    }
+    bubble.destroy();
+
+    const widget = new FocusDial({widget: true});
+    widget.set_allocation = () => {};
+    widget._drawing.allocate = () => {};
+    widget._labels.allocate = box => { widget._labels.allocation = box; };
+    widget._labels.set_scale = (x, y) => { widget._labels.scale = [x, y]; };
+    widget._labels.get_preferred_height = () => [0, 65 * scale];
+    widget._labels.get_preferred_width = () => [0, measure(widget.countdown.text)];
+    measureCountdown(widget, measure);
+    const size = WIDGET_DIAL_DIAMETER * scale;
+    const box = new clutter.ActorBox({x1: 0, y1: 0, x2: size, y2: size});
+    const factor = size * 0.74 * 0.76 / measure('0:00:00');
+    for (const seconds of [3600, 3599]) {
+        widget.setActive({duration: 60, remaining: seconds * SECOND, progress: 0});
+        widget.vfunc_allocate(box);
+        const width = measure(widget.countdown.text);
+        assert(same(widget._labels.scale, [factor, factor]), 'widget countdown keeps the same fitted text scale below one hour');
+        assert(widget._labels.allocation.x1 === Math.round((size - width * factor) / 2) &&
+            widget._labels.allocation.get_width() === width, 'widget countdown centers the actual text at both widths');
+    }
+    widget.destroy();
 }
 themeScale = 1;
 const themeRequests = [];
 let themeResult = null;
 const env = {...common, GLib: glib, Gio: gio, Main: main, PanelMenu: {Button: PanelButton},
     PopupMenu: {PopupBaseMenuItem: Actor}, FocusPanel, FocusProgress, FocusToggle,
+    focusAvailability: new Signals(), cancelQuickSettingsOpen() {},
+    openQuickSettings(_owner, _extension, then) { qs.menu.open(); then(); },
     addSoftShadow() {}, motionTime: value => value, placeInStatusArea() {},
     configureShadeReveal: (menu, options) => {
         menu.reveal = options;
@@ -877,6 +995,55 @@ const make = (values = {}) => {
 const assertClean = feature => assert(!sources.size && !laters.size && !subscriptions.size && !feature._views.size && !timelines.size && !chrome.size &&
     !qs.menu._overlay.get_children().length &&
     [main.sessionMode, main.panel._rightBox, banners, iface, soundSettings, animation].every(obj => !obj.signals.size), 'disable releases all external resources');
+{
+    const {feature} = make({'focus-duration': 150});
+    const page = [...feature._views].find(view => view._fromQS);
+    const [minus, plus] = page._steps;
+    const row = minus.get_parent(), dial = page._dial, layout = row.layout_manager;
+    row.get_text_direction = () => clutter.TextDirection.LTR;
+    for (const actor of [minus, dial, plus])
+        actor.allocate = box => { actor.allocation = box; };
+    dial.get_preferred_width = dial.vfunc_get_preferred_width.bind(dial);
+    dial.get_preferred_height = dial.vfunc_get_preferred_height.bind(dial);
+    for (const [scale, preferred] of [[1, 200], [1, 223], [1, 351], [1, 563], [2, 400], [2, 446]]) {
+        const width = 344 * scale, gap = 16 * scale, step = 48 * scale;
+        const wide = preferred + 2 * (step + gap);
+        const stacked = wide > width;
+        const diameter = Math.min(preferred, width);
+        const height = stacked ? diameter + gap + step : diameter;
+        row.get_theme_node = () => ({
+            get_length: property => parseInt(tileStyle('.andromeda-focus-dial-row')[property]) * scale,
+        });
+        dial._preferredDiameter = () => preferred;
+        for (const actor of [minus, plus])
+            actor.get_preferred_width = actor.get_preferred_height = () => [step, step];
+        assert(same(layout.vfunc_get_preferred_width(row), [preferred, wide]),
+            'the row minimum width accommodates the full preferred dial width');
+        assert(row.request_mode === clutter.RequestMode.HEIGHT_FOR_WIDTH &&
+            same(layout.vfunc_get_preferred_height(row, width), [height, height]) &&
+            same(layout.vfunc_get_preferred_height(row, wide), [preferred, preferred]),
+        'dial row requests height for the available width and fits inline at its full width');
+        layout.vfunc_allocate(row, new clutter.ActorBox({x1: 0, y1: 0, x2: width, y2: height}));
+        assert(dial.allocation.x1 === Math.round((width - diameter) / 2) && dial.allocation.y1 === 0 &&
+            dial.allocation.get_width() === diameter && dial.allocation.y2 === diameter,
+        'dial stays square and centered within the available width');
+        const buttonY = stacked ? diameter + gap : Math.round((diameter - step) / 2);
+        const buttonGap = stacked ? gap : diameter + 2 * gap;
+        assert(minus.allocation.y1 === buttonY && plus.allocation.y1 === buttonY &&
+            plus.allocation.x1 - minus.allocation.x2 === buttonGap &&
+            minus.allocation.x1 === Math.round((width - 2 * step - buttonGap) / 2) &&
+            plus.allocation.x2 <= width, 'the centered steppers fit beside or below the dial');
+    }
+    minus.visible = plus.visible = false;
+    assert(same(layout.vfunc_get_preferred_width(row), [446, 446]) &&
+        same(layout.vfunc_get_preferred_height(row, 688), [446, 446]) &&
+        same(layout.vfunc_get_preferred_height(row, 344), [344, 344]),
+    'hidden steppers take no space around the dial');
+    const activeBox = new clutter.ActorBox({x1: 0, y1: 0, x2: 344, y2: 344});
+    layout.vfunc_allocate(row, activeBox);
+    assert(same(dial.allocation, activeBox), 'the active dial stays within a narrower QS page');
+    feature.disable(); assertClean(feature);
+}
 
 {
     const {feature} = make();
@@ -982,24 +1149,25 @@ const assertRowLayout = (row, texts, isBreak, style) => {
         'row labels expand horizontally and center vertically, including break rows');
     const contents = isBreak ? row : row.get_first_child();
     const rowStyle = isBreak ? style.breakRow : style.row;
-    const [paddingY, paddingX] = rowStyle.padding.split(' ').map(parseFloat);
+    const [paddingY, paddingRight, , paddingLeft] = rowStyle.padding.split(' ').map(parseFloat);
     const gap = parseFloat(isBreak ? rowStyle.spacing : style.contents.spacing);
-    const stepBorder = parseFloat(style.step.border);
+    const iconSize = parseFloat(style.icon.width);
     let wrapped = false, unwrapped = false;
     for (const scale of [1, 5 / 3]) {
         for (const width of [240, 280, 344, 520]) {
-            const contentWidth = Math.round(width * scale) - 2 * paddingX * scale;
-            const controlsWidth = isBreak ? 2 * (parseFloat(style.step.width) + 2 * stepBorder)
-                : contents.get_first_child().icon_size + parseFloat(style.toggle.width);
+            const contentWidth = Math.round(width * scale) - (paddingLeft + paddingRight) * scale;
+            const trailingWidth = isBreak ? 2 * parseFloat(style.step.width) + parseFloat(style.breakControls.spacing)
+                : parseFloat(style.toggle.width);
+            const controlsWidth = iconSize + trailingWidth;
             const labelsWidth = contentWidth - (controlsWidth + 2 * gap) * scale;
             const columnHeight = forWidth => texts.get_children().reduce((height, child, i) => height +
-                textHeight(child, i ? style.summary : isBreak ? {} : style.title, forWidth, scale),
+                textHeight(child, i ? style.summary : style.title, forWidth, scale),
             (texts.get_children().length - 1) * parseFloat(style.labels.spacing) * scale);
             const height = columnHeight(labelsWidth), naturalHeight = columnHeight(-1);
             wrapped ||= height > naturalHeight;
             unwrapped ||= height === naturalHeight;
-            const controlHeight = isBreak ? (parseFloat(style.step.height) + 2 * stepBorder) * scale
-                : Math.max(contents.get_first_child().icon_size, parseFloat(style.toggle.height)) * scale;
+            const trailingHeight = parseFloat(isBreak ? style.step.height : style.toggle.height);
+            const controlHeight = Math.max(iconSize, trailingHeight) * scale;
             // Also cover a control taller than the labels: break text must center
             // even when the font metrics leave extra space beside the stepper.
             for (const extra of [0, 24 * scale]) {
@@ -1034,7 +1202,7 @@ const assertRowLayout = (row, texts, isBreak, style) => {
 // Include hidden children: neither chip view may sync or change its size-affecting
 // content during the close, even when the reveal delays open-state-changed.
 const popupContent = actor => [actor.visible, actor.text, actor.label, actor.style,
-    actor.reactive, actor.can_focus, actor.fraction, actor.get_children().map(popupContent)];
+    actor.reactive, actor.can_focus, actor._mode, actor._fraction, [...actor.classes], actor.get_children().map(popupContent)];
 for (const delayCloseState of [false, true]) {
     for (const action of ['Finish', 'Finish button', 'Done', 'Stop', 'dismiss ending',
         'transition timeout', 'dismiss countdown', '+10 min']) {
@@ -1065,9 +1233,9 @@ for (const delayCloseState of [false, true]) {
         if (action === 'Finish')
             feature.finish();
         else if (action === 'Finish button')
-            bubble._page.get_children().find(child => child.label === 'Finish').emit('clicked');
+            bubble._finish.emit('clicked');
         else if (action === 'Done')
-            bubble._ending.get_children().find(child => child.label === 'Done').emit('clicked');
+            bubble._done.emit('clicked');
         else if (action === 'Stop')
             bubble._stop.emit('clicked');
         else if (action === 'transition timeout')
@@ -1079,12 +1247,12 @@ for (const delayCloseState of [false, true]) {
         }
         const finishes = ['Finish', 'Finish button', 'Done', 'Stop', 'dismiss ending'].includes(action);
         if (finishes && (action !== 'dismiss ending' || !delayCloseState)) {
-            assert(qsView._start.label === 'Start' && qsView._idleTimer.visible &&
-                !qsView._activeTimer.visible && !qsView._ending.visible && feature._tile.menu.isOpen,
+            assert(qsView._start.visible && qsView._dial._mode === 'ready' &&
+                !qsView._activeButtons.visible && !qsView._ending.visible && feature._tile.menu.isOpen,
             `${action}: QS detail page syncs immediately and stays open`);
         }
         if (action === '+10 min')
-            assert(feature.model.duration === 35 && qsView._total.text === '35:00', '+10 min syncs QS while chip closes');
+            assert(feature.model.duration === 35 && qsView._dial._total.text === 'of 35:00', '+10 min syncs QS while chip closes');
         now += SECOND;
         feature._tick(); flushIdle();
         assert(menu.actor.visible && menu.isOpen === delayCloseState && chipSyncs === 0 &&
@@ -1108,6 +1276,9 @@ for (const delayCloseState of [false, true]) {
     const {feature} = make();
     feature.start(); now = feature.model.endTime; feature._tick(); flushIdle();
     const menu = feature._panel.menu, bubble = feature._bubble;
+    assert(bubble._dial._mode === 'ending' && bubble._dial._check.visible && !bubble._countdown.visible &&
+        same(bubble._ending.get_children().at(-1).get_children().map(actor => actor.accessible_name), ['Add 10 minutes', 'Done']),
+    'ending dial shows the check and keeps the tonal extension next to Done');
     menu.delayClose = menu.delayCloseState = true;
     const content = popupContent(feature._popupBox);
     menu.close();
@@ -1174,9 +1345,8 @@ for (const hidden of [false, true]) {
     'Focus icon fills the small tile and restores its centered wide target');
     assertIconTarget();
     const view = [...feature._views].find(v => v._fromQS);
-    assert(view._page.style === 'margin-top: 20px;', 'QS Focus leaves 20dp below the shared title row');
-    assert([...feature._views].filter(v => !v._fromQS).every(v => !v._page.style),
-        'top-bar Focus views keep their existing content spacing');
+    assert(view.classes.has('andromeda-focus-qs') && !view._heading && feature._page._heading.text === 'Focus',
+        'Quick Settings uses its shared title and the popup supplies its own heading');
     assert(!view._entry.clutter_text.editable && view._entry.text === '25', 'inactive field is noneditable until input focus');
     assert(view._entry.clutter_text.x_align === clutter.ActorAlign.CENTER &&
         !view._entry.clutter_text.single_line_mode && !view._entry.clutter_text.line_wrap && view._entry.clutter_text.activatable,
@@ -1184,17 +1354,17 @@ for (const hidden of [false, true]) {
     for (const page of [...feature._views].filter(v => !v._compact)) {
         const alignments = [];
         for (const [row, toggle, icon, text] of [
-            [page._pomodoroRow, page._pomodoroSwitch, feature.icon, 'Pomodoro'],
+            [page._pomodoroRow, page._pomodoroSwitch, feature.pomodoroIcon, 'Pomodoro'],
             [page._dndRow, page._dndSwitch, feature.bellOffIcon, 'Do Not Disturb while in Focus'],
-            [page._pinRow, page._pinSwitch, feature.icon, 'Pin to the top bar'],
+            [page._pinRow, page._pinSwitch, feature.pinIcon, 'Pin to the top bar'],
         ]) {
             const contents = row.get_first_child();
             const [rowIcon, rowTexts, rowSwitch] = contents.get_children();
             const rowLabel = rowTexts.get_first_child();
-            assert(contents.get_children().length === 3 && rowIcon.gicon === icon && rowIcon.icon_size === 20 &&
+            assert(contents.get_children().length === 3 && rowIcon.get_first_child().gicon === icon && rowIcon.style_class === 'andromeda-focus-option-icon' &&
                 rowLabel instanceof Label && rowLabel.text === text && rowSwitch === toggle,
             `${text}: icon, label, switch child order`);
-            assert(row.style_class === 'andromeda-focus-switch-row' && row.x_expand && row.x_align === clutter.ActorAlign.FILL &&
+            assert(row.style_class === 'andromeda-focus-row andromeda-focus-switch-row' && row.x_expand && row.x_align === clutter.ActorAlign.FILL &&
                 contents.style_class === 'andromeda-focus-switch-contents' && contents.orientation === clutter.Orientation.HORIZONTAL &&
                 contents.x_expand && contents.x_align === clutter.ActorAlign.FILL && contents.y_align === clutter.ActorAlign.CENTER,
             `${text}: row and contents fill the available width`);
@@ -1216,20 +1386,21 @@ for (const hidden of [false, true]) {
         'Pomodoro secondary summary wraps at words and never ellipsizes');
         for (const {actor} of page._breakRows) {
             for (const style of rowThemes)
-                assertRowLayout(actor, actor.get_first_child(), true, style);
+                assertRowLayout(actor, actor.get_children()[1], true, style);
         }
-        const steps = page._steps[0].get_parent();
-        assert(steps.orientation === clutter.Orientation.HORIZONTAL && steps.y_align === clutter.ActorAlign.CENTER &&
-            steps.get_children().length === 2 && steps.get_children().every((child, i) => child === page._steps[i]),
-        'chevrons share a horizontal, vertically centered box');
-        assert(steps.get_children()[0].get_first_child().icon_name === 'pan-down-symbolic' &&
-            steps.get_children()[1].get_first_child().icon_name === 'pan-up-symbolic', 'chevrons put down before up');
-        assert(page._steps.every(step => step.style_class === 'andromeda-focus-step') &&
-            page._breakRows.every(row => row.steps.every(step =>
-                step.style_class === 'andromeda-focus-step andromeda-focus-break-step')),
-        'timer and break steppers use outlined styles independently of the +10 min tonal pill');
-        assert(steps.get_parent() === page._entry.get_parent() && page._unit.x_expand &&
-            steps.get_parent().get_children().at(-1) === steps, 'chevrons sit to the right of the minutes field in the same row');
+        const dialRow = page._steps[0].get_parent();
+        assert(same(dialRow.get_children().map(actor => actor.label), ['−', null, '+']) &&
+            dialRow.get_children()[1] === page._dial &&
+            page._steps.every(step => step.y_align === clutter.ActorAlign.CENTER),
+        'the minus and plus flank the centered dial');
+        assert(page._dial._minutes === page._entry && page._dial._unit.text === 'min' &&
+            page._start.get_first_child().get_first_child().icon_name === 'media-playback-start-symbolic',
+        'ready dial holds the minutes entry and the Start pill has a play icon');
+        assert(page._activeButtons.layout_manager.homogeneous &&
+            same(page._activeButtons.get_children().map(actor => actor.accessible_name), ['Add 10 minutes', 'Finish']) &&
+            page._finish.get_first_child().get_first_child().icon_name === 'media-playback-stop-symbolic',
+        'active actions are equal-width tonal Add 10 minutes and filled Finish with its stop icon');
+
     }
     view._dndRow.emit('clicked');
     assert(!feature.draftDnd && !view._dndSwitch.state && settings.get_boolean('focus-dnd'), 'DND switch updates the draft without saving');
@@ -1276,7 +1447,10 @@ for (const hidden of [false, true]) {
     feature.finish();
     feature.editDuration(1); feature.editDnd(true); qs.menu.open(); feature.start(true);
     assert(!qs.menu.isOpen && !banners.get_boolean('show-banners') && settings.get_boolean('focus-dnd-owned'), 'QS start closes shade and owns DND');
-    assert([...sources.values()].filter(s => s.seconds === 1).length === 1, 'last minute uses one second source');
+    assert(sources.get(feature._sources.get('tick')).seconds === 1, 'the last minute wakes every second with the countdown hidden');
+    advance(SECOND);
+    assert(feature._tile.subtitle === '59 sec left' && feature._panel.accessible_name === 'Focus is on, 59 seconds left',
+        'the hidden countdown still updates the tile and chip with seconds');
     feature.finish();
     assert(banners.get_boolean('show-banners') && !sources.size, 'Finish restores and removes timer');
     feature.start(); banners.set_boolean('show-banners', true);
@@ -1322,6 +1496,22 @@ for (const hidden of [false, true]) {
     resumed.feature.disable(); assertClean(resumed.feature);
     assert(banners.get_boolean('show-banners') && !resumed.settings.get_int64('focus-end-time'), 'actual disable releases DND and clears deadline');
 }
+{
+    const {feature} = make();
+    feature._panel.mapped = true;
+    feature.openSettings();
+    assert(feature._panel.menu.isOpen && !qs.menu.isOpen, 'a visible chip opens its Focus popup');
+    feature._panel.menu.close();
+    feature.setPinned(false);
+    feature.openSettings();
+    assert(qs.menu.isOpen && feature._tile.menu.isOpen && !feature._panel.menu.isOpen,
+        'an unpinned idle chip opens Quick Settings and the Focus page');
+    feature._tile.menu.close();
+    qs.menu.close();
+    feature.disable(); assertClean(feature);
+    feature.openSettings();
+    assert(!qs.menu.isOpen, 'retired Focus cannot reopen Quick Settings');
+}
 for (const [offset, expected] of [[-SECOND, 'ending'], [-ENDING_TIME, 'inactive']]) {
     banners.set_boolean('show-banners', false);
     const {feature, settings} = make({'focus-end-time': now + offset, 'focus-dnd-owned': true, 'focus-used': true});
@@ -1355,8 +1545,8 @@ assert(read('features/qsDetails.js').includes("FocusToggle: ['Focus', '']") &&
     const view = [...feature._views].find(v => v._fromQS);
     assert(view._pomodoroSummary.text === '25 min focus · 5 min break · 15 min every 4' &&
         !view._breakRows.some(row => row.actor.visible), 'Pomodoro summary and initially hidden break steppers');
-    const order = view._page.get_children();
-    assert(order.indexOf(view._pomodoroRow) === order.indexOf(view._activeTimer.get_parent()) + 1 &&
+    const order = view._options.get_children();
+    assert(order.indexOf(view._pomodoroRow) === 0 &&
         order.indexOf(view._pomodoroRow) < order.indexOf(view._dndRow), 'Pomodoro row follows timer and precedes DND');
     view._pomodoroRow.emit('clicked');
     assert(settings.get_boolean('focus-pomodoro') && view._pomodoroSwitch.state &&
@@ -1378,7 +1568,8 @@ assert(read('features/qsDetails.js').includes("FocusToggle: ['Focus', '']") &&
     assert(!sources.size, 'editing Pomodoro settings creates no timer');
     feature.start();
     assert(!view._pomodoroRow.reactive && view._breakRows.every(row => row.steps.every(step => !step.reactive)) &&
-        view._phaseLabel.text === 'Focus · Round 1 of 4', 'running session displays its phase and holds its configuration');
+        view._dial._phase.text === 'Round 1 of 4' &&
+        view._pomodoroSummary.text === 'Then a 5 min break', 'running session displays its phase and holds its configuration');
     assert(settings.get_boolean('focus-dnd-owned') && !banners.get_boolean('show-banners') &&
         !feature._ring.classes.has('andromeda-focus-break'), 'first focus round owns DND and uses primary');
     feature._bubble._countdown.mapped = true;
@@ -1389,25 +1580,39 @@ assert(read('features/qsDetails.js').includes("FocusToggle: ['Focus', '']") &&
     assert(feature.model.phase === 'short' && feature.model.state === 'active' &&
         banners.get_boolean('show-banners') && !settings.get_boolean('focus-dnd-owned'), 'focus expiry starts break and releases DND at once');
     assert(feature.transition && feature._panel.menu.isOpen && feature._bubble._transition.visible &&
+        feature._bubble._countdown.visible && feature._bubble._countdown.text === '5:00' &&
         !feature._bubble._page.visible && feature._bubble._transitionTitle.text === 'Time for a break' &&
         feature._bubble._transitionBody.text === 'Round 1 of 4 · 5 min break', 'break transition popup title and body');
+    // Clutter maps the parent before its countdown label.
+    const bubble = feature._bubble;
+    bubble.mapped = true;
+    bubble.emit('notify::mapped');
     assert(sources.get(feature._sources.get('transition-close')).milliseconds === TRANSITION_TIME / 1000 &&
         sources.get(feature._sources.get('sound')).milliseconds === 200 && sources.size === 3 &&
-        [...sources.values()].filter(source => source.milliseconds === 60000).length === 1,
-    'transition has only one countdown, 200ms chime and six-second popup timeout');
-    assert(feature._bubble._progress.classes.has('andromeda-focus-break') && feature._ring.classes.has('andromeda-focus-break') &&
-        view._phaseLabel.text === 'Short break' && view._countdown.accessible_name === 'Short break. 5:00' &&
+        sources.get(feature._sources.get('tick')).milliseconds === 60000,
+    'mapping the parent still leaves the minute tick alongside the chime and popup timeout');
+    bubble._countdown.mapped = true;
+    bubble._countdown.emit('notify::mapped');
+    assert(sources.size === 3 && sources.get(feature._sources.get('tick')).seconds === 1,
+        'mapping the countdown replaces the minute tick with a per-second tick');
+    assert(feature._bubble._dial._drawing.classes.has('andromeda-focus-break') && feature._ring.classes.has('andromeda-focus-break') &&
+        view._dial._phase.text === 'Short break' && view._countdown.accessible_name === 'Short break. 5:00' &&
         feature._tile.subtitle === 'Break · 5 min left' && feature._panel.accessible_name === 'Short break, 5 minutes left',
     'break progress, phase label, sublabel and accessibility follow the phase');
     fire(feature._sources.get('sound'));
     assert(sounds.at(-1)[0] === 'outcome-success' && same(themeRequests.at(-1), ['outcome-success', 'complete']),
         'focus round ending plays outcome-success through the theme helper');
     const breakEnd = feature.model.endTime;
-    now += TRANSITION_TIME - 1000;
+    advance(SECOND);
+    assert(bubble._countdown.text === '4:59', 'the displayed break countdown advances while the popup is open');
+    now += TRANSITION_TIME - SECOND - 1000;
     feature._tick();
     assert(feature._panel.menu.isOpen && feature.transition, 'transition popup stays open until six seconds');
     now += 1000;
     fire(feature._sources.get('transition-close')); flushIdle();
+    bubble._countdown.mapped = false;
+    bubble._countdown.emit('notify::mapped');
+    bubble.mapped = false;
     assert(feature.model.state === 'active' && feature.model.endTime === breakEnd && !feature.transition &&
         !feature._panel.menu.isOpen && feature._bubble._page.visible && sources.size === 1,
     'six-second close preserves the session and leaves only its countdown source');
@@ -1422,7 +1627,7 @@ assert(read('features/qsDetails.js').includes("FocusToggle: ['Focus', '']") &&
         settings.get_boolean('focus-dnd-owned') && !banners.get_boolean('show-banners'), 'break expiry starts next round and takes DND again');
     assert(feature._bubble._transitionTitle.text === 'Back to focus' && feature._bubble._transitionBody.text === 'Round 2 of 4 · 25 min focus' &&
         feature._tile.subtitle === 'Round 2 · 25 min left' && !feature._ring.classes.has('andromeda-focus-break') &&
-        !feature._bubble._progress.classes.has('andromeda-focus-break'), 'next focus round restores primary and announces round');
+        !feature._bubble._dial._drawing.classes.has('andromeda-focus-break'), 'next focus round restores primary and announces round');
     themeResult = 'complete';
     fire(feature._sources.get('sound'));
     assert(sounds.at(-1)[0] === 'complete' && same(themeRequests.at(-1), ['outcome-success', 'complete']),
@@ -1440,7 +1645,7 @@ assert(read('features/qsDetails.js').includes("FocusToggle: ['Focus', '']") &&
     assert(feature.model.phase === 'focus' && feature.model.round === 3 && settings.get_boolean('focus-dnd-owned'),
         'Skip button advances a break and starts a new round with DND');
     for (let i = 0; i < 3; i++) { feature.skip(); flushIdle(); }
-    assert(feature.model.phase === 'long' && feature.model.round === 4 && view._phaseLabel.text === 'Long break' &&
+    assert(feature.model.phase === 'long' && feature.model.round === 4 && view._dial._phase.text === 'Long break' &&
         !settings.get_boolean('focus-dnd-owned'), 'fourth round gives a long break without DND');
     feature._bubble._stop.emit('clicked'); flushIdle();
     assert(feature.model.state === 'inactive' && !settings.get_int64('focus-end-time') && !sources.size && !timelines.size &&
@@ -1539,4 +1744,4 @@ for (const pomodoro of [false, true]) {
     feature.finish(); feature.disable(); assertClean(feature);
     assert(!settings.signals.size, 'Focus listeners are disconnected');
 }
-print(`Focus: ${checks} checks PASS (M3 geometry and control palettes, Pomodoro phases, steppers, persistence, ownership, schedule, strings, first use, pin, lock, transitions, chimes, Rev 1 ending, Rev 5 popup close freeze, Rev 6 row layout and cleanup)`);
+print(`Focus: ${checks} checks PASS (Rev 8 dial geometry and control palettes, M3 chip ring, Pomodoro phases, steppers, persistence, ownership, schedule, strings, first use, pin, lock, transitions, chimes, Rev 1 ending, Rev 5 popup close freeze, Rev 6 row layout and cleanup)`);

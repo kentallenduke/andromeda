@@ -434,7 +434,7 @@ class DesktopItem extends St.Widget {
         this.accessible_name = feature.name(item);
         if (item.type === 'app')
             watchAppIdentity(this, this._content._desktopIcon?._app, ({name}) => this._syncAppName(name));
-        if (['bouncy-ball', 'fly', 'sleepy-cat', 'disk-space', 'now-playing', 'volume-mixer', 'sun', 'moon', 'quick-toggles', 'screenshots', 'clipboard'].includes(item.kind)) {
+        if (['bouncy-ball', 'fly', 'sleepy-cat', 'disk-space', 'now-playing', 'volume-mixer', 'sun', 'moon', 'quick-toggles', 'screenshots', 'clipboard', 'focus'].includes(item.kind)) {
             const syncName = () => { this.accessible_name = this._content.accessible_name ?? feature.name(item); };
             this._content.connectObject('notify::accessible-name', syncName, this);
             syncName();

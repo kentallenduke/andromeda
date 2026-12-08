@@ -1,0 +1,677 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Boot and shutdown progress: options</title>
+<meta name="claude:search" content="Animated mockups of five ways a boot splash progress bar can run and end: a sweeping loop, a bar that fills, a fill with a moving glint, a fade to black or a logo that stays. Each card plays the end of boot or a shutdown on a shared clock, with a timeline that shows how long the ending delays the login screen. Dark page with small black screens, a magnified bar and controls for boot or shutdown, timing history and replay.">
+<style>
+/* Page chrome, same as the other Andromeda mockup pages. The mock screens are Plymouth's black. */
+:root {
+  --bg: #121316; --fg: #e4e6ea; --muted: #9aa0ad; --line: #2c2f36; --card: #1b1d22; --chip: #262a31;
+  --boot: #6b7280; --wait: #d19a2a; --end: #5b9cf0; --gap: #414753; --login: #4cae78; --off: #17191d;
+  --sans: "Adwaita Sans", "Inter", "Cantarell", system-ui, sans-serif;
+  --mono: "Adwaita Mono", "JetBrains Mono", ui-monospace, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 var(--sans); }
+.wrap { max-width: 1280px; margin: 0 auto; padding: 28px 16px 56px; }
+h1 { font-size: 26px; line-height: 1.15; margin: 0 0 8px; letter-spacing: -0.02em; }
+h3 { font-size: 16px; margin: 28px 0 8px; }
+.lede { margin: 0 0 14px; max-width: 84ch; color: var(--muted); }
+.lede b, .note b, .card p b { color: var(--fg); font-weight: 600; }
+.pick { margin: 0 0 18px; max-width: 96ch; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+.pick b { font-weight: 600; }
+.controls { display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center; margin-bottom: 12px; }
+.ctl { display: flex; align-items: center; gap: 8px; }
+.ctl[hidden] { display: none; }
+.ctl > span { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); font-weight: 600; }
+.seg { display: inline-flex; background: var(--chip); border-radius: 999px; padding: 3px; gap: 2px; }
+.seg button { border: 0; background: transparent; color: var(--fg); font: 500 13px var(--sans); padding: 5px 12px; border-radius: 999px; cursor: pointer; }
+.seg button[aria-pressed="true"] { background: #454b56; }
+.btn { border: 1px solid var(--line); background: var(--card); color: var(--fg); font: 500 13px var(--sans); padding: 6px 14px; border-radius: 999px; cursor: pointer; }
+button:focus-visible { outline: 2px solid #8ab4f8; outline-offset: 2px; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0 0 18px; color: var(--muted); font-size: 12px; }
+.legend i { display: inline-block; width: 18px; height: 8px; border-radius: 2px; margin-right: 6px; vertical-align: 1px; outline: 1px solid var(--line); }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(460px, 1fr)); gap: 18px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 14px; display: grid; gap: 10px; align-content: start; min-width: 0; }
+.card.rec { border-color: #4a6fa8; }
+.grid.pair { margin-top: 10px; }
+.card h2 { margin: 0; font-size: 16px; }
+.card h2 .tag { font: 600 11px var(--sans); text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-left: 6px; white-space: nowrap; }
+.card.rec h2 .tag { color: #8ab4f8; }
+.card p { margin: 0; color: var(--muted); font-size: 13px; }
+.card .st { font: 12px/1.45 var(--mono); color: #b9c2d0; background: #121418; border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+canvas { display: block; width: 100%; background: #000; }
+canvas.screen { aspect-ratio: 16 / 10; border-radius: 10px; border: 1px solid #000; outline: 1px solid var(--line); }
+.loupe { display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: center; }
+.loupe span { font: 11px var(--mono); color: var(--muted); }
+.loupe canvas { aspect-ratio: 7 / 1; border-radius: 8px; outline: 1px solid var(--line); }
+.tl { position: relative; height: 12px; border-radius: 3px; background: var(--off); overflow: hidden; }
+.tl i { position: absolute; top: 0; bottom: 0; }
+.tl i.boot { background: var(--boot); } .tl i.wait { background: var(--wait); } .tl i.end { background: var(--end); }
+.tl i.gap { background: var(--gap); } .tl i.login { background: var(--login); } .tl i.off { background: var(--off); }
+.tl b { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #fff; }
+.status { display: grid; gap: 2px; font: 12px var(--mono); color: var(--muted); }
+.status .now { color: var(--fg); }
+.note { margin-top: 6px; color: var(--muted); font-size: 13px; max-width: 96ch; }
+.note li { margin: 4px 0; }
+.note code, .lede code, .pick code { font: 12px var(--mono); color: #c9d2e0; }
+.tablewrap { overflow-x: auto; }
+table { border-collapse: collapse; font-size: 13px; min-width: 760px; }
+th, td { text-align: left; padding: 6px 12px 6px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
+td { color: var(--muted); } td:first-child { color: var(--fg); font-weight: 600; white-space: nowrap; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Boot and shutdown progress: options</h1>
+  <p class="lede">Spec 07 Rev 16 ships <b>A</b>: a pill that sweeps on a 2 second loop, then a fade to black. Plymouth only starts that
+    fade when the loop reaches its last frame, so the bar always ends at the same spot and the login screen waits up to 2 seconds for it.
+    <b>B</b> to <b>E</b> are the ways out that Plymouth's <code>two-step</code> plugin allows. All five run on one clock: the white line on
+    each timeline is "now", and the moment the login screen is ready is the same for every card.</p>
+  <p class="pick"><b>Picked 2026-12-08: B.</b> The fade starts in the frame the login screen is ready, wherever the fill is, and a normal boot
+    reaches the login screen about 1 second sooner than today. Keep the fade to black: the login screen takes about 2.8 s to draw its
+    first frame, and black is the only last frame that doesn't look stuck. The login screen then fades in from black (Rev 40).</p>
+
+  <div class="controls">
+    <div class="ctl"><span>Show</span><div class="seg" data-key="mode">
+      <button data-v="boot">Boot</button><button data-v="shutdown">Shut down</button></div></div>
+    <div class="ctl" data-for="boot"><span>From</span><div class="seg" data-key="view">
+      <button data-v="whole">Whole boot (from 0%)</button><button data-v="tail">Last 5 s</button></div></div>
+    <div class="ctl" data-for="boot"><span>Boot timing</span><div class="seg" data-key="hist">
+      <button data-v="usual">As last time</button><button data-v="first">No history</button><button data-v="slow">Slower than last time</button></div></div>
+    <div class="ctl" data-for="boot"><span>Loop at the end</span><div class="seg" data-key="land">
+      <button data-v="random">Random</button><button data-v="worst">Just missed</button><button data-v="best">Just in time</button></div></div>
+    <div class="ctl" data-for="shutdown"><span>Shutdown takes</span><div class="seg" data-key="shut">
+      <button data-v="normal">3.5 s</button><button data-v="stuck">10 s</button></div></div>
+    <div class="ctl" data-for="boot"><span>Login screen</span><div class="seg" data-key="greeter">
+      <button data-v="fade">Fades in from black (new)</button><button data-v="cut">Cuts in (today)</button></div></div>
+    <div class="ctl"><span>Preview at</span><div class="seg" data-key="fps">
+      <button data-v="30">30 fps (Plymouth)</button><button data-v="60">60 fps (what if)</button></div></div>
+    <button class="btn" id="replay">Replay</button>
+    <button class="btn" id="pause" aria-pressed="false">Pause</button>
+  </div>
+  <div class="legend" id="legend"></div>
+
+  <div class="grid" id="grid"></div>
+
+  <h3>Fade size: a firmware logo wider than the fade</h3>
+  <p class="note">The fade frames are one fixed size today, 248x540, so each frame draws fast enough on a 2x panel. This laptop's logo
+    (210x58, at the middle of the screen) fits inside it. A wider or higher logo keeps its edges lit after the "fade": for the
+    handoff at boot, and with B until the power goes at shutdown. <b>Sized to the logo</b> (picked) means the helper reads the logo's size and
+    place from the firmware when the boot animation is turned on or updated, and writes fade frames just big enough to cover the
+    logo, the bar and the watermark on that machine. On this laptop the frames get smaller, 248x428.</p>
+  <div class="grid pair">
+    <section class="card"><h2>Fixed 248x540 fade<span class="tag">today</span></h2>
+      <canvas class="screen" id="size-fixed" role="img" aria-label="A wide logo keeps its edges after the fixed-size fade"></canvas>
+      <p>The middle of the logo fades with the bar. Its sides and top stay lit.</p></section>
+    <section class="card rec"><h2>Fade sized to the logo<span class="tag">picked, spec 07 Rev 41</span></h2>
+      <canvas class="screen" id="size-fit" role="img" aria-label="The whole logo fades when the fade is sized to it"></canvas>
+      <p>Everything fades together. Bigger frames draw slower on 2x panels, so there the 0.4 s fade can run a little long.</p></section>
+  </div>
+
+  <h3>Should it fade at the end?</h3>
+  <ul class="note">
+    <li><b>Whatever Plymouth draws last stays on screen</b> until the login screen's first frame, about 2.8 s on this laptop (measured in
+      November). A moving bar can't be that frame: it would freeze, which is the "stuck bar" the fade was added for.</li>
+    <li><b>Black (A, B, C)</b> is the same on every machine, with or without a firmware logo. It costs 0.4 s and leaves the screen
+      black for the handoff.</li>
+    <li><b>The login screen fades in from black (spec 07 Rev 40).</b> Plymouth and the login screen are separate programs and only one
+      owns the display at a time, so they can't crossfade; they meet on black. Today the login screen's first frame is its wallpaper
+      at full strength, a cut. With Rev 40 the wallpaper fades in over 0.3 s, and the login screen loads its sign-in parts after the
+      fade so it stays smooth. That adds 0.3 s before the sign-in parts appear. With D or E this fade would first cut the logo to
+      black.</li>
+    <li><b>Logo stays (D, E)</b> is what stock Fedora does and costs 0.2 s or nothing, but the logo sits still for the handoff and then
+      cuts straight to the login screen. On a machine with no firmware logo it is a black screen anyway.</li>
+    <li><b>At shutdown a fade can't be timed</b>: nothing tells Plymouth that power-off is close. An ending can only play at the start of
+      shutdown (D), or the bar loops until the power goes (A, C, E). Switch to "Shut down" and "10 s" to see a slow shutdown.</li>
+    <li><b>Shutdown in B was changed on 2026-12-08</b> (user: "let's do an indeterminate progress bar for shutting down and
+      restarting"): it loops until the machine goes off. The loop frames sit in a second copy of the theme that only the
+      restart and shutdown screens load, so boot keeps its fill and its immediate fade.</li>
+  </ul>
+
+  <h3>60 frames a second?</h3>
+  <ul class="note">
+    <li><b>Not with two-step.</b> 30 is compiled into Plymouth for the loop, the end animation and the progress updates. No theme key
+      changes it. The cards draw at 30 by default, so what you see is the real pacing; "60 fps (what if)" shows the difference.</li>
+    <li><b>The <code>script</code> plugin can run at 60</b> (<code>Plymouth.SetRefreshRate(60)</code>), but it can't play any ending,
+      so no fade and no "bar completes", and it needs its own disk password prompt. The other way is to ship a rebuilt Plymouth
+      plugin to every user, a patched system library that breaks with each Plymouth update.</li>
+    <li><b>30 only shows on fast sideways motion.</b> The sweep in A, C and E moves up to 8 px a frame. The fill in B and D moves less
+      than 1 px a frame, and a fade is a brightness change, so they look the same at 30 and 60. B's fastest move is the start of
+      the 3 s fill at shutdown (up to 8 px a frame for the first few frames).</li>
+    <li><b>If a sweep stays</b>, motion blur baked into its frames softens the steps at no cost.</li>
+  </ul>
+
+  <h3>What decides the timing</h3>
+  <ul class="note">
+    <li><b>The fixed spot comes from the loop.</b> With <code>throbber-*</code> frames, two-step waits for the loop's last frame before
+      it starts <code>startup-animation-*</code>. The loop is fixed at 2.0 s and no theme key changes that.</li>
+    <li><b>With no <code>throbber-*</code> files the end animation starts on the same tick</b> as the signal from the login manager.
+      That is why B and D have no wait.</li>
+    <li><b><code>progress-*</code> frames follow boot progress</b>, which Plymouth estimates from the last boot. Its default curve runs
+      fast early and slows near the end, so the bar never finishes early and never stops. It ends a normal boot at about 99%, a
+      faster one above 90%, and a first boot with no history near 70%. The end animation's first frame is a full bar, so the bar
+      always completes forward from wherever it is.</li>
+    <li><b>two-step never shows <code>progress-*</code> at shutdown or restart</b>, and the loop frames are shared by boot and shutdown.
+      So a bar that loops at shutdown (A, C, E) brings the loop, and its wait, to boot as well.</li>
+    <li><b>The login manager waits for the end animation</b>, which plays at 30 frames a second. Every frame of it is time added before
+      the login screen, so B's ending is 15 frames: 3 with the bar full, 12 of fade.</li>
+    <li><b><code>ShowAnimationPercent</code></b> stays above 1 so the fade never starts on a timer, but today's value of 2 would also
+      stop the fill near 85%. B, C and D use 1.03.</li>
+    <li><b>The disk password prompt</b> hides the bar and pauses progress in every option, as today.</li>
+    <li><b>Not pursued:</b> Plymouth's <code>script</code> plugin could draw anything, but it can't play an ending at all (it reports
+      "idle" at once), and it would need its own disk password prompt, firmware logo and update screens.</li>
+  </ul>
+
+  <h3>What each option changes in the theme</h3>
+  <div class="tablewrap"><table>
+    <tr><th>Option</th><th>Frames</th><th>Keys</th><th>Added before login</th><th>Shutdown</th></tr>
+    <tr><td>A today</td><td>60 loop + 15 fade</td><td>no change</td><td>0.5 to 2.5 s</td><td>loop until power off</td></tr>
+    <tr><td>B</td><td>231 fill + 15 end; 60 loop frames in a restart-only copy</td><td><code>ShowAnimationPercent=1.03</code>, <code>[shutdown]</code> and <code>[reboot] UseEndAnimation=false</code> (the loop; <code>true</code> would play it once as an ending)</td><td>0.5 s</td><td>loops until power off (Rev 47)</td></tr>
+    <tr><td>C</td><td>60 loop + 231 fill + 15 end</td><td><code>ShowAnimationPercent=1.03</code></td><td>0.5 to 2.5 s</td><td>loop until power off</td></tr>
+    <tr><td>D</td><td>231 fill + 6 end + 36 shutdown, no loop</td><td><code>ShowAnimationPercent=1.03</code>, <code>[shutdown]</code> and <code>[reboot] UseEndAnimation=true</code> (a one-shot drain)</td><td>0.2 s</td><td>drains once, logo stays</td></tr>
+    <tr><td>E</td><td>60 loop, no end frames</td><td><code>[boot-up] UseEndAnimation=false</code></td><td>0 s</td><td>loop until power off</td></tr>
+  </table></div>
+  <p class="note">Drawn in Plymouth's own units: a 1280x800 logical screen (the 2560x1600 panel at device scale 2), the bar 238x9 at 70%
+    of the height, 30 frames a second. The logo and watermark are placeholders for the firmware's and the distribution's own. Plymouth
+    behavior read from its source (upstream main, 2026-12-04) and the installed 26.134.222 plugin.</p>
+</div>
+
+<script>
+'use strict';
+// Plymouth logical px on the 2560x1600 panel (device scale 2), and the Rev 16 bar.
+const W = 1280, H = 800;
+const BAR = {w: 238, h: 9, r: 4.5, pill: 88, gap: 2, x: 640 - 119, y: Math.round(.7 * 800 - 4.5)};
+const FPS = 30, LOOP = 2.0, HANDOFF = 2.8, LOGIN_FADE = .3, LOGIN_LOAD = 1.0, LOGIN_HOLD = 1.8, OFF_HOLD = 1.5;
+const SHOW_ANIMATION_PERCENT = 1.03;
+
+const smooth = t => t * t * (3 - 2 * t);
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const frac = v => v - Math.floor(v);
+// 30 fps ticks in s seconds, whole at Plymouth's real rate and in half steps for the 60 fps preview.
+const frame = s => Math.floor(s * S.fps + 1e-6) * FPS / S.fps;
+
+// two-step's default ("wwoods") progress curve over ply-progress's time estimate.
+function bootFraction(t, estimate) {
+    if (t <= 0)
+        return 0;
+    const x = clamp(t / estimate, 0, 1) / SHOW_ANIMATION_PERCENT;
+    return 1 - Math.pow(2, -Math.pow(t, 1.45) / (t / x)) * (1 - x);
+}
+
+const params = new URLSearchParams(location.search);
+const S = {
+    mode: params.get('mode') || 'boot', view: params.get('view') || 'whole', hist: params.get('hist') || 'usual',
+    land: params.get('land') || 'random', shut: params.get('shut') || 'normal', fps: Number(params.get('fps')) || 30,
+    greeter: params.get('greeter') || 'fade',
+    p: Math.random(),
+};
+
+function scenario() {
+    const real = S.hist === 'slow' ? 26 : 18;           // seconds until the login screen is ready
+    const estimate = S.hist === 'first' ? 60 : 18;      // Plymouth's guess, from the last boot
+    const start = S.view === 'tail' ? real - 5 : 0;
+    const p = S.land === 'worst' ? .02 : S.land === 'best' ? .98 : S.p;
+    return {real, estimate, start, ready: real - start, p, wait: (1 - p) * LOOP,
+        shutdown: S.shut === 'stuck' ? 10 : 3.5};
+}
+
+// Where the 2 s loop is at boot second b, given that it is at p when the login screen is ready.
+const loopAt = (sc, b) => frac(sc.p + (b - sc.real) / LOOP + 1000);
+const sweepLeft = (u, loopStart) => -BAR.pill + (BAR.w + BAR.pill) * smooth(frac(u + loopStart));
+const fmt = s => `${s.toFixed(2)} s`;
+
+/* Each option builds {segs, total, added, at(w)} for the scenario; at(w) is the picture at wall second w:
+   {logo, bar: {kind: 'sweep', left} | {kind: 'fill', f, tone, glint}, barAlpha, black, login, off, label}. */
+const OPTIONS = [
+{
+    id: 'A', title: 'Sweep, wait for the loop, fade', tag: 'today',
+    text: 'The pill sweeps on a 2 s loop. When the login screen is ready, Plymouth lets the loop run to its last frame, <b>0 to 2 s</b>, then fades for 0.5 s while the pill keeps moving. The bar always ends at the same spot.',
+    shutText: 'The same loop runs until the power goes. It keeps moving however long shutdown takes.',
+    st: 'throbber-0001…0060, startup-animation-0001…0015\n[boot-up] UseEndAnimation=true   (as shipped)',
+    boot(sc) {
+        const r = sc.ready, e = r + sc.wait, g = e + .5, l = g + HANDOFF;
+        return {
+            segs: [['boot', 0, r], ['wait', r, e], ['end', e, g], ['gap', g, l], ['login', l, l + loginSpan()]],
+            added: sc.wait + .5, range: '0.50 to 2.50 s',
+            at(w) {
+                if (w < e) {
+                    return {logo: 1, bar: {kind: 'sweep', left: sweepLeft(loopAt(sc, sc.start + Math.min(w, e - 1e-4)), .40)},
+                        label: w < r ? 'Booting' : `Ready, waiting for the loop: ${fmt(e - w)}`};
+                }
+                if (w < g) {
+                    const i = frame(w - e) + 1;
+                    return {logo: 1, bar: {kind: 'sweep', left: sweepLeft(1 + (i - 1) / 60, .40)}, black: smooth(i / 15), label: 'Fade'};
+                }
+                return w < l ? {black: 1, label: 'Black: login screen loading'} : loginAt(w - l);
+            },
+        };
+    },
+    shutdown: sc => loopShutdown(sc, .40),
+},
+{
+    id: 'B', title: 'Fill, complete, fade', tag: 'picked', rec: true,
+    text: 'The bar fills with boot progress. It slows as it nears the end, so it never finishes early and never stops. When the login screen is ready the bar completes and the fade starts <b>in the same frame</b>, wherever the fill is. No wait, no fixed spot.',
+    shutText: 'Changed 2026-12-08 (Rev 47): no drain, no fade, no timer. The bar <b>loops</b> for as long as shutdown takes: a pill grows from the left, travels and leaves on the right every 2 s. "Restarting..." or "Shutting down..." sits under it (not drawn here; see the update screen board).',
+    st: 'progress-0001…0231, startup-animation-0001…0015, no throbber-*\nShowAnimationPercent=1.03\nA second copy of the theme, loaded only by restart and shutdown: throbber-0001…0060',
+    boot(sc) {
+        const r = sc.ready, g = r + .5, l = g + HANDOFF;
+        return {
+            segs: [['boot', 0, r], ['end', r, g], ['gap', g, l], ['login', l, l + loginSpan()]], added: .5, range: '0.50 s',
+            at(w) {
+                if (w < r)
+                    return {logo: 1, bar: {kind: 'fill', f: bootFraction(sc.start + w, sc.estimate), tone: 1}, label: 'Booting'};
+                if (w < g) {
+                    const i = frame(w - r) + 1;
+                    return {logo: 1, bar: {kind: 'fill', f: 1, tone: 1}, black: i <= 3 ? 0 : smooth((i - 3) / 12), label: i <= 3 ? 'Bar completes' : 'Fade'};
+                }
+                return w < l ? {black: 1, label: 'Black: login screen loading'} : loginAt(w - l);
+            },
+        };
+    },
+    shutdown: sc => fillShutdown(sc),
+},
+{
+    id: 'C', title: 'Fill with a moving glint', tag: 'always moving',
+    text: 'The same fill, a little dimmer, with the sweep as a glint inside it. It still moves when the fill slows near the end. But a loop brings the wait back: <b>0 to 2 s</b> before the bar completes and fades. The glint has left the bar by then, so no spot shows.',
+    shutText: 'Shutdown keeps today\'s loop, because the fill is never shown at shutdown and the loop frames are shared.',
+    st: 'throbber-0001…0060 under progress-0001…0231, startup-animation-0001…0015\nShowAnimationPercent=1.03',
+    boot(sc) {
+        const r = sc.ready, e = r + sc.wait, g = e + .5, l = g + HANDOFF;
+        return {
+            segs: [['boot', 0, r], ['wait', r, e], ['end', e, g], ['gap', g, l], ['login', l, l + loginSpan()]],
+            added: sc.wait + .5, range: '0.50 to 2.50 s',
+            at(w) {
+                if (w < e) {
+                    const b = sc.start + Math.min(w, e - 1e-4);
+                    return {logo: 1, bar: {kind: 'fill', f: bootFraction(b, sc.estimate), tone: .72, glint: sweepLeft(loopAt(sc, b), 0)},
+                        label: w < r ? 'Booting' : `Ready, waiting for the loop: ${fmt(e - w)}`};
+                }
+                if (w < g) {
+                    const i = frame(w - e) + 1;
+                    return {logo: 1, bar: {kind: 'fill', f: 1, tone: 1}, black: i <= 3 ? 0 : smooth((i - 3) / 12), label: i <= 3 ? 'Bar completes' : 'Fade'};
+                }
+                return w < l ? {black: 1, label: 'Black: login screen loading'} : loginAt(w - l);
+            },
+        };
+    },
+    shutdown: sc => loopShutdown(sc, .40),
+},
+{
+    id: 'D', title: 'Fill, bar dissolves, logo stays', tag: 'no black',
+    text: 'The same fill as B. At the end only the bar dissolves, in 0.2 s. The firmware logo stays until the login screen replaces it, as on stock Fedora. No black screen, but the logo sits still for the handoff and then cuts to the login screen.',
+    shutText: 'Shutdown plays once: the bar drains in 1.2 s, then the logo stays until the power goes.',
+    st: 'progress-0001…0231, startup-animation-0001…0006 (bar only), no throbber-*\nShowAnimationPercent=1.03\n[shutdown] [reboot] UseEndAnimation=true + shutdown-animation-0001…0036',
+    boot(sc) {
+        const r = sc.ready, g = r + .2, l = g + HANDOFF;
+        return {
+            segs: [['boot', 0, r], ['end', r, g], ['gap', g, l], ['login', l, l + loginSpan()]], added: .2, range: '0.20 s',
+            at(w) {
+                if (w < r)
+                    return {logo: 1, bar: {kind: 'fill', f: bootFraction(sc.start + w, sc.estimate), tone: 1}, label: 'Booting'};
+                if (w < g)
+                    return {logo: 1, bar: {kind: 'fill', f: 1, tone: 1}, barAlpha: 1 - smooth((frame(w - r) + 1) / 6), label: 'Bar dissolves'};
+                return w < l ? {logo: 1, label: 'Logo: login screen loading'} : loginAt(w - l);
+            },
+        };
+    },
+    shutdown: sc => drainShutdown(sc, false),
+},
+{
+    id: 'E', title: 'Sweep, no ending', tag: 'fastest',
+    text: 'Today\'s sweep with the end animation turned off. The bar disappears the moment the login screen is ready, at any spot, with <b>no wait and no fade</b>. The logo stays for the handoff, then cuts to the login screen.',
+    shutText: 'The same loop runs until the power goes.',
+    st: 'throbber-0001…0060, no startup-animation-*\n[boot-up] UseEndAnimation=false',
+    boot(sc) {
+        const r = sc.ready, l = r + HANDOFF;
+        return {
+            segs: [['boot', 0, r], ['gap', r, l], ['login', l, l + loginSpan()]], added: 0, range: '0 s',
+            at(w) {
+                if (w < r)
+                    return {logo: 1, bar: {kind: 'sweep', left: sweepLeft(loopAt(sc, sc.start + w), .40)}, label: 'Booting'};
+                return w < l ? {logo: 1, label: 'Logo: login screen loading'} : loginAt(w - l);
+            },
+        };
+    },
+    shutdown: sc => loopShutdown(sc, .40),
+},
+];
+
+// The login screen's own start, s seconds after its first frame. Today the wallpaper cuts in; with Rev 40 it
+// fades in from black for 0.3 s. The sign-in parts follow once the login screen has loaded them.
+const loginSpan = () => (S.greeter === 'fade' ? LOGIN_FADE : 0) + LOGIN_LOAD + LOGIN_HOLD;
+function loginAt(s) {
+    const fade = S.greeter === 'fade' ? LOGIN_FADE : 0;
+    const ui = (s - fade - LOGIN_LOAD) / .15;
+    return {login: fade ? 1 - Math.pow(1 - clamp(s / fade, 0, 1), 3) : 1, ui,
+        label: s < fade ? 'Login screen fades in from black' : ui < 1 ? 'Login screen: wallpaper, loading' : 'Login screen'};
+}
+
+function loopShutdown(sc, loopStart) {
+    const s = sc.shutdown;
+    return {
+        segs: [['boot', 0, s], ['off', s, s + OFF_HOLD]], note: 'Loops until power off',
+        at: w => w < s ? {logo: 1, bar: {kind: 'sweep', left: sweepLeft(w / LOOP, loopStart)}, label: 'Shutting down'} : {off: true, label: 'Power off'},
+    };
+}
+
+// Rev 47: an indeterminate loop until the power goes.
+function fillShutdown(sc) {
+    const s = sc.shutdown, ease = v => v < .5 ? 4 * v * v * v : 1 - (-2 * v + 2) ** 3 / 2;
+    return {
+        segs: [['boot', 0, s], ['off', s, s + OFF_HOLD]], note: 'Loops until power off',
+        at(w) {
+            if (w >= s)
+                return {off: true, label: 'Power off'};
+            const u = (w % 2) / 2;
+            return {logo: 1, bar: {kind: 'span', a: BAR.w * ease(clamp((u - .3) / .7, 0, 1)), b: BAR.w * ease(clamp(u / .7, 0, 1))},
+                label: 'Shutting down'};
+        },
+    };
+}
+
+function drainShutdown(sc, fade) {
+    const s = sc.shutdown, d = 1.2, e = fade ? 1.6 : d;
+    return {
+        segs: [['end', 0, Math.min(e, s)], ['gap', Math.min(e, s), s], ['off', s, s + OFF_HOLD]],
+        note: fade ? 'Plays once, then black until power off' : 'Plays once, then the logo until power off',
+        at(w) {
+            if (w >= s)
+                return {off: true, label: 'Power off'};
+            const i = frame(w) + 1;
+            if (i <= 36)
+                return {logo: 1, bar: {kind: 'fill', f: 1 - smooth(i / 36), tone: 1, drain: true}, label: 'Bar drains'};
+            if (!fade)
+                return {logo: 1, label: 'Logo: still shutting down'};
+            return i <= 48 ? {logo: 1, bar: {kind: 'fill', f: 0, tone: 1, drain: true}, black: smooth((i - 36) / 12), label: 'Fade'}
+                : {black: 1, label: 'Black: still shutting down'};
+        },
+    };
+}
+
+// Drawing, in Plymouth logical px.
+function pill(ctx, x, w) {
+    ctx.beginPath();
+    ctx.roundRect(x, 0, Math.max(w, 0), BAR.h, BAR.r);
+}
+
+function drawBar(ctx, bar, alpha) {
+    const half = v => Math.round(v * 2) / 2;            // one device px at scale 2
+    ctx.save();
+    ctx.translate(BAR.x, BAR.y);
+    ctx.globalAlpha = alpha;
+    pill(ctx, 0, BAR.w);
+    ctx.clip();
+    const track = 'rgba(255,255,255,.22)';
+    if (bar.kind === 'span') {
+        // Three rounded parts with 2 px gaps: track, pill, track.
+        const a = Math.round(bar.a), b = Math.round(bar.b);
+        const part = (from, to, color) => {
+            const w = to - from;
+            if (w < 2)
+                return;
+            ctx.fillStyle = color;
+            ctx.beginPath();
+            if (w >= BAR.h)
+                ctx.roundRect(from, 0, w, BAR.h, BAR.r);
+            else
+                ctx.arc(from + w / 2, BAR.h / 2, w / 2, 0, 2 * Math.PI);
+            ctx.fill();
+        };
+        if (b - a < 2) {
+            part(0, BAR.w, track);
+        } else {
+            part(0, a - BAR.gap, track);
+            part(b + BAR.gap, BAR.w, track);
+            part(a, b, '#fff');
+        }
+    } else if (bar.kind === 'sweep') {
+        const l = half(bar.left), r = l + BAR.pill;
+        ctx.fillStyle = track;
+        ctx.fillRect(0, 0, Math.max(l - BAR.gap, 0), BAR.h);
+        ctx.fillRect(r + BAR.gap, 0, Math.max(BAR.w - r - BAR.gap, 0), BAR.h);
+        ctx.fillStyle = '#fff';
+        pill(ctx, l, BAR.pill);
+        ctx.fill();
+    } else {
+        // 231 frames: an empty track at 0%, then the fill's right edge on whole px from 9 (a dot) to 238.
+        const n = Math.floor(clamp(bar.f, 0, 1) * 230 + 1e-9);
+        const xr = n ? BAR.h + n - 1 : 0;
+        ctx.fillStyle = track;
+        const from = xr ? xr + BAR.gap : 0;
+        // The rest of the track is a pill of its own (Rev 45), and a shrinking dot once it is shorter than it is high.
+        const rest = BAR.w - from;
+        ctx.beginPath();
+        if (rest >= BAR.h)
+            ctx.roundRect(from, 0, rest, BAR.h, BAR.r);
+        else if (rest >= 2)
+            ctx.arc(BAR.w - rest / 2, BAR.h / 2, rest / 2, 0, 2 * Math.PI);
+        ctx.fill();
+        if (xr) {
+            ctx.fillStyle = `rgba(255,255,255,${bar.tone})`;
+            pill(ctx, 0, xr);
+            ctx.fill();
+            if (bar.glint !== undefined) {
+                pill(ctx, 0, xr);
+                ctx.clip();
+                ctx.fillStyle = '#fff';
+                pill(ctx, half(bar.glint), BAR.pill);
+                ctx.fill();
+            }
+        }
+    }
+    ctx.restore();
+}
+
+function drawLogin(ctx, alpha, ui) {
+    // The login screen owns the display now: black, then its wallpaper, then the sign-in parts.
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, W, H);
+    ctx.save();
+    ctx.globalAlpha = clamp(alpha, 0, 1);
+    const g = ctx.createRadialGradient(W * .3, 0, 0, W * .3, 0, W * 1.1);
+    g.addColorStop(0, '#3b2a5e'); g.addColorStop(.45, '#1b1838'); g.addColorStop(1, '#0c0d1a');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+    ctx.globalAlpha = clamp(ui, 0, 1);
+    ctx.fillStyle = 'rgba(255,255,255,.9)';
+    ctx.beginPath(); ctx.arc(W / 2, 330, 48, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,.85)';
+    ctx.beginPath(); ctx.roundRect(W / 2 - 70, 400, 140, 16, 8); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,.18)';
+    ctx.beginPath(); ctx.roundRect(W / 2 - 150, 440, 300, 44, 22); ctx.fill();
+    ctx.restore();
+}
+
+function drawScene(ctx, st) {
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, W, H);
+    if (st.off)
+        return;
+    if (st.wide) {
+        // A wide firmware logo placeholder, 440x120, higher than the fade column reaches.
+        ctx.strokeStyle = '#e8e8e8'; ctx.lineWidth = 7;
+        ctx.beginPath(); ctx.roundRect(W / 2 - 216, 244, 432, 112, 26); ctx.stroke();
+        ctx.fillStyle = '#e8e8e8'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.font = '700 34px system-ui, sans-serif'; ctx.letterSpacing = '6px';
+        ctx.fillText('FIRMWARE LOGO', W / 2, 302);
+        ctx.fillStyle = '#8d8d8d'; ctx.font = '500 15px system-ui, sans-serif'; ctx.letterSpacing = '1px';
+        ctx.fillText('distribution logo', W / 2, 750);
+        ctx.letterSpacing = '0px';
+    } else if (st.logo) {
+        // Placeholder for the firmware's logo (38.2%) and the distribution's watermark (96%).
+        ctx.strokeStyle = '#e8e8e8'; ctx.lineWidth = 7;
+        ctx.beginPath(); ctx.arc(W / 2, 286, 30, 0, Math.PI * 2); ctx.stroke();
+        ctx.fillStyle = '#e8e8e8';
+        ctx.beginPath(); ctx.arc(W / 2, 286, 9, 0, Math.PI * 2); ctx.fill();
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.font = '600 15px system-ui, sans-serif'; ctx.letterSpacing = '3px';
+        ctx.fillText('FIRMWARE LOGO', W / 2, 346);
+        ctx.fillStyle = '#8d8d8d'; ctx.font = '500 15px system-ui, sans-serif'; ctx.letterSpacing = '1px';
+        ctx.fillText('distribution logo', W / 2, 750);
+        ctx.letterSpacing = '0px';
+    }
+    if (st.bar)
+        drawBar(ctx, st.bar, st.barAlpha === undefined ? 1 : st.barAlpha);
+    if (st.black) {
+        // The fade frame is centered on the bar. The option cards assume it covers the logo.
+        const [fw, fh] = st.cover || [2 * W, 2 * H];
+        ctx.fillStyle = `rgba(0,0,0,${clamp(st.black, 0, 1)})`;
+        ctx.fillRect(W / 2 - fw / 2, BAR.y + BAR.h / 2 - fh / 2, fw, fh);
+    }
+    if (st.login !== undefined)
+        drawLogin(ctx, st.login, st.ui);
+}
+
+// Page.
+const SEG_NAMES = {
+    boot: {boot: 'Booting', wait: 'Waiting for the loop to end', end: 'End animation', gap: 'Handoff: login screen loading', login: 'Login screen'},
+    shutdown: {boot: 'Loop', end: 'One-shot animation', gap: 'Last frame held', off: 'Power off'},
+};
+const grid = document.getElementById('grid');
+const cards = OPTIONS.map(opt => {
+    const el = document.createElement('section');
+    el.className = `card${opt.rec ? ' rec' : ''}`;
+    el.innerHTML = `<h2>${opt.id} · ${opt.title}<span class="tag">${opt.tag}</span></h2>
+        <canvas class="screen" role="img" aria-label="Option ${opt.id}: ${opt.title}"></canvas>
+        <div class="loupe"><span>bar 2x</span><canvas aria-hidden="true"></canvas></div>
+        <div class="tl" aria-hidden="true"></div>
+        <div class="status"><span class="now"></span><span class="sum"></span></div>
+        <p class="desc"></p><div class="st"></div>`;
+    grid.append(el);
+    const [screen, loupe] = el.querySelectorAll('canvas');
+    return {opt, el, screen, loupe, tl: el.querySelector('.tl'), now: el.querySelector('.now'), sum: el.querySelector('.sum'),
+        desc: el.querySelector('.desc'), st: el.querySelector('.st'), run: null, head: null};
+});
+
+let sc, total, t0 = performance.now(), paused = false, pausedAt = 0;
+const frozen = params.has('t') || params.has('ar');
+
+function rebuild() {
+    sc = scenario();
+    for (const c of cards)
+        c.run = c.opt[S.mode](sc);
+    total = Math.max(...cards.map(c => c.run.segs.at(-1)[2]));
+    for (const c of cards) {
+        c.tl.innerHTML = c.run.segs.map(([cls, a, b]) =>
+            `<i class="${cls}" style="left:${a / total * 100}%;width:${(b - a) / total * 100}%"></i>`).join('') + '<b></b>';
+        c.head = c.tl.querySelector('b');
+        c.desc.innerHTML = S.mode === 'boot' ? c.opt.text : c.opt.shutText;
+        c.st.textContent = c.opt.st;
+        c.sum.textContent = S.mode === 'boot'
+            ? `Added before login: ${c.run.range.includes('to') ? `${fmt(c.run.added)} this run (${c.run.range})` : c.run.range}`
+            : c.run.note;
+    }
+    document.getElementById('legend').innerHTML = Object.entries(SEG_NAMES[S.mode]).map(([cls, name]) =>
+        `<span><i style="background:var(--${cls})"></i>${name}</span>`).join('');
+    for (const seg of document.querySelectorAll('.seg')) {
+        for (const b of seg.children)
+            b.setAttribute('aria-pressed', String(String(S[seg.dataset.key]) === b.dataset.v));
+    }
+    for (const ctl of document.querySelectorAll('.ctl[data-for]'))
+        ctl.hidden = ctl.dataset.for !== S.mode;
+}
+
+function restart() {
+    S.p = Math.random();
+    rebuild();
+    t0 = performance.now();
+    pausedAt = 0;
+}
+
+function size(canvas) {
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.round(canvas.clientWidth * dpr), h = Math.round(canvas.clientHeight * dpr);
+    if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+    }
+}
+
+function paint(wall) {
+    const w = Math.floor(wall * S.fps + 1e-6) / S.fps;  // Plymouth redraws on a 30 Hz timer
+    for (const c of cards) {
+        const st = c.run.at(Math.min(w, c.run.segs.at(-1)[2] - 1e-4));
+        size(c.screen);
+        let ctx = c.screen.getContext('2d');
+        ctx.setTransform(c.screen.width / W, 0, 0, c.screen.height / H, 0, 0);
+        drawScene(ctx, st);
+        // The loupe shows a 280x40 logical strip around the bar.
+        size(c.loupe);
+        ctx = c.loupe.getContext('2d');
+        const k = c.loupe.width / 280;
+        ctx.setTransform(k, 0, 0, k, -(W / 2 - 140) * k, -(BAR.y + BAR.h / 2 - 20) * k);
+        drawScene(ctx, st);
+        c.head.style.left = `${clamp(wall / total, 0, 1) * 100}%`;
+        if (c.now.textContent !== st.label)
+            c.now.textContent = st.label;
+    }
+}
+
+// The fade size pair: bar full, B's 15-frame ending, then the last frame held.
+const sizeDemos = [['size-fixed', [248, 540]], ['size-fit', [470, 660]]].map(([id, cover]) =>
+    ({canvas: document.getElementById(id), cover}));
+function paintSizes(seconds) {
+    const s = seconds % 3.4;
+    const i = s < .8 ? 0 : Math.min(15, frame(s - .8) + 1);
+    for (const {canvas, cover} of sizeDemos) {
+        size(canvas);
+        const ctx = canvas.getContext('2d');
+        ctx.setTransform(canvas.width / W, 0, 0, canvas.height / H, 0, 0);
+        drawScene(ctx, {wide: true, cover, bar: {kind: 'fill', f: 1, tone: 1}, black: i <= 3 ? 0 : smooth((i - 3) / 12)});
+    }
+}
+
+function tick(now) {
+    let w = paused ? pausedAt : (now - t0) / 1000;
+    if (w > total + .2) {
+        restart();
+        w = 0;
+    }
+    paint(w);
+    paintSizes(frozen ? 2.5 : now / 1000);
+    requestAnimationFrame(tick);
+}
+
+for (const seg of document.querySelectorAll('.seg')) {
+    seg.addEventListener('click', e => {
+        const b = e.target.closest('button');
+        if (!b)
+            return;
+        if (seg.dataset.key === 'fps') {
+            S.fps = Number(b.dataset.v);
+            rebuild();
+            return;
+        }
+        S[seg.dataset.key] = b.dataset.v;
+        restart();
+    });
+}
+document.getElementById('replay').addEventListener('click', restart);
+const pauseBtn = document.getElementById('pause');
+function setPaused(on, at) {
+    if (on)
+        pausedAt = at === undefined ? (performance.now() - t0) / 1000 : at;
+    else
+        t0 = performance.now() - pausedAt * 1000;
+    paused = on;
+    pauseBtn.textContent = on ? 'Play' : 'Pause';
+    pauseBtn.setAttribute('aria-pressed', String(on));
+}
+pauseBtn.addEventListener('click', () => setPaused(!paused));
+
+rebuild();
+if (frozen) {
+    // Still frames for render-html.mjs: ?t=<wall s>, or ?ar=<s after the login screen is ready>.
+    setPaused(true, params.has('ar') ? sc.ready + Number(params.get('ar')) : Number(params.get('t')));
+} else if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    setPaused(true, S.mode === 'boot' ? sc.ready - .5 : 1);
+}
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>

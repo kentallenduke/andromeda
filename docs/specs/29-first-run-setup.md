@@ -1354,3 +1354,94 @@ User, on the setup page: "the icon for glint uses a magnifying glass instead of 
 - Nothing else on the page changes (no pill, same text, same art).
 - Test (`tools/setup-test.js`): the Glint page's icon is a `Gio.FileIcon` of `icons/magic-pointer-symbolic.svg` and the
   file exists; Swoop Share's icon is still the themed `send-to-symbolic`. Probe: `setupFirstRun` at 1.667 and 2.
+
+## Rev 16: Swoop Share visibility at the end of setup (2026-12-08)
+
+User, after a first install of 1.0 Beta 8.0.5 on the laptop: "the installer worked fine, but at the very end it froze
+for a while and ended here", on a Done page with the row `Swoop Share visibility wasn't set`.
+
+What happened (journal of 2026-12-08, checked in the code):
+- `_setQuickShareVisibility` runs after the `andromeda` step completes, so the meter sat full at `n of n`
+  `Turning on Andromeda` and its timeline was stopped. The service's first start (`andromeda-connectd` was activated
+  at 13:13:17, Done showed at about 13:13:59) went through `StartServiceByName`, `EnableFeature('quick-share')` and the
+  `Visibility` property set, each with a 15 s D-Bus timeout and no overall limit. That wait is the "freeze".
+- One of those calls failed, and `lib/quickShareService.js` `_queue` swallowed the error (bare `catch`), so the
+  journal has nothing. The cause is unknown.
+- The choice was saved as `quickShareVisibilityPending` and applied at the next login (`_resumeSetupQuickShareVisibility`):
+  after the restart the service reports `Visibility: 'everyone'` and the pending entry is gone. So the row was
+  wrong: the setting was only late.
+
+### Progress: a visible step
+- When setup will apply visibility (`choices.quickShare`, not a dry run; first install and rerun alike), the step list
+  ends with `{name: 'visibility', text: 'Setting Swoop Share visibility', weight: 1000}` after `andromeda` (first
+  install) or after the helper steps (rerun). `n of N` counts it from the start.
+- `_setQuickShareVisibility` starts and completes that step like the others, so the meter keeps moving while it waits.
+  When the start failed (`result.startFailed`) the step never starts; Done shows `Andromeda couldn't turn on` as today.
+- A rerun with no helper steps now shows the meter with this one step, instead of the bare Applying page.
+- Review 1: the step's fill uses a 7000 ms time constant (`pace: 7000`; other steps keep `weight` as theirs), so it
+  keeps moving through the 20 s limit. Attach failures (proxy creation, `GetManagedObjects`) are logged like `_queue`
+  errors, and closing Done cancels an in-flight retry before starting a new one with the latest choice.
+
+### A time limit
+- The setup wait for visibility (`featureReady('quick-share')` plus the service calls) is limited to 20 s, measured
+  from the step's start. It uses its own `Gio.Cancellable`, cancelled at the limit and whenever the operation's
+  cancellable is cancelled. At the limit setup moves on to the next page. The service's queued work may still finish
+  later; because its cancellable is cancelled it skips the property set (`setVisibility` already checks), and the
+  retry below applies the choice.
+- No change to the 15 s per-call D-Bus timeouts in `lib/quickShareService.js`.
+
+### The choice is kept and retried
+- `_writeChoices` saves `quickShareVisibilityPending` on a rerun too: `choices.quickShare && !this.dryRun ?
+  choices.quickShareVisibility : undefined` for both, so a rerun's new choice also survives a failure. (Before, a rerun
+  kept the old pending value.)
+- `extension.js` `finishSetup(gate)`: after the gate is cleared, when the runtime is enabled, call
+  `_resumeSetupQuickShareVisibility()`. That retries as soon as Done closes (it returns at once when nothing is
+  pending). It already runs at every enable and session-mode change, so a failure there is retried at the next
+  unlock or login.
+- Accepted: a visibility the user changes from the Quick Share tile while a pending value is still saved can be
+  overwritten by the next retry. The window is short (Done closing, or the next unlock or login).
+
+### Done page rows
+- Success: no row (unchanged).
+- Failure or time limit, with the pending choice still saved in `setup-choices`:
+  - First install: no row. The Done page already asks for a restart, and the retry applies the choice by the next
+    login at the latest.
+  - Rerun: row `Swoop Share visibility isn't set yet`, detail `Andromeda will set it the next time you sign in.`
+    No `Try again` (as today for this row).
+- Failure with no pending choice saved (it could not be written or was cleared by something else): the current row
+  `Swoop Share visibility wasn't set`.
+
+### Logging
+- `lib/quickShareService.js` `_queue`: in the `catch`, when the service is still enabled and the context is current,
+  and the error is not a `Gio.IOErrorEnum.CANCELLED`, `logError(error, 'Andromeda Quick Share')` before setting
+  `_error`. The stack then shows which call failed. Nothing is logged after `disable()` or for a stale context.
+- `setup/setupGate.js`: when the visibility step fails or hits the limit, `console.warn` one line:
+  `Andromeda setup: Swoop Share visibility timed out after 20 s` or `Andromeda setup: Swoop Share visibility wasn't
+  set` (the service's own log line has the cause). Errors thrown by `setSetupQuickShareVisibility` are still logged
+  with `logError` as today.
+
+### Testing
+- `tools/setup-test.js` (extend the visibility block around the `"Swoop Share visibility wasn't set"` assertions):
+  - The step list has `Setting Swoop Share visibility` last when Quick Share is chosen, on a first install and on a
+    rerun; it is absent when Quick Share is off and in a dry run.
+  - While `setSetupQuickShareVisibility` is pending the Applying page shows that step's label and `n of N`.
+  - A visibility promise that never settles: after the 20 s limit (drive the gate's delay helper; no real 20 s wait),
+    Done shows, the cancellable passed to `setSetupQuickShareVisibility` is cancelled, and the pending value is still
+    in `setup-choices`; no row on a first install, the `isn't set yet` row with its detail on a rerun.
+  - `false` and a thrown error: same rows as the time limit.
+  - A failure when `setup-choices` has no pending value: the `wasn't set` row.
+  - A rerun saves the new `quickShareVisibilityPending`; Quick Share off on a rerun saves none.
+  - The existing opted-out case still never calls `setSetupQuickShareVisibility`.
+- `tools/quick-share-test.js`: a queued action that throws logs once through `logError` (stub it) with
+  `Andromeda Quick Share`; a `CANCELLED` error and an error after `disable()` log nothing.
+- If `extension.js` has a host test for `finishSetup`, add the resume call there; otherwise cover it in the probe.
+- Probe: `tools/probe/select.sh <base> --run`. `PROBE_MODE=setup` runs dry, so the new step must not appear there;
+  update any fixed step count in `tools/probe/probe-ext/` that a non-dry path checks.
+
+### Rev 16b: failures log as warnings (2026-12-08)
+The two `logError` calls above (attach `catch` and `_queue` `catch`) printed as `GNOME Shell-CRITICAL`. In a probe
+under load a `GetManagedObjects` call hit its 15 s D-Bus timeout at startup (the phone service timed out 0.2 s later),
+and the probe's CRITICAL gate failed the run. Both now call `warnFailure(error)`, which prints
+`console.warn('Andromeda Quick Share: <message>\n<stack>')`: the cause and the failing call still reach the journal,
+at warning level. The conditions are unchanged (nothing for `CANCELLED`, after `disable()` or for a stale context).
+`tools/quick-share-test.js` stubs `console` instead of `logError`.

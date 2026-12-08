@@ -13,6 +13,7 @@ import {Switch} from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {isLightShell, connectShellStyle, disconnectShellStyle} from '../lib/shellStyle.js';
 import {CLOCK_FACES, clockFace, allWidgets} from '../lib/desktopWidgets.js';
+import {focusAvailability} from '../lib/focusAvailability.js';
 import {parseManifest, parseLayout, installLabel} from '../lib/widgets/declarativeModel.js';
 import {DeclarativeWidget} from '../lib/widgets/declarative.js';
 import {thirdPartyWidgets} from '../lib/widgets/thirdParty.js';
@@ -450,7 +451,12 @@ class WidgetPicker extends WidgetSurface {
             if (this._alive && !this._closing && available !== this._availableKinds)
                 this._queueRefresh();
         }, this);
+        focusAvailability.connectObject('changed', (_source, extension) => {
+            if (extension === feature._extension && this._alive && !this._closing)
+                this._queueRefresh();
+        }, this);
         this.connect('destroy', () => {
+            focusAvailability.disconnectObject(this);
             this._cancelRefresh();
             this._definitions = null;
             this._refreshKey = null;

@@ -429,6 +429,7 @@
     },
     "widgets": {
       "globs": ["features/widgetPicker.js", "features/desktop.js", "lib/gridSlots.js", "lib/deskIcon.js", "lib/widgets/dashboard.js", "lib/widgets/imageLoader.js",
+        "lib/widgets/focus.js", "lib/widgets/focusData.js", "tools/focus-widget-test.js",
         "tools/probe/widgetsLocal.js", "tools/probe/widgetsMore.js"],
       "css": ["andromeda-widget"],
       "steps": ["widgets"],
@@ -818,7 +819,9 @@
         "dictationDropIn": 7, "dictationDropInClick": 7, "dictationDropInOutside": 4}
     },
     "focus": {
-      "globs": ["features/focus.js", "features/focus/panel.js", "tools/probe/focus.js"],
+      "globs": ["features/focus.js", "features/focus/panel.js", "lib/focusDial.js", "lib/focusProgress.js", "lib/focusModel.js", "lib/focusAvailability.js",
+        "icons/andromeda-pomodoro-symbolic.svg", "tools/probe/focus.js", "tools/probe/focusWidget.js",
+        "lib/widgets/focus.js", "lib/widgets/focusData.js"],
       "css": ["andromeda-focus"],
       "steps": ["focus"],
       "modes": [],

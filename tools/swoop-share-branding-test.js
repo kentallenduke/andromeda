@@ -38,7 +38,8 @@ const allowedLines = {
         'return; // No hostnamed: keep the Quick Share icon.',
     ],
     'lib/quickShareSounds.js': ['console.warn(`andromeda: unable to play Quick Share sound: ${error.message}`);'],
-    // Setup and resume log this exception. The Done screen uses separate copy.
+    // Service and setup diagnostics use separate copy from the UI.
+    'lib/quickShareService.js': ["console.warn(`Andromeda Quick Share: ${error.message}\\n${error.stack ?? ''}`);"],
     'extension.js': ["throw new Error('Could not clear pending Quick Share visibility');"],
     // Filename of a retired Nautilus script, used to remove old copies.
     'lib/toteScripts.js': ["['Share with Quick Share', 'nautilus-quick-share.sh'],"],

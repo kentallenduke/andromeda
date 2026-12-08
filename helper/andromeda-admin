@@ -11,6 +11,7 @@ import fnmatch
 import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import pwd
@@ -20,6 +21,7 @@ import secrets
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
@@ -27,6 +29,7 @@ import tempfile
 from types import SimpleNamespace
 from urllib.parse import unquote_to_bytes, urlsplit
 from xml.parsers import expat
+import zlib
 
 HELPER = Path(__file__).resolve()
 sys.dont_write_bytecode = True
@@ -77,12 +80,40 @@ MAX_CURSOR_BYTES = 64 * 1024 * 1024
 MAX_CURSOR_MEMBERS = 2000
 PLYMOUTH_THEMES = Path('/usr/share/plymouth/themes')
 PLYMOUTH_PREVIOUS = Path('/var/lib/andromeda/plymouth-previous-theme')
+PLYMOUTH_SHUTDOWN = Path('/usr/share/andromeda/plymouth-shutdown')
+PLYMOUTH_TMPFILES = Path('/etc/tmpfiles.d/andromeda-plymouth.conf')
+PLYMOUTH_RUN = Path('/run/plymouth/themes/andromeda')
+PLYMOUTH_UNITS = Path('/etc/systemd/system')
+PLYMOUTH_TMPFILES_CONTENTS = b'''# Written by Andromeda's boot animation.
+C /run/plymouth/themes/andromeda - - - - /usr/share/andromeda/plymouth-shutdown
+'''
+PLYMOUTH_UPDATE_UNIT = 'andromeda-update-done.service'
+PLYMOUTH_UPDATE_CONTENTS = b'''# Written by Andromeda's boot animation.
+[Unit]
+Description=End a boot-time Plymouth screen so the restart or shutdown screen can show
+DefaultDependencies=no
+After=plymouth-start.service dnf5-offline-transaction.service dnf-system-upgrade.service packagekit-offline-update.service
+Before=plymouth-reboot.service plymouth-kexec.service plymouth-poweroff.service plymouth-halt.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=5
+ExecStart=-/usr/bin/plymouth quit --retain-splash
+ExecStart=-/usr/bin/plymouth --wait
+
+[Install]
+WantedBy=reboot.target kexec.target poweroff.target halt.target
+'''
 PLYMOUTH_PLUGINS = [Path('/usr/lib64/plymouth'), Path('/usr/lib/plymouth')]
 PLYMOUTH_FILES = ['andromeda.plymouth',
-                  *(f'throbber-{i:04d}.png' for i in range(1, 61)),
+                  *(f'progress-{i:04d}.png' for i in range(1, 232)),
                   *(f'startup-animation-{i:04d}.png' for i in range(1, 16))]
+PLYMOUTH_LOOP_FILES = ['andromeda.plymouth', *(f'throbber-{i:04d}.png' for i in range(1, 61))]
 PLYMOUTH_SPINNER = ['watermark.png', 'bullet.png', 'entry.png', 'lock.png',
                     'keyboard.png', 'keymap-render.png', 'capslock.png', 'animation-*']
+PLYMOUTH_BAR_WIDTH = 238
+PLYMOUTH_BAR_HEIGHT = 9
+PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
 COPY_MARKER = '.andromeda-admin-copy'
 BUNDLE_MARKER = '.andromeda-helper-installed'
 BROWSER_MARKER = '.andromeda-stash'
@@ -2110,37 +2141,425 @@ def theme_name(value):
     return value
 
 
-def plymouth_files(source, themes):
-    # Read all required files before touching the system. Directory-relative,
-    # no-follow opens also reject links swapped in after the initial check.
-    contents = {}
-    sources = ((source / 'plymouth', PLYMOUTH_FILES, True),
-               (themes / 'spinner', PLYMOUTH_SPINNER, False))
-    for directory, patterns, required in sources:
-        descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            names = patterns if required else [name for name in sorted(os.listdir(descriptor))
-                                               if any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)]
-            for name in names:
-                if not required and not stat.S_ISREG(os.stat(name, dir_fd=descriptor, follow_symlinks=False).st_mode):
-                    continue
-                try:
-                    with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                                           dir_fd=descriptor), 'rb') as file:
-                        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
-                            raise ValueError('not a regular file')
-                        contents[name] = file.read()
-                except (OSError, ValueError) as error:
-                    raise ValueError(f'Plymouth file {directory / name} must exist and be a regular file (no symlinks)') from error
-        finally:
-            os.close(descriptor)
+def read_plymouth_file(directory, path):
+    try:
+        with open_regular_at(directory, path.name) as (file, _):
+            return file.read()
+    except (OSError, ValueError) as error:
+        raise ValueError(f'Plymouth file {path} must exist and be a regular file (no symlinks)') from error
+
+
+def validate_plymouth_descriptor(descriptor, image_dir):
     # Plymouth's root-run tools use these keys to locate a plugin and assets.
-    descriptor = contents['andromeda.plymouth']
-    for key, expected in ((b'ModuleName', b'two-step'),
-                          (b'ImageDir', b'/usr/share/plymouth/themes/andromeda')):
+    for key, expected in ((b'ModuleName', b'two-step'), (b'ImageDir', image_dir)):
         if re.findall(rb'(?m)^.*' + key + rb'[ \t]*=.*$', descriptor) != [key + b'=' + expected]:
             raise ValueError(f'Invalid {key.decode()} in the Andromeda Plymouth theme')
+
+
+def plymouth_files(source, themes):
+    # Read all required files before touching the system.
+    theme = source / 'plymouth'
+    with open_directory(theme) as directory:
+        contents = {name: read_plymouth_file(directory, theme / name) for name in PLYMOUTH_FILES}
+    spinner = themes / 'spinner'
+    with open_directory(spinner) as directory:
+        for name in ('lock.png', 'entry.png', 'bullet.png'):
+            contents[name] = read_plymouth_file(directory, spinner / name)
+        for name in sorted(os.listdir(directory)):
+            if name not in contents and any(fnmatch.fnmatchcase(name, pattern) for pattern in PLYMOUTH_SPINNER) and \
+                    stat.S_ISREG(os.lstat(name, dir_fd=directory).st_mode):
+                contents[name] = read_plymouth_file(directory, spinner / name)
+    validate_plymouth_descriptor(contents['andromeda.plymouth'], b'/usr/share/plymouth/themes/andromeda')
     return contents
+
+
+def plymouth_loop_files(source, main_theme):
+    loop = source / 'plymouth/loop'
+    with open_directory_path(loop) as directory:
+        for name in sorted(set(os.listdir(directory)) - set(PLYMOUTH_LOOP_FILES)):
+            if re.fullmatch(r'throbber-[0-9]+\.png', name):
+                raise ValueError(f'Unexpected Plymouth loop frame: {loop / name}')
+        contents = {name: read_plymouth_file(directory, loop / name) for name in PLYMOUTH_LOOP_FILES}
+    validate_plymouth_descriptor(contents['andromeda.plymouth'], b'/run/plymouth/themes/andromeda')
+    # Reuse the regular files already selected from spinner for the main theme.
+    contents.update((name, data) for name, data in main_theme.items() if name not in PLYMOUTH_FILES)
+    return contents
+
+
+def plymouth_logo_rectangle(logo, sw, sh, scale, panel):
+    w, h, xoffset, yoffset = logo
+    # Plymouth's signed integer divisions truncate toward zero.
+    if panel is not None:
+        pw, ph, panel_scale = panel
+        lw, lh = math.ceil(w / panel_scale), math.ceil(h / panel_scale)
+        if math.trunc((pw - w) / 2) == xoffset:
+            x = xoffset // panel_scale + math.trunc((sw - pw // panel_scale) / 2)
+            y = yoffset // panel_scale + math.trunc((sh - ph // panel_scale) * 382 / 1000)
+            return x, y, lw, lh
+    else:
+        lw, lh = w, h
+        if (scale == 1 and math.trunc((sw - w) / 2) == xoffset and
+                math.trunc((sh - h) / 2) == yoffset):
+            return xoffset, yoffset, lw, lh
+    return math.trunc((sw - lw) / 2), sh * 382 // 1000 - lh // 2, lw, lh
+
+
+def plymouth_canvas(logo, outputs, watermark):
+    if not outputs:
+        return None
+    outputs = sorted(outputs, key=lambda output: output[0])
+    built_in = []
+    panels_by_card = {}
+    built_in_panels_by_card = {}
+    for output in outputs:
+        name, card, (pw, ph), scales = output
+        if name.startswith(('eDP-', 'LVDS-', 'DSI-')):
+            # Plymouth rotates sideways panels according to orientation data absent from sysfs.
+            if ph > pw:
+                return None
+            built_in.append(output)
+            panels = built_in_panels_by_card.setdefault(card, [])
+        else:
+            panels = panels_by_card.setdefault(card, [None])
+        panels.extend((pw, ph, scale) for scale in scales)
+    panels_by_card.update(built_in_panels_by_card)
+    # Track half-widths in half pixels and half-heights in hundredths to keep rounding exact.
+    half_width = PLYMOUTH_BAR_WIDTH
+    half_height = PLYMOUTH_BAR_HEIGHT * 50
+    for _, card, (w, h), scales in outputs:
+        for scale in scales:
+            sw, sh = w // scale, h // scale
+            if watermark is not None:
+                ww, wh = watermark
+                half_width = max(half_width, ww)
+                half_height = max(half_height, 26 * sh + 4 * wh)
+            for panel in panels_by_card[card]:
+                x, y, lw, lh = plymouth_logo_rectangle(logo, sw, sh, scale, panel)
+                if x >= 0 and y >= 0:
+                    half_width = max(half_width, sw - 2 * x, 2 * (x + lw) - sw)
+                    half_height = max(half_height, 70 * sh - 100 * y, 100 * (y + lh) - 70 * sh)
+    width = max(248, 2 * ((half_width + 1) // 2) + 8)
+    height = 2 * ((half_height + 99) // 100) + 8
+    if width > 4096 or height > 4096:
+        return None
+    _, _, (w, h), scales = (built_in or outputs)[0]
+    scale = min(scales)
+    sw, sh = w // scale, h // scale
+    # Mirror Plymouth's double arithmetic before truncating each position.
+    ox = math.trunc(.5 * sw - 119) - math.trunc(.5 * sw - width / 2)
+    oy = math.trunc(.7 * sh - 4.5) - math.trunc(.7 * sh - height / 2)
+    return width, height, ox, oy
+
+
+@contextmanager
+def open_plymouth_drm_directory(sysfs, root, path):
+    # DRM class entries and the card's device are sysfs links. Resolve them
+    # with directory descriptors so no component can redirect a read outside sysfs.
+    with ExitStack() as stack:
+        parents = [root]
+        pending = deque(path.parts)
+        links = 0
+        while pending:
+            part = pending.popleft()
+            if part == '..':
+                if len(parents) == 1:
+                    raise ValueError(f'DRM path leaves sysfs: {path}')
+                parents.pop()
+                continue
+            parent = parents[-1]
+            try:
+                directory = stack.enter_context(open_directory(part, parent))
+            except NotADirectoryError:
+                links += 1
+                if links > 40:
+                    raise ValueError(f'Too many symlinks in DRM path: {path}')
+                target = Path(os.readlink(part, dir_fd=parent))
+                if target.is_absolute():
+                    target = target.relative_to(sysfs)
+                    parents = [root]
+                pending.extendleft(reversed(target.parts))
+            else:
+                parents.append(directory)
+        yield parents[-1]
+
+
+def read_plymouth_input(directory, name, limit=4096):
+    with open_regular_at(directory, name) as (file, _):
+        return os.read(file.fileno(), limit)
+
+
+def plymouth_number(value, name, minimum, maximum):
+    if re.fullmatch(rb'[0-9]+', value):
+        number = int(value)
+        if minimum <= number <= maximum:
+            return number
+    raise ValueError(f'Invalid {name}')
+
+
+def read_plymouth_logo(sysfs):
+    try:
+        with open_directory_path(sysfs / 'firmware/acpi/bgrt') as bgrt:
+            status = plymouth_number(read_plymouth_input(bgrt, 'status').strip(), 'BGRT status', 0, 255)
+            if status & 6:
+                return None
+            bmp = read_plymouth_input(bgrt, 'image', 64)
+            xoffset = plymouth_number(read_plymouth_input(bgrt, 'xoffset').strip(), 'BGRT xoffset', 0, 16384)
+            yoffset = plymouth_number(read_plymouth_input(bgrt, 'yoffset').strip(), 'BGRT yoffset', 0, 16384)
+    except FileNotFoundError:
+        return None
+    if len(bmp) < 54 or bmp[:2] != b'BM':
+        raise ValueError('Invalid BGRT BMP header')
+    header_size, w, h = struct.unpack_from('<Iii', bmp, 14)
+    if header_size < 40 or not (1 <= w <= 8192 and 1 <= abs(h) <= 8192):
+        raise ValueError('Invalid BGRT BMP dimensions or header size')
+    return w, abs(h), xoffset, yoffset
+
+
+def read_plymouth_text(path):
+    try:
+        with open_directory_path(path.parent) as directory:
+            data = read_plymouth_input(directory, path.name)
+    except FileNotFoundError:
+        return b''
+    if len(data) == 4096:
+        raise ValueError(f'Plymouth input is too long: {path}')
+    return data
+
+
+def read_plymouth_forced_scale(sysfs, test_mode):
+    cmdline = read_plymouth_text(sysfs / 'cmdline' if test_mode else Path('/proc/cmdline'))
+    for option in cmdline.split():
+        if option.startswith(b'plymouth.force-scale='):
+            return plymouth_number(option.split(b'=', 1)[1], 'Plymouth scale', 1, 16384)
+    # plymouthd reads its configuration first, then the distribution's defaults.
+    for name, path in (('plymouthd.conf', '/etc/plymouth/plymouthd.conf'),
+                       ('plymouthd.defaults', '/usr/share/plymouth/plymouthd.defaults')):
+        group = b''
+        scale = None
+        for line in read_plymouth_text(sysfs / name if test_mode else Path(path)).splitlines():
+            line = line.strip()
+            if line.startswith(b'[') and line.endswith(b']'):
+                group = line[1:-1]
+            elif group == b'Daemon':
+                key, _, value = line.partition(b'=')
+                if key.rstrip() == b'DeviceScale':
+                    scale = plymouth_number(value.strip(), 'Plymouth scale', 1, 16384)
+        if scale is not None:
+            return scale
+    return None
+
+
+def plymouth_edid_scale(w, h, mm_w, mm_h):
+    if not mm_w or not mm_h or (mm_w, mm_h) in ((160, 90), (160, 100), (16, 9), (16, 10)):
+        return 1
+    diagonal = math.hypot(mm_w, mm_h) / 25.4
+    target = 110 if diagonal >= 20 else 135
+    return 2 if math.hypot(w, h) / diagonal / target > 1.625 else 1
+
+
+def read_plymouth_output_scales(sysfs, root, connector, card, mode, forced_scale):
+    if forced_scale is not None:
+        return {forced_scale}
+    driver = ''
+    with suppress(FileNotFoundError):
+        with open_plymouth_drm_directory(sysfs, root, Path('class/drm') / card / 'device') as device:
+            driver = Path(os.readlink('driver', dir_fd=device)).name
+    w, h = mode
+    if driver == 'simple-framebuffer':
+        return {2 if (2 * w == 3 * h and w >= 1800 and h >= 1200) or (w >= 2880 and h >= 1620) else 1}
+    try:
+        edid = read_plymouth_input(connector, 'edid')
+    except FileNotFoundError:
+        edid = b''
+    if len(edid) < 128:
+        return {1, 2}
+    sizes = [(edid[21] * 10, edid[22] * 10)]
+    timing = edid[54:72]
+    if timing[:2] != b'\0\0':
+        sizes.append((timing[12] | (timing[14] >> 4) << 8, timing[13] | (timing[14] & 15) << 8))
+    return {plymouth_edid_scale(w, h, *size) for size in sizes}
+
+
+def read_plymouth_outputs(sysfs, test_mode):
+    with ExitStack() as stack:
+        try:
+            root = stack.enter_context(open_directory_path(sysfs))
+            drm_class = stack.enter_context(open_directory('class', root))
+            drm = stack.enter_context(open_directory('drm', drm_class))
+        except FileNotFoundError:
+            return []
+        outputs = []
+        forced_scale = read_plymouth_forced_scale(sysfs, test_mode)
+        for name in sorted(os.listdir(drm)):
+            if not re.fullmatch(r'card[0-9]+-.+', name):
+                continue
+            card, connector_name = name.split('-', 1)
+            with open_plymouth_drm_directory(sysfs, root, Path('class/drm') / name) as connector:
+                if read_plymouth_input(connector, 'status').strip() != b'connected':
+                    continue
+                try:
+                    first_mode = read_plymouth_input(connector, 'modes').partition(b'\n')[0].strip()
+                except FileNotFoundError:
+                    continue
+                if not first_mode:
+                    continue
+                w, _, h = first_mode.partition(b'x')
+                mode = (plymouth_number(w, 'DRM mode width', 1, 16384),
+                        plymouth_number(h.removesuffix(b'i'), 'DRM mode height', 1, 16384))
+                scales = read_plymouth_output_scales(sysfs, root, connector, card, mode, forced_scale)
+                outputs.append((connector_name, card, mode, scales))
+    return outputs
+
+
+def png_header(data):
+    if len(data) < 33 or data[:8] != PNG_SIGNATURE or data[8:16] != b'\0\0\0\rIHDR':
+        raise ValueError('Invalid PNG signature or header')
+    if zlib.crc32(data[12:29]) != struct.unpack_from('>I', data, 29)[0]:
+        raise ValueError('Invalid PNG header checksum')
+    header = struct.unpack_from('>IIBBBBB', data, 16)
+    if not all(1 <= side <= 0x7fffffff for side in header[:2]):
+        raise ValueError('Invalid PNG dimensions')
+    return header
+
+
+def read_plymouth_facts(sysfs, test_mode, contents):
+    logo = read_plymouth_logo(sysfs)
+    if logo is None:
+        return None
+    outputs = read_plymouth_outputs(sysfs, test_mode)
+    if not outputs:
+        return None
+    watermark = png_header(contents['watermark.png'])[:2] if 'watermark.png' in contents else None
+    return logo, outputs, watermark
+
+
+def png_unfilter(kind, row, previous, zeroes):
+    if kind == 0:
+        return row
+    if kind in (2, 4) and row == zeroes:
+        return previous
+    if kind == 2:
+        return bytes((a + b) & 255 for a, b in zip(row, previous))
+    row = bytearray(row)
+    if kind == 1:
+        for i in range(4, len(row)):
+            row[i] = (row[i] + row[i - 4]) & 255
+    elif kind == 3:
+        for i, above in enumerate(previous):
+            left = row[i - 4] if i >= 4 else 0
+            row[i] = (row[i] + (left + above) // 2) & 255
+    elif kind == 4:
+        for i, above in enumerate(previous):
+            left = row[i - 4] if i >= 4 else 0
+            upper_left = previous[i - 4] if i >= 4 else 0
+            pa, pb, pc = abs(above - upper_left), abs(left - upper_left), abs(left + above - 2 * upper_left)
+            predictor = left if pa <= pb and pa <= pc else above if pb <= pc else upper_left
+            row[i] = (row[i] + predictor) & 255
+    else:
+        raise ValueError('Invalid PNG row filter')
+    return bytes(row)
+
+
+def read_rgba_png(data):
+    width, height, *format_fields = png_header(data)
+    if format_fields != [8, 6, 0, 0, 0] or max(width, height) > 4096:
+        raise ValueError('Unsupported Plymouth frame PNG format')
+    view = memoryview(data)
+    offset = 33
+    compressed = []
+    idat_ended = False
+    palette_seen = False
+    while offset + 12 <= len(data):
+        size, kind = struct.unpack_from('>I4s', data, offset)
+        end = offset + 8 + size
+        if end + 4 > len(data) or zlib.crc32(view[offset + 4:end]) != struct.unpack_from('>I', data, end)[0]:
+            raise ValueError('Invalid PNG chunk length or checksum')
+        if kind == b'IDAT' and not idat_ended:
+            compressed.append(view[offset + 8:end])
+        elif kind == b'IEND' and size == 0 and end + 4 == len(data):
+            break
+        elif kind == b'PLTE' and not palette_seen and not compressed and 0 < size <= 768 and size % 3 == 0:
+            palette_seen = True
+        elif not kind[0] & 32:
+            raise ValueError(f'Unexpected PNG chunk: {kind!r}')
+        elif compressed:
+            idat_ended = True
+        offset = end + 4
+    else:
+        raise ValueError('Missing PNG end chunk')
+    if not compressed:
+        raise ValueError('Missing PNG image data')
+    stride = 4 * width + 1
+    size = stride * height
+    decoder = zlib.decompressobj()
+    pixels = decoder.decompress(b''.join(compressed), size + 1)
+    if len(pixels) != size or not decoder.eof or decoder.unused_data:
+        raise ValueError('Invalid PNG image data length')
+    rows = []
+    previous = zeroes = bytes(stride - 1)
+    for pos in range(0, size, stride):
+        previous = png_unfilter(pixels[pos], pixels[pos + 1:pos + stride], previous, zeroes)
+        rows.append(previous)
+    return rows
+
+
+def png_chunk(kind, data):
+    return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(data, zlib.crc32(kind)))
+
+
+def write_rgba_png(width, height, scanlines):
+    return b''.join((PNG_SIGNATURE, png_chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 6, 0, 0, 0)),
+                     png_chunk(b'IDAT', zlib.compress(scanlines, level=1)), png_chunk(b'IEND', b'')))
+
+
+def fit_plymouth_frame(data, canvas):
+    rows = read_rgba_png(data)
+    left, top = 5 * 4, 265
+    right, bottom = left + PLYMOUTH_BAR_WIDTH * 4, top + PLYMOUTH_BAR_HEIGHT
+    if len(rows) < bottom or len(rows[0]) < right:
+        raise ValueError('Plymouth frame is too small for its bar')
+    fill = rows[0][:4]
+    fill_row = fill * (len(rows[0]) // 4)
+    bar = []
+    for y, row in enumerate(rows):
+        if top <= y < bottom:
+            if row[:left] == fill_row[:left] and row[right:] == fill_row[right:]:
+                bar.append(row[left:right])
+                continue
+        elif row == fill_row:
+            continue
+        raise ValueError('Plymouth frame has content outside its bar')
+    width, height, ox, oy = canvas
+    fill_row = b'\0' + fill * width
+    prefix = b'\0' + fill * ox
+    suffix = fill * (width - ox - PLYMOUTH_BAR_WIDTH)
+    scanlines = b''.join((fill_row * oy, b''.join(prefix + row + suffix for row in bar),
+                          fill_row * (height - oy - PLYMOUTH_BAR_HEIGHT)))
+    return write_rgba_png(width, height, scanlines)
+
+
+def fit_plymouth_frames(contents, facts):
+    canvas = plymouth_canvas(*facts) if facts is not None else None
+    if canvas is None:
+        return contents.copy()
+    fitted = contents.copy()
+    for name, data in contents.items():
+        if name.startswith('startup-animation-') and name.endswith('.png'):
+            try:
+                fitted[name] = fit_plymouth_frame(data, canvas)
+            except (ValueError, zlib.error) as error:
+                raise ValueError(f'{name}: {error}') from error
+    return fitted
+
+
+def fitted_plymouth_files(source, themes, sysfs, test_mode):
+    contents = plymouth_files(source, themes)
+    try:
+        return fit_plymouth_frames(contents, read_plymouth_facts(sysfs, test_mode, contents))
+    except Exception as error:
+        with suppress(OSError, UnicodeError):
+            greeter_warning('Warning: Plymouth frame fitting', str(error) or type(error).__name__)
+        return contents
 
 
 def restore_plymouth_theme(previous):
@@ -2152,11 +2571,266 @@ def restore_plymouth_theme(previous):
         print(f'Cannot restore Plymouth default: {error}', file=sys.stderr)
 
 
-def plymouth_enable(source, themes, previous, test_mode):
+def plymouth_update_paths(destination, test_mode):
+    if not test_mode:
+        return SimpleNamespace(shutdown=PLYMOUTH_SHUTDOWN, tmpfiles=PLYMOUTH_TMPFILES,
+                               units=PLYMOUTH_UNITS, run=PLYMOUTH_RUN)
+    sibling = destination.with_name
+    return SimpleNamespace(shutdown=sibling(f'{destination.name}-plymouth-shutdown'),
+                           tmpfiles=sibling(f'{destination.name}-plymouth-tmpfiles') / PLYMOUTH_TMPFILES.name,
+                           units=sibling(f'{destination.name}-plymouth-units'),
+                           run=sibling(f'{destination.name}-plymouth-run') / PLYMOUTH_RUN.name)
+
+
+@contextmanager
+def plymouth_operation_lock(paths, test_mode):
+    # The tmpfiles directory can be created or absent. Its parent survives purge.
+    with open_directory_path(paths.tmpfiles.parent.parent, trusted=True, test_mode=test_mode) as directory:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        yield
+
+
+def plymouth_update_files(paths):
+    entries = {paths.tmpfiles: PLYMOUTH_TMPFILES_CONTENTS, paths.units / PLYMOUTH_UPDATE_UNIT: PLYMOUTH_UPDATE_CONTENTS}
+    for target in ('reboot', 'kexec', 'poweroff', 'halt'):
+        entries[paths.units / f'{target}.target.wants' / PLYMOUTH_UPDATE_UNIT] = f'../{PLYMOUTH_UPDATE_UNIT}'
+    return entries
+
+
+def plymouth_update_file_matches(directory, path, contents, test_mode):
+    info = os.lstat(path.name, dir_fd=directory)
+    owned = test_mode or (info.st_uid, info.st_gid) == (0, 0)
+    if isinstance(contents, str):
+        if not stat.S_ISLNK(info.st_mode) or os.readlink(path.name, dir_fd=directory) != contents:
+            raise ValueError(f'Expected a symlink to {contents} at {path}')
+        return owned
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f'Expected a regular file at {path}')
+    with open_regular_at(directory, path.name) as (file, _):
+        return owned and stat.S_IMODE(info.st_mode) == 0o644 and file.read(len(contents) + 1) == contents
+
+
+def plymouth_update_matches(paths, variant, test_mode):
+    try:
+        with open_directory_path(paths.shutdown, trusted=True, test_mode=test_mode) as directory:
+            if set(os.listdir(directory)) != variant.keys():
+                return False
+            if not all(plymouth_update_file_matches(directory, paths.shutdown / name, data, test_mode)
+                       for name, data in variant.items()):
+                return False
+        for path, contents in plymouth_update_files(paths).items():
+            with open_directory_path(path.parent, trusted=True, test_mode=test_mode) as directory:
+                if not plymouth_update_file_matches(directory, path, contents, test_mode):
+                    return False
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def ensure_plymouth_update_directory(path, test_mode, directories, rollback):
+    try:
+        return directories.enter_context(open_directory_path(path, trusted=True, test_mode=test_mode))
+    except FileNotFoundError:
+        parent = directories.enter_context(open_directory_path(path.parent, trusted=True, test_mode=test_mode))
+    try:
+        os.mkdir(path.name, mode=0o755, dir_fd=parent)
+    except FileExistsError:
+        return directories.enter_context(open_directory_path(path, trusted=True, test_mode=test_mode))
+    rollback.callback(os.rmdir, path.name, dir_fd=parent)
+    directory = directories.enter_context(open_directory(path.name, parent))
+    if not test_mode:
+        os.fchown(directory, 0, 0)
+    os.fchmod(directory, 0o755)
+    return directory
+
+
+@contextmanager
+def replace_plymouth_update_entry(directory, path, test_mode, *, stage=None, tree=False, link=False,
+                                  backup_directory=None):
+    name = path.name
+    if backup_directory is None:
+        backup_directory = directory
+    backup = f'.{name}.old-{secrets.token_hex(12)}'
+    try:
+        os.rename(name, backup, src_dir_fd=directory, dst_dir_fd=backup_directory)
+    except FileNotFoundError:
+        backup = None
+    try:
+        if stage is not None:
+            os.replace(stage, name, src_dir_fd=directory, dst_dir_fd=directory)
+        yield
+    except BaseException:
+        with suppress(FileNotFoundError):
+            remove_plymouth_update_entry_at(directory, path, test_mode, tree=tree, link=link)
+        if backup is not None:
+            os.rename(backup, name, src_dir_fd=backup_directory, dst_dir_fd=directory)
+        raise
+    else:
+        if backup is not None:
+            try:
+                remove_entry_at(backup_directory, backup, tree=tree)
+            except (OSError, ValueError) as error:
+                print(f'Cannot remove temporary Plymouth path {backup}: {error}', file=sys.stderr)
+
+
+@contextmanager
+def write_plymouth_update_file(directory, path, contents, test_mode, backup_directory):
+    stage = f'.{path.name}.stage-{secrets.token_hex(12)}'
+    link = isinstance(contents, str)
+    if link:
+        os.symlink(contents, stage, dir_fd=directory)
+    else:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        descriptor = os.open(stage, flags, 0o600, dir_fd=directory)
+    try:
+        if link:
+            if not test_mode:
+                os.chown(stage, 0, 0, dir_fd=directory, follow_symlinks=False)
+        else:
+            with os.fdopen(descriptor, 'wb') as file:
+                file.write(contents)
+                if not test_mode:
+                    os.fchown(file.fileno(), 0, 0)
+                os.fchmod(file.fileno(), 0o644)
+        with replace_plymouth_update_entry(directory, path, test_mode, stage=stage, link=link,
+                                           backup_directory=backup_directory):
+            yield
+    finally:
+        with suppress(FileNotFoundError):
+            os.unlink(stage, dir_fd=directory)
+
+
+def check_plymouth_update_tree(directory, path, test_mode):
+    info = os.lstat(path.name, dir_fd=directory)
+    if not stat.S_ISDIR(info.st_mode):
+        raise ValueError(f'Expected a directory at {path}')
+    if not test_mode and (info.st_uid != 0 or info.st_mode & 0o022):
+        raise PermissionError(f'Untrusted system directory: {path}')
+
+
+def remove_plymouth_update_entry_at(directory, path, test_mode, *, tree=False, link=False):
+    if tree:
+        check_plymouth_update_tree(directory, path, test_mode)
+        shutil.rmtree(path.name, dir_fd=directory)
+    else:
+        mode = os.lstat(path.name, dir_fd=directory).st_mode
+        if not (stat.S_ISLNK(mode) or (not link and stat.S_ISREG(mode))):
+            raise ValueError(f'Unexpected file type at {path}')
+        if link and os.readlink(path.name, dir_fd=directory) != f'../{PLYMOUTH_UPDATE_UNIT}':
+            raise ValueError(f'Expected a symlink to ../{PLYMOUTH_UPDATE_UNIT} at {path}')
+        os.unlink(path.name, dir_fd=directory)
+
+
+def remove_plymouth_update_entry(path, test_mode, *, tree=False, link=False):
+    try:
+        with open_directory_path(path.parent, trusted=True, test_mode=test_mode) as directory:
+            remove_plymouth_update_entry_at(directory, path, test_mode, tree=tree, link=link)
+        return True
+    except FileNotFoundError:
+        return False
+
+
+@contextmanager
+def recreate_plymouth_run_copy(paths, variant, test_mode):
+    with ExitStack() as runtime, ExitStack() as rollback:
+        try:
+            directory = runtime.enter_context(open_directory_path(paths.run.parent, trusted=True))
+        except FileNotFoundError:
+            rollback.callback(remove_plymouth_update_entry, paths.run, test_mode, tree=True)
+        else:
+            with suppress(FileNotFoundError):
+                check_plymouth_update_tree(directory, paths.run, test_mode)
+            runtime.enter_context(replace_plymouth_update_entry(directory, paths.run, test_mode, tree=True))
+        run_command(['systemd-tmpfiles', '--create', str(paths.tmpfiles)], stdout=subprocess.DEVNULL)
+        if not plymouth_matches(paths.run, variant, trusted=True):
+            raise ValueError(f'Plymouth runtime copy at {paths.run} does not match the shutdown variant')
+        yield
+        rollback.pop_all()
+
+
+def install_plymouth_update_screen(paths, variant, test_mode, *, refreshing=False):
+    # The default may have changed while refresh compared the installed files.
+    if refreshing and command_output(['plymouth-set-default-theme']) != 'andromeda':
+        return
+    with redirect_stderr(io.StringIO()) as diagnostics:
+        try:
+            with ExitStack() as directories, ExitStack() as rollback, ExitStack() as changes:
+                # tmpfiles copies the entire variant directory, so keep its backups one level up.
+                shared = ensure_plymouth_update_directory(paths.shutdown.parent, test_mode, directories, rollback)
+                entries = plymouth_update_files(paths)
+                entries.update({paths.shutdown / name: data for name, data in variant.items()})
+                parents = {
+                    path: ensure_plymouth_update_directory(path, test_mode, directories, rollback)
+                    for path in dict.fromkeys([paths.units, *(path.parent for path in entries)])
+                }
+                shutdown = parents[paths.shutdown]
+                for name in sorted(set(os.listdir(shutdown)) - variant.keys()):
+                    if not stat.S_ISREG(os.lstat(name, dir_fd=shutdown).st_mode):
+                        raise ValueError(f'Unexpected file type at {paths.shutdown / name}')
+                    changes.enter_context(replace_plymouth_update_entry(shutdown, paths.shutdown / name, test_mode,
+                                                                       backup_directory=shared))
+                for path, contents in entries.items():
+                    directory = parents[path.parent]
+                    try:
+                        if plymouth_update_file_matches(directory, path, contents, test_mode):
+                            continue
+                    except FileNotFoundError:
+                        pass
+                    backup = shared if directory == shutdown else directory
+                    changes.enter_context(write_plymouth_update_file(directory, path, contents, test_mode, backup))
+                if not test_mode:
+                    with recreate_plymouth_run_copy(paths, variant, test_mode):
+                        run_command(['systemctl', 'daemon-reload'], stdout=subprocess.DEVNULL)
+                rollback.pop_all()
+        except (OSError, ValueError, RuntimeError) as error:
+            print(error, file=diagnostics)
+    if warning := diagnostics.getvalue().strip():
+        with suppress(OSError, UnicodeError):
+            greeter_warning('Warning: Plymouth update screen', warning)
+
+
+def remove_plymouth_update_screen(paths, test_mode):
+    entries = plymouth_update_files(paths)
+    trees = (paths.shutdown, paths.run)
+    failures = []
+    removed = False
+    for path in (*trees, *entries):
+        try:
+            removed |= remove_plymouth_update_entry(path, test_mode, tree=path in trees,
+                                                    link=isinstance(entries.get(path), str))
+        except (OSError, ValueError) as error:
+            failures.append(f'{path}: {error}')
+    rpm = shutil.which('rpm')
+    parents = [(path, paths.units) for path in entries if path.parent.parent == paths.units]
+    if not test_mode:
+        parents.append((paths.shutdown, paths.shutdown.parent.parent))
+    for path, root in parents:
+        try:
+            prune_install_parents(path, root, {root}, rpm, test_mode)
+        except (OSError, ValueError) as error:
+            failures.append(f'{path.parent}: {error}')
+    if removed and not test_mode:
+        try:
+            run_command(['systemctl', 'daemon-reload'], stdout=subprocess.DEVNULL)
+        except (OSError, RuntimeError) as error:
+            failures.append(str(error))
+    if failures:
+        raise RuntimeError(f'Cannot remove the Plymouth update screen: {"; ".join(failures)}')
+
+
+def plymouth_enable(source, themes, previous, test_mode, sysfs, update_paths):
     if not plymouth_status(themes)['available']:
         raise RuntimeError('Plymouth requires plymouth-set-default-theme, the spinner theme and the two-step plugin')
-    current_theme = theme_name(command_output(['plymouth-set-default-theme']))
-    contents = plymouth_files(source, themes)
+    contents = fitted_plymouth_files(source, themes, sysfs, test_mode)
+    variant = plymouth_loop_files(source, contents)
+    install_plymouth(contents, variant, themes, previous, test_mode, update_paths)
+
+
+def install_plymouth(contents, variant, themes, previous, test_mode, update_paths, *, refreshing=False):
+    current_theme = command_output(['plymouth-set-default-theme'])
+    if refreshing and current_theme != 'andromeda':
+        return
+    current_theme = theme_name(current_theme)
     if previous.parent.is_symlink():
         raise ValueError('The Plymouth state directory must not be a symlink')
     if previous.is_symlink() or (previous.exists() and not previous.is_file()):
@@ -2189,9 +2863,58 @@ def plymouth_enable(source, themes, previous, test_mode):
         except (OSError, RuntimeError):
             restore_plymouth_theme(current_theme)
             raise
+    install_plymouth_update_screen(update_paths, variant, test_mode, refreshing=refreshing)
 
 
-def plymouth_disable(themes, previous):
+def plymouth_matches(path, contents, *, trusted=False):
+    try:
+        directory_context = open_directory_path(path, trusted=True) if trusted else open_directory(path)
+        with directory_context as directory:
+            if set(os.listdir(directory)) != contents.keys():
+                return False
+            if trusted:
+                return all(plymouth_update_file_matches(directory, path / name, data, False)
+                           for name, data in contents.items())
+            for name, data in contents.items():
+                if not stat.S_ISREG(os.stat(name, dir_fd=directory, follow_symlinks=False).st_mode):
+                    return False
+                with open_regular_at(directory, name) as (file, _):
+                    if file.read(len(data) + 1) != data:
+                        return False
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def refresh_boot_animation(source, themes, previous, test_mode, sysfs, update_paths):
+    # Keep the comparison and enable's rollback diagnostics to one warning line.
+    with redirect_stderr(io.StringIO()) as diagnostics:
+        try:
+            with plymouth_operation_lock(update_paths, test_mode):
+                status = plymouth_status(themes)
+                if not status['available'] or not status['active']:
+                    return 0
+                source = source.resolve(strict=True)
+                contents = fitted_plymouth_files(source, themes, sysfs, test_mode)
+                variant = plymouth_loop_files(source, contents)
+                if not plymouth_matches(themes / 'andromeda', contents):
+                    with suppress(OSError, UnicodeError):
+                        print('Updating the boot animation, this takes about a minute…', flush=True)
+                    install_plymouth(contents, variant, themes, previous, test_mode, update_paths, refreshing=True)
+                elif not plymouth_update_matches(update_paths, variant, test_mode):
+                    install_plymouth_update_screen(update_paths, variant, test_mode, refreshing=True)
+                elif (not test_mode and not plymouth_matches(update_paths.run, variant, trusted=True) and
+                      command_output(['plymouth-set-default-theme']) == 'andromeda'):
+                    with recreate_plymouth_run_copy(update_paths, variant, test_mode):
+                        pass
+        except Exception as error:
+            print(str(error) or type(error).__name__, file=diagnostics)
+    if warning := diagnostics.getvalue().strip():
+        greeter_warning('Warning: boot animation refresh', warning)
+    return 0
+
+
+def disable_plymouth_theme(themes, previous):
     current_theme = theme_name(command_output(['plymouth-set-default-theme']))
     fallback = None
     if current_theme == 'andromeda':
@@ -2202,6 +2925,10 @@ def plymouth_disable(themes, previous):
                          if name and name != 'andromeda' and (themes / name / f'{name}.plymouth').is_file()), None)
         if fallback is None:
             raise ValueError('No saved Plymouth theme, bgrt or spinner theme is available')
+    remove_plymouth_theme(themes, previous, current_theme, fallback)
+
+
+def remove_plymouth_theme(themes, previous, current_theme, fallback):
     with Transaction() as transaction:
         transaction.delete(themes / 'andromeda')
         transaction.delete(previous)
@@ -2215,26 +2942,26 @@ def plymouth_disable(themes, previous):
             raise
 
 
-def plymouth_purge(themes, previous):
+def plymouth_disable(themes, previous, update_paths, test_mode):
+    disable_plymouth_theme(themes, previous)
+    remove_plymouth_update_screen(update_paths, test_mode)
+
+
+def plymouth_purge(themes, previous, update_paths, test_mode, *, package_erase=False):
+    if package_erase:
+        # The RPM fallback only cleans up GDM if the initramfs rebuild fails.
+        remove_plymouth_update_screen(update_paths, test_mode)
     if not (themes / 'bgrt/bgrt.plymouth').is_file():
         # A machine with no Plymouth installation can still have GDM state.
         if (shutil.which('plymouth-set-default-theme') or
                 (themes / 'andromeda').exists() or (themes / 'andromeda').is_symlink() or
                 previous.exists() or previous.is_symlink()):
-            plymouth_disable(themes, previous)
-        return
-    current_theme = theme_name(command_output(['plymouth-set-default-theme']))
-    with Transaction() as transaction:
-        transaction.delete(themes / 'andromeda')
-        transaction.delete(previous)
-        try:
-            if current_theme != 'bgrt':
-                run_command(['plymouth-set-default-theme', '-R', 'bgrt'])
-            transaction.apply()
-        except (OSError, RuntimeError):
-            if current_theme != 'bgrt':
-                restore_plymouth_theme(current_theme)
-            raise
+            disable_plymouth_theme(themes, previous)
+    else:
+        current_theme = theme_name(command_output(['plymouth-set-default-theme']))
+        remove_plymouth_theme(themes, previous, current_theme, 'bgrt' if current_theme != 'bgrt' else None)
+    if not package_erase:
+        remove_plymouth_update_screen(update_paths, test_mode)
 
 
 def wifi_direct_bundle_installable():
@@ -2327,6 +3054,22 @@ def rpm_owns(rpm, path):
                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0)
 
 
+def prune_install_parents(path, root, protected, rpm, test_mode):
+    for directory in path.parents:
+        if directory in protected or (not rpm and 'andromeda' not in str(directory.relative_to(root)).lower()) \
+                or rpm_owns(rpm, directory):
+            break
+        try:
+            with open_directory_path(directory.parent, trusted=True, test_mode=test_mode) as parent:
+                os.rmdir(directory.name, dir_fd=parent)
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            if error.errno not in (errno.ENOTEMPTY, errno.EEXIST, errno.EBUSY):
+                raise
+            break
+
+
 def direct_install_manifest(destination, test_mode):
     manifest = install_manifest_path(destination, test_mode)
     try:
@@ -2348,7 +3091,7 @@ def direct_install_manifest(destination, test_mode):
 
 
 def remove_entry_at(parent, name, *, tree=False):
-    mode = os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode
+    mode = os.lstat(name, dir_fd=parent).st_mode
     if tree and stat.S_ISDIR(mode):
         shutil.rmtree(name, dir_fd=parent)
     elif stat.S_ISREG(mode) or stat.S_ISLNK(mode):
@@ -2410,21 +3153,6 @@ def erase_install(destination, test_mode):
         except (OSError, ValueError) as error:
             failures.append(f'{path}: {error}')
 
-    def prune_parents(path):
-        for directory in path.parents:
-            if directory in protected or (not rpm and 'andromeda' not in str(directory.relative_to(root)).lower()) \
-                    or rpm_owns(rpm, directory):
-                break
-            try:
-                with open_directory_path(directory.parent, trusted=True, test_mode=test_mode) as parent:
-                    os.rmdir(directory.name, dir_fd=parent)
-            except FileNotFoundError:
-                continue
-            except OSError as error:
-                if error.errno not in (errno.ENOTEMPTY, errno.EEXIST, errno.EBUSY):
-                    raise
-                break
-
     for tree in trees:
         if tree not in retained_trees:
             erase_tree(tree)
@@ -2453,7 +3181,7 @@ def erase_install(destination, test_mode):
                     remove_entry_at(parent, path.name)
             except FileNotFoundError:
                 pass
-            prune_parents(path)
+            prune_install_parents(path, root, protected, rpm, test_mode)
         except (OSError, ValueError) as error:
             failures.append(f'{entry!r}: {error}')
 
@@ -2841,7 +3569,7 @@ def run_action(argv, locks, login_result, bundle_ready, skip_wifi_migration, ins
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', nargs='?', default='install',
                         choices=('install', 'configure', 'uninstall', 'remove', 'purge', 'status',
-                                 'plymouth-enable', 'plymouth-disable', 'setup', 'packages-install',
+                                 'plymouth-enable', 'plymouth-disable', 'refresh-boot-animation', 'setup', 'packages-install',
                                  'migrate-wifi-direct', 'wifi-direct-install', 'browser', 'install-update',
                                  'refresh-login', 'uninstall-session'))
     parser.add_argument('settings', nargs='*', metavar='ARG',
@@ -2870,15 +3598,17 @@ def run_action(argv, locks, login_result, bundle_ready, skip_wifi_migration, ins
         parser.error('test flags are for unprivileged tests only')
     destination = args.dest.absolute() if args.dest is not None else DEST
     test_mode = args.dest is not None and args.no_dconf and args.no_greeter
-    if args.action == 'refresh-login':
-        if (not test_mode and argv != ['refresh-login']) or (test_mode and (
-                args.settings or args.source != parser.get_default('source') or args.json or args.package_erase or
-                args.login or args.packages is not None or args.plymouth or args.wifi_direct or args.grant)):
-            parser.error('refresh-login does not accept arguments')
+    if args.action in ('refresh-login', 'refresh-boot-animation'):
+        if (not test_mode and argv != [args.action]) or (test_mode and (
+                args.settings or args.json or args.login or args.packages is not None or args.plymouth or
+                args.wifi_direct or args.grant or
+                (args.action == 'refresh-login' and args.source != parser.get_default('source')))):
+            parser.error(f'{args.action} does not accept arguments')
         if not is_root and not test_mode:
             raise PermissionError('Administrator privileges are required (run as root through pkexec or sudo)')
-        return refresh_login(destination, test_mode)
-    if PATHS:
+        if args.action == 'refresh-login':
+            return refresh_login(destination, test_mode)
+    if PATHS and (test_mode or args.action != 'refresh-boot-animation'):
         packaged_source = DEST.resolve()
         if args.source.resolve() != packaged_source:
             parser.error(f'--source must resolve to the packaged extension directory: {packaged_source}')
@@ -2911,7 +3641,8 @@ def run_action(argv, locks, login_result, bundle_ready, skip_wifi_migration, ins
             parser.error('browser requires install, remove or status')
         browser_action = args.settings.pop()
     if args.settings and args.action in ('status', 'purge', 'uninstall-session', 'plymouth-enable', 'plymouth-disable',
-                                         'packages-install', 'migrate-wifi-direct', 'wifi-direct-install'):
+                                         'refresh-boot-animation', 'packages-install', 'migrate-wifi-direct',
+                                         'wifi-direct-install'):
         parser.error(f'{args.action} does not accept settings')
     settings = {}
     for option in args.settings:
@@ -2923,8 +3654,12 @@ def run_action(argv, locks, login_result, bundle_ready, skip_wifi_migration, ins
             parser.error(f'Unknown option: {option}')
         settings[key] = value
     themes = destination.with_name(f'{destination.name}-plymouth-themes') if test_mode else PLYMOUTH_THEMES
+    plymouth_sysfs = destination.with_name(f'{destination.name}-plymouth-sysfs') if test_mode else Path('/sys')
     previous = (destination.with_name(f'{destination.name}-plymouth-state') / 'plymouth-previous-theme'
                 if test_mode else PLYMOUTH_PREVIOUS)
+    update_paths = plymouth_update_paths(destination, test_mode)
+    if args.action == 'refresh-boot-animation':
+        return refresh_boot_animation(args.source, themes, previous, test_mode, plymouth_sysfs, update_paths)
     if args.action == 'status' or browser_action == 'status':
         if (args.no_dconf or args.no_greeter) and not test_mode:
             parser.error('Test mode requires --dest DIR --no-dconf --no-greeter together')
@@ -2997,7 +3732,8 @@ def run_action(argv, locks, login_result, bundle_ready, skip_wifi_migration, ins
         if args.package_erase:
             # RPM falls back to remove if any later purge step fails, so clear the zone overrides first.
             remove_quickshare_zone(destination, test_mode)
-        purge_paths = [destination, paths.live, paths.users, previous.parent, themes / 'andromeda']
+        purge_paths = [destination, paths.live, paths.users, previous.parent, themes / 'andromeda',
+                       update_paths.shutdown, update_paths.run, *plymouth_update_files(update_paths)]
         if remove_wifi_direct:
             purge_paths.append(wifi_direct_rule)
         if not test_mode:
@@ -3011,13 +3747,15 @@ def run_action(argv, locks, login_result, bundle_ready, skip_wifi_migration, ins
             raise ValueError('The Plymouth state directory must not be a symlink')
         # Rebuilding the initramfs is the slow, fallible part. Leave all GDM and
         # user-owned live state in place if it fails or authentication is canceled.
-        plymouth_purge(themes, previous)
+        with plymouth_operation_lock(update_paths, test_mode):
+            plymouth_purge(themes, previous, update_paths, test_mode, package_erase=args.package_erase)
         args.action = 'uninstall'
     if args.action in ('plymouth-enable', 'plymouth-disable'):
-        if args.action == 'plymouth-enable':
-            plymouth_enable(args.source.resolve(strict=True), themes, previous, test_mode)
-        else:
-            plymouth_disable(themes, previous)
+        with plymouth_operation_lock(update_paths, test_mode):
+            if args.action == 'plymouth-enable':
+                plymouth_enable(args.source.resolve(strict=True), themes, previous, test_mode, plymouth_sysfs, update_paths)
+            else:
+                plymouth_disable(themes, previous, update_paths, test_mode)
         print('Done. The boot animation change applies on the next boot.')
         return 0
     sound_roots = sound_data_roots(destination, test_mode)

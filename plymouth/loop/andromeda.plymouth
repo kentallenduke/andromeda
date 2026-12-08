@@ -1,0 +1,64 @@
+[Plymouth Theme]
+Name=Andromeda (restart and shutdown)
+ModuleName=two-step
+
+[two-step]
+ImageDir=/run/plymouth/themes/andromeda
+Font=Cantarell 12
+TitleFont=Cantarell Light 30
+DialogHorizontalAlignment=.5
+DialogVerticalAlignment=.382
+TitleHorizontalAlignment=.5
+TitleVerticalAlignment=.78
+HorizontalAlignment=.5
+VerticalAlignment=.7
+# Above 1 so the fade waits for the real end of boot. Two-step divides the fill
+# by this value, so a value of 2 would stop the bar near 85%.
+ShowAnimationPercent=1.03
+WatermarkHorizontalAlignment=.5
+WatermarkVerticalAlignment=.96
+Transition=none
+TransitionDuration=0.0
+BackgroundStartColor=0x000000
+BackgroundEndColor=0x000000
+ProgressBarBackgroundColor=0x606060
+ProgressBarForegroundColor=0xffffff
+DialogClearsFirmwareBackground=true
+MessageBelowAnimation=true
+
+[boot-up]
+UseEndAnimation=false
+UseFirmwareBackground=true
+SuppressMessages=true
+
+[shutdown]
+UseEndAnimation=false
+UseFirmwareBackground=true
+SuppressMessages=true
+SubTitle=Shutting down...
+
+[reboot]
+UseEndAnimation=false
+UseFirmwareBackground=true
+SuppressMessages=true
+SubTitle=Restarting...
+
+[updates]
+UseEndAnimation=false
+UseFirmwareBackground=true
+SuppressMessages=true
+
+[system-upgrade]
+UseEndAnimation=false
+UseFirmwareBackground=true
+SuppressMessages=true
+
+[firmware-upgrade]
+UseEndAnimation=false
+UseFirmwareBackground=true
+SuppressMessages=true
+
+[system-reset]
+UseEndAnimation=false
+UseFirmwareBackground=true
+SuppressMessages=true

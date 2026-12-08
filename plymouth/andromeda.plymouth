@@ -10,11 +10,12 @@ TitleFont=Cantarell Light 30
 DialogHorizontalAlignment=.5
 DialogVerticalAlignment=.382
 TitleHorizontalAlignment=.5
-TitleVerticalAlignment=.382
+TitleVerticalAlignment=.78
 HorizontalAlignment=.5
 VerticalAlignment=.7
-# Above 1: the fade waits for the real end of boot, not 90% of the last boot's time.
-ShowAnimationPercent=2
+# Above 1 so the fade waits for the real end of boot. Two-step divides the fill
+# by this value, so a value of 2 would stop the bar near 85%.
+ShowAnimationPercent=1.03
 WatermarkHorizontalAlignment=.5
 WatermarkVerticalAlignment=.96
 Transition=none
@@ -30,38 +31,48 @@ MessageBelowAnimation=true
 UseEndAnimation=true
 UseFirmwareBackground=true
 
+# The looping bar comes from the variant in /run/plymouth/themes; without it, the logo and the line.
 [shutdown]
 UseEndAnimation=false
 UseFirmwareBackground=true
+SuppressMessages=true
+SubTitle=Shutting down...
 
 [reboot]
 UseEndAnimation=false
 UseFirmwareBackground=true
-
-[updates]
 SuppressMessages=true
-ProgressBarShowPercentComplete=true
-UseProgressBar=true
-Title=Installing Updates...
-SubTitle=Do not turn off your computer
+SubTitle=Restarting...
+
+# One fixed line under the bar. The updater's own lines stay one Esc away, in Plymouth's text view.
+[updates]
+UseAnimation=true
+UseProgressBar=false
+UseEndAnimation=false
+UseFirmwareBackground=true
+SuppressMessages=true
+SubTitle=Installing updates. Do not turn off your computer.
 
 [system-upgrade]
+UseAnimation=true
+UseProgressBar=false
+UseEndAnimation=false
+UseFirmwareBackground=true
 SuppressMessages=true
-ProgressBarShowPercentComplete=true
-UseProgressBar=true
-Title=Upgrading System...
-SubTitle=Do not turn off your computer
+SubTitle=Upgrading the system. Do not turn off your computer.
 
 [firmware-upgrade]
+UseAnimation=true
+UseProgressBar=false
+UseEndAnimation=false
+UseFirmwareBackground=true
 SuppressMessages=true
-ProgressBarShowPercentComplete=true
-UseProgressBar=true
-Title=Upgrading Firmware...
-SubTitle=Do not turn off your computer
+SubTitle=Upgrading firmware. Do not turn off your computer.
 
 [system-reset]
+UseAnimation=true
+UseProgressBar=false
+UseEndAnimation=false
+UseFirmwareBackground=true
 SuppressMessages=true
-ProgressBarShowPercentComplete=true
-UseProgressBar=true
-Title=Resetting System...
-SubTitle=Do not turn off your computer
+SubTitle=Resetting the system. Do not turn off your computer.

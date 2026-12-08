@@ -8,6 +8,7 @@ fi
 SRC=$(dirname "$(dirname "$(realpath "$0")")")
 exec python3 -I - "$SRC" <<'PY'
 import base64
+from configparser import ConfigParser
 import fcntl
 import hashlib
 import importlib.machinery
@@ -20,6 +21,7 @@ from pathlib import Path
 import re
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
@@ -28,6 +30,7 @@ import time
 from types import SimpleNamespace
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
+import zlib
 
 sys.dont_write_bytecode = True
 source = Path(sys.argv[1])
@@ -148,6 +151,8 @@ with tempfile.TemporaryDirectory(prefix='andromeda-helper-test-') as temporary:
                    ('packages-install', 'tesseract'), ('status', '--json')):
         result = command('python3', '-I', packaged_helper, *action, '--source', source, success=False)
         assert result.returncode == 2 and '--source must resolve to the packaged extension directory' in result.stderr
+    result = command('python3', '-I', packaged_helper, 'refresh-boot-animation', '--source', source, success=False)
+    assert result.returncode == 2 and 'refresh-boot-animation does not accept arguments' in result.stderr
     print('PASS: packaged wrapper supplies the configured source and the helper rejects mismatches for every action')
 
     destination = temporary / 'installed'
@@ -288,7 +293,8 @@ with tempfile.TemporaryDirectory(prefix='andromeda-helper-test-') as temporary:
     print('PASS: root cannot use any test flag, including with status')
     assert '--package-erase' not in command(helper, '--help').stdout
     for action in ((), ('install',), ('configure',), ('uninstall',), ('remove',), ('status',),
-                   ('plymouth-enable',), ('plymouth-disable',), ('setup',), ('packages-install', 'tesseract'),
+                   ('plymouth-enable',), ('plymouth-disable',), ('refresh-boot-animation',), ('setup',),
+                   ('packages-install', 'tesseract'),
                    ('migrate-wifi-direct',), ('wifi-direct-install',)):
         assert_parser_error([*action, '--package-erase'], '--package-erase is only valid with purge')
     print('PASS: --package-erase is hidden and is valid only with purge')
@@ -299,7 +305,7 @@ with tempfile.TemporaryDirectory(prefix='andromeda-helper-test-') as temporary:
                       'plymouth': admin.plymouth_status(temporary / 'installed-plymouth-themes')}
     assert all(isinstance(value, bool) for value in absent['plymouth'].values())
     for action in ('install', 'configure', 'uninstall', 'uninstall-session',
-                   'plymouth-enable', 'plymouth-disable', 'setup', 'packages-install'):
+                   'plymouth-enable', 'plymouth-disable', 'refresh-boot-animation', 'setup', 'packages-install'):
         result = command(helper, action, *(['tesseract'] if action == 'packages-install' else []), success=False)
         assert result.returncode == 1 and 'privileges' in result.stderr, result.stderr
     command(helper, 'configure', *flags, success=False)
@@ -1766,6 +1772,10 @@ theme.add_search_path(`${this.path}/missing-icons`);
                            GREETER_OPERATION_LOCK=temporary / 'packaged-greeter.lock',
                            PLYMOUTH_THEMES=temporary / 'packaged-plymouth-themes',
                            PLYMOUTH_PREVIOUS=temporary / 'packaged-plymouth-state/previous',
+                           PLYMOUTH_UNITS=temporary / 'packaged-plymouth-units',
+                           PLYMOUTH_SHUTDOWN=temporary / 'packaged-plymouth-shutdown',
+                           PLYMOUTH_TMPFILES=temporary / 'packaged-plymouth-tmpfiles/andromeda-plymouth.conf',
+                           PLYMOUTH_RUN=temporary / 'packaged-plymouth-run/andromeda',
                            SYSTEM_DATA=packaged_system_data, LOCAL_DATA=packaged_local_data,
                            browser_paths=lambda *_: staged_browser_paths,
                            LEGACY_DESTS=[], LEGACY_DCONFS=legacy_dconfs), \
@@ -2029,7 +2039,9 @@ theme.add_search_path(`${this.path}/missing-icons`);
                     expected.append(['firewall-cmd', '--reload'])
                 assert [call.args[0] for call in run.call_args_list] == expected
                 output.assert_called_once_with(['firewall-cmd', '--state'])
-                purge_boot.assert_called_once_with(admin.PLYMOUTH_THEMES, admin.PLYMOUTH_PREVIOUS)
+                purge_boot.assert_called_once_with(admin.PLYMOUTH_THEMES, admin.PLYMOUTH_PREVIOUS,
+                                                  admin.plymouth_update_paths(destination, False), False,
+                                                  package_erase=True)
         assert all(path.read_text() == contents for path, contents in wifi_files.items())
         for path in wifi_files:
             path.unlink()
@@ -2057,7 +2069,9 @@ theme.add_search_path(`${this.path}/missing-icons`);
                     patch.object(admin, 'run_command') as run, \
                     patch.object(admin.subprocess, 'run', return_value=SimpleNamespace(returncode=0 if active else 3)) as service:
                 assert admin.main(['purge']) == 0
-            purge_boot.assert_called_once_with(admin.PLYMOUTH_THEMES, admin.PLYMOUTH_PREVIOUS)
+            purge_boot.assert_called_once_with(admin.PLYMOUTH_THEMES, admin.PLYMOUTH_PREVIOUS,
+                                              admin.plymouth_update_paths(destination, False), False,
+                                              package_erase=False)
             service.assert_called_once_with(['/usr/bin/systemctl', 'is-active', '--quiet', 'NetworkManager'],
                                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             commands = [['/usr/bin/nmcli', 'general', 'reload', 'conf']] if active else []
@@ -2893,13 +2907,49 @@ print(JSON.stringify([GREETER_ROLES, GREETER_OPTIONAL_ROLES, JSON.parse(ARGV[1])
     print('PASS: saved defaults, enabled-extensions merge, polkit policy and temporary uninstall')
 
     # Plymouth's only executable mutations use a fake on PATH. All themes,
-    # state and plugin files live alongside --dest in the isolated test mode.
+    # state and update screen files live alongside --dest in the isolated test mode.
     boot = temporary / 'boot'
     themes = temporary / 'boot-plymouth-themes'
+    boot_sysfs = temporary / 'boot-plymouth-sysfs'
     previous = temporary / 'boot-plymouth-state/plymouth-previous-theme'
+    units = temporary / 'boot-plymouth-units'
+    shutdown = temporary / 'boot-plymouth-shutdown'
+    tmpfiles = temporary / 'boot-plymouth-tmpfiles/andromeda-plymouth.conf'
+    run_copy = temporary / 'boot-plymouth-run/andromeda'
+    update_paths = SimpleNamespace(shutdown=shutdown, tmpfiles=tmpfiles, units=units, run=run_copy)
+    assert admin.plymouth_update_paths(boot, True) == update_paths
+    unit = units / 'andromeda-update-done.service'
+    update_files = {unit: b'''# Written by Andromeda's boot animation.
+[Unit]
+Description=End a boot-time Plymouth screen so the restart or shutdown screen can show
+DefaultDependencies=no
+After=plymouth-start.service dnf5-offline-transaction.service dnf-system-upgrade.service packagekit-offline-update.service
+Before=plymouth-reboot.service plymouth-kexec.service plymouth-poweroff.service plymouth-halt.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=5
+ExecStart=-/usr/bin/plymouth quit --retain-splash
+ExecStart=-/usr/bin/plymouth --wait
+
+[Install]
+WantedBy=reboot.target kexec.target poweroff.target halt.target
+''', tmpfiles: b'''# Written by Andromeda's boot animation.
+C /run/plymouth/themes/andromeda - - - - /usr/share/andromeda/plymouth-shutdown
+'''}
+    update_links = {units / f'{target}.target.wants' / unit.name: f'../{unit.name}'
+                    for target in ('reboot', 'kexec', 'poweroff', 'halt')}
+    update_entries = [shutdown, *update_files, *update_links]
+    wants = {path.parent for path in update_links}
     boot_flags = ['--dest', boot, '--no-dconf', '--no-greeter']
     boot_source = temporary / 'boot-source'
     copy_tree(source, boot_source)
+    loop_source = boot_source / 'plymouth/loop'
+    loop_files = ['andromeda.plymouth', *(f'throbber-{i:04d}.png' for i in range(1, 61))]
+    for path in (unit, *update_links):
+        write(boot_source / 'plymouth' / path.relative_to(units), 'Untrusted source entry')
+    for name in (tmpfiles.name, unit.name, 'arbitrary.png'):
+        write(loop_source / name, 'Untrusted source entry')
     default = temporary / 'default-theme'
     calls = temporary / 'plymouth-calls'
     plugins = temporary / 'plugins'
@@ -2932,6 +2982,17 @@ assert sys.argv[1:] == ['--get-splash-plugin-path']
 print(os.environ['ANDROMEDA_TEST_PLYMOUTH_PLUGINS'])
 ''')
     fake_theme.with_name('plymouth').chmod(0o755)
+    fake_rpm = fake_theme.with_name('rpm')
+    write(fake_rpm, '''#!/usr/bin/python3 -I
+import os, sys
+assert sys.argv[1:3] == ['-qf', '--quiet']
+sys.exit(0 if sys.argv[3] == os.environ.get('ANDROMEDA_TEST_RPM_OWNED') else 1)
+''')
+    fake_rpm.chmod(0o755)
+    for name in ('systemctl', 'systemd-tmpfiles'):
+        unexpected = fake_theme.with_name(name)
+        write(unexpected, f"#!/usr/bin/python3 -I\nraise AssertionError('Unexpected {name} invocation')\n")
+        unexpected.chmod(0o755)
     boot_env = {**os.environ, 'PATH': f'{fake_theme.parent}:{os.environ["PATH"]}',
                 'ANDROMEDA_TEST_PLYMOUTH_DEFAULT': str(default),
                 'ANDROMEDA_TEST_PLYMOUTH_CALLS': str(calls),
@@ -2942,15 +3003,16 @@ print(os.environ['ANDROMEDA_TEST_PLYMOUTH_PLUGINS'])
         write(themes / name / f'{name}.plymouth', 'theme')
     # Leftovers without a theme file can't be selected.
     (themes / 'leftover-assets').mkdir()
-    spinner_names = ['bullet.png', 'entry.png', 'lock.png', 'keyboard.png',
+    spinner_names = ['watermark.png', 'bullet.png', 'entry.png', 'lock.png', 'keyboard.png',
                      'keymap-render.png', 'capslock.png', 'animation-0001.png', 'animation-0002.png']
-    for name in spinner_names + ['throbber-0001.png', 'startup-animation-0001.png',
-                                  'spinner.plymouth', 'unrelated.png']:
+    variant_names = set(loop_files + spinner_names)
+    spinner_frames = [f'{prefix}-0001.png' for prefix in ('throbber', 'progress', 'startup-animation', 'shutdown-animation')]
+    for name in spinner_names + spinner_frames + ['spinner.plymouth', 'unrelated.png']:
         write(themes / 'spinner' / name, f'distribution {name}')
-    # A missing optional watermark and symlinked optional animation are skipped.
+    # A symlinked optional animation is skipped.
     (themes / 'spinner/animation-link.png').symlink_to(themes / 'spinner/bullet.png')
     write(boot_source / 'plymouth/unexpected.png', 'do not copy')
-    write(boot_source / 'plymouth/throbber-0061.png', 'do not copy')
+    write(boot_source / 'plymouth/progress-0232.png', 'do not copy')
 
     def boot_command(action, *extra, success=True, env=boot_env):
         return command(helper, action, *boot_flags, '--source', boot_source, *extra,
@@ -2961,6 +3023,21 @@ print(os.environ['ANDROMEDA_TEST_PLYMOUTH_PLUGINS'])
 
     def mutations():
         return [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
+
+    def assert_update_screen_installed():
+        assert shutdown.is_dir() and not shutdown.is_symlink()
+        assert {path.name for path in shutdown.iterdir()} == variant_names
+        for name in variant_names:
+            path = shutdown / name
+            origin = loop_source / name if name in loop_files else themes / 'spinner' / name
+            assert stat.S_ISREG(path.lstat().st_mode) and stat.S_IMODE(path.lstat().st_mode) == 0o644
+            assert path.read_bytes() == origin.read_bytes()
+        for path, contents in update_files.items():
+            assert stat.S_ISREG(path.lstat().st_mode) and stat.S_IMODE(path.lstat().st_mode) == 0o644
+            assert path.read_bytes() == contents
+        for path, target in update_links.items():
+            assert path.is_symlink() and os.readlink(path) == target
+        assert set(units.rglob('*')) == {unit, *update_links} | wants
 
     assert boot_status() == {'available': True, 'active': False}
     text_status = boot_command('status').stdout
@@ -2979,9 +3056,10 @@ print(os.environ['ANDROMEDA_TEST_PLYMOUTH_PLUGINS'])
             assert not admin.plymouth_status(themes)['active']
     failed_query = {**boot_env, 'ANDROMEDA_TEST_PLYMOUTH_QUERY_FAIL': '1'}
     assert not json.loads(boot_command('status', '--json', env=failed_query).stdout)['plymouth']['active']
-    for action in ('plymouth-enable', 'plymouth-disable', 'purge'):
+    for action in ('plymouth-enable', 'plymouth-disable', 'refresh-boot-animation', 'purge'):
         result = boot_command(action, 'hide-volume=true', success=False)
-        assert 'does not accept settings' in result.stderr, result.stderr
+        rejected = 'arguments' if action == 'refresh-boot-animation' else 'settings'
+        assert result.returncode == 2 and f'does not accept {rejected}' in result.stderr, result.stderr
         # A root invocation cannot accidentally redirect only some system paths.
         with patch.object(admin.os, 'geteuid', return_value=0):
             for partial in (['--dest', str(boot)], ['--no-dconf'], ['--no-greeter'],
@@ -2997,36 +3075,97 @@ print(os.environ['ANDROMEDA_TEST_PLYMOUTH_PLUGINS'])
 
     # Preflight rejects missing files, links and special files before even
     # creating state/staging directories or invoking a theme mutation.
-    required = boot_source / 'plymouth/throbber-0060.png'
+    required = boot_source / 'plymouth/progress-0231.png'
     original = required.read_bytes()
     required.unlink()
     for kind in ('missing', 'symlink', 'fifo'):
         if kind == 'symlink':
-            required.symlink_to(source / 'plymouth/throbber-0060.png')
+            required.symlink_to(source / 'plymouth' / required.name)
         elif kind == 'fifo':
             os.mkfifo(required)
         result = boot_command('plymouth-enable', success=False)
-        assert 'throbber-0060.png' in result.stderr and 'regular file' in result.stderr, result.stderr
+        assert required.name in result.stderr and 'regular file' in result.stderr, result.stderr
         assert not previous.parent.exists() and not (themes / 'andromeda').exists()
         assert mutations() == []
         clean_staging(themes)
         required.unlink(missing_ok=True)
     required.write_bytes(original)
 
-    descriptor = boot_source / 'plymouth/andromeda.plymouth'
-    original = descriptor.read_text()
-    for key, invalid in (('ModuleName', 'script'), ('ImageDir', '/tmp/andromeda-test-assets')):
-        write(descriptor, original + f'\n{key}={invalid}\n')
+    for name in ('lock.png', 'entry.png'):
+        image = themes / 'spinner' / name
+        original = image.read_bytes()
+        image.unlink()
+        if name == 'entry.png':
+            image.symlink_to('bullet.png')
         result = boot_command('plymouth-enable', success=False)
-        assert f'Invalid {key}' in result.stderr and mutations() == []
-    write(descriptor, original)
+        assert str(image) in result.stderr and 'regular file' in result.stderr, result.stderr
+        assert not any(path.exists() for path in (previous.parent, themes / 'andromeda',
+                                                  units, shutdown, tmpfiles.parent, run_copy.parent))
+        assert default.read_text() == 'original-theme\n' and mutations() == []
+        clean_staging(themes)
+        image.unlink(missing_ok=True)
+        image.write_bytes(original)
+    print('PASS: missing or symlinked required spinner images fail before any Plymouth changes')
 
+    loop_frame = loop_source / 'throbber-0060.png'
+    extra_frame = loop_source / 'throbber-0061.png'
+    original = loop_frame.read_bytes()
+    loop_frame.unlink()
+    for kind in ('missing', 'symlink', 'fifo', 'extra'):
+        if kind == 'symlink':
+            loop_frame.symlink_to(source / 'plymouth/loop' / loop_frame.name)
+        elif kind == 'fifo':
+            os.mkfifo(loop_frame)
+        elif kind == 'extra':
+            loop_frame.write_bytes(original)
+            extra_frame.write_bytes(original)
+        result = boot_command('plymouth-enable', success=False)
+        expected = extra_frame if kind == 'extra' else loop_frame
+        assert str(expected) in result.stderr, result.stderr
+        assert not previous.parent.exists() and not (themes / 'andromeda').exists()
+        assert not any(os.path.lexists(path) for path in update_entries) and mutations() == []
+        loop_frame.unlink(missing_ok=True)
+        extra_frame.unlink(missing_ok=True)
+    loop_frame.write_bytes(original)
+    real_loop = loop_source.rename(boot_source / 'plymouth/real-loop')
+    loop_source.symlink_to(real_loop, target_is_directory=True)
+    result = boot_command('plymouth-enable', success=False)
+    assert loop_source.name in result.stderr and mutations() == []
+    loop_source.unlink()
+    real_loop.rename(loop_source)
+
+    for descriptor in (boot_source / 'plymouth/andromeda.plymouth', loop_source / 'andromeda.plymouth'):
+        original = descriptor.read_text()
+        for key, invalid in (('ModuleName', 'script'), ('ImageDir', '/tmp/andromeda-test-assets')):
+            write(descriptor, original + f'\n{key}={invalid}\n')
+            result = boot_command('plymouth-enable', success=False)
+            assert f'Invalid {key}' in result.stderr and mutations() == []
+        write(descriptor, original)
+
+    refresh = 'refresh-boot-animation'
+    for option in ('--json', '--login', '--plymouth', '--wifi-direct', '--grant', '--packages=tesseract'):
+        result = boot_command(refresh, option, success=False)
+        assert result.returncode == 2 and f'{refresh} does not accept arguments' in result.stderr, result.stderr
+    with patch.object(admin.os, 'geteuid', return_value=0):
+        assert_parser_error([refresh, *map(str, boot_flags)], 'test flags are for unprivileged tests only')
+        assert_parser_error([refresh, '--source', str(boot_source)], f'{refresh} does not accept arguments')
+    result = boot_command(refresh)
+    assert not result.stdout and not result.stderr and not mutations()
+    assert not previous.parent.exists() and not (themes / 'andromeda').exists()
+    assert not any(path.exists() for path in (units, shutdown, tmpfiles.parent, run_copy.parent))
+
+    reboot_wants = units / 'reboot.target.wants'
+    reboot_wants.mkdir(parents=True)
+    reboot_wants.chmod(0o750)
+    units.chmod(0o751)
+    tmpfiles.parent.mkdir(mode=0o750)
     result = boot_command('plymouth-enable')
-    assert 'next boot' in result.stdout and 'log out' not in result.stdout
+    assert 'next boot' in result.stdout and 'log out' not in result.stdout and not result.stderr
     assert boot_status() == {'available': True, 'active': True}
     assert default.read_text().strip() == 'andromeda' and previous.read_text() == 'original-theme\n'
     installed_theme = themes / 'andromeda'
     assert {file.name for file in installed_theme.iterdir()} == set(admin.PLYMOUTH_FILES + spinner_names)
+    assert not list(installed_theme.glob('shutdown-animation-*'))
     for file in installed_theme.iterdir():
         assert file.is_file() and not file.is_symlink() and stat.S_IMODE(file.stat().st_mode) == 0o644
         origin = boot_source / 'plymouth' / file.name if file.name in admin.PLYMOUTH_FILES else themes / 'spinner' / file.name
@@ -3035,19 +3174,446 @@ print(os.environ['ANDROMEDA_TEST_PLYMOUTH_PLUGINS'])
     assert stat.S_IMODE(previous.parent.stat().st_mode) == 0o755
     assert stat.S_IMODE(previous.stat().st_mode) == 0o644
     assert mutations() == [['-R', 'andromeda']]
+    theme_config = ConfigParser()
+    theme_config.read(installed_theme / 'andromeda.plymouth')
+    subtitles = {'reboot': 'Restarting...', 'shutdown': 'Shutting down...',
+                 'firmware-upgrade': 'Upgrading firmware. Do not turn off your computer.',
+                 'system-reset': 'Resetting the system. Do not turn off your computer.'}
+    for section, subtitle in subtitles.items():
+        assert theme_config[section]['SubTitle'] == subtitle
+        assert not theme_config[section].getboolean('UseEndAnimation')
+    loop_config = ConfigParser()
+    loop_config.read(shutdown / 'andromeda.plymouth')
+    assert dict(loop_config['Plymouth Theme']) == {'name': 'Andromeda (restart and shutdown)', 'modulename': 'two-step'}
+    assert dict(loop_config['two-step']) == dict(theme_config['two-step']) | {'imagedir': '/run/plymouth/themes/andromeda'}
+    for section in ('shutdown', 'reboot'):
+        assert dict(loop_config[section]) == dict(theme_config[section])
+    for section in ('boot-up', 'updates', 'system-upgrade', 'firmware-upgrade', 'system-reset'):
+        assert dict(loop_config[section]) == {'useendanimation': 'false', 'usefirmwarebackground': 'true',
+                                              'suppressmessages': 'true'}
+    assert_update_screen_installed()
+    assert not run_copy.parent.exists()
+    assert stat.S_IMODE(shutdown.stat().st_mode) == 0o755
+    assert stat.S_IMODE(tmpfiles.parent.stat().st_mode) == 0o750
+    assert stat.S_IMODE(units.stat().st_mode) == 0o751
+    assert stat.S_IMODE(reboot_wants.stat().st_mode) == 0o750
+    assert all(stat.S_IMODE(path.stat().st_mode) == 0o755 for path in wants - {reboot_wants})
+    print('PASS: enable installs the exact loop variant, tmpfiles rule, unit and links and preserves existing modes')
     write(installed_theme / 'stale', 'old files are replaced')
-    write(themes / 'spinner/watermark.png', 'distribution watermark')
     saved_inode = previous.stat().st_ino
     boot_command('plymouth-enable')
     assert not (installed_theme / 'stale').exists() and previous.stat().st_ino == saved_inode
-    assert (installed_theme / 'watermark.png').read_text() == 'distribution watermark'
     assert previous.read_text() == 'original-theme\n'
     clean_staging(themes)
     clean_staging(previous.parent)
     print('PASS: Plymouth preflight, exact original frames/distribution allowlist, normalized modes and active reinstall preserve saved theme')
 
+    for path in update_entries:
+        admin.remove(path)
+    for path in wants:
+        path.rmdir()
+    blocked = next(path for path in update_links if path.parent.name == 'halt.target.wants')
+    blocked.parent.mkdir()
+    write(blocked, 'unrelated file')
+    result = boot_command('plymouth-enable')
+    assert 'next boot' in result.stdout and boot_status()['active']
+    assert len(result.stderr.splitlines()) == 1 and result.stderr.startswith('Warning: Plymouth update screen: ')
+    assert str(blocked) in result.stderr and blocked.read_text() == 'unrelated file'
+    assert set(units.rglob('*')) == {blocked.parent, blocked}
+    assert not any(os.path.lexists(path) for path in update_entries if path != blocked)
+    blocked.unlink()
+    outside_wants = temporary / 'outside-wants'
+    write(outside_wants / 'keep', 'outside the units directory')
+    before = mutations()
+    for kind in ('wrong link', 'linked wants', 'linked variant'):
+        if kind == 'wrong link':
+            blocked.symlink_to(outside_wants / 'keep')
+        elif kind == 'linked wants':
+            blocked.parent.rmdir()
+            blocked.parent.symlink_to(outside_wants, target_is_directory=True)
+        else:
+            shutdown.symlink_to(outside_wants, target_is_directory=True)
+        result = boot_command(refresh)
+        assert not result.stdout and len(result.stderr.splitlines()) == 1 and mutations() == before, result
+        conflict = shutdown if kind == 'linked variant' else blocked
+        assert not any(os.path.lexists(path) for path in update_entries if path != conflict)
+        assert list(outside_wants.iterdir()) == [outside_wants / 'keep']
+        assert (outside_wants / 'keep').read_text() == 'outside the units directory'
+        if kind == 'wrong link':
+            assert os.readlink(blocked) == str(outside_wants / 'keep')
+            blocked.unlink()
+        elif kind == 'linked wants':
+            assert blocked.parent.is_symlink()
+            blocked.parent.unlink()
+        else:
+            assert shutdown.is_symlink()
+            shutdown.unlink()
+    assert not boot_command(refresh).stderr
+    assert_update_screen_installed()
+    print('PASS: blocked update paths give one warning, preserve the active theme and leave no partial entries')
+
+    # Neither an exact match nor an unavailable Plymouth needs an initramfs rebuild.
+    before = mutations()
+    inode = installed_theme.stat().st_ino
+    result = boot_command(refresh)
+    assert not result.stdout and not result.stderr and mutations() == before
+    spinner = themes / 'spinner'
+    hidden_spinner = spinner.rename(themes / 'hidden-spinner')
+    result = boot_command(refresh)
+    assert not result.stdout and not result.stderr and mutations() == before
+    hidden_spinner.rename(spinner)
+    assert installed_theme.stat().st_ino == inode
+    print('PASS: Plymouth refresh skips inactive, matching and unavailable themes, and rejects arguments')
+
+    shutdown.chmod(0o750)
+    variant_inode = shutdown.stat().st_ino
+    for damage in ('missing link', 'edited unit', 'wrong mode', 'edited tmpfiles', 'missing frame', 'edited spinner asset',
+                   'stale frame'):
+        if damage == 'missing link':
+            blocked.unlink()
+        elif damage == 'edited unit':
+            write(unit, 'locally edited unit')
+        elif damage == 'wrong mode':
+            unit.chmod(0o600)
+        elif damage == 'edited tmpfiles':
+            write(tmpfiles, 'locally edited tmpfiles rule')
+        elif damage == 'missing frame':
+            (shutdown / loop_frame.name).unlink()
+        elif damage == 'edited spinner asset':
+            write(shutdown / 'lock.png', 'locally edited lock image')
+        else:
+            write(shutdown / extra_frame.name, 'stale variant frame')
+        result = boot_command(refresh)
+        assert not result.stdout and not result.stderr and mutations() == before, result
+        assert installed_theme.stat().st_ino == inode and previous.stat().st_ino == saved_inode
+        assert_update_screen_installed()
+        assert shutdown.stat().st_ino == variant_inode and stat.S_IMODE(shutdown.stat().st_mode) == 0o750
+
+    blocked.unlink()
+    write(default, 'original-theme\n')
+    result = boot_command(refresh)
+    assert not result.stdout and not result.stderr and mutations() == before
+    assert not os.path.lexists(blocked)
+    write(default, 'andromeda\n')
+
+    def disable_during_compare(*_):
+        write(default, 'original-theme\n')
+        return False
+
+    with patch.dict(os.environ, boot_env), patch.object(admin, 'plymouth_update_matches', disable_during_compare):
+        assert admin.main([refresh, *map(str, boot_flags), '--source', str(boot_source)]) == 0
+    assert not os.path.lexists(blocked) and mutations() == before
+    write(default, 'andromeda\n')
+    print('PASS: refresh repairs the variant, tmpfiles rule, unit and links without rebuilding and rechecks the active theme')
+
+    update_message = 'Updating the boot animation, this takes about a minute…\n'
+
+    def assert_refresh_rebuild():
+        before = mutations()
+        result = boot_command(refresh)
+        assert result.stdout == update_message and not result.stderr, result
+        assert mutations() == before + [['-R', 'andromeda']]
+
+    installed_frame = installed_theme / required.name
+    frame_bytes = required.read_bytes()
+    installed_frame.write_bytes(bytes([frame_bytes[0] ^ 1]) + frame_bytes[1:])
+    assert_refresh_rebuild()
+    assert installed_frame.read_bytes() == frame_bytes
+    assert_update_screen_installed()
+    spinner_entry = spinner / 'entry.png'
+    write(spinner_entry, 'updated distribution entry')
+    assert_refresh_rebuild()
+    assert (installed_theme / spinner_entry.name).read_bytes() == spinner_entry.read_bytes()
+    assert_update_screen_installed()
+    for name in ('throbber-0001.png', 'shutdown-animation-0001.png'):
+        stale = installed_theme / name
+        write(stale, 'old frame')
+        assert_refresh_rebuild()
+        assert not stale.exists()
+    for kind in ('symlink', 'fifo'):
+        installed_frame.unlink()
+        if kind == 'symlink':
+            installed_frame.symlink_to(required)
+        else:
+            os.mkfifo(installed_frame)
+        assert_refresh_rebuild()
+        assert not installed_frame.is_symlink() and installed_frame.read_bytes() == frame_bytes
+    linked_theme = installed_theme.rename(themes / 'linked-theme')
+    installed_theme.symlink_to(linked_theme, target_is_directory=True)
+    assert_refresh_rebuild()
+    assert not installed_theme.is_symlink() and linked_theme.is_dir()
+    admin.remove(linked_theme)
+    assert previous.read_text() == 'original-theme\n' and previous.stat().st_ino == saved_inode
+    print('PASS: Plymouth refresh rebuilds for changed spinner assets, stale or non-regular files and a linked theme directory')
+
+    def test_png(width, rows):
+        def chunk(name, data):
+            return struct.pack('>I', len(data)) + name + data + struct.pack('>I', zlib.crc32(name + data))
+
+        return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, len(rows), 8, 6, 0, 0, 0)) +
+                chunk(b'IDAT', zlib.compress(b''.join(rows))) + chunk(b'IEND', b''))
+
+    def predictor(kind, left, above, diagonal):
+        if kind == 4:
+            estimate = left + above - diagonal
+            return min((left, above, diagonal), key=lambda value: abs(value - estimate))
+        return (0, left, above, (left + above) // 2)[kind]
+
+    def decode_frame(data):
+        width, height = struct.unpack_from('>II', data, 16)
+        compressed = bytearray()
+        offset = 8
+        while offset < len(data):
+            size, name = struct.unpack_from('>I4s', data, offset)
+            if name == b'IDAT':
+                compressed.extend(data[offset + 8:offset + 8 + size])
+            offset += size + 12
+        stride = width * 4
+        scanlines = zlib.decompress(compressed)
+        assert len(scanlines) == height * (stride + 1)
+        rows = []
+        above = bytes(stride)
+        for offset in range(0, len(scanlines), stride + 1):
+            kind = scanlines[offset]
+            row = bytearray(scanlines[offset + 1:offset + stride + 1])
+            if kind:
+                for i in range(stride):
+                    left, diagonal = (row[i - 4], above[i - 4]) if i >= 4 else (0, 0)
+                    row[i] = (row[i] + predictor(kind, left, above[i], diagonal)) % 256
+            rows.append(bytes(row))
+            above = row
+        return rows
+
+    bgrt = boot_sysfs / 'firmware/acpi/bgrt'
+    watermark = themes / 'spinner/watermark.png'
+    shipped_fades = {name: (boot_source / 'plymouth' / name).read_bytes() for name in admin.PLYMOUTH_FILES
+                     if name.startswith('startup-animation-')}
+    watermark.write_bytes(test_png(149, [bytes(1 + 149 * 4)] * 43))
+
+    def fake_logo(w, h, x, y, status=1):
+        write(bgrt / 'status', f'{status}\n')
+        write(bgrt / 'xoffset', f'{x}\n')
+        write(bgrt / 'yoffset', f'{y}\n')
+        bmp = bytearray(54)
+        struct.pack_into('<2sIHHIIiiHH', bmp, 0, b'BM', 54, 0, 0, 54, 40, w, h, 1, 24)
+        (bgrt / 'image').write_bytes(bmp)
+
+    def fake_edid(base, timing=None):
+        edid = bytearray(128)
+        edid[:8] = b'\0\xff\xff\xff\xff\xff\xff\0'
+        edid[21:23] = bytes(base)
+        if timing:
+            w, h = timing
+            edid[54] = 1
+            edid[66:69] = bytes((w & 255, h & 255, ((w >> 8) << 4) | (h >> 8)))
+        edid[-1] = -sum(edid) % 256
+        return edid
+
+    drm = boot_sysfs / 'class/drm'
+    card = boot_sysfs / 'devices/gpu/drm/card0'
+    device_driver = boot_sysfs / 'devices/gpu/driver'
+
+    def fake_connector(name, mode, edid, *, card_directory=card):
+        connector = card_directory / f'{card_directory.name}-{name}'
+        write(connector / 'status', 'connected\n')
+        write(connector / 'modes', mode)
+        (connector / 'edid').write_bytes(edid)
+        (drm / connector.name).symlink_to(os.path.relpath(connector, drm), target_is_directory=True)
+        return connector
+
+    def assert_boot_canvas(width, height):
+        result = boot_command('plymouth-enable')
+        assert not result.stderr, result.stderr
+        fitted = {name: (installed_theme / name).read_bytes() for name in shipped_fades}
+        assert all(struct.unpack_from('>II', data, 16) == (width, height) for data in fitted.values())
+        return fitted
+
+    def assert_frame_pixels(source_rows, fitted_data, ox, oy):
+        rows = decode_frame(fitted_data)
+        fill = source_rows[0][:4]
+        width = len(rows[0]) // 4
+        expected = [fill * width] * len(rows)
+        for i in range(9):
+            bar_row = source_rows[265 + i][5 * 4:243 * 4]
+            expected[oy + i] = fill * ox + bar_row + fill * (width - ox - 238)
+        assert rows == expected
+
+    def assert_shipped_fades(warning=None):
+        result = boot_command('plymouth-enable')
+        if warning is None:
+            assert not result.stderr, result.stderr
+        else:
+            assert len(result.stderr.splitlines()) == 1 and warning in result.stderr, result.stderr
+        for name in shipped_fades:
+            assert (installed_theme / name).read_bytes() == (boot_source / 'plymouth' / name).read_bytes(), name
+
+    drm.mkdir(parents=True)
+    laptop = fake_connector('eDP-1', '2560x1600\n1920x1080\n', fake_edid((29, 18), (288, 180)))
+    (drm / 'card0').symlink_to('../../devices/gpu/drm/card0', target_is_directory=True)
+    (card / 'device').symlink_to('../..', target_is_directory=True)
+    device_driver.symlink_to('../../bus/pci/drivers/xe')
+    fake_logo(420, -115, 1070, 742)
+    laptop_frames = assert_boot_canvas(248, 428)
+    fade_name = 'startup-animation-0010.png'
+    fade_rows = decode_frame(shipped_fades[fade_name])
+    assert_frame_pixels(fade_rows, laptop_frames[fade_name], 5, 209)
+    for name, data in admin.plymouth_files(boot_source, themes).items():
+        expected = shipped_fades[name] if name in shipped_fades else (installed_theme / name).read_bytes()
+        assert data == expected, name
+    assert assert_boot_canvas(248, 428) == laptop_frames
+    before = mutations()
+    result = boot_command(refresh)
+    assert not result.stdout and not result.stderr and mutations() == before
+    fake_logo(620, 115, 970, 742)
+    assert_refresh_rebuild()
+    assert struct.unpack_from('>II', (installed_theme / fade_name).read_bytes(), 16) == (318, 428)
+    fake_logo(420, 115, 1070, 742)
+    (laptop / 'edid').write_bytes(fake_edid((29, 18), (600, 340)))
+    both_scales = assert_boot_canvas(428, 896)
+    (laptop / 'edid').unlink()
+    assert assert_boot_canvas(428, 896) == both_scales
+    write(boot_sysfs / 'plymouthd.conf', '[Other]\nDeviceScale=3\n[Daemon]\nDeviceScale=1\n')
+    forced_one = assert_boot_canvas(428, 844)
+    cmdline = boot_sysfs / 'cmdline'
+    write(cmdline, 'quiet plymouth.force-scale=2 splash\n')
+    assert assert_boot_canvas(248, 428) == laptop_frames
+    cmdline.unlink()
+    write(boot_sysfs / 'plymouthd.defaults', '[Daemon]\nDeviceScale=2\n')
+    assert assert_boot_canvas(428, 844) == forced_one
+    (boot_sysfs / 'plymouthd.conf').unlink()
+    assert assert_boot_canvas(248, 428) == laptop_frames
+    (boot_sysfs / 'plymouthd.defaults').unlink()
+    device_driver.unlink()
+    device_driver.symlink_to('../../bus/platform/drivers/simple-framebuffer')
+    (laptop / 'edid').write_bytes(fake_edid((29, 18), (288, 180)))
+    assert assert_boot_canvas(428, 844) == forced_one
+    fake_logo(420, 115, 690, 542)
+    write(laptop / 'modes', '1800x1200\n')
+    assert_boot_canvas(248, 324)
+    device_driver.unlink()
+    device_driver.symlink_to('../../bus/pci/drivers/xe')
+    fake_logo(420, 115, 1070, 742)
+    write(laptop / 'modes', '2560x1600\n')
+    saved_watermark = watermark.read_bytes()
+    watermark.unlink()
+    assert_boot_canvas(248, 386)
+    watermark.write_bytes(saved_watermark)
+    other_card = boot_sysfs / 'devices/other-gpu/drm/card1'
+    other_desktop = fake_connector('DP-1', '1920x1080\n', fake_edid((60, 34)), card_directory=other_card)
+    # The scale-1 monitor centers a 420 px logo at y=355, 401 px above its fade center.
+    split_frames = assert_boot_canvas(428, 810)
+    assert_frame_pixels(fade_rows, split_frames[fade_name], 95, 400)
+    write(laptop / 'modes', '800x1280\n')
+    assert_shipped_fades()
+    write(laptop / 'modes', '2560x1600\n')
+    write(other_desktop / 'status', 'disconnected\n')
+    desktop = fake_connector('DP-1', '1920x1078\n', fake_edid((60, 34)))
+    dual_frames = assert_boot_canvas(248, 572)
+    assert_frame_pixels(fade_rows, dual_frames[fade_name], 5, 281)
+    write(laptop / 'status', 'disconnected\n')
+    write(desktop / 'modes', '1920x1080\n')
+    fake_logo(600, 200, 660, 440)
+    desktop_frames = assert_boot_canvas(608, 640)
+    assert_frame_pixels(fade_rows, desktop_frames[fade_name], 185, 315)
+    contents = admin.plymouth_files(boot_source, themes)
+    facts = admin.read_plymouth_facts(boot_sysfs, True, contents)
+    start = time.monotonic()
+    fitted = admin.fit_plymouth_frames(contents, facts)
+    fit_seconds = time.monotonic() - start
+    assert fitted == {name: (installed_theme / name).read_bytes() for name in contents}
+    write(desktop / 'modes', '1920x1080i\n')
+    assert assert_boot_canvas(608, 640) == desktop_frames
+    write(desktop / 'modes', '2560x1440\n')
+    fake_logo(420, 115, 1070, 662)
+    float_frames = assert_boot_canvas(428, 762)
+    # At 1440 lines the float canvas top truncates to 626, so the bar starts at 1003 - 626.
+    assert_frame_pixels(fade_rows, float_frames[fade_name], 95, 377)
+    write(desktop / 'modes', '1920x1080\n')
+    fake_logo(600, 200, 500, 440)
+    assert_boot_canvas(608, 896)
+    print('PASS: Plymouth uses laptop, desktop and dual-monitor geometry, EDID scales, forced scales and framebuffer guesses')
+    print(f'Plymouth fitted {len(desktop_frames)} desktop frames in {fit_seconds:.3f} seconds.')
+
+    # Each PNG filter must preserve the same pixels, including the nonuniform bar.
+    frame = boot_source / 'plymouth' / fade_name
+    filtered = [b'\0' + row for row in fade_rows]
+    for kind in range(5):
+        y = 265 + kind
+        row, above = fade_rows[y], fade_rows[y - 1]
+        filtered[y] = bytes([kind]) + bytes(
+            (value - predictor(kind, row[i - 4] if i >= 4 else 0, above[i], above[i - 4] if i >= 4 else 0)) % 256
+            for i, value in enumerate(row))
+    frame.write_bytes(test_png(248, filtered))
+    fake_logo(600, 200, 660, 440)
+    assert assert_boot_canvas(608, 640) == desktop_frames
+    filtered[1] = b'\0\xff' + filtered[1][2:]
+    frame.write_bytes(test_png(248, filtered))
+    assert_shipped_fades('Plymouth frame has content outside its bar')
+    frame.write_bytes(shipped_fades[fade_name][:-1] + bytes([shipped_fades[fade_name][-1] ^ 1]))
+    assert_shipped_fades('Invalid PNG chunk length or checksum')
+    frame.write_bytes(shipped_fades[fade_name])
+    (bgrt / 'image').write_bytes(b'BM')
+    assert_shipped_fades('Invalid BGRT BMP header')
+    before = mutations()
+    result = boot_command(refresh)
+    assert not result.stdout and len(result.stderr.splitlines()) == 1 and 'Invalid BGRT BMP header' in result.stderr
+    assert mutations() == before
+    fake_logo(600, 200, 660, 440, status=7)
+    assert_shipped_fades()
+    fake_logo(600, 200, 660, 440)
+    write(desktop / 'status', 'disconnected\n')
+    assert_shipped_fades()
+    write(desktop / 'status', 'connected\n')
+    write(desktop / 'modes', '')
+    assert_shipped_fades()
+    write(desktop / 'modes', '4096x2160\n')
+    fake_logo(4090, 200, 3, 980)
+    assert_shipped_fades()
+    write(desktop / 'modes', '1920x1080\n')
+    fake_logo(600, 200, -1, 440)
+    assert_shipped_fades('Invalid BGRT xoffset')
+    fake_logo(600, 200, 660, 440)
+    write(desktop / 'modes', '1920x16385\n')
+    assert_shipped_fades('Invalid DRM mode height')
+    write(desktop / 'modes', '1920x1080ii\n')
+    assert_shipped_fades('Invalid DRM mode height')
+    write(desktop / 'modes', '1920x1080\n')
+    outside = temporary / 'outside-drm-connector'
+    desktop.rename(outside)
+    link = drm / desktop.name
+    link.unlink()
+    link.symlink_to(outside, target_is_directory=True)
+    assert_shipped_fades('Plymouth frame fitting')
+    admin.remove(boot_sysfs)
+    write(watermark, 'distribution watermark')
+    assert_shipped_fades()
+    print('PASS: Plymouth preserves fill and bar pixels, fits deterministically, refreshes changed hardware and falls back safely')
+
+    write(installed_frame, 'modified before ASCII refresh')
+    before = mutations()
+    # The helper's -I shebang ignores PYTHONIOENCODING.
+    result = command('python3', helper, refresh, *boot_flags, '--source', boot_source,
+                     env={**boot_env, 'PYTHONIOENCODING': 'ascii'})
+    assert not result.stdout and not result.stderr, result
+    assert mutations() == before + [['-R', 'andromeda']]
+    assert installed_frame.read_bytes() == frame_bytes
+    print('PASS: Plymouth refresh rebuilds and exits zero with ASCII stdout')
+
     # A failed -R restores both the old directory and the selection without -R.
     fail_env = {**boot_env, 'ANDROMEDA_TEST_PLYMOUTH_FAIL': '1'}
+    write(installed_frame, 'modified before failed refresh')
+    before = mutations()
+    inode = installed_theme.stat().st_ino
+    result = boot_command(refresh, env={**fail_env, 'ANDROMEDA_TEST_PLYMOUTH_RESTORE_FAIL': '1'})
+    assert result.stdout == update_message and len(result.stderr.splitlines()) == 1, result
+    assert result.stderr.startswith('Warning: boot animation refresh: ')
+    assert 'simulated initramfs rebuild failure' in result.stderr and 'Cannot restore Plymouth default' in result.stderr
+    assert mutations() == before + [['-R', 'andromeda'], ['andromeda']]
+    assert default.read_text() == 'andromeda\n' and previous.read_text() == 'original-theme\n'
+    assert installed_theme.stat().st_ino == inode and installed_frame.read_text() == 'modified before failed refresh'
+    clean_staging(themes)
+    print('PASS: Plymouth refresh returns success with one warning after a failed rebuild and preserves rollback state')
+
     for saved in (None, 'older-theme\n'):
         write(default, 'original-theme\n')
         previous.unlink(missing_ok=True)
@@ -3081,18 +3647,28 @@ print(os.environ['ANDROMEDA_TEST_PLYMOUTH_PLUGINS'])
     assert not previous.exists() and default.read_text().strip() == 'andromeda'
     print('PASS: failed Plymouth rebuild restores directory/selection and created or existing saved state, preserving the original error')
 
+    neighbor = reboot_wants / 'unrelated.service'
+    write(neighbor, 'unrelated unit')
+    rpm_wants = units / 'kexec.target.wants'
+    owned_env = {**boot_env, 'ANDROMEDA_TEST_RPM_OWNED': str(rpm_wants)}
     for saved, expected in (('original-theme', 'original-theme'), ('missing-theme', 'bgrt'),
                             ('leftover-assets', 'bgrt'), (None, 'bgrt'), ('andromeda', 'bgrt')):
         write(default, 'andromeda\n')
         write(installed_theme / 'theme', 'installed')
+        write(run_copy / 'throbber-0001.png', 'runtime copy')
         previous.unlink(missing_ok=True)
         if saved:
             write(previous, saved + '\n')
-        result = boot_command('plymouth-disable')
+        result = boot_command('plymouth-disable', env=owned_env)
         assert mutations()[-1] == ['-R', expected]
         assert default.read_text().strip() == expected
         assert not installed_theme.exists() and not previous.exists()
+        assert not any(os.path.lexists(path) for path in (*update_entries, run_copy))
+        assert set(units.iterdir()) == {reboot_wants, rpm_wants}
+        assert not list(rpm_wants.iterdir()) and neighbor.read_text() == 'unrelated unit'
         assert 'next boot' in result.stdout and 'log out' not in result.stdout
+    neighbor.unlink()
+    print('PASS: disable removes the update screen and run copy and keeps unrelated files and package-owned directories')
     admin.remove(themes / 'bgrt')
     write(default, 'andromeda\n')
     write(previous, 'missing-theme\n')
@@ -3121,28 +3697,146 @@ print(os.environ['ANDROMEDA_TEST_PLYMOUTH_PLUGINS'])
     print('PASS: disable uses saved theme, bgrt then spinner; failed rebuild/invalid names preserve state; inactive disable never changes default')
 
     # Normalize only the shared parent, leaving greeter ownership untouched.
-    (themes / 'spinner').mkdir()
+    for name in spinner_names:
+        write(spinner / name, f'distribution {name}')
     write(default, 'original-theme\n')
     greeter = previous.parent / 'greeter'
     write(greeter / 'export', 'keep')
     greeter_stat = greeter.stat()
+    write(run_copy / 'old.png', 'old runtime copy')
+    check_tree = admin.check_plymouth_update_tree
+    check_file = admin.plymouth_update_file_matches
+
+    def match_file_as_root(directory, path, data, _):
+        return check_file(directory, path, data, True)
+
+    def populate_run_copy(argv, **_):
+        if argv[0] == 'systemd-tmpfiles':
+            assert not run_copy.exists() and tmpfiles.read_bytes() == update_files[tmpfiles]
+            shutil.copytree(shutdown, run_copy)
+
     with patch.dict(os.environ, boot_env), patch.object(admin.os, 'chown') as chown, \
-            patch.object(admin, 'run_command') as run:
-        admin.plymouth_enable(boot_source, themes, previous, False)
+            patch.object(admin.os, 'fchown') as fchown, \
+            patch.object(admin, 'open_directory_path', side_effect=lambda path, **_: open_directory_path(path)), \
+            patch.object(admin, 'check_plymouth_update_tree', side_effect=lambda fd, path, _: check_tree(fd, path, True)), \
+            patch.object(admin, 'plymouth_update_file_matches', side_effect=match_file_as_root), \
+            patch.object(admin, 'run_command', side_effect=populate_run_copy) as run:
+        admin.plymouth_enable(boot_source, themes, previous, False, boot_sysfs, update_paths)
         chown.assert_any_call(previous.parent, 0, 0)
         chown.assert_any_call(previous, 0, 0)
         assert all(call.args[1:] == (0, 0) and call.args[0] != greeter for call in chown.call_args_list)
-        assert len(chown.call_args_list) == len(admin.PLYMOUTH_FILES) + 3
+        assert len(chown.call_args_list) == len(admin.PLYMOUTH_FILES) + len(spinner_names) + 3 + len(update_links)
+        assert fchown.call_count == len(wants) + len(variant_names) + len(update_files) + 1
+        assert all(call.args[1:] == (0, 0) for call in fchown.call_args_list)
         run.assert_any_call(['plymouth-set-default-theme', '-R', 'andromeda'])
+        assert [call.args[0] for call in run.call_args_list[-2:]] == [
+            ['systemd-tmpfiles', '--create', str(tmpfiles)], ['systemctl', 'daemon-reload']]
+        assert all(call.kwargs == {'stdout': subprocess.DEVNULL} for call in run.call_args_list[-2:])
+    assert tree_hash(run_copy) == tree_hash(shutdown)
+    assert {path.name for path in run_copy.iterdir()} == variant_names
     assert greeter.stat().st_uid == greeter_stat.st_uid and greeter.stat().st_gid == greeter_stat.st_gid
     before = mutations()
     theme_hash = tree_hash(installed_theme)
     boot_command('uninstall')
     assert tree_hash(installed_theme) == theme_hash and previous.read_text() == 'original-theme\n'
     assert mutations() == before
+    assert_update_screen_installed()
     clean_staging(themes)
     clean_staging(previous.parent)
     print('PASS: Plymouth root ownership is scoped to its files and parent; GDM uninstall leaves Plymouth untouched')
+
+    variant = admin.plymouth_loop_files(boot_source, admin.plymouth_files(boot_source, themes))
+    write(shutdown / extra_frame.name, 'stale variant frame')
+    write(shutdown / loop_frame.name, 'edited loop frame')
+    with patch.object(admin.os, 'chown'), patch.object(admin.os, 'fchown'), \
+            patch.object(admin, 'open_directory_path', side_effect=lambda path, **_: open_directory_path(path)), \
+            patch.object(admin, 'check_plymouth_update_tree', side_effect=lambda fd, path, _: check_tree(fd, path, True)), \
+            patch.object(admin, 'plymouth_update_file_matches', side_effect=match_file_as_root), \
+            patch.object(admin, 'run_command', side_effect=populate_run_copy):
+        admin.install_plymouth_update_screen(update_paths, variant, False)
+    assert {path.name for path in run_copy.iterdir()} == variant_names
+    assert tree_hash(run_copy) == tree_hash(shutdown)
+    clean_staging(shutdown.parent)
+
+    persistent_paths = [installed_theme, previous, *installed_theme.iterdir(), *update_entries, *shutdown.iterdir()]
+
+    def persistent_stats():
+        return [(info.st_ino, info.st_mtime_ns) for info in (path.lstat() for path in persistent_paths)]
+
+    before_stats = persistent_stats()
+    write(default, 'andromeda\n')
+    with patch.dict(os.environ, boot_env), \
+            patch.object(admin, 'open_directory_path', side_effect=lambda path, **_: open_directory_path(path)), \
+            patch.object(admin, 'check_plymouth_update_tree', side_effect=lambda fd, path, _: check_tree(fd, path, True)), \
+            patch.object(admin, 'plymouth_update_file_matches', side_effect=match_file_as_root), \
+            patch.object(admin, 'run_command', side_effect=populate_run_copy) as run, \
+            patch('sys.stderr', io.StringIO()) as warnings:
+        for damage in ('matching', 'missing', 'different bytes', 'wrong mode', 'extra file'):
+            if damage == 'missing':
+                admin.remove(run_copy)
+            elif damage == 'different bytes':
+                write(run_copy / 'entry.png', 'different runtime bytes')
+            elif damage == 'wrong mode':
+                (run_copy / 'entry.png').chmod(0o666)
+            elif damage == 'extra file':
+                write(run_copy / 'extra.png', 'extra runtime file')
+            run.reset_mock()
+            assert admin.refresh_boot_animation(boot_source, themes, previous, False, boot_sysfs, update_paths) == 0
+            if damage == 'matching':
+                run.assert_not_called()
+            else:
+                run.assert_called_once_with(['systemd-tmpfiles', '--create', str(tmpfiles)], stdout=subprocess.DEVNULL)
+            assert tree_hash(run_copy) == tree_hash(shutdown)
+            assert stat.S_IMODE((run_copy / 'entry.png').stat().st_mode) == 0o644
+            assert persistent_stats() == before_stats
+        assert not warnings.getvalue()
+    write(default, 'original-theme\n')
+    print('PASS: refresh repairs only a missing or different runtime copy and skips an exact match')
+
+    for failure in ('tmpfiles', 'incomplete runtime', 'daemon reload', 'linked runtime'):
+        failed_paths = admin.plymouth_update_paths(temporary / failure, True)
+        failing_command = {'tmpfiles': 'systemd-tmpfiles', 'daemon reload': 'systemctl'}.get(failure)
+        had_run_copy = failure in ('incomplete runtime', 'daemon reload')
+        if had_run_copy:
+            write(failed_paths.run / 'old.png', 'old runtime copy')
+
+        def fail_activation(argv, **_):
+            if argv[0] == 'systemd-tmpfiles':
+                assert not failed_paths.run.exists()
+                if failure == 'linked runtime':
+                    failed_paths.run.parent.mkdir()
+                    failed_paths.run.symlink_to(shutdown, target_is_directory=True)
+                elif failure == 'daemon reload':
+                    shutil.copytree(failed_paths.shutdown, failed_paths.run)
+                else:
+                    write(failed_paths.run / 'new.png', 'new runtime copy')
+            if argv[0] == failing_command:
+                raise RuntimeError(f'simulated {failing_command} failure')
+
+        with patch.object(admin.os, 'chown'), patch.object(admin.os, 'fchown'), \
+                patch.object(admin, 'open_directory_path', side_effect=lambda path, **_: open_directory_path(path)), \
+                patch.object(admin, 'check_plymouth_update_tree',
+                             side_effect=lambda fd, path, _: check_tree(fd, path, True)), \
+                patch.object(admin, 'plymouth_update_file_matches', side_effect=match_file_as_root), \
+                patch.object(admin, 'run_command', side_effect=fail_activation) as run, \
+                patch('sys.stderr', io.StringIO()) as warnings:
+            admin.install_plymouth_update_screen(failed_paths, variant, False)
+            expected = ['systemd-tmpfiles', 'systemctl'] if failing_command == 'systemctl' else ['systemd-tmpfiles']
+            assert [call.args[0][0] for call in run.call_args_list] == expected
+        if failure == 'linked runtime':
+            assert warnings.getvalue() == f'Warning: Plymouth update screen: Expected a directory at {failed_paths.run}\n'
+            assert failed_paths.run.is_symlink() and (shutdown / 'lock.png').is_file()
+        elif failure == 'incomplete runtime':
+            assert warnings.getvalue() == (f'Warning: Plymouth update screen: Plymouth runtime copy at {failed_paths.run}'
+                                           ' does not match the shutdown variant\n')
+        else:
+            assert warnings.getvalue() == f'Warning: Plymouth update screen: simulated {failing_command} failure\n'
+        assert not any(path.exists() for path in (failed_paths.shutdown, failed_paths.tmpfiles.parent, failed_paths.units))
+        assert not (failed_paths.run / 'new.png').exists()
+        if had_run_copy:
+            assert list(failed_paths.run.iterdir()) == [failed_paths.run / 'old.png']
+            assert (failed_paths.run / 'old.png').read_text() == 'old runtime copy'
+    print('PASS: failed runtime copy or daemon reload rolls back the update screen and preserves a linked runtime path')
 
     # Purge always uses all test-mode flags and fake Plymouth executables. A
     # rebuild failure must precede every GDM copy/live/state deletion.
@@ -3162,6 +3856,8 @@ print(os.environ['ANDROMEDA_TEST_PLYMOUTH_PLUGINS'])
     assert all(path.read_bytes() == contents for path, contents in originals.items())
     assert tree_hash(installed_theme) == before_hash and default.read_text().strip() == 'andromeda'
     assert mutations()[-2:] == [['-R', 'bgrt'], ['andromeda']]
+    assert_update_screen_installed()
+    assert (run_copy / 'throbber-0001.png').exists()
     print('PASS: purge Plymouth failure preserves the copy, live greeter, saved state and selected theme')
 
     zone = boot.with_name(f'{boot.name}-system') / admin.QUICKSHARE_ZONE.relative_to('/')
@@ -3171,8 +3867,14 @@ print(os.environ['ANDROMEDA_TEST_PLYMOUTH_PLUGINS'])
     result = boot_command('purge', '--package-erase', success=False, env=fail_env)
     assert 'simulated initramfs rebuild failure' in result.stderr
     assert not any(os.path.lexists(entry) for entry in (zone, backup))
-    print('PASS: package erase removes both firewall zone overrides even when Plymouth fails')
+    assert not any(os.path.lexists(path) for path in (*update_entries, run_copy))
+    assert not list(units.iterdir())
+    print('PASS: package erase removes the update screen and firewall overrides before a failed initramfs rebuild')
 
+    assert not boot_command(refresh).stderr
+    assert_update_screen_installed()
+    write(run_copy / 'throbber-0001.png', 'runtime copy')
+    write(neighbor, 'unrelated unit')
     protected = temporary / 'purge-protected'
     write(protected / 'keep', 'external user data')
     (boot_live / 'linked-data').symlink_to(protected, target_is_directory=True)
@@ -3181,6 +3883,9 @@ print(os.environ['ANDROMEDA_TEST_PLYMOUTH_PLUGINS'])
     assert default.read_text().strip() == 'bgrt'
     assert mutations()[-1] == ['-R', 'bgrt']
     assert not any(path.exists() for path in [boot, boot_live, previous.parent, installed_theme])
+    assert not any(os.path.lexists(path) for path in (*update_entries, run_copy))
+    assert set(units.rglob('*')) == {reboot_wants, neighbor} and neighbor.read_text() == 'unrelated unit'
+    neighbor.unlink()
     assert (protected / 'keep').read_text() == 'external user data'
     before = mutations()
     boot_command('purge')
@@ -3188,7 +3893,37 @@ print(os.environ['ANDROMEDA_TEST_PLYMOUTH_PLUGINS'])
     clean_staging(temporary)
     clean_staging(themes)
     assert (themes / 'original-theme/original-theme.plymouth').read_text() == 'theme'
-    print('PASS: purge selects stock bgrt despite a different saved theme and removes marked copy/live/state without following links; repeat skips rebuild')
+    assert not list(units.iterdir())
+    print('PASS: purge restores stock bgrt and removes the copy, live state and update entries while preserving unrelated files')
+
+    for kind in ('directory', 'regular file', 'wrong link'):
+        if kind == 'directory':
+            blocked.mkdir(parents=True)
+        elif kind == 'wrong link':
+            blocked.parent.mkdir(parents=True, exist_ok=True)
+            blocked.symlink_to(protected / 'keep')
+        else:
+            write(blocked, 'unrelated halt unit')
+        for path in (shutdown, run_copy):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.symlink_to(protected, target_is_directory=True)
+        for action in ('plymouth-disable', 'purge'):
+            result = boot_command(action, success=False)
+            assert result.returncode == 1 and 'Cannot remove the Plymouth update screen' in result.stderr
+            assert not result.stdout
+            assert all(str(path) in result.stderr for path in (blocked, shutdown, run_copy))
+            assert all(path.is_symlink() for path in (shutdown, run_copy))
+            assert (protected / 'keep').read_text() == 'external user data'
+            if kind == 'directory':
+                assert blocked.is_dir()
+            elif kind == 'wrong link':
+                assert os.readlink(blocked) == str(protected / 'keep')
+            else:
+                assert blocked.read_text() == 'unrelated halt unit'
+        for path in (shutdown, run_copy):
+            path.unlink()
+        admin.remove(blocked)
+    print('PASS: disable and purge preserve and report wrong types at link and directory paths')
 
     # Purge also replaces a custom active theme; the Boot animation switch above
     # continues restoring the saved theme. Neither removes other themes' files.
@@ -3227,10 +3962,13 @@ print(os.environ['ANDROMEDA_TEST_PLYMOUTH_PLUGINS'])
     write(boot / 'package-owned', 'keep package contents')
     package_hash = tree_hash(boot)
     boot_command('plymouth-enable')
+    write(run_copy / 'throbber-0001.png', 'runtime copy')
     write(boot_live / 'wallpaper', 'live wallpaper')
-    boot_command('purge')
+    boot_command('purge', '--package-erase')
     assert tree_hash(boot) == package_hash
     assert not boot_live.exists() and not previous.parent.exists() and not installed_theme.exists()
+    assert not any(os.path.lexists(path) for path in (*update_entries, run_copy))
+    assert not list(units.iterdir())
     assert default.read_text().strip() == 'bgrt'
     # Reject a linked state root before restoring Plymouth or deleting anything.
     previous.parent.symlink_to(protected, target_is_directory=True)
@@ -3256,7 +3994,8 @@ print(os.environ['ANDROMEDA_TEST_PLYMOUTH_PLUGINS'])
     # never invokes a real package manager, including in its failure cases.
     setup_dest = temporary / 'setup'
     setup_themes = temporary / 'setup-plymouth-themes'
-    write(setup_themes / 'spinner/spinner.plymouth', 'stock spinner')
+    for name in ('spinner.plymouth', 'lock.png', 'entry.png', 'bullet.png'):
+        write(setup_themes / 'spinner' / name, f'stock spinner {name}')
     setup_flags = ['--dest', str(setup_dest), '--no-dconf', '--no-greeter', '--source', str(boot_source)]
 
     def run_setup(*options, fail_plymouth=False, fail_packages=False):

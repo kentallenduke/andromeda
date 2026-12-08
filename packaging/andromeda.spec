@@ -102,6 +102,7 @@ rm -f -- "%{_datadir}/gnome-shell/extensions/andromeda@kent/.andromeda-admin-cop
 rm -f -- "%{_datadir}/sounds/andromeda-os/.andromeda-managed"
 rm -f -- "%{_libexecdir}/andromeda/.andromeda-helper-installed"
 "%{_libexecdir}/andromeda/andromeda-admin" migrate-wifi-direct
+"%{_libexecdir}/andromeda/andromeda-admin" refresh-boot-animation || :
 /usr/bin/nmcli general reload conf || :
 /usr/bin/udevadm trigger --subsystem-match=hidraw --action=change || :
 %firewalld_reload

@@ -337,8 +337,14 @@ export default class Andromeda extends Extension {
         else
             return;
         gate.destroy();
-        if (this._runtimeEnabled)
+        if (this._runtimeEnabled) {
+            if (Main.sessionMode.currentMode === 'user') {
+                this._setupVisibilityCancellable?.cancel();
+                this._setupVisibilityCancellable = null;
+            }
+            this._resumeSetupQuickShareVisibility();
             this._syncSetupRerun();
+        }
     }
 
     get setupQuickShareVisibility() {
@@ -352,7 +358,7 @@ export default class Andromeda extends Extension {
         const feature = await this.featureReady('quick-share');
         if (cancellable.is_cancelled())
             return false;
-        if (!await feature._service.setVisibility(visibility, cancellable))
+        if (!await feature._service.setVisibility(visibility, cancellable) || cancellable.is_cancelled())
             return false;
         const choices = pendingSetupChoices(saved);
         if (choices && this._settings === settings && settings.get_string('setup-choices') === saved) {

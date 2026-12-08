@@ -80,7 +80,7 @@ function fixture() {
         global: {...bindings.global, focus_manager: {
             add_group: actor => groups.add(actor), remove_group: actor => groups.delete(actor)}},
         isLightShell: () => false, connectShellStyle() {}, disconnectShellStyle() {},
-        allWidgets: () => [], thirdPartyWidgets: registry, weatherClient: () => null,
+        allWidgets: () => [], thirdPartyWidgets: registry, weatherClient: () => null, focusAvailability: new Signals(),
         contactsSource: {ref: () => () => {}}, addSoftShadow() {},
         easeActor() {}, motionTime: value => value, STANDARD_DECELERATE: [],
     });

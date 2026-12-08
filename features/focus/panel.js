@@ -12,9 +12,10 @@ import {QuickMenuToggle} from 'resource:///org/gnome/shell/ui/quickSettings.js';
 import {Switch} from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {stable, stableTree} from '../../lib/a11y.js';
-import {clampDuration, stepDuration, stepBreak, phaseLabel, transitionStrings,
-    digitalTime, durationText, MINUTE} from '../../lib/focusModel.js';
-import {linearProgressGeometry, circularProgressGeometry} from '../../lib/focusProgress.js';
+import {FocusDial} from '../../lib/focusDial.js';
+import {clampDuration, stepDuration, stepBreak, pomodoroNextText, transitionStrings,
+    durationText, MINUTE} from '../../lib/focusModel.js';
+import {circularProgressGeometry} from '../../lib/focusProgress.js';
 
 const column = style => stable(new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL,
     style_class: style, x_expand: true}));
@@ -23,13 +24,117 @@ const label = (text, style = '') => {
     actor.clutter_text.ellipsize = Pango.EllipsizeMode.END;
     return actor;
 };
-const button = (text, action, tonal = false) => {
-    const actor = new St.Button({label: text, can_focus: true,
-        y_align: Clutter.ActorAlign.CENTER,
-        style_class: `andromeda-focus-button ${tonal ? 'andromeda-focus-tonal' : 'andromeda-focus-filled'}`});
+
+// Measure wrapping at the panel's width without sizing the popup to one long line.
+const FocusWrapLabel = GObject.registerClass(
+class FocusWrapLabel extends St.Label {
+    vfunc_get_preferred_width(height) {
+        const [minimum] = super.vfunc_get_preferred_width(height);
+        return [minimum, minimum];
+    }
+});
+const wrappedLabel = (text, style) => {
+    const actor = new FocusWrapLabel({text, style_class: style, min_width: 0});
+    actor.clutter_text.line_wrap = true;
+    actor.clutter_text.line_wrap_mode = Pango.WrapMode.WORD_CHAR;
+    actor.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+    return actor;
+};
+const button = (text, action, {tonal = false, icon = null, accessibleName = text} = {}) => {
+    const title = new St.Label({text, y_align: Clutter.ActorAlign.CENTER});
+    title.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+    const contents = stable(new St.BoxLayout({style_class: 'andromeda-focus-button-content',
+        x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER}));
+    if (icon)
+        contents.add_child(new St.Icon({icon_name: icon, y_align: Clutter.ActorAlign.CENTER}));
+    contents.add_child(title);
+    const actor = stable(new St.Button({child: contents, accessible_name: accessibleName, can_focus: true, x_expand: true,
+        style_class: `andromeda-focus-button ${tonal ? 'andromeda-focus-tonal' : 'andromeda-focus-filled'}`}));
     actor.connect('clicked', action);
     return actor;
 };
+
+const buttonPair = (tonal, filled) => {
+    const row = stable(new St.BoxLayout({style_class: 'andromeda-focus-button-pair', x_expand: true}));
+    row.layout_manager.homogeneous = true;
+    row.add_child(tonal);
+    row.add_child(filled);
+    return row;
+};
+
+const stepButton = (up, action, small = false) => {
+    const actor = stable(new St.Button({label: up ? '+' : '−', can_focus: true, y_align: Clutter.ActorAlign.CENTER,
+        style_class: small ? 'andromeda-focus-tonal andromeda-focus-step andromeda-focus-break-step'
+            : 'andromeda-focus-tonal andromeda-focus-step'}));
+    actor.connect('clicked', action);
+    return actor;
+};
+
+const FocusDialRowLayout = GObject.registerClass(
+class FocusDialRowLayout extends Clutter.LayoutManager {
+    _measure(container) {
+        const gap = Math.round(container.get_theme_node().get_length('spacing'));
+        const [minus, dial, plus] = container.get_children().map(actor =>
+            actor.visible ? {actor, width: Math.ceil(actor.get_preferred_width(-1)[1])} : null);
+        const row = children => {
+            const items = children.filter(Boolean);
+            const width = items.reduce((sum, item) => sum + item.width, 0) + Math.max(0, items.length - 1) * gap;
+            return {items, width};
+        };
+        return {gap, inline: row([minus, dial, plus]), dial: row([dial]), steps: row([minus, plus])};
+    }
+
+    vfunc_get_preferred_width(container) {
+        const {inline, dial, steps} = this._measure(container);
+        // The enclosing menu item allocates at least our minimum width.
+        return [Math.max(dial.width, steps.width), inline.width];
+    }
+
+    _rows(container, width) {
+        const {gap, inline, dial, steps} = this._measure(container);
+        const rows = [inline];
+        if (width >= 0 && inline.width > width) {
+            dial.width = Math.min(dial.width, Math.floor(width));
+            dial.items[0].width = dial.width;
+            rows[0] = dial;
+            if (steps.items.length)
+                rows.push(steps);
+        }
+        for (const row of rows) {
+            for (const item of row.items)
+                item.height = Math.ceil(item.actor.get_preferred_height(item.width)[1]);
+            row.height = Math.max(0, ...row.items.map(item => item.height));
+        }
+        return {gap, rows};
+    }
+
+    vfunc_get_preferred_height(container, width) {
+        const {gap, rows} = this._rows(container, width);
+        const height = rows.reduce((sum, row) => sum + row.height, 0) + (rows.length - 1) * gap;
+        return [height, height];
+    }
+
+    vfunc_allocate(container, box) {
+        const width = box.get_width();
+        const {gap, rows} = this._rows(container, width);
+        const rtl = container.get_text_direction() === Clutter.TextDirection.RTL;
+        let y = box.y1;
+        for (const row of rows) {
+            let x = Math.round(box.x1 + (width - row.width) / 2);
+            for (const item of rtl ? row.items.toReversed() : row.items) {
+                const top = Math.round(y + (row.height - item.height) / 2);
+                item.actor.allocate(new Clutter.ActorBox({x1: x, y1: top,
+                    x2: x + item.width, y2: top + item.height}));
+                x += item.width + gap;
+            }
+            y += row.height + gap;
+        }
+    }
+});
+
+const iconCircle = props => stable(new St.Bin({style_class: 'andromeda-focus-option-icon',
+    x_expand: false, x_align: Clutter.ActorAlign.START, y_align: Clutter.ActorAlign.CENTER,
+    child: new St.Icon(props)}));
 
 // Separate real keyboard targets for the icon and settings; pointer hit testing
 // alone would give assistive technology only one of the split tile's actions.
@@ -154,9 +259,8 @@ class FocusToggle extends QuickMenuToggle {
 
 export const FocusProgress = GObject.registerClass(
 class FocusProgress extends St.DrawingArea {
-    constructor(ring = false) {
-        super({style_class: ring ? 'andromeda-focus-ring' : 'andromeda-focus-progress', x_expand: !ring});
-        this._ring = ring;
+    constructor() {
+        super({style_class: 'andromeda-focus-ring'});
         this.fraction = 0;
         this.connect('repaint', () => this._paint());
     }
@@ -169,40 +273,19 @@ class FocusProgress extends St.DrawingArea {
         const trackColor = node.get_color('-focus-track');
         const paint = c => cr.setSourceRGBA(c.red / 255, c.green / 255, c.blue / 255, c.alpha / 255);
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-        if (this._ring) {
-            const thickness = node.get_length('-focus-stroke');
-            const {active, track} = circularProgressGeometry(Math.min(width, height), thickness, this.fraction, scale);
-            cr.setLineWidth(thickness);
-            cr.setLineCap(Cairo.LineCap.ROUND);
-            for (const [shape, ink] of [[track, trackColor], [active, color]]) {
-                if (!shape)
-                    continue;
-                paint(ink);
-                cr.newSubPath();
-                cr.arc(width / 2, height / 2, shape.radius, shape.start, shape.end);
-                if (shape.end - shape.start === Math.PI * 2)
-                    cr.closePath();
-                cr.stroke();
-            }
-        } else {
-            const {active, track, stop} = linearProgressGeometry(width, height, this.fraction, scale);
-            for (const [shape, ink] of [[track, trackColor], [active, color]]) {
-                if (!shape)
-                    continue;
-                paint(ink);
-                const {x, y, width: length, radius} = shape;
-                cr.newSubPath();
-                cr.arc(x + length - radius, y + radius, radius, -Math.PI / 2, Math.PI / 2);
-                cr.arc(x + radius, y + radius, radius, Math.PI / 2, Math.PI * 1.5);
+        const thickness = node.get_length('-focus-stroke');
+        const {active, track} = circularProgressGeometry(Math.min(width, height), thickness, this.fraction, scale);
+        cr.setLineWidth(thickness);
+        cr.setLineCap(Cairo.LineCap.ROUND);
+        for (const [shape, ink] of [[track, trackColor], [active, color]]) {
+            if (!shape)
+                continue;
+            paint(ink);
+            cr.newSubPath();
+            cr.arc(width / 2, height / 2, shape.radius, shape.start, shape.end);
+            if (shape.end - shape.start === Math.PI * 2)
                 cr.closePath();
-                cr.fill();
-            }
-            if (stop) {
-                paint(color);
-                cr.newSubPath();
-                cr.arc(stop.x, stop.y, stop.radius, 0, Math.PI * 2);
-                cr.fill();
-            }
+            cr.stroke();
         }
         cr.$dispose();
     }
@@ -226,71 +309,56 @@ class FocusPanel extends St.BoxLayout {
         this._focus = focus;
         this._compact = compact;
         this._fromQS = fromQS;
-        if (title)
-            this.add_child(label('Focus', 'chromeos-details-title andromeda-focus-heading'));
-        this._page = column('andromeda-focus-content');
+        this._heading = title ? wrappedLabel('Focus', 'chromeos-details-title andromeda-focus-heading') : null;
+        if (this._heading) {
+            this.add_style_class_name('andromeda-focus-popup-page');
+            this.add_child(this._heading);
+        }
         if (fromQS)
-            this._page.set_style('margin-top: 20px;');
-        this.add_child(this._page);
-        if (!compact)
+            this.add_style_class_name('andromeda-focus-qs');
+        this._page = column('andromeda-focus-content');
+        this._extend = button('+10 min', () => focus.extend(), {tonal: true, accessibleName: 'Add 10 minutes'});
+        this._finish = button('Finish', () => focus.finish(), {icon: 'media-playback-stop-symbolic'});
+        this._activeButtons = buttonPair(this._extend, this._finish);
+        if (compact) {
+            this.add_child(this._countdownView());
+            this._page.add_child(this._activeButtons);
+        } else {
             this._buildPage();
+        }
+        this.add_child(this._page);
+
         this._ending = column('andromeda-focus-ending');
-        this._endingTitle = label('', 'andromeda-focus-ending-title');
-        const body = label('You can add more time, or end your focus session', 'andromeda-focus-secondary');
-        body.clutter_text.line_wrap = true;
+        this._endingTitle = wrappedLabel('', 'andromeda-focus-ending-title');
         this._ending.add_child(this._endingTitle);
-        this._ending.add_child(body);
-        this._ending.add_child(button('Done', () => focus.finish()));
-        this._endingExtend = button('+10 min', () => focus.extend(), true);
-        this._endingExtend.accessible_name = 'Add 10 minutes';
-        this._ending.add_child(this._endingExtend);
+        this._ending.add_child(wrappedLabel('You can add more time, or end your focus session',
+            'andromeda-focus-secondary andromeda-focus-message'));
+        this._endingExtend = button('+10 min', () => focus.extend(),
+            {tonal: true, accessibleName: 'Add 10 minutes'});
+        this._done = button('Done', () => focus.finish());
+        this._ending.add_child(buttonPair(this._endingExtend, this._done));
         this.add_child(this._ending);
         if (compact) {
             this._transition = column('andromeda-focus-ending');
-            this._transitionTitle = label('', 'andromeda-focus-ending-title');
-            this._transitionBody = label('', 'andromeda-focus-secondary');
-            this._transitionBody.clutter_text.line_wrap = true;
+            this._transitionTitle = wrappedLabel('', 'andromeda-focus-ending-title');
+            this._transitionBody = wrappedLabel('', 'andromeda-focus-secondary andromeda-focus-message');
             this._transition.add_child(this._transitionTitle);
             this._transition.add_child(this._transitionBody);
-            this._skip = button('Skip', () => focus.skip());
-            this._stop = button('Stop', () => focus.finish(), true);
-            this._transition.add_child(this._skip);
-            this._transition.add_child(this._stop);
+            this._skip = button('Skip', () => focus.skip(), {tonal: true});
+            this._stop = button('Stop', () => focus.finish());
+            this._transition.add_child(buttonPair(this._skip, this._stop));
             this.add_child(this._transition);
-            this._page.add_child(this._countdownView());
-            this._page.add_child(button('Finish', () => focus.finish()));
-            this._extend = button('+10 min', () => focus.extend(), true);
-            this._extend.accessible_name = 'Add 10 minutes';
-            this._page.add_child(this._extend);
         }
-        this.connect('notify::mapped', () => focus.viewVisibilityChanged());
+        // The panel can map before the label the scheduler checks.
+        this._countdown.connectObject('notify::mapped', () => focus.viewVisibilityChanged(), this);
         this.connect('destroy', () => focus.removeView(this));
         focus.addView(this);
     }
 
+    countdownVisible() { return this._countdown.mapped; }
+
     _buildPage() {
         const focus = this._focus;
-        const row = stable(new St.BoxLayout({style_class: 'andromeda-focus-toggle'}));
-        const texts = column('andromeda-focus-row-labels');
-        this._stateLabel = label('Focus');
-        this._until = label('', 'andromeda-focus-secondary');
-        texts.add_child(this._stateLabel);
-        texts.add_child(this._until);
-        row.add_child(texts);
-        this._start = button('Start', () => {
-            this.commit();
-            if (focus.model.state === 'inactive')
-                focus.start(this._fromQS);
-            else
-                focus.finish();
-        });
-        row.add_child(this._start);
-        this._page.add_child(row);
-        const timer = column('andromeda-focus-timer');
-        timer.add_child(label('Timer', 'andromeda-focus-secondary'));
-        this._idleTimer = stable(new St.BoxLayout({style_class: 'andromeda-focus-timer-row'}));
-        const editor = column('andromeda-focus-editor');
-        const field = stable(new St.BoxLayout({style_class: 'andromeda-focus-field'}));
         this._entry = new St.Entry({can_focus: true, style_class: 'andromeda-focus-entry',
             input_purpose: Clutter.InputContentPurpose.DIGITS});
         this._entry.clutter_text.set_max_length(3);
@@ -329,83 +397,64 @@ class FocusPanel extends St.BoxLayout {
             }
             return Clutter.EVENT_PROPAGATE;
         });
-        this._unit = label('minutes');
-        this._unit.x_expand = true;
-        field.add_child(this._entry);
-        field.add_child(this._unit);
-        editor.add_child(field);
-        this._preview = label('', 'andromeda-focus-secondary');
-        editor.add_child(this._preview);
-        this._idleTimer.add_child(editor);
-        const steps = stable(new St.BoxLayout({style_class: 'andromeda-focus-steps',
-            orientation: Clutter.Orientation.HORIZONTAL, y_align: Clutter.ActorAlign.CENTER}));
-        this._steps = [false, true].map(up => {
-            const step = new St.Button({can_focus: true,
-                style_class: 'andromeda-focus-step',
-                child: new St.Icon({icon_name: up ? 'pan-up-symbolic' : 'pan-down-symbolic', icon_size: 16})});
-            step.connect('clicked', () => {
-                this.commit();
-                focus.editDuration(stepDuration(focus.draftDuration, up));
-            });
-            steps.add_child(step);
-            return step;
-        });
-        field.add_child(steps);
-        timer.add_child(this._idleTimer);
-        this._activeTimer = stable(new St.BoxLayout({style_class: 'andromeda-focus-timer-row'}));
-        this._activeTimer.add_child(this._countdownView());
-        this._extend = button('+10 min', () => focus.extend(), true);
-        this._extend.accessible_name = 'Add 10 minutes';
-        this._extend.y_align = Clutter.ActorAlign.CENTER;
-        this._activeTimer.add_child(this._extend);
-        timer.add_child(this._activeTimer);
-        this._page.add_child(timer);
+
+        const dialRow = stable(new St.Widget({style_class: 'andromeda-focus-dial-row',
+            layout_manager: new FocusDialRowLayout(), request_mode: Clutter.RequestMode.HEIGHT_FOR_WIDTH,
+            x_expand: true}));
+        this._steps = [false, true].map(up => stepButton(up, () => {
+            this.commit();
+            focus.editDuration(stepDuration(focus.draftDuration, up));
+        }));
+        dialRow.add_child(this._steps[0]);
+        dialRow.add_child(this._countdownView(this._entry));
+        dialRow.add_child(this._steps[1]);
+        this.add_child(dialRow);
+
+        this._until = wrappedLabel('', 'andromeda-focus-secondary andromeda-focus-until');
+        this._page.add_child(this._until);
+        this._start = button('Start', () => {
+            this.commit();
+            focus.start(this._fromQS);
+        }, {icon: 'media-playback-start-symbolic'});
+        this._page.add_child(this._start);
+        this._page.add_child(this._activeButtons);
+        this._options = column('andromeda-focus-options');
+        this._page.add_child(this._options);
         [this._pomodoroRow, this._pomodoroSwitch, this._pomodoroSummary] = this._switchRow('Pomodoro',
-            focus.icon, 'Enable Pomodoro', () => focus.setPomodoro(!focus.pomodoro), true);
+            focus.pomodoroIcon, 'Enable Pomodoro', () => focus.setPomodoro(!focus.pomodoro), true);
         this._breakRows = [false, true].map(long => {
-            const actor = stable(new St.BoxLayout({style_class: 'andromeda-focus-break-row',
+            const actor = stable(new St.BoxLayout({style_class: 'andromeda-focus-row andromeda-focus-break-row',
                 y_align: Clutter.ActorAlign.CENTER}));
-            // Keep the same width-dependent centering as the switch contents.
             actor.request_mode = Clutter.RequestMode.HEIGHT_FOR_WIDTH;
+            actor.add_child(iconCircle({icon_name: 'alarm-symbolic'}));
             const texts = column('andromeda-focus-row-labels');
             texts.y_align = Clutter.ActorAlign.CENTER;
-            texts.add_child(label(long ? 'Long break' : 'Short break'));
-            const value = label('', 'andromeda-focus-secondary');
+            texts.add_child(wrappedLabel(long ? 'Long break' : 'Short break', 'andromeda-focus-switch-label'));
+            const value = wrappedLabel('', 'andromeda-focus-secondary');
             texts.add_child(value);
             actor.add_child(texts);
+            const controls = stable(new St.BoxLayout({style_class: 'andromeda-focus-break-controls',
+                y_align: Clutter.ActorAlign.CENTER}));
             const steps = [false, true].map(up => {
-                const step = new St.Button({label: up ? '+' : '−', can_focus: true,
-                    y_align: Clutter.ActorAlign.CENTER,
-                    style_class: 'andromeda-focus-step andromeda-focus-break-step'});
-                step.connect('clicked', () => focus.editBreak(long, stepBreak(long ? focus.longBreak : focus.shortBreak, up)));
-                actor.add_child(step);
+                const step = stepButton(up, () => focus.editBreak(long,
+                    stepBreak(long ? focus.longBreak : focus.shortBreak, up)), true);
+                controls.add_child(step);
                 return step;
             });
-            this._page.add_child(actor);
+            actor.add_child(controls);
+            this._options.add_child(actor);
             return {actor, value, steps, long};
         });
         [this._dndRow, this._dndSwitch] = this._switchRow('Do Not Disturb while in Focus',
             focus.bellOffIcon, 'Enable Do Not Disturb while in Focus', () => focus.editDnd(!focus.draftDnd));
-        [this._pinRow, this._pinSwitch] = this._switchRow('Pin to the top bar', focus.icon,
+        [this._pinRow, this._pinSwitch] = this._switchRow('Pin to the top bar', focus.pinIcon,
             'Pin to the top bar', () => focus.setPinned(!focus.pinned));
     }
 
-    _countdownView() {
-        const countdown = column('andromeda-focus-countdown');
-        this._phaseLabel = label('', 'andromeda-focus-secondary');
-        countdown.add_child(this._phaseLabel);
-        this._countdown = label('', 'andromeda-focus-digital');
-        countdown.add_child(this._countdown);
-        this._progress = new FocusProgress();
-        countdown.add_child(this._progress);
-        const times = stable(new St.BoxLayout());
-        this._elapsed = label('', 'andromeda-focus-secondary');
-        this._elapsed.x_expand = true;
-        this._total = label('', 'andromeda-focus-secondary');
-        times.add_child(this._elapsed);
-        times.add_child(this._total);
-        countdown.add_child(times);
-        return countdown;
+    _countdownView(entry = null) {
+        this._dial = new FocusDial({diameter: this._compact ? 168 : 200, entry});
+        this._countdown = this._dial.countdown;
+        return this._dial;
     }
 
     _switchRow(text, icon, accessibleName, action, secondary = false) {
@@ -415,25 +464,14 @@ class FocusPanel extends St.BoxLayout {
         // Horizontal boxes default to WIDTH_FOR_HEIGHT: centering would remeasure
         // at width -1 and shrink to the unwrapped height during allocation.
         contents.request_mode = Clutter.RequestMode.HEIGHT_FOR_WIDTH;
-        contents.add_child(new St.Icon({gicon: icon, icon_size: 20, x_expand: false,
-            x_align: Clutter.ActorAlign.START, y_align: Clutter.ActorAlign.CENTER}));
-        const nameLabel = label(text, 'andromeda-focus-switch-label');
-        nameLabel.x_align = Clutter.ActorAlign.FILL;
-        nameLabel.clutter_text.line_wrap = true;
-        nameLabel.clutter_text.line_wrap_mode = Pango.WrapMode.WORD_CHAR;
-        nameLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+        contents.add_child(iconCircle({gicon: icon}));
         const texts = column('andromeda-focus-row-labels');
         texts.x_align = Clutter.ActorAlign.FILL;
         texts.y_align = Clutter.ActorAlign.CENTER;
-        texts.add_child(nameLabel);
-        let summary = null;
-        if (secondary) {
-            summary = label('', 'andromeda-focus-secondary');
-            summary.clutter_text.line_wrap = true;
-            summary.clutter_text.line_wrap_mode = Pango.WrapMode.WORD_CHAR;
-            summary.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+        texts.add_child(wrappedLabel(text, 'andromeda-focus-switch-label'));
+        const summary = secondary ? wrappedLabel('', 'andromeda-focus-secondary') : null;
+        if (summary)
             texts.add_child(summary);
-        }
         contents.add_child(texts);
         const toggle = new Switch(false);
         toggle.reactive = false;
@@ -442,11 +480,11 @@ class FocusPanel extends St.BoxLayout {
         toggle.y_align = Clutter.ActorAlign.CENTER;
         stableTree(toggle);
         contents.add_child(toggle);
-        const row = new St.Button({can_focus: true, x_expand: true, x_align: Clutter.ActorAlign.FILL,
+        const row = stable(new St.Button({can_focus: true, x_expand: true, x_align: Clutter.ActorAlign.FILL,
             child: contents, accessible_role: Atk.Role.SWITCH,
-            accessible_name: accessibleName, style_class: 'andromeda-focus-switch-row'});
+            accessible_name: accessibleName, style_class: 'andromeda-focus-row andromeda-focus-switch-row'}));
         row.connect('clicked', action);
-        this._page.add_child(row);
+        this._options.add_child(row);
         return [row, toggle, summary];
     }
 
@@ -464,34 +502,37 @@ class FocusPanel extends St.BoxLayout {
         this._ending.visible = ending;
         if (this._compact) {
             this._transition.visible = transition;
-            const {title, body} = transitionStrings(model);
-            this._transitionTitle.text = title;
-            this._transitionBody.text = body;
+            if (transition) {
+                const {title, body} = transitionStrings(model);
+                this._transitionTitle.text = title;
+                this._transitionBody.text = body;
+            }
         }
         this._endingTitle.text = focus.endingTitle ?? '';
         this._endingExtend.reactive = this._endingExtend.can_focus = model.duration < 300;
         this._extend.reactive = this._extend.can_focus = model.duration < 300;
-        this._countdown.text = digitalTime(model.remaining);
-        this._phaseLabel.visible = active && model.pomodoro;
-        this._phaseLabel.text = model.pomodoro ? phaseLabel(model) : '';
-        this._countdown.accessible_name = model.pomodoro ? `${phaseLabel(model)}. ${this._countdown.text}` : this._countdown.text;
-        this._progress.update(model.progress, model.pomodoro && model.phase !== 'focus');
-        this._elapsed.text = digitalTime(Math.floor(model.elapsed / 1000000) * 1000000);
-        this._total.text = digitalTime(model.duration * MINUTE);
+        if (ending)
+            this._dial.setEnding();
+        else if (active)
+            this._dial.setActive(model);
+        else
+            this._dial.setReady(focus.draftDuration);
         if (this._compact)
             return;
-        this._stateLabel.text = active ? 'Focus is on' : 'Focus';
-        this._until.text = active ? focus.until(model.endTime) : 'Set a timer to get in the flow';
-        this._start.label = active ? 'Finish' : 'Start';
-        this._idleTimer.visible = !active;
-        this._activeTimer.visible = active;
+
+        if (this._heading)
+            this._heading.text = active ? 'Focus is on' : 'Focus';
+        this._until.text = focus.until(active ? model.endTime : focus.now() + focus.draftDuration * MINUTE);
+        this._start.visible = !active;
+        this._activeButtons.visible = active;
         this._pomodoroRow.reactive = this._pomodoroRow.can_focus = !active;
-        this._pomodoroSummary.text = `${focus.draftDuration} min focus · ${focus.shortBreak} min break · ${focus.longBreak} min every ${focus.rounds}`;
+        this._pomodoroSummary.text = active && model.pomodoro ? pomodoroNextText(model)
+            : `${focus.draftDuration} min focus · ${focus.shortBreak} min break · ${focus.longBreak} min every ${focus.rounds}`;
         if (this._pomodoroSwitch.state !== focus.pomodoro)
             this._pomodoroSwitch.state = focus.pomodoro;
         for (const {actor, value, steps, long} of this._breakRows) {
             const minutes = long ? focus.longBreak : focus.shortBreak;
-            actor.visible = focus.pomodoro;
+            actor.visible = !active && focus.pomodoro;
             value.text = durationText(minutes);
             for (const [i, up] of [false, true].entries()) {
                 const delta = Math.abs(stepBreak(minutes, up) - minutes);
@@ -511,13 +552,9 @@ class FocusPanel extends St.BoxLayout {
             else
                 row.remove_accessible_state(Atk.StateType.CHECKED);
         }
-        if (!this._entry.clutter_text.editable)
-            this._entry.text = String(focus.draftDuration);
-        this._entry.accessible_name = `Edit timer. ${durationText(focus.draftDuration, true)}.`;
-        this._unit.text = focus.draftDuration === 1 ? 'minute' : 'minutes';
-        this._preview.text = focus.until(focus.now() + focus.draftDuration * MINUTE);
         for (const [i, up] of [false, true].entries()) {
             const delta = Math.abs(stepDuration(focus.draftDuration, up) - focus.draftDuration);
+            this._steps[i].visible = !active && !ending;
             this._steps[i].accessible_name = `${up ? 'Add' : 'Reduce'} ${durationText(delta, true)}`;
             this._steps[i].reactive = this._steps[i].can_focus = delta > 0;
         }

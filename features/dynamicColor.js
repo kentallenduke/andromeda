@@ -1205,6 +1205,14 @@ function widgetRules(c, scheme) {
     css += rule(`${strong('local-action')}, ${strong('file-thumbnail')}, ${strong('contact-avatar')}`,
         {'background-color': hex(c.surfaceVariant), 'color': hex(c.onSurface)});
     css += rule(`${strong('local-action')}.primary`, {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    css += rule(strong('focus-filled'), {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
+    css += rule(strong('focus-tonal'), {'background-color': hex(c.surfaceVariant), 'color': hex(c.onSurface)});
+    css += rule(`${strong('focus-filled')}:active`, {'background-color': layer(c.primary, c.onPrimary, 0.12)});
+    css += rule(`${strong('focus-tonal')}:active`, {'background-color': layer(c.surfaceVariant, c.onSurface, 0.12)});
+    css += rule(`${strong('focus')} .andromeda-focus-minutes, ${strong('focus')} .andromeda-focus-unit`,
+        {'color': hex(c.onPrimary)});
+    css += rule(`${strong('focus')} .andromeda-focus-check`, {'color': hex(c.primary)});
+    css += rule(`${strong('focus')} .andromeda-focus-dial-caption`, {'color': hex(c.onSurfaceVariant)});
     css += rule(strong('toggle-circle'),
         {'background-color': hex(c.surfaceContainerHigh), 'color': hex(c.onSurfaceVariant)});
     css += rule(`${strong('toggle-circle')}.primary`, {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
@@ -2611,36 +2619,32 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
         {'background-color': 'transparent', 'color': ink.text});
     css += focusRule('.andromeda-focus-tooltip', {'background-color': hex(c.inverseSurface), 'color': hex(c.inverseOnSurface)});
     css += focusRule('.andromeda-focus-page, .andromeda-focus-bubble', {'color': ink.text});
-    css += focusRule('.andromeda-focus-toggle, .andromeda-focus-timer, .andromeda-focus-switch-row, .andromeda-focus-break-row',
-        {'background-color': tile});
-    css += focusRule('.andromeda-focus-secondary', {'color': ink.textVariant});
-    css += focusRule('.andromeda-focus-entry',
-        {'border-color': hex(c.outline), 'background-color': 'transparent', 'color': hex(c.onSurface)});
-    css += focusRule('.andromeda-focus-entry:focus',
-        {'border-color': hex(c.primary), 'box-shadow': `inset 0 0 0 1px ${hex(c.primary)}`});
-    css += focusRule('.andromeda-focus-step',
-        {'border-color': hex(c.outline), 'background-color': 'transparent', 'color': hex(c.onSurfaceVariant)});
-    css += focusRule('.andromeda-focus-step:hover, .andromeda-focus-step:focus',
-        {'background-color': rgba(c.onSurface, 0.08)});
-    css += focusRule('.andromeda-focus-step:active', {'background-color': rgba(c.onSurface, 0.12)});
+    css += focusRule('.andromeda-focus-row, .andromeda-focus-tonal', {'background-color': tile, 'color': ink.text});
+    css += focusRule('.andromeda-focus-option-icon', {'background-color': iconContainer, 'color': ink.text});
+    css += focusRule('.andromeda-focus-secondary, .andromeda-focus-dial-caption', {'color': ink.textVariant});
+    css += focusRule('.andromeda-focus-entry, .andromeda-focus-minutes, .andromeda-focus-unit',
+        {'color': hex(c.onPrimary)});
+    css += focusRule('.andromeda-focus-entry', {'caret-color': hex(c.onPrimary),
+        'selection-background-color': hex(c.onPrimary), 'selected-color': hex(c.primary)});
+    css += focusRule('.andromeda-focus-entry:focus', {'border-color': hex(c.onPrimary)});
     css += focusRule('.andromeda-focus-step:focus',
-        {'border-color': hex(c.primary), 'box-shadow': `inset 0 0 0 1px ${hex(c.primary)}`});
+        {'box-shadow': `inset 0 0 0 2px ${hex(c.primary)}`});
     css += focusRule('.andromeda-focus-filled', {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
     css += focusRule('.andromeda-focus-filled:hover, .andromeda-focus-filled:focus',
         {'background-color': hover(c.primary, c.onPrimary)});
     css += focusRule('.andromeda-focus-filled:active', {'background-color': pressed(c.primary, c.onPrimary)});
-    css += focusRule('.andromeda-focus-tonal', {'background-color': hex(c.secondaryContainer), 'color': hex(c.onSecondaryContainer)});
-    css += focusRule('.andromeda-focus-tonal:hover, .andromeda-focus-tonal:focus',
-        {'background-color': hover(c.secondaryContainer, c.onSecondaryContainer)});
-    css += focusRule('.andromeda-focus-tonal:active', {'background-color': pressed(c.secondaryContainer, c.onSecondaryContainer)});
-    const focusSwitch = '.andromeda-focus-switch-row';
-    css += focusRule(`${focusTile}.andromeda-focus-tile-hover, ${focusSwitch}:hover, ${focusSwitch}:focus`,
+    const focusControls = ['.andromeda-focus-switch-row', '.andromeda-focus-tonal'];
+    css += focusRule([`${focusTile}.andromeda-focus-tile-hover`,
+        ...focusControls.flatMap(control => [`${control}:hover`, `${control}:focus`])].join(', '),
         {'background-color': tileLayer(tile, c.onSurface, scheme, 0.08)});
-    css += focusRule([`${focusTile}.andromeda-focus-tile-active`, ...pressStates.map(state => focusSwitch + state)].join(', '),
+    css += focusRule([`${focusTile}.andromeda-focus-tile-active`,
+        ...focusControls.flatMap(control => pressStates.map(state => control + state))].join(', '),
         {'background-color': tileLayer(tile, c.onSurface, scheme, 0.12)});
-    css += focusRule('.andromeda-focus-progress, .andromeda-focus-ring',
+    css += focusRule('.andromeda-focus-dial', {'color': hex(c.primary), '-focus-accent': hex(c.primary), '-focus-track': tile});
+    css += focusRule('.andromeda-focus-check', {'color': hex(c.primary)});
+    css += focusRule('.andromeda-focus-ring',
         {'color': hex(c.primary), '-focus-track': hex(c.secondaryContainer)});
-    css += focusRule('.andromeda-focus-progress.andromeda-focus-break, .andromeda-focus-ring.andromeda-focus-break',
+    css += focusRule('.andromeda-focus-dial.andromeda-focus-break, .andromeda-focus-ring.andromeda-focus-break',
         {'color': hex(c.tertiary)});
     for (const [prefix, colors] of [['#panel', dark], ['#panel.chromeos-status-bar-light', light]]) {
         css += focusRule(`${prefix} .andromeda-focus-ring.andromeda-focus-break`, {'color': hex(colors.tertiary)});

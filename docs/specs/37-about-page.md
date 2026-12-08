@@ -746,3 +746,17 @@ addresses, the EDID serial. The module reads none of the files that hold them (`
 - Tag `v1.0-beta8.0.5` on dev master and public stable (public tag with the GitHub noreply tagger); GitHub release
   "Andromeda 1.0 Beta 8.0.5".
 - **Test:** `tools/settings-index-test.js` expects `1.0 Beta 8.0.5`; `tools/tips-model-test.js` expects `Beta 8.0.5`.
+
+## *Rev 36* 1.0 Beta 9 (user request 2026-12-08: release the work of the 12-08 afternoon sessions; first planned as 8.0.6, then 8.1, then renamed Beta 9 to wait for the Focus redesign)
+
+- **metadata.json:** `"version": 32`, `"version-name": "1.0 Beta 9"`. It covers the Focus redesign (spec 54 Rev 8 panel,
+  Rev 9 desktop widget), the boot progress bar, the fade to the login screen and the login fade-in (spec 07 Rev 39-41),
+  the update screen in the boot style with one fixed line (spec 07 Rev 42-43), the looping restart and shutdown screen and
+  the jump to it after an update (spec 07 Rev 44-47), the white hot corner bloom in light and dark style (spec 26 Rev
+  8-9), round one-icon top bar highlights, the bump bell and pure-tone charger sounds (spec 58 Rev 19-20; Rev 18's felt
+  pair never shipped) and setup's Swoop Share visibility step (spec 29 Rev 16 and 16b).
+- **lib/whatsNew.js:** a `1.0 Beta 9` release dated `December 8, 2026`.
+- The README and FAQ testing-hours lines stay out of the public release, as in Rev 33.
+- Tag `v1.0-beta9` on dev master and public stable (public tag with the GitHub noreply tagger); GitHub release
+  "Andromeda 1.0 Beta 9".
+- **Test:** `tools/settings-index-test.js` expects `1.0 Beta 9`; `tools/tips-model-test.js` expects `Beta 9`.

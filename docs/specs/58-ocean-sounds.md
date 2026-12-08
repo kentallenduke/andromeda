@@ -638,3 +638,67 @@ sat about 17 dB below the rest of the theme (max momentary loudness -34.4 LUFS a
 Bundled file only (md5 4498efc95f7021a283048e7f0a7fbfb8); the old one is the AndromedaOS theme's
 `accepted/history/audio-volume-change.felt-quiet-2026-12-01.oga`. No code change. The system/GDM copy
 (`/usr/share/sounds`) follows with the next packaged install.
+
+## *Rev 18* Charger plugged in and unplugged in felt (user, 2026-12-08)
+User: "Come up with multiple variations of the plug/unplug sound using our current sound theme, make it fit the
+theme and modern", then picked take 3 of eight pairs, "Felt" (`make_theme_glass_r12.py`), and kept it over ten more
+felt pairs and two brighter ones (`make_theme_glass_r13.py`, `_r14.py`): "lets go with felt".
+
+| Sound | What it is |
+|---|---|
+| `power-plug` | A3 → E4 in felt, 0.11 s apart, then a small bloom of air after the notes (0.85 s) |
+| `power-unplug` | The same falling: E4 → A3, then the same air (0.85 s) |
+
+The notes, the direction and the air after them are Rev 10's; the voice and the spacing change. Felt is the
+volume tap's voice (Rev 12: a fundamental and its slow beat behind a soft rise, none of the glass's strike or upper
+partials), here with a faint octave so the low A3 still speaks on laptop speakers. The notes sit 0.11 s apart
+instead of 0.14 s, the notification's pace. With this the theme has two sound families in felt (volume, charger);
+everything else keeps its glass strike.
+
+Levels: the same loudest moment as the glass pair they replace (max momentary -16.2 LUFS for `power-plug`, -17.2
+for `power-unplug`; peaks -8.0 and -9.9 dBFS). Bundled files only (md5 cc04e0f19a7ecdc4dd5eac8b6ddc7cd8 and
+2af67b36d3199769a88ee6af5205f3cf); the old ones are the AndromedaOS theme's
+`accepted/history/power-{plug,unplug}.glass-2026-12-08.oga`. No code change. The system/GDM copy
+(`/usr/share/sounds`) follows with the next packaged install.
+
+## *Rev 19* The bell is a soft bump (user, 2026-12-08)
+User: "Make 10 new sounds for bell, using andromeda's current sound theme", then, of the ten takes
+(`make_theme_glass_r15.py`): "Bump or felt". Take 6, "Bump", is installed; take 1, "Felt", is the same sound without
+its knock and stays the alternative.
+
+| Sound | What it is |
+|---|---|
+| `bell`, `bell-window-system` (the same file) | A soft low knock under an A4 in felt (0.35 s) |
+
+The note is Rev 6's A4 with a faint octave; the voice moves from struck glass to the felt of the volume tap and
+the charger pair (Rev 12, Rev 18), and a damped knock that settles on A3 in 0.09 s sits under its start, like
+reaching the end of something. The bell plays when a key press has nowhere to go (the end of a text field, a
+failed Tab completion, the terminal bell), so it stays one short sound: shorter than the glass bell (0.35 s
+against 0.43 s), in a smaller, drier room, and with no motif of the theme in it. The theme now has three sound
+families in felt (volume, charger, bell).
+
+Levels: the same loudest moment as the glass bell it replaces (max momentary -17.2 LUFS against -17.0; peak
+-3.0 dBFS). Bundled files only (md5 1d07b1f8a8ecd2889527652c7e37fd73 for both); the old one is the AndromedaOS
+theme's `accepted/history/bell.glass-r1-2026-12-08.oga`. No code change. The system/GDM copy
+(`/usr/share/sounds`) follows with the next packaged install.
+
+## *Rev 20* Charger plugged in and unplugged as soft pure tones (user, 2026-12-08)
+The pair comes from a second theme in progress (Andromeda Alt, modeled on the Ocean sound theme's voice:
+`make_alt_r3.py` in the AndromedaOS sounds workspace). User, on hearing that round: "Keep charging plugged in and
+charging unplugged, that should replace our current ones". Replaces Rev 18's felt pair the same day.
+
+| Sound | What it is |
+|---|---|
+| `power-plug` | A3 rising to E4, each a soft pure tone with a quiet copy an octave below; a faint E5 on top (0.85 s) |
+| `power-unplug` | E4 sinking to A3, the same way (0.85 s) |
+
+The notes and the direction are still Rev 10's (A3 → E4 and back), 0.14 s apart. The voice is new: each note is a
+single sine with no overtones that climbs for a tenth of a second and fades within a third, with a partner an
+octave lower 12 dB down, and no air or room after it. Nothing sits above 800 Hz. The rest of the theme keeps its
+glass and felt.
+
+Levels: the same loudest moment as the pair they replace (max momentary -16.2 LUFS for `power-plug`, -17.2 for
+`power-unplug`; peaks -8.4 and -9.3 dBFS). Bundled files only (md5 45b5e4e6c2ababd077fc5538bb72b1fb and
+cc6b4e64e4818263150fc9aed5a6652b); the old ones are the AndromedaOS theme's
+`accepted/history/power-{plug,unplug}.felt-2026-12-08.oga`. No code change. The system/GDM copy
+(`/usr/share/sounds`) follows with the next packaged install.

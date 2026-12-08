@@ -26,6 +26,7 @@ import {ContactsSource, contactActions, contactLayout, contactTileLayout, contac
 import * as contactsData from '../lib/widgets/contactsData.js';
 import {decodeImage, imagePixels} from '../lib/widgets/imageData.js';
 import {greeterDimensionsFit} from '../lib/greeterTheme.js';
+import {cookiePoints} from '../lib/focusProgress.js';
 import {mergePeripherals, peripheralBatteryText, peripheralIcon, upowerPeripheral} from '../lib/peripheralBattery.js';
 import {coverRangeCrop, imageByteLimit, orientationSwapsAxes, sampleDimensions} from '../lib/widgets/imageSizing.js';
 import {writeArtFixture, writeMediaArtFixtures} from './probe/probe-ext/mediaArtFixture.js';
@@ -85,6 +86,7 @@ const {WIDGETS, CLOCK_FACES, clockFace, widgetResize, widgetDefinition} = new Fu
     const BallWidget = ClockWidget, EyesWidget = ClockWidget, FlyWidget = ClockWidget, CatWidget = ClockWidget;
     const DiskSpaceWidget = ClockWidget, SystemMonitorWidget = ClockWidget, NetworkMonitorWidget = ClockWidget;
     const NowPlayingWidget = ClockWidget, VolumeMixerWidget = ClockWidget;
+    const FocusWidget = ClockWidget, focusFeature = () => null;
     const QuickTogglesWidget = ClockWidget;
     const ScreenshotsWidget = ClockWidget, ClipboardWidget = ClockWidget;
     const SunWidget = ClockWidget, MoonWidget = ClockWidget;
@@ -134,6 +136,7 @@ const expected = {
     'note-collection': [[4, 3], [2, 2], [8, 8], false],
     'note-capture': [[4, 1], [2, 1], [8, 8], false],
     'up-next': [[4, 5], [3, 4], [4, 6], false],
+    focus: [[2, 2], [2, 2], [4, 2], false],
     'recent-files': [[2, 2], [2, 2], [8, 8], false],
     'file-actions': [[4, 1], [4, 1], [8, 8], false],
     'file-collections': [[3, 3], [3, 3], [8, 8], false],
@@ -143,7 +146,7 @@ const expected = {
     'photos-on-this-day': [[2, 2], [2, 2], [8, 8], false],
     'at-a-glance': [[4, 1], [4, 1], [8, 2], false],
 };
-assert(WIDGETS.length === 40 && new Set(WIDGETS.map(w => w.kind)).size === 40, 'forty distinct registered widgets');
+assert(WIDGETS.length === 41 && new Set(WIDGETS.map(w => w.kind)).size === 41, 'forty-one distinct registered widgets');
 for (const kind of ['search-bar', 'countdown']) {
     const definition = widgetDefinition(kind);
     assert(definition.missing && definition.kind === kind && definition.create({}).context,
@@ -156,6 +159,7 @@ for (const widget of WIDGETS) {
         'Up next': 'andromeda-upcoming-symbolic', 'At a Glance': 'weather-few-clouds-symbolic', Toys: 'applications-games-symbolic',
         System: 'computer-symbolic', Media: 'audio-x-generic-symbolic',
         'Quick settings': 'preferences-system-symbolic',
+        Focus: 'andromeda-focus-symbolic',
         Sky: 'weather-clear-symbolic',
         Screenshots: 'image-x-generic-symbolic', Clipboard: 'edit-paste-symbolic'};
     assert(widget.fallbackIcon === fallback[widget.app], `${widget.kind}: registry provides an installed-app-independent icon`);
@@ -562,13 +566,17 @@ const main = {sessionMode: Object.assign(new Signals(), {currentMode: 'user'}), 
 const installedApps = new Map();
 const contactBookState = {available: false, users: new Set()};
 const pickerContacts = {ref(callback) { contactBookState.users.add(callback); callback(); return () => contactBookState.users.delete(callback); }};
+const focusAvailability = new Actor();
+let focusEnabled = false;
 const pickerModule = new Function('registryStub', 'Gio', 'St', 'Clutter', 'GLib', 'GObject', 'Atk', 'Pango', 'Shell', 'Main', 'global',
     'weatherClient', 'addSoftShadow', 'ClockWidget', 'BatteryWidget', 'CalendarWidget', 'WeatherWidget', 'weatherAvailable',
     'NotesWidget', 'ChronographWidget', 'IconPlate', 'setTimelineBezier', 'contactsSource', 'contactsAvailable', 'missingWidget',
+    'focusAvailability', 'focusFeature',
     `${shellStyleBindings}\nconst CalendarView = CalendarWidget;
     const BallWidget = ClockWidget, EyesWidget = ClockWidget, FlyWidget = ClockWidget, CatWidget = ClockWidget;
     const DiskSpaceWidget = ClockWidget, SystemMonitorWidget = ClockWidget, NetworkMonitorWidget = ClockWidget;
     const NowPlayingWidget = ClockWidget, VolumeMixerWidget = ClockWidget;
+    const FocusWidget = ClockWidget;
     const QuickTogglesWidget = ClockWidget;
     const ScreenshotsWidget = ClockWidget, ClipboardWidget = ClockWidget;
     const SunWidget = ClockWidget, MoonWidget = ClockWidget;
@@ -595,7 +603,8 @@ const pickerModule = new Function('registryStub', 'Gio', 'St', 'Clutter', 'GLib'
     {stage, display: new Signals(), focus_manager: {add_group: actor => groups.add(actor), remove_group: actor => groups.delete(actor)}},
     () => client, () => {}, LiveWidget, LiveWidget, LiveWidget, LiveWidget, () => weather, LiveWidget, LiveWidget,
     class extends Actor { _init(app, diameter) { super._init({app, diameter}); } },
-    (transition, ...points) => { transition.bezier = points; }, pickerContacts, () => contactBookState.available, missingWidget);
+    (transition, ...points) => { transition.bezier = points; }, pickerContacts, () => contactBookState.available, missingWidget,
+    focusAvailability, () => focusEnabled);
 const flushIdles = () => {
     for (const [id, callback] of [...idles]) {
         idles.delete(id);
@@ -756,6 +765,17 @@ for (const [app, expectedKinds] of Object.entries(rows)) {
             picker.previews.get('clock-stopwatch').viewport._previewHeight,
         'Digital cities gives its square cards the same preview height as the neighboring clocks');
 }
+assert(!picker._rows.has('Focus'), 'picker omits Focus when the feature is disabled');
+focusEnabled = true;
+focusAvailability.emit('changed', feature._extension);
+flushIdles();
+picker.selectApp('Focus');
+assert(picker._rows.has('Focus') && picker.previews.get('focus').definition.previewSize.join() === '192,192',
+    'enabling Focus reveals its square preview in an open picker');
+focusEnabled = false;
+focusAvailability.emit('changed', feature._extension);
+flushIdles();
+assert(!picker._rows.has('Focus') && !picker.previews.has('focus'), 'disabling Focus removes its row and preview');
 contactBookState.available = true;
 for (const callback of [...contactBookState.users]) callback();
 flushIdles();
@@ -3905,11 +3925,11 @@ print(JSON.stringify(counts));
     };
     const {DeskIcon} = new Function('GLib', 'GObject', 'St', `${plain(read('lib/deskIcon.js'))}; return {DeskIcon};`)(glib, gobject, st);
     const dashboard = new Function('St', 'GObject', 'Clutter', 'Gio', 'GioUnix', 'GLib', 'Atk', 'Main', 'global', 'shareCalendarRange', 'addDays', 'dayStart', 'Pango',
-        'openCalendar', 'timeFormat', 'watchClock', 'filesSource', 'editNote', 'weatherClient', 'previewWeather', 'weatherGicon', 'AnimationUtils', 'appMenuIcon', 'DeskIcon',
+        'openCalendar', 'timeFormat', 'watchClock', 'filesSource', 'editNote', 'weatherClient', 'previewWeather', 'weatherGicon', 'AnimationUtils', 'appMenuIcon', 'DeskIcon', 'cookiePoints',
         ...Object.keys(ui), `${plain(read('lib/widgets/dashboard.js')).replaceAll('import.meta.url', JSON.stringify(root.resolve_relative_path('lib/widgets/dashboard.js').get_uri()))}; return {UpNextWidget, GlanceWidget, nextEvents};`)(
         st, gobject, clutter, Gio, GioUnix, dashboardGLib, atk, shell, {stage: {}}, shareCalendarRange, addDays, dayStart, Pango, () => {}, () => '%H:%M',
         (_owner, callback) => { ticks.add(callback); return () => ticks.delete(callback); }, filesSource, () => {}, () => null,
-        weatherModel.previewWeather, info => info.get_icon_name(), {adjustAnimationTime: ms => ms}, name => new Gio.ThemedIcon({name: `andromeda-${name}-symbolic`}), DeskIcon,
+        weatherModel.previewWeather, info => info.get_icon_name(), {adjustAnimationTime: ms => ms}, name => new Gio.ThemedIcon({name: `andromeda-${name}-symbolic`}), DeskIcon, cookiePoints,
         ...Object.values(ui));
     const now = new Date(2026, 10, 11, 9);
     const photos = [0, 1].map(i => ({name: `Photo ${i}`, uri: `file:///photo${i}.png`, mime: 'image/png', size: 1000,
@@ -4429,9 +4449,9 @@ print(JSON.stringify(counts));
         css.includes('.andromeda-widget-up-next-circle { width: 32px; height: 32px;') &&
         css.includes('.andromeda-widget-up-next-refresh.andromeda-widget-local-action { width: 32px; height: 32px;'),
     'St preferred sizes match 44dp pills with 32dp circles and a 32dp refresh button');
-    const paintBadge = new Function('ink', 'text', 'Pango',
+    const paintBadge = new Function('ink', 'text', 'Pango', 'cookiePoints',
         `return ({${read('lib/widgets/dashboard.js').match(/^    _paintBadge\([\s\S]*?^    \}/mu)[0]}})._paintBadge;`)(
-        (cr) => cr.setSourceRGBA(0.4, 0.3, 0.8, 1), (...args) => paintedText.push(args), Pango);
+        (cr) => cr.setSourceRGBA(0.4, 0.3, 0.8, 1), (...args) => paintedText.push(args), Pango, cookiePoints);
     const paintedText = [];
     for (const size of [120, 392 * 0.37]) {
         const surface = new Cairo.ImageSurface(Cairo.Format.ARGB32, Math.ceil(size), Math.ceil(size));
@@ -5344,7 +5364,7 @@ output.write_all(pixels, null);`, null, false, Gio.FileCreateFlags.NONE, null);
     const {CalendarView: Schedule} = load('lib/widgets/calendarViews.js', 'CalendarView');
     const {WeatherWidget: Weather} = load('lib/widgets/weather.js', 'WeatherWidget');
     const ui = load('lib/widgets/localWidget.js', 'LocalCard, accessible, avatar, button, column, iconButton, label, openUri');
-    const {UpNextWidget: UpNext} = load('lib/widgets/dashboard.js', 'UpNextWidget', ui);
+    const {UpNextWidget: UpNext} = load('lib/widgets/dashboard.js', 'UpNextWidget', {...ui, cookiePoints});
     const {PhotosWidget: Photos} = load('lib/widgets/photos.js', 'PhotosWidget', ui);
     const {singleNoteLayout} = load('lib/widgets/noteViews.js', 'singleNoteLayout');
     const devices = [{Type: 2, Percentage: 85}, {Type: 5, Percentage: 33, State: 1}];
@@ -6111,7 +6131,7 @@ output.write_all(pixels, null);`, null, false, Gio.FileCreateFlags.NONE, null);
     const ui = load('lib/widgets/localWidget.js', 'LocalCard, accessible, button, column, fileRow, fileThumbnail, iconButton, label, openUri');
     const {FilesWidget} = load('lib/widgets/files.js', 'FilesWidget', ui);
     const {DeskIcon} = load('lib/deskIcon.js', 'DeskIcon');
-    const {UpNextWidget, GlanceWidget} = load('lib/widgets/dashboard.js', 'UpNextWidget, GlanceWidget', {...ui, DeskIcon});
+    const {UpNextWidget, GlanceWidget} = load('lib/widgets/dashboard.js', 'UpNextWidget, GlanceWidget', {...ui, DeskIcon, cookiePoints});
     const {WeatherWidget} = load('lib/widgets/weather.js', 'WeatherWidget');
     const {NoteWidget} = load('lib/widgets/note.js', 'NoteWidget', {}, true);
     const {NotesWidget, noteCollectionLayout} = load('lib/widgets/noteViews.js', 'NotesWidget, noteCollectionLayout',

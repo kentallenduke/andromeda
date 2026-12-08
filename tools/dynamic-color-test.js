@@ -625,10 +625,12 @@ for (const light of [false, true]) {
     }
     for (const target of [reset, focusPopup, phone, send])
         assertPaint(target, panel, ink);
-    for (const target of [actor('andromeda-focus-timer', focus),
+    for (const target of [actor('andromeda-focus-row andromeda-focus-switch-row', focus),
+        actor('andromeda-focus-button andromeda-focus-tonal', focus),
         actor('andromeda-phone-card', phone), actor('andromeda-quick-share-card', sharePage)])
         assertPaint(target, tile, target.parent === focus && !light ? '#e2e2e2' : ink);
-    for (const [classes, parent] of [['andromeda-focus-switch-row', focus],
+    for (const [classes, parent] of [['andromeda-focus-row andromeda-focus-switch-row', focus],
+        ['andromeda-focus-button andromeda-focus-tonal', focus],
         ['andromeda-phone-tile', phone], ['andromeda-share-device', send],
         ['andromeda-quick-share-tile', sharePage], ['andromeda-quick-share-segment', sharePage]]) {
         const color = parent === focus && !light ? '#e2e2e2' : ink;
@@ -728,13 +730,13 @@ for (const light of [false, true]) {
     assert(choice.color === (light ? '#49494f' : '#cac5ce') &&
         choice['background-color'] === (light ? 'rgba(34, 34, 38, 0.08)' : 'rgba(229, 225, 230, 0.08)'),
     'choice pills have secondary foreground and fill in both fallback themes');
-    for (const part of ['progress', 'ring']) {
-        const values = computed(actor(`andromeda-focus-${part}`, menu), rules(fallback));
-        assert(values.color === '-st-accent-color' && values['-focus-track'] === (light ? '#e3e3e3' : '#474747'),
-            `Focus ${part}: accent and neutral track in both themes`);
-        assert(part === 'ring' ? values.width === '24px' && values.height === '24px' && values['-focus-stroke'] === '2px'
-            : values.height === '8px', `Focus ${part}: CSS keeps the dp indicator dimensions`);
-    }
+    const focusRing = computed(actor('andromeda-focus-ring', menu), rules(fallback));
+    assert(focusRing.color === '-st-accent-color' && focusRing['-focus-track'] === (light ? '#e3e3e3' : '#474747') &&
+        focusRing.width === '24px' && focusRing.height === '24px' && focusRing['-focus-stroke'] === '2px',
+    'Focus chip keeps its 24px accent ring and 2px stroke in both themes');
+    const focusDial = computed(actor('andromeda-focus-dial', menu), rules(fallback));
+    assert(focusDial.color === '-st-accent-color' && focusDial['-focus-accent'] === '-st-accent-color' &&
+        focusDial['-focus-track'] === tile, 'Focus dial uses the accent and the option-row fill in both themes');
     const desktop = actor(light ? 'andromeda-desktop-light' : '');
     for (const kind of ['disk-space', 'system-monitor']) {
         const widget = actor(`andromeda-widget andromeda-widget-${kind}`, desktop);
@@ -911,7 +913,8 @@ for (const style of ['standard', 'vivid', 'neutral']) {
                 for (const [classes, parent] of [
                     ['icon-button flat chromeos-qs-slider-menu', slider],
                     ['icon-button flat chromeos-qs-slider-side', slider],
-                    ['andromeda-focus-switch-row', focusPage],
+                    ['andromeda-focus-row andromeda-focus-switch-row', focusPage],
+                    ['andromeda-focus-button andromeda-focus-tonal', focusPage],
                     ['chromeos-details-button', details],
                 ]) {
                     const values = computed(actor(`${classes} ${pseudos}`, parent, null, 'StButton'), controls);
@@ -1054,11 +1057,11 @@ for (const style of ['standard', 'vivid', 'neutral']) {
                     'Focus ink follows the wallpaper scheme in either stylesheet order');
                 assert(computed(actor('andromeda-focus-secondary', ancestor), sheet).color === popupInk(scheme).textVariant,
                     'Focus secondary ink outranks the light fallback');
-                for (const part of ['progress', 'ring']) {
+                for (const [part, track] of [['dial', bubbleColors(roles, scheme).tile],
+                    ['ring', deps.hexFromArgb(roles.secondaryContainer)]]) {
                     const values = computed(actor(`andromeda-focus-${part}`, ancestor), sheet);
-                    assert(values.color === deps.hexFromArgb(roles.primary) &&
-                        values['-focus-track'] === deps.hexFromArgb(roles.secondaryContainer),
-                    `Focus ${part}: primary and secondaryContainer override static colors in either stylesheet order`);
+                    assert(values.color === deps.hexFromArgb(roles.primary) && values['-focus-track'] === track,
+                        `Focus ${part}: wallpaper accent and track override static colors in either stylesheet order`);
                 }
             }
         }
