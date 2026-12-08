@@ -1225,10 +1225,14 @@ for (const dark of [false, true]) {
     const roles = {onSurface: ink, primary, onPrimary: dark ? 0xff2c3400 : 0xffffffff,
         surfaceContainerHigh: 0xff35362c, primaryContainer: 0xffe2e8c2};
     const neutral95 = 0xfff1f2e8;
-    const css = colorRules(roles, {isDark: dark, neutralPalette: {tone: tone => {
-        assert(tone === 95, 'overview scrim uses neutral tone 95');
-        return neutral95;
-    }}});
+    const css = colorRules(roles, {
+        isDark: dark,
+        secondaryPalette: {tone: tone => tone === 35 ? 0xff474747 : 0xffe3e3e3},
+        neutralPalette: {tone: tone => {
+            assert(tone === 95, 'overview scrim uses neutral tone 95');
+            return neutral95;
+        }},
+    });
     for (const part of ['card', 'window']) {
         const ring = `.andromeda-desks-${part}-ring`;
         for (const state of ['hover', 'focus']) {

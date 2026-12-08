@@ -80,6 +80,19 @@
     margin: 0;
 }
 
+/* Spec 26 Rev 7 uses an accent bloom and ring. */
+.andromeda-hot-corner-bloom {
+    border-radius: 84px;
+    background-gradient-direction: radial;
+    background-gradient-start: st-transparentize(-st-accent-color, 0.5);
+    background-gradient-end: st-transparentize(-st-accent-color, 1);
+}
+
+.andromeda-hot-corner-ring {
+    border-radius: 84px;
+    border: 2px solid st-transparentize(-st-accent-color, 0.15);
+}
+
 /* Clipboard and Stash share a fixed toolbar above their content. */
 .popup-menu-content.chromeos-clipboard-card,
 .popup-menu-content.chromeos-tote-menu,
@@ -2809,11 +2822,22 @@
 .andromeda-menus-light .andromeda-desk-switcher .andromeda-desk-switcher-pill { background-color: #e2e2e2; }
 .andromeda-menus-light .andromeda-desk-label-menu .andromeda-desk-switcher-name:active,
 .andromeda-menus-light .andromeda-desk-switcher .andromeda-desk-switcher-name:active { color: #1F1F1F; }
-.andromeda-desk-label-name-button { padding: 0; border: 0; border-radius: 8px; background-color: transparent; }
-.andromeda-desk-label-name-button:hover { background-color: rgba(227, 227, 227, 0.08); }
-.andromeda-desk-label-name-button:active { background-color: rgba(227, 227, 227, 0.12); }
-.andromeda-menus-light .andromeda-desk-label-name-button:hover { background-color: rgba(31, 31, 31, 0.08); }
-.andromeda-menus-light .andromeda-desk-label-name-button:active { background-color: rgba(31, 31, 31, 0.12); }
+.andromeda-desk-label-name-button { padding: 0; border: 0; background-color: transparent; }
+.andromeda-desk-label-name-button .andromeda-desk-switcher-name { padding: 0; }
+.andromeda-desk-label-name-pill { border-radius: 999px; background-color: rgba(227, 227, 227, 0.08); }
+.andromeda-desk-label-name-button:active .andromeda-desk-label-name-pill { background-color: rgba(227, 227, 227, 0.12); }
+.andromeda-menus-light .andromeda-desk-label-name-pill { background-color: rgba(31, 31, 31, 0.08); }
+.andromeda-menus-light .andromeda-desk-label-name-button:active .andromeda-desk-label-name-pill { background-color: rgba(31, 31, 31, 0.12); }
+.andromeda-desk-label-name-button.andromeda-desk-label-name-current { color: #E3E3E3; }
+.andromeda-desk-label-name-current .andromeda-desk-label-name-pill { background-color: #474747; }
+.andromeda-desk-label-name-current:hover .andromeda-desk-label-name-pill,
+.andromeda-desk-label-name-current:focus .andromeda-desk-label-name-pill { background-color: #535353; }
+.andromeda-desk-label-name-current:active .andromeda-desk-label-name-pill { background-color: #5a5a5a; }
+.andromeda-menus-light .andromeda-desk-label-name-button.andromeda-desk-label-name-current { color: #1F1F1F; }
+.andromeda-menus-light .andromeda-desk-label-name-current .andromeda-desk-label-name-pill { background-color: #e2e2e2; }
+.andromeda-menus-light .andromeda-desk-label-name-current:hover .andromeda-desk-label-name-pill,
+.andromeda-menus-light .andromeda-desk-label-name-current:focus .andromeda-desk-label-name-pill { background-color: #d2d2d2; }
+.andromeda-menus-light .andromeda-desk-label-name-current:active .andromeda-desk-label-name-pill { background-color: #cbcbcb; }
 .andromeda-desk-label-entry,
 .andromeda-desk-label-entry:hover,
 .andromeda-desk-label-entry:focus {
@@ -4992,34 +5016,40 @@
 .andromeda-desks-chip-label { max-width: 200px; font-size: 10.5pt; }
 .andromeda-desks-rename { width: 200px; padding: 0 4px; border: 2px solid #596400; border-radius: 8px; font-size: 10.5pt; color: inherit; background-color: transparent; box-shadow: none; }
 .andromeda-desks-name {
-    padding: 0 4px; border-radius: 8px; min-height: 24px;
-    font-size: 9pt; font-weight: 500; text-align: center;
+    padding: 0; border: 0; background-color: transparent;
+    font-size: 9pt; font-weight: 500; text-align: center; color: #E3E3E3;
 }
+.andromeda-desks-name StLabel { text-align: center; }
 .andromeda-desks-name-active { font-weight: 600; }
+.andromeda-desks-name-pill { border-radius: 999px; background-color: #2b2c22; border: 1px solid rgba(255, 255, 255, 0.16); }
+.andromeda-desks-name:active .andromeda-desks-name-pill { background-color: #484941; }
+.andromeda-desks-name-active .andromeda-desks-name-pill { border: 0; background-color: #474747; }
+.andromeda-desks-name-active:hover .andromeda-desks-name-pill,
+.andromeda-desks-name-active:focus .andromeda-desks-name-pill { background-color: #535353; }
+.andromeda-desks-name-active:active .andromeda-desks-name-pill { background-color: #5a5a5a; }
+.andromeda-menus-light .andromeda-desks-name { color: #1F1F1F; }
+.andromeda-menus-light .andromeda-desks-name-pill { background-color: #f4f4e0; border-color: rgba(0, 0, 0, 0.14); }
+.andromeda-menus-light .andromeda-desks-name:active .andromeda-desks-name-pill { background-color: #dfdfcb; }
+.andromeda-menus-light .andromeda-desks-name-active .andromeda-desks-name-pill { background-color: #e2e2e2; }
+.andromeda-menus-light .andromeda-desks-name-active:hover .andromeda-desks-name-pill,
+.andromeda-menus-light .andromeda-desks-name-active:focus .andromeda-desks-name-pill { background-color: #d2d2d2; }
+.andromeda-menus-light .andromeda-desks-name-active:active .andromeda-desks-name-pill { background-color: #cbcbcb; }
 /* Scroll buttons at the strip's ends when the desks don't fit at their minimum width. */
 .andromeda-desks-strip-arrow { width: 32px; height: 32px; padding: 0; border-radius: 16px; }
-.andromeda-desks-name,
 .andromeda-desks-strip-arrow {
     background-color: #f4f4e0; color: #1F1F1F; border: 1px solid rgba(0, 0, 0, 0.14);
 }
-.andromeda-desks-name:hover,
 .andromeda-desks-strip-arrow:hover { background-color: #e8e8d4; }
-.andromeda-desks-name:active,
 .andromeda-desks-strip-arrow:active { background-color: #dfdfcb; }
-.andromeda-static-dark .andromeda-desks-name,
 .andromeda-static-dark .andromeda-desks-strip-arrow {
     background-color: #2b2c22; color: #E3E3E3; border-color: rgba(255, 255, 255, 0.16);
 }
-.andromeda-static-dark .andromeda-desks-name:hover,
 .andromeda-static-dark .andromeda-desks-strip-arrow:hover { background-color: #414239; }
-.andromeda-static-dark .andromeda-desks-name:active,
 .andromeda-static-dark .andromeda-desks-strip-arrow:active { background-color: #484941; }
-.andromeda-desks-name:focus,
 .andromeda-desks-name.andromeda-desks-name-editing {
-    background-color: #f4f4e0; border: 2px solid #596400; padding: 0 3px;
+    background-color: #2b2c22; border: 2px solid #596400; border-radius: 8px; padding: 0 3px;
 }
-.andromeda-static-dark .andromeda-desks-name:focus,
-.andromeda-static-dark .andromeda-desks-name.andromeda-desks-name-editing { background-color: #2b2c22; }
+.andromeda-menus-light .andromeda-desks-name.andromeda-desks-name-editing { background-color: #f4f4e0; }
 .andromeda-desks-strip-arrow:focus { border: 2px solid #596400; }
 .andromeda-desks-name-entry,
 .andromeda-desks-name-entry:focus {

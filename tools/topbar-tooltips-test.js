@@ -2,6 +2,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {batteryTooltipLine} from '../lib/batteryModel.js';
+import {peripheralTooltipLines} from '../lib/peripheralBattery.js';
 
 // Load the tooltip and clock definitions without importing the Shell in this
 // display-free suite.
@@ -166,6 +167,69 @@ for (const [level, attribution, expected] of [
     [0, null, 'Battery 0%'],
 ]) {
     equal(batteryTooltipLine({level, attribution}), expected, expected);
+}
+
+{
+    const Main = {sessionMode: {isGreeter: false}};
+    let peripherals = [];
+    let peripheralReads = 0;
+    const batteryModel = {
+        get peripherals() {
+            peripheralReads++;
+            return peripherals;
+        },
+    };
+    const quickSettingsTooltipText = load('topBarTooltips.js', 'quickSettingsTooltipText',
+        {Main, batteryModel, peripheralTooltipLines});
+    const extension = {_features: new Map()};
+    equal(quickSettingsTooltipText(extension), 'Quick Settings', 'no batteries');
+    extension._features.set('peripheral-battery', {});
+    extension._features.set('battery', {tooltipText: batteryTooltipLine({level: 85, attribution: null})});
+    equal(quickSettingsTooltipText(extension), 'Quick Settings\nBattery 85%', 'device battery only');
+
+    const mouse = {kind: 'mouse', name: 'MX Master 3S', percentage: 60, connected: 3};
+    peripherals = [mouse];
+    equal(quickSettingsTooltipText(extension), 'Quick Settings\nBattery 85%\nMX Master 3S · 60%',
+        'device and peripheral batteries');
+    extension._features.delete('battery');
+    equal(quickSettingsTooltipText(extension), 'Quick Settings\nMX Master 3S · 60%', 'peripheral battery only');
+
+    peripherals = [
+        mouse,
+        {kind: 'headset', name: 'Pixel Buds Pro', percentage: 80, charging: true, connected: 5},
+        {kind: 'pen', name: 'Pen', percentage: 45, connected: 1},
+        {kind: 'keyboard', name: 'Keyboard', percentage: 15, coarse: true, batteryLevel: 3, connected: 2},
+        {kind: 'mouse', name: '', percentage: 70, connected: 4},
+    ];
+    equal(quickSettingsTooltipText(extension), [
+        'Quick Settings',
+        'Pixel Buds Pro · 80% · Charging',
+        'Mouse · 70%',
+        'MX Master 3S · 60%',
+        'Keyboard · Low',
+    ].join('\n'), 'newest four peripherals with charging, a fallback name and a coarse level');
+    equal(peripherals.map(device => device.connected), [3, 5, 1, 2, 4], 'peripheral order in the model is preserved');
+
+    for (const [device, expected, description] of [
+        [{charging: true, stale: true}, 'MX Master 3S · 60%', 'stale battery omits charging'],
+        [{name: '  MX\nMaster\t  3S  '}, 'MX Master 3S · 60%', 'name whitespace collapses and trims'],
+        [{name: ' \n\t '}, 'Mouse · 60%', 'whitespace-only name uses the kind label'],
+        [{name: '123456789012345678🖱X'}, '123456789012345678🖱X · 60%', '20-character name stays intact'],
+        [{name: '123456789012345678🖱 Mouse'}, '123456789012345678🖱… · 60%', 'long name preserves the final emoji'],
+    ]) {
+        equal(peripheralTooltipLines([{...mouse, ...device}]), [expected], description);
+    }
+
+    extension._features.delete('peripheral-battery');
+    extension._features.set('battery', {tooltipText: 'Battery 85%'});
+    peripherals = [mouse];
+    equal(quickSettingsTooltipText(extension), 'Quick Settings\nBattery 85%\nMX Master 3S · 60%',
+        'peripheral battery alerts disabled');
+
+    Main.sessionMode.isGreeter = true;
+    const readsBeforeGreeter = peripheralReads;
+    equal(quickSettingsTooltipText(extension), 'Quick Settings\nBattery 85%', 'greeter omits peripheral batteries');
+    equal(peripheralReads, readsBeforeGreeter, 'greeter skips reading the peripheral model');
 }
 
 const utc = GLib.DateTime.new_utc(2026, 12, 4, 1, 0, 0);

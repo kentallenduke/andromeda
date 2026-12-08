@@ -313,6 +313,14 @@ late wallpaper can appear after the fade, and the helper is canceled at 5 s. On 
 spawn error, rejection or timeout, the login wallpaper logs one warning and the
 dialog shows the same empty backdrop as rejected artwork.
 
+## Rev — Skip taskbar fillet scans on ordinary window moves (2026-12-07)
+
+Floating moves and resizes skip the stacked window query when no half or quarter
+tile, tile preview, pending handoff, or divider can contribute a shelf fillet.
+Windows that match tile geometry without a saved tile still count. The shelf
+clears any remaining fillets once when the last candidate goes away, and a new
+candidate uses the same stacking order to account for windows above it.
+
 ## Rev — Run startup compatibility checks once (2026-12-07)
 
 The first enable reuses the module's compatibility result if the session mode still

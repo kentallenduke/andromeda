@@ -96,7 +96,8 @@ Googlebook's settings and choices; GNOME's trigger and overview. Differences fro
   `pressureBarrier.destroy()`).
 - **Ripples:** one stock `Ripples` (`resource:///org/gnome/shell/ui/ripples.js`, style
   `'ripple-box'`) per built corner, pivot `(right ? 1 : 0, bottom ? 1 : 0)`, `addTo(Main.layoutManager.uiGroup)`,
-  destroyed with the corner. See Rev 5 for when the ripple plays.
+  destroyed with the corner. See Rev 5 for when the ripple plays. *Rev 7 replaces the stock `Ripples` with
+  `CornerRipple` (lib/cornerRipple.js), an accent bloom and ring; Rev 6's per-corner classes are gone.*
 - **Firing:**
   - Ignore when `Main.sessionMode.currentMode !== 'user'`, and when the corner's monitor is
     `inFullscreen` and the overview isn't visible (stock).
@@ -237,3 +238,65 @@ the cursor to the top left." Until now only Overview played the stock ripple (Re
 - **Probe:** the `hotCorners` step counts `playAnimation` calls on the corner's ripples (wrap it for the
   step and restore it) and checks one play for each Quick settings trigger (open and close) and each
   peek trigger (peek and restore), with the corner point as arguments.
+
+## *Rev 6* Each corner's ripple faces out of its own corner (user bug report 2026-12-07)
+User: "the ripple effect is bugged on the bottom right, it should match the top left, as with all corners."
+Cause: every corner built its `Ripples` with stock's `ripple-box` class. That class is a 52 px quarter disc drawn
+for the top-left corner (`border-radius: 0 0 52px 0`, flipped only by `:rtl`). At the other corners the box is
+translated to the right place but keeps that shape, so the round edge sits on the screen corner instead of facing
+away from it.
+
+- **Style:** the corners stop using `ripple-box`. Each `Ripples` gets
+  `andromeda-hot-corner-ripple andromeda-hot-corner-ripple-<corner name>`. `.andromeda-hot-corner-ripple` copies
+  stock's look (`background-color: rgba(255, 255, 255, 0.2)`, `box-shadow: 0 0 2px 2px rgba(255, 255, 255, 0.2)`,
+  52 x 52 px). The per-corner class rounds only the corner that faces away from the screen corner, with a 52px radius:
+  - top-left: bottom-right corner
+  - top-right: bottom-left corner
+  - bottom-left: top-right corner
+  - bottom-right: top-left corner
+  Corners are physical, so there's no `:rtl` rule. Stock's own Activities ripple is not touched.
+- **Probe:** the `hotCorners` step checks, for every corner it builds, that each of the three ripple actors has the
+  corner's class and not `ripple-box`, and that its theme node's only nonzero radius is the corner that faces away
+  from the screen corner.
+
+## *Rev 7* Andromeda ripple: an accent bloom led by a ring (user pick 2026-12-07)
+User asked for mockups of the ripple in the Andromeda theme (`26-hot-corner-ripple-mockups.html`, options A–E) and
+picked **E**. It replaces Rev 6's look: the hot corners stop using stock `Ripples` and Rev 6's quarter-disc classes are
+removed. Stock's own Activities ripple is not touched. When it plays is unchanged (Rev 5).
+
+- **Shape:** two 168 x 168 logical px circles centered on the corner point. Most of each is off screen, so it reads as a
+  quarter at every corner, with no per-corner styles and no RTL rule.
+  - **Bloom** (`.andromeda-hot-corner-bloom`): `border-radius: 84px`, a radial gradient from
+    `st-transparentize(-st-accent-color, 0.5)` at the center to `st-transparentize(-st-accent-color, 1)` at the edge
+    (the accent at zero alpha: plain `transparent` is transparent black and fades the bloom through gray).
+  - **Ring** (`.andromeda-hot-corner-ring`): `border-radius: 84px`, `border: 2px solid
+    st-transparentize(-st-accent-color, 0.15)`, no fill.
+  - The accent is the Shell's `-st-accent-color` (the dynamic wallpaper accent, as on the notification badge). The Shell
+    uses the same accent in light and dark style, so the ripple looks the same in both (the mockups' Light toggle shows
+    the GTK tone, which the Shell doesn't use).
+- **Motion** (pivot at the center, all on one play):
+  | actor | delay | duration | scale | opacity | ease |
+  |---|---|---|---|---|---|
+  | bloom | 0 | 650 ms | 0.15 → 1 | 255 → 0 | scale: cubic-bezier(0.05, 0.7, 0.1, 1) (Material emphasized decelerate); opacity: EASE_IN_QUAD |
+  | ring | 60 ms | 760 ms | 0.2 → 1.15 | 242 → 0 | same |
+  The bezier goes on each `scale-x`/`scale-y` transition with `setTimelineBezier` (lib/easing.js), as desktop.js does.
+  A replay while one is running restarts both from the start. The actors are hidden when idle and again when each one
+  finishes.
+- **Reduced motion** (`St.Settings.get().reduced_motion === St.ReducedMotion.REDUCE`, read on each play): no scaling and no
+  ring. The bloom shows at scale 1 and only fades from 255 to 0 over 650 ms with EASE_IN_QUAD, then hides. With
+  `enable-animations` off, ease ends at once and nothing shows, like stock.
+- **Code:** `lib/cornerRipple.js` exports `CornerRipple`, with the same surface the feature uses today:
+  `addTo(parent)`, `playAnimation(x, y)` (x, y = the corner point in stage px) and `destroy()`. Size and position are set
+  from JS as 168 x `scale_factor`, centered on (x, y) and rounded, and the CSS holds only the look. Each play raises both
+  actors to the top of the parent, ring above bloom, like stock.
+- **Fullscreen:** unchanged. Nothing plays for an ignored push.
+- **Own monitor only:** both circles sit in a non-reactive container that covers the corner's monitor rect (stage px,
+  unscaled) with `clip_to_allocation`, so a bloom or ring never paints onto a neighboring monitor (a corner can qualify
+  next to an offset monitor). The container has a persistent accessible state (AGENTS.md) and is raised on each play.
+- **Lock:** the lock action plays the ripple *before* `activateLockScreen()` and touches nothing after it. Locking switches
+  the session mode synchronously, which disables this user-only feature and destroys the ripple, so a play after it would
+  use disposed actors (also true of Rev 5 on master). The ripple ends with the feature and is never seen on the shield.
+- **Probe:** the `hotCorners` step replaces Rev 6's radius check. For every corner, it checks that the ripple has a bloom
+  and a ring with their classes, hidden when idle. After a play, both are visible and centered on the corner (actor
+  center within 1 px of `corner.x`, `corner.y`), and both are hidden again within 1.2 s of the play. The existing play-count checks
+  and the destroy checks cover the two new actors.

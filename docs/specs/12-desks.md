@@ -2722,3 +2722,49 @@ fixed 50 dp (`kDesksSpacing`, ash/wm/desks/desks_constants.h); Andromeda keeps i
   desks under the fingers), groups built while the feature is off get stock's spacing, vertical layouts keep stock's,
   and `disable()` restores the original getter. The swipe distance and the shortcut/click switch follow from
   `baseDistance` with no other change.
+
+## Rev 70 — Overview names take the desk menu's pill; hover grows it to fit a pencil (user, 2026-12-07)
+User screenshots (taskbar desk pill menu): "I like the rounded labels here. Maybe we can implement this in the overview
+mode too. With both cases, hovering over the label should make it grow wider so the pencil icon can fit. This allows us
+to not touch the keyboard shortcut version." Replaces Rev 68's card-width fields (its geometry reserve, tooltip, text
+cursor, growth adjustment and rename field stay) and spec 69's "Desk menu names get the overview's field states" Rev.
+The Ctrl+Alt+Arrow switcher OSD (spec 42) doesn't change.
+
+### Resting look: the desk menu's, on both surfaces
+- Current desk: a pill sized to its text, `text width + 20 dp` (10 dp each side), at most the card's width (the label
+  ellipsizes inside), radius = half its height, weight 600. Colors are the menu's current pill and name
+  (`features/dynamicColor.js` ~2270: dark `secondaryPalette.tone(35)` fill with tone 90 text, light `tile` with
+  `ink.text`), now also used for `.andromeda-desks-*` in the overview.
+- Other desks: plain centered text, no fill, no border, weight 500, `ink.text`.
+- Row height: each surface keeps its own (overview 24 dp from Rev 68, menu 22 dp from spec 42 Rev 5), grown by
+  Large Text as today. Gaps, card geometry and the 8 dp clearances of Rev 68 are unchanged.
+- Overview only (user, 2026-12-07, after nested shots showed plain light names vanish on a white wallpaper):
+  non-current names rest on a faint pill, the hover pill (`tile` + hairline) at 70% opacity, the same alpha as the
+  cards' tile; hover eases it to 100% while it grows. The menu's non-current names stay plain (its panel is opaque).
+
+### Hover (and keyboard focus) on a name, both surfaces
+- The name's pill grows **14 dp on each side** (symmetric, so the text never moves) and a 12 dp
+  `document-edit-symbolic` pencil (text color, 0.75 opacity) fades in 8 dp from the pill's end edge (right in LTR,
+  left in RTL), leaving 4 dp between the text and the pencil.
+- A non-current name gets a pill on hover: menu `rgba(ink.text, 0.08)` (0.12 pressed); overview `tile` with Rev 68's
+  1 px `ink.divider` border (`tileLayer(…, 0.12)` pressed), because a translucent layer vanishes on wallpaper. The
+  current pill adds `layer(fill, text, 0.08)` (0.12 pressed).
+- Width cap: the grown pill reaches at most 8 dp past each card edge in the overview (strip spacing 16) and 6 dp in
+  the menu (spacing 12, inside the 9 dp viewport inset, so never clipped at the row's ends). When the name doesn't
+  fit, it ellipsizes earlier; the `Rename ${name}` tooltip carries the full name.
+- Motion: one `St.Adjustment` per name (Rev 68's), 150 ms in / 100 ms out, `EMPHASIZED_DECELERATE` through
+  `lib/motion.js` (reduced motion snaps). `notify::value` sets the pencil's opacity and the hover pill's opacity
+  (non-current names fade their pill in with the growth) and queues a relayout; layout reads the value. Rest width
+  is measured outside allocation (on text, style or scale change) and cached; no `get_preferred_*` on a uiGroup child
+  inside allocate, no inline style or `set_size` per frame. No growth while a desk is being dragged.
+- Text cursor and tooltip as today. The menu's card-wide `.andromeda-desk-label-name-button` hover layer goes away.
+
+### Rename (unchanged per surface)
+Overview: Rev 68's field at the grown width (tile, 2 px primary border), no pencil. Menu: the card-width entry with
+tile fill and primary border. Leaving rename returns to the resting look.
+
+### Checks
+Host tests for the pill width math (rest = text + 20, hover = rest + 28, caps, RTL pencil side) and the probe's
+overview/menu name checks: current pill width = text + 20 ±1 dp, non-current names have no painted fill, hover pill
+grows 14 dp ±1 per side and stays within the cap, at s1, s1667, s2 and Large Text. Nested headless shots for the
+coordinator: overview and taskbar desk menu, rest and mid-hover, both schemes, black and white wallpapers, at 1.667.

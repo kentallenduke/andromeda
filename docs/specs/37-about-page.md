@@ -596,3 +596,17 @@ Controllers are owned by the widget. No GLib sources. The fullscreen window hold
 - Released from master with `tools/release-stable.sh`. It gets the git tag `v1.0-beta8.0.2` on dev master and on public
   stable, and the GitHub release "Andromeda 1.0 Beta 8.0.2".
 - **Test:** `tools/settings-index-test.js` expects `1.0 Beta 8.0.2`; `tools/tips-model-test.js` expects `Beta 8.0.2`.
+
+## *Rev 32* 1.0 Beta 8.0.3 (user request 2026-12-07: "make a release" after the parallel sessions; 8.0.2 was already out)
+
+- **metadata.json:** `"version": 29`, `"version-name": "1.0 Beta 8.0.3"`. It covers the hot corner accent bloom (spec 26
+  Rev 6 and 7), expanded notifications showing their whole title (spec 03), connected peripherals in the Quick Settings
+  tooltip (spec 109 Rev 4), Bluetooth between the headset and Wi-Fi (spec 96 Rev 6), the desktop New tray rows at the
+  tray edge with Material template icons (spec 16 Rev 18), the "Update installed" notice title (spec 95 Rev 7) and
+  the overview desk names taking the desk menu pill with a hover pencil (spec 12 Rev 70).
+- **lib/whatsNew.js:** a `1.0 Beta 8.0.3` release dated `December 8, 2026` with one item per change above.
+- The README's testing-hours line (0f7d8262) stays out of the public release: the user wants it public only with the
+  first release out of beta. Master reverts it before `tools/release-stable.sh` runs and re-applies it right after.
+- Released from master with `tools/release-stable.sh`. It gets the git tag `v1.0-beta8.0.3` on dev master and on public
+  stable, and the GitHub release "Andromeda 1.0 Beta 8.0.3".
+- **Test:** `tools/settings-index-test.js` expects `1.0 Beta 8.0.3`; `tools/tips-model-test.js` expects `Beta 8.0.3`.

@@ -799,6 +799,33 @@ export async function taskbarDeskPillProbe(ext, check, {featureReady, taskbarInp
                 pill.has_style_pseudo_class('checked') && manager.get_active_workspace_index() === 1);
             if (shots)
                 await shot('desk-pill-menu-dark', pointerBox(), 96);
+            const sheet = label()._sheet;
+            const current = sheet.items[sheet.active];
+            const other = sheet.items.find(item => item !== current);
+            const scale = uiScale();
+            expect('only the current desk paints a pill at rest', current.pill.opacity === 255 &&
+                sheet.items.every(item => item === current || item.pill.opacity === 0));
+            for (const item of [current, other]) {
+                const card = allocatedBounds(item.card);
+                const rest = allocatedBounds(item.pill);
+                const textWidth = item.label.clutter_text.get_preferred_width(-1)[1];
+                expect('the resting name pill fits text plus 20 dp within the card',
+                    near(rest.width, Math.min(card.width, textWidth + 20 * scale), scale),
+                    {card, rest, textWidth});
+                await move(...center(item.nameButton));
+                await until('the hovered name grows a pencil', () => item.nameButton.hover && item.growth.value === 1);
+                await paintFrame();
+                const grown = allocatedBounds(item.pill);
+                const pencil = allocatedBounds(item.pencil);
+                const perSide = Math.min(14 * scale, (card.width + 12 * scale - rest.width) / 2);
+                const rtl = Clutter.get_default_text_direction() === Clutter.TextDirection.RTL;
+                expect('the menu name grows evenly up to 6 dp past the card and fits its pencil',
+                    near(rest.x - grown.x, perSide, scale) && near(grown.right - rest.right, perSide, scale) &&
+                    near(rtl ? pencil.x - grown.x : grown.right - pencil.right, 8 * scale, scale) &&
+                    item.pill.opacity === 255 && item.pencil.opacity === 191 &&
+                    item.nameButton.get_theme_node().get_background_color().alpha === 0,
+                    {card, rest, grown, pencil});
+            }
             await menuMotion('bottom', false, () => tapKey(Clutter.KEY_Escape));
             // A pointer-opened menu leaves no key focus on the pill, so it collapses once the pointer leaves.
             await until('Escape closes a pointer-opened desk menu without focusing the pill', () => !label().menuOpen &&

@@ -7,13 +7,25 @@ const read = name => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
 const plain = source => source.replace(/^import[\s\S]*?;\n/gm, '').replace(/^export /gm, '');
 
 class Signals {
-    constructor() { this.signals = new Map(); }
+    constructor() { this.signals = new Map(); this.signalHandles = new Map(); }
+    connect(signal, callback) {
+        const handle = {};
+        this.signalHandles.set(handle, signal);
+        this.connectObject(signal, callback, handle);
+        return handle;
+    }
+    disconnect(handle) {
+        this.signals.get(this.signalHandles.get(handle)).delete(handle);
+        this.signalHandles.delete(handle);
+    }
     connectObject(...args) {
         const owner = args.at(-1);
         for (let i = 0; i < args.length - 1; i += 2) {
             const callbacks = this.signals.get(args[i]) ?? new Map();
             callbacks.set(owner, args[i + 1]);
             this.signals.set(args[i], callbacks);
+            if (typeof args[i + 2] === 'number')
+                i++;
         }
         owner._connections ??= new Set();
         owner._connections.add(this);
@@ -86,6 +98,7 @@ class Actor extends Signals {
         for (const name of classes.split(' ').filter(Boolean))
             this.classes.add(name);
     }
+    _init(params) { this._initParams(params); }
     alive() { assert(!this.destroyed, 'never touch a disposed actor'); }
     disconnectObject(owner) { this.alive(); super.disconnectObject(owner); }
     add_child(child) { this.alive(); this.children.push(child); child.parent = this; }
@@ -118,6 +131,8 @@ class Actor extends Signals {
     set_style(style) { this.alive(); this.style = style; }
     set_position(x, y) { this.alive(); Object.assign(this, {x, y}); }
     set_size(width, height) { this.alive(); Object.assign(this, {width, height}); }
+    allocate(box) { this.allocation = box; }
+    set_allocation(box) { this.allocation = box; }
     set_scale(x, y) { this.alive(); this.scale = [x, y]; this.scale_x = x; this.scale_y = y; }
     set_pivot_point(x, y) { this.pivot = [x, y]; }
     set_clip(...clip) { this.clip = clip; }
@@ -171,8 +186,16 @@ class Actor extends Signals {
 class Label extends Actor {
     constructor(params) {
         super(params);
-        this.clutter_text = {get_preferred_width: () => [0, this.text.length * 7 * scale],
-            get_preferred_height: () => [0, this.textHeight]};
+        this.clutter_text = Object.assign(new Signals(), {
+            get_preferred_width: () => [0, this.text.length * 7 * scale * textScale],
+            get_preferred_height: () => [0, this.textHeight]});
+    }
+    get text() { return this._text; }
+    set text(value) {
+        if (this._text !== value) {
+            this._text = value;
+            this.emit('notify::text');
+        }
     }
     get_preferred_height() { this.alive(); return this.clutter_text.get_preferred_height(-1); }
     ensure_style() { this.textHeight = (this.pseudos.has('active') ? 16 : 15) * scale * textScale; }
@@ -196,7 +219,12 @@ const Clutter = {EVENT_STOP: true, EVENT_PROPAGATE: false, BUTTON_PRIMARY: 1, Ev
         .map((key, i) => [`KEY_${key}`, i + 100])),
     Event: {add_filter(stage, filter) { assert.equal(stage, null); filters.add(filter); return filter; },
         remove_filter(filter) { assert(filters.delete(filter)); }},
-    ActorAlign: {CENTER: 0, END: 1}, TextDirection: {LTR: 0, RTL: 1}, OffscreenRedirect: {AUTOMATIC_FOR_OPACITY: 1},
+    ActorAlign: {CENTER: 0, END: 1}, TextDirection: {LTR: 0, RTL: 1}, get_default_text_direction: () => 0,
+    ActorBox: class {
+        constructor(box) { Object.assign(this, box); }
+        get_width() { return this.x2 - this.x1; }
+        get_height() { return this.y2 - this.y1; }
+    }, OffscreenRedirect: {AUTOMATIC_FOR_OPACITY: 1},
     AnimationMode: {EASE_OUT_QUAD: 0, CUBIC_BEZIER: 1}, BinLayout: class {}, Clone: class extends Actor {}};
 class ScrollView extends Actor {
     constructor(params) {
@@ -231,26 +259,47 @@ class ScrollView extends Actor {
         }();
     }
 }
+class GrowthAdjustment extends Signals {
+    _value = 0;
+    get value() { return this._value; }
+    set value(value) {
+        if (value !== this._value) {
+            this._value = value;
+            this.emit('notify::value');
+        }
+    }
+    ease(to, {duration}) {
+        this.transition = duration ? {to, duration} : null;
+        if (!duration)
+            this.value = to;
+    }
+    get_transition() { return this.transition; }
+    remove_transition() { this.transition = null; }
+}
 const St = {Widget: Actor, Entry, Label, ScrollView, BoxLayout: Actor, Button: Actor, Bin: Actor, Icon: Actor,
+    Adjustment: GrowthAdjustment,
     ReducedMotion: {REDUCE: 1},
     PolicyType: {EXTERNAL: 1, NEVER: 0}, Settings: {get: () => animations},
     ThemeContext: {get_for_stage: () => ({scale_factor: scale})}};
 const GObject = {registerClass: klass => class extends klass {
     constructor(...args) { super(); this._init(...args); }
-}};
+}, ConnectFlags: {AFTER: 1}};
 const Atk = {StateType: {HORIZONTAL: 1}};
 const Pango = {EllipsizeMode: {END: 1}};
 const names = new Signals();
 names.values = ['Work', '', 'Research'];
 names.get_strv = () => names.values;
 const mutter = new Signals();
+const iface = new Signals();
 mutter.primaryOnly = true;
 mutter.get_boolean = key => {
     assert.equal(key, 'workspaces-only-on-primary');
     return mutter.primaryOnly;
 };
 const Gio = {icon_new_for_string: path => path, Settings: class {
-    constructor({schema_id: schema}) { return schema === 'org.gnome.mutter' ? mutter : names; }
+    constructor({schema_id: schema}) {
+        return {'org.gnome.mutter': mutter, 'org.gnome.desktop.interface': iface}[schema] ?? names;
+    }
 }};
 let workspaces = [];
 const manager = new Signals();
@@ -376,15 +425,19 @@ const {easeActor, easeAdjustment, EMPHASIZED_DECELERATE, motionTime} = new Funct
     `${plain(read('lib/motion.js'))}\nreturn {easeActor, easeAdjustment, EMPHASIZED_DECELERATE, motionTime};`)(Clutter, St,
     (transition, ...curve) => { transition.curve = curve; });
 const geometryHelpers = new Function(`${plain(read('lib/taskbarGeometry.js'))}\nreturn {BAR_HEIGHT, subtractBar, taskbarEdge};`)();
+const nameGeometry = plain(read('lib/deskNameGeometry.js'));
+const nameContents = new Function('Atk', 'Clutter', 'GObject', 'St', 'global',
+    `${nameGeometry}\n${plain(read('lib/deskNameContents.js'))}\nreturn {DeskNameContents, watchDeskName, DESK_NAME_PENCIL_SIZE};`)(
+    Atk, Clutter, GObject, St, global);
 const {DeskSwitcherFeature, DeskSheet, sheetGeometry, deskScrollArrows, deskPageTarget} = new Function('Atk', 'Clutter', 'Gio', 'GLib', 'GObject', 'Pango', 'St',
     'InjectionManager', 'Background', 'Main', 'WorkspaceSwitcherPopup', 'WindowClone', 'WorkspaceThumbnail', 'deskName',
     'easeActor', 'easeAdjustment', 'EMPHASIZED_DECELERATE', 'motionTime', 'RevealBounds', 'RoundedBoxClip', 'addSoftShadow',
-    'BAR_HEIGHT', 'subtractBar', 'taskbarEdge', 'global', 'DESK_NAME_MAX_LENGTH', 'limitDeskName',
+    'BAR_HEIGHT', 'subtractBar', 'taskbarEdge', 'global', 'DESK_NAME_MAX_LENGTH', 'limitDeskName', 'DeskIcon', ...Object.keys(nameContents),
     `${plain(read('lib/hiddenWindows.js'))}\n${plain(read('features/deskSwitcher.js'))}\nreturn {DeskSwitcherFeature, DeskSheet, sheetGeometry, deskScrollArrows, deskPageTarget};`)(
     Atk, Clutter, Gio, GLib, GObject, Pango, St, InjectionManager, Background, Main, WorkspaceSwitcherPopup, WindowClone,
     WorkspaceThumbnail, deskName, easeActor, easeAdjustment, EMPHASIZED_DECELERATE, motionTime, class {}, class {},
     (actor, params) => { actor.shadow = params; }, geometryHelpers.BAR_HEIGHT, geometryHelpers.subtractBar,
-    geometryHelpers.taskbarEdge, global, DESK_NAME_MAX_LENGTH, limitDeskName);
+    geometryHelpers.taskbarEdge, global, DESK_NAME_MAX_LENGTH, limitDeskName, Actor, ...Object.values(nameContents));
 
 const pageGeometry = {width: 136, spacing: 12, inset: 9, count: 12};
 const pageAdjustment = {lower: 0, upper: 1834, page_size: 700};
@@ -847,17 +900,57 @@ finishAll();
 assert.equal(reorder.length, beforeRace, 'a count change at the last drop tick cancels stale indices');
 
 const activeItem = editor.items[manager.active];
+const otherItem = editor.items.find(item => item !== activeItem);
+const layoutName = item => {
+    item.nameContents.vfunc_allocate(new Clutter.ActorBox({x1: 0, y1: 0, x2: item.nameButton.width, y2: item.nameButton.height}));
+    return item.pill.allocation;
+};
+const rest = layoutName(activeItem);
+assert.equal(rest.get_width(), activeItem.nameContents.textWidth + 20);
+assert.equal(otherItem.pill.opacity, 0);
+activeItem.nameButton.mapped = true;
+activeItem.nameButton.hover = true;
+activeItem.nameButton.emit('notify::hover');
+assert.equal(activeItem.growth.transition.duration, 150);
+activeItem.growth.value = 1;
+const grown = layoutName(activeItem);
+assert.equal(rest.x1 - grown.x1, 14);
+assert.equal(grown.x2 - rest.x2, 14);
+assert.equal(grown.x2 - activeItem.pencil.allocation.x2, 8);
+assert.equal(activeItem.pencil.opacity, 191);
+const naturalWidth = activeItem.label.clutter_text.get_preferred_width;
+activeItem.label.clutter_text.get_preferred_width = () => [0, 300];
+activeItem.label.clutter_text.emit('resource-scale-changed');
+flushIdles();
+assert.equal(layoutName(activeItem).get_width(), activeItem.card.width + 12);
+activeItem.label.clutter_text.get_preferred_width = naturalWidth;
+activeItem.label.emit('style-changed');
+flushIdles();
+assert.equal(layoutName(activeItem).get_width(), grown.get_width(), 'style changes remeasure the label');
+activeItem.nameButton.hover = false;
+activeItem.nameButton.emit('notify::hover');
+assert.equal(activeItem.growth.transition.duration, 100);
+activeItem.growth.value = 0;
+otherItem.nameButton.mapped = true;
+otherItem.nameButton.grab_key_focus();
+otherItem.growth.value = 0.5;
+assert.equal(otherItem.pill.opacity, 128, 'focused non-current name fades in its pill');
+send(event('BUTTON_PRESS', otherItem));
+assert.equal(otherItem.growth.value, 0, 'a drag press clears the hover pill');
+editor._cancelDeskDrag();
+flushIdles();
 for (const commit of [true, false]) {
-    assert(activeItem.pill.visible, 'the active desk starts with a visible pill');
+    assert.equal(activeItem.pill.opacity, 255, 'the active desk starts with a visible pill');
     editor._startRename(activeItem);
-    assert(!activeItem.pill.visible, 'rename hides the active desk pill immediately');
+    assert.equal(activeItem.pill.opacity, 0, 'rename hides the active desk pill immediately');
+    assert.equal(activeItem.pencil.opacity, 0);
     activeItem.workspace.emit('window-added', actors[0].meta_window);
     flushIdles();
-    assert(!activeItem.pill.visible && activeItem.ring.visible, 'relayout keeps the pill hidden and the active ring visible');
+    assert(activeItem.pill.opacity === 0 && activeItem.ring.visible, 'relayout keeps the pill hidden and the active ring visible');
     editor._finishRename(commit);
     activeItem.column.grab_key_focus();
     flushIdles();
-    assert(activeItem.pill.visible, 'finishing rename restores the active desk pill');
+    assert.equal(activeItem.pill.opacity, 255, 'finishing rename restores the active desk pill');
 }
 
 const activeIndex = activeItem.workspace.index();
@@ -888,8 +981,8 @@ A.nameButton.emit('clicked');
 assert.equal(editor._editing, A);
 assert.deepEqual(tooltips.at(-1), {button: A.nameButton, title: ''});
 assert(A.entry.clutter_text.editable && A.entry.cursorAtEnd);
-assert.equal(A.entry.y, A.pill.y, 'the rename entry starts on the name row');
-assert.equal(A.entry.height, A.pill.height, 'the rename entry fills the name row');
+assert.equal(A.entry.y, A.nameButton.y, 'the rename entry starts on the name row');
+assert.equal(A.entry.height, A.nameButton.height, 'the rename entry fills the name row');
 A.entry.text = 'Bee';
 assert(editor.editKey(Clutter.KEY_Return));
 assert.equal(deskNames[A.workspace.index()], 'Bee');
@@ -958,16 +1051,19 @@ animations.reducedMotion = 0;
 for (const [monitorScale, stScale] of [[1, 1], [1.6666667, 1], [2, 2]]) {
     scale = stScale;
     textScale = 1.5;
+    iface.emit('changed::text-scaling-factor');
     editor.update(manager.active);
     assert.equal(editor.newDesk.column.width, 40 * scale, `${monitorScale}: pill width`);
     assert.equal(editor.newDesk.column.height, 85 * scale);
     assert(editor.geometry.rowHeight >= (85 + 10 + 24) * scale);
     const current = editor.items[editor.active];
-    assert.equal(current.pill.y - (current.ring.y + current.ring.height), 8 * scale);
-    assert.equal(current.nameButton.y, current.pill.y);
+    const pillBox = layoutName(current);
+    assert.equal(current.nameButton.y + pillBox.y1 - (current.ring.y + current.ring.height), 8 * scale);
+    assert.equal(pillBox.get_height(), current.nameButton.height);
+    assert.equal(current.nameContents.textWidth, current.label.clutter_text.get_preferred_width(-1)[1]);
     if (current.entry) {
-        assert.equal(current.entry.y, current.pill.y);
-        assert.equal(current.entry.height, current.pill.height);
+        assert.equal(current.entry.y, current.nameButton.y);
+        assert.equal(current.entry.height, current.nameButton.height);
     }
     assert.equal(editor.actor.width, editor.viewport.width, 'overlay never widens the popup');
     assert.equal(editor.actor.height, editor.viewport.height, 'overlay never raises the popup height');
@@ -1035,7 +1131,7 @@ assert.equal(sources.size, 0, 'menu close removes edge repeat, idles and thumbna
 assert(liveCards.every(card => card.destroyed));
 assert.equal(backgrounds.size, 0);
 editHost.destroy();
-console.log('desk-sheet editor: PASS (CENTER reorder, outside release, FLIP, rename, add, hover merge, RTL, reduced motion, scale, cancellation and cleanup)');
+console.log('desk-sheet editor: PASS (name pill growth, CENTER reorder, outside release, FLIP, rename, add, hover merge, RTL, reduced motion, scale, cancellation and cleanup)');
 
 const wideMonitor = monitors[0].width;
 monitors[0].width = 820;

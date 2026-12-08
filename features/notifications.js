@@ -1239,15 +1239,18 @@ export class NotificationsFeature {
         const hbox = content.get_parent();
         const vbox = header.get_parent();
         const sourceIcon = header.get_first_child();
+        const bodyLayout = message._bodyBin.layout_manager;
         const state = {group, row: false, headerVisible: header.visible, hbox, hboxVisible: hbox.visible,
             content, contentStyle: content.style, vbox, sourceIcon, positions: [], sourceIconVisible: sourceIcon.visible,
             contentAlign: content.y_align, contentExpand: [content.x_expand, content.y_expand],
             source: message.notification.source, notification: message.notification,
             titleExpand: message.titleLabel.x_expand, titleAlign: message.titleLabel.x_align,
+            titleWrap: message.titleLabel.clutter_text.line_wrap,
+            titleWrapMode: message.titleLabel.clutter_text.line_wrap_mode,
             titleEllipsize: message.titleLabel.clutter_text.ellipsize,
             bodyWrap: message._bodyLabel.clutter_text.line_wrap,
             bodyEllipsize: message._bodyLabel.clutter_text.ellipsize,
-            expandLines: message._bodyBin.layout_manager._expandLines,
+            expandLines: bodyLayout._expandLines,
             expanded: message.expanded, targetExpanded: message.expanded,
             bodyClip: message._bodyBin.clip_to_allocation, actionButtons: new Map(), trackHover: message.track_hover,
             vboxExpand: vbox.y_expand};
@@ -1266,7 +1269,13 @@ export class NotificationsFeature {
         state.main = new St.Widget({style_class: 'andromeda-notification-main',
             layout_manager: new Clutter.BinLayout(), x_expand: true});
         state.line = stable(new St.Widget({style_class: 'andromeda-notification-title-line',
-            layout_manager: new NotificationTitleLayout(), x_expand: true}));
+            layout_manager: new NotificationTitleLayout(() => bodyLayout.expansion), x_expand: true}));
+        bodyLayout.connectObject('notify::expansion', () => {
+            if (!state.card && message.titleLabel.clutter_text.line_wrap) {
+                state.line.clip_to_allocation = bodyLayout.expansion < 1;
+                state.line.queue_relayout();
+            }
+        }, state.line);
         state.meta = new St.Label({style_class: 'andromeda-notification-meta', y_align: Clutter.ActorAlign.END});
         watchAppIdentity(state.meta, sourceApp(state.source), ({name, icon}) => {
             state.appName = name;
@@ -1329,7 +1338,7 @@ export class NotificationsFeature {
         header.hide();
         hbox.hide();
         vbox.insert_child_at_index(state.main, 0);
-        message._bodyBin.layout_manager.expandLines = 10000;
+        bodyLayout.expandLines = 10000;
         message._bodyBin.clip_to_allocation = true;
         this._wrapMessage(message, state.targetExpanded);
         state.pill.chevron.rotation_angle_z = state.targetExpanded ? 180 : 0;
@@ -1364,16 +1373,17 @@ export class NotificationsFeature {
                 message._header.expandButton.rotation_angle_z = 0;
                 rotateNotificationChevron(state.pill.chevron, expanded, duration);
                 const transition = message._bodyBin.get_transition('@layout.expansion');
-                if (transition) {
-                    transition.connect('completed', () => {
-                        if (!state.targetExpanded) {
+                if (!transition) {
+                    this._wrapMessage(message, expanded);
+                } else if (!expanded) {
+                    transition.connectObject('stopped', (timeline, finished) => {
+                        timeline.disconnectObject(state.line);
+                        if (finished && !state.targetExpanded) {
                             this._wrapMessage(message, false);
                             if (state.banner && state.card)
                                 this._queueSync(message);
                         }
-                    });
-                } else {
-                    this._wrapMessage(message, expanded);
+                    }, state.line);
                 }
                 this._queueSync(group ?? message);
             });
@@ -1420,8 +1430,8 @@ export class NotificationsFeature {
         const body = message._bodyLabel;
         const card = state.card = {releaseContent: holdStable(state.content),
             actionAlign: message._actionBin.x_align, titleYAlign: title.y_align, titleExpand: title.x_expand,
-            bodyXAlign: body.x_align, bodyYExpand: body.y_expand, bodyVisible: message._bodyBin.visible,
-            titleWrap: title.clutter_text.line_wrap, titleWrapMode: title.clutter_text.line_wrap_mode};
+            bodyXAlign: body.x_align, bodyYExpand: body.y_expand, bodyVisible: message._bodyBin.visible};
+        state.meta.remove_clip();
         card.positions = [title, state.meta, message._bodyBin].map(actor => this._detach(actor));
         state.line.hide();
         state.content.style = state.contentStyle;
@@ -1450,6 +1460,7 @@ export class NotificationsFeature {
         if (!card)
             return;
         state.card = null;
+        state.meta.remove_clip();
         for (const position of card.positions.reverse()) {
             position.actor.get_parent().remove_child(position.actor);
             this._restore(position);
@@ -1463,7 +1474,7 @@ export class NotificationsFeature {
         message.remove_style_class_name('andromeda-notification-three-actions');
         message.titleLabel.y_align = card.titleYAlign;
         message.titleLabel.x_expand = card.titleExpand;
-        message.titleLabel.clutter_text.set({line_wrap: card.titleWrap, line_wrap_mode: card.titleWrapMode,
+        message.titleLabel.clutter_text.set({line_wrap: false, line_wrap_mode: state.titleWrapMode,
             ellipsize: Pango.EllipsizeMode.END});
         message._bodyLabel.x_align = card.bodyXAlign;
         message._bodyLabel.y_expand = card.bodyYExpand;
@@ -1521,6 +1532,12 @@ export class NotificationsFeature {
         const card = state?.card && !state.banner;
         message._bodyLabel.clutter_text.line_wrap = Boolean(card) || expanded;
         message._bodyLabel.clutter_text.ellipsize = !card && expanded ? Pango.EllipsizeMode.NONE : Pango.EllipsizeMode.END;
+        if (state && !state.card) {
+            message.titleLabel.clutter_text.set({line_wrap: expanded,
+                line_wrap_mode: expanded ? Pango.WrapMode.WORD_CHAR : state.titleWrapMode,
+                ellipsize: expanded ? Pango.EllipsizeMode.NONE : Pango.EllipsizeMode.END});
+            state.line.clip_to_allocation = expanded && message._bodyBin.layout_manager.expansion < 1;
+        }
     }
 
     _syncPhoneBody(message) {
@@ -2092,6 +2109,7 @@ export class NotificationsFeature {
         }
         for (const [message, state] of this._messages) {
             state.phoneLabel?.destroy();
+            message._bodyBin.layout_manager.disconnectObject(state.line);
             this._removeCardContent(message, state);
             this._injections.restoreMethod(message, 'expand');
             this._injections.restoreMethod(message, 'unexpand');
@@ -2110,7 +2128,8 @@ export class NotificationsFeature {
             }
             message.titleLabel.x_expand = state.titleExpand;
             message.titleLabel.x_align = state.titleAlign;
-            message.titleLabel.clutter_text.ellipsize = state.titleEllipsize;
+            message.titleLabel.clutter_text.set({line_wrap: state.titleWrap, line_wrap_mode: state.titleWrapMode,
+                ellipsize: state.titleEllipsize});
             state.content.y_align = state.contentAlign;
             [state.content.x_expand, state.content.y_expand] = state.contentExpand;
             state.content.remove_style_class_name('andromeda-notification-text');
@@ -2125,6 +2144,7 @@ export class NotificationsFeature {
             message._bodyLabel.clutter_text.ellipsize = state.bodyEllipsize;
             message._bodyBin.layout_manager.expandLines = state.expandLines;
             message._bodyBin.clip_to_allocation = state.bodyClip;
+            state.meta.remove_clip();
             state.line.destroy();
             state.main.destroy();
             state.hbox.visible = state.hboxVisible;

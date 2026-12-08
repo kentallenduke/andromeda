@@ -54,7 +54,7 @@ export class UpdateNoticeFeature {
         const icon = Gio.icon_new_for_string(`${this._extension.path}/icons/andromeda-app-about.svg`);
         const source = this._source = new MessageTray.Source({title: 'Andromeda', icon});
         source.connectObject('destroy', () => { this._source = null; }, this);
-        const notification = new MessageTray.Notification({source, title: 'Andromeda was updated',
+        const notification = new MessageTray.Notification({source, title: 'Update installed',
             body: updateNoticeBody(runningVersion, RELEASES), gicon: icon, urgency: MessageTray.Urgency.NORMAL,
             isTransient: false, resident: false});
         const openWhatsNew = () => this._whatsNew.open();

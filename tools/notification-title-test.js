@@ -15,10 +15,30 @@ class Box {
     copy() { return Object.assign(new Box(), this); }
 }
 class BoxLayout {
-    vfunc_allocate(container) { container.meta.allocation = container.original.copy(); }
+    vfunc_get_preferred_height(container) {
+        const height = Math.max(...container.get_children().filter(child => child.visible)
+            .map(child => child.get_preferred_height(-1)[1]));
+        return [height, height];
+    }
+
+    vfunc_allocate(container, box) {
+        if (container.original) {
+            container.meta.allocation = container.original.copy();
+            return;
+        }
+        const rtl = container.get_text_direction() === 1;
+        let edge = rtl ? box.x2 : box.x1;
+        for (const child of container.get_children().filter(child => child.visible)) {
+            const width = child.get_preferred_width(-1)[1];
+            const x = rtl ? edge - width : edge;
+            child.allocate(new ActorBox({x1: x, x2: x + width, y1: box.y1, y2: box.y2}));
+            edge += rtl ? -width : width;
+        }
+    }
 }
 class ActorBox {
     constructor(edges) { Object.assign(this, edges); }
+    copy() { return new ActorBox(this); }
     get_width() { return this.x2 - this.x1; }
     get_height() { return this.y2 - this.y1; }
 }
@@ -27,8 +47,8 @@ const file = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent()
 const source = new TextDecoder().decode(file.load_contents(null)[1])
     .replace(/^import.*;\n/gm, '').replace('export const NotificationTitleLayout =', 'return');
 let largeText = false;
-const TitleLayout = new Function('Clutter', 'GObject', 'largeTextEnabled', source)(
-    {ActorBox, BoxLayout, TextDirection: {RTL: 1}}, {registerClass: klass => klass}, () => largeText);
+const TitleLayout = new Function('Clutter', 'GObject', 'Pango', 'largeTextEnabled', source)(
+    {ActorBox, BoxLayout, TextDirection: {RTL: 1}}, {registerClass: klass => klass}, Pango, () => largeText);
 const renderer = new TextDecoder().decode(file.get_parent().get_parent()
     .resolve_relative_path('lib/notificationCardContent.js').load_contents(null)[1]);
 const fileTile = new TextDecoder().decode(file.get_parent().get_parent()
@@ -61,19 +81,20 @@ for (const scale of [1, 5 / 3, 2]) {
             const title = {visible: true, clutter_text: {get_layout: () => layout, get_resource_scale: () => scale}};
             const container = {meta, original, get_children: () => [title, meta], get_text_direction: () => rtl ? 1 : 0};
             const manager = new TitleLayout();
-            manager.vfunc_allocate(container, {});
+            const box = new ActorBox({x1: 0, x2: width + 120, y1: 7, y2: 23});
+            manager.vfunc_allocate(container, box);
             const slack = layout.is_ellipsized() ? Math.max(0, rtl ? ink.x - logical.x
                 : logical.x + logical.width - ink.x - ink.width) / scale : 0;
             const shift = meta.allocation.x1 - original.x1;
             assert(Math.abs(shift - (rtl ? slack : -slack)) < 1e-6, 'metadata follows ellipsis ink at each scale/direction');
             assert(Math.abs(meta.allocation.x2 - meta.allocation.x1 - 120) < 1e-6 && meta.allocation.y1 === 7 && meta.allocation.y2 === 23,
                 'metadata keeps its width, baseline and height');
-            manager.vfunc_allocate(container, {});
+            manager.vfunc_allocate(container, box);
             assert(Math.abs(meta.allocation.x1 - original.x1 - shift) < 1e-6, 'repeated layout does not accumulate a shift');
             if (layout.is_ellipsized() && slack > 1)
                 ellipsized++;
             meta.visible = false;
-            manager.vfunc_allocate(container, {});
+            manager.vfunc_allocate(container, box);
             assert(meta.allocation.x1 === original.x1, 'hidden metadata keeps the normal allocation');
         }
     }
@@ -83,7 +104,7 @@ assert(ellipsized > 0, 'real Pango fixtures reproduce unused space after the ell
 largeText = true;
 for (const rtl of [false, true]) {
     const label = width => ({
-        visible: true, get_preferred_width: () => [1, width],
+        visible: true, clutter_text: {line_wrap: false}, get_preferred_width: () => [1, width],
         allocate(box) { this.allocation = box; },
     });
     const title = label(154);
@@ -96,6 +117,172 @@ for (const rtl of [false, true]) {
         assert(meta.allocation.get_width() === metaWidth, 'metadata uses only the remaining width');
         assert(rtl ? title.allocation.x1 === meta.allocation.x2 : title.allocation.x2 === meta.allocation.x1,
             'metadata follows the title in either direction');
+    }
+}
+
+for (const [themeScale, scale] of [[1, 1], [1, 5 / 3], [2, 2]]) {
+    for (const textScale of [1, 1.25]) {
+        largeText = textScale > 1;
+        const units = Pango.SCALE * scale;
+        for (const rtl of [false, true]) {
+            context.set_base_dir(rtl ? Pango.Direction.RTL : Pango.Direction.LTR);
+            const makeLabel = (text, size, padding = 0, maxWidth = Infinity) => {
+                const layout = Pango.Layout.new(context);
+                const font = Pango.FontDescription.from_string('Adwaita Sans');
+                font.set_absolute_size(size * themeScale * textScale * units);
+                layout.set_font_description(font);
+                layout.set_text(text, -1);
+                layout.set_alignment(rtl ? Pango.Alignment.RIGHT : Pango.Alignment.LEFT);
+                const measure = width => {
+                    const copy = layout.copy();
+                    copy.set_wrap(Pango.WrapMode.WORD_CHAR);
+                    copy.set_width(width < 0 ? -1 : Math.round(width * units));
+                    return copy;
+                };
+                const textWidth = Math.ceil(layout.get_size()[0] / units);
+                return {
+                    visible: true, text, measure,
+                    get_preferred_width: () => [1 + padding, Math.min(maxWidth, textWidth) + padding],
+                    get_preferred_height: width => {
+                        const height = Math.ceil(measure(width).get_size()[1] / units);
+                        return [height, height];
+                    },
+                    get_theme_node: () => ({
+                        adjust_for_width: width => Math.max(0, width - padding),
+                        adjust_preferred_height: (min, nat) => [min, nat],
+                        get_content_box: box => new ActorBox({...box, x2: box.x2 - padding}),
+                    }),
+                    clutter_text: {line_wrap: false, get_resource_scale: () => scale,
+                        get_preferred_width: () => [1, textWidth], get_layout: () => {
+                            const stale = measure(40 * themeScale);
+                            stale.set_ellipsize(Pango.EllipsizeMode.END);
+                            stale.set_height(-1);
+                            return stale;
+                        }},
+                    allocate(box) { this.allocation = box; },
+                    set_clip(x, y, width, height) { this.clip = {x, y, width, height}; },
+                    remove_clip() { this.clip = null; },
+                    get has_clip() { return Boolean(this.clip); },
+                };
+            };
+            const short = makeLabel(rtl ? 'صورة' : 'Photo', 14);
+            const long = makeLabel(rtl ? 'وصل إشعار جديد من التطبيق على هاتفك' : 'A new notification arrived from the app on your phone', 14);
+            const separator = rtl ? '\u200f· ' : ' · ';
+            const padding = rtl ? 3 * themeScale : 0;
+            const metaText = `${separator}${rtl ? 'تطبيق · الآن' : 'Calendar · now'}`;
+            const meta = makeLabel(metaText, 12, padding);
+            const assertDropped = (label, width, x) => {
+                const {allocation, clip} = label;
+                assert(clip, 'dropped metadata has a clip for its separator');
+                const left = allocation.x1 + clip.x;
+                const right = left + clip.width;
+                const edge = rtl ? x + width : x;
+                assert((rtl ? right : left) === edge && right <= x + width && left >= x &&
+                    Number.isInteger(allocation.x1) && Number.isInteger(allocation.x2),
+                'the clipped metadata lines up with the row start in whole pixels');
+
+                const layout = label.measure(allocation.get_width() - padding);
+                layout.set_ellipsize(Pango.EllipsizeMode.END);
+                const prefixRtl = layout.get_direction(0) === Pango.Direction.RTL;
+                const dot = layout.index_to_pos(rtl ? 3 : 1);
+                const dotEdge = allocation.x1 + (dot.x + dot.width) / units;
+                assert(prefixRtl ? dotEdge >= right : dotEdge <= left, 'the joining dot is outside the clip');
+                const space = layout.index_to_pos(rtl ? 5 : 3);
+                const [, logical] = layout.get_extents();
+                const start = prefixRtl === rtl ? space.x + space.width : rtl ? logical.x + logical.width : logical.x;
+                assert(Math.abs(allocation.x1 + start / units - edge) < 1,
+                    'the remaining Pango text starts at the row edge within logical-pixel rounding');
+                return layout;
+            };
+            let title = short;
+            const container = {get_children: () => [title, meta], get_text_direction: () => Number(rtl)};
+            let expansion = 0;
+            const manager = new TitleLayout(() => expansion);
+            const allocate = (width, height) => manager.vfunc_allocate(container,
+                new ActorBox({x1: 8, x2: 8 + width, y1: 7, y2: 7 + height}));
+            const [, metaWidth] = meta.get_preferred_width(-1);
+            const shortWidth = short.get_preferred_width(-1)[1] + metaWidth;
+            const oneLine = manager.vfunc_get_preferred_height(container, shortWidth)[1];
+            allocate(shortWidth, oneLine);
+            const collapsed = JSON.stringify([short.allocation, meta.allocation]);
+            short.clutter_text.line_wrap = true;
+            expansion = 1;
+            allocate(shortWidth, oneLine);
+            assert(JSON.stringify([short.allocation, meta.allocation]) === collapsed &&
+                manager.vfunc_get_preferred_height(container, shortWidth)[1] === oneLine,
+            'expanding a title that fits beside the meta preserves both boxes and height');
+
+            title = long;
+            title.clutter_text.line_wrap = true;
+            const start = metaWidth + Math.round(18 * themeScale * textScale);
+            const end = title.get_preferred_width(-1)[1];
+            const fixtures = new Map();
+            for (let width = start; width < end && fixtures.size < 2; width++) {
+                const layout = title.measure(width);
+                const count = layout.get_line_count();
+                if (count !== 2)
+                    continue;
+                const [, last] = layout.get_line_readonly(count - 1).get_extents();
+                const advance = last.width / units;
+                const inline = advance + metaWidth + 2 < width;
+                if (inline || advance + metaWidth > width + 2)
+                    fixtures.set(inline, {width, advance});
+            }
+            assert(fixtures.size === 2, 'fixtures cover both flowing and separate meta with two title lines');
+            for (const inline of [false, true]) {
+                const {width, advance} = fixtures.get(inline);
+                const titleHeight = title.get_preferred_height(width)[1];
+                const metaHeight = meta.get_preferred_height(-1)[1];
+                const full = titleHeight + (inline ? 0 : metaHeight);
+                for (expansion of [0, 0.5, 1]) {
+                    const expected = Math.round(oneLine + (full - oneLine) * expansion);
+                    const [minimum, natural] = manager.vfunc_get_preferred_height(container, width);
+                    assert(minimum === expected && natural === expected,
+                        `preferred height follows expansion ${expansion} before allocation at width ${width}`);
+                    allocate(width, natural);
+                    assert(title.allocation.get_width() === width && title.allocation.get_height() === titleHeight,
+                        'the title has its full wrapping allocation while the container reveals it');
+                    const offset = rtl ? 8 + width - meta.allocation.x2 : meta.allocation.x1 - 8;
+                    assert(meta.allocation.get_width() === metaWidth && meta.text === metaText &&
+                        meta.allocation.y1 === 7 + (inline ? titleHeight - metaHeight : titleHeight),
+                    'meta keeps its text, natural width and vertical placement');
+                    if (inline)
+                        assert(Math.abs(offset - advance) < 1 && !meta.has_clip,
+                            'inline meta follows the last title line with the separator restored');
+                    else
+                        assertDropped(meta, width, 8);
+                }
+            }
+            const droppedWidth = fixtures.get(false).width;
+            allocate(droppedWidth, manager.vfunc_get_preferred_height(container, droppedWidth)[1]);
+            title.clutter_text.line_wrap = false;
+            allocate(droppedWidth, oneLine);
+            assert(!meta.has_clip, 'collapsing clears the dropped meta clip');
+            title.clutter_text.line_wrap = true;
+            allocate(droppedWidth, manager.vfunc_get_preferred_height(container, droppedWidth)[1]);
+            const {width} = fixtures.get(true);
+            meta.visible = false;
+            assert(manager.vfunc_get_preferred_height(container, width)[1] === title.get_preferred_height(width)[1],
+                'a grouped row with hidden meta still wraps its title');
+            allocate(width, title.get_preferred_height(width)[1]);
+            assert(!meta.has_clip, 'hiding meta clears its clip');
+
+            const wideMeta = makeLabel(`${separator}${rtl ? 'The photos app on my phone · now' : 'تطبيق الصور على هاتفك · الآن'}`,
+                12, padding, 40 * themeScale);
+            title = short;
+            const wideContainer = {...container, get_children: () => [title, wideMeta]};
+            const intrinsic = wideMeta.clutter_text.get_preferred_width(-1)[1] + padding;
+            for (const rowWidth of [intrinsic + shortWidth, intrinsic - 1, Math.floor(intrinsic * 0.75)]) {
+                const height = manager.vfunc_get_preferred_height(wideContainer, rowWidth)[1];
+                manager.vfunc_allocate(wideContainer, new ActorBox({x1: 0, x2: rowWidth, y1: 0, y2: height}));
+                if (rowWidth > intrinsic)
+                    assert(wideMeta.allocation.get_width() === intrinsic && !wideMeta.has_clip,
+                        'expanded inline meta can exceed the collapsed CSS cap');
+                else
+                    assert(assertDropped(wideMeta, rowWidth, 0).is_ellipsized() === (rowWidth < intrinsic - 1),
+                        'dropped meta ellipsizes only if the text after the separator exceeds the row');
+            }
+        }
     }
 }
 const CopyLayout = rendererClass('NotificationCardCopyLayout', {Clutter: {ActorBox, LayoutManager: class {}}, Pango,

@@ -435,3 +435,5 @@ interaction changes, so a menu name reads as the same editable field:
 - Rename: `.andromeda-desk-label-entry` (already card width, radius 8, 2 px primary border) gets the `tile` fill from
   `bubbleColors` instead of transparent, so it is the same field as the overview's. Static fallbacks as spec 12 Rev 68.
 - The keyboard switcher popup (spec 42, not editable) and the top-bar button itself don't change.
+
+_Superseded by spec 12 Rev 70 (2026-12-07): menu names keep the pill look; hover grows the pill around a pencil._

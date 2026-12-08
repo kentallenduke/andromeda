@@ -1,6 +1,7 @@
 // No display, Shell, D-Bus or settings writes: gjs -m tools/desks-overview-test.js
 import Gio from 'gi://Gio';
 import GObject from 'gi://GObject';
+import {DESK_NAME_PENCIL_SIZE, deskNameContents, deskNameWidth} from '../lib/deskNameGeometry.js';
 import {isHiddenPlayerWindow} from '../lib/hiddenWindows.js';
 import {defaultDeskName, deskName, DESK_NAME_MAX_LENGTH, isDefaultDeskName, limitDeskName} from '../lib/desksSettings.js';
 import {halfPackBounds, halfSessionRegion, oppositeSide, snapAssistCandidates, visibleTiles} from '../lib/overviewSnap.js';
@@ -15,6 +16,38 @@ const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const read = name => new TextDecoder().decode(root.resolve_relative_path(name).load_contents(null)[1]);
 const source = read('features/desksOverview.js');
 const plain = s => s.replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
+const nameContentsSource = plain(read('lib/deskNameContents.js'));
+const loadNameContents = ({Atk, Clutter, GObject, St, global}) =>
+    new Function('Atk', 'Clutter', 'GObject', 'St', 'global', 'deskNameContents', 'deskNameWidth',
+        `${nameContentsSource}\nreturn {DeskNameContents, watchDeskName};`)(Atk, Clutter, GObject, St, global,
+        deskNameContents, deskNameWidth);
+
+for (const scale of [1, 5 / 3, 2]) {
+    const card = Math.round(90 * scale), text = Math.round(32 * scale);
+    const rest = deskNameWidth(card, text, 0, scale, 8);
+    const hovered = deskNameWidth(card, text, 1, scale, 8);
+    assert.equal(rest, text + Math.round(20 * scale));
+    assert.equal(hovered, rest + Math.round(28 * scale));
+    for (const outset of [6, 8]) {
+        assert.equal(deskNameWidth(card, 2 * card, 0, scale, outset), card);
+        assert.equal(deskNameWidth(card, 2 * card, 1, scale, outset), card + 2 * Math.round(outset * scale));
+    }
+    for (const growth of [0, 0.5, 1]) {
+        const pill = deskNameWidth(card, text, growth, scale, 8);
+        const ltr = deskNameContents(card, pill, growth, scale, false);
+        const rtl = deskNameContents(card, pill, growth, scale, true);
+        assert(Object.values(ltr).every(Number.isInteger) && Object.values(rtl).every(Number.isInteger),
+            'pills, labels and pencils stay on whole pixels');
+        if (growth === 1) {
+            assert(Math.abs(ltr.pillX + pill - ltr.pencilX - ltr.pencilSize - 8 * scale) <= 1, 'pencil ~8 dp inside the end');
+            assert(Math.abs(rtl.pencilX - rtl.pillX - 8 * scale) <= 1, 'RTL pencil ~8 dp inside the start');
+        }
+        assert.equal(ltr.labelWidth, text, 'the label keeps its text width through the growth');
+        assert.equal(ltr.pencilX - ltr.labelX - ltr.labelWidth, Math.round(4 * scale));
+        assert.equal(rtl.labelX - rtl.pencilX - rtl.pencilSize, Math.round(4 * scale));
+    }
+}
+print('desk-name geometry: PASS (rest, hover, caps, RTL, whole pixels at 1/1.667/2)');
 const DESK_SCROLL_TIME = Number(read('lib/motion.js').match(/export const DESK_SCROLL_TIME = (\d+);/)[1]);
 const OVERVIEW_SNAP_KEY = 'window-tiling-overview-snap';
 const settings = {enable_animations: true, slow_down_factor: 1};
@@ -942,10 +975,10 @@ print('desks-overview: PASS (zero-progress end listeners, wall release, synchron
     assert(p.cardGeometry(0) !== endpoint, 'thumbnail scale invalidates endpoint without allocation getters');
     assert(computations === 2 && heightComputations === 2, 'scale changes recompute both endpoints once');
     p._theme = new Signals();
-    p._invalidateNameHeight = () => { p._nameHeightDirty = true; };
+    p._invalidateNameMetrics = () => { p._nameMetricsDirty = true; };
     wire("        this._theme.connectObject('notify::scale-factor'", "        this._controls.connectObject('destroy'");
     p._interfaceSettings.emit('changed::text-scaling-factor');
-    assert(p._nameHeightDirty, 'text scale invalidates the cached name measurement');
+    assert(p._nameMetricsDirty, 'text scale invalidates the cached name measurement');
     wire("        this._feature._mutterSettings.connectObject('changed::workspaces-only-on-primary'", '        Main.layoutManager.connectObject');
     p._releaseFirstFrame = p._finishHide = p._rebuildBackdrop = () => {};
     wire("        Main.layoutManager.connectObject('monitors-changed'", '        this._theme =');
@@ -1650,8 +1683,11 @@ print('desks-overview: PASS (reorder FLIP at scales 1/2, carried preview slots, 
         }
         disconnect(id) { this.signals.delete(id); }
         connectObject(...args) {
-            for (let i = 0; i < args.length - 1; i += 2)
+            for (let i = 0; i < args.length - 1; i += 2) {
                 this.connect(args[i], args[i + 1]);
+                if (typeof args[i + 2] === 'number')
+                    i++;
+            }
         }
         emit(name, ...args) {
             for (const [id, record] of [...this.signals]) {
@@ -1685,6 +1721,7 @@ print('desks-overview: PASS (reorder FLIP at scales 1/2, carried preview slots, 
             return {unbind: () => this.bindings.splice(this.bindings.indexOf(binding), 1)};
         }
         allocate(box) { this.allocation = box; }
+        set_allocation(box) { this.allocation = box; }
         _init(props) { Object.assign(this, props); }
         get has_clip() { return Boolean(this.clip); }
         set_clip(...clip) { this.clip = clip; }
@@ -1808,11 +1845,13 @@ print('desks-overview: PASS (reorder FLIP at scales 1/2, carried preview slots, 
                             adjustment.tick(target);
                     },
                     destroyFromStockParent(actor) { actor.get_parent()?.remove_child(actor); actor.destroy(); }};
+                Object.assign(dependencies, loadNameContents(dependencies), {DESK_NAME_PENCIL_SIZE, deskNameWidth});
                 const UI = new Function(...Object.keys(dependencies), `${plain(source)}\nreturn DesksOverview;`)(...Object.values(dependencies));
                 const ui = new UI(model, {path: '/test'}, {});
                 Object.assign(ui, {_enabled: true, _names: new Map(), _deskNames: ['A', 'B', 'C'],
-                    _strips: new Map(), _thumbnailAdds: new Map(), _deskExits: new Map(),
+                    _strips: new Map(), _thumbnails: new Map(), _thumbnailAdds: new Map(), _deskExits: new Map(),
                     _deskEntries: new Set(), _removalGlides: new Set(), _centreThumbnails() {},
+                    _geometryChanged() {},
                     _queueRefresh() { refreshes++; }, _invalidateThumbnails() {}, _hideTooltip() {}, _showTooltip() {},
                     _patch(target, name, create) { target[name] = create(target[name]); }});
                 class Box extends Actor {
@@ -1841,9 +1880,12 @@ print('desks-overview: PASS (reorder FLIP at scales 1/2, carried preview slots, 
                         control.visible = true;
                     data.button.mapped = true;
                     assert(data.button.child.x_expand && data.button.child.y_expand, 'name contents fill the button');
-                    data.button.get_preferred_width = () => assert.fail('name width comes from the thumbnail');
-                    data.button.get_preferred_height = () => [0, (Math.max(24, 20 * textScale) + 2) * scale];
-                    data.button.get_theme_node = () => ({get_border_width: () => scale});
+                    data.row.queue_relayout = () => box.queue_relayout();
+                    data.button.get_preferred_width = data.button.get_preferred_height = () => assert.fail('name size is cached');
+                    data.label.get_stage = () => box;
+                    data.label.ensure_style = () => {};
+                    data.label.clutter_text.get_preferred_width = () => [0, 32 * scale * textScale];
+                    data.label.clutter_text.get_preferred_height = () => [0, 20 * scale * textScale];
                     data.drop.get_theme_node = () => ({get_border_width: () => 3 * scale});
                     assert(!data.drop.reactive && data.drop.hiddenFromPick && data.drop.opacity === 0,
                         'drop ring starts transparent and does not affect drag picking');
@@ -1858,11 +1900,16 @@ print('desks-overview: PASS (reorder FLIP at scales 1/2, carried preview slots, 
                     assert.equal(data.merge.child.gicon, '/test/icons/desk-merge-symbolic.svg');
                 }
                 install(ui, "ThumbnailsBox.prototype, 'vfunc_allocate'", {...dependencies, ThumbnailsBox: Box,
-                    unit: () => scale, NAME_GAP: 8, NAME_GROWTH: 8, THUMBNAIL_CLOSE: 20, THUMBNAIL_ADD_RATIO: 0.47,
+                    unit: () => scale, NAME_GAP: 8, NAME_OUTSET: 8, THUMBNAIL_CLOSE: 20, THUMBNAIL_ADD_RATIO: 0.47,
                     boxAt: (x, y, width, height) => ({x1: x, y1: y, x2: x + width, y2: y + height})});
                 install(ui, "ThumbnailsBox.prototype, '_activateThumbnailAtPoint'", {...dependencies, ThumbnailsBox: Box});
+                ui._measureNames();
                 box.vfunc_allocate({});
                 const [first, second] = [...ui._names.values()];
+                for (const data of [first, second])
+                    assert.equal(data.row.pillWidth, data.row.textWidth + 20 * scale);
+                assert.equal(first.pill.opacity, 255);
+                assert.equal(second.pill.opacity, 179, 'a non-current name rests on a 70% pill');
                 first.button.hover = true;
                 first.button.emit('notify::hover');
                 assert.equal(first.growth.duration, 150);
@@ -1870,10 +1917,17 @@ print('desks-overview: PASS (reorder FLIP at scales 1/2, carried preview slots, 
                 first.growth.tick(1);
                 assert.equal(relayouts, beforeGrowth + 1, 'mapped growth queues a strip relayout');
                 box.vfunc_allocate({});
+                assert.equal(first.row.pillWidth, first.row.textWidth + 48 * scale);
+                for (const data of [first, second])
+                    data.label.clutter_text.get_preferred_width = () => [0, 200 * scale];
+                ui._measureNames();
+                box.vfunc_allocate({});
                 assert.equal(first.button.allocation.x1, first.thumbnail.allocation.x1 - 8 * scale);
                 assert.equal(first.button.allocation.x2, first.thumbnail.allocation.x2 + 8 * scale);
                 assert.equal(first.pencil.opacity, 191);
                 second.button.emit('key-focus-in');
+                second.growth.tick(0.5);
+                assert.equal(second.pill.opacity, 217, 'inactive fill turns opaque with the growth');
                 second.growth.tick(1);
                 box.vfunc_allocate({});
                 assert.equal(second.button.allocation.x1 - first.button.allocation.x2, (40 - 8) * scale,
@@ -1886,6 +1940,7 @@ print('desks-overview: PASS (reorder FLIP at scales 1/2, carried preview slots, 
                 ui._syncNameGrowth(first);
                 box.vfunc_allocate({});
                 assert.equal(first.pencil.opacity, 0);
+                assert.equal(first.pill.opacity, 0);
                 assert.equal(first.button.allocation.x1, first.thumbnail.allocation.x1 - 8 * scale);
                 ui._editing = null;
                 first.button.hover = false;
@@ -1899,6 +1954,12 @@ print('desks-overview: PASS (reorder FLIP at scales 1/2, carried preview slots, 
                 assert.equal(first.pencil.opacity, 0);
                 assert.equal(relayouts, beforeUnmap, 'unmapped growth does not queue a strip relayout');
                 first.button.mapped = true;
+                ui._deskDrag = {started: true};
+                second.button.hover = true;
+                ui._syncNameGrowth(second);
+                assert.equal(second.growth.value, 0, 'drag immediately clears name growth');
+                second.button.hover = false;
+                ui._deskDrag = null;
                 second.button.emit('key-focus-out');
                 second.growth.tick(0);
                 box.vfunc_allocate({});
@@ -1914,9 +1975,9 @@ print('desks-overview: PASS (reorder FLIP at scales 1/2, carried preview slots, 
                     assert.equal(rtl ? close.x1 - a.x1 : a.x2 - close.x2, 4 * scale);
                     assert.equal(rtl ? merge.x1 - close.x2 : close.x1 - merge.x2, 4 * scale);
                     assert.equal(data.button.allocation.x1, a.x1);
-                    assert.equal(data.button.allocation.x2, a.x2, 'name matches the full thumbnail width');
+                    assert.equal(data.button.allocation.x2, a.x2, 'hit area keeps the thumbnail width');
                     assert.equal(data.button.allocation.y1 - a.y2, 8 * scale);
-                    assert.equal(data.button.allocation.y2 - data.button.allocation.y1, (Math.max(24, 20 * textScale) + 4) * scale,
+                    assert.equal(data.button.allocation.y2 - data.button.allocation.y1, Math.max(24, 20 * textScale + 4) * scale,
                         'preferred text height grows the name under Large Text');
                     const index = workspaces.indexOf(data.thumbnail.metaWorkspace);
                     assert.equal(data.button.cursor, dependencies.Clutter.CursorType.TEXT);
@@ -1970,7 +2031,7 @@ print('desks-overview: PASS (reorder FLIP at scales 1/2, carried preview slots, 
             }
         }
     }
-    print('desks-overview: PASS (merge creation/lifetime, default neighbor, hover gates, window membership, hit testing, RTL allocation, Large Text)');
+print('desks-overview: PASS (name pill growth and clipping, merge lifecycle, hover gates, hit testing, RTL, Large Text)');
     {
         const CONTINUE = 0, NO_DROP = 1, MOVE_DROP = 2, COPY_DROP = 3;
         const DND = {DragMotionResult: {CONTINUE, NO_DROP, MOVE_DROP, COPY_DROP}};
@@ -2111,6 +2172,7 @@ print('desks-overview: PASS (reorder FLIP at scales 1/2, carried preview slots, 
                         Gio: {icon_new_for_string: path => path}, GLib: {SOURCE_REMOVE: false}, Meta: {LaterType: {BEFORE_REDRAW: 0}}, ThumbnailState: {NORMAL: 1},
                         easeActor: (actor, params) => actor.ease(params),
                         destroyFromStockParent(actor) { actor.get_parent()?.remove_child(actor); actor.destroy(); }};
+                    Object.assign(dependencies, loadNameContents(dependencies), {DESK_NAME_PENCIL_SIZE});
                     const UI = new Function(...Object.keys(dependencies), `${plain(source)}\nreturn DesksOverview;`)(...Object.values(dependencies));
                     const Model = loadModel(Main, world);
                     const model = new Model({}, {});

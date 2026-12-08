@@ -239,3 +239,24 @@ black (light) or white (dark) from `BatteryColors.kt`. User: "make the battery m
   the default profile's digits, which become cut-outs instead of white.
 - Checks: `tools/battery-colors-test.js` covers the color table (brown, white and black foregrounds, every profile, the
   full-battery case and the cut-out); probe shots of the top bar at scale 1, 1.667 and 2, both themes, with a tinted pill.
+
+## Rev 6 (2026-12-07, user): Bluetooth sits between the headset and Wi-Fi/Ethernet
+
+User: "When connecting to a headset, the bluetooth icon should go in front of the headset one." The user reads the row
+from the battery end (Rev 4: "after the Wifi/ethernet icon (left of it)"), so "in front of" is the side nearer
+Wi-Fi: right of the headset in LTR. With a Bluetooth headset connected the row read Bluetooth, headset, Wi-Fi; it now
+reads headset, Bluetooth, Wi-Fi.
+
+- New row order, left to right in LTR: ... night light, dark mode, DND, backlight, airplane mode, auto-rotate,
+  **volume/headset**, **Bluetooth**, **network (VPN + Wi-Fi/wired)**, unsafe mode, power profiles, battery
+  (`_system`). Rev 4 moved the network group; now `qs._bluetooth` also moves, in place, just below `qs._network`
+  (so between `_volumeOutput` and the network group). RTL mirrors by itself.
+- Same rules as Rev 4: `set_child_below_sibling`, no arrival or leave animation, gaps re-measure, the secondary pill
+  is told through `notifyStatusOrderChanged`. Nothing moves when `qs._bluetooth` is null (no Bluetooth stack) or not
+  in `_indicators`.
+- The volume indicator's hide/restore must put the headset back left of Bluetooth (left of the network group when
+  there is no Bluetooth indicator), also when they moved while the volume indicator was out of the row.
+- disable(): Bluetooth goes back to its stock place, just below `qs._rfkill`, along with the network group's restore
+  and after the volume indicator is restored, so the stock order comes back exactly.
+- Checks: the `statusIconGaps` order assertion becomes headset, then the Bluetooth group, then the primary network
+  icon, also after the volume indicator hides and comes back. Run at scale 1, 1.667 and 2.

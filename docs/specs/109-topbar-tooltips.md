@@ -197,3 +197,28 @@ the eases, so no hold outlives the tooltip. The tooltip still never shows on a f
   its text and never blanks the pill (some text layer above 0 on every painted frame; the leading layer's
   opacity drops by at most 40 at the retarget, as spec 24 Rev 27). Reduced motion: moving to QS jumps,
   no transitions. MONITOR2: moving from a primary item to a secondary-bar item does not morph across monitors.
+
+## Rev 4 (2026-12-07, user): Quick Settings tooltip lists connected peripherals' batteries
+
+User: "for the tooltip, hovering over the quick settings should show the device battery, along with connected
+peripheral's batteries."
+
+- The Quick Settings tooltip (top bar and the secondary bars' status pill, both through
+  `quickSettingsTooltipText()`) is "Quick Settings", then the device battery line (unchanged, when there is one), then
+  one line per connected peripheral with a battery (mouse, keyboard, headset, controller, ...), the same devices and
+  order the Quick Settings peripheral chips show: `batteryModel.peripherals` sorted newest connection first, at most 4.
+- Peripheral line: `<name> · <level>`, where `<level>` is `peripheralBatteryText()` ("60%", or "Low" / "OK" / "Full"
+  for coarse levels), plus " · Charging" while it charges: "MX Master 3S · 60%", "Pixel Buds Pro · 80% · Charging".
+  Each line is one template literal. The name has line breaks and runs of whitespace collapsed to one space and is
+  trimmed; an empty name falls back to `peripheralKindLabel(kind)` ("Mouse"). A name longer than 20 characters is cut
+  to 19 plus "…", so the level always stays visible inside the 300 dp cap. A stale reading (device out of range,
+  `stale: true`) never says " · Charging".
+- Peripheral lines follow the chips, not the `peripheral-battery` feature (that key only turns low-battery alerts on
+  or off): they show in every session mode except the login screen (`Main.sessionMode.isGreeter`).
+  No battery and no peripherals → "Quick Settings" alone; no system battery but a peripheral → "Quick Settings" then
+  the peripheral lines.
+- Formatting is a pure function in `lib/` (no St/GI), unit-tested in `tools/topbar-tooltips-test.js`: device line only,
+  peripherals only, both, coarse level, charging, stale charging, more than 4 devices, empty name, a name with a line
+  break, a long name, greeter → no peripheral lines.
+- Text is still resolved at show time and frozen while shown. Each line ellipsizes at the 300 dp cap (long names); the
+  lines stay centered.

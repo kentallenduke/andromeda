@@ -26,6 +26,8 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {subtractBar, taskbarEdge} from '../lib/taskbarGeometry.js';
 import {destroyFromStockParent} from '../lib/a11y.js';
 import {DeskIcon, deferIconScales} from '../lib/deskIcon.js';
+import {DeskNameContents, watchDeskName} from '../lib/deskNameContents.js';
+import {DESK_NAME_PENCIL_SIZE, deskNameWidth} from '../lib/deskNameGeometry.js';
 import {defaultDeskName, DESK_NAME_MAX_LENGTH, isDefaultDeskName, limitDeskName} from '../lib/desksSettings.js';
 import {RoundedBoxClip} from '../lib/roundedClip.js';
 import {setTimelineBezier} from '../lib/easing.js';
@@ -50,16 +52,16 @@ const HALF_SETTLE_LIMIT = 2000;
 const THUMBNAIL_SCALE_FACTOR = 1.8;
 const NAME_GAP = 8;
 const NAME_HEIGHT = 24;
-const NAME_GROWTH = 8;
-const NAME_PENCIL_SIZE = 12;
+const NAME_OUTSET = 8;
+// Non-current names rest on a 70% pill, the cards' own tile alpha, so they read on any wallpaper (Rev 70 b).
+const NAME_REST_OPACITY = 0.7;
 const CARD_RING_OUTSET = 5;
 const CARD_CLEARANCE = 8;
 const THUMBNAIL_CLOSE = 20;
 const THUMBNAIL_ADD_RATIO = 0.47;
 // Material's disabled content opacity (38%), for New desk at the desk limit.
 const DISABLED_OPACITY = 97;
-// Scroll before the field's 1px border and 4px padding leave too little room
-// for the active "Desktop 16" at normal text size.
+// Keep the thumbnails large enough to read in a scrollable strip.
 const THUMBNAIL_MIN_WIDTH = 76;
 const SCROLL_STEP = 48;
 // Scroll buttons: one in the strip's start padding, one at the end of its content box,
@@ -119,38 +121,6 @@ class ThumbnailDragLayer extends St.Widget {
     vfunc_get_preferred_width() { return [0, 0]; }
     vfunc_get_preferred_height() { return [0, 0]; }
     vfunc_allocate(box) { this.set_allocation(box); }
-});
-
-const DeskNameContents = GObject.registerClass(
-class DeskNameContents extends St.Widget {
-    _init(label, pencil) {
-        super._init({x_expand: true, y_expand: true});
-        this.add_accessible_state(Atk.StateType.HORIZONTAL);
-        this.label = label;
-        this.pencil = pencil;
-        this.entry = null;
-        this.add_child(label);
-        this.add_child(pencil);
-    }
-
-    vfunc_get_preferred_width() { return [0, 0]; }
-    vfunc_get_preferred_height() { return this.label.get_preferred_height(-1); }
-
-    vfunc_allocate(box) {
-        this.set_allocation(box);
-        const s = unit(), w = box.get_width(), h = box.get_height();
-        const rtl = Clutter.get_default_text_direction() === Clutter.TextDirection.RTL;
-        // The field's border and padding already account for 5px per side,
-        // including when the focus border is thicker.
-        const pencilInset = (6 - 5) * s;
-        const size = NAME_PENCIL_SIZE * s;
-        const labelInset = this.pencil.opacity ? (6 + NAME_PENCIL_SIZE + 4 - 5) * s : 0;
-        if (this.entry?.visible)
-            this.entry.allocate(boxAt(0, 0, w, h));
-        else
-            this.label.allocate(boxAt(labelInset, 0, Math.max(0, w - 2 * labelInset), h));
-        this.pencil.allocate(boxAt(rtl ? pencilInset : w - pencilInset - size, Math.round((h - size) / 2), size, size));
-    }
 });
 
 const CardControls = GObject.registerClass(
@@ -238,7 +208,7 @@ export class DesksOverview {
         this._strips = new Map();
         this._names = new Map();
         this._nameHeight = NAME_HEIGHT * unit();
-        this._nameHeightDirty = true;
+        this._nameMetricsDirty = true;
         this._thumbnailDrags = new Map();
         this._windowDrags = new Map();
         this._overviewSnapEnabled = this._settings.get_boolean(OVERVIEW_SNAP_KEY);
@@ -430,7 +400,16 @@ export class DesksOverview {
                 this.set_allocation(box);
             feature._centreThumbnails(this, box, strip);
             const s = unit();
-            const growths = this._thumbnails.map(thumbnail => feature._names.get(thumbnail)?.growth.value ?? 0);
+            const budget = NAME_OUTSET * s;
+            const editor = feature._editing?.thumbnail;
+            const widths = this._thumbnails.map(thumbnail => {
+                const data = feature._names.get(thumbnail);
+                const {x1, x2} = thumbnail.allocation;
+                const card = Math.round(x2 - x1);
+                const pill = data ? deskNameWidth(card, data.row.textWidth, data.growth.value, s, NAME_OUTSET) : 0;
+                const outset = thumbnail === editor ? budget : Math.max(0, (pill - card) / 2);
+                return {card, pill, outset};
+            });
             for (const [index, thumbnail] of this._thumbnails.entries()) {
                 const data = feature._names.get(thumbnail);
                 if (!data)
@@ -443,17 +422,19 @@ export class DesksOverview {
                     x2: Math.round(x2 + ring.get_border_width(St.Side.RIGHT)),
                     y2: Math.round(y2 + ring.get_border_width(St.Side.BOTTOM)),
                 }));
-                // Hover and focus can land on neighbors, or crossfade during a
-                // pointer move. Share the 8px expansion budget between them.
-                const neighbor = Math.max(growths[index - 1] ?? 0, growths[index + 1] ?? 0);
-                const growth = growths[index];
-                const editor = feature._editing?.thumbnail;
-                const besideEditor = editor && (editor === this._thumbnails[index - 1] || editor === this._thumbnails[index + 1]);
-                const grow = feature._editing === data ? NAME_GROWTH * s : besideEditor ? 0 :
-                    Math.floor(NAME_GROWTH * s * growth / Math.max(1, growth + neighbor));
-                const width = Math.round(x2 - x1) + 2 * grow;
-                const height = feature._nameFieldHeight(data.button, width, s);
-                data.button.allocate(boxAt(Math.round(x1) - grow, Math.round(y2 + NAME_GAP * s), width, height));
+                // Adjacent pills share the strip's expansion budget when both
+                // reach beyond their cards.
+                const {card, pill, outset} = widths[index];
+                const neighbor = Math.max(widths[index - 1]?.outset ?? 0, widths[index + 1]?.outset ?? 0);
+                let pillWidth = pill;
+                if (editor && (editor === this._thumbnails[index - 1] || editor === this._thumbnails[index + 1]))
+                    pillWidth = Math.min(pill, card);
+                else if (outset + neighbor > budget)
+                    pillWidth = Math.min(pill, card + 2 * Math.floor(budget * outset / (outset + neighbor)));
+                data.row.pillWidth = pillWidth;
+                const width = thumbnail === editor ? card + 2 * budget : Math.max(card, pillWidth);
+                data.button.allocate(boxAt(Math.round((x1 + x2 - width) / 2),
+                    Math.round(y2 + NAME_GAP * s), width, feature._nameHeight));
                 const rtl = Clutter.get_default_text_direction() === Clutter.TextDirection.RTL;
                 const closeX = rtl ? x1 + 4 * s : x2 - (THUMBNAIL_CLOSE + 4) * s;
                 data.close.allocate(boxAt(closeX, y1 + 4 * s, THUMBNAIL_CLOSE * s, THUMBNAIL_CLOSE * s));
@@ -1353,16 +1334,16 @@ export class DesksOverview {
         this._theme = St.ThemeContext.get_for_stage(global.stage);
         this._theme.connectObject('notify::scale-factor', () => {
             this._clearSnapFeedback();
-            this._invalidateNameHeight();
+            this._invalidateNameMetrics();
             this._geometryChanged();
         },
             'changed', () => {
-                this._invalidateNameHeight();
+                this._invalidateNameMetrics();
                 this._geometryChanged();
             }, this);
         this._interfaceSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
         this._interfaceSettings.connectObject('changed::text-scaling-factor', () => {
-            this._invalidateNameHeight();
+            this._invalidateNameMetrics();
             this._geometryChanged();
         }, this);
         this._controls.connectObject('destroy', () => {
@@ -3842,8 +3823,10 @@ export class DesksOverview {
         drag.layer.set_child_above_sibling(this._names.get(thumbnail).button, null);
         thumbnail.set_pivot_point(0.5, 0.5);
         this._easeDrag(thumbnail, {scale_x: 1.08, scale_y: 1.08}, 150);
-        for (const data of this._names.values())
+        for (const data of this._names.values()) {
+            this._syncNameGrowth(data);
             this._syncThumbnailClose(data, false);
+        }
         this._easeDrag(box._indicator, {opacity: 0}, 100);
         this._hideTooltip();
         return true;
@@ -3984,6 +3967,8 @@ export class DesksOverview {
             drag.box._indicator.opacity = 255;
         } else
             this._easeDrag(drag.box._indicator, {opacity: 255}, 100);
+        for (const data of this._names.values())
+            this._syncNameGrowth(data);
         drag.box.queue_relayout();
     }
 
@@ -4323,7 +4308,7 @@ export class DesksOverview {
         const outset = ring.get_border_width(St.Side.LEFT) + ring.get_padding(St.Side.LEFT);
         const [left, right] = viewport ? [viewport[0] - outset, viewport[1] + outset] : [0, 0];
         const drag = this._deskDrag?.box === actor ? this._deskDrag : null;
-        const nameWidths = new Map();
+        const nameCards = new Map();
         if (drag?.layer) {
             drag.layer.allocate(boxAt(0, 0, actor.allocation.get_width(), actor.allocation.get_height()));
             if (viewport)
@@ -4332,16 +4317,15 @@ export class DesksOverview {
             for (const thumbnail of actor._thumbnails) {
                 const data = this._names.get(thumbnail);
                 if (data) {
-                    const {x1, x2} = thumbnail.allocation;
-                    nameWidths.set(data.button, x2 - x1);
+                    nameCards.set(data.button, thumbnail.allocation);
                 }
             }
         }
         for (const item of drag?.layer ? [] : this._stripItems(actor)) {
             const {x1, x2, y1, y2} = item.allocation;
-            const nameWidth = nameWidths.get(item);
-            const growth = nameWidth === undefined ? 0 : Math.max(0, (x2 - x1 - nameWidth) / 2);
-            const clipLeft = left - growth, clipRight = right + growth;
+            const card = nameCards.get(item);
+            const clipLeft = left - (card ? Math.max(0, Math.round(card.x1) - x1) : 0);
+            const clipRight = right + (card ? Math.max(0, x2 - Math.round(card.x2)) : 0);
             if (!viewport || (x1 >= clipLeft && x2 <= clipRight)) {
                 if (item.has_clip)
                     item.remove_clip();
@@ -4440,8 +4424,9 @@ export class DesksOverview {
                 continue;
             const label = new St.Label({x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER});
             label.clutter_text.ellipsize = Pango.EllipsizeMode.END;
-            const pencil = new DeskIcon({icon_name: 'document-edit-symbolic', icon_size: NAME_PENCIL_SIZE, opacity: 0});
-            const row = new DeskNameContents(label, pencil);
+            const pencil = new DeskIcon({icon_name: 'document-edit-symbolic', icon_size: DESK_NAME_PENCIL_SIZE, opacity: 0});
+            const pill = new St.Widget({style_class: `${PREFIX}-name-pill`, opacity: Math.round(255 * NAME_REST_OPACITY)});
+            const row = new DeskNameContents(label, pill, pencil, NAME_OUTSET, NAME_REST_OPACITY);
             const button = accessible(new St.Button({style_class: `${PREFIX}-name`, child: row,
                 track_hover: true, can_focus: true, opacity: 255 * (1 - thumbnail.slide_position)}));
             button.set_cursor_type(Clutter.CursorType.TEXT);
@@ -4454,20 +4439,20 @@ export class DesksOverview {
                     gicon: Gio.icon_new_for_string(`${this._extension.path}/icons/desk-merge-symbolic.svg`), icon_size: 12})}));
             const drop = accessible(new St.Widget({style_class: `${PREFIX}-thumbnail-drop`, reactive: false, opacity: 0}));
             Shell.util_set_hidden_from_pick(drop, true);
-            const data = {box, thumbnail, button, close, merge, drop, label, pencil, growth, growthTarget: 0,
+            const data = {box, thumbnail, button, close, merge, drop, label, pill, pencil, row, growth, growthTarget: 0, active: false,
                 entry: null, workspace: thumbnail, closeHover: false, closeShown: false, mergeShown: false};
             this._names.set(thumbnail, data);
-            this._nameHeightDirty = true;
+            this._nameMetricsDirty = true;
             const growthId = growth.connect('notify::value', () => {
-                pencil.opacity = this._editing === data ? 0 : Math.round(0.75 * 255 * growth.value);
+                row.syncGrowth(growth.value, data.active, this._editing === data);
+                // The pill can resize within an unchanged button allocation.
                 if (button.mapped)
-                    box.queue_relayout();
+                    row.queue_relayout();
             });
-            label.clutter_text.connectObject('resource-scale-changed', () => this._invalidateNameHeight(),
-                GObject.ConnectFlags.AFTER, button);
+            watchDeskName(label, button, () => this._invalidateNameMetrics());
             button.connect('notify::mapped', () => {
                 if (button.mapped)
-                    this._invalidateNameHeight();
+                    this._syncNameGrowth(data);
             });
             const binding = thumbnail.bind_property('translation-x', button, 'translation-x', GObject.BindingFlags.SYNC_CREATE);
             const closeBinding = thumbnail.bind_property('translation-x', close, 'translation-x', GObject.BindingFlags.SYNC_CREATE);
@@ -4506,7 +4491,7 @@ export class DesksOverview {
                 binding.unbind();
                 opacityBinding.unbind();
                 this._names.delete(thumbnail);
-                this._nameHeightDirty = true;
+                this._nameMetricsDirty = true;
             });
             button.connect('notify::hover', () => {
                 this._syncNameGrowth(data);
@@ -4541,8 +4526,9 @@ export class DesksOverview {
 
     _syncNameGrowth(data, focused = data.button.has_key_focus()) {
         const editing = this._editing === data;
-        const target = Number(editing || (!this._deskDrag?.started && (data.button.hover || focused)));
-        if (!data.button.mapped) {
+        const dragging = this._deskDrag?.started;
+        const target = Number(editing || (!dragging && (data.button.hover || focused)));
+        if (!data.button.mapped || dragging) {
             data.growth.remove_transition('value');
             data.growthTarget = target;
             data.growth.value = target;
@@ -4552,16 +4538,18 @@ export class DesksOverview {
                 EMPHASIZED_DECELERATE);
         }
         // Editing can begin or end with the adjustment already at its target.
-        data.pencil.opacity = editing ? 0 : Math.round(0.75 * 255 * data.growth.value);
+        data.row.syncGrowth(data.growth.value, data.active, editing);
     }
 
     _syncActiveName(data) {
         const active = data.thumbnail.metaWorkspace === global.workspace_manager.get_active_workspace();
         const name = `${PREFIX}-name-active`;
-        if (active === data.button.has_style_class_name(name))
+        if (active === data.active)
             return;
+        data.active = active;
         data.button[active ? 'add_style_class_name' : 'remove_style_class_name'](name);
-        this._nameHeightDirty = true;
+        data.row.syncGrowth(data.growth.value, active, this._editing === data);
+        this._invalidateNameMetrics();
     }
 
     _refreshName(data) {
@@ -4572,7 +4560,7 @@ export class DesksOverview {
         this._syncActiveName(data);
         if (data.label.text !== name) {
             data.label.text = name;
-            this._nameHeightDirty = true;
+            this._nameMetricsDirty = true;
         }
         const accessibleName = `Rename ${name}`;
         if (data.button.accessible_name !== accessibleName)
@@ -5325,8 +5313,8 @@ export class DesksOverview {
             this._refreshName(data);
             this._syncThumbnailClose(data);
         }
-        if (this._nameHeightDirty)
-            this._measureNameHeight();
+        if (this._nameMetricsDirty)
+            this._measureNames();
         // A card can arrive after shown (append, reorder, or deferred setup).
         // Inherit settled chrome even when value=1 produces no new notification.
         this._settleChrome();
@@ -5358,28 +5346,27 @@ export class DesksOverview {
         this._changedParents.clear();
     }
 
-    _invalidateNameHeight() {
-        this._nameHeightDirty = true;
+    _invalidateNameMetrics() {
+        this._nameMetricsDirty = true;
         this._queueRefresh();
     }
 
-    _nameFieldHeight(button, width, s) {
-        const theme = button.get_theme_node();
-        const border = theme.get_border_width(St.Side.TOP) + theme.get_border_width(St.Side.BOTTOM);
-        // The button measures the label plus its current border. Keep the
-        // field the same height when hover gives way to focus or editing.
-        const preferred = button.get_preferred_height(width)[1] + 4 * s - border;
-        return Math.round(Math.max(NAME_HEIGHT * s, preferred));
-    }
-
-    _measureNameHeight() {
+    _measureNames() {
         const s = unit();
         let height = NAME_HEIGHT * s;
-        for (const {button} of this._names.values()) {
-            if (button.get_stage())
-                height = Math.max(height, this._nameFieldHeight(button, -1, s));
+        for (const {label, row} of this._names.values()) {
+            if (!label.get_stage())
+                continue;
+            label.ensure_style();
+            const text = label.clutter_text;
+            const width = text.get_preferred_width(-1)[1];
+            height = Math.max(height, Math.ceil(text.get_preferred_height(-1)[1]) + 4 * s);
+            if (width !== row.textWidth) {
+                row.textWidth = width;
+                row.queue_relayout();
+            }
         }
-        this._nameHeightDirty = false;
+        this._nameMetricsDirty = false;
         if (height !== this._nameHeight) {
             this._nameHeight = height;
             this._geometryChanged();

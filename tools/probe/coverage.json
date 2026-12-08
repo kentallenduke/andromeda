@@ -12,8 +12,8 @@
       "secs": {"startupModules": 1, "animationScale": 5}
     },
     "hot-corners": {
-      "globs": ["features/hotCorners.js", "icons/andromeda-hot-corners-symbolic.svg", "docs/specs/26-hot-corners.md"],
-      "css": [],
+      "globs": ["features/hotCorners.js", "lib/cornerRipple.js", "icons/andromeda-hot-corners-symbolic.svg", "docs/specs/26-hot-corners.md"],
+      "css": ["andromeda-hot-corner-"],
       "steps": ["hotCorners"],
       "modes": [],
       "needs": [],
@@ -253,6 +253,7 @@
     "taskbar-desk-pill": {
       "globs": ["features/taskbar.js", "features/deskLabel.js", "features/desks.js", "features/dynamicColor.js",
         "features/deskSwitcher.js", "features/panelMenuReveal.js",
+        "lib/deskNameContents.js", "lib/deskNameGeometry.js",
         "lib/deskPill.js", "lib/desksSettings.js", "lib/popupAnchor.js", "lib/popupMotion.js", "icons/desk-switcher-symbolic.svg",
         "tools/desk-pill-test.js", "tools/desk-label-test.js", "tools/desk-switcher-test.js", "tools/probe/taskbarDeskPill.js",
         "docs/specs/108-taskbar-desk-pill.md"],
@@ -389,7 +390,7 @@
       "secs": {"desktopIcons": 11, "desktopLaunchMotion": 8, "untrustedLauncher": 2, "desktopGroupDrag": 20, "desktopAppDrop": 36}
     },
     "desktop-menu": {
-      "globs": ["features/desktopMenu.js", "lib/deskIcon.js", "lib/menuTray.js", "icons/andromeda-settings-symbolic.svg", "features/desktopSnackbar.js", "tools/probe/probe-ext/desktopMenuMotion.js"],
+      "globs": ["features/desktopMenu.js", "lib/deskIcon.js", "lib/menuTray.js", "lib/templateIcon.js", "icons/andromeda-settings-symbolic.svg", "icons/andromeda-template-*-symbolic.svg", "features/desktopSnackbar.js", "tools/probe/probe-ext/desktopMenuMotion.js"],
       "css": ["andromeda-desktop-menu", "andromeda-desktop-snackbar"],
       "steps": ["desktopMenu", "desktopClearFade"],
       "modes": [],
@@ -1074,7 +1075,8 @@
       "secs": {"overviewStateRace": 35, "desksDrag": 17}
     },
     "desks": {
-      "globs": ["features/desks.js", "features/desksWindows.js", "features/desksOverview.js", "features/workspaceWall.js"],
+      "globs": ["features/desks.js", "features/desksWindows.js", "features/desksOverview.js", "features/workspaceWall.js",
+        "lib/deskNameContents.js", "lib/deskNameGeometry.js"],
       "css": ["andromeda-desk", "andromeda-desks"],
       "steps": ["desks", "desksWindowDrag", "desksPreviewHover", "desksNewDeskPill", "desksCardScale", "overviewDeskExit"],
       "modes": [],

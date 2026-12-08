@@ -420,3 +420,23 @@ until the pointer left.
   banner; a slow 100 px drag springs back and releases the hover pause once; a tray card springs back from the same 140 px.
 - Nested shell (1280x800): a resting pointer still holds a banner for 8 s; after a 100 px spring-back with the pointer on
   it the banner hides within the normal budget; slow 160 px mouse and touchpad swipes dismiss.
+
+## *Rev (2026-12-07 b)* Expanded cards show the whole title (user request)
+User, with a banner whose title read "Andromeda ... · Andromeda · ...": "when the card full expands, it should not
+truncate the title of the notification card". The user chose the layout: the meta flows after the title.
+
+Applies to every top line built with `lib/notificationTitle.js` `NotificationTitleLayout` (tray cards, banners,
+grouped rows), and the lock screen's rows when they show expanded. Content cards (`andromeda-notification-content-card`),
+whose title already wraps, don't change.
+
+- **Collapsed:** unchanged. One line: the title ellipsized at the end, then the meta ("· app · time").
+- **Expanded:** the title wraps (`Pango.WrapMode.WORD_CHAR`, no ellipsis) across the full width of the top line.
+  The meta follows on the title's last line, right after that line's text, when its natural width fits in what is
+  left. Otherwise it starts its own line under the title, at the text's start edge. The meta itself stays one line,
+  ellipsized only if it is wider than the whole line. RTL mirrors this.
+- A title that fits on one line with the meta looks exactly as it does collapsed, so expanding moves nothing.
+- **Motion:** the title wraps when the expand starts and goes back to one line when the collapse ends, like the body
+  (stock `LabelExpanderLayout`). The top line's height eases with the body's `expansion` (0 = one-line height,
+  1 = full wrapped height, clipped in between), so the card grows in one motion instead of jumping a line first.
+  With animations off or reduced motion, it jumps.
+- Holds at scale 1, 1.667 and 2 and with Large Text (sizes from Pango and preferred sizes, never constants).

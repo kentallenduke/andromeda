@@ -138,7 +138,7 @@ const Feature = new Function('MessageList', 'Clutter', 'notificationDuration', '
         .replace('export class NotificationsFeature', 'return class NotificationsFeature'))(messageList,
     {AnimationMode: {EASE_OUT_QUAD: 1}, OffscreenRedirect: {AUTOMATIC_FOR_OPACITY: 1},
         TextDirection: {LTR: 0, RTL: 1}, ActorAlign: {START: 0, CENTER: 1, END: 2}},
-    () => 0, Gio, GLib, {EllipsizeMode: {END: 1, NONE: 0}},
+    () => 0, Gio, GLib, {EllipsizeMode: {END: 1, NONE: 0}, WrapMode: {WORD_CHAR: 2}},
     (actor, open) => actor?.mapped && open && animation.enabled && !animation.reduced ? 400 : 0,
     formatPhoneNotificationBody, syncPill, (content, _expand, thumbnail) => { content.thumbnail = thumbnail; },
     main, () => {}, {Urgency: {CRITICAL: 3}}, [], () => {}, {ThemeContext: {get_for_stage: () => theme}}, {});
@@ -780,10 +780,12 @@ const fallbackIcon = new Gio.FileIcon({file: root.resolve_relative_path('icons/p
 const card = Object.assign(new Banner({gicon: remoteIcon, title: 'Reddit', phoneApp: 'Messages', body: initialBody,
     source: {title: 'Phone Link'}}), actor(), {
     icon: remoteIcon, _icon: {is_symbolic: false}, expanded: false, translation_x: 0, datetime: GLib.DateTime.new_now_local(),
+    titleLabel: {clutter_text: {set(properties) { Object.assign(this, properties); }}},
+    _bodyBin: {layout_manager: {expansion: 0}},
     body: initialBody, useBodyMarkup: false, _bodyLabel: {clutter_text: {}, setMarkup(text, markup) { this.text = text; this.markup = markup; }}});
 const cardState = {row: false, targetExpanded: false, sourceIcon: actor(), sourceIconVisible: true, phoneIcon: actor(),
     phoneFallbackIcon: fallbackIcon, phoneIconEffect: {}, circle: actor(), meta: {get_text_direction: () => 0},
-    expand: actor(), thumbnail: actor(), content: {}, pill: {count: {}}};
+    expand: actor(), thumbnail: actor(), content: {}, pill: {count: {}}, line: {}, titleWrapMode: 0};
 cards._messages.set(card, cardState);
 cards._syncMessage(card, cardState);
 assert(cardState.phoneIcon.gicon === remoteIcon && cardState.phoneIcon.visible && !cardState.sourceIcon.visible &&
@@ -817,10 +819,22 @@ for (const app of ['', undefined, 'Reddit']) {
 cards._wrapMessage(card, true);
 assert(card._bodyLabel.text === 'Googlebook: 482913 is your code' && card._bodyLabel.clutter_text.line_wrap &&
     card._bodyLabel.clutter_text.ellipsize === 0, 'expanded phone body uses folded text and stock wrapping');
+assert(card.titleLabel.clutter_text.line_wrap && card.titleLabel.clutter_text.line_wrap_mode === 2 &&
+    card.titleLabel.clutter_text.ellipsize === 0 && cardState.line.clip_to_allocation,
+    'expansion wraps and clips the normal title while the stock expansion is below one');
 card.body = card.notification.body = ' New\r\n\tmessage  with   spaces ';
 cards._wrapMessage(card, false);
 assert(card._bodyLabel.text === 'New message with spaces' && !card._bodyLabel.clutter_text.line_wrap &&
     card._bodyLabel.clutter_text.ellipsize === 1, 'live body changes fold again when collapsed');
+assert(!card.titleLabel.clutter_text.line_wrap && card.titleLabel.clutter_text.line_wrap_mode === 0 &&
+    card.titleLabel.clutter_text.ellipsize === 1 && !cardState.line.clip_to_allocation,
+    'the completed collapse restores the one-line title');
+cardState.card = {};
+Object.assign(card.titleLabel.clutter_text, {line_wrap: true, line_wrap_mode: 2, ellipsize: 0});
+cards._wrapMessage(card, false);
+assert(card.titleLabel.clutter_text.line_wrap && card.titleLabel.clutter_text.ellipsize === 0,
+    'collapsing the body leaves a content card title wrapped');
+delete cardState.card;
 for (const icon of [fallbackIcon, null]) {
     card.notification.gicon = icon;
     cards._syncMessage(card, cardState);

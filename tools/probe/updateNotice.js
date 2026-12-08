@@ -16,7 +16,7 @@ export async function updateNotice(ext, check, {featureReady, poll}) {
     const feature = new UpdateNoticeFeature(ext.stateObj, settings);
     const previousSources = new Set(Main.messageTray.getSources());
     const notices = () => Main.messageTray.getSources().filter(source => !previousSources.has(source))
-        .flatMap(source => source.notifications.filter(item => item.title === 'Andromeda was updated'));
+        .flatMap(source => source.notifications.filter(item => item.title === 'Update installed'));
 
     try {
         settings.set_string(key, olderVersion);
@@ -25,7 +25,7 @@ export async function updateNotice(ext, check, {featureReady, poll}) {
             notices().length === 0);
         const posted = await poll(() => notices().length > 0, 5000, 50);
         const [notification, duplicate] = notices();
-        check('update notice: one Andromeda was updated notification', posted && !duplicate &&
+        check('update notice: one Update installed notification', posted && !duplicate &&
             notification.source.title === 'Andromeda' && notification.urgency === MessageTray.Urgency.NORMAL &&
             !notification.isTransient && !notification.resident);
         check('update notice: Whats New and Dismiss actions',

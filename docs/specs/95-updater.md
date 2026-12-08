@@ -556,3 +556,9 @@ no match). Probe step (`tools/probe/updater.js` or a new `tools/probe/updateNoti
 `tools/probe/coverage.json`): with `last-run-version` set to an older value, re-run the feature's check and assert
 one notification titled "Andromeda was updated" with actions What's New and Dismiss and that the key now holds the
 running version; then destroy it and restore the key.
+
+## Rev 7 (2026-12-07): notification title "Update installed" (user request)
+User, with a screenshot of the banner cut to "Andromeda ...": "Title of the card should be \"Update installed\"".
+The Rev 6 notification's title becomes **"Update installed"** (was "Andromeda was updated"); the source title stays
+"Andromeda", so the header still names the app. Body, actions and timing don't change. The probe step looks for the
+new title.

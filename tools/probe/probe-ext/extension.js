@@ -9,6 +9,7 @@ import Gio from 'gi://Gio';
 import GdkPixbuf from 'gi://GdkPixbuf';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
+import Graphene from 'gi://Graphene';
 import Meta from 'gi://Meta';
 import Mtk from 'gi://Mtk';
 import NM from 'gi://NM';
@@ -4552,6 +4553,18 @@ async function desktopMenu(ext, check) {
                 Math.abs(current.templates.actor.height / savedScale - expectedNew) <= 1,
             {height: current.templates.actor.height / savedScale, expected: expectedNew, icons: newIcons,
                 rows: page.map(item => item.height / savedScale)});
+            const rtl = Clutter.get_default_text_direction() === Clutter.TextDirection.RTL;
+            const iconBin = newRows[0]?.get_children().find(child => child.has_style_class_name('andromeda-desktop-rev2-icon'));
+            const stageEdge = actor => {
+                if (!actor?.has_allocation())
+                    return NaN;
+                const x = rtl ? actor.allocation.get_width() : 0;
+                return actor.apply_transform_to_point(new Graphene.Point3D({x, y: 0, z: 0})).x;
+            };
+            const trayEdge = stageEdge(newTray), iconEdge = stageEdge(iconBin);
+            const inset = (rtl ? trayEdge - iconEdge : iconEdge - trayEdge) / savedScale;
+            check('desktop-menu rev18: New row icon sits 16 dp from the tray start', Math.abs(inset - 16) <= 1,
+                {rtl, scale: savedScale, trayEdge, iconEdge, inset}, true);
             current.homeRow.activate();
             await poll(() => !current.toggles.expandTimeline && !current.templates.expandTimeline, 1500, 25);
             // As New document and Home settings did (Rev 13), both sections can be open at once.
@@ -7753,11 +7766,12 @@ async function statusHeadsetIcon(ext, check, qs) {
     const row = qs._indicators;
     const network = qs._network;
     const networkIcon = network?._primaryIndicator;
-    const bluetooth = qs._bluetooth?._indicator;
-    check('status icons: Bluetooth and primary network indicators are available', !!bluetooth && !!networkIcon);
-    if (!bluetooth || !networkIcon)
+    const bluetooth = qs._bluetooth;
+    const bluetoothIcon = bluetooth?._indicator;
+    check('status icons: Bluetooth and primary network indicators are available', !!bluetoothIcon && !!networkIcon);
+    if (!bluetoothIcon || !networkIcon)
         return;
-    const orderActors = [bluetooth, network, networkIcon];
+    const orderActors = [bluetoothIcon, network, networkIcon];
     const savedVisibility = orderActors.map(actor => actor.visible);
     const stockVolume = qs._volumeOutput;
     const stockIndex = row.get_children().indexOf(stockVolume);
@@ -7782,6 +7796,7 @@ async function statusHeadsetIcon(ext, check, qs) {
     control.disconnectObject(output);
     row.replace_child(stockVolume, volume);
     qs._volumeOutput = volume;
+    const stockOrder = row.get_children();
     const next = volume.get_next_sibling();
     let mirror, releaseOutputIcons;
     try {
@@ -7792,7 +7807,7 @@ async function statusHeadsetIcon(ext, check, qs) {
         for (const actor of orderActors)
             actor.show();
         mirror = new StatusMirror(row);
-        const shown = (name, following = network) => volume.get_parent() === row &&
+        const shown = (name, following = bluetooth) => volume.get_parent() === row &&
             volume.get_next_sibling() === following &&
             icon.visible && icon.icon_name === name;
         const mirrored = name => mirror.actor.get_children().some(group => group.visible &&
@@ -7802,11 +7817,19 @@ async function statusHeadsetIcon(ext, check, qs) {
             const groups = mirror.actor.get_children();
             const headsetIndex = groups.findIndex(group =>
                 group.get_children().some(child => child.icon_name === headset));
+            // The headless Bluetooth client may leave the glyph unset.
+            const binding = mirror._bindings.find(binding => binding.dup_source() === bluetoothIcon);
+            let bluetoothGroup = binding?.dup_target();
+            while (bluetoothGroup && bluetoothGroup.get_parent() !== mirror.actor)
+                bluetoothGroup = bluetoothGroup.get_parent();
+            const bluetoothIndex = groups.indexOf(bluetoothGroup);
             const gicon = networkIcon.gicon;
             const networkIndex = groups.findLastIndex(group =>
                 group.get_children().some(child => gicon && child.gicon?.equal(gicon)));
-            return headsetIndex >= 0 && networkIndex >= 0 &&
-                (stock ? networkIndex < headsetIndex : headsetIndex < networkIndex);
+            const ok = headsetIndex >= 0 && bluetoothIndex >= 0 && networkIndex >= 0 &&
+                (stock ? networkIndex < bluetoothIndex && bluetoothIndex < headsetIndex :
+                    headsetIndex < bluetoothIndex && bluetoothIndex < networkIndex);
+            return {ok, headsetIndex, bluetoothIndex, networkIndex};
         };
         const firstMirroredOrder = async stock => {
             const sibling = stock ? qs._darkMode : qs._unsafeMode;
@@ -7818,7 +7841,7 @@ async function statusHeadsetIcon(ext, check, qs) {
             try {
                 settings.set_boolean(enabledKey, !stock);
                 await poll(() => matched !== undefined);
-                return matched === true;
+                return matched ?? {...mirroredOrder(stock), ok: false};
             } finally {
                 global.stage.disconnect(id);
             }
@@ -7832,22 +7855,23 @@ async function statusHeadsetIcon(ext, check, qs) {
             const children = row.get_children();
             // The headless shell's Bluetooth client may hide its icon again, so its group is compared by row index.
             const x = actor => actor.mapped && actor.has_allocation() ? Math.round(leading(actor)) : null;
-            return {bluetoothIndex: children.indexOf(qs._bluetooth), volumeIndex: children.indexOf(volume),
+            return {bluetoothIndex: children.indexOf(bluetooth), volumeIndex: children.indexOf(volume),
                 networkIndex: children.indexOf(network), systemIndex: children.indexOf(qs._system),
                 headsetX: x(icon), networkX: x(networkIcon)};
         };
         const checkOrder = async label => {
             const ok = await poll(() => {
                 const state = orderState();
-                return state.bluetoothIndex >= 0 && state.bluetoothIndex < state.volumeIndex &&
-                    state.networkIndex === state.volumeIndex + 1 && state.networkIndex < state.systemIndex &&
+                return state.volumeIndex >= 0 && state.bluetoothIndex === state.volumeIndex + 1 &&
+                    state.networkIndex === state.bluetoothIndex + 1 && state.networkIndex < state.systemIndex &&
                     state.headsetX !== null && state.networkX !== null && state.headsetX < state.networkX;
             });
-            check(`status icons: Bluetooth and headset precede the network ${label}`, ok, JSON.stringify(orderState()));
+            check(`status icons: headset, Bluetooth and network appear in order ${label}`, ok, JSON.stringify(orderState()));
         };
         settings.set_boolean(hideKey, true);
-        check('status icons: the existing mirror follows the in-place network move on its first frame',
-            await firstMirroredOrder(false));
+        const enabledOrder = await firstMirroredOrder(false);
+        check('status icons: the mirror shows headset, Bluetooth and network in order on the first enabled frame',
+            enabledOrder.ok, enabledOrder);
         await featureReady(ext, 'status-icons');
         await checkOrder('on enable');
 
@@ -7855,8 +7879,9 @@ async function statusHeadsetIcon(ext, check, qs) {
         check('status icons: hide-volume removes the speaker indicator', await poll(hidden));
 
         output.stream = headsetSink;
-        check('status icons: headset returns next to the network and is mirrored with its gap',
-            await poll(() => shown(headset) && mirrored(headset) && icon.style?.includes('margin-left:')));
+        check('status icons: restoring volume preserves the headset gap and the headset, Bluetooth and network mirror order',
+            await poll(() => shown(headset) && mirrored(headset) && mirroredOrder(false).ok &&
+                icon.style?.includes('margin-left:')), mirroredOrder(false));
         await checkOrder('after hiding and restoring volume');
         headsetSink.is_muted = true;
         output._updateVolume();
@@ -7895,8 +7920,12 @@ async function statusHeadsetIcon(ext, check, qs) {
         headsetSink.is_muted = false;
         output.stream = headsetSink;
         settings.set_boolean(hideKey, true);
-        check('status icons: disabling restores stock network order in the row and mirror on its first frame',
-            await firstMirroredOrder(true));
+        const disabledOrder = await firstMirroredOrder(true);
+        check('status icons: the mirror restores network, Bluetooth and headset in order on the first disabled frame',
+            disabledOrder.ok, disabledOrder);
+        const restoredOrder = row.get_children();
+        check('status icons: disabling restores the stock indicator child order',
+            restoredOrder.length === stockOrder.length && stockOrder.every((actor, i) => actor === restoredOrder[i]));
         check('status icons: disabling follows the shared headset override',
             await poll(() => disabled() && shown(headset, next) && mirrored(headset)));
         output._updateVolume();
@@ -12091,7 +12120,8 @@ async function notificationsAtScale(ext, shotSuffix) {
             add(grouped, 'Alex', 'The photos from our trip are ready.');
             add(grouped, 'Morgan', 'Shall we get lunch together today?');
             const actionSource = source('Downloads', 'folder-download-symbolic');
-            actions = add(actionSource, 'Download complete', 'Ready to open.');
+            // A title that fits beside its meta, so expanding adds only the action row (spec 03 Rev 2026-12-07 b).
+            actions = add(actionSource, 'Downloaded', 'Ready to open.');
             actions.addAction('Open', () => log('notifications: Open action'));
             actions.addAction('Show folder', () => log('notifications: Show folder action'));
             groupActions = source('Group actions', 'folder-download-symbolic');
@@ -12315,6 +12345,8 @@ async function notificationsAtScale(ext, shotSuffix) {
             const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
             report(`action row animates all 54px: ${JSON.stringify(heights)}`,
                 Math.abs((message.height - start) / scale - 54) <= 1 && message._actionBin.scale_y === 1);
+            report('expanded title and meta are not ellipsized', !message.titleLabel.clutter_text.get_layout().is_ellipsized() &&
+                !feature._messages.get(message).meta.clutter_text.get_layout().is_ellipsized());
             const settings = St.Settings.get();
             if (settings.enable_animations && settings.reducedMotion !== St.ReducedMotion.REDUCE && adjustAnimationTime(motionTime(200)) > 0)
                 report('action row has intermediate heights', heights.some(height => height > start + 1 && height < message.height - 1));
@@ -28838,10 +28870,10 @@ async function deskLabel(ext, check) {
             const ratio = contrastRatio(fill, background);
             const weight = current.label.get_theme_node().get_font().get_weight();
             check(`deskLabel: ${light ? 'light' : 'dark'} current name pill has contrast >=1.25 and weight 600`,
-                current.pill.visible && fill.alpha === 255 && ratio >= 1.25 && weight === 600,
+                current.pill.opacity === 255 && fill.alpha === 255 && ratio >= 1.25 && weight === 600,
                 {fill: fill.to_string(), background: background.to_string(), ratio, weight});
             check('deskLabel: other names stay weight 500 with no pill', sheet.items.every(item => item === current ||
-                !item.pill.visible && item.label.get_theme_node().get_font().get_weight() === 500));
+                item.pill.opacity === 0 && item.label.get_theme_node().get_font().get_weight() === 500));
             const pill = sheet.newDesk.column, icon = pill.child;
             const a = icon.allocation, b = pill.allocation;
             check('deskLabel: New desk plus is 18px and centered in the pill',
@@ -35860,12 +35892,13 @@ async function withDesksRevision(ext, check, name, run, {nameActors = true} = {}
         stockWarnings.length <= (requestedScale === 2 ? 27 : 0), {otherErrors, stockWarnings: stockWarnings.length});
 }
 
-// Spec 12 Rev 37 / 39: PROBE_STEPS=desksNewDeskPill, PROBE_SCALE=1|1.6666667|2.
+// Spec 12 Rev 37 / 39 / 70: PROBE_STEPS=desksNewDeskPill, PROBE_SCALE=1|1.6666667|2.
 async function desksNewDeskPill(ext, check) {
     if (GLib.getenv('GSETTINGS_BACKEND') !== 'keyfile')
         throw new Error('desksNewDeskPill requires the isolated keyfile backend');
     const settings = ext.stateObj._settings;
     const iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+    const wm = new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'});
     const saved = {colors: settings.get_value('dynamic-color-enabled'), scheme: iface.get_value('color-scheme'),
         textScale: iface.get_value('text-scaling-factor')};
     try {
@@ -35882,6 +35915,7 @@ async function desksNewDeskPill(ext, check) {
                 for (const [n, textScale] of [[2, 1], [4, 1], [6, 1], [16, 1], [6, 1.25]]) {
                     iface.set_double('text-scaling-factor', textScale);
                     await count(n);
+                    wm.set_strv('workspace-names', ['Work', 'Documentation and reference']);
                     await show();
                     const s = St.ThemeContext.get_for_stage(global.stage).scale_factor;
                     for (const [box, pill] of ui._thumbnailAdds) {
@@ -35903,12 +35937,38 @@ async function desksNewDeskPill(ext, check) {
                             [fieldBottom, ringTop, ringBottom, availableBottom].every(Number.isFinite) &&
                             fieldBottom + 8 * s <= ringTop && ringBottom <= availableBottom - 8 * s,
                             {monitor: index, n, light, textScale, fieldBottom, ringTop, ringBottom, availableBottom});
-                        check('desksNewDeskPill: name fields match the thumbnail width and clear its rings',
-                            names.every(({thumbnail, button, drop, growth}) => {
+                        check('desksNewDeskPill: name rows are centered and clear the thumbnail rings',
+                            names.every(({thumbnail, button, drop}) => {
                                 const a = thumbnail.allocation, b = button.allocation;
-                                return (growth.value !== 0 || b.x1 === Math.round(a.x1) && b.get_width() === Math.round(a.get_width())) &&
+                                return Math.abs((b.x1 + b.x2 - a.x1 - a.x2) / 2) <= 1 &&
                                     b.y1 === Math.round(a.y2 + 8 * s) && b.y1 - drop.allocation.y2 >= 5 * s;
                             }), {monitor: index, n, light});
+                        const current = names.find(data => data.active);
+                        check('desksNewDeskPill: the current name paints a full pill, the others a 70% pill at rest',
+                            current?.pill.opacity === 255 && names.every(data => data === current || data.pill.opacity === 179),
+                        {monitor: index, n, light, textScale});
+                        for (const data of [current, names.find(data => !data.active)]) {
+                            const cardWidth = data.thumbnail.allocation.get_width();
+                            const textWidth = data.label.clutter_text.get_preferred_width(-1)[1];
+                            const rest = allocatedBounds(data.pill);
+                            check('desksNewDeskPill: resting pill is text plus 20dp within the card',
+                                Math.abs(rest.width - Math.min(cardWidth, textWidth + 20 * s)) <= s,
+                                {monitor: index, n, light, textScale, rest, cardWidth, textWidth});
+                            try {
+                                data.growth.value = 1;
+                                await desksRevisionPaint();
+                                const grown = allocatedBounds(data.pill);
+                                const perSide = Math.min(14 * s, (cardWidth + 16 * s - rest.width) / 2);
+                                check('desksNewDeskPill: pill grows 14dp per side up to the 8dp outset',
+                                    Math.abs(rest.x - grown.x - perSide) <= s && Math.abs(grown.right - rest.right - perSide) <= s &&
+                                    grown.width <= cardWidth + 16 * s + 1 &&
+                                    data.pencil.opacity === 191 && data.pill.opacity === 255,
+                                    {monitor: index, n, light, textScale, rest, grown, perSide});
+                            } finally {
+                                data.growth.value = 0;
+                                await desksRevisionPaint();
+                            }
+                        }
                         const a = pill.allocation, thumbnail = box._thumbnails[0].allocation;
                         const h = thumbnail.y2 - thumbnail.y1;
                         const strip = ui._strips.get(box);
@@ -36068,10 +36128,13 @@ async function desksCardScale(ext, check) {
                     return;
                 frames++;
                 for (const box of ui._strips.keys()) {
-                    const names = box._thumbnails.map(thumbnail => ui._names.get(thumbnail).button)
-                        .filter(button => button.mapped && button.opacity > 0 &&
+                    const names = box._thumbnails.map(thumbnail => ui._names.get(thumbnail))
+                        .filter(({button}) => button.mapped && button.opacity > 0 &&
                             [button.allocation.x1, button.allocation.x2].every(Number.isFinite))
-                        .map(({allocation, translation_x: dx}) => [allocation.x1 + dx, allocation.x2 + dx])
+                        .map(({pill, label}) => {
+                            const {x, right} = allocatedBounds(pill.opacity > 0 ? pill : label);
+                            return [x, right];
+                        })
                         .sort(([a], [b]) => a - b);
                     for (let i = 1; i < names.length; i++)
                         gap = Math.min(gap, names[i][0] - names[i - 1][1]);
@@ -36082,7 +36145,7 @@ async function desksCardScale(ext, check) {
             } finally {
                 global.stage.disconnect(paintId);
             }
-            check(`desksCardScale: name fields stay separate during ${label}`,
+            check(`desksCardScale: desk names stay separate during ${label}`,
                 frames > 0 && Number.isFinite(gap) && gap >= 0, {frames, gap});
         };
         check('desksCardScale: removal/add fixture can animate', ui._canAnimateRemoval());
@@ -50671,7 +50734,7 @@ async function hotCorners(ext, check) {
     const watchRipples = corners => {
         const destroyed = new Set();
         const actors = corners.flatMap(corner =>
-            [corner.ripples._ripple1, corner.ripples._ripple2, corner.ripples._ripple3]);
+            [corner.ripples._clip, corner.ripples._bloom, corner.ripples._ring]);
         for (const actor of actors)
             actor.connect('destroy', () => destroyed.add(actor));
         return () => destroyed.size === actors.length;
@@ -50747,6 +50810,55 @@ async function hotCorners(ext, check) {
         await poll(() => !Main.overview.animationInProgress);
         setAll('quick-settings');
         await paintFrame();
+        for (const corner of feature._corners) {
+            const {_clip: clip, _bloom: bloom, _ring: ring} = corner.ripples;
+            check(`hot corners: ${corner.name} ripple is a bloom and a ring`,
+                !!clip && !clip.visible &&
+                !!bloom && bloom.has_style_class_name('andromeda-hot-corner-bloom') && !bloom.visible &&
+                !!ring && ring.has_style_class_name('andromeda-hot-corner-ring') && !ring.visible);
+        }
+        const rippleCorner = feature._corners[0];
+        const {_clip: clip, _bloom: bloom, _ring: ring} = rippleCorner.ripples;
+        const {x, y, width, height} = rippleCorner.monitor;
+        rippleCorner.ripples.playAnimation(rippleCorner.x, rippleCorner.y);
+        const rippleStarted = GLib.get_monotonic_time();
+        await paintFrame();
+        const box = clip.allocation;
+        check('hot corners: ripple plays centered on the corner', clip.visible && clip.clip_to_allocation &&
+            box.x1 === x && box.y1 === y && box.x2 === x + width && box.y2 === y + height &&
+            [bloom, ring].every(actor => {
+                const {x1, y1, x2, y2} = actor.allocation;
+                const centerX = (x1 + x2) / 2;
+                const centerY = (y1 + y2) / 2;
+                return actor.visible && actor.get_parent() === clip &&
+                    Math.abs(centerX - (rippleCorner.x - x)) <= 1 &&
+                    Math.abs(centerY - (rippleCorner.y - y)) <= 1;
+            }));
+        check('hot corners: ripple hides when done', await poll(() => !clip.visible && !bloom.visible && !ring.visible,
+            1200 - (GLib.get_monotonic_time() - rippleStarted) / 1000));
+        await motionPreferenceSettled(ext);
+        const motion = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.interface'});
+        const savedMotion = motion.get_user_value('reduced-motion');
+        const animation = St.Settings.get();
+        const originalMotion = animation.reduced_motion;
+        try {
+            motion.set_string('reduced-motion', 'reduce');
+            const reducedMotion = await poll(() => animation.reduced_motion === St.ReducedMotion.REDUCE);
+            rippleCorner.ripples.playAnimation(rippleCorner.x, rippleCorner.y);
+            const reducedRippleStarted = GLib.get_monotonic_time();
+            await paintFrame();
+            check('hot corners: reduced motion fades the bloom without scaling',
+                reducedMotion && clip.visible && bloom.visible && bloom.scale_x === 1 && bloom.scale_y === 1 &&
+                !bloom.get_transition('scale-x') && !ring.visible);
+            check('hot corners: reduced motion bloom hides when done', await poll(() => !clip.visible && !bloom.visible,
+                1200 - (GLib.get_monotonic_time() - reducedRippleStarted) / 1000));
+        } finally {
+            if (savedMotion)
+                motion.set_value('reduced-motion', savedMotion);
+            else
+                motion.reset('reduced-motion');
+            await poll(() => animation.reduced_motion === originalMotion);
+        }
         const primaryTopRight = () => feature._corners.find(corner =>
             corner.name === 'top-right' && corner.monitor === layout.primaryMonitor);
         const topRight = primaryTopRight();

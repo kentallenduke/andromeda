@@ -13,6 +13,9 @@ import * as WorkspaceSwitcherPopup from 'resource:///org/gnome/shell/ui/workspac
 import {WindowClone, WorkspaceThumbnail} from 'resource:///org/gnome/shell/ui/workspaceThumbnail.js';
 
 import {deskName, DESK_NAME_MAX_LENGTH, limitDeskName} from '../lib/desksSettings.js';
+import {DeskIcon} from '../lib/deskIcon.js';
+import {DeskNameContents, watchDeskName} from '../lib/deskNameContents.js';
+import {DESK_NAME_PENCIL_SIZE} from '../lib/deskNameGeometry.js';
 import {easeActor, easeAdjustment, EMPHASIZED_DECELERATE, motionTime} from '../lib/motion.js';
 import {RevealBounds, RoundedBoxClip} from '../lib/roundedClip.js';
 import {addSoftShadow} from '../lib/softShadow.js';
@@ -27,6 +30,7 @@ const MIN_WIDTH = 72;
 const CARD_WIDTH = 136;
 const NAME_HEIGHT = 22;
 const NAME_GAP = RING_OUTSET + 8;
+const NAME_OUTSET = 6;
 const SCROLL_ARROW_WIDTH = 36;
 const SCROLL_REPEAT = 1000;
 const SCROLL_CURVE = [0.2, 0, 0.4, 1];
@@ -221,6 +225,12 @@ export class DeskSheet {
                 return Clutter.EVENT_STOP;
             }, this);
             if (this.editable) {
+                this._interfaceSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+                this._interfaceSettings.connectObject('changed::text-scaling-factor', () => {
+                    for (const item of this.items)
+                        item.nameSizeDirty = true;
+                    this._queueUpdate();
+                }, this);
                 this.row.reactive = true;
                 // Filters precede PopupMenuManager's CAPTURE actions, even while
                 // the menu owns a modal grab. Never give its click gesture a
@@ -529,6 +539,8 @@ export class DeskSheet {
                 this._finishRename(false);
             this._exits.add(item);
             item.column.reactive = false;
+            if (this.editable)
+                this._syncNameGrowth(item);
             this._syncHover(item);
             this._easeDrag(item.column, {scale_x: 0.75, scale_y: 0.75, opacity: 0}, 160, () => {
                 this._exits.delete(item);
@@ -559,12 +571,27 @@ export class DeskSheet {
         let nameHeight = Math.round(NAME_HEIGHT * scale);
         this.items.forEach((item, i) => {
             const name = this.feature._desks.getName(i);
-            item.label.text = name;
+            if (item.label.text !== name)
+                item.label.text = name;
             if (this.editable)
                 item.nameButton.accessible_name = `Rename ${name}`;
             item.column.accessible_name = `${name}, desk ${i + 1} of ${this.items.length}`;
-            item.label[i === active ? 'add_style_pseudo_class' : 'remove_style_pseudo_class']('active');
+            const current = i === active;
+            item.label[current ? 'add_style_pseudo_class' : 'remove_style_pseudo_class']('active');
+            if (this.editable && item.current !== current) {
+                item.current = current;
+                item.nameButton[current ? 'add_style_class_name' : 'remove_style_class_name']('andromeda-desk-label-name-current');
+                item.nameSizeDirty = true;
+            }
             item.label.ensure_style();
+            if (this.editable && item.nameSizeDirty) {
+                item.nameSizeDirty = false;
+                const width = item.label.clutter_text.get_preferred_width(-1)[1];
+                if (width !== item.nameContents.textWidth) {
+                    item.nameContents.textWidth = width;
+                    item.nameContents.queue_relayout();
+                }
+            }
             nameHeight = Math.max(nameHeight,
                 Math.ceil(item.label.clutter_text.get_preferred_height(-1)[1]) + (this.editable ? 4 * scale : 0));
         });
@@ -629,7 +656,7 @@ export class DeskSheet {
             }
             item.column.set_pivot_point(0.5, height / (2 * rowHeight));
             if (this.editable)
-                this._layoutControls(item, i === active, width, height, nameHeight);
+                this._layoutControls(item, i === active, width, height);
             if (changed && !reset) {
                 // FLIP from our stored slot plus the current translation. Cards,
                 // thumbnails and focus all survive reorder/add/removal.
@@ -645,10 +672,12 @@ export class DeskSheet {
         const x = position(current);
         this.ring.set_position(x - ringOutset, -ringOutset);
         this.ring.set_size(width + 2 * ringOutset, height + 2 * ringOutset);
-        const textWidth = this.items[current].label.clutter_text.get_preferred_width(-1)[1];
-        const pillWidth = Math.min(width, Math.ceil(textWidth + 20 * scale));
-        this.pill.set_position(Math.round(x + (width - pillWidth) / 2), nameY);
-        this.pill.set_size(pillWidth, nameHeight);
+        if (!this.editable) {
+            const textWidth = this.items[current].label.clutter_text.get_preferred_width(-1)[1];
+            const pillWidth = Math.min(width, Math.ceil(textWidth + 20 * scale));
+            this.pill.set_position(Math.round(x + (width - pillWidth) / 2), nameY);
+            this.pill.set_size(pillWidth, nameHeight);
+        }
         this.ring.visible = this.pill.visible = !this.editable;
         this.row.set_child_above_sibling(this.ring, null);
         this._stack();
@@ -663,17 +692,41 @@ export class DeskSheet {
         item.card.reactive = true;
         column.reactive = column.can_focus = column.track_hover = true;
         item.ring = accessible(new St.Widget({style_class: `${PREFIX}-ring`}));
-        item.pill = accessible(new St.Widget({style_class: `${PREFIX}-pill`}));
-        column.insert_child_at_index(item.pill, 0);
+        item.pill = new St.Widget({style_class: 'andromeda-desk-label-name-pill', opacity: 0});
+        item.pencil = new DeskIcon({icon_name: 'document-edit-symbolic', icon_size: DESK_NAME_PENCIL_SIZE, opacity: 0});
         column.add_child(item.ring);
         column.remove_child(label);
-        const nameButton = new St.Button({child: label, can_focus: false, track_hover: true,
+        item.nameContents = new DeskNameContents(label, item.pill, item.pencil, NAME_OUTSET);
+        const nameButton = new St.Button({child: item.nameContents, can_focus: true, track_hover: true,
             style_class: 'andromeda-desk-label-name-button'});
         item.nameButton = nameButton;
+        item.nameSizeDirty = true;
+        item.current = false;
+        const growth = new St.Adjustment({actor: nameButton, lower: 0, upper: 1, value: 0});
+        item.growth = growth;
+        item.growthTarget = 0;
+        const growthId = growth.connect('notify::value', () => {
+            item.nameContents.syncGrowth(growth.value, item.current, this._editing === item);
+            if (nameButton.mapped)
+                item.nameContents.queue_relayout();
+        });
+        nameButton.connect('destroy', () => {
+            growth.disconnect(growthId);
+            growth.remove_transition('value');
+        });
+        watchDeskName(label, nameButton, () => {
+            item.nameSizeDirty = true;
+            this._queueUpdate();
+        });
         nameButton.set_cursor_type(Clutter.CursorType.TEXT);
         column.add_child(item.nameButton);
         nameButton.connectObject('clicked', () => this._startRename(item),
-            'notify::hover', () => this.menu.tooltip(nameButton, this._editing ? '' : nameButton.accessible_name), column);
+            'notify::hover', () => {
+                this._syncNameGrowth(item);
+                this.menu.tooltip(nameButton, this._editing || this._drag ? '' : nameButton.accessible_name);
+            }, 'key-focus-in', () => this._syncNameGrowth(item, true),
+            'key-focus-out', () => this._syncNameGrowth(item, false),
+            'notify::mapped', () => this._syncNameGrowth(item), column);
         for (const kind of ['merge', 'close']) {
             const button = accessible(new St.Button({style_class: `andromeda-desk-label-${kind}`,
                 opacity: 0, reactive: false, can_focus: false, track_hover: true, child: new St.Icon(kind === 'close'
@@ -699,17 +752,13 @@ export class DeskSheet {
         return item;
     }
 
-    _layoutControls(item, active, width, height, nameHeight) {
+    _layoutControls(item, active, width, height) {
         const scale = unit();
         const ringOutset = RING_OUTSET * scale;
         item.ring.visible = active;
-        item.pill.visible = active && this._editing !== item;
         item.ring.set_position(-ringOutset, -ringOutset);
         item.ring.set_size(width + 2 * ringOutset, height + 2 * ringOutset);
-        const textWidth = item.label.clutter_text.get_preferred_width(-1)[1];
-        const pillWidth = Math.min(width, Math.ceil(textWidth + 20 * scale));
-        item.pill.set_position(Math.round((width - pillWidth) / 2), this.geometry.nameY);
-        item.pill.set_size(pillWidth, nameHeight);
+        this._syncNameGrowth(item);
         for (const [kind, offset] of [['close', 24], ['merge', 48]]) {
             item[kind].set_position(Math.round(this.feature._rtl() ? (offset - 20) * scale : width - offset * scale), 4 * scale);
             item[kind].set_size(20 * scale, 20 * scale);
@@ -718,6 +767,20 @@ export class DeskSheet {
         const index = item.workspace.index();
         item.merge.accessible_name = `Combine with ${this.feature._desks.getName(index > 0 ? index - 1 : 1)}`;
         this._syncHover(item);
+    }
+
+    _syncNameGrowth(item, focused = item.nameButton.has_key_focus()) {
+        const editing = this._editing === item;
+        const blocked = this._editing || this._drag || this._exits.has(item) || this._frozen;
+        const target = Number(!blocked && (item.nameButton.hover || focused));
+        if (blocked || !item.nameButton.mapped) {
+            item.growth.remove_transition('value');
+            item.growth.value = target;
+        } else if (target !== item.growthTarget) {
+            easeAdjustment(item.growth, target, {duration: this._dragDuration(target ? 150 : 100)}, EMPHASIZED_DECELERATE);
+        }
+        item.growthTarget = target;
+        item.nameContents.syncGrowth(item.growth.value, item.current, editing);
     }
 
     _syncHover(item) {
@@ -779,8 +842,9 @@ export class DeskSheet {
         const {width, nameY, rowHeight} = this.geometry;
         item.entry.set_position(0, nameY);
         item.entry.set_size(width, rowHeight - nameY);
+        for (const record of this.items)
+            this._syncNameGrowth(record);
         item.nameButton.hide();
-        item.pill.hide();
         item.entry.show();
         item.entry.grab_key_focus();
     }
@@ -857,7 +921,10 @@ export class DeskSheet {
                 item.column.grab_key_focus();
             }
         } else if ([Clutter.KEY_Return, Clutter.KEY_KP_Enter, Clutter.KEY_space].includes(key)) {
-            this.menu.activate(item.workspace);
+            if (focus === item.nameButton)
+                this._startRename(item);
+            else
+                this.menu.activate(item.workspace);
         } else {
             return Clutter.EVENT_PROPAGATE;
         }
@@ -924,6 +991,8 @@ export class DeskSheet {
             rememberRelease();
             this._drag = {item, start: event.get_coords(), touchSlot: touch ? token : null, device,
                 touch, activeWorkspace: global.workspace_manager.get_active_workspace(), phase: 'press', edge: 0};
+            for (const record of this.items)
+                this._syncNameGrowth(record);
             return Clutter.EVENT_STOP;
         }
         if (!drag || touch !== drag.touch || touch && (token !== drag.touchSlot || device !== drag.device))
@@ -1238,6 +1307,8 @@ export class DeskSheet {
             GLib.source_remove(this._idle);
         this._idle = 0;
         this._names.disconnectObject(this);
+        if (this.editable)
+            this._interfaceSettings.disconnectObject(this);
         this._windowParents.destroy();
         this._changedParents.clear();
         global.workspace_manager.disconnectObject(this);

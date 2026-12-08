@@ -302,6 +302,13 @@ function layer(base, overlay, opacity) {
     return hex(argbFromRgb(channel(16), channel(8), channel(0)));
 }
 
+function currentDeskColors(tile, ink, scheme) {
+    return {
+        fill: scheme.isDark ? hex(scheme.secondaryPalette.tone(35)) : tile,
+        text: scheme.isDark ? hex(scheme.secondaryPalette.tone(90)) : ink.text,
+    };
+}
+
 // On a dark tile, the regular hover layer brings its tone back up to the panel.
 const tileStateOpacity = (scheme, opacity) => scheme.isDark ? opacity + 0.04 : opacity;
 const tileLayer = (tile, fg, scheme, opacity) => layer(tile, fg, tileStateOpacity(scheme, opacity));
@@ -1328,18 +1335,25 @@ function desksRules(c, scheme) {
     css += rule(chipSelector, {'background-color': hex(chip), 'color': hex(c.onSurface)});
     css += rule(`${chipSelector}:hover`, {'background-color': layer(chip, c.onSurface, 0.08)});
     css += rule(`${chipSelector}:active`, {'background-color': layer(chip, c.onSurface, 0.12)});
-    for (const control of ['name', 'strip-arrow']) {
-        const selector = `${prefix}-${control}${prefix}-${control}`;
-        css += rule(selector, {'background-color': tile, 'color': ink.text, 'border-color': ink.divider});
-        css += rule(`${selector}:hover`, {'background-color': tileLayer(tile, ink.text, scheme, 0.08)});
-        css += rule(`${selector}:active`, {'background-color': tileLayer(tile, ink.text, scheme, 0.12)});
-    }
+    const arrow = `${prefix}-strip-arrow${prefix}-strip-arrow`;
+    css += rule(arrow, {'background-color': tile, 'color': ink.text, 'border-color': ink.divider});
+    css += rule(`${arrow}:hover`, {'background-color': tileLayer(tile, ink.text, scheme, 0.08)});
+    css += rule(`${arrow}:active`, {'background-color': tileLayer(tile, ink.text, scheme, 0.12)});
     css += rule(`${prefix}-chip${prefix}-chip:checked`, {'background-color': hex(c.primary), 'color': hex(c.onPrimary)});
     css += rule(`${prefix}-chip${prefix}-chip:checked:hover`, {'background-color': hex(layer(c.primary, c.onPrimary, 0.08))});
     css += rule(`${prefix}-chip${prefix}-chip:checked:active`, {'background-color': hex(layer(c.primary, c.onPrimary, 0.12))});
-    const field = `${prefix}-name${prefix}-name`;
-    css += rule(`${field}:focus, ${field}${prefix}-name-editing`,
-        {'background-color': tile, 'border-color': hex(c.primary)});
+    const field = `${prefix}-name`.repeat(3);
+    const pill = `${prefix}-name-pill`.repeat(3);
+    const current = `${field}${prefix}-name-active`;
+    const {fill, text} = currentDeskColors(tile, ink, scheme);
+    css += rule(field, {'color': ink.text});
+    css += rule(pill, {'background-color': tile, 'border-color': ink.divider});
+    css += rule(`${field}:active ${pill}`, {'background-color': tileLayer(tile, ink.text, scheme, 0.12)});
+    css += rule(current, {'color': text});
+    css += rule(`${current} ${pill}`, {'background-color': fill});
+    css += rule(`${current}:hover ${pill}, ${current}:focus ${pill}`, {'background-color': layer(fill, text, 0.08)});
+    css += rule(`${current}:active ${pill}`, {'background-color': layer(fill, text, 0.12)});
+    css += rule(`${field}${prefix}-name-editing`, {'background-color': tile, 'border-color': hex(c.primary), 'color': ink.text});
     css += rule(`${prefix}-add${prefix}-add`, {'background-color': hex(c.surfaceContainerHigh), 'color': hex(c.onSurface)});
     css += rule(`${prefix}-rename${prefix}-rename`, {'border-color': hex(c.primary)});
     css += rule(`${prefix}-card-close${prefix}-card-close, ${prefix}-thumbnail-close${prefix}-thumbnail-close, ${prefix}-thumbnail-merge${prefix}-thumbnail-merge`,
@@ -2269,10 +2283,11 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
     }
     // The light tile stands out on the panel. In dark, secondary tone 35 (~1.7:1 on the tone-20 panel) does, whatever
     // tone the color spec gives secondaryContainer (2025 put it close to the panel).
+    const {fill: currentDeskFill, text: currentDeskInk} = currentDeskColors(tile, ink, scheme);
     css += rule(deskSurfaces.map(selector => `${selector} .andromeda-desk-switcher-pill`).join(', '),
-        {'background-color': hex(scheme.isDark ? scheme.secondaryPalette.tone(35) : tile)});
+        {'background-color': currentDeskFill});
     css += rule(deskSurfaces.map(selector => `${selector} .andromeda-desk-switcher-name:active`).join(', '),
-        {'color': scheme.isDark ? hex(scheme.secondaryPalette.tone(90)) : ink.text});
+        {'color': currentDeskInk});
     // Repeat the component class so these roles win in either stylesheet order,
     // including state layers and focus borders in both popup schemes.
     for (const name of ['new', 'merge', 'close']) {
@@ -2282,8 +2297,16 @@ function extensionRoleRules(c, scheme, light, dark, dotFiles = new Map()) {
         css += rule(`${target}:active`, {'background-color': hex(layer(c.primary, c.onPrimary, 0.12))});
     }
     const nameButton = `${deskMenu} .andromeda-desk-label-name-button`;
-    for (const [state, alpha] of [['hover', 0.08], ['active', 0.12]])
-        css += rule(`${nameButton}:${state}`, {'background-color': rgba(argbOf(ink.text), alpha)});
+    const namePill = '.andromeda-desk-label-name-pill';
+    const currentName = `${nameButton}.andromeda-desk-label-name-current`;
+    css += rule(nameButton, {'color': ink.text});
+    css += rule(`${nameButton} ${namePill}`, {'background-color': rgba(argbOf(ink.text), 0.08)});
+    css += rule(`${nameButton}:active ${namePill}`, {'background-color': rgba(argbOf(ink.text), 0.12)});
+    css += rule(currentName, {'color': currentDeskInk});
+    css += rule(`${currentName} ${namePill}`, {'background-color': currentDeskFill});
+    css += rule(`${currentName}:hover ${namePill}, ${currentName}:focus ${namePill}`,
+        {'background-color': layer(currentDeskFill, currentDeskInk, 0.08)});
+    css += rule(`${currentName}:active ${namePill}`, {'background-color': layer(currentDeskFill, currentDeskInk, 0.12)});
     const nameEntry = `${deskMenu} .andromeda-desk-label-entry`;
     css += rule(`${nameEntry}, ${nameEntry}:hover, ${nameEntry}:focus`,
         {'background-color': tile, 'border-color': hex(c.primary)});

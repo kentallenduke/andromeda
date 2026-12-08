@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Hot corner ripple: Andromeda theme options</title>
+<style>
+/* Page chrome. The mock corners use Andromeda's own colors, not the page theme. */
+:root {
+  --bg: #121316; --fg: #e4e6ea; --muted: #9aa0ad; --line: #2c2f36; --card: #1b1d22; --chip: #262a31;
+  --sans: "Adwaita Sans", "Inter", "Cantarell", system-ui, sans-serif;
+  --mono: "Adwaita Mono", "JetBrains Mono", ui-monospace, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 var(--sans); }
+.wrap { max-width: 1240px; margin: 0 auto; padding: 28px max(16px, env(safe-area-inset-right, 0px)) 56px max(16px, env(safe-area-inset-left, 0px)); }
+h1 { font-size: 26px; line-height: 1.15; margin: 0 0 8px; letter-spacing: -0.02em; }
+.lede { margin: 0 0 16px; max-width: 78ch; color: var(--muted); }
+.lede b { color: var(--fg); font-weight: 600; }
+.controls { display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center; margin-bottom: 22px; }
+.ctl { display: flex; align-items: center; gap: 8px; }
+.ctl > span { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); font-weight: 600; }
+.seg { display: inline-flex; background: var(--chip); border-radius: 999px; padding: 3px; gap: 2px; }
+.seg button { border: 0; background: transparent; color: var(--fg); font: 500 13px var(--sans); padding: 5px 12px; border-radius: 999px; cursor: pointer; }
+.seg button[aria-pressed="true"] { background: #3a3f48; }
+.btn { border: 1px solid var(--line); background: var(--card); color: var(--fg); font: 500 13px var(--sans); padding: 6px 14px; border-radius: 999px; cursor: pointer; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 18px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 14px; display: grid; gap: 10px; }
+.card h2 { margin: 0; font-size: 16px; }
+.card h2 .tag { font: 600 11px var(--sans); text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-left: 6px; }
+.card p { margin: 0; color: var(--muted); font-size: 13px; }
+.card .st { font: 12px/1.45 var(--mono); color: #b9c2d0; background: #121418; border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; }
+
+/* A mock corner of the 1536x960 logical laptop screen (2560x1600 at 1.667), drawn at 1:1 logical px. */
+.screen { position: relative; height: 240px; border-radius: 10px; overflow: hidden; isolation: isolate; }
+.screen.dark { background: radial-gradient(120% 140% at 30% 0%, #3b2a5e 0%, #1b1838 45%, #0c0d1a 100%); }
+.screen.bright { background: linear-gradient(160deg, #f6efe4 0%, #e9dcc6 45%, #c9d8e6 100%); }
+.screen .window { position: absolute; width: 58%; height: 62%; border-radius: 12px; }
+.screen.dark .window { background: #242428; box-shadow: 0 8px 24px rgb(0 0 0 / 0.45); }
+.screen.bright .window { background: #fafafa; box-shadow: 0 8px 24px rgb(0 0 0 / 0.18); }
+.screen .bar { position: absolute; left: 0; right: 0; height: 32px; background: rgb(0 0 0 / 0.88); }
+.screen .shelf { position: absolute; left: 0; right: 0; height: 48px; background: rgb(32 33 36 / 0.82); }
+.screen.bright .shelf { background: rgb(232 234 237 / 0.86); }
+.screen .shelf i, .screen .bar i { position: absolute; top: 50%; width: 28px; height: 28px; margin-top: -14px; border-radius: 50%; background: #5f6368; opacity: 0.7; }
+.screen .bar i { width: 18px; height: 18px; margin-top: -9px; background: #e3e3e3; opacity: 0.55; }
+.ripple { position: absolute; left: 0; top: 0; opacity: 0; pointer-events: none; will-change: transform, opacity; }
+.frames { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.frames .screen { height: 120px; border-radius: 8px; }
+.frames figure { margin: 0; display: grid; gap: 3px; }
+.frames figcaption { font: 11px var(--mono); color: var(--muted); text-align: center; }
+.note { margin-top: 24px; color: var(--muted); font-size: 13px; max-width: 90ch; }
+.note b { color: var(--fg); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Hot corner ripple in the Andromeda theme</h1>
+  <p class="lede">Spec 26 Rev 6 fixes the shape of GNOME's white ripple at every corner. Options <b>B</b> to <b>E</b> restyle it
+  with Andromeda's <b>wallpaper accent</b>, the same <code>-st-accent-color</code> that the notification count badge and primary buttons use.
+  Each mock is a real-size corner of the 1536×960 logical screen (the laptop at 1.667). The animations loop. Under each one, frames are
+  frozen at 120, 300, 550 and 900 ms.</p>
+  <div class="controls">
+    <div class="ctl"><span>Corner</span><div class="seg" id="corner">
+      <button data-v="top-left">Top left</button><button data-v="top-right">Top right</button>
+      <button data-v="bottom-left">Bottom left</button><button data-v="bottom-right" aria-pressed="true">Bottom right</button></div></div>
+    <div class="ctl"><span>Theme</span><div class="seg" id="theme">
+      <button data-v="dark" aria-pressed="true">Dark</button><button data-v="light">Light</button></div></div>
+    <div class="ctl"><span>Wallpaper accent</span><div class="seg" id="accent">
+      <button data-v="blue" aria-pressed="true">Blue</button><button data-v="teal">Teal</button><button data-v="rose">Rose</button></div></div>
+    <div class="ctl"><span>Behind</span><div class="seg" id="behind">
+      <button data-v="dark" aria-pressed="true">Dark wallpaper</button><button data-v="bright">Bright wallpaper</button></div></div>
+    <button class="btn" id="replay">Replay</button>
+  </div>
+  <div class="grid" id="grid"></div>
+  <p class="note"><b>Can St draw it?</b> A, B and C reuse stock <code>Ripples</code> and change only CSS. Each ripple is a 52 px actor, so the
+  small 2 px shadow costs nothing. D and E need a radial gradient (St's <code>background-gradient-direction: radial</code>) on a circle
+  centered on the corner, so they need a small Ripples variant with the pivot at 0.5, 0.5 and their own ease. That is still a few lines with no
+  per-frame work. The accent comes from dynamic color and follows the wallpaper. In dark style it is tone 80 (default #a8c7fa), in light
+  style tone 40 (default #0b57d0).</p>
+</div>
+<script>
+// Andromeda accent tones: dark style uses tone 80, light style tone 40 (stylesheet.css QS colors; teal/rose stand in for other wallpapers).
+const ACCENTS = {
+  blue: {dark: '#a8c7fa', light: '#0b57d0'},
+  teal: {dark: '#80d5d0', light: '#006a67'},
+  rose: {dark: '#ffb0c9', light: '#9c4060'},
+};
+const state = {corner: 'bottom-right', theme: 'dark', accent: 'blue', behind: 'dark'};
+const rgba = (hex, a) => {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${n >> 16}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
+};
+// Stock Ripples timing (ripples.js): [delay, duration, startScale, startOpacity, finalScale].
+const STOCK = [[0, 830, 0.25, 1.0, 1.5], [50, 1000, 0.0, 0.7, 1.25], [350, 1000, 0.0, 0.3, 1]];
+const EASE_OUT_QUAD = 'cubic-bezier(0.25, 0.46, 0.45, 0.94)';
+const EASE_IN_QUAD = 'cubic-bezier(0.55, 0.085, 0.68, 0.53)';
+const EMPHASIZED_DECEL = 'cubic-bezier(0.05, 0.7, 0.1, 1)';
+
+// Each option: how one ripple element looks (quarter = stock quarter disc, circle = centered on the corner), plus its motion.
+const OPTIONS = [
+  {id: 'A', name: 'Stock look', tag: 'Rev 6 fix', shape: 'quarter', size: 52, motion: STOCK,
+   desc: 'GNOME\'s white quarter disc with each corner rounded the right way. Fades into bright wallpapers.',
+   style: () => ({background: 'rgba(255,255,255,0.2)', boxShadow: '0 0 2px 2px rgba(255,255,255,0.2)'}),
+   css: 'background-color: rgba(255, 255, 255, 0.2);\nbox-shadow: 0 0 2px 2px rgba(255, 255, 255, 0.2);'},
+  {id: 'B', name: 'Accent disc', tag: 'CSS only', shape: 'quarter', size: 52, motion: STOCK,
+   desc: 'Same shape and stock motion, filled with the wallpaper accent. A 1 px accent rim replaces the white glow.',
+   style: a => ({background: rgba(a, 0.32), boxShadow: `0 0 0 1px ${rgba(a, 0.55)}`}),
+   css: 'background-color: st-transparentize(-st-accent-color, 0.68);\nborder: 1px solid st-transparentize(-st-accent-color, 0.45);'},
+  {id: 'C', name: 'Accent rings', tag: 'CSS only', shape: 'quarter-ring', size: 52, motion: STOCK,
+   desc: 'Outline only: three accent arcs ride out from the corner. Lightest touch, readable on any wallpaper.',
+   style: a => ({background: 'transparent', boxShadow: `inset 0 0 0 2px ${rgba(a, 0.9)}`}),
+   css: 'background-color: transparent;\nborder: 2px solid -st-accent-color;  /* outer edges only */'},
+  {id: 'D', name: 'Material bloom', tag: 'small Ripples variant', shape: 'circle', size: 168,
+   motion: [[0, 650, 0.15, 1.0, 1.0, EMPHASIZED_DECEL]],
+   desc: 'One soft accent bloom that grows from the corner with Material\'s emphasized ease and fades, like an Android touch ripple.',
+   style: a => ({background: `radial-gradient(circle closest-side, ${rgba(a, 0.5)} 0%, ${rgba(a, 0.32)} 55%, ${rgba(a, 0)} 100%)`}),
+   css: 'border-radius: 84px;\nbackground-gradient-direction: radial;\nbackground-gradient-start: st-transparentize(-st-accent-color, 0.5);\nbackground-gradient-end: transparent;'},
+  {id: 'E', name: 'Bloom with a ring', tag: 'small Ripples variant', shape: 'circle', size: 168,
+   motion: [[0, 650, 0.15, 1.0, 1.0, EMPHASIZED_DECEL], [60, 760, 0.2, 0.9, 1.15, EMPHASIZED_DECEL, 'ring']],
+   desc: 'D plus one accent ring that leads the bloom out. A clearer "you hit the corner" beat without stock\'s three pulses.',
+   style: (a, layer) => layer === 'ring'
+     ? {background: 'transparent', boxShadow: `inset 0 0 0 2px ${rgba(a, 0.85)}`}
+     : {background: `radial-gradient(circle closest-side, ${rgba(a, 0.45)} 0%, ${rgba(a, 0.28)} 55%, ${rgba(a, 0)} 100%)`},
+   css: 'D, plus a second circle actor:\nborder: 2px solid -st-accent-color;'},
+];
+
+function cornerFlags() {
+  return {right: state.corner.endsWith('right'), bottom: state.corner.startsWith('bottom')};
+}
+
+// Builds the mock screen chrome around the chosen corner: top bar for top corners, taskbar for bottom ones.
+function buildScreen(screen) {
+  const {right, bottom} = cornerFlags();
+  screen.className = `screen ${state.behind}`;
+  screen.innerHTML = '';
+  const win = document.createElement('div');
+  win.className = 'window';
+  win.style[right ? 'left' : 'right'] = '-6%';
+  win.style[bottom ? 'top' : 'bottom'] = '-10%';
+  screen.append(win);
+  if (bottom) {
+    const shelf = document.createElement('div');
+    shelf.className = 'shelf';
+    shelf.style.bottom = '0';
+    for (const k of [1, 2, 3]) {
+      const i = document.createElement('i');
+      i.style[right ? 'right' : 'left'] = `${12 + (k - 1) * 40}px`;
+      shelf.append(i);
+    }
+    screen.append(shelf);
+  } else {
+    const bar = document.createElement('div');
+    bar.className = 'bar';
+    bar.style.top = '0';
+    for (const k of [1, 2]) {
+      const i = document.createElement('i');
+      i.style[right ? 'right' : 'left'] = `${10 + (k - 1) * 26}px`;
+      bar.append(i);
+    }
+    screen.append(bar);
+  }
+}
+
+// One ripple element per motion row, placed and pivoted like stock Ripples (or centered for circles).
+function buildRipples(screen, option) {
+  const {right, bottom} = cornerFlags();
+  const W = screen.clientWidth, H = screen.clientHeight;
+  const x = right ? W : 0, y = bottom ? H : 0;
+  const accent = ACCENTS[state.accent]?.[state.theme] ?? state.accent;  // ?accent=%23rrggbb matches a live shot
+  return option.motion.map(([delay, duration, s0, o0, s1, ease = EASE_OUT_QUAD, layer]) => {
+    const el = document.createElement('div');
+    el.className = 'ripple';
+    const size = option.size;
+    el.style.width = el.style.height = `${size}px`;
+    Object.assign(el.style, option.style(accent, layer));
+    let px, py;
+    if (option.shape === 'circle') {
+      el.style.borderRadius = '50%';
+      px = py = 0.5;
+    } else {
+      // Round only the corner facing away from the screen corner (Rev 6).
+      const r = `${size}px`;
+      el.style.borderRadius = bottom ? (right ? `${r} 0 0 0` : `0 ${r} 0 0`) : (right ? `0 0 0 ${r}` : `0 0 ${r} 0`);
+      px = right ? 1 : 0;
+      py = bottom ? 1 : 0;
+      if (option.shape === 'quarter-ring') {
+        // Only the curved side and nothing on the screen edges: mask the straight edges with a radial ring.
+        const cx = right ? '100%' : '0%', cy = bottom ? '100%' : '0%';
+        el.style.boxShadow = 'none';
+        el.style.borderRadius = '0';
+        el.style.background = `radial-gradient(circle ${size}px at ${cx} ${cy}, transparent ${size - 2.5}px, ${rgba(accent, 0.9)} ${size - 2}px, ${rgba(accent, 0.9)} ${size}px, transparent ${size + 0.5}px)`;
+      }
+    }
+    el.style.left = `${x - px * size}px`;
+    el.style.top = `${y - py * size}px`;
+    el.style.transformOrigin = `${px * 100}% ${py * 100}%`;
+    screen.append(el);
+    const fade = el.animate([{opacity: Math.sqrt(o0)}, {opacity: 0}],
+      {delay, duration, easing: option.shape === 'circle' ? 'cubic-bezier(0.4, 0, 1, 1)' : EASE_IN_QUAD, fill: 'both'});
+    const grow = el.animate([{transform: `scale(${s0})`}, {transform: `scale(${s1})`}],
+      {delay, duration, easing: ease, fill: 'both'});
+    return [fade, grow];
+  }).flat();
+}
+
+const live = [];
+function render() {
+  const grid = document.getElementById('grid');
+  grid.innerHTML = '';
+  live.length = 0;
+  for (const option of OPTIONS) {
+    const card = document.createElement('section');
+    card.className = 'card';
+    card.innerHTML = `<h2>${option.id}. ${option.name}<span class="tag">${option.tag}</span></h2><p>${option.desc}</p>`;
+    const screen = document.createElement('div');
+    card.append(screen);
+    const frames = document.createElement('div');
+    frames.className = 'frames';
+    card.append(frames);
+    const css = document.createElement('div');
+    css.className = 'st';
+    css.textContent = option.css;
+    card.append(css);
+    grid.append(card);
+    buildScreen(screen);
+    live.push({screen, option});
+    for (const t of [120, 300, 550, 900]) {
+      const fig = document.createElement('figure');
+      const s = document.createElement('div');
+      fig.append(s);
+      fig.insertAdjacentHTML('beforeend', `<figcaption>${t} ms</figcaption>`);
+      frames.append(fig);
+      buildScreen(s);
+      for (const anim of buildRipples(s, option)) {
+        anim.pause();
+        anim.currentTime = t;
+      }
+    }
+  }
+  play();
+}
+
+function play() {
+  for (const {screen, option} of live) {
+    screen.querySelectorAll('.ripple').forEach(r => r.remove());
+    buildRipples(screen, option);
+  }
+}
+
+for (const id of ['corner', 'theme', 'accent', 'behind']) {
+  document.getElementById(id).addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    state[id] = b.dataset.v;
+    for (const other of b.parentElement.children) other.setAttribute('aria-pressed', other === b ? 'true' : 'false');
+    render();
+  });
+}
+document.getElementById('replay').addEventListener('click', play);
+const params = new URLSearchParams(location.search);
+for (const key of Object.keys(state)) if (params.has(key)) {
+  state[key] = params.get(key);
+  document.querySelectorAll(`#${key} button`).forEach(b => b.setAttribute('aria-pressed', b.dataset.v === state[key] ? 'true' : 'false'));
+}
+render();
+if (!params.has('still')) setInterval(play, 2200);
+</script>
+</body>
+</html>

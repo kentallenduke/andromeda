@@ -910,6 +910,30 @@ tray geometry; probe shots of the desktop menu (New + Home settings open), windo
 taskbar Shortcuts and a tray submenu, light and dark, at scale 1, 1.667 and 2, with Large Text
 and with `PROBE_LANG` RTL. No new CRITICALs; expand/collapse keeps its motion.
 
+## Rev 18 — New tray rows start at the tray edge; template icons match (user, 2026-12-07)
+
+User (screenshot of New open at 1.667): "there's too much of a gap" and "the icons are not a
+consistent weight".
+
+- **Gap.** The New tray's scroll view took its natural width (165 dp) and the tray `St.Bin`
+  centered it in 280 dp, so every row started 57 dp in. The scroll view fills the tray's width:
+  a row's icon sits 4 dp tray padding + 12 dp row padding from the tray's start edge, as in
+  Home settings. RTL mirrors. Rows still wrap long labels inside the tray width.
+- **Weight.** Template rows (~/Templates) used the content type's theme icon (Adwaita, ~2/16
+  stroke), heavier than the Material weight-400 icons (60/960 stroke) on every other row. Template
+  rows use Andromeda's own Material Symbols Rounded weight-400 icons, chosen from the template's
+  content type:
+  - empty file (`application/x-zerosize`) or unknown type: `andromeda-template-blank-symbolic` (`draft`)
+  - spreadsheet (`*spreadsheet*`, `*excel*`, `text/csv`): `andromeda-template-spreadsheet-symbolic` (`table_chart`)
+  - presentation (`*presentation*`, `*powerpoint*`): `andromeda-template-presentation-symbolic` (`slideshow`)
+  - `image/*`: `andromeda-template-image-symbolic` (`image`)
+  - any other `text/*` or word-processing document (`*wordprocessing*`, `*opendocument.text*`,
+    `application/msword`, `application/rtf`, `application/pdf`): `andromeda-template-text-symbolic` (`description`)
+- Main-row icons (New, Paste, Browse widgets …) are unchanged.
+
+Checks: desktop-test covers the content-type mapping; the desktopMenu probe checks the first New
+row's icon sits 16 dp ±1 from the tray start (both directions) at scale 1, 1.667 and 2.
+
 ## Rev — keep the closed menu idle (2026-12-07)
 
 Closed-menu warm-up painted one clone per stage frame and queued a BoxPointer relayout as

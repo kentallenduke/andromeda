@@ -1819,6 +1819,63 @@ async function testWindowFillets() {
     const barCorners = member => [...bar.fillets.keys()]
         .filter(key => key.startsWith(`${member.get_id()}:`)).map(key => key.split(':')[1]);
 
+    const listWindows = display.list_all_windows, sortWindows = display.sort_windows_by_stacking;
+    let stackQueries = 0;
+    display.list_all_windows = () => { stackQueries++; return listWindows(); };
+    display.sort_windows_by_stacking = candidates => { stackQueries++; return sortWindows(candidates); };
+    flush();
+    const emptyBar = bar.fillets;
+    window.move_resize_frame(true, -780, 410, 620, 470);
+    flush();
+    assert.equal(stackQueries, 0, 'floating geometry needs no window stack query');
+    assert.equal(bar.fillets, emptyBar, 'floating geometry leaves the shelf idle');
+
+    const floating = window.get_frame_rect();
+    const quarter = tileRect(area, 'bottom-left');
+    window.move_resize_frame(true, quarter.x, quarter.y, quarter.width - 1, quarter.height);
+    flush();
+    assert.equal(feature._windows.get(window).tile, null, 'the quarter is recognized by geometry alone');
+    assert(stackQueries > 0, 'a geometric tile uses the window stack');
+    assert.deepEqual(barCorners(window), ['bottom-left']);
+
+    const cover = new Window();
+    windows.push(cover);
+    group.add_child(cover.actor);
+    display.emit('window-created', cover);
+    cover.move_resize_frame(true, area.x, edgeY - 60, 100, 80);
+    flush();
+    assert.deepEqual(barCorners(window), [], 'a floating window above the tile blocks its fillet');
+    cover.move_resize_frame(true, -780, 410, 620, 470);
+    flush();
+    assert.deepEqual(barCorners(window), ['bottom-left'], 'moving a blocker restores the fillet');
+    cover.emit('unmanaged');
+    windows.pop();
+    cover.actor.destroy();
+
+    stackQueries = 0;
+    window.move_resize_frame(true, floating.x, floating.y, floating.width, floating.height);
+    flush();
+    assert.deepEqual(barCorners(window), [], 'leaving the last tile clears the shelf');
+    const cleared = bar.fillets;
+    assert(cleared !== emptyBar, 'the shelf receives a fresh clear');
+    window.emit('position-changed');
+    flush();
+    assert.equal(stackQueries, 0, 'clearing and subsequent floating geometry skip the stack');
+    assert.equal(bar.fillets, cleared, 'the shelf is cleared only once');
+    display.list_all_windows = listWindows;
+    display.sort_windows_by_stacking = sortWindows;
+
+    const state = feature._windows.get(window);
+    const preview = tileRect(area, 'left', {gap: feature.dividerGap});
+    state.previewTile = {rect: preview, side: 'left'};
+    window.move_resize_frame(true, preview.x, preview.y, preview.width, preview.height);
+    flush();
+    assert.deepEqual(barCorners(window), ['bottom-left'], 'a handoff alone can contribute a fillet');
+    state.previewTile = null;
+    window.move_resize_frame(true, floating.x, floating.y, floating.width, floating.height);
+    flush();
+    assert.deepEqual(barCorners(window), [], 'ending the handoff clears its fillet');
+
     const half = {window, monitor: 0, workspace: activeWorkspace,
         targetFrame: tileRect(area, 'left', {gap: feature.dividerGap})};
     const features = feature._extension._features;

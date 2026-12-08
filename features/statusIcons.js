@@ -957,13 +957,16 @@ export class StatusIconsFeature {
             return;
         this._networkStockNext = qs._darkMode;
         this._watchActors(this._networkStockNext);
-        this._placeNetworkBefore(qs._unsafeMode);
-        this._queueGaps();
-    }
-
-    _placeNetworkBefore(sibling) {
-        this._indicators.set_child_below_sibling(this._network, sibling);
+        row.set_child_below_sibling(this._network, qs._unsafeMode);
+        const bluetooth = qs._bluetooth;
+        if (bluetooth && bluetooth.get_parent() === row) {
+            this._bluetooth = bluetooth;
+            this._bluetoothStockNext = qs._rfkill;
+            this._watchActors(bluetooth, this._bluetoothStockNext);
+            row.set_child_below_sibling(bluetooth, this._network);
+        }
         notifyStatusOrderChanged(this._indicators);
+        this._queueGaps();
     }
 
     _syncNetwork() {
@@ -1151,10 +1154,6 @@ export class StatusIconsFeature {
         if (!network)
             return;
         if (this._alive(network)) {
-            const stockNext = this._networkStockNext;
-            if (this._alive(stockNext) && this._alive(this._indicators) &&
-                network.get_parent() === this._indicators && stockNext.get_parent() === this._indicators)
-                this._placeNetworkBefore(stockNext);
             delete network._updateIcon;
             if (this._alive(network._wirelessToggle))
                 network._wirelessToggle.disconnectObject(this);
@@ -1164,9 +1163,28 @@ export class StatusIconsFeature {
             this._alive(network._primaryIndicator) && network._client)
             network._updateIcon();
         this._network = null;
-        this._networkStockNext = null;
         this._client = null;
         this._offlineIcon = null;
+    }
+
+    _restoreOrder() {
+        const row = this._indicators;
+        if (this._alive(row)) {
+            let moved = false;
+            for (const [actor, sibling] of [[this._network, this._networkStockNext],
+                [this._bluetooth, this._bluetoothStockNext]]) {
+                if (this._alive(actor) && this._alive(sibling) &&
+                    actor.get_parent() === row && sibling.get_parent() === row) {
+                    row.set_child_below_sibling(actor, sibling);
+                    moved = true;
+                }
+            }
+            if (moved)
+                notifyStatusOrderChanged(row);
+        }
+        this._networkStockNext = null;
+        this._bluetooth = null;
+        this._bluetoothStockNext = null;
     }
 
     _restore() {
@@ -1175,9 +1193,14 @@ export class StatusIconsFeature {
         const {actor, parent, index, following} = this._hidden;
         if (this._alive(actor) && this._alive(parent) && !actor.get_parent()) {
             const children = parent.get_children();
-            // The network may have moved here while the volume indicator was hidden.
-            const next = this._networkStockNext && children.includes(this._network)
-                ? this._network : following.find(child => this._alive(child) && child.get_parent() === parent);
+            // These groups may have moved here while the volume indicator was hidden.
+            let next;
+            if (children.includes(this._bluetooth))
+                next = this._bluetooth;
+            else if (this._networkStockNext && children.includes(this._network))
+                next = this._network;
+            else
+                next = following.find(child => this._alive(child) && child.get_parent() === parent);
             parent.insert_child_at_index(actor, next ? children.indexOf(next) : Math.min(index, children.length));
         }
         this._hidden = null;
@@ -1209,6 +1232,7 @@ export class StatusIconsFeature {
         this._unpatchVolume();
         if (this._alive(this._indicators))
             this._indicators.remove_style_class_name('andromeda-status-indicators');
+        this._restoreOrder();
         this._unpatchNetwork();
         this._indicators = null;
         this._unpatchBluetooth();

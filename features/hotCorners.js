@@ -4,7 +4,8 @@ import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as SystemActions from 'resource:///org/gnome/shell/misc/systemActions.js';
 import {PressureBarrier} from 'resource:///org/gnome/shell/ui/layout.js';
-import {Ripples} from 'resource:///org/gnome/shell/ui/ripples.js';
+
+import {CornerRipple} from '../lib/cornerRipple.js';
 
 const CORNERS = [
     ['bottom-left', false, true],
@@ -92,7 +93,7 @@ export class HotCornersFeature {
                 const cy = Math.round(monitor.y + (bottom ? monitor.height : 0));
                 const pressureBarrier = new PressureBarrier(100, 1000,
                     Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW | Shell.ActionMode.POPUP);
-                const ripples = new Ripples(right ? 1 : 0, bottom ? 1 : 0, 'ripple-box');
+                const ripples = new CornerRipple(monitor);
                 ripples.addTo(Main.layoutManager.uiGroup);
                 const corner = {name, monitor, action, x: cx, y: cy, pressureBarrier, ripples,
                     barriers: []};
@@ -187,8 +188,10 @@ export class HotCornersFeature {
             const actions = SystemActions.getDefault();
             if (!actions.canLockScreen)
                 return;
+            // Locking can disable the feature and destroy the ripple synchronously.
+            corner.ripples.playAnimation(corner.x, corner.y);
             actions.activateLockScreen();
-            break;
+            return;
         }
         case 'peek-desktop':
             this._togglePeek();

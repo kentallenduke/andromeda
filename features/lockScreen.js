@@ -609,7 +609,11 @@ class LockScreen {
                 layout_manager: new NotificationTitleLayout(), x_expand: true}));
             const title = new St.Label({style_class: 'message-title',
                 text: clean(notification ? notification.title : source.title)});
-            title.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+            if (child) {
+                title.clutter_text.line_wrap = true;
+                title.clutter_text.line_wrap_mode = Pango.WrapMode.WORD_CHAR;
+            }
+            title.clutter_text.ellipsize = child ? Pango.EllipsizeMode.NONE : Pango.EllipsizeMode.END;
             line.add_child(title);
             if (notification) {
                 const meta = new St.Label({style_class: 'andromeda-notification-meta',

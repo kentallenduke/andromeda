@@ -14,6 +14,7 @@ import {subtractBar, taskbarEdge, barRestingRect} from '../lib/taskbarGeometry.j
 import {NOTE_COLORS} from '../lib/noteColors.js';
 import {BALL_COLORS, BALL_SIZES, ballColor, ballSize} from '../lib/widgets/ballConfig.js';
 import {pushRecentWallpaper, readRecentWallpapers, wallpaperEntries, wallpaperVariant} from '../lib/desktopWallpapers.js';
+import {templateIconName} from '../lib/templateIcon.js';
 import Cairo from 'cairo';
 import Gio from 'gi://Gio';
 import GioUnix from 'gi://GioUnix';
@@ -5700,12 +5701,24 @@ try {
         feature.disable();
     }
     const menuSource = new TextDecoder().decode(root.get_child('features').get_child('desktopMenu.js').load_contents(null)[1]);
-    const templateHelpers = new Function('Gio', 'GLib', 'enumerate', 'io',
+    const loadTemplateHelpers = new Function('Gio', 'GLib', 'enumerate', 'io', 'templateIconName',
         menuSource.slice(menuSource.indexOf('function templateLabel('), menuSource.indexOf('export class DesktopMenuFeature')) +
-        '\nreturn {templateLabel, readTemplates};')(Gio, GLib, enumerate, io);
+        '\nreturn {templateLabel, readTemplates};');
+    const templateHelpers = loadTemplateHelpers(Gio, GLib, enumerate, io, templateIconName);
     for (const [name, label] of [['Untitled Document.odt', 'Untitled Document'], ['archive.tar.gz', 'archive.tar'],
         ['README', 'README'], ['.profile', '.profile'], ['trailing.', 'trailing']])
         assert(templateHelpers.templateLabel(name) === label, `template label strips only the last extension: ${name}`);
+    for (const [contentType, icon] of [
+        ['application/x-zerosize', 'blank'], ['application/octet-stream', 'blank'], ['', 'blank'],
+        ['text/plain', 'text'], ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'text'],
+        ['application/vnd.oasis.opendocument.text', 'text'], ['application/msword', 'text'],
+        ['application/rtf', 'text'], ['application/pdf', 'text'],
+        ['application/vnd.oasis.opendocument.spreadsheet', 'spreadsheet'], ['application/vnd.ms-excel', 'spreadsheet'],
+        ['text/csv', 'spreadsheet'], ['application/vnd.openxmlformats-officedocument.presentationml.presentation', 'presentation'],
+        ['application/vnd.ms-powerpoint', 'presentation'], ['image/png', 'image'],
+    ])
+        assert(templateIconName(contentType) === `andromeda-template-${icon}-symbolic`,
+            `template content type ${contentType || '(missing)'} uses the ${icon} icon`);
     const templatesDirectory = targets.get_child('templates');
     const mkdir = file => io(file, 'make_directory_async', 'make_directory_finish', GLib.PRIORITY_DEFAULT, null);
     await mkdir(templatesDirectory);
@@ -5730,39 +5743,27 @@ try {
     assert(templateEntries.map(entry => entry.label).join('|') ===
         ['Empty', 'Folder/Letter', 'Folder/Nested/Deep.tar', 'Linked', 'README', 'Untitled Document'].sort((a, b) => a.localeCompare(b)).join('|'),
     'templates flatten two folder levels, follow file symlinks, skip hidden/backup/broken entries and sort labels');
-    assert(templateEntries.every(entry => entry.file instanceof Gio.File && entry.icon instanceof Gio.Icon &&
-        (entry.icon.get_names?.()[0] ?? entry.icon.to_string()).endsWith('-symbolic')),
-        'template entries keep their source file and use the symbolic MIME icon, like the rest of the menu');
+    assert(templateEntries.every(entry => entry.file instanceof Gio.File && /^andromeda-template-\w+-symbolic$/u.test(entry.icon)),
+        'template entries keep their source file and use bundled symbolic icon names');
     const emptyInfo = await io(emptyTemplate, 'query_info_async', 'query_info_finish', 'standard::content-type',
         Gio.FileQueryInfoFlags.NONE, GLib.PRIORITY_DEFAULT, null);
     const emptyEntry = templateEntries.find(entry => entry.file.equal(emptyTemplate));
     assert(emptyInfo.get_content_type() === 'application/x-zerosize' && emptyEntry.label === 'Empty' &&
-        emptyEntry.icon.to_string() === 'text-x-generic-symbolic',
-    'a zero-byte extensionless template keeps its label and uses a symbolic text icon instead of a binary icon');
-    const iconlessInfo = {get_name: () => 'No icon.txt', get_display_name: () => 'No icon.txt',
-        get_file_type: () => Gio.FileType.REGULAR, get_is_hidden: () => false,
-        get_content_type: () => 'text/plain', get_symbolic_icon: () => null};
-    const iconlessReader = new Function('Gio', 'GLib', 'enumerate', 'io',
-        menuSource.slice(menuSource.indexOf('function templateLabel('), menuSource.indexOf('export class DesktopMenuFeature')) +
-        '\nreturn readTemplates;')(Gio, GLib, async () => [iconlessInfo], io);
-    const [iconlessEntry] = await iconlessReader(templatesDirectory, null);
-    assert(iconlessEntry.label === 'No icon' && iconlessEntry.icon.to_string() === 'text-x-generic-symbolic',
-        'readTemplates supplies a symbolic generic text icon when the MIME icon is null');
+        emptyEntry.icon === 'andromeda-template-blank-symbolic',
+    'a zero-byte extensionless template keeps its label and uses the blank icon');
+    assert(templateEntries.find(entry => entry.label === 'Folder/Letter').icon === 'andromeda-template-text-symbolic',
+        'readTemplates uses the text icon for a plain text file');
     assert(!(await templateHelpers.readTemplates(templatesDirectory.get_child('missing'), null)).length,
         'a missing Templates directory yields an empty list');
     const hiddenInfo = new Gio.FileInfo();
     hiddenInfo.set_name('hidden-by-attribute.txt');
     hiddenInfo.set_is_hidden(true);
     hiddenInfo.set_file_type(Gio.FileType.REGULAR);
-    const hiddenReader = new Function('Gio', 'GLib', 'enumerate', 'io',
-        menuSource.slice(menuSource.indexOf('function templateLabel('), menuSource.indexOf('export class DesktopMenuFeature')) +
-        '\nreturn readTemplates;')(Gio, GLib, async () => [hiddenInfo], io);
+    const {readTemplates: hiddenReader} = loadTemplateHelpers(Gio, GLib, async () => [hiddenInfo], io, templateIconName);
     assert(!(await hiddenReader(templatesDirectory, null)).length, 'standard::is-hidden also excludes a template');
-    const unreadableReader = new Function('Gio', 'GLib', 'enumerate', 'io',
-        menuSource.slice(menuSource.indexOf('function templateLabel('), menuSource.indexOf('export class DesktopMenuFeature')) +
-        '\nreturn readTemplates;')(Gio, GLib, async () => {
+    const {readTemplates: unreadableReader} = loadTemplateHelpers(Gio, GLib, async () => {
         throw new GLib.Error(Gio.io_error_quark(), Gio.IOErrorEnum.PERMISSION_DENIED, 'unreadable');
-    }, io);
+    }, io, templateIconName);
     assert(!(await unreadableReader(templatesDirectory, null)).length, 'unreadable templates give an empty list');
     for (let i = 24; i >= 0; i--)
         await write(templatesDirectory.get_child(`Cap ${String(i).padStart(2, '0')}.txt`));
@@ -6597,14 +6598,16 @@ try {
     const fixedRows = shaped.templates.items.slice(0, 3);
     assert(shaped.newRow.visible && shaped.newRow.sensitive && shaped.templates.items.length === 23 &&
         !shaped.templates.actor.visible, 'New is ready and initially collapsed with fixed actions followed by templates');
-    const mimeIcon = templateRows()[0].get_first_child().child;
-    assert(mimeIcon.gicon instanceof Gio.Icon && mimeIcon.icon_size === 20 &&
+    const templateIcon = templateRows()[0].get_first_child().child;
+    assert(templateIcon.gicon instanceof Gio.FileIcon && templateIcon.icon_size === 20 &&
+        templateIcon.gicon.get_file().get_basename() === `${cappedTemplates[0].icon}.svg` &&
         templateRows()[0].get_first_child().style_class === 'andromeda-desktop-rev2-icon',
-    'template rows use 20 px MIME icons in the ordinary icon bin');
+    'template rows use 20 px bundled icons in the ordinary icon bin');
     const templateSection = shaped.templates, templateScroll = templateSection.scroll;
     const templateTray = templateSection.actor.get_first_child();
     assert(templateScroll instanceof menuSt.ScrollView && templateTray.child === templateScroll &&
-        templateScroll.child === templateSection.box && templateScroll.reactive && templateScroll.overlay_scrollbars &&
+        templateScroll.x_expand && templateScroll.child === templateSection.box && templateScroll.reactive &&
+        templateScroll.overlay_scrollbars &&
         templateScroll.hscrollbar_policy === menuSt.PolicyType.NEVER &&
         templateScroll.vscrollbar_policy === menuSt.PolicyType.AUTOMATIC && templateSection.box.layout_manager instanceof TrayRowsLayout &&
         templateTray.has_style_class_name('andromeda-menu-tray') && templateSection.items.every(item => item.parent === templateSection.box),
@@ -6616,6 +6619,9 @@ try {
         'andromeda-folder-new-symbolic.svg,andromeda-file-shortcut-symbolic.svg,andromeda-folder-shortcut-symbolic.svg' &&
         templateSection.items.every(row => iconMenu._hasIcon(row) && row.has_style_class_name('andromeda-desktop-tray-row')),
     'every New row has an icon and uses the tray row geometry');
+    assert(templateSection.items.every(({label}) => label.x_expand && label.line_wrap &&
+        label.line_wrap_mode === Pango.WrapMode.WORD_CHAR && label.ellipsize === Pango.EllipsizeMode.NONE),
+    'all New row labels wrap inside the tray');
     shaped.newRow.grab_key_focus();
     assert(pressExpand(shaped.newRow, menuClutter.KEY_Right) === menuClutter.EVENT_STOP &&
         templateSection.expanded && shell.stage.get_key_focus() === fixedRows[0] &&
@@ -6643,7 +6649,7 @@ try {
     assert(templateSection.expanded && templateSection.expandTimeline === unchangedTimeline && unchangedTimeline.running &&
         templateSection.toggleHeight === unchangedHeight && templateSection.toggleHeightVelocity === unchangedVelocity &&
         templateSection.items.every((item, i) => item === unchangedItems[i]),
-    'an unchanged async refresh preserves expansion, row objects and the running spring, comparing file URIs and labels');
+    'an unchanged async refresh preserves expansion, row objects and the running spring, comparing file URIs, labels and icon names');
     templateSection.items.at(-1).grab_key_focus();
     assert(focusScrolls.at(-1).scroll === templateScroll && focusScrolls.at(-1).actor === templateSection.items.at(-1),
         'keyboard focus on the last template asks Shell to scroll that row into view');
@@ -6691,7 +6697,7 @@ try {
         else if (change === 'uri')
             changedEntries[0] = {...changedEntries[0], file: templatesDirectory.get_child('Different.txt')};
         else if (change === 'icon')
-            changedEntries[0] = {...changedEntries[0], icon: new Gio.ThemedIcon({name: 'folder-symbolic'})};
+            changedEntries[0] = {...changedEntries[0], icon: 'andromeda-template-image-symbolic'};
         else
             changedEntries.reverse();
         templateRead = async () => changedEntries;
@@ -6716,8 +6722,9 @@ try {
     assert(shell.stage.get_key_focus() === fixedRows[1] && !fixedRows[1].destroyed,
         'refreshing templates preserves keyboard focus on a fixed New action');
     const emptyRow = templateRows()[0];
-    assert(emptyRow.label.text === 'Empty' && emptyRow.get_first_child().child.gicon.to_string() === 'text-x-generic-symbolic',
-        'the Empty template menu row displays the symbolic generic text icon');
+    assert(emptyRow.label.text === 'Empty' &&
+        emptyRow.get_first_child().child.gicon.get_file().get_basename() === 'andromeda-template-blank-symbolic.svg',
+    'the Empty template menu row displays the bundled blank icon');
     templateRead = templateHelpers.readTemplates;
     await styled._refreshTemplates(shaped);
     menuHost = {_ready: false};
@@ -6758,7 +6765,7 @@ try {
         templateRead = () => new Promise(done => { resolve = done; });
         const request = styled._refreshTemplates(shaped);
         if (end === 'stale') {
-            templateRead = async () => [{...templateEntries[0], icon: null}];
+            templateRead = async () => [{...emptyEntry, icon: 'andromeda-template-image-symbolic'}];
             await styled._refreshTemplates(shaped);
         } else if (end === 'destroy') {
             styled._menus.delete(shaped.menu);
@@ -6773,8 +6780,8 @@ try {
         styled._enabled = true;
         styled._menus.set(shaped.menu, shaped);
     }
-    assert(templateRows()[0].get_first_child().child.gicon.to_string() === 'text-x-generic-symbolic',
-        'a missing MIME icon falls back to text-x-generic-symbolic');
+    assert(templateRows()[0].get_first_child().child.gicon.get_file().get_basename() === 'andromeda-template-image-symbolic.svg',
+        'the newer template icon survives a stale refresh');
     templateRead = templateHelpers.readTemplates;
     // The tray leaves the main group's shape alone and owns its own row corners.
     const templateRow = templateRows()[0];

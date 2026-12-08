@@ -23,6 +23,7 @@ import {TrayRowsLayout} from '../lib/menuTray.js';
 import {trackDesktopMenuFocus} from '../lib/desktopMenuFocus.js';
 import {desktopHost, enumerate, io, watchDesktop} from '../lib/desktopStore.js';
 import {pushRecentWallpaper, readRecentWallpapers, wallpaperEntries, wallpaperVariant} from '../lib/desktopWallpapers.js';
+import {templateIconName} from '../lib/templateIcon.js';
 import {clipboardFiles, desktopMenuItem} from './desktop.js';
 import {animationElapsed, motionTime, scaleStiffness} from '../lib/motion.js';
 
@@ -176,7 +177,7 @@ class DesktopTrayScroll extends St.ScrollView {
     _init(box) {
         // Keep PopupMenuBase's row box and give its scrollbar full-height rows.
         box.layout_manager = new TrayRowsLayout();
-        super._init({child: box, reactive: true, overlay_scrollbars: true,
+        super._init({child: box, x_expand: true, reactive: true, overlay_scrollbars: true,
             hscrollbar_policy: St.PolicyType.NEVER, vscrollbar_policy: St.PolicyType.AUTOMATIC});
     }
 });
@@ -685,7 +686,7 @@ function templateLabel(name) {
 }
 
 async function readTemplates(directory, cancellable) {
-    const attributes = 'standard::name,standard::display-name,standard::type,standard::is-hidden,standard::content-type,standard::symbolic-icon';
+    const attributes = 'standard::name,standard::display-name,standard::type,standard::is-hidden,standard::content-type';
     const walk = async (parent, prefix = '', depth = 0) => {
         const entries = [];
         try {
@@ -705,12 +706,10 @@ async function readTemplates(directory, cancellable) {
                         continue;
                 }
                 const label = info.get_display_name() || name;
-                if (info.get_file_type() === Gio.FileType.REGULAR) {
-                    const icon = info.get_content_type() === 'application/x-zerosize'
-                        ? null : info.get_symbolic_icon();
+                if (info.get_file_type() === Gio.FileType.REGULAR)
                     entries.push({file, label: prefix + templateLabel(label),
-                        icon: icon ?? new Gio.ThemedIcon({name: 'text-x-generic-symbolic'})});
-                } else if (info.get_file_type() === Gio.FileType.DIRECTORY && depth < 2)
+                        icon: templateIconName(info.get_content_type() ?? '')});
+                else if (info.get_file_type() === Gio.FileType.DIRECTORY && depth < 2)
                     entries.push(...await walk(file, `${prefix}${label}/`, depth + 1));
             }
         } catch {
@@ -1255,22 +1254,24 @@ export class DesktopMenuFeature {
     }
 
     _addNewActions(state) {
-        const section = state.templates;
         for (const [label, icon, action] of [['Folder', 'andromeda-folder-new-symbolic', host => host.newFolder()],
             ['Shortcut to file…', 'andromeda-file-shortcut-symbolic', host => host.addShortcut(false)],
-            ['Shortcut to folder…', 'andromeda-folder-shortcut-symbolic', host => host.addShortcut(true)]]) {
-            const item = desktopMenuItem(label, this._icon(icon), () => {
-                state.menu.close();
-                const host = desktopHost();
-                host?.run(() => action(host));
-            });
-            item.add_style_class_name('andromeda-desktop-tray-row');
-            item.label.clutter_text.set({line_wrap: true, line_wrap_mode: Pango.WrapMode.WORD_CHAR,
-                ellipsize: Pango.EllipsizeMode.NONE});
-            item.label.x_expand = true;
-            item.connect('key-focus-in', () => ensureActorVisibleInScrollView(section.scroll, item));
-            section.addMenuItem(item);
-        }
+            ['Shortcut to folder…', 'andromeda-folder-shortcut-symbolic', host => host.addShortcut(true)]])
+            state.templates.addMenuItem(this._newTrayRow(state, label, icon, action));
+    }
+
+    _newTrayRow(state, label, icon, action) {
+        const item = desktopMenuItem(label, this._icon(icon), () => {
+            state.menu.close();
+            const host = desktopHost();
+            host?.run(() => action(host));
+        });
+        item.add_style_class_name('andromeda-desktop-tray-row');
+        item.label.clutter_text.set({line_wrap: true, line_wrap_mode: Pango.WrapMode.WORD_CHAR,
+            ellipsize: Pango.EllipsizeMode.NONE});
+        item.label.x_expand = true;
+        item.connect('key-focus-in', () => ensureActorVisibleInScrollView(state.templates.scroll, item));
+        return item;
     }
 
     _pinMenu(state) {
@@ -1535,8 +1536,8 @@ export class DesktopMenuFeature {
             return;
         const section = state.templates, rows = section._getMenuItems().filter(item => item.templateFile);
         if (entries.length === rows.length && rows.every((item, i) =>
-            item.templateFile?.get_uri() === entries[i].file.get_uri() && item.label.text === entries[i].label &&
-            item.templateIcon === (entries[i].icon?.to_string() ?? null)))
+            item.templateFile.get_uri() === entries[i].file.get_uri() && item.label.text === entries[i].label &&
+            item.templateIcon === entries[i].icon))
             return;
         const focus = global.stage.get_key_focus();
         const refocus = focus && rows.some(item => item.contains(focus));
@@ -1545,18 +1546,9 @@ export class DesktopMenuFeature {
         for (const item of rows)
             item.destroy();
         for (const {file, label, icon} of entries) {
-            const item = desktopMenuItem(label, null, () => {
-                state.menu.close();
-                const host = desktopHost();
-                host?.run(() => host.newFromTemplate(file));
-            });
-            item.insert_child_below(new St.Bin({style_class: 'andromeda-desktop-rev2-icon',
-                child: new St.Icon({gicon: icon ?? new Gio.ThemedIcon({name: 'text-x-generic-symbolic'}),
-                    icon_size: 20})}), item.label);
-            item.add_style_class_name('andromeda-desktop-tray-row');
+            const item = this._newTrayRow(state, label, icon, host => host.newFromTemplate(file));
             item.templateFile = file;
-            item.templateIcon = icon?.to_string() ?? null;
-            item.connect('key-focus-in', () => ensureActorVisibleInScrollView(section.scroll, item));
+            item.templateIcon = icon;
             section.addMenuItem(item);
         }
         if (refocus)

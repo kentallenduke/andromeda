@@ -42,6 +42,10 @@ function matchesTile(frame, tile, tolerance) {
         !!tile.configuredFrame && matches(frame, tile.configuredFrame, tolerance);
 }
 
+function isHalfOrQuarter(side) {
+    return HALVES.includes(side) || QUARTERS.includes(side);
+}
+
 // Monitor edges are where the pointer stops; panels and shelf struts only affect the tile.
 export function cornerAt(monitor, x, y, scale = 1) {
     const dx = x - monitor.x, dy = y - monitor.y;
@@ -93,6 +97,8 @@ export class WindowTilingFeature {
         this._copiedDesks = new Map();
         this._switchHookConnected = false;
         this._fillets = new Map();
+        // The taskbar can outlive this feature across a lock and unlock.
+        this._taskbarFilletsDirty = true;
         this._dividerLater = 0;
         this._bindingModes = null;
         this._overviewVisible = Main.overview.visible;
@@ -905,21 +911,55 @@ export class WindowTilingFeature {
         this._queueDividers();
     }
 
+    _hasTaskbarFilletCandidates() {
+        if (this._drag?.zone || this._stockPreview || this._preview._showing ||
+            this._pendingDrop || this._pendingHalfOverview || this._copiedDesks.size || this._dividers.size)
+            return true;
+        for (const state of this._windows.values()) {
+            if (isHalfOrQuarter(state.tile?.side) || isHalfOrQuarter(state.previewTile?.side) ||
+                state.pendingTile || state.unmaximizingTile)
+                return true;
+        }
+        // getTile() can recognize unsaved halves and quarters by geometry.
+        const halfWidths = new Map();
+        for (const window of this._windows.keys()) {
+            if (window === this._grabWindow)
+                continue;
+            const monitor = window.get_monitor();
+            if (!halfWidths.has(monitor)) {
+                if (!this._monitorExists(monitor))
+                    continue;
+                halfWidths.set(monitor, Main.layoutManager.getWorkAreaForMonitor(monitor).width / 2);
+            }
+            // A one-pixel match tolerance plus half a pixel of odd-width rounding.
+            if (Math.abs(window.get_frame_rect().width - halfWidths.get(monitor)) <= 1.5 &&
+                !this._large(window) && isHalfOrQuarter(this.getTile(window)))
+                return true;
+        }
+        return false;
+    }
+
     _syncTaskbarFillets() {
         const taskbar = this._extension._features?.get('taskbar');
         if (!taskbar)
             return;
+        const desks = this._enabled ? this._desksOverview() : null;
+        const half = desks?._half;
+        const scan = this._enabled && !this._overviewVisible && !this._switchGroups.size &&
+            (half || desks?._snapAction || this._hasTaskbarFilletCandidates());
+        if (!scan && !half && !this._taskbarFilletsDirty)
+            return;
         const workspace = global.workspace_manager.get_active_workspace();
-        const half = this._desksOverview()?._half;
         const scale = this._scale();
         // Extend the cutout into the client to cover the antialiased fringe.
         const radius = Math.round(appWindowRadius(this._settings) * scale) + 2 * scale;
-        const desktop = this._enabled && !this._overviewVisible && !this._switchGroups.size;
-        const stack = desktop ? global.display.sort_windows_by_stacking(global.display.list_all_windows())
+        const stack = scan ? global.display.sort_windows_by_stacking(global.display.list_all_windows())
             .filter(window => {
                 const actor = window.get_compositor_private();
                 return actor?.mapped && actor.opacity > 0 && this._showing(window, workspace);
             }) : [];
+        let synced = false;
+        let drewFillets = false;
         for (const [index, monitor] of Main.layoutManager.monitors.entries()) {
             const bar = taskbar.getBarActor(index);
             if (!bar)
@@ -932,9 +972,9 @@ export class WindowTilingFeature {
                         rects.set(`${window.get_id()}:${rect.corner}`, rect);
                 }
             };
-            if (this._enabled && !monitor.inFullscreen && half?.monitor === index && half.workspace === workspace) {
+            if (!monitor.inFullscreen && half?.monitor === index && half.workspace === workspace) {
                 add(half.window, half.targetFrame ?? half.window.get_frame_rect());
-            } else if (desktop && !monitor.inFullscreen) {
+            } else if (scan && !monitor.inFullscreen) {
                 const divider = this._dividers.get(index);
                 const above = [];
                 for (let i = stack.length - 1; i >= 0; i--) {
@@ -949,14 +989,18 @@ export class WindowTilingFeature {
                         const side = preview
                             ? (matches(frame, preview.rect, 1) ? preview.side : null)
                             : paired && divider.liveResizing ? state.tile?.side : this.getTile(window);
-                        if (HALVES.includes(side) || QUARTERS.includes(side))
+                        if (isHalfOrQuarter(side))
                             add(window, frame, paired ? side : null, above);
                     }
                     above.push(frame);
                 }
             }
             bar.syncTileFillets(rects, radius);
+            synced = true;
+            drewFillets ||= rects.size > 0;
         }
+        if (synced)
+            this._taskbarFilletsDirty = drewFillets;
     }
 
     _syncDividers() {
@@ -1877,6 +1921,7 @@ export class WindowTilingFeature {
         this._dividerLater = 0;
         this._syncDividers();
         this._syncTaskbarFillets();
+        this._taskbarFilletsDirty = false;
         for (const window of this._fillets.keys())
             this._removeFillets(window);
         this._grabWindow = null;

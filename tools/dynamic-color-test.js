@@ -1160,22 +1160,39 @@ for (const style of ['standard', 'vivid', 'neutral']) {
                 assert(computed(switcher, sheet).padding === '18px 18px 16px',
                     'desk switcher keeps its geometry in either stylesheet order');
                 const arrowInk = [1, 3, 5].map(i => parseInt(ink.text.slice(i, i + 2), 16)).join(', ');
-                for (const [state, alpha] of [['', 0], [' test-hover', 0.08], [' test-hover test-active', 0.12]]) {
-                    const nameButton = computed(actor(`andromeda-desk-label-name-button${state}`, desks), popupStates);
-                    assert(nameButton['background-color'] === (alpha ? `rgba(${arrowInk}, ${alpha})` : 'transparent') &&
-                        nameButton['border-radius'] === '8px', 'editable menu names use a rounded ink layer only during interaction');
-                    for (const control of ['name', 'strip-arrow']) {
-                        const field = computed(actor(`andromeda-desks-${control}${state}`, group), popupStates);
-                        assert(field['background-color'] === (alpha ? layer(tile, ink.text, alpha + (scheme.isDark ? 0.04 : 0)) : tile) &&
-                            field.color === ink.text && field['border-color'] === ink.divider,
-                        `overview ${control} uses tile, neutral ink and the divider in both schemes`);
+                const currentDeskFill = scheme.isDark ? deps.hexFromArgb(scheme.secondaryPalette.tone(35)) : tile;
+                const currentDeskInk = scheme.isDark ? deps.hexFromArgb(scheme.secondaryPalette.tone(90)) : ink.text;
+                for (const [state, alpha] of [['', 0], [' test-hover', 0.08], [' test-focus', 0.08], [' test-hover test-active', 0.12]]) {
+                    const pressed = alpha === 0.12;
+                    const stripArrow = computed(actor(`andromeda-desks-strip-arrow${state}`, group), popupStates);
+                    const arrowLayer = state.includes('hover') ? layer(tile, ink.text, alpha + (scheme.isDark ? 0.04 : 0)) : tile;
+                    const arrowBorder = state.includes('focus') ? deps.hexFromArgb(roles.primary) : ink.divider;
+                    assert(stripArrow['background-color'] === arrowLayer && stripArrow.color === ink.text &&
+                        stripArrow['border-color'] === arrowBorder, 'overview strip arrows retain their tile and state borders');
+                    for (const [buttonClass, currentClass, pillClass, surface, otherFill] of [
+                        ['andromeda-desk-label-name-button', 'andromeda-desk-label-name-current', 'andromeda-desk-label-name-pill',
+                            desks, `rgba(${arrowInk}, ${pressed ? 0.12 : 0.08})`],
+                        ['andromeda-desks-name', 'andromeda-desks-name-active', 'andromeda-desks-name-pill', group,
+                            pressed ? layer(tile, ink.text, 0.12 + (scheme.isDark ? 0.04 : 0)) : tile],
+                    ]) {
+                        const button = actor(buttonClass + state, surface);
+                        const buttonStyle = computed(button, popupStates);
+                        const pill = computed(actor(pillClass, button), popupStates);
+                        assert(buttonStyle['background-color'] === 'transparent' && buttonStyle.color === ink.text &&
+                            pill['background-color'] === otherFill, `${buttonClass} paints the state layer on the pill`);
+                        if (surface === group)
+                            assert(pill['border-color'] === ink.divider, 'overview hover pills use the divider hairline');
+                        const current = actor(`${buttonClass} ${currentClass}${state}`, surface);
+                        const currentPill = computed(actor(pillClass, current), popupStates);
+                        assert(computed(current, popupStates).color === currentDeskInk &&
+                            currentPill['background-color'] === (alpha ? layer(currentDeskFill, currentDeskInk, alpha) : currentDeskFill),
+                        `${currentClass} uses the current desk colors and state layers`);
                     }
                 }
-                for (const classes of ['test-focus', 'andromeda-desks-name-editing']) {
-                    const field = computed(actor(`andromeda-desks-name test-hover ${classes}`, group), popupStates);
-                    assert(field['background-color'] === tile && field['border-color'] === deps.hexFromArgb(roles.primary) &&
-                        field.padding === '0 3px', 'overview focus and editing keep the tile and compensate for the primary border');
-                }
+                const field = computed(actor('andromeda-desks-name andromeda-desks-name-active andromeda-desks-name-editing test-hover',
+                    group), popupStates);
+                assert(field['background-color'] === tile && field['border-color'] === deps.hexFromArgb(roles.primary) &&
+                    field.padding === '0 3px' && field.color === ink.text, 'overview rename keeps the tile and primary border');
                 const entry = computed(actor('andromeda-desk-label-entry test-hover test-focus', desks), popupStates);
                 assert(entry['background-color'] === tile && entry['border-color'] === deps.hexFromArgb(roles.primary),
                     'menu rename uses the overview tile fill and primary border');
@@ -1188,8 +1205,6 @@ for (const style of ['standard', 'vivid', 'neutral']) {
                     assert(computed(actor('andromeda-desk-label-scroll-circle', arrow), popupStates)['background-color'] ===
                         `rgba(${arrowInk}, ${alpha})`, 'scroll arrow state layers use the menu ink in either stylesheet order');
                 }
-                const currentDeskFill = scheme.isDark ? deps.hexFromArgb(scheme.secondaryPalette.tone(35)) : tile;
-                const currentDeskInk = scheme.isDark ? deps.hexFromArgb(scheme.secondaryPalette.tone(90)) : ink.text;
                 for (const surface of [desks, switcher]) {
                     const pill = computed(actor('andromeda-desk-switcher-pill', surface), popupStates);
                     const name = computed(actor('andromeda-desk-switcher-name test-active', surface), popupStates);

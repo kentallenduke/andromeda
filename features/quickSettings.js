@@ -26,7 +26,8 @@ import {audioDeviceName} from '../lib/audioDevice.js';
 import {acquireOutputIcons} from '../lib/audioIcons.js';
 import {wrapTileLabel, restoreTileLabel, tileLabelsBox} from '../lib/labelMarquee.js';
 import {MotionTrace} from '../lib/motionTrace.js';
-import {peripheralAlertLevel, peripheralBatteryText, peripheralChipScrollValue} from '../lib/peripheralBattery.js';
+import {peripheralAlertLevel, peripheralBatteryText, peripheralChipScrollValue,
+    quickSettingsPeripherals} from '../lib/peripheralBattery.js';
 import {resetPopupAnchor} from '../lib/popupAnchor.js';
 import {PullDownMenu} from '../lib/pullDownMenu.js';
 import {cancelQuickSettingsOpen, openQuickSettings} from '../lib/quickSettingsOpen.js';
@@ -1036,7 +1037,7 @@ export class QuickSettingsFeature {
         const scroll = this._peripheralBatteryScroll;
         if (!this._alive(row) || !this._alive(scroll) || this._gridDestroying)
             return;
-        const devices = [...batteryModel.peripherals].sort((a, b) => b.connected - a.connected).slice(0, 4);
+        const devices = quickSettingsPeripherals(batteryModel.peripherals);
         const ids = new Set(devices.map(device => device.id));
         const chips = this._peripheralBatteryChips;
         for (const [id, {button}] of chips) {
